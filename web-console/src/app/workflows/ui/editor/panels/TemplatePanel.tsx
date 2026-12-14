@@ -51,7 +51,7 @@ function TemplateEditor(props:PanelProps) {
       if(event.key==='Escape'&&!event.defaultPrevented&&expand.expanded){event.preventDefault();event.stopPropagation();expand.setExpanded(false);}
     }}>
       <header><span>{tx('workflows:template.code')}</span><div className="items-center">
-        <a href="https://jinja.palletsprojects.com/en/3.1.x/templates/" target="_blank" rel="noreferrer" className="inline-flex items-center gap-[2px] mr-[4px] pr-[8px] [border-right:0.5px_solid_var(--dsw-alias-border-l3)] [color:var(--dsw-alias-label-tertiary)] text-[12px] font-normal no-underline hover:[color:var(--dsw-alias-label-primary)] hover:underline">{tx('workflows:template.jinja-only')}<IconQuestionOutline14/></a>
+        <a href="https://jinja.palletsprojects.com/en/3.1.x/templates/" target="_blank" rel="noreferrer" className="inline-flex items-center gap-[2px] mr-[4px] pr-[8px] [border-right:1px_solid_var(--input)] text-muted-foreground text-[12px] font-normal no-underline hover:text-foreground hover:underline">{tx('workflows:template.jinja-only')}<IconQuestionOutline14/></a>
         <button type="button" className={editorCss.promptTool} aria-label={tx(copy.copied?'workflows:prompt.copied':'workflows:prompt.copy')} title={tx('workflows:prompt.copy')} onClick={copy.onCopy} disabled={!field.text}>{copy.copied?<IconCheckOutline16/>:<IconCopyOutline16/>}</button>
         <button type="button" className={editorCss.promptTool} aria-label={tx(expand.expanded?'workflows:prompt.collapse':'workflows:prompt.expand')} aria-pressed={expand.expanded} onClick={expand.toggle}><IconFullscreenOutline16/></button>
       </div></header>

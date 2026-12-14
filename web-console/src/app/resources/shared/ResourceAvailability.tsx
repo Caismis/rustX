@@ -53,8 +53,8 @@ export function FailedIntentRecovery<T>({ unit }: { unit: UnitEditing<T> }) {
   // has no draft, but its intent still needs the retry/discard affordance).
   if (!unit.intent || !(unit.reviewNeeded || failed)) return null;
   return <div className={resourceCatalogCss.availability}>
-    <Button size="coss-sm" variant="outline" onClick={() => { unit.review(); unit.submit(!unit.draft); }}>{tx('settings:aria.retry')}</Button>
-    <Button size="coss-sm" variant="ghost" onClick={unit.discard}>{tx('settings:bridge.discard-draft')}</Button>
+    <Button size="sm" variant="outline" onClick={() => { unit.review(); unit.submit(!unit.draft); }}>{tx('settings:aria.retry')}</Button>
+    <Button size="sm" variant="ghost" onClick={unit.discard}>{tx('settings:bridge.discard-draft')}</Button>
   </div>;
 }
 

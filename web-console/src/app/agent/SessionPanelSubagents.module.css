@@ -14,7 +14,7 @@
 
 .rowStatus {
   flex: none;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--muted-foreground);
   font-size: 11px;
   white-space: nowrap;
 }
@@ -30,20 +30,20 @@
   height: 22px;
   padding: 0;
   border: 0;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--muted-foreground);
   cursor: pointer;
 }
 
 .asideButton:hover {
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--foreground);
+  background: var(--accent);
 }
 
 .progress {
-  color: var(--dsw-alias-label-tertiary);
-  font: var(--dsw-font-xxs-12);
+  color: var(--muted-foreground);
+  font: var(--type-xxs-12);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -54,7 +54,7 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: var(--dsw-alias-state-business-primary);
+  background: var(--link);
 }
 
 .visuallyHidden {

@@ -1,12 +1,12 @@
 /* Semantic coss styling utilities for Settings navigation, controls, and disclosures. */
 export const settingsWorkflowCss = {
   pageTabs: 'outline-none w-full bg-transparent p-0 gap-1',
-  pageTab: 'flex items-center gap-2.5 h-10 sm:h-10 px-3 box-border border-0 rounded-[12px] bg-transparent cursor-pointer text-[14px] leading-[22px] text-muted-foreground font-medium text-left outline-none transition-colors hover:bg-accent hover:text-foreground data-active:bg-[var(--coss-accent-subtle)] data-active:text-[var(--coss-accent-text)] data-active:font-medium focus-visible:ring-2 focus-visible:ring-ring',
+  pageTab: 'flex items-center gap-2.5 h-10 sm:h-10 px-3 box-border border-0 rounded-[12px] bg-transparent cursor-pointer text-[14px] leading-[22px] text-muted-foreground font-medium text-left outline-none transition-colors hover:bg-accent hover:text-foreground data-active:bg-selection data-active:text-[var(--link)] data-active:font-medium focus-visible:ring-2 focus-visible:ring-ring',
   pageTabLabel: 'flex-1 min-w-0 overflow-hidden whitespace-nowrap text-ellipsis',
   pageTabPanel: 'outline-none min-w-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:rounded-lg',
   filterTabPanel: 'flex flex-col gap-6 mt-4 outline-none min-w-0',
   filterTabs: 'inline-flex flex-wrap gap-1 bg-transparent p-0 w-fit max-w-full',
-  filterTab: 'h-8 sm:h-8 px-3 rounded-full border-0 bg-transparent text-[13px] font-medium text-muted-foreground cursor-pointer whitespace-nowrap outline-none transition-colors hover:bg-accent hover:text-foreground data-active:bg-[var(--coss-accent-subtle)] data-active:text-[var(--coss-accent-text)] focus-visible:ring-2 focus-visible:ring-ring',
+  filterTab: 'h-8 sm:h-8 px-3 rounded-full border-0 bg-transparent text-[13px] font-medium text-muted-foreground cursor-pointer whitespace-nowrap outline-none transition-colors hover:bg-accent hover:text-foreground data-active:bg-selection data-active:text-[var(--link)] focus-visible:ring-2 focus-visible:ring-ring',
   list: 'flex flex-col gap-2 m-0 outline-none',
   row: 'flex flex-col justify-center gap-1.5 min-h-[56px] px-3 py-3 min-w-0 rounded-lg border-b border-border cursor-pointer outline-none wrap-anywhere transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring',
   rowTop: 'flex items-start gap-2 min-w-0',

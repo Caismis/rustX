@@ -6,8 +6,7 @@ import { traceRecord } from '../trace-fixture';
 import { workflowTraceFixture } from '../workflow-trace-fixture';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
-import '../../src/presentation/theme/gradient-shadow-text.css';
-import '../../src/presentation/theme/design-platform.css';
+import '../../src/presentation/theme/typography.css';
 import '../../src/presentation/theme/reset.css';
 
 // Exercise the actual cold-preview client path: Load Earlier creates a fresh

@@ -6,7 +6,7 @@ import type { ExecutionPermissionMode as ApprovalMode, SessionModelConfig, Sourc
 import type { AppServerClient } from '../../client/app-server';
 import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import { PermissionSelect } from '../../presentation/agent/PermissionSelect';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { SettingsActorContext, useSettingsActor, useSettingsTarget } from '../settings/machines/react';
 import { SourceContext } from '../settings/source-context';
 import { workspaceSettingsTarget, userSettingsTarget } from '../settings/projection';
@@ -23,7 +23,7 @@ export function WorkspaceControls({ client, host, workspaceId, visible, presenta
   const settled = useSelector(actor, s => s.matches({ authority: { attached: 'idle' } }));
   const diagnostic = settled && source?.target.kind === 'workspace' && !source.prospective_approval_mode
     ? source.prospective_diagnostic ?? tx('workspace:workspace-controls.permissions-unavailable') : undefined;
-  return <SettingsActorContext value={actor}><SourceContext value={source}>{<ApprovalScope source={source}>{children}</ApprovalScope>}{(error || diagnostic) && <span role="alert">{error || diagnostic}<Button size="sm" onClick={() => actor.send({ type: 'REFRESH' })}>{tx('workspace:workspace-controls.reread-workspace')}</Button></span>}</SourceContext></SettingsActorContext>;
+  return <SettingsActorContext value={actor}><SourceContext value={source}>{<ApprovalScope source={source}>{children}</ApprovalScope>}{(error || diagnostic) && <span role="alert">{error || diagnostic}<Button variant="ghost" size="sm" onClick={() => actor.send({ type: 'REFRESH' })}>{tx('workspace:workspace-controls.reread-workspace')}</Button></span>}</SourceContext></SettingsActorContext>;
 }
 function useWorkspaceApproval(source?: SourceSettings) {
   const actor = useSettingsActor();
@@ -51,10 +51,10 @@ export function WorkspacePermission({ source, approval, disabled = false }: { so
     {outcome.kind === 'rejected' && <small role="alert">{outcome.detail}</small>}
     {outcome.kind === 'uncertain' && <small role="alert">{tx('workspace:workspace-controls.outcome-uncertain-reread-before-another-change-no-replay')}</small>}
     {outcome.kind === 'saved' && !outcome.observed && <small role="status">{tx('workspace:workspace-controls.saved-awaiting-authoritative-observation')}</small>}
-    {unit.intent && !unit.busy && <Button size="sm" onClick={unit.discard}>{tx('workspace:workspace-controls.discard-requested-permission')}</Button>}
-    {unit.reviewNeeded && <Button size="sm" onClick={unit.review}>{tx('workspace:workspace-controls.review-current-revision')}</Button>}
-    {unit.draft && !blocked && <Button size="sm" onClick={() => unit.submit()}>{tx('workspace:workspace-controls.apply-requested-permission')}</Button>}
-    {(unit.awaitingObservation || outcome.kind === 'uncertain' || outcome.kind === 'conflict') && <Button size="sm" onClick={() => actor.send({ type: 'REFRESH' })}>{tx('workspace:workspace-controls.reread-permissions')}</Button>}
+    {unit.intent && !unit.busy && <Button variant="ghost" size="sm" onClick={unit.discard}>{tx('workspace:workspace-controls.discard-requested-permission')}</Button>}
+    {unit.reviewNeeded && <Button variant="ghost" size="sm" onClick={unit.review}>{tx('workspace:workspace-controls.review-current-revision')}</Button>}
+    {unit.draft && !blocked && <Button variant="ghost" size="sm" onClick={() => unit.submit()}>{tx('workspace:workspace-controls.apply-requested-permission')}</Button>}
+    {(unit.awaitingObservation || outcome.kind === 'uncertain' || outcome.kind === 'conflict') && <Button variant="ghost" size="sm" onClick={() => actor.send({ type: 'REFRESH' })}>{tx('workspace:workspace-controls.reread-permissions')}</Button>}
   </>}</div>;
 }
 /** The native catalog a Session created in this Workspace binds. Its choices

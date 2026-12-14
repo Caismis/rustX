@@ -1,3 +1,33 @@
+## Shared controls and typography (#660)
+
+The general palette, radius scale and controls follow [coss UI at
+11f46209](https://github.com/cosscom/ui/tree/11f4620946e5fb0e2c12a815388ccdf5b3120dd0/packages/ui/src).
+We adapted the dark selector to the body, applied DeepSeek Blue and strengthened
+text and hover contrast. The conversation, anchoring and keyboard behavior
+retain their DeepSeek origins. `source-inventory.json` records the retained
+files, including the text scale now in `theme/typography.css`. The separate
+platform palette, corner rules, capsule button and menu surface are gone.
+
+The release embeds two original variable fonts. The official archives provide
+WOFF2 only for individual weights. Extract the following members without
+conversion or subsetting into `src/presentation/theme/fonts/`. Verify their
+SHA-256 digests with `pnpm check:provenance`. The production build checks the
+same digests in the emitted assets.
+
+- [MiSans 4.009](https://hyperos.mi.com/font-download/MiSans.zip), archive
+  SHA-256 `b6aa1fc827035922612df8edf36e5609bca1c5441e25cd57572204569b7b81d9`.
+  Use `可变字体/MiSansVF.ttf` (20,093,424 bytes, weights 150–700). Xiaomi's
+  [FAQ](https://hyperos.mi.com/font/en/faq/) covers application embedding.
+  Keep the agreement in `licenses/misans-license-agreement.pdf` and the
+  attribution and agreement text in `licenses/misans-4.009.txt`.
+- [JetBrains Mono 2.304](https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip),
+  archive SHA-256 `6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf`.
+  Use `fonts/variable/JetBrainsMono[wght].ttf` (303,144 bytes, weights 100–800)
+  and `OFL.txt` as `licenses/jetbrains-mono-2.304.txt`.
+
+Both notices are included in `public/THIRD-PARTY-NOTICES.txt`. Neither font
+needs a runtime download from a third party.
+
 ## Provider brand icons (2026-11-08)
 
 Provider list, detail and searchable icon picker use the exact pinned
@@ -46,11 +76,12 @@ renderers from `CopilotKit/CopilotKit` at
 `535978c0ff44d7ee4132f69cca4e96f2ad16e968`, under
 `examples/showcases/a2ui-playground/src/`. Its controls and card styling come
 from coss ui (`cosscom/ui` at `11f4620946e5fb0e2c12a815388ccdf5b3120dd0`,
-MIT). `components/ui/` holds unmodified copies of coss ui's Base UI primitives
-from `packages/ui/src/components/`, with only import paths rewritten, the
-Spinner label translated and the portal positioners scoped to
-`.rustx-playground`. `surface.css` reproduces coss ui's neutral light/dark
-palette from `packages/ui/src/styles/globals.css`, and
+MIT). The playground keeps its own accordion, avatar, calendar, card,
+combobox, label, progress, scroll area, separator and toggles. Its combobox
+positioner stays scoped to `.rustx-playground`. Alerts, badges, buttons,
+checkboxes, inputs, popovers, spinners, switches, tables and tooltips import
+`src/components/ui` directly. `surface.css` retains chart and content styles.
+`src/components/ui/coss.css` supplies the same theme as the rest of the app.
 `design-systems/coss.tsx` maps the standard Badge, Button, Divider, Alert,
 Callout, Stat and Progress components onto those primitives. RustX scopes
 these styles to supported Express surfaces and retains its own parser and

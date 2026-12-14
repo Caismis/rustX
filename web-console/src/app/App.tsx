@@ -61,7 +61,7 @@ import { ConnectionController } from '../connection/controller';
 import { ConnectionFeedback } from './ConnectionFeedback';
 import { RightPanel } from '../presentation/right-panel/RightPanel';
 import { conversationCss } from '../presentation/agent/conversationCss';
-import { Button } from '../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { IconPanelLeftOutline16, IconQuestionOutline14 } from '../presentation/primitives/icons';
 import { sessionDisplayTitle } from '../bindings/session-title';
 import { sessionDeletionNotice } from '../bindings/session-deletion';
@@ -439,7 +439,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     overlay={<><SchedulerNotices client={client}/><SettingsNavigationFeedback navigation={navigationActor}/></>}>
     {Object.values(state.views).filter(item => item.deletionRecovery).map(item => <section key={item.id} className="notice" aria-label={tx('common:app.deletion-recovery-for-value', { p0: sessionDisplayTitle(tx, item.summary) })}>
       <p>{sessionDisplayTitle(tx, item.summary)}: {item.deletionRecovery === 'committed_cleanup_pending' ? tx('common:app.session-removed-cleanup-is-still-pending') : tx('common:app.deletion-durability-needs-verification')}</p>
-      <Button disabled={!connected || item.recoveringDeletion} onClick={() => runGlobal(async () => {
+      <Button variant="ghost" disabled={!connected || item.recoveringDeletion} onClick={() => runGlobal(async () => {
         const result = await client.recoverSessionDeletion(item.id);
         if (result && result.status !== 'deleted' && result.status !== 'not_found') setError(sessionDeletionNotice(result));
       })}>{item.recoveringDeletion ? tx('common:app.recovering-deletion') : tx('common:app.retry-deletion-recovery')}</Button>
@@ -463,19 +463,19 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
       }
     }}/>}
     <DocumentTitle client={client} sessionId={home || settingsOpen ? activeSessionId : undefined}/>
-    <OverlayScope className="primary-page" active={settingsOpen} cossSurface>
+    <OverlayScope className="primary-page" active={settingsOpen}>
       <Settings visible={settingsOpen} associations={associations} navigation={navigationActor} connection={connection} client={client} host={workspaceHost} theme={theme} setTheme={setTheme} />
     </OverlayScope>
     {primaryRoute.kind === 'schedules' && <TaskManagerPage client={client} sessionId={activeSessionId} openSession={openTaskSession}/>}
     {primaryRoute.kind === 'workflows' && <WorkflowsSurface surface={workflows} authority={workspaceAuthority} />}
-    {primaryRoute.kind === 'hooks' && <OverlayScope key={`hooks:${state.authorityRevision}`} className="primary-page" active cossSurface><HooksPage client={client} session={activeSummary}/></OverlayScope>}
-    {(['subagents','mcp','skills','plugins'] as const).map(module=><OverlayScope key={`${module}:${state.authorityRevision}`} className="primary-page" active={primaryRoute.kind===module} cossSurface><ResourceSurface module={module} visible={primaryRoute.kind===module} client={client} host={workspaceHost} authority={workspaceAuthority} associations={associations} initialWorkspace={workspace} executionSession={activeSummary}
+    {primaryRoute.kind === 'hooks' && <OverlayScope key={`hooks:${state.authorityRevision}`} className="primary-page" active><HooksPage client={client} session={activeSummary}/></OverlayScope>}
+    {(['subagents','mcp','skills','plugins'] as const).map(module=><OverlayScope key={`${module}:${state.authorityRevision}`} className="primary-page" active={primaryRoute.kind===module}><ResourceSurface module={module} visible={primaryRoute.kind===module} client={client} host={workspaceHost} authority={workspaceAuthority} associations={associations} initialWorkspace={workspace} executionSession={activeSummary}
       pluginFocus={primaryRoute.kind === 'plugins' ? primaryRoute.pluginFocus : undefined}
       openPlugin={pluginFocus => shell.send({ type: 'RESOURCES', module: 'plugins', pluginFocus })} /></OverlayScope>)}
     <div className="primary-page" hidden={!home} inert={!home}><FileLinks.Provider value={file => { previewOwner.showWorkbench(); void fileWorkbench.current?.openFile(file.path, file.line); }}><SessionPanelProvider><section className={`session-panel ${conversationCss.root}`} data-phase={activeSessionId ? 'active' : 'hero'} data-shell-route={center.kind} id="session-view" role="region" aria-labelledby={activeSessionId ? 'session-title' : undefined} aria-label={activeSessionId ? undefined : tx('agent:conversation-header.product-title')}>
       <ConversationHeader host={workspaceHost} authority={workspaceAuthority} client={client} sessionId={activeSessionId} summary={activeSummary} view={view} authorityRevision={state.authorityRevision}
         connected={connected} attached={attached} commandOpen={commandOpen}
-        previewToggle={previews.mode === 'collapsed' && <>{sideQuestionAvailable && <Button size="sm" className={conversationCss.iconButton} data-side-question-toggle aria-label={tx('agent:btw.title')} title={tx('agent:btw.title')} onClick={openSideQuestion}><IconQuestionOutline14/></Button>}<Button size="sm" className={conversationCss.iconButton} data-preview-toggle aria-label={tx(previews.workspace ? 'artifacts:workspace.reopen' : 'artifacts:workbench.toggle')} title={tx('artifacts:workbench.toggle')} aria-expanded={false} onClick={event => { previewOpener.current = event.currentTarget; if (previews.workspace) previewOwner.reveal(); else previewOwner.showWorkbench(); setPreviewFocus(value => value + 1); }}><IconPanelLeftOutline16 className={conversationCss.mirrored} /></Button></>} invokeCommand={invokeCommand}
+        previewToggle={previews.mode === 'collapsed' && <>{sideQuestionAvailable && <Button variant="ghost" size="sm" className={conversationCss.iconButton} data-side-question-toggle aria-label={tx('agent:btw.title')} title={tx('agent:btw.title')} onClick={openSideQuestion}><IconQuestionOutline14/></Button>}<Button variant="ghost" size="sm" className={conversationCss.iconButton} data-preview-toggle aria-label={tx(previews.workspace ? 'artifacts:workspace.reopen' : 'artifacts:workbench.toggle')} title={tx('artifacts:workbench.toggle')} aria-expanded={false} onClick={event => { previewOpener.current = event.currentTarget; if (previews.workspace) previewOwner.reveal(); else previewOwner.showWorkbench(); setPreviewFocus(value => value + 1); }}><IconPanelLeftOutline16 className={conversationCss.mirrored} /></Button></>} invokeCommand={invokeCommand}
         openOwningSettings={openOwningSettings} conversationMode={conversationMode} setConversationMode={setConversationMode}/>
 
       {view && <ConversationStatus client={client} sessionId={view.id} transition={sessionTransition?.sessionId === view.id ? sessionTransition.action : undefined} recover={action => {

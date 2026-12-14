@@ -18,7 +18,7 @@ import type { OutlineStatus } from './outlines';
 import { GeometryCubeGlyph, GeometryViewGlyph } from './GeometryViewGlyph';
 import { cameraFromPose, progressivePresentation } from './progressive';
 import { PartsTree } from './PartsTree';
-import { Button } from '../../../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { Menu } from '../../../../presentation/primitives/Menu';
 import { Tooltip } from '../../../../presentation/primitives/Tooltip';
 import { IconChecklistOutline14, IconCloseOutline16, IconLoadingOutline16, IconRefreshOutline16 } from '../../../../presentation/primitives/icons';
@@ -200,11 +200,11 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
         </div>
         {state.outlineStatus === 'limit' || state.outlineStatus === 'failed' ? <p className={geometryPreviewCss.outlineStatus} role="status">{state.outlineStatus === 'limit' ? t.outlineLimit : t.outlineFailed}</p> : null}
         {state.parts && partsOpen && <div className={geometryPreviewCss.partsPanel} id={partsId}>
-          <header className={geometryPreviewCss.partsHeader}><span>{t.parts}<span className={geometryPreviewCss.count}>{number.format(partCount!)}</span></span><Button size="sm" className={geometryPreviewCss.panelClose} aria-label={t.closeParts} onClick={closeParts}><IconCloseOutline16/></Button></header>
+          <header className={geometryPreviewCss.partsHeader}><span>{t.parts}<span className={geometryPreviewCss.count}>{number.format(partCount!)}</span></span><Button variant="ghost" size="sm" className={geometryPreviewCss.panelClose} aria-label={t.closeParts} onClick={closeParts}><IconCloseOutline16/></Button></header>
           <div className={geometryPreviewCss.structureActions}>
-            <Button size="sm" className={state.isolation ? geometryPreviewCss.controlActive : undefined} disabled={!state.selected && !state.isolation} aria-pressed={!!state.isolation} onClick={() => active.current?.toggleIsolation()}>{t.isolate}</Button>
-            <Button size="sm" onClick={() => active.current?.showAll()}>{t.showAll}</Button>
-            <Button size="sm" disabled={!state.selected || !state.inspection?.visibleTriangles} onClick={() => active.current?.focus()}>{t.focus}</Button>
+            <Button variant="ghost" size="sm" className={state.isolation ? geometryPreviewCss.controlActive : undefined} disabled={!state.selected && !state.isolation} aria-pressed={!!state.isolation} onClick={() => active.current?.toggleIsolation()}>{t.isolate}</Button>
+            <Button variant="ghost" size="sm" onClick={() => active.current?.showAll()}>{t.showAll}</Button>
+            <Button variant="ghost" size="sm" disabled={!state.selected || !state.inspection?.visibleTriangles} onClick={() => active.current?.focus()}>{t.focus}</Button>
           </div>
           <PartsTree key={copyId} parts={state.parts} selected={state.selected} hidden={state.hidden} expanded={expanded} onExpandedChange={setExpanded} onSelect={id => active.current?.select(id)} onVisibility={(id, visible) => active.current?.visibility(id, visible)} labels={t}/>
           {state.inspection && <section className={geometryPreviewCss.properties} aria-label={t.properties}>
@@ -247,8 +247,8 @@ function SectionControls({ value, bounds, update, t, number, units }: { value: S
         onChange={event => update({ ...value, offset: min + span * (event.currentTarget.valueAsNumber / steps) })}/>
       <output aria-hidden="true">{offsetLabel}</output>
     </label>
-    <Button size="sm" className={reversed ? geometryPreviewCss.controlActive : undefined} aria-pressed={reversed} onClick={() => update({ ...value, reversed: !reversed })}>{t.sectionReverse}</Button>
-    <Button size="sm" onClick={() => update()}>{t.sectionReset}</Button>
+    <Button variant="ghost" size="sm" className={reversed ? geometryPreviewCss.controlActive : undefined} aria-pressed={reversed} onClick={() => update({ ...value, reversed: !reversed })}>{t.sectionReverse}</Button>
+    <Button variant="ghost" size="sm" onClick={() => update()}>{t.sectionReset}</Button>
     <span className={geometryPreviewCss.sectionHelp}>{t.sectionHelp}</span>
   </div>;
 }

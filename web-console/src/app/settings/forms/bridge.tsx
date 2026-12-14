@@ -538,8 +538,8 @@ export function PageTransactionFooter({ leading, status, cancelAlwaysEnabled = f
   return <SettingsPageFooter dirty={page.dirty} cancelEnabled={cancelAlwaysEnabled} saving={page.saving} leading={footerLeading}
     status={conflict ? <span role="alert" className="inline-flex flex-wrap items-center gap-2 text-destructive-foreground">
       {tx('settings:unsaved.save-conflict')}
-      <Button variant="ghost" size="coss-sm" onClick={conflict.adopt}>{tx('settings:unsaved.adopt-latest')}</Button>
-      <Button variant="ghost" size="coss-sm" onClick={conflict.retry}>{tx('settings:bridge.use-reviewed-revision')}</Button>
+      <Button variant="ghost" size="sm" onClick={conflict.adopt}>{tx('settings:unsaved.adopt-latest')}</Button>
+      <Button variant="ghost" size="sm" onClick={conflict.retry}>{tx('settings:bridge.use-reviewed-revision')}</Button>
     </span> : status}
     onCancel={page.cancelPage} onSave={page.savePage} />;
 }
@@ -960,22 +960,22 @@ function UnitShell<T>({ title, unit, redacted = false, removable, removalNotice,
       {!unit.embedded && <UnitOutcomeNotice title={title} outcome={unit.outcome} />}
       </div>
       {(presentation === 'dialog' || !!unit.override || (removable && (!presentation ? !workspace && unit.authoredPresent : false)) || (unit.reviewNeeded && !unit.embedded) || !!onCancel || !!explicitSave) && <div className={presentation === 'dialog' ? settingsContentCss.dialogActions : settingsContentCss.actions}>
-        {explicitSave && <Button type="button" variant="default" size="coss-sm" aria-label={`${tx('settings:bridge.save')} ${title}`} aria-busy={saving}
+        {explicitSave && <Button type="button" variant="default" size="sm" aria-label={`${tx('settings:bridge.save')} ${title}`} aria-busy={saving}
           disabled={!unit.draft || !unit.admitted || unit.busy || unit.awaitingObservation} onClick={explicitSave}>
           {saving ? tx('settings:catalog.saving') : tx('settings:bridge.save')}
         </Button>}
         {/* Only a dialog commits itself; a page commits through its footer. */}
-        {presentation === 'dialog' && <Button variant="default" size="coss-sm" type="submit" aria-label={saveLabel ?? `${tx('settings:bridge.save')} ${title}`} aria-busy={saving} disabled={!unit.draft || !unit.admitted}>
+        {presentation === 'dialog' && <Button variant="default" size="sm" type="submit" aria-label={saveLabel ?? `${tx('settings:bridge.save')} ${title}`} aria-busy={saving} disabled={!unit.draft || !unit.admitted}>
           {saving ? tx('settings:catalog.saving') : saveLabel ?? tx('settings:bridge.save')}
         </Button>}
-        {unit.override && <Button type="button" variant="default" size="coss-sm"
+        {unit.override && <Button type="button" variant="default" size="sm"
           aria-label={`${tx('settings:bridge.override')} ${title} ${tx('settings:bridge.in-this-workspace')}`}
           title={tx('settings:bridge.begin-a-workspace-definition-of-value-from-the-inherited-one-not', { p0: title })}
           disabled={unit.awaitingObservation} onClick={unit.override}>{tx('settings:forms.customize')}</Button>}
         {presentation === 'dialog' ? removal : !presentation && removable && !workspace ? removal : null}
-        {presentation === 'dialog' && <Button type="button" variant="outline" size="coss-sm" disabled={!unit.intent} onClick={unit.discard}>{tx('settings:models.reset-form')}</Button>}
-        {unit.reviewNeeded && !unit.embedded && <Button type="button" variant="outline" size="coss-sm" onClick={unit.review}>{tx('settings:bridge.use-reviewed-revision')}</Button>}
-        {onCancel && <Button type="button" variant="outline" size="coss-sm" onClick={() => { unit.discard(); onCancel(); }}>{tx('settings:aria.cancel')}</Button>}
+        {presentation === 'dialog' && <Button type="button" variant="outline" size="sm" disabled={!unit.intent} onClick={unit.discard}>{tx('settings:models.reset-form')}</Button>}
+        {unit.reviewNeeded && !unit.embedded && <Button type="button" variant="outline" size="sm" onClick={unit.review}>{tx('settings:bridge.use-reviewed-revision')}</Button>}
+        {onCancel && <Button type="button" variant="outline" size="sm" onClick={() => { unit.discard(); onCancel(); }}>{tx('settings:aria.cancel')}</Button>}
       </div>}
     </fieldset>
   </form></UnitReset.Provider>;

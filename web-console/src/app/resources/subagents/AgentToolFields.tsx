@@ -84,10 +84,10 @@ function AgentSourcePolicy({ agent, name, policy, change, scope = 'user', owner 
     <div className={subagentsCss.toolServerIdentity}>
       <span className={subagentsCss.toolServerIcon} aria-hidden="true"><CatalogIcon icons={listing.status === 'ready' ? listing.value.server?.icons : undefined} fallback={<McpIcon />} /></span>
       <h3 className={subagentsCss.toolServerName}>{name}</h3>
-      {openPermissions && <Button type="button" variant="outline" size="coss-sm" onClick={openPermissions}>{tx('resources:mcp.permissions')}</Button>}
+      {openPermissions && <Button type="button" variant="outline" size="sm" onClick={openPermissions}>{tx('resources:mcp.permissions')}</Button>}
     </div>
     <SourcePolicyFields name={name} agent={agent} value={policy} change={change} catalog={catalog} />
-    {policy && <div><Button type="button" size="coss-sm" variant="outline" onClick={() => change(undefined)}>
+    {policy && <div><Button type="button" size="sm" variant="outline" onClick={() => change(undefined)}>
       {tx('resources:source-policy.remove')}
     </Button></div>}
   </section>;

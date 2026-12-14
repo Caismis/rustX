@@ -4,8 +4,7 @@ import { Tool } from '../../src/app/agent/Tool';
 import type { ForegroundToolExecution } from '../../../protocol/app-server/v91';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
-import '../../src/presentation/theme/gradient-shadow-text.css';
-import '../../src/presentation/theme/design-platform.css';
+import '../../src/presentation/theme/typography.css';
 import '../../src/presentation/theme/reset.css';
 
 const command = Array.from({ length: 36 }, (_, index) => `    printf 'command ${index + 1}\\n'`).join('\n');

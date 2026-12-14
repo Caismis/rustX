@@ -203,7 +203,7 @@ for (const width of [1440, 390]) test(`MCP connectivity indicators match across 
     await surface.getByRole('button',{name:'Test connection broken',exact:true}).click();
     await expect(surface.getByRole('listitem',{name:'exa'}).locator('[data-status]')).toHaveAttribute('data-status','reachable');
     await expect(surface.getByRole('listitem',{name:'broken'}).locator('[data-status]')).toHaveAttribute('data-status','connection_failed');
-    await expect(surface.getByRole('listitem',{name:'exa'}).locator('[data-status]')).toHaveCSS('background-color',await page.locator('body').evaluate(el=>getComputedStyle(el).getPropertyValue('--dsw-alias-state-success-primary').trim()));
+    await expect(surface.getByRole('listitem',{name:'exa'}).locator('[data-status]')).toHaveCSS('background-color',await page.locator('body').evaluate(el=>getComputedStyle(el).getPropertyValue('--success').trim()));
     await page.getByRole('region',{name:'MCP servers',exact:true}).getByRole('button',{name:'Refresh',exact:true}).click();
     await expect(page.getByRole('region',{name:'MCP servers',exact:true}).getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();
     await expect(surface.getByRole('img',{name:'Connection test succeeded.'})).toBeVisible();

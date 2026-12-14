@@ -226,7 +226,7 @@ function PluginInventory({ client, visible, read, hostCall, directTarget, toolCa
     </div> : <div className={catalogCss.library}>
       <header className={clsx(catalogCss.pageHead, 'flex-wrap')}>
         <div className="min-w-0"><h1 ref={heading} tabIndex={-1} className={catalogCss.pageTitle}>{title}</h1><p className={catalogCss.muted}>{tx('resources:plugins.description')}</p></div>
-        <Button variant="default" size="coss-sm" disabled={!editable || !page?.directory_revision} onClick={() => setImporting(true)}>
+        <Button variant="default" size="sm" disabled={!editable || !page?.directory_revision} onClick={() => setImporting(true)}>
           <PlusIcon className="size-3.5" aria-hidden="true" />
           <span>{tx('resources:plugins.import')}</span>
         </Button>

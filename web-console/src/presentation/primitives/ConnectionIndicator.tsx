@@ -62,7 +62,7 @@ export function ConnectionIndicator({
   if (rendered === 'recovered') {
     return (
       <div
-        className={`flex-none inline-grid grid-cols-[14px_max-content] items-center gap-x-[4px] h-[28px] px-[8px] py-0 box-border [border:1px_solid_transparent] rounded-[var(--dsw-radius-sm)] [font-family:inherit] text-[12px] font-medium leading-[18px] whitespace-nowrap transition-[background-color,color,border-color,opacity] duration-150 animate-indicator-enter motion-reduce:animate-none motion-reduce:transition-none bg-[var(--dsw-alias-state-success-tertiary)] [color:var(--dsw-alias-state-success-primary)] [border-color:color-mix(in_srgb,var(--dsw-alias-state-success-primary)_20%,transparent)]!${leavingClass}`}
+        className={`flex-none inline-grid grid-cols-[14px_max-content] items-center gap-x-[4px] h-[28px] px-[8px] py-0 box-border [border:1px_solid_transparent] rounded-sm [font-family:inherit] text-[12px] font-medium leading-[18px] whitespace-nowrap transition-[background-color,color,border-color,opacity] duration-150 animate-indicator-enter motion-reduce:animate-none motion-reduce:transition-none bg-[var(--success-subtle)] text-success-foreground [border-color:color-mix(in_srgb,var(--success-foreground)_20%,transparent)]!${leavingClass}`}
         role="status"
         aria-label={recoveredLabel}
       >
@@ -76,7 +76,7 @@ export function ConnectionIndicator({
   return (
     <button
       type="button"
-      className={`flex-none inline-grid grid-cols-[14px_max-content] items-center gap-x-[4px] h-[28px] px-[8px] py-0 box-border [border:1px_solid_transparent] rounded-[var(--dsw-radius-sm)] [font-family:inherit] text-[12px] font-medium leading-[18px] whitespace-nowrap transition-[background-color,color,border-color,opacity] duration-150 animate-indicator-enter motion-reduce:animate-none motion-reduce:transition-none bg-[var(--dsw-alias-state-warn-tertiary)] [color:var(--dsw-alias-state-warn-label)] [border-color:color-mix(in_srgb,var(--dsw-alias-state-warn-label)_20%,transparent)]! cursor-pointer hover:bg-[color-mix(in_srgb,var(--dsw-alias-state-warn-tertiary),var(--dsw-alias-state-warn-primary)_6%)] active:bg-[color-mix(in_srgb,var(--dsw-alias-state-warn-tertiary),var(--dsw-alias-state-warn-primary)_10%)] focus-visible:[outline:var(--dsw-focus-ring-width)_solid_var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))] focus-visible:outline-offset-2${leavingClass}`}
+      className={`flex-none inline-grid grid-cols-[14px_max-content] items-center gap-x-[4px] h-[28px] px-[8px] py-0 box-border [border:1px_solid_transparent] rounded-sm [font-family:inherit] text-[12px] font-medium leading-[18px] whitespace-nowrap transition-[background-color,color,border-color,opacity] duration-150 animate-indicator-enter motion-reduce:animate-none motion-reduce:transition-none bg-[var(--warning-subtle)] text-warning-foreground [border-color:color-mix(in_srgb,var(--warning-foreground)_20%,transparent)]! cursor-pointer hover:bg-[color-mix(in_srgb,var(--warning-subtle),var(--warning-foreground)_6%)] active:bg-[color-mix(in_srgb,var(--warning-subtle),var(--warning-foreground)_10%)] focus-visible:[outline:var(--focus-width)_solid_var(--ring,var(--link))] focus-visible:outline-offset-2${leavingClass}`}
       data-phase={rendered}
       aria-label={connecting ? restartActionLabel : reconnectActionLabel}
       onClick={onReconnect}

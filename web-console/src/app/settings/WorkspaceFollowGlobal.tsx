@@ -169,8 +169,8 @@ export function WorkspaceFollowGlobal({
             label={tx('settings:workspace.follow-global.confirm-reset')}
             control={
               <>
-                <Button variant="ghost" size="coss-sm" data-confirm-cancel onClick={() => setConfirmingReset(false)}>{tx('settings:aria.cancel')}</Button>
-                <Button variant="destructive" size="coss-sm" onClick={() => {
+                <Button variant="ghost" size="sm" data-confirm-cancel onClick={() => setConfirmingReset(false)}>{tx('settings:aria.cancel')}</Button>
+                <Button variant="destructive" size="sm" onClick={() => {
                   setConfirmingReset(false);
                   page?.discardDrafts();
                   setCustomized(false);
@@ -188,8 +188,8 @@ export function WorkspaceFollowGlobal({
             label={tx('settings:unsaved.save-conflict')}
             control={
               <>
-                <Button variant="ghost" size="coss-sm" onClick={conflict.adopt}>{tx('settings:unsaved.adopt-latest')}</Button>
-                <Button variant="ghost" size="coss-sm" onClick={conflict.retry}>{tx('settings:bridge.use-reviewed-revision')}</Button>
+                <Button variant="ghost" size="sm" onClick={conflict.adopt}>{tx('settings:unsaved.adopt-latest')}</Button>
+                <Button variant="ghost" size="sm" onClick={conflict.retry}>{tx('settings:bridge.use-reviewed-revision')}</Button>
               </>
             }
           />
@@ -199,8 +199,8 @@ export function WorkspaceFollowGlobal({
             label={`${tx('settings:workspace.follow-global.title')} ${tx('settings:bridge.was-not-saved')}${resetError.detail ? ` ${resetError.detail}` : ''}`}
             control={
               <>
-                <Button variant="ghost" size="coss-sm" onClick={page?.abandonModuleReset}>{tx('settings:workspace.follow-global.keep-custom')}</Button>
-                <Button variant="ghost" size="coss-sm" onClick={page?.retryModuleReset}>{tx('settings:aria.retry')}</Button>
+                <Button variant="ghost" size="sm" onClick={page?.abandonModuleReset}>{tx('settings:workspace.follow-global.keep-custom')}</Button>
+                <Button variant="ghost" size="sm" onClick={page?.retryModuleReset}>{tx('settings:aria.retry')}</Button>
               </>
             }
           />

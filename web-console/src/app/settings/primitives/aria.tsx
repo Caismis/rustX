@@ -190,7 +190,7 @@ export function ConfirmAction({
           disabled={disabled}
           aria-label={label}
           variant={destructive ? 'destructive-outline' : 'outline'}
-          size="coss-sm"
+          size="sm"
           onClick={show}
         >
           {destructive && <IconTrashOutline16 aria-hidden="true" />}
@@ -220,13 +220,13 @@ export function ConfirmAction({
         <h2 className="m-0 mb-2 text-base font-semibold text-foreground">{title}</h2>
         <div className="text-[13px] leading-5 text-muted-foreground">{description}</div>
         <div className={settingsWorkflowCss.confirmActions}>
-          <Button type="button" ref={cancel} variant="ghost" size="coss-sm" onClick={() => setOpen(false)}>
+          <Button type="button" ref={cancel} variant="ghost" size="sm" onClick={() => setOpen(false)}>
             {tx('settings:aria.cancel')}
           </Button>
           <Button
             type="button"
             variant={destructive ? 'destructive' : 'default'}
-            size="coss-sm"
+            size="sm"
             onClick={() => {
               closing.current = 'confirmed';
               setOpen(false);

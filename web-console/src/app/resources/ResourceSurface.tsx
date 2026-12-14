@@ -435,7 +435,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
       {!skillFocused && <header className={clsx(catalogCss.pageHead, 'max-[600px]:flex-wrap')}>
         <div className="min-w-0"><h1 ref={listTitle} tabIndex={-1} className={catalogCss.pageTitle}>{title}</h1><p className={catalogCss.muted}>{tx(`resources:${module}.description`)}</p></div>
         {module === 'mcp' && <McpActions disabled={!editable || !(scope === 'user' ? source?.user_mcp : source?.workspace_mcp)?.authored} onFocus={focusMcp} />}
-        {module === 'subagents' && <Button variant="default" size="coss-sm" disabled={!editable} onClick={() => setNewAgent({})}><PlusIcon className="size-3.5" aria-hidden="true" /><span>{tx('resources:subagents.new')}</span></Button>}
+        {module === 'subagents' && <Button variant="default" size="sm" disabled={!editable} onClick={() => setNewAgent({})}><PlusIcon className="size-3.5" aria-hidden="true" /><span>{tx('resources:subagents.new')}</span></Button>}
       </header>}
       <div className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : undefined}>
         {!skillFocused && <div className={clsx(catalogCss.controls, 'max-[760px]:min-h-0 max-[760px]:py-1')}>
@@ -489,7 +489,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         <p>{tx(notice.operation === 'move' ? 'resources:transfer.notice-move-target' : 'resources:transfer.notice-copy-target', {
           p0: notice.fromLabel, p1: notice.destination, p2: notice.destinationLabel,
         })}</p>
-        <Button size="coss-sm" variant="outline" onClick={() => setTransferNotices(current => {
+        <Button size="sm" variant="outline" onClick={() => setTransferNotices(current => {
           const remaining = new Map(current);
           remaining.delete(token);
           return remaining;

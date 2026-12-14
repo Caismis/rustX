@@ -10,8 +10,7 @@ import { traceTool, toolDetail } from '../trace-fixture';
 import { localeController } from '../../src/locale/controller';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
-import '../../src/presentation/theme/gradient-shadow-text.css';
-import '../../src/presentation/theme/design-platform.css';
+import '../../src/presentation/theme/typography.css';
 import '../../src/presentation/theme/reset.css';
 
 localeController.setLocale(new URLSearchParams(location.search).get('locale') === 'zh' ? 'zh' : 'en');
@@ -30,7 +29,7 @@ function Fixture() {
     <ToolInspectionContext value={async locator => { setFacet('overview'); setSelected(locator.call_id ?? undefined); }}>
       <section aria-label="Native tools">{nativeToolCases.map(tool => <Tool tool={tool} key={tool.call_id}/>)}</section>
     </ToolInspectionContext>
-    {tool && <aside aria-label="Native tool inspection" style={{ marginTop: 24, border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 12, padding: 16 }}>
+    {tool && <aside aria-label="Native tool inspection" style={{ marginTop: 24, border: '1px solid var(--border)', borderRadius: 12, padding: 16 }}>
       <TrajectoryInspector item={{ type: 'RecordRow', record, display_key: record.id, owner_record_id: record.id, facet: 'overview', label: '', preview: '' }} detail={detail} facet={facet} onFacet={setFacet} onClose={() => setSelected(undefined)} onLoadDetail={() => {}} records={[record]} executions={new Map()} requestNumbers={new Map()} completeHistory onOpen={() => {}}/>
     </aside>}
   </main>;

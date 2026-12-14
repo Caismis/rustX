@@ -70,14 +70,13 @@ export function HooksPage({ client, session }: Props) {
       className={`primary-page ${catalogCss.surface}`}
       aria-label={tx('resources:hooks.title')}
       data-resource-module="hooks"
-      data-coss-surface=""
     >
       <div className={catalogCss.library}>
         <header className={catalogCss.pageHead}>
           <div className="min-w-0">
             <h1 className={catalogCss.pageTitle}>{tx('resources:hooks.title')}</h1>
           </div>
-          <Button variant="outline" size="coss-sm" onClick={() => setRefresh(value => value + 1)}>
+          <Button variant="outline" size="sm" onClick={() => setRefresh(value => value + 1)}>
             <RefreshCwIcon className="size-3.5" aria-hidden="true" />
             <span>{tx('resources:hooks.refresh')}</span>
           </Button>

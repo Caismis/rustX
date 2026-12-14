@@ -7,7 +7,7 @@ import { diffCopyText, localDiffHunks } from '../../presentation/primitives/Diff
 import { languageForPath } from '../../presentation/primitives/file-language';
 import { grammarLoadCount, highlightLines, subscribeGrammarLoaded, type HighlightSpan } from '../../presentation/markdown/highlight';
 import { useCopyFeedback } from '../../presentation/primitives/use-copy-feedback';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { Menu } from '../../presentation/primitives/Menu';
 import { PathLabel } from '../../presentation/primitives/PathLabel';
 import { Tooltip } from '../../presentation/primitives/Tooltip';
@@ -214,7 +214,7 @@ function FileDiffBody({ hunks, path, split, wrap, truncated }: {
 function PreviewCopy({ text }: { text: string }) {
   const tx = useTranslation();
   const { copied, onCopy } = useCopyFeedback(text);
-  return <Button size="sm" className={css.copyButton} disabled={!text} onClick={onCopy}>
+  return <Button variant="ghost" size="sm" className={css.copyButton} disabled={!text} onClick={onCopy}>
     {copied ? tx('artifacts:changes.copied') : tx('artifacts:changes.copy')}
   </Button>;
 }
@@ -254,7 +254,7 @@ export function ChangeComparison({ request, index, visible = true, preview = fal
   return <div className={preview ? css.preview : css.comparison} data-change-comparison data-changes-hover-preview={preview || undefined}>
     {preview && <div className={css.previewHeader}><span className={css.path} data-changes-preview-path>{file.path}</span><PreviewCopy key={JSON.stringify([identity, copyText])} text={copyText}/></div>}
     {state?.error
-      ? <div className={css.status} role="alert"><span>{tx('artifacts:changes.error')}</span><Button size="sm" onClick={() => setRetry(value => value + 1)}>{tx('artifacts:changes.retry')}</Button></div>
+      ? <div className={css.status} role="alert"><span>{tx('artifacts:changes.error')}</span><Button variant="ghost" size="sm" onClick={() => setRetry(value => value + 1)}>{tx('artifacts:changes.retry')}</Button></div>
       : comparison === undefined
         ? <p className={css.status} role="status">{tx('artifacts:changes.loading')}</p>
         : comparison === null
@@ -307,9 +307,9 @@ export function useChangePage(request: ChangesReviewRequest) {
   };
   const previous = summary.previous_offset, next = summary.next_offset;
   const controls = (previous != null || next != null) && <div className="flex items-center gap-2 text-xs">
-    <Button size="sm" disabled={!current || pending || previous == null} onClick={() => previous != null && move(previous)}>{tx('playground:previousPage')}</Button>
+    <Button variant="ghost" size="sm" disabled={!current || pending || previous == null} onClick={() => previous != null && move(previous)}>{tx('playground:previousPage')}</Button>
     <span role="status">{pending ? tx('artifacts:changes.loading') : `${summary.offset + 1}–${summary.offset + summary.files.length} / ${summary.total}`}</span>
-    <Button size="sm" disabled={!current || pending || next == null} onClick={() => next != null && move(next)}>{tx('playground:nextPage')}</Button>
+    <Button variant="ghost" size="sm" disabled={!current || pending || next == null} onClick={() => next != null && move(next)}>{tx('playground:nextPage')}</Button>
     {(failed || !current) && <span role="alert">{tx('artifacts:changes.missing')}</span>}
   </div>;
   return { summary, controls };

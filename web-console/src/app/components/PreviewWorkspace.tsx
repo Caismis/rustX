@@ -10,12 +10,12 @@ import { IconCloseFill14, IconFolderOpenOutline16, IconPanelLeftOutline16, IconQ
 import { FullscreenGlyph, ExitFullscreenGlyph } from './WorkbenchIcons';
 import { dockkitCss } from '../../presentation/dockkit/components/dockkitCss';
 import { SplitGlyph } from '../../presentation/dockkit/components/TabPanel';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 
 export function PreviewWorkspaceNotice({ snapshot, dismiss }: { snapshot: Pick<PreviewWorkspaceSnapshot, 'problem' | 'downloadError'>; dismiss: () => void }) {
  const tx = useTranslation();
  if (!snapshot.problem && !snapshot.downloadError) return null;
- return <div className="notice error" role="alert">{snapshot.problem ? tx(`artifacts:workspace.limit-${snapshot.problem}`) : tx(snapshot.downloadError === 'capacity' ? 'artifacts:workspace.download-capacity' : 'artifacts:workspace.download-failed')}<Button size="sm" onClick={dismiss}>{tx('common:app.dismiss-notice')}</Button></div>;
+ return <div className="notice error" role="alert">{snapshot.problem ? tx(`artifacts:workspace.limit-${snapshot.problem}`) : tx(snapshot.downloadError === 'capacity' ? 'artifacts:workspace.download-capacity' : 'artifacts:workspace.download-failed')}<Button variant="ghost" size="sm" onClick={dismiss}>{tx('common:app.dismiss-notice')}</Button></div>;
 }
 
 /** Reveal keyboard focus inside the bounded strip without scrolling ancestors. */
@@ -94,7 +94,7 @@ export function PreviewWorkspace({ owner, snapshot, active = true, focusRequest,
  event.preventDefault(); focusTab(tabs[next]);
  }}>
  {workspace.tabs.filter(tab => tab.pane === pane.id).map(tab => <div className={`${dockkitCss.tab} flex-none p-0 min-w-[min(80px,100cqi)] max-w-[min(170px,100cqi)] ${tab.id === pane.selected ? dockkitCss.tabActive : ''}`} key={tab.id} data-preview-occurrence={tab.id}>
- <button type="button" className={`${dockkitCss.tabTitle} h-full px-[10px] py-0 border-0 bg-transparent [color:inherit] cursor-pointer text-left [&_svg]:flex-none [&_span]:overflow-hidden [&_span]:whitespace-nowrap focus-visible:[outline:2px_solid_var(--dsw-alias-label-primary)] focus-visible:-outline-offset-2`} id={`preview-tab-${tab.id}`} data-preview-tab={tab.id} role="tab" aria-selected={tab.id === pane.selected} aria-controls={`preview-body-${tab.id}`} tabIndex={tab.id === pane.selected ? 0 : -1} title={tab.artifact.name} onClick={() => owner.selectTab(tab.id)}><FileTypeIcon path={tab.artifact.name} size={16}/><span>{tab.artifact.name}</span></button>
+ <button type="button" className={`${dockkitCss.tabTitle} h-full px-[10px] py-0 border-0 bg-transparent [color:inherit] cursor-pointer text-left [&_svg]:flex-none [&_span]:overflow-hidden [&_span]:whitespace-nowrap focus-visible:[outline:2px_solid_var(--foreground)] focus-visible:-outline-offset-2`} id={`preview-tab-${tab.id}`} data-preview-tab={tab.id} role="tab" aria-selected={tab.id === pane.selected} aria-controls={`preview-body-${tab.id}`} tabIndex={tab.id === pane.selected ? 0 : -1} title={tab.artifact.name} onClick={() => owner.selectTab(tab.id)}><FileTypeIcon path={tab.artifact.name} size={16}/><span>{tab.artifact.name}</span></button>
  <button type="button" className={dockkitCss.tabClose} aria-label={tx('artifacts:workspace.close-tab', { p0: tab.artifact.name })} title={tx('artifacts:workspace.close-tab', { p0: tab.artifact.name })} onClick={() => close(tab.id)}><span aria-hidden="true"><IconCloseFill14/></span></button>
  </div>)}
  </div>
@@ -152,7 +152,7 @@ function Divider({ width, ratio, commit, retireFocus }: { width: number; ratio: 
  // A changed coordinate system cancels the gesture rather than reinterpreting
  // its old pointer origin; teardown explicitly releases capture and RAF too.
  useLayoutEffect(() => { setDraft(undefined); return () => { retire(); }; }, [width]);
- return <div ref={element} className="absolute top-0 bottom-0 -left-[8px] w-[8px] cursor-col-resize touch-none bg-[var(--dsw-alias-border-l4)] z-[1] focus-visible:[outline:2px_solid_var(--dsw-alias-label-primary)] focus-visible:-outline-offset-2" role="separator" tabIndex={0} aria-label={tx('artifacts:workspace.resize')} aria-orientation="vertical" aria-valuemin={Math.round(bounds.min * 100)} aria-valuemax={Math.round(bounds.max * 100)} aria-valuenow={Math.round((draft ?? effective) * 100)}
+ return <div ref={element} className="absolute top-0 bottom-0 -left-[8px] w-[8px] cursor-col-resize touch-none bg-[var(--input)] z-[1] focus-visible:[outline:2px_solid_var(--foreground)] focus-visible:-outline-offset-2" role="separator" tabIndex={0} aria-label={tx('artifacts:workspace.resize')} aria-orientation="vertical" aria-valuemin={Math.round(bounds.min * 100)} aria-valuemax={Math.round(bounds.max * 100)} aria-valuenow={Math.round((draft ?? effective) * 100)}
  onPointerDown={event => { if (event.button !== 0 || gesture.current) return; event.preventDefault(); event.currentTarget.focus({ preventScroll: true }); event.currentTarget.setPointerCapture(event.pointerId); gesture.current = { pointer: event.pointerId, x: event.clientX, base: effective, latest: effective, target: event.currentTarget, group: event.currentTarget.parentElement!, previous: event.currentTarget.parentElement!.previousElementSibling as HTMLElement }; }}
  onPointerMove={event => { const active = gesture.current; if (!active || active.pointer !== event.pointerId) return; active.latest = clampSplit(active.base + (event.clientX - active.x) / (width - PREVIEW_POLICY.dividerWidth), width); active.frame ??= requestAnimationFrame(() => { active.frame = undefined; if (gesture.current === active) paint(active.latest); }); }}
  onPointerUp={event => { const active = gesture.current; if (!active || active.pointer !== event.pointerId) return; active.latest = clampSplit(active.base + (event.clientX - active.x) / (width - PREVIEW_POLICY.dividerWidth), width); finish(true); }}

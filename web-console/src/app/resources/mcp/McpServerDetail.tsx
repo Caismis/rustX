@@ -75,13 +75,13 @@ export function McpServerDetail({ source, scope, revision, focus, scopeControl, 
           <h4 className={`${mcpCss.sectionTitle} flex items-center gap-2`}><CatalogIcon icons={result?.server?.icons} />{tools ? tx('resources:mcp.tools-count', { count: tools.length }) : tx('resources:mcp.tools')}</h4>
           {tools && <div className={mcpCss.toolToolbar}>
             {tools.length > 0 && <CatalogSearch label={tx('resources:mcp.find-tools')} value={query} onChange={setQuery} />}
-            <Button size="coss-sm" variant="outline" onClick={() => list(true)}>{tx('resources:refresh')}</Button>
+            <Button size="sm" variant="outline" onClick={() => list(true)}>{tx('resources:refresh')}</Button>
           </div>}
         </div>
         {loading ? <p role="status" className={mcpCss.hintCls}>{tx('resources:mcp.tools-loading')}</p>
           : !tools ? <div className={mcpCss.toolFeedback}>
             {listing.status !== 'idle' && <p role="status" className={mcpCss.hintCls}>{tx('resources:mcp.tools-failed')}</p>}
-            <Button size="coss-sm" variant="outline" disabled={!catalog} onClick={() => list(listing.status !== 'idle')}>
+            <Button size="sm" variant="outline" disabled={!catalog} onClick={() => list(listing.status !== 'idle')}>
               {tx(listing.status === 'idle' ? 'resources:plugins.load-tools' : 'resources:mcp.tools-retry')}
             </Button>
           </div>

@@ -136,7 +136,7 @@ export function AgentEditor({
         </span>
       )}
       {unit.reviewNeeded && (
-        <Button size="coss-sm" variant="outline" disabled={!editable || busy} onClick={unit.review}>
+        <Button size="sm" variant="outline" disabled={!editable || busy} onClick={unit.review}>
           {tx('settings:bridge.use-reviewed-revision')}
         </Button>
       )}
@@ -144,7 +144,7 @@ export function AgentEditor({
         <Button
           type="button"
           variant="default"
-          size="coss-sm"
+          size="sm"
           aria-label={`${tx('settings:bridge.override')} ${formName} ${tx('settings:bridge.in-this-workspace')}`}
           disabled={!editable || busy}
           onClick={unit.override}

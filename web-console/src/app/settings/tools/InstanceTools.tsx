@@ -23,7 +23,7 @@ export function InstanceTools({ client, profile, directory }: { client: AppServe
   return <div className="grid gap-2">
     <Choice label={tx('settings:tools-page.session')} value={selected?.id ?? ''} onChange={setSession}
       options={[['', tx('settings:tools-page.select-session')], ...choices.map(view => [view.id, view.summary?.name || view.id] as const)]} />
-    {proof && <Button type="button" className="justify-self-start" size="coss-sm" variant="outline" onClick={() => refresh(value => value + 1)}>{tx('resources:refresh')}</Button>}
+    {proof && <Button type="button" className="justify-self-start" size="sm" variant="outline" onClick={() => refresh(value => value + 1)}>{tx('resources:refresh')}</Button>}
     {proof && <AttachedTools key={JSON.stringify([session, proof.generation, proof.target.attachment_id, profile, revision])}
       client={client} session={session} profile={profile} />}
   </div>;

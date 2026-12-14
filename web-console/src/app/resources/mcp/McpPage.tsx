@@ -32,7 +32,7 @@ export function McpActions({ disabled, onFocus }: { disabled: boolean; onFocus: 
   const tx = useTranslation();
   const [menu, setMenu] = useState(false);
   return <div className={mcpCss.actions}>
-    <Button variant="default" size="coss-sm" disabled={disabled} onClick={() => onFocus({kind:'mcp'})}
+    <Button variant="default" size="sm" disabled={disabled} onClick={() => onFocus({kind:'mcp'})}
       aria-label={`＋ ${tx('settings:mcp.new')}`}>
       <PlusIcon className="size-3.5" aria-hidden="true" />
       <span>{tx('settings:mcp.new')}</span>
@@ -121,7 +121,7 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
         else if (document.state === 'structured') onTransfer?.(scope, entry.name, document.revision, action === 'copy-scope' ? 'copy' : 'move');
       }} />}
     actions={entry.plugin ? <PluginProvenanceLink provenance={entry.plugin} open={openPlugin} /> : <>
-      <Button size="coss-sm" variant="outline" disabled={!probeAvailable || entry.valid === false || probeStates[entry.name] === 'checking'}
+      <Button size="sm" variant="outline" disabled={!probeAvailable || entry.valid === false || probeStates[entry.name] === 'checking'}
         aria-label={`${tx('settings:mcp.test-connection')} ${entry.name}`} onClick={() => testConnection?.(entry.name)}>{tx('settings:mcp.test-connection')}</Button>
       {onFocus && <Button size="icon-sm" variant="ghost" aria-label={`${tx('resources:mcp.permissions')} ${entry.name}`}
         onClick={() => onFocus({kind:'mcp', name:entry.name, mode:'permissions'})}><ShieldIcon className="size-3.5 text-muted-foreground" aria-hidden="true" /></Button>}
@@ -129,7 +129,7 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
 
   if (group && needle && !matches.length) return null;
   return <div data-mcp-page="">
-    {loadPlugins && <Button type="button" size="coss-sm" variant="outline" onClick={loadPlugins}>{tx('resources:plugins.mcp-more')}</Button>}
+    {loadPlugins && <Button type="button" size="sm" variant="outline" onClick={loadPlugins}>{tx('resources:plugins.mcp-more')}</Button>}
     {document.state !== 'structured' && <p className={catalogCss.banner} role="alert">{document.state === 'malformed' ? document.diagnostic : tx('settings:source.not-loaded')}</p>}
     <ResourceGroup label={group ?? tx('settings:mcp.installed')} count={matches.length} view={view}
       empty={<><p className="m-0">{tx(needle ? 'settings:catalog.no-results' : 'settings:mcp.empty')}</p><p className="m-0">{tx(needle ? 'settings:catalog.no-results-description' : 'settings:mcp.empty-help')}</p></>}>

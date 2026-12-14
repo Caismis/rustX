@@ -244,14 +244,14 @@ function Editor({ scope, focus, scopeControl, close, document }: EditorProps & {
           <JsonCodeEditor label={tx('settings:mcp.json')} value={json} allowEmpty={false} minHeight={280}
             error={error ? tx('settings:mcp.invalid-json',{error}) : ''} onChange={updateJson}/>
           <p className={mcpCss.hintCls}>{tx('settings:mcp.json-help')}</p>
-          {Object.keys(imports).length > 1 && <div className={mcpCss.actions}>{Object.entries(imports).map(([id,data]) => <Button key={id} variant="outline" size="coss-sm" disabled={reviewNeeded} onClick={() => importValue(id,data)}>{id}</Button>)}</div>}
+          {Object.keys(imports).length > 1 && <div className={mcpCss.actions}>{Object.entries(imports).map(([id,data]) => <Button key={id} variant="outline" size="sm" disabled={reviewNeeded} onClick={() => importValue(id,data)}>{id}</Button>)}</div>}
         </> : <fieldset className={mcpCss.formBody}>
           <McpFormFields key={formReset} value={value} change={unit.edit} invalidFields={invalidFields} validity={validity} disabled={duplicate || !unit.writable}
             identity={<label className={`${mcpCss.fieldLabel} ${mcpCss.topIdentity}`}>{tx('settings:mcp.name')}<Input className="text-[13px]" value={name} placeholder={tx('settings:mcp.name-placeholder')}
               disabled={!!focus.name || reviewNeeded} onChange={event => changeName(event.target.value.trim())}/></label>}/>
         </fieldset>}
-        {unit.override && <div className={mcpCss.notice}><p className={mcpCss.hintCls}>{tx('settings:mcp.inherited')}</p><Button type="button" variant="default" size="coss-sm" onClick={unit.override}>{tx('settings:bridge.override')}</Button></div>}
-        {reviewNeeded && <div className={mcpCss.notice}><p role="status" className={mcpCss.hintCls}>{tx(unit.committed && !unit.draft && !pendingImport && !jsonEdit ? 'settings:forms.committed-changed-elsewhere' : 'settings:mcp.review')}</p><Button variant="outline" size="coss-sm" onClick={review}>{tx('settings:bridge.use-reviewed-revision')}</Button></div>}
+        {unit.override && <div className={mcpCss.notice}><p className={mcpCss.hintCls}>{tx('settings:mcp.inherited')}</p><Button type="button" variant="default" size="sm" onClick={unit.override}>{tx('settings:bridge.override')}</Button></div>}
+        {reviewNeeded && <div className={mcpCss.notice}><p role="status" className={mcpCss.hintCls}>{tx(unit.committed && !unit.draft && !pendingImport && !jsonEdit ? 'settings:forms.committed-changed-elsewhere' : 'settings:mcp.review')}</p><Button variant="outline" size="sm" onClick={review}>{tx('settings:bridge.use-reviewed-revision')}</Button></div>}
         <UnitOutcomeNotice title={identityTitle} outcome={unit.outcome}/>
         {error && mode !== 'json' && <p role="alert" className={mcpCss.error}>{tx('settings:mcp.invalid-json',{error})}</p>}
       </fieldset>

@@ -11,7 +11,7 @@ import { AgentTranscript } from './AgentTranscript';
 import { ContextSeat } from './ContextSeat';
 import { CompactionCheckpoint } from './CompactionCheckpoint';
 import { useCompactionHistory } from './useCompactionHistory';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { sameWorkflowView, useWorkflowContent } from './useWorkflowContent';
 import { ConversationStats } from './UsageStats';
 import { TodoDock } from '../composer/TodoDock';
@@ -252,10 +252,10 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
   if (currentLedger) return present(currentLedger);
   if (sessionId && tracePreview) return wrapCanvas(<Trajectory key={sessionId} cache={tracePreview.cache} searchTrace={searchTrace} onSelect={id => client.selectTrace(sessionId, id)} onLoadDetail={id => { if (readingOwner.connected) void client.loadTraceDetail(sessionId, id); }} loadEarlier={() => void client.loadEarlierTrace(sessionId).catch(() => {})}/>);
   if (sessionId && mode === 'trajectory' && readingOwner.coldReadable && !view?.trace) return <ChatViewport latestLabel={tx('agent:agent-transcript.return-to-latest')}>
-    {readingOwner.loading && !waiting && <div className="h-[2px] w-full bg-[var(--dsw-alias-bg-skeleton)] animate-pending-reveal motion-reduce:animate-none" role="status" aria-label={tx('common:activity.loading')}/>}
+    {readingOwner.loading && !waiting && <div className="h-[2px] w-full bg-muted animate-pending-reveal motion-reduce:animate-none" role="status" aria-label={tx('common:activity.loading')}/>}
   </ChatViewport>;
   if (!view) return sessionId ? <ChatViewport latestLabel={tx('agent:agent-transcript.return-to-latest')}>
-    {readingOwner.loading && !waiting && <div className="h-[2px] w-full bg-[var(--dsw-alias-bg-skeleton)] animate-pending-reveal motion-reduce:animate-none" role="status" aria-label={tx('common:activity.loading')}/>}
+    {readingOwner.loading && !waiting && <div className="h-[2px] w-full bg-muted animate-pending-reveal motion-reduce:animate-none" role="status" aria-label={tx('common:activity.loading')}/>}
     <PendingMessage client={client} sessionId={sessionId}/>
   </ChatViewport> : null;
   return present(<JournalSourceProvider presentationOwner={presentationOwner} historical={view.readingPreview || !!view.history?.window} content={view.content} messages={view.messages} transcript={view.transcript} history={view.history?.page} source={readingPending ? undefined : view.readingPreview&&view.history?.page.source_cut?{client,sessionId:view.id,nodeId:view.nodeId,historyCut:view.history.page.source_cut,cut:()=>undefined,owned:ownsHistory}:view.target ? {client,target:view.target,cut:()=>client.getSnapshot().views[view.id]?.checkpoint?.read_cut,owned:ownsContent} : undefined}><ToolInspectionContext value={inspect}><ChatViewport chromeVisible={!scope?.selected} ref={viewport} key={view.id} resetKey={readingScope} memoryKey={scrollMemoryKey} latestLabel={tx('agent:agent-transcript.return-to-latest')}
@@ -284,9 +284,9 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
       </ExpressEventContext>
       {eventError?.owner === contentView && <p role="alert">{eventError.message}</p>}
       {(checkpoints.earlier || checkpoints.later || checkpoints.error) && <div data-compaction-history-navigation="">
-        {checkpoints.earlier && <Button onClick={checkpoints.earlier}>{tx('agent:context.earlier-summaries')}</Button>}
-        {checkpoints.later && <Button onClick={checkpoints.later}>{tx('agent:context.later-summaries')}</Button>}
-        {checkpoints.error && <p role="alert">{checkpoints.error} <Button onClick={checkpoints.retry}>{tx('agent:context.retry-summary')}</Button></p>}
+        {checkpoints.earlier && <Button variant="ghost" onClick={checkpoints.earlier}>{tx('agent:context.earlier-summaries')}</Button>}
+        {checkpoints.later && <Button variant="ghost" onClick={checkpoints.later}>{tx('agent:context.later-summaries')}</Button>}
+        {checkpoints.error && <p role="alert">{checkpoints.error} <Button variant="ghost" onClick={checkpoints.retry}>{tx('agent:context.retry-summary')}</Button></p>}
       </div>}
       {view.configurationObservation?.error && <div className="flex flex-col gap-[20px] pb-[16px] w-full max-w-[var(--dsh-chat-content-width)] mx-auto"><p role="alert">{view.configurationObservation.error}</p></div>}
 
@@ -347,7 +347,7 @@ export function ConversationTotals({ client, sessionId }: { client: AppServerCli
 }
 
 function ConversationSkeleton({ label, phase }: { label: string; phase?: string }) {
-  return <div className="grid gap-[0.7em] w-[min(100%,32rem)] py-[0.5em] animate-pending-reveal motion-reduce:[animation-timing-function:step-end] [&_span]:h-[0.75em] [&_span]:rounded-[0.25em] [&_span]:bg-[linear-gradient(100deg,transparent_30%,var(--dsw-alias-bg-skeleton)_50%,transparent_70%)_100%_0/240%_100%_var(--dsw-alias-bg-skeleton)] [&_span]:animate-pending-sweep motion-reduce:[&_span]:animate-none [&_span:nth-child(2)]:w-[86%] [&_span:last-child]:w-[57%]" role="status" aria-label={label} data-first-submission={phase}>
+  return <div className="grid gap-[0.7em] w-[min(100%,32rem)] py-[0.5em] animate-pending-reveal motion-reduce:[animation-timing-function:step-end] [&_span]:h-[0.75em] [&_span]:rounded-[0.25em] [&_span]:bg-[linear-gradient(100deg,transparent_30%,var(--muted)_50%,transparent_70%)_100%_0/240%_100%_var(--muted)] [&_span]:animate-pending-sweep motion-reduce:[&_span]:animate-none [&_span:nth-child(2)]:w-[86%] [&_span:last-child]:w-[57%]" role="status" aria-label={label} data-first-submission={phase}>
     <span aria-hidden="true"/><span aria-hidden="true"/><span aria-hidden="true"/>
   </div>;
 }

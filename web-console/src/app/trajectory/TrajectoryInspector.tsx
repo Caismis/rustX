@@ -10,7 +10,7 @@ import { useTraceContent, type ToolContent } from './useTraceContent';
 import { TraceFields } from './TraceFields';
 import { RequestInput } from './RequestInput';
 import { CompactionInspection } from './CompactionInspection';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { parseJson, isJsonNumber } from '../../presentation/primitives/json';
 import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
@@ -144,7 +144,7 @@ export function WorkflowNodeReadInspector({ node, error, onRetry, onClose }: { n
     </div>
     {error ? <div className={trajectoryCss.detailBody}>
       <DetailPending error={error} />
-      <Button onClick={onRetry}>{tx('interactions:interactions.retry-details')}</Button>
+      <Button variant="ghost" onClick={onRetry}>{tx('interactions:interactions.retry-details')}</Button>
     </div> : <div className={trajectoryCss.detailBody} role="status" aria-busy="true" aria-label={tx('trajectory:details.loading')} />}
   </>;
 }
@@ -912,7 +912,7 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
         return tools ? <ToolCatalog tools={tools} /> : <DetailPending error={detailError} />;
       }
       case 'diff': {
-        if (!detailReader && !requestDetail && predecessor?.availability === 'available' && !previousDomain) return <p role="status" className={trajectoryCss.noPayload}>{tx('trajectory:field.previous-not-loaded')}{onLoadEarlier && <Button onClick={onLoadEarlier}>{tx('trajectory:history.load-earlier')}</Button>}</p>;
+        if (!detailReader && !requestDetail && predecessor?.availability === 'available' && !previousDomain) return <p role="status" className={trajectoryCss.noPayload}>{tx('trajectory:field.previous-not-loaded')}{onLoadEarlier && <Button variant="ghost" onClick={onLoadEarlier}>{tx('trajectory:history.load-earlier')}</Button>}</p>;
         const current = resolved?.request?.effective_system_prompt ?? requestDetail?.effective_system_prompt;
         return current ? <SystemPromptDiff promptChanged={record.request?.system_prompt.state === 'changed'} toolsChanged={record.request?.tool_catalog === 'changed'} tools={resolved?.request?.tools ?? requestDetail?.tools} previousTools={resolved?.request?.previous_tools} detail={{ predecessor: requestDetail?.predecessor ?? record.request?.predecessor ?? { availability: 'not_applicable' }, effective_system_prompt: current, previous_system_prompt: resolved?.request?.previous_system_prompt ?? requestDetail?.previous_system_prompt }} />
           : <DetailPending error={detailError} />;
@@ -941,7 +941,7 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
   return <>
     <div className={trajectoryCss.detailsHeader}>
       <div className={trajectoryCss.detailsTitle}>{title}</div>
-      {onOpenWorkflowCanvas && <Button size="sm" onClick={event => onOpenWorkflowCanvas(event.currentTarget)}>{tx('workflows:run-canvas.open')}</Button>}
+      {onOpenWorkflowCanvas && <Button variant="ghost" size="sm" onClick={event => onOpenWorkflowCanvas(event.currentTarget)}>{tx('workflows:run-canvas.open')}</Button>}
       <button type="button" className={trajectoryCss.close} aria-label={tx('trajectory:details.close')} onClick={onClose}><span aria-hidden="true">×</span></button>
     </div>
     <div className={trajectoryCss.detailTabs} role="tablist" aria-label={tx('trajectory:details.event')}>

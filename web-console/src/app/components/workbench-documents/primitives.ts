@@ -1,4 +1,4 @@
-export { Button } from '../../../presentation/primitives/Button';
+export { Button } from '@/components/ui/button';
 export { Tooltip } from '../../../presentation/primitives/Tooltip';
 export { IconWarningOutline16 as IconWarningTriangleOutlineRegular } from '../../../presentation/primitives/icons';
 

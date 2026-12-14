@@ -260,7 +260,7 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
                 {/* Connection is client-owned global configuration: it never
                     waits for a source read, unlike every unit editor. */}
                 {connectionReachable && <SettingsGroup title={tx('settings:connection-settings.connection')}>
-                  <div><Button variant="outline" size="coss-sm" onClick={() => onFocus(connectionFocus)}>{tx('settings:connection-settings.connection')}</Button></div>
+                  <div><Button variant="outline" size="sm" onClick={() => onFocus(connectionFocus)}>{tx('settings:connection-settings.connection')}</Button></div>
                 </SettingsGroup>}
                 {lifecycle === 'loading' || lifecycle === 'connecting'
                   ? <SettingsPageSkeleton bodyOnly lifecycle={lifecycle} label={tx(lifecycle === 'connecting' ? 'settings:copy.configuration-is-shown-once-the-app-server-connection-is-established' : 'settings:copy.reading-this-source-from-the-app-server-nothing-is-shown-until-native-answers')} />
@@ -288,7 +288,7 @@ function SourcePending({ lifecycle, retry }: { lifecycle: ReturnType<typeof sett
       : tx('settings:copy.reading-this-source-from-the-app-server-nothing-is-shown-until-native-answers');
   return <div className={settingsContentCss.pending} data-lifecycle={lifecycle} aria-busy={lifecycle === 'loading' || lifecycle === 'connecting'}>
     <p>{text}</p>
-    {retry && <Button variant="outline" size="coss-sm" onClick={retry}>{tx('common:session-configuration.retry')}</Button>}
+    {retry && <Button variant="outline" size="sm" onClick={retry}>{tx('common:session-configuration.retry')}</Button>}
   </div>;
 }
 

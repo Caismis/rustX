@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AppServerClient } from '../client/app-server';
 import { useTranslation } from '../locale/react';
 import { Modal } from '../presentation/primitives/Modal';
-import { Button } from '../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { workspaceBrowserCss } from '../presentation/workspace/workspaceBrowserCss';
 import { Input as TextInput } from '@/presentation/primitives/Input';
 
@@ -24,7 +24,7 @@ export function RenameSession({ client, id, title, close, finalFocus }: { client
     finally { pending.current = false; if (alive.current) setBusy(false); }
   };
   return <Modal open finalFocus={finalFocus} title={tx('workspace:rename.session')} closeLabel={tx('workspace:workspace-navigation.close-dialog')} onClose={dismiss}
-    footer={<><Button variant="outline" disabled={busy} onClick={dismiss}>{tx('workspace:cancel')}</Button><Button variant="primary" disabled={busy || !draft.trim()} onClick={() => void confirm()}>{tx('workspace:rename')}</Button></>}>
+    footer={<><Button variant="outline" disabled={busy} onClick={dismiss}>{tx('workspace:cancel')}</Button><Button variant="default" disabled={busy || !draft.trim()} onClick={() => void confirm()}>{tx('workspace:rename')}</Button></>}>
     <TextInput unstyled className={workspaceBrowserCss.renameInput} data-modal-autofocus="" aria-label={tx('workspace:field.sessionName')} value={draft} disabled={busy}
       onFocus={event => event.target.select()} onChange={event => { setDraft(event.target.value); setError(''); }}
       onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}

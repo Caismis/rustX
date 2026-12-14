@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from 'react';
 import { useTranslation } from '../../../locale/react';
 import { Modal } from '../../../presentation/primitives/Modal';
-import { Button } from '../../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 
 /** One navigation guard shared by every surface that can hold unsaved
  * drafts (Settings pages, the resource surface, detail editors). Each mounted
@@ -99,7 +99,7 @@ export function NavigationGuardProvider({ children }: { children: ReactNode }) {
       description={tx('settings:unsaved.description')} closeLabel={tx('settings:aria.cancel')}
       footer={<>
         <Button variant="outline" onClick={keepEditing}>{tx('settings:unsaved.cancel')}</Button>
-        <Button variant="primary" onClick={abandon}>{tx('settings:unsaved.confirm')}</Button>
+        <Button variant="default" onClick={abandon}>{tx('settings:unsaved.confirm')}</Button>
       </>} />
   </GuardContext.Provider>;
 }

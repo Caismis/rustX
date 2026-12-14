@@ -16,7 +16,7 @@
 }
 
 .folder:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline: var(--focus-width) solid var(--ring, var(--link));
   outline-offset: 1px;
 }
 
@@ -32,7 +32,7 @@
   flex: 1 1 0;
   min-width: 5em;
   overflow: hidden;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--muted-foreground);
   text-overflow: ellipsis;
 }
 

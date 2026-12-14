@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { SessionMessageVersion, SessionMessageVersionFamily } from '../../../../protocol/app-server/v91';
 import { useTranslation } from '../../locale/react';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { IconChevronLeftOutline14, IconChevronRightOutline14, IconEditOutline16 } from '../../presentation/primitives/icons';
 import { StateDot } from '../../presentation/primitives/StateDot';
 import { Tooltip } from '../../presentation/primitives/Tooltip';
@@ -71,7 +71,7 @@ export function MessageVersionPager({ family, onSwitch, disabled, compact }: {
  <VersionAction label={tx('agent:message-version.previous')} disabled={disabled || !previous} onClick={() => { if (previous) onSwitch(previous); }}>
  <IconChevronLeftOutline14 />
  </VersionAction>
- <span className="min-w-[3ch] [color:var(--dsw-alias-label-secondary)] [font-size:var(--dsh-content-font-size-secondary,13px)] tabular-nums text-center whitespace-nowrap" role="status">{tx('agent:message-version.position', { current: current_index + 1, total })}</span>
+ <span className="min-w-[3ch] text-muted-foreground [font-size:var(--dsh-content-font-size-secondary,13px)] tabular-nums text-center whitespace-nowrap" role="status">{tx('agent:message-version.position', { current: current_index + 1, total })}</span>
  <VersionAction label={tx('agent:message-version.next')} disabled={disabled || !next} onClick={() => { if (next) onSwitch(next); }}>
  <IconChevronRightOutline14 />
  </VersionAction>
@@ -116,14 +116,14 @@ export function UserMessageEditor({
  if (canRetry && !event.repeat) event.currentTarget.requestSubmit();
  }
  }}>
- <Textarea unstyled className="box-border w-full max-h-[45vh] min-h-[4em] px-[10px] py-[8px] resize-y [border:1px_solid_var(--dsw-alias-border-l3)] rounded-[var(--dsw-radius-sm)] bg-[var(--dsw-alias-bg-layer-1)] [color:var(--dsw-alias-label-primary)] [font-size:var(--dsh-content-font-size,14px)] leading-[1.5] focus-visible:[outline:2px_solid_var(--dsw-alias-button-info-fill)] focus-visible:outline-offset-2" aria-label={labels.input} value={editing.text}
+ <Textarea unstyled className="box-border w-full max-h-[45vh] min-h-[4em] px-[10px] py-[8px] resize-y [border:1px_solid_var(--input)] rounded-sm bg-card text-foreground [font-size:var(--dsh-content-font-size,14px)] leading-[1.5] focus-visible:[outline:2px_solid_var(--primary)] focus-visible:outline-offset-2" aria-label={labels.input} value={editing.text}
  rows={Math.max(3, editing.text.split('\n', 10).length)}
  disabled={unavailable} autoFocus onChange={event => editing.onText(event.target.value)} />
- <div className="flex flex-wrap justify-end gap-[8px] [&_button]:focus-visible:[outline:2px_solid_var(--dsw-alias-button-info-fill)] [&_button]:focus-visible:outline-offset-2">
+ <div className="flex flex-wrap justify-end gap-[8px] [&_button]:focus-visible:[outline:2px_solid_var(--primary)] [&_button]:focus-visible:outline-offset-2">
  <Button variant="outline" size="sm" disabled={unavailable} onClick={onCancel} aria-keyshortcuts="Escape">
  {labels.cancel}
  </Button>
- <Button type="submit" variant="primary" size="sm" disabled={!canRetry} aria-keyshortcuts="Control+Enter Meta+Enter">
+ <Button type="submit" variant="default" size="sm" disabled={!canRetry} aria-keyshortcuts="Control+Enter Meta+Enter">
  {busy ? labels.loading : labels.retry}
  </Button>
  </div>

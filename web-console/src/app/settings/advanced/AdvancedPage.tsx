@@ -67,7 +67,7 @@ export function AdvancedPage({
             label={tx('settings:connection-settings.connection')}
             description={tx('settings:connection-settings.connection-settings')}
             control={
-              <Button variant="outline" size="coss-sm" onClick={openConnection}>
+              <Button variant="outline" size="sm" onClick={openConnection}>
                 {tx('settings:connection-settings.connection')}
               </Button>
             }
@@ -89,7 +89,7 @@ export function AdvancedPage({
             presented={repairPresented}
           />
           <div>
-            <Button variant="outline" size="coss-sm" disabled={busy || !targetValid} onClick={() => actor.send({ type: 'RECONCILE' })}>
+            <Button variant="outline" size="sm" disabled={busy || !targetValid} onClick={() => actor.send({ type: 'RECONCILE' })}>
               {tx('settings:advanced-page.rescan-configuration-files')}
             </Button>
           </div>
@@ -209,7 +209,7 @@ function AdvancedEditors({ source, scope, document, revision }: {
             <div className="flex-1 min-w-[200px]">
               <TextField label={tx('settings:advanced-page.environment-variable-identity')} value={environment} change={setEnvironment} />
             </div>
-            <Button size="coss-sm" variant="outline" disabled={!environment} onClick={() => selectEnvironment(environment)}>
+            <Button size="sm" variant="outline" disabled={!environment} onClick={() => selectEnvironment(environment)}>
               {tx('settings:advanced-page.edit-environment-variable')}
             </Button>
           </div>
@@ -217,7 +217,7 @@ function AdvancedEditors({ source, scope, document, revision }: {
             <ul className="m-0 p-0 list-none flex flex-wrap gap-1.5">
               {reachableEnvironment(scope, document.environment, resolved?.environment).map(name => (
                 <li key={name}>
-                  <Button variant="secondary" size="coss-sm" onClick={() => selectEnvironment(name)}>{name}</Button>
+                  <Button variant="secondary" size="sm" onClick={() => selectEnvironment(name)}>{name}</Button>
                 </li>
               ))}
             </ul>

@@ -111,14 +111,14 @@ export function ToolsPage({ source, document, scope, revision, client, openExten
             <div className="flex-1 min-w-[200px]">
               <TextField label={tx('settings:tools-page.source-identity')} value={source_} change={setSource} />
             </div>
-            <Button size="coss-sm" variant="outline" disabled={!source_} onClick={() => { setAdded(current => [...current, `python:${source_}`]); setSource(''); }}>
+            <Button size="sm" variant="outline" disabled={!source_} onClick={() => { setAdded(current => [...current, `python:${source_}`]); setSource(''); }}>
               {tx('settings:tools-page.add-source-selection')}
             </Button>
           </div>
           {scopeNotice && <div className="pt-1 empty:hidden"><SettingsNotice text={scopeNotice} /></div>}
         </SettingsGroup>
       </WorkspaceFollowGlobal>
-      {openExtensions && <Button type="button" size="coss-sm" variant="outline" onClick={openExtensions}>{tx('settings:native-extensions.native-extensions')}</Button>}
+      {openExtensions && <Button type="button" size="sm" variant="outline" onClick={openExtensions}>{tx('settings:native-extensions.native-extensions')}</Button>}
       <EffectiveTools inspection={source.prospective_resources?.main} mode={source.prospective_approval_mode} />
       {client && <InstanceTools client={client} directory={source.target.kind === 'workspace' ? source.target.directory : undefined} />}
     </SettingsPageShell>

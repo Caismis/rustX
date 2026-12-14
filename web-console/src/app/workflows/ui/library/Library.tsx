@@ -102,13 +102,13 @@ export function WorkflowLibrary({ surface, authority }: { surface: WorkflowSurfa
   const onTransfer = transferAvailable ? startTransfer : undefined;
   const context = listing && !(showingWorkspace && !workspace) && <p className={catalogCss.context}>{scopeLabel}<span aria-hidden> · </span>{listing.files.length === 1 ? tx('workflows:library.count-one') : tx('workflows:library.count', { p0: listing.files.length })}</p>;
 
-  return <section className={catalogCss.library} aria-labelledby="workflows-title" data-coss-surface="">
+  return <section className={catalogCss.library} aria-labelledby="workflows-title">
     <header className={catalogCss.pageHead}>
       <div className="min-w-0">
         <h1 id="workflows-title" className={catalogCss.pageTitle}>{tx('workflows:library.title')}</h1>
         <p className={catalogCss.muted}>{tx('workflows:library.subtitle')}</p>
       </div>
-      <Button variant="default" size="coss-sm" disabled={!settled || !listing || (showingWorkspace && (!workspace || revoked))}
+      <Button variant="default" size="sm" disabled={!settled || !listing || (showingWorkspace && (!workspace || revoked))}
         onClick={() => library.send({ type: 'CONFIRM', kind: 'create' })}>
         <PlusIcon className="size-3.5" aria-hidden="true" />
         <span>{tx('workflows:library.new')}</span>
@@ -197,8 +197,8 @@ function WorkflowFiles({ library, state, scopeLabel, query, view, revoked, onTra
   };
 
   let body;
-  if (revoked || listFailure?.kind === 'unavailable') body = <div className={catalogCss.state} role="alert"><p className="m-0">{tx('workflows:library.unavailable')}</p><Button variant="outline" size="coss-sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button></div>;
-  else if (state.matches('failed') && listFailure) body = <div className={catalogCss.state} role="alert"><p className="m-0">{tx('workflows:library.read-failed', { p0: listFailure.kind === 'failed' ? listFailure.message : listFailure.kind })}</p><Button variant="outline" size="coss-sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button></div>;
+  if (revoked || listFailure?.kind === 'unavailable') body = <div className={catalogCss.state} role="alert"><p className="m-0">{tx('workflows:library.unavailable')}</p><Button variant="outline" size="sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button></div>;
+  else if (state.matches('failed') && listFailure) body = <div className={catalogCss.state} role="alert"><p className="m-0">{tx('workflows:library.read-failed', { p0: listFailure.kind === 'failed' ? listFailure.message : listFailure.kind })}</p><Button variant="outline" size="sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button></div>;
   else if (!listing) body = <CatalogListSkeleton label={tx('workflows:library.loading')} />;
   else if (listing.diagnostic) body = <p className={catalogCss.state} role="alert">{tx('workflows:library.directory-invalid', { p0: listing.diagnostic.reason })}</p>;
   else if (!files.length) body = <p className={catalogCss.state}>{query.trim() ? tx('workflows:library.empty-search') : tx('workflows:library.empty')}</p>;
@@ -234,7 +234,7 @@ function WorkflowFiles({ library, state, scopeLabel, query, view, revoked, onTra
           ? tx('workflows:library.operation-uncertain', { p0: operationName(operationFailure.operation) })
           : <FailureText failure={operationFailure.failure} operation={operationName(operationFailure.operation)} />}
       </span>
-      {!confirmation && <Button variant="outline" size="coss-sm" onClick={() => library.send({ type: 'DISMISS' })}>{tx('workflows:notice.dismiss')}</Button>}
+      {!confirmation && <Button variant="outline" size="sm" onClick={() => library.send({ type: 'DISMISS' })}>{tx('workflows:notice.dismiss')}</Button>}
     </div>}
     {body}
     {confirmation && <LibraryDialog key={confirmation.seq} confirmation={confirmation} scopeLabel={scopeLabel} library={library} />}

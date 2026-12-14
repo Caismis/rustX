@@ -81,7 +81,7 @@ export function ExtensionsPage({
       toolbar={
         <>
           {scopeControl}
-          <Button variant="outline" size="coss-sm" onClick={refresh} disabled={refreshing}>
+          <Button variant="outline" size="sm" onClick={refresh} disabled={refreshing}>
             {tx('settings:catalog.refresh')}
           </Button>
         </>

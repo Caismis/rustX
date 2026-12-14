@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@/components/ui/tabs';
 import { useTranslation } from '../../../../../../locale/react';
-import { Button } from '../../../../../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { JsonCodeEditor } from '../../../../../../presentation/primitives/JsonCodeEditor';
 import { Modal } from '../../../../../../presentation/primitives/Modal';
 import { IconCheckOutline16, IconCloseOutline16, IconCopyOutline16, IconListPenOutline16 } from '../../../../../../presentation/primitives/icons';
@@ -95,7 +95,7 @@ export function StructuredOutputDialog({ document: original, address, root, edit
     <div className={structuredOutputCss.footer}>
       <Button variant="outline" size="sm" disabled={saving} onClick={() => { setEditing(undefined); change(replaceSchema(address, emptySchema())); setJson(JSON.stringify(emptySchema(), null, 2)); }}>{tx('workflows:structured.clear')}</Button>
       <span className={structuredOutputCss.separator} /><Button variant="outline" size="sm" onClick={onClose}>{tx('workflows:dialog.cancel')}</Button>
-      <Button variant="primary" size="sm" disabled={saving} onClick={save}>{tx(saving ? 'workflows:structured.validating' : 'workflows:structured.save')}</Button>
+      <Button variant="default" size="sm" disabled={saving} onClick={save}>{tx(saving ? 'workflows:structured.validating' : 'workflows:structured.save')}</Button>
     </div>
     {importing && <JsonImporter onClose={() => setImporting(false)} onImport={schema => {
       change(replaceSchema(address, schema)); setJson(JSON.stringify(schema, null, 2)); setImporting(false);
@@ -113,7 +113,7 @@ function JsonImporter({ onClose, onImport }: { onClose: () => void; onImport: (s
     catch { setError(tx('workflows:structured.example-shape')); }
   };
   return <Modal open title={tx('workflows:structured.import-json')} closeLabel={tx('workflows:dialog.close')} onClose={onClose} className={structuredOutputCss.importDialog}
-    footer={<><Button variant="outline" size="sm" onClick={onClose}>{tx('workflows:dialog.cancel')}</Button><Button variant="primary" size="sm" onClick={submit}>{tx('workflows:structured.import')}</Button></>}>
+    footer={<><Button variant="outline" size="sm" onClick={onClose}>{tx('workflows:dialog.cancel')}</Button><Button variant="default" size="sm" onClick={submit}>{tx('workflows:structured.import')}</Button></>}>
     <p className={structuredOutputCss.importHint}>{tx('workflows:structured.import-hint')}</p>
     <JsonCodeEditor label="JSON" value={json} onChange={value => { setJson(value); setError(''); }} allowEmpty={false} error={error} placeholder={tx('workflows:structured.example-placeholder')} minHeight={220} />
   </Modal>;

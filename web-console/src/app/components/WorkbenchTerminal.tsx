@@ -12,7 +12,11 @@ export default function WorkbenchTerminal({ id, call }: { id: string; call: (req
   const [error, setError] = useState(''), [exited, setExited] = useState(false);
   useEffect(() => {
     const abort = new AbortController();
-    const terminal = new Terminal({ cursorBlink: true, scrollback: 3000, fontSize: 13, minimumContrastRatio: 4.5, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' });
+    // xterm measures its cell grid once per font option, so it starts on the
+    // fallback until the bundled code face is ready, then remeasures and refits.
+    const fontSize = 13, fontFamily = getComputedStyle(root.current!).getPropertyValue('--font-mono').trim(), face = `${fontSize}px ${fontFamily}`;
+    const fontReady = document.fonts.check(face);
+    const terminal = new Terminal({ cursorBlink: true, scrollback: 3000, fontSize, minimumContrastRatio: 4.5, fontFamily: fontReady ? fontFamily : 'monospace' });
     terminal.attachCustomKeyEventHandler(e => !(e.ctrlKey && !e.altKey && !e.metaKey && e.code === 'Backquote' || e.altKey && (e.metaKey || e.ctrlKey) && e.code === 'KeyP'));
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(root.current!);
     const palette = new TerminalTheme(terminal);
@@ -23,7 +27,9 @@ export default function WorkbenchTerminal({ id, call }: { id: string; call: (req
     const send = (request: WorkbenchRequest) => { input = input.then(async () => { if (!abort.signal.aborted && !inputFailed) await call(request, abort.signal); }).catch(report); };
     const data = terminal.onData(data => send({ kind: 'input', id, data }));
     const resize = terminal.onResize(({ cols, rows }) => send({ kind: 'resize', id, cols, rows }));
-    const observer = new ResizeObserver(() => { if (root.current?.clientWidth && root.current.clientHeight) fit.fit(); }); observer.observe(root.current!); fit.fit(); if (document.activeElement?.getAttribute('role') !== 'tab') terminal.focus();
+    const observer = new ResizeObserver(() => { if (root.current?.clientWidth && root.current.clientHeight) fit.fit(); }); observer.observe(root.current!); fit.fit();
+    if (!fontReady) document.fonts.load(face).then(() => { if (!abort.signal.aborted) { terminal.options.fontFamily = fontFamily; fit.fit(); } }, () => {});
+    if (document.activeElement?.getAttribute('role') !== 'tab') terminal.focus();
     void (async () => { let cursor = 0; try { while (!abort.signal.aborted) { const result = await call({ kind: 'poll', id, cursor }, abort.signal); if (abort.signal.aborted) break; if (result.reset) terminal.reset(); await new Promise<void>(resolve => terminal.write(result.output ?? '', resolve)); cursor = result.cursor!; if (result.exited) { terminal.options.disableStdin = true; setExited(true); break; } } } catch (cause) { report(cause); } })();
     return () => { abort.abort(); themeObserver.disconnect(); palette.dispose(); observer.disconnect(); data.dispose(); resize.dispose(); terminal.dispose(); };
   }, [id, call]);

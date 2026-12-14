@@ -148,7 +148,7 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
           hasModels={selectedModels.length > 0}/>
       </SettingsGroup>
       <SettingsGroup title={tx('settings:models.list')}
-        action={<Button size="coss-sm" variant="outline" title={!selectedProvider ? tx('settings:models.save-provider-first') : undefined}
+        action={<Button size="sm" variant="outline" title={!selectedProvider ? tx('settings:models.save-provider-first') : undefined}
           disabled={!selectedProvider} onClick={() => setAdding('model')}>{tx('settings:models.add-model')}</Button>}>
         {selectedModels.length ? <div role="list" className={modelsCss.modelList}>
           {selectedModels.map(entry => <ModelRow key={entry.id} entry={entry} revision={revision} providerHidden={!selectedProvider || !!selectedProvider.hidden} canProbe={!!selectedProvider} probe={probe}
@@ -174,7 +174,7 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
           </UnitForm>
         </SettingsGroup>
         <SettingsGroup plain title={tx('settings:models.custom-providers')}
-          action={<Button size="coss-sm" variant="outline" onClick={() => setAdding('provider')}>{tx('settings:models.add-provider')}</Button>}>
+          action={<Button size="sm" variant="outline" onClick={() => setAdding('provider')}>{tx('settings:models.add-provider')}</Button>}>
           <Search label={tx('settings:models-page.find-a-provider')} value={query} onChange={setQuery} placeholder={tx('settings:models.search')} />
           {navigation.length > 0 ? (
             <div className={modelsCss.providerList}>
@@ -317,7 +317,7 @@ function ModelDialog({ source, scope, revision, id, provider, suggestDeepSeek, o
       </Button>
     </div>
     {!!suggestions.length && <div role="group" className={modelsCss.templates} aria-label={tx('settings:models.model-suggestions')}>
-      {suggestions.map(modelId => <Button key={modelId} size="coss-sm" variant={unit.displayed.id === modelId ? 'secondary' : 'outline'} disabled={unit.busy || !unit.writable}
+      {suggestions.map(modelId => <Button key={modelId} size="sm" variant={unit.displayed.id === modelId ? 'secondary' : 'outline'} disabled={unit.busy || !unit.writable}
         aria-pressed={unit.displayed.id === modelId} onClick={() => unit.edit({
           ...unit.displayed, id: modelId, context_window: '1000000',
           capabilities: { ...unit.displayed.capabilities, input_modalities: modelId === 'deepseek-flash' ? ['text', 'image'] : ['text'] },

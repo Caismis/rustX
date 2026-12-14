@@ -159,10 +159,10 @@ export function Strings<T>({ form, name, label }: { form: TypedUnitForm<T>; name
       {value.map((entry, index) => <div className={settingsContentCss.names} key={index}>
         <Input aria-label={tx('settings:extension-detail.value-value', { p0: label, p1: index + 1 })} value={entry}
           onChange={event => field.handleChange(value.map((item, at) => at === index ? event.target.value : item) as never)} />
-        <Button variant="outline" size="coss-sm" aria-label={tx('settings:controls.remove-value-value', { p0: label, p1: index + 1 })} onClick={() => field.removeValue(index)}>{tx('settings:controls.remove')}{' '}</Button>
+        <Button variant="outline" size="sm" aria-label={tx('settings:controls.remove-value-value', { p0: label, p1: index + 1 })} onClick={() => field.removeValue(index)}>{tx('settings:controls.remove')}{' '}</Button>
       </div>)}
       <div>
-        <Button variant="outline" size="coss-sm" onClick={() => field.pushValue('' as never)}>{tx('settings:extensions-page.add')}{' '}{label}</Button>
+        <Button variant="outline" size="sm" onClick={() => field.pushValue('' as never)}>{tx('settings:extensions-page.add')}{' '}{label}</Button>
       </div>
       {!value.length && <p className={settingsContentCss.hintCls}>{tx('settings:controls.empty-list-no-entries')}</p>}
     </fieldset>;
@@ -193,14 +193,14 @@ export function EntryRows({ label, value, change, secret = false }: {
         <label className={fieldLabel}>{entry}<Input type={secret ? 'password' : 'text'} autoComplete={secret ? 'new-password' : undefined} value={current}
           onChange={event => change({ ...value, [entry]: event.target.value })} /></label>
       </div>
-      <Button variant="outline" size="coss-sm" onClick={() => { const next = { ...value }; delete next[entry]; change(next); }}>{tx('settings:controls.remove')}{' '}{entry}</Button>
+      <Button variant="outline" size="sm" onClick={() => { const next = { ...value }; delete next[entry]; change(next); }}>{tx('settings:controls.remove')}{' '}{entry}</Button>
     </div>)}
     <div className="flex flex-wrap items-end gap-2">
       <div className="flex flex-col gap-1.5 flex-1 min-w-[160px]">
         <label htmlFor={id} className="text-[13px] font-medium text-foreground">{label} {tx('settings:fields.name')}</label>
         <Input id={id} value={key} aria-invalid={duplicate || undefined} onChange={event => setKey(event.target.value)} />
       </div>
-      <Button variant="outline" size="coss-sm" disabled={!key || duplicate} onClick={() => { change({ ...value, [key]: '' }); setKey(''); }}>{tx('settings:extensions-page.add')}{' '}{label}</Button>
+      <Button variant="outline" size="sm" disabled={!key || duplicate} onClick={() => { change({ ...value, [key]: '' }); setKey(''); }}>{tx('settings:extensions-page.add')}{' '}{label}</Button>
     </div>
     <SettingsNotice text={duplicate ? `${key} ${tx('settings:fields.is-already-listed')}` : undefined}/>
   </fieldset>;

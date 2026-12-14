@@ -14,7 +14,7 @@ import type { QuestionSpecification, QuestionnaireSubmission } from '../../../..
 import { finiteNumberFromWire } from '../../../../protocol/app-server/number';
 import { emptyDraft, submission, QuestionnaireValidationError, type QuestionDraft } from '../../bindings/questionnaire';
 import { message } from '../../locale/translation';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';
 import { IconCheckOutline14, IconChevronDownOutline14, IconChevronLeftOutline14, IconChevronRightOutline14, IconChevronUpOutline14, IconCloseOutline16, IconEditOutline16 } from '../../presentation/primitives/icons';
 import { questionCss } from '../../presentation/agent/questionCss';
@@ -177,8 +177,8 @@ export function Questionnaire(props: QuestionnaireProps) {
               </div>;
             })}
             {shape.type === 'boolean' ? <div className="row">
-              <Button variant={draft.boolean === true ? 'primary' : 'outline'} disabled={disabled} onClick={() => updateDraft(() => ({ ...emptyDraft(), boolean: true }))}>{tx('interactions:questionnaire.true')}</Button>
-              <Button variant={draft.boolean === false ? 'primary' : 'outline'} disabled={disabled} onClick={() => updateDraft(() => ({ ...emptyDraft(), boolean: false }))}>{tx('interactions:questionnaire.false')}</Button>
+              <Button variant={draft.boolean === true ? 'default' : 'outline'} disabled={disabled} onClick={() => updateDraft(() => ({ ...emptyDraft(), boolean: true }))}>{tx('interactions:questionnaire.true')}</Button>
+              <Button variant={draft.boolean === false ? 'default' : 'outline'} disabled={disabled} onClick={() => updateDraft(() => ({ ...emptyDraft(), boolean: false }))}>{tx('interactions:questionnaire.false')}</Button>
             </div> : hasOptions ? shape.allow_custom && (record === undefined || draft.text !== '') && <div className={clsx(questionCss.customRow, draft.text !== '' && questionCss.customRowActive)}>
               {multi ? <span className={clsx(questionCss.checkbox, draft.text !== '' && questionCss.checkboxChecked)} aria-hidden>{draft.text !== '' && <IconCheckOutline14 size={12} />}</span>
                 : <span className={questionCss.number} aria-hidden><IconEditOutline16 size={12}/></span>}
@@ -196,7 +196,7 @@ export function Questionnaire(props: QuestionnaireProps) {
           <div className={questionCss.feedback} role="status">{error}</div>
           {record === undefined && <div className={questionCss.footerActions}>
             {!form && <Button variant="outline" disabled={disabled} onClick={skip}>{tx('interactions:questionnaire.skip')}</Button>}
-            <Button variant="primary" disabled={disabled || !answered(draft)} onClick={continueFlow}>
+            <Button variant="default" disabled={disabled || !answered(draft)} onClick={continueFlow}>
               {submitting ? tx('interactions:questionnaire.submitting') : last ? tx('interactions:questionnaire.submit') : tx('interactions:questionnaire.next')}
             </Button>
           </div>}
