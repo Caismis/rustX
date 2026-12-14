@@ -250,21 +250,7 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
                     )
                     .into());
                 }
-                if let ProjectedMessage::User {
-                    kind: crate::model::projected::ProjectedUserKind::CompactionContext,
-                    source,
-                    ..
-                } = &derived.message
-                    && (*source != crate::message::types::UserSource::Runtime
-                        || !derived
-                            .transformations
-                            .contains(&crate::model::projected::SemanticTransformation::Summary))
-                {
-                    return Err(CheckpointError::from(
-                        "compaction context requires Runtime origin and Summary provenance",
-                    )
-                    .into());
-                }
+                let summary = is_compaction_summary(derived)?;
                 let mut replay = NativeReplay::new(&derived.message);
                 for source in &derived.sources {
                     if let Some(replay) = &mut replay {
@@ -278,13 +264,7 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
                 if let Some(replay) = replay {
                     replay.validate()?;
                 }
-                let selected = if matches!(
-                    &derived.message,
-                    ProjectedMessage::User {
-                        kind: crate::model::projected::ProjectedUserKind::CompactionContext,
-                        ..
-                    }
-                ) {
+                let selected = if summary {
                     DerivedModelMessage {
                         message: derived.message.clone(),
                         transformations: derived.transformations.clone(),
@@ -327,6 +307,27 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
     let calls = collect_calls(candidate, &messages, &call_owners).map_err(CheckpointError::from)?;
     let tools = pair_results(candidate, &messages, &calls).map_err(CheckpointError::from)?;
     Ok(CompiledCheckpoint { messages, tools })
+}
+
+fn is_compaction_summary(derived: &DerivedModelMessage) -> Result<bool, CheckpointError> {
+    let ProjectedMessage::User {
+        kind: crate::model::projected::ProjectedUserKind::CompactionContext,
+        source,
+        ..
+    } = &derived.message
+    else {
+        return Ok(false);
+    };
+    if *source != crate::message::types::UserSource::Runtime
+        || !derived
+            .transformations
+            .contains(&crate::model::projected::SemanticTransformation::Summary)
+    {
+        return Err(CheckpointError::from(
+            "compaction context requires Runtime origin and Summary provenance",
+        ));
+    }
+    Ok(true)
 }
 
 fn original<E: From<CheckpointError>>(
@@ -1016,7 +1017,7 @@ mod tests {
         else {
             unreachable!()
         };
-        assert!(summary.sources.is_empty());
+        assert_eq!(summary.sources, Vec::new());
         assert_eq!(summary.checkpoint_sources.len(), 1);
         assert_eq!(
             summary.checkpoint_sources[0].checkpoint_id,
