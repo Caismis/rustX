@@ -62,3 +62,21 @@ it('pages Code Mode results beyond block 32 and retains the oversized block view
   fireEvent.click(screen.getByText('↤'));
   await waitFor(() => expect(document.body.textContent).toContain('result-31'));
 });
+
+it('opens each large copy block without competing for the two content slots', async () => {
+  const {source,readContent} = fixture(false);
+  const delta = 'x'.repeat(131073);
+  const refs = [0,1,2].map(block_index => contentAdvance({attempt_id:'a',message_id:'msg',block_index,kind:'text',delta}).content_ref);
+  source.content = refs.map(content_ref => ({path:['state','arguments'],content_ref,deferred:true}));
+  source.messages[0]!.content = refs.map(() => ({type:'text' as const,text:''}));
+  readContent.mockImplementation(async (_target,_agent,ref,offset) => ({ content_ref:ref, offset, end_offset:65536, readable_end:delta.length, complete:false, next_offset:65536, data_base64:btoa(delta.slice(0,65536)) }));
+  render(<JournalSourceProvider source={source} messages={source.messages} content={source.content}><CopyMessage text="" messageId="msg"/></JournalSourceProvider>);
+  fireEvent.click(screen.getByRole('button'));
+  for (const [index,ref] of refs.entries()) {
+    if (index) fireEvent.click(await screen.findByText('↦'));
+    await waitFor(() => expect(readContent.mock.calls.map(call => call[2])).toEqual(refs.slice(0,index+1)));
+    expect(readContent.mock.calls[index]![2]).toEqual(ref);
+    await waitFor(() => expect(document.body.textContent).toContain('0–65536'));
+    expect(screen.queryByRole('alert')).toBeNull();
+  }
+});

@@ -4,6 +4,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import clsx from 'clsx';
 import { ClockIcon, PlusIcon, RefreshCwIcon, SearchIcon, XIcon } from 'lucide-react';
 import type { AppServerClient } from '../../client/app-server';
+import { useReadSnapshot } from '../useReadSnapshot';
 import { useLocale } from '../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -57,18 +58,14 @@ export function TaskManagerPage({ client, sessionId, openSession }: { client: Ap
   useEffect(() => { document.title = t('title') + ' — rustX'; return () => { document.title = 'rustX'; }; }, [locale]);
   const search = query.trim().toLocaleLowerCase();
   const remote = !!search && connected && records.some(row => row.prompt_ref);
-  const [matches, setMatches] = useState<{ search: string; records: typeof records; revisions?: Map<string, string> }>();
-  useEffect(() => {
-    if (!remote) return;
-    let active = true;
+  const result = useReadSnapshot<{ revisions?: Map<string, string> }>((signal, publish) => {
     const timer = setTimeout(() => {
-      void model.catalog(() => active, search).then(page => {
-        if (active && page) setMatches({ search, records, revisions: new Map([...page].map(([id, row]) => [id, row.revision])) });
-      }, () => { if (active) setMatches({ search, records }); });
+      void model.catalog(() => !signal.aborted, search).then(page => {
+        if (page) publish({ revisions: new Map([...page].map(([id, row]) => [id, row.revision])) });
+      }, () => publish({}));
     }, 200);
-    return () => { clearTimeout(timer); active = false; };
-  }, [model, records, remote, search]);
-  const result = remote && matches?.search === search && matches.records === records ? matches : undefined;
+    signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  }, [model, records, remote, search], remote);
   const loading = catalogLoading || (remote && !result);
   const issue = catalogIssue || (result && !result.revisions);
   const rows = records.filter(row => (filter === 'all' || row.status === filter)

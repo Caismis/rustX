@@ -751,7 +751,7 @@
         "Cordis/plugin slots"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "0087204cc55c80e2fe44e22681f8990a0d98abe3903ebdb7c89416534be521b7"
+      "local_sha256": "d8f8c1fe538cd8420fd5d412ce67e978b37461187362b4d40473b9525b45191c"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/StatsPills.tsx",
@@ -2274,6 +2274,7 @@
       "retained_dependencies": [
         "../../client/app-server",
         "../../locale/react",
+        "../useReadSnapshot",
         "./TaskCreateDialog",
         "./TaskDetail",
         "./TimingEditor",
@@ -2298,7 +2299,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "91375fabfa06db2b8aac4a2a8dd38097e316e996da37bf3f696a6c18a17d6cc0"
+      "local_sha256": "28c03f881c6f6a137dca76f26d64ecd3c26dd72b61a2f516a372f0dd4bc7b437"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2311,6 +2312,7 @@
       "retained_dependencies": [
         "../../../../protocol/app-server/v91",
         "../../locale/react",
+        "../useReadSnapshot",
         "./TimingEditor",
         "./copy",
         "./editor",
@@ -2327,7 +2329,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "33ad591d3f559d52d37e36e21e49cacf3b561e3c48dcfc12fcc602c47a6894c7"
+      "local_sha256": "7a342a8b6a4492a5687e46c6874b35c0238e3035b569058651b7030374f96f88"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",

@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Harness rule layout adapted to native task mutations; see PROVENANCE.md. */
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useState, useSyncExternalStore } from 'react';
 import type { ScheduleValue } from '../../../../protocol/app-server/v91';
+import { useReadSnapshot } from '../useReadSnapshot';
 import { useLocale } from '../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -25,19 +26,14 @@ export function TaskRule(props: RuleProps) {
 
 function FrozenRule(props: RuleProps) {
   const { model, record } = props, t = useTaskCopy();
-  const [prompt, setPrompt] = useState<string | null>();
-  useEffect(() => {
-    if (prompt !== undefined) return;
-    let active = true;
-    void model.prompt(record, () => active).then(text => {
-      if (active) setPrompt(text);
-    }, () => { if (active) setPrompt(null); });
-    return () => { active = false; };
-  }, [model, record, prompt]);
+  const [attempt, retry] = useState(0);
+  const prompt = useReadSnapshot<string | null>((signal, publish) => {
+    void model.prompt(record, () => !signal.aborted).then(publish, () => publish(null));
+  }, [model, attempt]);
   if (prompt === undefined) return <p role="status">{t('list.loading')}</p>;
   if (prompt === null) return <div role="alert" className={taskManagerCss.notice}>
     {t('list.error')}
-    <Button variant="outline" size="sm" onClick={() => { void model.refresh(); setPrompt(undefined); }}>{t('action.retry')}</Button>
+    <Button variant="outline" size="sm" onClick={() => { void model.refresh(); retry(value => value + 1); }}>{t('action.retry')}</Button>
   </div>;
   return <RuleEditor {...props} record={{ ...record, prompt }}/>;
 }

@@ -27,7 +27,8 @@ export function CopyMessage({ text, messageId, includeRefusals = false }: { text
   const { source, read } = useContentSource(), latest = useRef(source); latest.current = source;
   const mounted = useRef(true); useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
-  const [preview, show] = useState<{ parts: (string | PagedOriginal)[]; current: () => boolean }>();
+  const [preview, show] = useState<{ parts: (string | PagedOriginal)[]; index: number; current: () => boolean }>();
+  const part = preview?.parts[preview.index];
   const label = status === 'idle' ? tx('agent:copy.copy') : status === 'copied' ? tx('agent:copy.copied') : tx('agent:copy.copy-failed');
   useEffect(() => {
     if (status === 'idle') return;
@@ -55,7 +56,7 @@ export function CopyMessage({ text, messageId, includeRefusals = false }: { text
               : await readContentText(cache, ref, current));
           }
           if (bytes > STRUCTURED_BYTES) {
-            if (current()) show({ parts, current });
+            if (current()) show({ parts, index: 0, current });
             return;
           }
           value = parts.join('');
@@ -66,7 +67,12 @@ export function CopyMessage({ text, messageId, includeRefusals = false }: { text
   }}>{status === 'copied' ? <IconCheckOutline16/> : <IconCopyOutline16/>}</button></Tooltip>
     {preview?.current() && <Drawer open onOpenChange={open => { if (!open) show(undefined); }}>
       <DrawerPopup aria-label={label} className="overflow-auto whitespace-pre-wrap break-words">
-        {preview.parts.map((part, index) => typeof part === 'string' ? part : <OriginalViewer key={index} source={part} owned={preview.current}/>)}
+        {preview.parts.length > 1 && <nav>
+          <button type="button" disabled={!preview.index} onClick={() => show({ ...preview, index: preview.index - 1 })}>↤</button>
+          {preview.index + 1} / {preview.parts.length}
+          <button type="button" disabled={preview.index + 1 === preview.parts.length} onClick={() => show({ ...preview, index: preview.index + 1 })}>↦</button>
+        </nav>}
+        {part instanceof PagedOriginal ? <OriginalViewer key={preview.index} source={part} owned={preview.current}/> : part}
       </DrawerPopup>
     </Drawer>}</>;
 }
