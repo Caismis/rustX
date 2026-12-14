@@ -112,11 +112,10 @@ impl AppServerConnection {
                 connection.observe_repair_workspace(&settings.cwd);
                 let result = async {
                     let dynamic_tools = connection.resolve_tools(dynamic_tools).await?;
+                    let settings = connection
+                        .initial_settings(settings, input_references)
+                        .await?;
                     drop(connection);
-                    let settings = manager
-                        .resolve_session_input_references(settings, input_references)
-                        .await
-                        .map_err(super::super::rpc_error::session_input_error)?;
                     let result = manager
                         .create_session_submitted(settings, dynamic_tools, receipt)
                         .await

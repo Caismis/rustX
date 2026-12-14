@@ -15,6 +15,7 @@ mod hosted;
 pub(super) use environment::error as environment_error;
 mod history;
 mod notifications;
+mod resource_upload;
 mod runtime;
 mod schedule;
 mod submission;
@@ -195,6 +196,7 @@ pub struct AppServerConnection {
     /// This connection's in-flight delivery requests, by exact request id.
     deliveries: Arc<super::delivery_access::Operations>,
     associations: Arc<super::admission::Associations>,
+    resource_upload: Arc<Mutex<resource_upload::Slot>>,
     workflow_documents: Arc<super::workflow_documents::WorkflowDocuments>,
     pub(super) service_events: Arc<super::service_events::Events>,
     commands: Arc<super::command::Commands>,
@@ -367,6 +369,7 @@ impl AppServerConnection {
             schedule_changes,
             ownership_invalidations_delivered: Arc::new(Mutex::new(delivered)),
             sessions,
+            resource_upload: Arc::default(),
             workflow_documents: Arc::new(
                 super::workflow_documents::WorkflowDocuments::for_manager(host.manager().clone()),
             ),
@@ -527,6 +530,7 @@ impl AppServerConnection {
         }
         self.close_environment();
         self.hosted.lock().expect("Hosted staging lock").take();
+        *self.resource_upload.lock().expect("resource upload") = resource_upload::Slot::Closed;
         self.workflow_documents.clear();
         self.associations.close();
         self.changed.notify_one();
@@ -1075,6 +1079,7 @@ impl AppServerConnection {
                 | Method::WorkflowCheckReportRead { .. }
                 | Method::WorkflowCheckReportRelease { .. }
                 | Method::SettingsRead { .. }
+                | Method::ResourceUpload(_)
                 | Method::SessionInputsWrite { .. }
                 | Method::SettingsValueRead { .. }
                 | Method::SessionApplicationValueRead { .. }

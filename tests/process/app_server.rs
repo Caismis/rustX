@@ -8363,6 +8363,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
             &driver,
             82,
             Method::SessionInputsWrite {
+                resource_upload: None,
                 plugin_edit: None,
                 session_id: session.clone(),
                 expected_revision: projection.revision,

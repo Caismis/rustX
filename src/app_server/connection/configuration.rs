@@ -958,13 +958,27 @@ impl AppServerConnection {
                     diagnostics: Vec::new(),
                 })
             }
+            Method::ResourceUpload(action) => self.resource_upload(action).await,
             Method::SessionInputsWrite {
+                resource_upload,
                 session_id,
                 expected_revision,
                 session_config,
                 session_resources,
                 plugin_edit,
             } => {
+                let session_resources = if let Some(id) = resource_upload {
+                    if session_resources.is_some() || plugin_edit.is_some() {
+                        return Err(domain(ErrorData::SessionInputInvalid));
+                    }
+                    Some(
+                        crate::local_runtime::session_inputs::SessionInputChange::Replace(
+                            self.take_resources(id).await?,
+                        ),
+                    )
+                } else {
+                    session_resources
+                };
                 let revision = self
                     .host
                     .manager()

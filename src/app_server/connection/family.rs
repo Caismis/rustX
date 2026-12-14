@@ -205,6 +205,7 @@ impl Family<'_> {
             | Method::WorkflowCheck { .. }
             | Method::WorkflowAnalyze { .. }
             | Method::SettingsRead { .. }
+            | Method::ResourceUpload(_)
             | Method::SessionInputsWrite { .. }
             | Method::SettingsValueRead { .. }
             | Method::ConfigurationReconcile { .. }

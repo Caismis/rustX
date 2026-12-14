@@ -147,6 +147,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("edit-session-inputs".into()),
             call: Method::SessionInputsWrite {
+                resource_upload: None,
                 plugin_edit: None,
                 session_id: target.session_id.clone(),
                 expected_revision: 2,
@@ -1881,6 +1882,7 @@ fn environment_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
             force: true,
         }),
         Method::SessionInputsWrite {
+            resource_upload: None,
             session_id: crate::local_runtime::session::SessionId::new(
                 "ses_00000000-0000-7000-8000-000000000001",
             ),

@@ -264,10 +264,7 @@ impl AppServerConnection {
                         })?
                         .path;
                 }
-                let settings = manager
-                    .resolve_session_input_references(settings, input_references)
-                    .await
-                    .map_err(super::super::rpc_error::session_input_error)?;
+                let settings = self.initial_settings(settings, input_references).await?;
                 let dynamic_tools = self.resolve_tools(dynamic_tools).await?;
                 let result = manager
                     .create_thread(settings, dynamic_tools)

@@ -134,6 +134,9 @@ pub struct SessionInputReference {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct SessionInputReferences {
+    /// Consume a connection-owned upload instead of inline or saved resources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_upload: Option<String>,
     /// Source of the initial Session config.
     pub session_config: Option<SessionInputReference>,
     /// Source of the initial Session resource declarations.

@@ -138,6 +138,29 @@ impl Default for DynamicTools {
     }
 }
 
+/// A connection holds one upload. It expires after 60 seconds of inactivity.
+/// Creation or replacement consumes the ID once, including on validation failure.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ResourceUpload {
+    /// Declare the exact UTF-8 JSON length and lowercase SHA-256 digest.
+    Begin {
+        #[schemars(range(min = 1, max = 9_007_199_254_740_991_u64))]
+        byte_length: u64,
+        sha256: String,
+    },
+    /// Append up to 65536 UTF-8 bytes at the next byte offset.
+    Chunk {
+        upload_id: String,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        offset: u64,
+        data: String,
+    },
+    Cancel {
+        upload_id: String,
+    },
+}
+
 /// A single public method space, with no nested Runtime Client envelope.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
@@ -1360,9 +1383,15 @@ pub enum Method {
     },
     #[serde(rename = "session/settings")]
     SettingsRead { session_id: SessionId },
+    /// Stage UTF-8 JSON for one SessionResources value on this connection.
+    #[serde(rename = "session/resourcesUpload")]
+    ResourceUpload(ResourceUpload),
     /// Save a validated Session candidate at the current settings revision.
     #[serde(rename = "session/inputsWrite")]
     SessionInputsWrite {
+        /// Consume a staged resource set in place of session_resources.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resource_upload: Option<String>,
         session_id: SessionId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plugin_edit: Option<crate::local_runtime::session_inputs::SessionPluginEdit>,
@@ -1589,6 +1618,7 @@ impl Method {
             | Self::TurnCancel { .. }
             | Self::SourcesWrite { .. }
             | Self::PluginRefresh(_)
+            | Self::ResourceUpload(_)
             | Self::SessionInputsWrite { .. }
             | Self::ConfigurationReconcile { .. } => true,
         }
@@ -2262,6 +2292,9 @@ pub enum MethodResult {
     },
     Settings {
         projection: crate::local_runtime::configuration::observation::BoundedSessionSettings,
+    },
+    ResourceUploadAccepted {
+        upload_id: String,
     },
     SessionInputsWritten {
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
