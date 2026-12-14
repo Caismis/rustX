@@ -1527,8 +1527,10 @@ impl TranscriptRowProof {
 #[path = "observation_source_read_tests.rs"]
 mod source_read_tests;
 
+#[cfg(any(test, feature = "test-hooks"))]
 mod publication_header;
 
+#[cfg(any(test, feature = "test-hooks"))]
 pub use index::{PublicationHeader, message_header_bytes};
 pub use store::response_identity_fields;
 

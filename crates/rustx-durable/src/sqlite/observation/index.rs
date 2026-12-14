@@ -157,6 +157,10 @@ pub fn tool_call_count(message: &MessageBlock) -> u64 {
     }
 }
 
+#[cfg(not(any(test, feature = "test-hooks")))]
+pub type PublicationHeader = ();
+
+#[cfg(any(test, feature = "test-hooks"))]
 /// A single publication's finite pre-trim draft. It never outlives the
 /// canonical transaction and is admitted only without custom SQL triggers.
 /// Keep the pre-trim value: shorter final raw bindings can restore a display
@@ -169,6 +173,7 @@ pub struct PublicationHeader {
 
 struct CapturedMessageHeader {
     header: MessageHeader,
+    #[cfg(any(test, feature = "test-hooks"))]
     captured_bindings: usize,
     inline: bool,
     bytes: Option<Vec<u8>>,
@@ -192,6 +197,7 @@ pub fn index_message_capture(
     let conversation = identity(connection)?;
     let CapturedMessageHeader {
         mut header,
+        #[cfg(any(test, feature = "test-hooks"))]
         captured_bindings,
         bytes,
         inline: _,
@@ -202,50 +208,55 @@ pub fn index_message_capture(
         position,
         transcript_cursor,
     )?;
-    let (bytes, prepared) = if retain_publication {
-        if let Some(bytes) = bytes {
-            ensure_message_header_renderable(&header)?;
-            // The common path moves its exact admitted draft.
-            (
-                bytes,
-                Some(PublicationHeader {
-                    header,
-                    captured_bindings,
-                }),
-            )
-        } else {
-            // Only a head that needs trimming retains a bounded pre-trim copy.
-            // This private limit never narrows the public header admission.
-            let prepared = (rustx_types::observation::preflight::bounded_fit(&header, 128 * 1024)
-                == Some(true))
-            .then(|| PublicationHeader {
-                header: header.clone(),
-                captured_bindings,
-            });
-            (message_header_bytes(&mut header)?, prepared)
-        }
-    } else {
-        let original = if preserve_admission && header.transcript_cursor.is_some() {
-            let cursor = header.transcript_cursor.take();
-            let admitted = bounded_bytes(&header, HEADER_ENCODED_MAX).is_some();
-            header.transcript_cursor = cursor;
-            // The cursor used to be added after admission. Keep that display
-            // whenever the final JSON also fits the byte cap.
-            admitted
-                .then(|| serde_json::to_vec(&header).ok())
-                .flatten()
-                .filter(|bytes| bytes.len() <= HEADER_ENCODED_MAX)
-        } else {
-            None
-        };
-        let bytes = match original {
-            Some(bytes) => {
+    let (bytes, prepared) = match retain_publication {
+        #[cfg(any(test, feature = "test-hooks"))]
+        true => {
+            if let Some(bytes) = bytes {
                 ensure_message_header_renderable(&header)?;
-                bytes
+                // The common path moves its exact admitted draft.
+                (
+                    bytes,
+                    Some(PublicationHeader {
+                        header,
+                        captured_bindings,
+                    }),
+                )
+            } else {
+                // Only a head that needs trimming retains a bounded pre-trim copy.
+                // This private limit never narrows the public header admission.
+                let prepared =
+                    (rustx_types::observation::preflight::bounded_fit(&header, 128 * 1024)
+                        == Some(true))
+                    .then(|| PublicationHeader {
+                        header: header.clone(),
+                        captured_bindings,
+                    });
+                (message_header_bytes(&mut header)?, prepared)
             }
-            None => message_header_bytes(&mut header)?,
-        };
-        (bytes, None)
+        }
+        _ => {
+            let original = if preserve_admission && header.transcript_cursor.is_some() {
+                let cursor = header.transcript_cursor.take();
+                let admitted = bounded_bytes(&header, HEADER_ENCODED_MAX).is_some();
+                header.transcript_cursor = cursor;
+                // The cursor used to be added after admission. Keep that display
+                // whenever the final JSON also fits the byte cap.
+                admitted
+                    .then(|| serde_json::to_vec(&header).ok())
+                    .flatten()
+                    .filter(|bytes| bytes.len() <= HEADER_ENCODED_MAX)
+            } else {
+                None
+            };
+            let bytes = match original {
+                Some(bytes) => {
+                    ensure_message_header_renderable(&header)?;
+                    bytes
+                }
+                None => message_header_bytes(&mut header)?,
+            };
+            (bytes, None)
+        }
     };
     let result = if let MessageBlock::Tool(tool) = message {
         let result = crate::sqlite::observation_tools::result_header(&tool.result);
@@ -349,6 +360,7 @@ fn captured_message_header(
         // Pending inbound is not canonical content; no locator may claim otherwise.
         capture.content.clear();
     }
+    #[cfg(any(test, feature = "test-hooks"))]
     let captured_bindings = capture.content.len();
     let metadata_deferred = append_message_metadata(
         connection,
@@ -421,6 +433,7 @@ fn captured_message_header(
     let bytes = bounded_bytes(&header, HEADER_ENCODED_MAX);
     Ok(CapturedMessageHeader {
         header,
+        #[cfg(any(test, feature = "test-hooks"))]
         captured_bindings,
         inline,
         bytes,

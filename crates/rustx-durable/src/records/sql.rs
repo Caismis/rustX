@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS entries (
     message_ordinal INTEGER GENERATED ALWAYS AS (record->>'$.message_ordinal') STORED,
     surface_revision INTEGER GENERATED ALWAYS AS (record->>'$.surface_revision') VIRTUAL,
     message_id      TEXT GENERATED ALWAYS AS (record->>'$.id') STORED,
+    message_object  INTEGER GENERATED ALWAYS AS (json_type(record,'$.message')='object') STORED,
     message_json    TEXT GENERATED ALWAYS AS (record->>'$.message') VIRTUAL,
     tool_result_position INTEGER GENERATED ALWAYS AS (record->>'$.tool_result.position') STORED,
     raw_tool_arguments TEXT GENERATED ALWAYS AS (coalesce(record->'$.raw_tool_arguments','{}')) VIRTUAL,

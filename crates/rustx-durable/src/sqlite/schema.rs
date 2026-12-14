@@ -148,6 +148,7 @@ fn conversation_row(
         })
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn has_table(connection: &Connection, table: &str) -> Result<bool, ConversationStoreError> {
     connection
         .query_row(

@@ -158,6 +158,17 @@ pub(super) fn canonical(
     let Some(metadata) = lookup(connection, &marker)? else {
         return Ok(CanonicalField::Inline);
     };
+    // Validate the canonical owner without decoding the entire message for each range.
+    let valid = connection
+        .query_row_cached(
+            "SELECT message_object FROM ledger_entries WHERE message_ordinal=?1",
+            [position],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|e| super::super::sqlite_error(&e, e.to_string()))?;
+    if !valid {
+        return Err(invalid());
+    }
     let field = key(position, block, component, rep);
     if field == marker {
         return Ok(CanonicalField::Indexed(Some(metadata)));
