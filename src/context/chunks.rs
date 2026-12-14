@@ -850,7 +850,7 @@ mod tests {
                         Ok(size as u64)
                     })
                     .unwrap();
-                for range in &request.fragment.as_ref().unwrap().ranges {
+                for range in request.fragment.as_ref().unwrap().ranges.iter() {
                     assert_eq!(range.projection_index as usize, next);
                     next += 1;
                 }

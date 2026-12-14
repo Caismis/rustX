@@ -206,14 +206,7 @@ pub(super) fn materialize(
         for checkpoint in seed.projections().iter() {
             projected_references(&mut [checkpoint?], &mut remember)?;
         }
-        let mut ordered = index.prepare("SELECT id FROM refs ORDER BY id")?;
-        let mut record = index.prepare("INSERT INTO copies VALUES (?1, ?2)")?;
-        for row in ordered.query_map([], |row| row.get::<_, String>(0))? {
-            let id = ArtifactId::new(row?);
-            let copied = destination.copy_from(source, &id)?;
-            record.execute([id.as_str(), copied.as_str()])?;
-        }
-        index.execute_batch("COMMIT")?;
+        copy_artifacts(&index, source, &destination)?;
         let mut lookup = index.prepare("SELECT destination FROM copies WHERE source=?1")?;
         let mut remap = |id: &mut ArtifactId| -> CopyResult {
             *id = ArtifactId::new(lookup.query_row([id.as_str()], |row| row.get::<_, String>(0))?);
@@ -293,6 +286,22 @@ pub(super) fn materialize(
         path: root.into(),
         detail: e.to_string(),
     })
+}
+
+fn copy_artifacts(
+    index: &rusqlite::Connection,
+    source: &ArtifactStore,
+    destination: &ArtifactStore,
+) -> CopyResult {
+    let mut ordered = index.prepare("SELECT id FROM refs ORDER BY id")?;
+    let mut record = index.prepare("INSERT INTO copies VALUES (?1, ?2)")?;
+    for row in ordered.query_map([], |row| row.get::<_, String>(0))? {
+        let id = ArtifactId::new(row?);
+        let copied = destination.copy_from(source, &id)?;
+        record.execute([id.as_str(), copied.as_str()])?;
+    }
+    index.execute_batch("COMMIT")?;
+    Ok(())
 }
 
 fn copy_index() -> rusqlite::Result<rusqlite::Connection> {

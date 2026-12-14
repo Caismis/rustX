@@ -109,7 +109,11 @@ fn assert_complete_fragment(
     assert_eq!(fragment.text, pieces.join("\n\n"));
 }
 
-fn assert_summary_original_sources(request: &ModelRequest, expected: &[MessageBlock]) {
+fn assert_summary_original_sources(
+    store: &dyn rustx::durable::ConversationStore,
+    request: &ModelRequest,
+    expected: &[MessageBlock],
+) {
     let summary = request
         .messages
         .iter()
@@ -124,10 +128,23 @@ fn assert_summary_original_sources(request: &ModelRequest, expected: &[MessageBl
             _ => None,
         })
         .expect("the request contains a derived Summary");
-    assert_eq!(summary.sources.len(), expected.len());
+    assert!(summary.sources.is_empty());
+    let [owner] = summary.checkpoint_sources.as_slice() else {
+        panic!("one checkpoint owner")
+    };
+    assert_eq!(owner.conversation_id, conversation());
+    let checkpoint = store.projection_checkpoint(&owner.checkpoint_id).unwrap();
+    assert_eq!(checkpoint.fingerprint, owner.content_digest);
+    let rustx::context::checkpoint::CheckpointMessage::Derived(stored) =
+        &checkpoint.candidate.items[0].message
+    else {
+        panic!("expected stored Summary")
+    };
+    assert_eq!(stored.message, summary.message);
+    assert_eq!(stored.sources.len(), expected.len());
     for original in expected {
         assert!(
-            summary
+            stored
                 .sources
                 .iter()
                 .any(|source| source.conversation_id == conversation() && source.matches(original)),
@@ -880,6 +897,7 @@ async fn proactive_compaction_accounts_for_frozen_extension_system_sections() {
     let requests = model.requests();
     assert_eq!(requests.len(), 1);
     assert_summary_original_sources(
+        tool_runtime.durable_store().as_ref(),
         &requests[0],
         &[user("old", "old history"), user("middle", "middle history")],
     );
@@ -4247,7 +4265,7 @@ async fn n1_default_middle_candidate_commits_and_freezes_the_subsequent_primary_
     assert_complete_fragment(&summarizer.requests()[0], &historical[..2]);
     assert_eq!(model.requests().len(), 1);
     let sent = &model.requests()[0];
-    assert_summary_original_sources(sent, &history[..2]);
+    assert_summary_original_sources(tool_runtime.durable_store().as_ref(), sent, &history[..2]);
     assert!(!sent.messages.iter().any(|item| {
         item.canonical_id()
             .is_some_and(|id| ["M1", "M2"].contains(&id.as_str()))
@@ -4595,7 +4613,7 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
     assert_complete_fragment(&summarizer.requests()[0], &summary_sources);
     assert_eq!(model.requests().len(), 1);
     let sent = &model.requests()[0];
-    assert_summary_original_sources(sent, &history[..2]);
+    assert_summary_original_sources(tool_runtime.durable_store().as_ref(), sent, &history[..2]);
     assert!(!sent.messages.iter().any(|item| {
         item.canonical_id()
             .is_some_and(|id| ["M1", "M2"].contains(&id.as_str()))

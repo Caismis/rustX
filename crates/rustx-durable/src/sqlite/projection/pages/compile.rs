@@ -1,6 +1,9 @@
 //! Decode the canonical candidate stream in field order. Items are consumed
 //! before reading trailing coverage and generation evidence.
-use super::*;
+use super::{
+    CheckpointCandidate, CheckpointItem, Connection, ConversationId, ConversationStoreError,
+    Stored, de,
+};
 use crate::projection::CheckpointEvidence;
 use rustx_types::context::checkpoint::{CheckpointCompiler, CompiledCheckpoint};
 use serde::de::{DeserializeSeed, Error, MapAccess, Visitor};
@@ -107,7 +110,7 @@ impl<'de> Visitor<'de> for Candidate<'_> {
             fingerprint: self.stored.fingerprint.clone(),
             prefix_coverage: None,
             summary_metadata: None,
-            coordinates: Default::default(),
+            coordinates: std::collections::BTreeMap::new(),
         };
         let count = map.next_value_seed(Items {
             evidence: &mut evidence,
@@ -124,7 +127,7 @@ impl<'de> Visitor<'de> for Candidate<'_> {
                 count,
             )
             .map_err(A::Error::custom)?;
-        let compiled = compiler.finish().map_err(A::Error::custom)?;
+        let projection = compiler.finish().map_err(A::Error::custom)?;
         field(&mut map, "prefix_coverage")?;
         candidate.prefix_coverage = map.next_value()?;
         field(&mut map, "summary_metadata")?;
@@ -142,7 +145,7 @@ impl<'de> Visitor<'de> for Candidate<'_> {
         )
         .map_err(A::Error::custom)?;
         evidence.prefix_coverage = candidate.prefix_coverage;
-        Ok((compiled, evidence))
+        Ok((projection, evidence))
     }
 }
 

@@ -199,8 +199,9 @@ pub fn index_message_capture(
         mut header,
         #[cfg(any(test, feature = "test-hooks"))]
         captured_bindings,
+        #[cfg(any(test, feature = "test-hooks"))]
         bytes,
-        inline: _,
+        ..
     } = capture_message_header(
         connection,
         &conversation,
