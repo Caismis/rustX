@@ -67,7 +67,7 @@ Resume ==
               !.owners = IF s.phase = "down" THEN @ + 1 ELSE @]
 
 Stop(reason) ==
-    /\ Live /\ ~s.candidate
+    /\ Live
     /\ s' = [s EXCEPT !.stop = reason, !.atStop = s.started]
 
 Candidate ==
@@ -78,7 +78,7 @@ Commit ==
     /\ s.candidate \/ s.stop # "none"
     /\ s.batch = 0
     /\ s' = [s EXCEPT !.phase = "done", !.workers = 0, !.owners = 0, !.batch = @ + 1,
-              !.store = IF s.candidate THEN @ + 1 ELSE @]
+              !.store = IF s.stop = "none" THEN @ + 1 ELSE @]
 
 Progress == Issue \/ Checkpoint \/ Dispatch \/ JournalDelivery \/ Observe
             \/ Park \/ Reap \/ Resume \/ Candidate \/ Commit
@@ -92,7 +92,7 @@ SingleWorker == s.workers \in 0..1
 SingleController == s.owners \in 0..1 /\ s.workers <= s.owners
 NoLateStart == s.stop = "none" \/ s.started = s.atStop
 TerminalUnique == s.batch \in 0..1
-StoreOnce == s.store = IF s.candidate THEN s.batch ELSE 0
+StoreOnce == s.store = IF s.candidate /\ s.stop = "none" THEN s.batch ELSE 0
 ParkPending == [][(s.phase = "running" /\ s'.phase = "reaping") => s.started > s.settled]_s
 NoLateWorker == [][s.stop # "none" => s'.workers <= s.workers]_s
 TerminalAbsorbs == [][s.batch = 1 => UNCHANGED s]_s

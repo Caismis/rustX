@@ -30,7 +30,11 @@ MUTATIONS = [
         's.batch = 0\n    /\\ s\' = [s EXCEPT !.phase = "done"',
         'TRUE\n    /\\ s\' = [s EXCEPT !.phase = "done"',
     ),
-    ("StoreOnce", "IF s.candidate THEN @ + 1 ELSE @", "@ + 1"),
+    (
+        "StoreOnce",
+        'IF s.stop = "none" THEN @ + 1 ELSE @',
+        "IF s.candidate THEN @ + 1 ELSE @",
+    ),
     ("TerminalAbsorbs", 's.batch = 0 /\\ s.phase # "down"', 's.phase # "down"'),
     ("NoLostWake", 's.phase = "parked" /\\ s.settled > s.delivery)', "FALSE)"),
     ("EventualHandover", 's.candidate \\/ s.stop # "none"', "s.candidate"),
