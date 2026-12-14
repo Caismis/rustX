@@ -11,6 +11,7 @@ use crate::model::finish::ModelFinishReason;
 use crate::runtime::identity::{ArtifactId, AttemptId, EventId};
 use crate::tools::ArtifactStore;
 
+mod continuations;
 mod integrity_tests;
 
 fn complete_turn(store: &SqliteConversationStore, conversation: &ConversationId, index: u32) {
