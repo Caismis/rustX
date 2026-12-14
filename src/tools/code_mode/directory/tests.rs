@@ -576,8 +576,8 @@ async fn direct_and_qualified_declarations_share_output_metadata() {
 fn prompt_is_stable_and_points_to_complete_discovery_on_overflow() {
     let entries =
         (0..600).map(|i| registration(&format!("query_{i}"), "Look up a record.", json!({})));
-    let first = directory(entries.clone()).guidance(&Default::default());
-    let second = directory(entries.rev()).guidance(&Default::default());
+    let first = directory(entries.clone()).guidance(&std::collections::BTreeSet::new());
+    let second = directory(entries.rev()).guidance(&std::collections::BTreeSet::new());
     assert_eq!(first, second);
     assert!(first.len() <= 8192);
     assert!(first.contains("omitted") && first.contains("return await api()"));

@@ -262,8 +262,10 @@ impl InteractionObserver for RespondingObserver {
     fn on_pending(
         &self,
         source: &std::sync::Arc<rustx::runtime::interaction::PendingInteractionSource>,
-        _audit: &rustx::events::types::RuntimeEventEnvelope,
-        _transcript_cursor: rustx::durable::TranscriptCursor,
+        _audit: Option<&(
+            rustx::events::types::RuntimeEventEnvelope,
+            rustx::durable::TranscriptCursor,
+        )>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
         let request = source.request();

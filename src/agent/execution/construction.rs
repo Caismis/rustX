@@ -260,6 +260,7 @@ impl<'a> AgentExecution<'a> {
             turn: 0,
             terminal_emitted: false,
             next_turn_started: false,
+            resume_tool_batch: None,
             precommitted_terminal: None,
             permission_reminder: crate::runtime::permission::PermissionReminderState::for_admission(
                 runtime_policy.approval_mode,

@@ -65,6 +65,7 @@ impl ToolExecutor for Probe {
 
 fn definition() -> ToolDefinition {
     ToolDefinition {
+        output_schema: None,
         id: ToolId::new("mcp-example-lookup"),
         name: "raw lookup/name".into(),
         description: String::new(),
@@ -392,23 +393,23 @@ async fn raw_business_contract_is_lazy_and_unknown_closes_admission() {
         Ok(())
     };
     let fail = |_: &str| panic!("unexpected control failure");
-    let invoke = async |arguments| {
+    let invoke = async |sequence, arguments| {
         program
-            .invoke_leaf(&registrations, &tool, &arguments, record, &fail)
+            .invoke_leaf(sequence, &registrations, &tool, &arguments, record, &fail)
             .await
     };
     assert!(matches!(
         program
-            .invoke_leaf(&[], &tool, &json!({"value":0}), record, &fail)
+            .invoke_leaf(1, &[], &tool, &json!({"value":0}), record, &fail)
             .await,
         Err(LeafInvocationError::Unavailable(_))
     ));
     assert!(matches!(
-        invoke(json!({"arguments":{"value":0}})).await,
+        invoke(1, json!({"arguments":{"value":0}})).await,
         Err(LeafInvocationError::Rejected(_))
     ));
     assert!(events.lock().unwrap().is_empty());
-    let zero = invoke(json!({"value":0})).await.unwrap();
+    let zero = invoke(2, json!({"value":0})).await.unwrap();
     assert_eq!(zero.status, ToolExecutionStatus::Success);
     assert_eq!(
         zero.output,
@@ -417,10 +418,10 @@ async fn raw_business_contract_is_lazy_and_unknown_closes_admission() {
             content: Vec::new()
         }
     );
-    let failure = invoke(json!({"value":"failure"})).await.unwrap();
+    let failure = invoke(3, json!({"value":"failure"})).await.unwrap();
     assert!(matches!(failure.status, ToolExecutionStatus::Failed { .. }));
     assert_eq!(failure.is_error, Some(true));
-    let unknown = invoke(json!({"value":"unknown"})).await.unwrap();
+    let unknown = invoke(4, json!({"value":"unknown"})).await.unwrap();
     assert!(matches!(
         unknown.status,
         ToolExecutionStatus::OutcomeUnknown { .. }
@@ -430,7 +431,7 @@ async fn raw_business_contract_is_lazy_and_unknown_closes_admission() {
         crate::tools::deadline::ToolSettlementCertainty::Unconfirmed
     );
     assert!(matches!(
-        invoke(json!({"value":0})).await,
+        invoke(5, json!({"value":0})).await,
         Err(LeafInvocationError::Rejected(_))
     ));
     let events = events.into_inner().unwrap();
@@ -563,6 +564,7 @@ async fn streamable_http_preserves_structured_content_presence() {
             let actual = tokio::time::timeout(
                 std::time::Duration::from_secs(5),
                 program.invoke_leaf(
+                    1,
                     &registrations,
                     &tool,
                     &arguments,
@@ -619,6 +621,7 @@ async fn programmatic_reply_crosses_the_transport_frame_boundary() {
     let arguments = json!({"value":{"result": expected}});
     let result = program
         .invoke_leaf(
+            1,
             &registrations,
             &tool,
             &arguments,
@@ -692,7 +695,7 @@ async fn rejecting_started_prevents_dispatch_and_closes_program_admission() {
     };
     let guard_failed = |_: &str| panic!("no physical settlement expected");
     let arguments = json!({"value": 0});
-    let call = || program.invoke_leaf(&registrations, &tool, &arguments, record, &guard_failed);
+    let call = || program.invoke_leaf(1, &registrations, &tool, &arguments, record, &guard_failed);
     let result = tokio::select! {
         () = probe.started.notified() => panic!("dispatched without a committed start"),
         result = call() => result,
@@ -731,7 +734,7 @@ async fn closing_admission_rejects_new_calls_and_drains_physical_cleanup() {
     let failed = Notify::new();
     let report = |_: &str| failed.notify_one();
     let arguments = json!({"value":0});
-    let call = program.invoke_leaf(&registrations, &tool, &arguments, record, &report);
+    let call = program.invoke_leaf(1, &registrations, &tool, &arguments, record, &report);
     let exercise = async {
         probe.started.notified().await;
         program.stop(ToolCancellationCause::Attempt(
@@ -743,7 +746,7 @@ async fn closing_admission_rejects_new_calls_and_drains_physical_cleanup() {
         assert_eq!(fixture.services.descendants.active_for_test(), 1);
         assert!(matches!(
             program
-                .invoke_leaf(&registrations, &tool, &arguments, record, &report)
+                .invoke_leaf(1, &registrations, &tool, &arguments, record, &report)
                 .await,
             Err(LeafInvocationError::Rejected(_))
         ));

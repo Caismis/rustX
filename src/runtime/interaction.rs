@@ -32,7 +32,6 @@
 //!
 //! observable. Historical approvals grant no authority to a later process.
 
-use crate::durable::wait::AuditReceipt;
 use crate::runtime::wait::NativeWait;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -452,12 +451,11 @@ pub(crate) struct PendingHeadProof {
 }
 
 pub(crate) trait InteractionObserver: Send + Sync {
-    /// Publishes one newly pending request.
+    /// Restored requests already appear in the Journal and carry no new audit batch.
     fn on_pending(
         &self,
         source: &Arc<PendingInteractionSource>,
-        audit: &RuntimeEventEnvelope,
-        transcript_cursor: TranscriptCursor,
+        audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
         proof: &PendingHeadProof,
     );
     /// Publishes the one terminal transition for a request after the owning
@@ -1190,7 +1188,7 @@ impl InteractionCoordinator {
     /// coordinator.
     async fn publish_async(
         &self,
-        restored: Option<AuditReceipt>,
+        restored: bool,
         request: InteractionRequest,
         subject: InteractionSubject,
         cancellation: &ExecutionCancellation,
@@ -1287,7 +1285,7 @@ impl InteractionCoordinator {
             false
         };
         let published =
-            self.publish_inner(None, request, subject, cancellation, publication_admitted)?;
+            self.publish_inner(false, request, subject, cancellation, publication_admitted)?;
         if let Some(route) = route
             && let Err(error) = route.try_publish(InteractionRouteEvent::Requested(Box::new(
                 published.route_header(),
@@ -1303,7 +1301,7 @@ impl InteractionCoordinator {
     /// calls the child route while holding the returned ticket's owner.
     fn publish_inner(
         &self,
-        restored: Option<AuditReceipt>,
+        restored: bool,
         request: InteractionRequest,
         subject: InteractionSubject,
         cancellation: &ExecutionCancellation,
@@ -1321,7 +1319,7 @@ impl InteractionCoordinator {
         self.lifecycle
             .admit_running_commit(|admission| {
                 let mut state = self.state.lock().expect("interaction state poisoned");
-                if !publication_admitted && !state.provider_available && restored.is_none() {
+                if !publication_admitted && !state.provider_available && !restored {
                     return Err(InteractionFailure::Unavailable);
                 }
                 if state.pending.contains_key(&id) {
@@ -1337,15 +1335,18 @@ impl InteractionCoordinator {
                     }
                     _ => None,
                 };
-                let (requested_audit, requested_cursor) = if let Some(receipt) = restored {
-                    receipt
+                // Restoring a pending head publishes no new Journal batch.
+                let audit = if restored {
+                    None
                 } else {
                     let event = requested_envelope(&request, subject.clone(), Utc::now());
-                    match &wait {
-                        Some(wait) => wait.store.commit_questionnaire(&wait.owner, event),
-                        None => self.audit.commit_interaction_requested(event),
-                    }
-                    .map_err(|_| InteractionFailure::PublicationFailed)?
+                    Some(
+                        match &wait {
+                            Some(wait) => wait.store.commit_questionnaire(&wait.owner, event),
+                            None => self.audit.commit_interaction_requested(event),
+                        }
+                        .map_err(|_| InteractionFailure::PublicationFailed)?,
+                    )
                 };
                 let sequence = (state.next_pending_sequence < 4_503_599_627_370_495)
                     .then_some(state.next_pending_sequence);
@@ -1375,8 +1376,7 @@ impl InteractionCoordinator {
                 // already own.
                 self.notify_pending(
                     &state.pending[&id].source,
-                    &requested_audit,
-                    requested_cursor,
+                    audit.as_ref(),
                     &state.head_proof(),
                 );
                 drop(state);
@@ -1418,7 +1418,7 @@ impl InteractionCoordinator {
     ) -> Result<InteractionTicket, InteractionFailure> {
         let id = self.allocate_id(&execution)?;
         let (request, subject) = facts.into_published(self.conversation_id.clone(), execution, id);
-        self.publish_async(None, request, subject, cancellation)
+        self.publish_async(false, request, subject, cancellation)
             .await
     }
 
@@ -1451,7 +1451,7 @@ impl InteractionCoordinator {
             },
         };
         let ticket = self
-            .publish_async(None, request, subject, &cancellation)
+            .publish_async(false, request, subject, &cancellation)
             .await?;
         self.wait_result(ticket, cancellation).await
     }
@@ -1504,7 +1504,7 @@ impl InteractionCoordinator {
         };
         let (request, subject) = facts.into_published(self.conversation_id.clone(), execution, id);
         let restored = if let Some(receipt) = previous {
-            let (event, cursor) = receipt.requested;
+            let (event, _) = receipt.requested;
             let expected = requested_envelope(&request, subject.clone(), event.timestamp);
             if expected.event != event.event
                 || expected.conversation_id != event.conversation_id
@@ -1526,9 +1526,9 @@ impl InteractionCoordinator {
                     .map_err(|_| InteractionFailure::AuditFailed)?;
                 return Ok(outcome);
             }
-            Some((event, cursor))
+            true
         } else {
-            None
+            false
         };
         let ticket = self
             .publish_async(restored, request, subject, &cancellation)
@@ -2174,8 +2174,7 @@ impl InteractionCoordinator {
     fn notify_pending(
         &self,
         source: &Arc<PendingInteractionSource>,
-        audit: &RuntimeEventEnvelope,
-        transcript_cursor: TranscriptCursor,
+        audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
         proof: &PendingHeadProof,
     ) {
         if let Some(observer) = self
@@ -2184,7 +2183,7 @@ impl InteractionCoordinator {
             .expect("interaction observer poisoned")
             .as_ref()
         {
-            observer.on_pending(source, audit, transcript_cursor, proof);
+            observer.on_pending(source, audit, proof);
         }
         #[cfg(test)]
         self.pending_published.notify_one();
@@ -2399,15 +2398,15 @@ mod tests {
             fn on_pending(
                 &self,
                 source: &Arc<PendingInteractionSource>,
-                event: &RuntimeEventEnvelope,
-                cursor: TranscriptCursor,
+                event: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
                 _proof: &PendingHeadProof,
             ) {
+                let (event, cursor) = event.expect("fresh request");
                 self.publish(
                     event.sequence,
                     ConversationObservation::InteractionPending {
                         interaction: source.header().clone(),
-                        audit: Some((event.clone(), cursor)),
+                        audit: Some((event.clone(), *cursor)),
                     },
                 );
             }
@@ -2755,8 +2754,7 @@ mod tests {
         fn on_pending(
             &self,
             source: &Arc<PendingInteractionSource>,
-            _audit: &RuntimeEventEnvelope,
-            _transcript_cursor: TranscriptCursor,
+            _audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
             _proof: &PendingHeadProof,
         ) {
             let request = source.request();
@@ -2932,8 +2930,7 @@ mod tests {
         fn on_pending(
             &self,
             source: &Arc<PendingInteractionSource>,
-            _audit: &RuntimeEventEnvelope,
-            _transcript_cursor: TranscriptCursor,
+            _audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
             _proof: &PendingHeadProof,
         ) {
             let request = source.request();
@@ -4128,8 +4125,7 @@ mod tests {
             fn on_pending(
                 &self,
                 source: &Arc<PendingInteractionSource>,
-                _audit: &RuntimeEventEnvelope,
-                _transcript_cursor: TranscriptCursor,
+                _audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
                 _proof: &PendingHeadProof,
             ) {
                 let _request = source.request();
@@ -4337,8 +4333,7 @@ mod tests {
             fn on_pending(
                 &self,
                 source: &Arc<PendingInteractionSource>,
-                _audit: &RuntimeEventEnvelope,
-                _transcript_cursor: TranscriptCursor,
+                _audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
                 _proof: &PendingHeadProof,
             ) {
                 let _request = source.request();

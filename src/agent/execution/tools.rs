@@ -85,6 +85,20 @@ pub(super) struct CallSlot {
     completion_committed: bool,
 }
 
+impl CallSlot {
+    pub(super) fn resume(
+        &mut self,
+        completed: &std::collections::BTreeMap<ToolCallId, ToolExecutionResult>,
+    ) {
+        self.executor_started = true;
+        if let Some(result) = completed.get(&self.call.id) {
+            self.prepared = None;
+            self.result = Some(result.clone());
+            self.completion_committed = true;
+        }
+    }
+}
+
 /// Observation-only metadata for one call in an already settled batch.
 /// The result body is borrowed from the committed Ledger during observation.
 pub(super) struct SettledCall {
@@ -292,7 +306,7 @@ impl ProgressReporter for ForegroundProgressFanout<'_> {
 
 pub(super) struct FrozenToolHooks {
     pub(super) pre: Option<crate::durable::hooks::HookOccurrence>,
-    post: Option<crate::durable::hooks::HookOccurrence>,
+    pub(super) post: Option<crate::durable::hooks::HookOccurrence>,
 }
 
 impl AgentExecution<'_> {
@@ -1429,6 +1443,63 @@ impl AgentExecution<'_> {
         }
     }
 
+    fn admit_resumable(
+        &self,
+        owner: &crate::message::types::ToolCallOccurrenceRef,
+        invocation: &crate::tools::types::ToolInvocation,
+        review: Review,
+    ) -> Result<Review, String> {
+        use crate::durable::script::Admission;
+        let snapshot = self.capability.snapshot();
+        let binding = serde_json::to_vec(&(
+            self.request.model.primary().invocation_config(),
+            snapshot.revision(),
+            snapshot.workspace_root(),
+            snapshot.tool_registry().definitions(),
+            snapshot.script_registry().definitions(),
+            self.capability.code_directory().review_capabilities(),
+        ))
+        .map_err(|e| e.to_string())?;
+        let mut admission = Admission {
+            attempt: self.request.attempt_id.clone(),
+            principal: self.request.agent_id.clone(),
+            turn: self.turn,
+            invocation: invocation.clone(),
+            approved: review == Review::HumanApproved,
+            binding: format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&binding)),
+            hooks: self
+                .tool_runtime
+                .hooks
+                .as_ref()
+                .is_some_and(|h| !h.policy().hooks.is_empty()),
+        };
+        if let Some(body) = self
+            .store
+            .script_transition(owner, 1)
+            .map_err(|e| e.to_string())?
+        {
+            let original: Admission = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+            admission.approved = original.approved;
+            if original != admission {
+                return Err("The admitted tool or its execution environment changed. Recovery stopped before dispatch.".into());
+            }
+            return Ok(if original.approved {
+                Review::HumanApproved
+            } else {
+                Review::ModeCleared
+            });
+        }
+        self.store
+            .commit_script_transition(
+                owner,
+                0,
+                serde_json::to_string(&admission).map_err(|e| e.to_string())?,
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(review)
+    }
+
     /// Caller resources and canonical observation surround the native driver.
     #[allow(clippy::too_many_lines)] // Caller context and canonical fact projection stay together.
     async fn run_foreground(
@@ -1554,8 +1625,24 @@ impl AgentExecution<'_> {
                 .map_err(crate::tools::invocation::InvocationControlFailure::Authority)
             };
         let is_code_mode = crate::tools::code_mode::is_wrapper_id(&invocation.tool_id);
+        let direct_wait = prepared.origin == ToolOrigin::Builtin
+            && (matches!(
+                invocation.tool_name.as_str(),
+                "ask_user_question" | "wait_agent"
+            ) || (invocation.tool_name == "job_output"
+                && invocation.arguments["wait"] == true));
+        let review = if is_code_mode || direct_wait {
+            match self.admit_resumable(occurrence, invocation, review) {
+                Ok(review) => review,
+                Err(reason) => return (failed_result(&reason), Vec::new()),
+            }
+        } else {
+            review
+        };
         if is_code_mode {
             context.code_mode = Some(crate::tools::code_mode::InvocationContext {
+                journal: &self.store,
+                turn: self.turn,
                 directory: self.capability.code_directory(),
                 capability: &self.capability,
                 review,
@@ -1606,14 +1693,24 @@ impl AgentExecution<'_> {
             completion_won: Some(&completion_won),
         };
         let execution: &dyn ToolExecutor = handoff.as_ref().map_or(&*executor, |executor| executor);
-        let outcome = driver
-            .execute(
-                execution,
-                invocation_to_execute,
-                progress_capability,
-                context,
+        let operation = driver.execute(
+            execution,
+            invocation_to_execute,
+            progress_capability,
+            context,
+        );
+        let outcome = if direct_wait {
+            crate::runtime::wait::NativeWait::direct(
+                self.store.clone(),
+                self.request.attempt_id.clone(),
+                invocation.id.clone(),
+                occurrence,
             )
-            .await;
+            .scope(operation)
+            .await
+        } else {
+            operation.await
+        };
         let result = outcome.result;
         let facts = outcome.facts;
         let mut events = buffer.take();

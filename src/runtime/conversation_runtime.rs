@@ -787,6 +787,7 @@ pub(crate) enum AttemptProvenance {
     /// Ordinary recovery answer obligation with no autonomous Goal authority.
     RecoveredContinuation,
     RecoveredStop(AttemptId),
+    RecoveredTools(AttemptId),
     /// Already-adopted Goal work: recovery retained the exact post-accounting
     /// reference from durable history. Admission consumes no additional round.
     RecoveredGoalContinuation(crate::goal::GoalRef),

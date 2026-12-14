@@ -96,6 +96,7 @@ async fn script_call(
     let mut starts = 0;
     let result = program
         .invoke_leaf(
+            1,
             std::slice::from_ref(entry),
             &entry.definition,
             &arguments,

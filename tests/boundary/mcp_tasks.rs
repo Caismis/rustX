@@ -104,8 +104,7 @@ impl InteractionObserver for PendingSink {
     fn on_pending(
         &self,
         source: &std::sync::Arc<crate::runtime::interaction::PendingInteractionSource>,
-        _audit: &RuntimeEventEnvelope,
-        _transcript_cursor: TranscriptCursor,
+        _audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
         let request = source.request();

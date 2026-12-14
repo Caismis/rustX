@@ -2649,6 +2649,7 @@ async fn goal_programmatic_create_spends_the_same_human_grant_as_direct_calls() 
                         .unwrap();
                     let result = program
                         .invoke_leaf(
+                            1,
                             &self.0,
                             &create.definition,
                             &goal_create_call().arguments,

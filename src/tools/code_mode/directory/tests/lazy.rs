@@ -66,7 +66,7 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
         ],
         Arc::new(Semaphore::new(1)),
     );
-    let prompt = directory.guidance(&Default::default());
+    let prompt = directory.guidance(&std::collections::BTreeSet::new());
     assert!(prompt.contains("Pending namespace: mcp__docs"));
     let path = ["MCP".into(), "Docs".into(), identifier(&echo)];
     assert!(
@@ -190,7 +190,10 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
             .is_null()
         );
     }
-    assert_eq!(directory.guidance(&Default::default()), prompt);
+    assert_eq!(
+        directory.guidance(&std::collections::BTreeSet::new()),
+        prompt
+    );
     assert_eq!(first.control.catalog_reads(), 1);
     assert_eq!(other.control.catalog_reads(), 0);
     assert_eq!(first.control.accepted_calls(), 0);
