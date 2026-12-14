@@ -910,3 +910,6 @@ async fn terminal_checkpoint_includes_calls_beyond_the_transport_window() {
             .success()
     );
 }
+
+#[path = "ipc/measure.rs"]
+mod measure;
