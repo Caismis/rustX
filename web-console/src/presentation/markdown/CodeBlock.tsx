@@ -30,6 +30,7 @@ export interface CodeBlockProps {
  contentRef?: Ref<HTMLDivElement> | undefined
  /** Show a numbered gutter without adding numbers to copied source. Defaults to false. */
  lineNumbers?: boolean | undefined
+ firstLine?: number
  /** Copy-button idle label; the owner passes localized copy (this package is cordis-free, so copy arrives via props). */
  /** Use the document viewer toolbar; the owner supplies its localized language fallback. */
  toolbarLabel?: string
@@ -64,7 +65,7 @@ function renderLine(line: readonly HighlightSpan[], index: number): ReactNode {
  )
 }
 
-export function CodeBlock({ code, lang, streaming, className, contentRef, lineNumbers = false, copyLabel, copiedLabel, toolbarLabel }: CodeBlockProps) {
+export function CodeBlock({ code, lang, streaming, className, contentRef, lineNumbers = false, firstLine = 1, copyLabel, copiedLabel, toolbarLabel }: CodeBlockProps) {
  const trimmed = code.endsWith('\n') ? code.slice(0, -1) : code
  const sourceLines = lineNumbers ? trimmed.split('\n') : undefined
  const rootRef = useRef<HTMLDivElement>(null)
@@ -161,10 +162,11 @@ export function CodeBlock({ code, lang, streaming, className, contentRef, lineNu
  )
 
  return (
- <div ref={rootRef} className={clsx('relative mx-0 my-[16px] text-foreground bg-[var(--dsl-code-block-background)] rounded-[12px] [--dsl-code-block-banner-background-color:var(--muted)] [--dsl-code-block-border-radius:12px] [--dsl-code-block-banner-font:11px/18px_var(--font-sans)] [--dsl-code-block-content-font:var(--type-markdown-code-block)] [--dsl-code-block-background:var(--muted)] [&:not(:last-child)]:mb-[11px] [&_pre]:[font:var(--dsl-code-block-content-font)] [&_pre]:p-[16px] [&_pre]:m-0! [&_pre]:overflow-x-auto [&_pre]:whitespace-pre-wrap [&_pre]:break-all [&_pre]:bg-[var(--dsl-code-block-background)] [&_pre]:rounded-b-[12px] [&_pre.shiki]:bg-[var(--dsl-code-block-background)]! [&_pre_code]:[font:inherit] [&_pre_code]:bg-none! [&_pre_code]:p-0', 'md-code-block', lineNumbers && '[&_pre_code]:block [&_pre_code]:[counter-reset:source-line] [&_pre_code]:whitespace-normal [&_pre_code_.line]:relative [&_pre_code_.line]:block [&_pre_code_.line]:min-h-[1lh] [&_pre_code_.line]:ps-[calc(var(--dsl-code-block-line-number-width)+12px)] [&_pre_code_.line]:[counter-increment:source-line] [&_pre_code_.line]:[white-space:var(--dsl-code-block-line-white-space,pre-wrap)] [&_pre_code_.line]:before:absolute [&_pre_code_.line]:before:start-0 [&_pre_code_.line]:before:w-[var(--dsl-code-block-line-number-width)] [&_pre_code_.line]:before:text-muted-foreground [&_pre_code_.line]:before:text-end [&_pre_code_.line]:before:content-[counter(source-line)] [&_pre_code_.line]:before:select-none', className)}
+ <div ref={rootRef} className={clsx('relative mx-0 my-[16px] text-foreground bg-[var(--dsl-code-block-background)] rounded-[12px] [--dsl-code-block-banner-background-color:var(--muted)] [--dsl-code-block-border-radius:12px] [--dsl-code-block-banner-font:11px/18px_var(--font-sans)] [--dsl-code-block-content-font:var(--type-markdown-code-block)] [--dsl-code-block-background:var(--muted)] [&:not(:last-child)]:mb-[11px] [&_pre]:[font:var(--dsl-code-block-content-font)] [&_pre]:p-[16px] [&_pre]:m-0! [&_pre]:overflow-x-auto [&_pre]:whitespace-pre-wrap [&_pre]:break-all [&_pre]:bg-[var(--dsl-code-block-background)] [&_pre]:rounded-b-[12px] [&_pre.shiki]:bg-[var(--dsl-code-block-background)]! [&_pre_code]:[font:inherit] [&_pre_code]:bg-none! [&_pre_code]:p-0', 'md-code-block', lineNumbers && '[&_pre_code]:block [&_pre_code]:[counter-reset:source-line_var(--source-line-base)] [&_pre_code]:whitespace-normal [&_pre_code_.line]:relative [&_pre_code_.line]:block [&_pre_code_.line]:min-h-[1lh] [&_pre_code_.line]:ps-[calc(var(--dsl-code-block-line-number-width)+12px)] [&_pre_code_.line]:[counter-increment:source-line] [&_pre_code_.line]:[white-space:var(--dsl-code-block-line-white-space,pre-wrap)] [&_pre_code_.line]:before:absolute [&_pre_code_.line]:before:start-0 [&_pre_code_.line]:before:w-[var(--dsl-code-block-line-number-width)] [&_pre_code_.line]:before:text-muted-foreground [&_pre_code_.line]:before:text-end [&_pre_code_.line]:before:content-[counter(source-line)] [&_pre_code_.line]:before:select-none', className)}
  data-line-numbers={lineNumbers || undefined}
  style={sourceLines === undefined ? undefined : {
- '--dsl-code-block-line-number-width': `${Math.max(2, String(sourceLines.length).length)}ch`,
+ '--source-line-base': firstLine - 1,
+ '--dsl-code-block-line-number-width': `${Math.max(2, String(firstLine + sourceLines.length - 1).length)}ch`,
  } as CSSProperties}>
  {/* These paired attributes are stable semantic hooks for owner styling and DOM tests. */}
  <div className="sticky top-0 z-[6] bg-background rounded-t-[12px]">

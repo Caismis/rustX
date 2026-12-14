@@ -359,6 +359,28 @@ it('600 KiB text previews through the page reader without allocating an original
   expect(ui.getByRole('button', { name: 'Download artifact' })).toBeTruthy();
 });
 
+it('navigates session file windows with absolute line targets and resets scroll', async () => {
+  const f = await fixture();
+  const ui = render(<ArtifactPreview artifact={{ source, name: 'large.txt', image: false, mimeType: 'text/plain' }} resources={f.lease} {...viewState}/>);
+  const page = (index: number, offset: number) => f.calls[index].response.resolve({
+    file, data: new TextEncoder().encode(offset === 1 ? 'first\n'.repeat(4999) + 'last' : 'tail'),
+    bytes: 30004, version: 'one', offset, lines: offset === 1 ? 5000 : 1, eof: offset > 1,
+  });
+  await act(async () => page(0, 1));
+  const body = ui.container.querySelector<HTMLElement>('[data-preview-scroll="body"]')!;
+  body.scrollTop = 500;
+  fireEvent.click(ui.getByRole('button', { name: 'Load more' }));
+  expect(f.calls[1].read.read).toMatchObject({ offset: 5001 });
+  await act(async () => page(1, 5001));
+  expect(body.scrollTop).toBe(0);
+  expect(body.querySelector('pre')?.textContent).toBe('tail');
+  expect(body.querySelector('[data-textpreview-line="5001"]')).toBeTruthy();
+  fireEvent.click(ui.getByRole('button', { name: 'Previous page' }));
+  expect(f.calls[2].read.read).toMatchObject({ offset: 1 });
+  await act(async () => page(2, 1));
+  expect(body.querySelector('[data-textpreview-line="5000"]')?.textContent).toBe('last');
+});
+
 it('text pagination appends one document and restarts instead of mixing file versions', async () => {
   const f = await fixture();
   const ui = render(<ArtifactPreview artifact={{ source, name: 'large.txt', image: false, mimeType: 'text/plain' }} resources={f.lease} {...viewState}/>);
@@ -446,19 +468,16 @@ it.each(['stale_attachment', 'stale_runtime', 'unknown_session', 'unknown_node']
   expect(f.lease.content!.retainedBytes).toBe(0); expect(f.watches[0].close).not.toHaveBeenCalled(); expect(f.calls).toHaveLength(2);
 });
 
-it('reactivation reloads the saved text prefix before restoring its scroll position', async () => {
+it('reactivation reads only the saved text window and restores its scroll position', async () => {
   const f = await fixture(), changed = vi.fn();
   const saved = { textLoadedLines: 5001, bodyScrollTop: 1234 };
   const ui = render(<ArtifactPreview artifact={{ source, name: 'large.txt', image: false, mimeType: 'text/plain' }} resources={f.lease}
     viewState={saved} onViewStateChange={changed} onDownload={() => {}}/>);
-  const first = Array.from({ length: 5000 }, (_, index) => `line ${index}`).join('\n');
-  await act(async () => f.calls[0].response.resolve({ file, data: new TextEncoder().encode(first), version: 'one', bytes: first.length + 5,
-    offset: 1, lines: 5000, eof: false }));
-  expect(f.calls).toHaveLength(2);
-  expect(f.calls[1].read.read).toEqual({ kind: 'text', offset: 5001, limit: 5000 });
-  await act(async () => f.calls[1].response.resolve({ file, data: new TextEncoder().encode('tail'), version: 'one', bytes: first.length + 5,
+  expect(f.calls[0].read.read).toEqual({ kind: 'text', offset: 5001, limit: 5000 });
+  await act(async () => f.calls[0].response.resolve({ file, data: new TextEncoder().encode('tail'), version: 'one', bytes: 50000,
     offset: 5001, lines: 1, eof: true }));
-  expect(ui.container.querySelector('pre')?.textContent).toBe(`${first}\ntail`);
+  expect(f.calls).toHaveLength(1);
+  expect(ui.container.querySelector('pre')?.textContent).toBe('tail');
   expect(ui.container.querySelector('[data-preview-scroll="body"]')?.scrollTop).toBe(1234);
   expect(changed).toHaveBeenLastCalledWith({ textLoadedLines: 5001 });
 });

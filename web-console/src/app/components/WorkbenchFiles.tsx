@@ -259,29 +259,26 @@ export function WorkspaceFile({ path, call, view, onOpen, visible = true, naviga
   const owner = view.preview.owner, value = useSyncExternalStore(owner.subscribe, owner.getSnapshot), error = value.error;
   const failure = error === undefined ? undefined : documentFailure(error);
   const loaded = value.text !== undefined || value.data !== undefined || value.source !== undefined;
-  const reading = useViewScroll(view.top, view.left, (top, left) => { view.top = top; view.left = left; }, `${mode}:${loaded}:${value.loadedLines}`), scroll = reading.ref;
+  const reading = useViewScroll(view.top, view.left, (top, left) => { view.top = top; view.left = left; }, `${mode}:${loaded}:${value.loadedLines}`, value.page?.offset), scroll = reading.ref;
   useEffect(() => () => { owner.deactivate(); view.cache.retain(owner); }, [owner, view]);
   useEffect(() => {
     if (mode === 'geometry' && !visible) return;
     view.cache.release(owner); owner.activate();
   }, [owner, view, mode, visible]);
-  useEffect(() => { if (mode === 'geometry' && !visible) return; if (mode === 'geometry') preloadGeometry(path, nativeStep ? 'glb' : undefined); if (mode) owner.ensure(mode === 'geometry' ? 'geometry' : mode === 'office' ? path.toLowerCase().endsWith('.docx') ? 'docx' : 'pptx' : loadsBytes(mode) ? 'bytes' : 'pages', Math.max(view.document?.textLoadedLines ?? 0, view.line ?? 0)); }, [owner, mode, path, nativeStep, visible]);
+  useEffect(() => { if (mode === 'geometry' && !visible) return; if (mode === 'geometry') preloadGeometry(path, nativeStep ? 'glb' : undefined); if (mode) owner.ensure(mode === 'geometry' ? 'geometry' : mode === 'office' ? path.toLowerCase().endsWith('.docx') ? 'docx' : 'pptx' : loadsBytes(mode) ? 'bytes' : 'pages', view.line ?? view.document?.textLoadedLines); }, [owner, mode, path, nativeStep, visible]);
   useLayoutEffect(() => {
     const el = scroll.current;
-    if (!el || view.line === undefined || !['code', 'text'].includes(mode) || !value.page?.eof && value.loadedLines < view.line) return;
-    const row = mode === 'text' ? el.querySelector<HTMLElement>(`[data-textpreview-line="${view.line}"]`) : el.querySelectorAll<HTMLElement>('pre .line').item(view.line - 1);
+    if (!el || !value.page || view.line === undefined || view.line < value.page.offset || !['code', 'text'].includes(mode) || !value.page?.eof && value.loadedLines < view.line) return;
+    const row = mode === 'text' ? el.querySelector<HTMLElement>(`[data-textpreview-line="${view.line}"]`) : el.querySelectorAll<HTMLElement>('pre .line').item(view.line - value.page.offset);
     if (!row) return;
     el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top;
     view.top = el.scrollTop; view.line = undefined;
   }, [view, loaded, mode, value.loadedLines, value.text]);
   useLayoutEffect(() => {
     const node = scroll.current; if (!node || mode !== 'code') return;
-    const changed = () => {
-      reading.onPosition(node);
-      if (value.page && !value.page.eof && !value.loading && error === undefined && node.scrollHeight - node.scrollTop - node.clientHeight < 160) owner.more();
-    };
+    const changed = () => reading.onPosition(node);
     node.addEventListener('scroll', changed); return () => node.removeEventListener('scroll', changed);
-  }, [mode, loaded, value.page, value.loading, error, owner]);
+  }, [mode, loaded]);
   useEffect(() => { if (value.text !== undefined) view.document = { ...view.document, textLoadedLines: value.loadedLines }; }, [view, value.text, value.loadedLines]);
   const [lifetime] = useState(() => new AbortController());
   useEffect(() => () => lifetime.abort(), [lifetime]);
@@ -291,11 +288,9 @@ export function WorkspaceFile({ path, call, view, onOpen, visible = true, naviga
   return <PreviewFrame path={fullPath} data-workbench-file={path} navigator={navigator} tools={<><ViewerMenu choices={viewersForPath(path)} mode={mode} select={next => { view.mode = next; setMode(next); }}/><button hidden={mode !== 'text' && mode !== 'code'} type="button" className={workbenchFilesCss.tool} aria-label={tx('artifacts:artifact-preview.wrap-lines')} aria-pressed={wrap} title={tx('artifacts:artifact-preview.wrap-lines')} onClick={() => { view.wrap = !wrap; setWrap(!wrap); }}><IconWrapLinesOutline16/></button><Reload reload={() => owner.refresh()}/><OpenFileApp call={call} path={path} directory={false}/>{tools}</>}>
     {failure !== undefined && <div className={workbenchFilesCss.noteCls} role="alert"><p>{tx(`artifacts:document.${failure}`)}</p>{!['source_missing','source_unavailable','authorization_revoked','obsolete'].includes(failure) && !(failure === 'too_large' && value.text === undefined) && <Button variant="ghost" onClick={() => owner.retry()}>{tx('artifacts:artifact-preview.retry-preview')}</Button>}</div>}
     {mode !== 'geometry' && !owner.automaticRefresh && <p className={workbenchFilesCss.noteCls} role="note">{tx('artifacts:document.manual-refresh')}</p>}
+    {value.page && value.page.offset > 1 && <Button variant="ghost" disabled={value.loading} onClick={() => owner.previous()}>{tx('artifacts:artifact-preview.previous')}</Button>}
     {value.text === '' && value.page?.eof && <p className={workbenchFilesCss.noteCls}>{tx('artifacts:document.empty')}</p>}
-    {!mode ? <p className={workbenchFilesCss.noteCls}>{tx('artifacts:artifact-preview.this-artifact-has-no-supported-inline-viewer')}</p> : !loaded ? error === undefined && <LoadingIndicator label={mode === 'geometry' && value.loading ? <GeometryLoading stage="reading"/> : tx('artifacts:workbench.loading')}/> : mode !== 'text' && mode !== 'code' ? <div ref={scroll} className={workbenchFilesCss.document} onScroll={reading.onScroll}><DocumentBody key={mode} visible={visible} call={call} onOpen={onOpen} mode={mode} text={value.text ?? ''} bytes={bytes} path={path} view={view} signal={lifetime.signal} retry={() => owner.retry()}/>{more}</div> : mode === 'code' ? <div className={workbenchFilesCss.renderer} data-wrap={wrap}><CodeBlock className={workbenchFilesCss.code} contentRef={scroll} code={value.text ?? ''} lang={languageForPath(path)} lineNumbers copyLabel={tx('common:search-block.copy')} copiedLabel={tx('common:search-block.copied')} toolbarLabel={tx('artifacts:workbench.code')}/>{more}</div> : <div ref={scroll} className={workbenchFilesCss.plainText} data-wrap={wrap} onScroll={event => {
-      const node = event.currentTarget; reading.onScroll(event);
-      if (value.page && !value.page.eof && !value.loading && error === undefined && node.scrollHeight - node.scrollTop - node.clientHeight < 160) owner.more();
-    }}><TextLines text={value.text ?? ''}/>{more}</div>}
+    {!mode ? <p className={workbenchFilesCss.noteCls}>{tx('artifacts:artifact-preview.this-artifact-has-no-supported-inline-viewer')}</p> : !loaded ? error === undefined && <LoadingIndicator label={mode === 'geometry' && value.loading ? <GeometryLoading stage="reading"/> : tx('artifacts:workbench.loading')}/> : mode !== 'text' && mode !== 'code' ? <div ref={scroll} className={workbenchFilesCss.document} onScroll={reading.onScroll}><DocumentBody key={mode} visible={visible} call={call} onOpen={onOpen} mode={mode} text={value.text ?? ''} bytes={bytes} path={path} view={view} signal={lifetime.signal} retry={() => owner.retry()}/>{more}</div> : mode === 'code' ? <div className={workbenchFilesCss.renderer} data-wrap={wrap}><CodeBlock className={workbenchFilesCss.code} contentRef={scroll} code={value.text ?? ''} lang={languageForPath(path)} lineNumbers firstLine={value.page?.offset} copyLabel={tx('common:search-block.copy')} copiedLabel={tx('common:search-block.copied')} toolbarLabel={tx('artifacts:workbench.code')}/>{more}</div> : <div ref={scroll} className={workbenchFilesCss.plainText} data-wrap={wrap} onScroll={reading.onScroll}><TextLines text={value.text ?? ''} firstLine={value.page?.offset}/>{more}</div>}
   </PreviewFrame>;
 }
 export function OpenFileApp({ call, path, directory }: { call: WorkbenchCall; path: string; directory: boolean }) {

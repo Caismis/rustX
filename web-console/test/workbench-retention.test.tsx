@@ -44,6 +44,25 @@ it('Workbench Session return retains content and scroll, reauthorizes before exp
   const successor = retained.acquire(scope, target);
   expect(successor).not.toBe(a); expect(successor.current()).toBe(true); expect(successor.views.size).toBe(0);
 });
+it('opens a distant code line directly and navigates to the preceding window', async () => {
+  const view = fileTabView(); view.mode = 'code'; view.line = 85002;
+  const offsets: number[] = [];
+  const call: WorkbenchCall = async request => {
+    if (request.kind !== 'preview' || request.read?.kind !== 'text') return {};
+    const offset = request.read.offset; offsets.push(offset);
+    return { preview: { data: new TextEncoder().encode(`line ${offset}\nline ${offset + 1}`), bytes: 1000000, version: 'v1', offset, lines: 2, eof: offset === 85001 } };
+  };
+  let ui!: ReturnType<typeof render>;
+  try {
+    await act(async () => { ui = render(<WorkspaceFile path="example.ts" call={call} view={view} onOpen={() => {}}/>); });
+    expect(offsets).toEqual([85001]); expect(view.line).toBeUndefined();
+    expect(ui.container.querySelector('pre')?.textContent).toContain('85002');
+    await act(async () => { fireEvent.click(ui.getByRole('button', { name: 'Previous page' })); });
+    expect(offsets).toEqual([85001, 80001]);
+    expect(ui.container.querySelector('pre')?.textContent).toContain('80001');
+  } finally { ui?.unmount(); view.preview?.dispose(); }
+});
+
 it.each(['cached navigation', 'evicted restoration'] as const)('Workbench %s requests the missing non-EOF pages after authority validation', async action => {
   const view = fileTabView(); view.mode = 'code';
   const calls: { offset: number; result: ReturnType<typeof gate<Awaited<ReturnType<WorkbenchCall>>>> }[] = [];
