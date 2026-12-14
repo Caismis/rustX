@@ -540,7 +540,8 @@ function settledParts(result: ToolExecutionResult): string[] {
  */
 function codeModeLines(tool: CorrelatedTool, code: string | undefined, context: ToolRenderContext, part: ToolCardPart): string[] {
   const run = tool.codeMode;
-  const status = statusSuffix(tool.lifecycle) + (run?.control_failure ? role.warning(" · local shutdown unconfirmed") : "");
+  const progress = tool.lifecycle.type === "running" ? describeProgress(tool.lifecycle.progress) : undefined;
+  const status = (progress ? role.pending(` · ${progress}`) : statusSuffix(tool.lifecycle)) + (run?.control_failure ? role.warning(" · local shutdown unconfirmed") : "");
   const childCount = run == null ? "" : ` · ${run.total} child ${run.total === 1 ? "call" : "calls"}`;
   const lines = [`${statusGlyph(tool.lifecycle)} Code Mode${childCount}${status}`];
   if (!context.expanded) {
