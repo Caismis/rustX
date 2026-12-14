@@ -71,8 +71,8 @@ test('authority replacement hides a retained model dialog and releases its focus
 });
 
 for (const theme of ['Light', 'Dark'] as const) for (const width of [1440,390]) {
-  test(`${theme} ${width}: provider icons are searchable, keyboard accessible and autosaved`, async ({page}) => {
-    const errors = await start(page, theme, width, 'provider-autosave');
+  test(`${theme} ${width}: provider icons are searchable, keyboard accessible and saved explicitly`, async ({page}) => {
+    const errors = await start(page, theme, width, 'provider-save');
     await openSettingsPage(page, 'Models');
     await settings(page).getByRole('button', {name:`${provider} →`, exact:true}).click();
     const form = settings(page).getByRole('form', {name:'Provider '+provider, exact:true});
@@ -155,6 +155,7 @@ for (const theme of ['Light', 'Dark'] as const) for (const width of [1440,390]) 
     await expect(modal.getByRole('button', {name:'Save Model '+model, exact:true})).toBeDisabled();
     await expect(modal.getByRole('button', {name:'Advanced configuration', exact:true})).toHaveAttribute('aria-expanded','false');
     await noOverflow(page); await accessible(page);
+    expect((await modal.boundingBox())!.width).toBeLessThanOrEqual(Math.min(672, width - 32));
     await expectStableScreenshot(page, `model-basic-${theme.toLowerCase()}-${width}.png`);
     await modal.getByRole('button', {name:'Advanced configuration', exact:true}).click();
     await expect(modal.getByRole('button', {name:'Request defaults and protocol compatibility', exact:true})).toHaveCount(0);

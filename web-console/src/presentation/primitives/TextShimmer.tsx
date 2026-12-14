@@ -45,7 +45,7 @@ export const TextShimmer = memo(function TextShimmer({ children, active = false,
       </DecorativeCopy.Provider>
       {active && (
         <span className="absolute inset-0 overflow-clip pointer-events-none select-none motion-reduce:hidden" aria-hidden="true" inert>
-          <span className="absolute inset-0 overflow-hidden [color:var(--dsw-alias-label-shimmer)] [mask-image:linear-gradient(105deg,transparent_0%,black_40%_60%,transparent_100%)] [transform:translateX(-100%)] animate-row-shimmer-sweep motion-reduce:animate-none [&_*]:[color:inherit]! [&_[data-shimmer-decoration]]:bg-current">
+          <span className="absolute inset-0 overflow-hidden [color:var(--shimmer)] [mask-image:linear-gradient(105deg,transparent_0%,black_40%_60%,transparent_100%)] [transform:translateX(-100%)] animate-row-shimmer-sweep motion-reduce:animate-none [&_*]:[color:inherit]! [&_[data-shimmer-decoration]]:bg-current">
             <DecorativeCopy.Provider value>
               <span className={clsx('flex items-center min-w-0 w-full h-full [transform:translateX(100%)] animate-row-shimmer-highlight motion-reduce:animate-none', contentClassName)}>{content}</span>
             </DecorativeCopy.Provider>

@@ -47,7 +47,7 @@ export function SettingsPanel({ pages, activeId, onSelect, visible = true, child
           </div>
         </header>
         <Tabs className="contents" orientation="vertical" value={activeId} onValueChange={key => { onSelect(String(key)); }}>
-          <nav className="border-r border-border bg-[var(--dsw-specific-sidebar-fill)] flex-none flex flex-col gap-4 [grid-area:nav] min-h-0 pt-5 px-3 pb-0 box-border [@container_settings_(max-width:680px)]:hidden" aria-label={tx('settings:navigation.rail')} data-settings-navigation="">
+          <nav className="border-r border-border bg-sidebar flex-none flex flex-col gap-4 [grid-area:nav] min-h-0 pt-5 px-3 pb-0 box-border [@container_settings_(max-width:680px)]:hidden" aria-label={tx('settings:navigation.rail')} data-settings-navigation="">
             <div className="px-3 text-[15px] leading-6 font-semibold tracking-tight text-foreground">{tx('settings:settings.settings')}</div>
             <TabsList activateOnFocus variant="underline" className={clsx('flex flex-col gap-1 overflow-y-auto min-h-0 pb-5 [&>[data-slot=tab-indicator]]:hidden', settingsWorkflowCss.pageTabs)} aria-label={tx('settings:settings-root.settings-pages')}>
               {pages.map(page => (

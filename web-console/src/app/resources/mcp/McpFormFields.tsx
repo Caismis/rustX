@@ -33,7 +33,7 @@ function DraftText<T>({ value, format, parse, change, validity, field, invalidTe
   };
   if (json) return <JsonCodeEditor label={label} value={text} placeholder={placeholder} error={invalid ? error : ''} onChange={update} minHeight={112} />;
   return <label className={mcpCss.fieldLabel}>{label}
-    <Input className="h-9 text-[13px]" value={text} placeholder={placeholder} aria-invalid={invalid || undefined} onChange={event => update(event.target.value)}/>
+    <Input className="h-9 text-[13px] sm:text-[13px]" value={text} placeholder={placeholder} aria-invalid={invalid || undefined} onChange={event => update(event.target.value)}/>
     {invalid && <span role="alert" className={mcpCss.error}>{error}</span>}
   </label>;
 }
@@ -63,9 +63,9 @@ export function McpFormFields({ value, change, invalidFields, validity, identity
         }}/></div>
     </div>
     <fieldset className={mcpCss.formBody} disabled={disabled}>
-      {http ? <label className={mcpCss.fieldLabel}>{tx('settings:mcp.url')}<Input className="h-9 text-[13px]" value={definition.url ?? ''} placeholder={tx('settings:mcp.url-placeholder')} onChange={event => patch({url:event.target.value})}/></label>
+      {http ? <label className={mcpCss.fieldLabel}>{tx('settings:mcp.url')}<Input className="h-9 text-[13px] sm:text-[13px]" value={definition.url ?? ''} placeholder={tx('settings:mcp.url-placeholder')} onChange={event => patch({url:event.target.value})}/></label>
         : <>
-          <label className={mcpCss.fieldLabel}>{tx('settings:mcp.command')}<Input className="h-9 text-[13px]" value={definition.command ?? ''} placeholder={tx('settings:mcp.command-placeholder')} onChange={event => patch({command:event.target.value})}/></label>
+          <label className={mcpCss.fieldLabel}>{tx('settings:mcp.command')}<Input className="h-9 text-[13px] sm:text-[13px]" value={definition.command ?? ''} placeholder={tx('settings:mcp.command-placeholder')} onChange={event => patch({command:event.target.value})}/></label>
           <DraftText field="args" invalidText={invalidFields.args} label={tx('settings:mcp.arguments')} value={definition.args ?? []} format={formatArguments} parse={parseArguments}
             change={args => patch({args})} validity={validity} error={tx('settings:mcp.args-error')} placeholder={tx('settings:mcp.args-placeholder')}/>
         </>}

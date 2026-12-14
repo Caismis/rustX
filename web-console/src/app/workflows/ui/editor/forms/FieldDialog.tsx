@@ -1,7 +1,7 @@
 import { useId, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { useTranslation } from '../../../../../locale/react';
-import { Button } from '../../../../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { JsonCodeEditor } from '../../../../../presentation/primitives/JsonCodeEditor';
 import { Menu } from '../../../../../presentation/primitives/Menu';
 import { Modal } from '../../../../../presentation/primitives/Modal';
@@ -87,7 +87,7 @@ export function FieldDialog({ document, address, keys, original, schema, require
   </div>;
 
   return <Modal open onClose={close} title={tx(original ? 'workflows:fields.edit-title' : 'workflows:fields.add-title')} closeLabel={tx('workflows:dialog.close')} className={inputFieldsCss.dialog}
-    footer={<><Button variant="outline" onClick={close}>{tx('workflows:dialog.cancel')}</Button><Button variant="primary" onClick={save}>{tx('workflows:fields.save')}</Button></>}>
+    footer={<><Button variant="outline" onClick={close}>{tx('workflows:dialog.cancel')}</Button><Button variant="default" onClick={save}>{tx('workflows:fields.save')}</Button></>}>
     <form className={inputFieldsCss.form} onSubmit={event => { event.preventDefault(); save(); }} noValidate>
       {type !== 'raw' && <div className={editorCss.field}>
         <span id={`${id}-type`} className={editorCss.fieldLabel}>{tx('workflows:fields.type-label')}</span>

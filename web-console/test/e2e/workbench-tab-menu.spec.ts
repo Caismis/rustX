@@ -35,7 +35,7 @@ for (const locale of ['en', 'zh'] as const) for (const narrow of [false, true]) 
     expect(await menu.evaluate(element => {
       const style = getComputedStyle(element), box = element.getBoundingClientRect();
       return { padding: style.padding, minWidth: style.minWidth,
-        matchesRadius: style.borderRadius === style.getPropertyValue('--dsw-radius-lg').trim(),
+        matchesRadius: style.borderRadius === '10px',
         withinViewport: box.left >= 0 && box.right <= innerWidth };
     })).toEqual({ padding: '4px', minWidth: '148px', matchesRadius: true, withinViewport: true });
     await close.hover();

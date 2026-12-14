@@ -20,11 +20,11 @@ export function PluginDirectoryForm({ scope, clientSource, busy, editable, submi
   const [failed, setFailed] = useState(false);
   const dismiss = () => { if (!busy) close(); };
   return <Modal open onClose={dismiss} title={tx('resources:plugins.import')} closeLabel={tx('resources:close')}
-    description={tx('resources:plugins.destination', { p0: scope })} footer={<div data-coss-surface="" className="flex items-center gap-2">
-      <Button variant="outline" size="coss-sm" disabled={busy} onClick={dismiss}>{tx('resources:cancel')}</Button>
-      <Button variant="default" size="coss-sm" type="submit" form={form} disabled={!editable || busy || !path.trim() || !binding.trim() || (machine === 'client' && !clientSource)}>{tx('resources:plugins.import')}</Button>
+    description={tx('resources:plugins.destination', { p0: scope })} footer={<div className="flex items-center gap-2">
+      <Button variant="outline" size="sm" disabled={busy} onClick={dismiss}>{tx('resources:cancel')}</Button>
+      <Button variant="default" size="sm" type="submit" form={form} disabled={!editable || busy || !path.trim() || !binding.trim() || (machine === 'client' && !clientSource)}>{tx('resources:plugins.import')}</Button>
     </div>}>
-    <form data-coss-surface="" id={form} className="grid min-w-0 gap-3.5 px-6" onSubmit={event => {
+    <form id={form} className="grid min-w-0 gap-3.5 px-6" onSubmit={event => {
       event.preventDefault();
       if (!editable || busy || !path.trim() || !binding.trim()) return;
       const source: PluginDirectorySource | undefined = machine === 'server' ? { kind: 'server', directory: path.trim() }

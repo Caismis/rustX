@@ -41,7 +41,7 @@ export function AgentSettings(props: PanelProps) {
             const next = new Map(sources).set(id, policy);
             update(current => ({ ...current, tools: { ...current.tools, sources: Object.fromEntries(next) } }), at('tools', 'sources', { key: id }));
           }} />
-          {sources.has(id) && <Button type="button" variant="outline" size="coss-sm" onClick={() => {
+          {sources.has(id) && <Button type="button" variant="outline" size="sm" onClick={() => {
             const next = new Map(sources);
             next.delete(id);
             update(current => ({ ...current, tools: { ...current.tools, sources: Object.fromEntries(next) } }), at('tools', 'sources', { key: id }));

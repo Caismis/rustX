@@ -139,16 +139,16 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
   if (focus?.kind === 'provider' && providerEntry) return <SettingsPageShell className={`${settingsContentCss.settings} ${settingsContentCss.page}`} title={providerName ?? ''}
     bodyDisabled={bodyDisabled}
     breadcrumb={<SettingsBackButton label={tx('settings:models-page.models')} current={providerName} disabled={saving} onClick={() => focusWithGuard(undefined)} />}
-    toolbar={listToolbar} footer={<PageTransactionFooter leading={undefined}/>}>
+    toolbar={listToolbar} footer={<PageTransactionFooter />}>
     <section ref={landing} tabIndex={-1} aria-label={providerName} className={modelsCss.section}>
       <SettingsNotice text={application.state === 'failed' ? `${observedResultLabel(tx, application)} · ${application.diagnostic}` : undefined}/>
-      <SettingsGroup title={tx('settings:models-page.provider-value', { p0: providerName ?? '' })}>
+      <SettingsGroup>
         <ProviderConnection key={selected} scope={scope} revision={revision} id={selected!} authored={providerEntry?.authored}
           inherited={scope === 'workspace' ? (providerEntry?.authored ? source.user.authored?.providers?.[selected!] : providerEntry?.effective) : undefined}
           hasModels={selectedModels.length > 0}/>
       </SettingsGroup>
       <SettingsGroup title={tx('settings:models.list')}
-        action={<Button size="coss-sm" variant="outline" title={!selectedProvider ? tx('settings:models.save-provider-first') : undefined}
+        action={<Button size="sm" variant="outline" title={!selectedProvider ? tx('settings:models.save-provider-first') : undefined}
           disabled={!selectedProvider} onClick={() => setAdding('model')}>{tx('settings:models.add-model')}</Button>}>
         {selectedModels.length ? <div role="list" className={modelsCss.modelList}>
           {selectedModels.map(entry => <ModelRow key={entry.id} entry={entry} revision={revision} providerHidden={!selectedProvider || !!selectedProvider.hidden} canProbe={!!selectedProvider} probe={probe}
@@ -161,12 +161,12 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
   </SettingsPageShell>;
 
   return <SettingsPageShell className={`${settingsContentCss.settings} ${settingsContentCss.page}`} title={tx('settings:models-page.models')}
-    description={tx('settings:models.description')} bodyDisabled={bodyDisabled} toolbar={listToolbar}>
+    bodyDisabled={bodyDisabled} toolbar={listToolbar} footer={<PageTransactionFooter />}>
     <section ref={landing} tabIndex={-1} aria-label={tx('settings:models-page.models')} className={modelsCss.section}>
       <SettingsNotice text={application.state === 'failed' ? `${observedResultLabel(tx, application)} · ${application.diagnostic}` : undefined}/>
       <WorkspaceFollowGlobal scope={scope} hasOverrides={hasWorkspaceOverrides} authoredRemovals={workspaceRemovals} units={['root_model', 'model', 'provider']}>
         <SettingsGroup title={tx('settings:models-page.default-model-for-new-sessions')}>
-          <UnitForm<ModelLayer> immediate title={tx('settings:models-page.default-model')} legendHidden authored={sourceView(source, scope)?.authored?.agent?.model ?? undefined}
+          <UnitForm<ModelLayer> title={tx('settings:models-page.default-model')} legendHidden authored={sourceView(source, scope)?.authored?.agent?.model ?? undefined}
             blank={{}} revision={revision} mutation={authored => ({ kind: 'config', mutation: { unit: 'root_model', authored } })}
             removalNotice={<p>{tx('settings:models-page.new-sessions-fall-back-to-the-native-default-model-once-no-sourc')}</p>}>
             {(value, change) => <><p className={settingsContentCss.hintCls}>{tx('settings:models-page.this-is-the-model-new-sessions-start-from-it-is-not-the-model-an')}</p>
@@ -174,7 +174,7 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
           </UnitForm>
         </SettingsGroup>
         <SettingsGroup plain title={tx('settings:models.custom-providers')}
-          action={<Button size="coss-sm" variant="outline" onClick={() => setAdding('provider')}>{tx('settings:models.add-provider')}</Button>}>
+          action={<Button size="sm" variant="outline" onClick={() => setAdding('provider')}>{tx('settings:models.add-provider')}</Button>}>
           <Search label={tx('settings:models-page.find-a-provider')} value={query} onChange={setQuery} placeholder={tx('settings:models.search')} />
           {navigation.length > 0 ? (
             <div className={modelsCss.providerList}>
@@ -317,7 +317,7 @@ function ModelDialog({ source, scope, revision, id, provider, suggestDeepSeek, o
       </Button>
     </div>
     {!!suggestions.length && <div role="group" className={modelsCss.templates} aria-label={tx('settings:models.model-suggestions')}>
-      {suggestions.map(modelId => <Button key={modelId} size="coss-sm" variant={unit.displayed.id === modelId ? 'secondary' : 'outline'} disabled={unit.busy || !unit.writable}
+      {suggestions.map(modelId => <Button key={modelId} size="sm" variant={unit.displayed.id === modelId ? 'secondary' : 'outline'} disabled={unit.busy || !unit.writable}
         aria-pressed={unit.displayed.id === modelId} onClick={() => unit.edit({
           ...unit.displayed, id: modelId, context_window: '1000000',
           capabilities: { ...unit.displayed.capabilities, input_modalities: modelId === 'deepseek-flash' ? ['text', 'image'] : ['text'] },

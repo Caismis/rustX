@@ -8,7 +8,7 @@ export const schedCss = {
   technicalList: 'grid grid-cols-[max-content_minmax(0,1fr)] gap-2 mt-2 mb-0 text-xs',
   technicalValue: 'm-0 select-text font-mono text-foreground',
   taskTab: 'flex min-h-0 h-full [&>aside]:flex-1 [&>aside]:border-0',
-  clockMark: 'inline-flex items-center justify-center [color:var(--dsw-alias-label-tertiary)]',
-  hoverTasks: '[border-top:0.5px_solid_var(--dsw-alias-border-l4)] mt-[8px] pt-[8px] text-[12px] [&_p]:mt-[6px] [&_p]:mb-0 [&_small]:block [&_small]:[color:var(--dsw-alias-label-tertiary)]',
-  created: 'flex gap-[12px] items-center [border:0.5px_solid_var(--dsw-alias-border-l2)] rounded-[var(--dsw-radius-md)] px-[14px] py-[12px] max-w-[520px] my-[12px] [&>div]:flex-1 [&>div]:min-w-0 [&_strong]:block [&_strong]:wrap-anywhere [&_small]:block [&_small]:wrap-anywhere [&_small]:[color:var(--dsw-alias-label-secondary)] [&_small]:mt-[3px]',
+  clockMark: 'inline-flex items-center justify-center text-muted-foreground',
+  hoverTasks: '[border-top:1px_solid_var(--input)] mt-[8px] pt-[8px] text-[12px] [&_p]:mt-[6px] [&_p]:mb-0 [&_small]:block [&_small]:text-muted-foreground',
+  created: 'flex gap-[12px] items-center [border:1px_solid_var(--border)] rounded-md px-[14px] py-[12px] max-w-[520px] my-[12px] [&>div]:flex-1 [&>div]:min-w-0 [&_strong]:block [&_strong]:wrap-anywhere [&_small]:block [&_small]:wrap-anywhere [&_small]:text-muted-foreground [&_small]:mt-[3px]',
 };

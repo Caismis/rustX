@@ -7,6 +7,8 @@ import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { CatalogSearch, CatalogViewSwitch, type CatalogView } from '../../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
+import { CatalogAlert } from '../../../presentation/catalog/CatalogFeedback';
+import { CatalogHeader } from '../../../presentation/catalog/CatalogHeader';
 import { IconPluginPinwheelOutline16 } from '../../../presentation/primitives/icons';
 import { CatalogListSkeleton } from '../../../presentation/primitives/Skeleton';
 import { clientCatalogWorkspace, type WorkspaceAssociations } from '../../../workspaces/associations';
@@ -54,7 +56,7 @@ export function PluginsPage({ visible, client, host, authority, associations, in
     }
     setFocus(pluginFocus);
   }
-  const workspace = catalog?.workspaces.find(row => row.id === workspaceId) ?? (!workspaceId ? catalog?.workspaces[0] : undefined);
+  const workspace = catalog?.workspaces.find(row => row.id === workspaceId);
   const association = executionSession && links.entries.get(executionSession.id);
   const clientWorkspaceId = clientCatalogWorkspace(association);
   const clientWorkspace = catalog?.workspaces.find(row => row.id === clientWorkspaceId);
@@ -120,7 +122,8 @@ export function PluginsPage({ visible, client, host, authority, associations, in
   const scopeLabel = scope === 'global' ? tx('resources:scope.global') : workspace?.displayName ?? tx('resources:scope.workspace');
   return <PluginInventory key={JSON.stringify([scope, scope === 'workspace' ? [hostId, id, location] : null, endpoint, state.authorityRevision])}
     client={client} visible={visible} read={read} hostCall={hostCall} directTarget={directTarget} toolCatalog={toolCatalog} scope={scope}
-    scopeLabel={scopeLabel} clientSource={clientSource} focus={focus} setFocus={setFocus} awaiting={awaiting}
+    scopeLabel={scopeLabel} unavailable={tx(scope === 'global' || workspaceId ? 'resources:scope.unavailable'
+      : catalog?.workspaces.length ? 'resources:scope.required' : 'resources:scope.empty')} clientSource={clientSource} focus={focus} setFocus={setFocus} awaiting={awaiting}
     scopeControls={<ResourceScopeControls tab={scope} setTab={changeScope} workspaces={catalog?.workspaces ?? []} workspace={workspace}
       controlsRef={focusControls} pick={id => {
         if (workspace?.id !== id) returnToControl.current = 'chooser';
@@ -130,9 +133,9 @@ export function PluginsPage({ visible, client, host, authority, associations, in
     openGlobal={binding => { setScope('global'); setFocus({ scope: 'user', binding }); }} />;
 }
 
-function PluginInventory({ client, visible, read, hostCall, directTarget, toolCatalog, scope, scopeLabel, clientSource, focus, setFocus, scopeControls, openGlobal, awaiting }: {
+function PluginInventory({ client, visible, read, hostCall, directTarget, toolCatalog, scope, scopeLabel, unavailable, clientSource, focus, setFocus, scopeControls, openGlobal, awaiting }: {
   client: AppServerClient; visible: boolean; read?: List; hostCall?: HostCall; directTarget?: PluginListTarget; toolCatalog?: CatalogScope;
-  scope: Scope; scopeLabel: string; clientSource?: PluginClientSource; focus?: PluginFocus; setFocus: (focus: PluginFocus | undefined) => void;
+  scope: Scope; scopeLabel: string; unavailable: string; clientSource?: PluginClientSource; focus?: PluginFocus; setFocus: (focus: PluginFocus | undefined) => void;
   scopeControls: React.ReactNode; openGlobal: (binding: string) => void; awaiting: boolean;
 }) {
   const tx = useTranslation();
@@ -197,10 +200,10 @@ function PluginInventory({ client, visible, read, hostCall, directTarget, toolCa
     });
   };
   const messages = <>
-    {!catalog.connected && <p role="status" className={catalogCss.banner}>{tx('resources:plugins.disconnected')}</p>}
-    {catalog.stale && (!catalog.connected || catalog.readError || page?.authority === 'last_observed') && <p role="status" className={catalogCss.banner}>{tx('resources:plugins.last-observed')}</p>}
-    {page?.authority === 'unavailable' && <p role="status" className={catalogCss.banner}>{tx('resources:scope.unavailable')}</p>}
-    {catalog.error && <p role="alert" className={catalogCss.banner}>{catalog.uncertain && <>{tx('resources:plugins.write-failed')}{' '}</>}{catalog.error}</p>}
+    {!catalog.connected && <CatalogAlert tone="warning">{tx('resources:plugins.disconnected')}</CatalogAlert>}
+    {catalog.stale && (!catalog.connected || catalog.readError || page?.authority === 'last_observed') && <CatalogAlert tone="warning">{tx('resources:plugins.last-observed')}</CatalogAlert>}
+    {page?.authority === 'unavailable' && <CatalogAlert tone="warning">{tx('resources:scope.unavailable')}</CatalogAlert>}
+    {catalog.error && <CatalogAlert>{catalog.uncertain && <>{tx('resources:plugins.write-failed')}{' '}</>}{catalog.error}</CatalogAlert>}
     <div role="status">{!catalog.error && notice && <>
       <p className={catalogCss.banner}>{tx(`resources:plugins.notice-${notice}`)}</p>
       {notice === 'imported' && <PluginDiagnostics diagnostics={importDiagnostics} />}
@@ -224,13 +227,12 @@ function PluginInventory({ client, visible, read, hostCall, directTarget, toolCa
         }) : Promise.resolve(false)}
         back={back} global={openGlobal} toolCatalog={visible ? toolCatalog : undefined}>{messages}</PluginDetail>
     </div> : <div className={catalogCss.library}>
-      <header className={clsx(catalogCss.pageHead, 'flex-wrap')}>
-        <div className="min-w-0"><h1 ref={heading} tabIndex={-1} className={catalogCss.pageTitle}>{title}</h1><p className={catalogCss.muted}>{tx('resources:plugins.description')}</p></div>
-        <Button variant="default" size="coss-sm" disabled={!editable || !page?.directory_revision} onClick={() => setImporting(true)}>
+      <CatalogHeader title={title} titleRef={heading}>
+        <Button variant="default" size="sm" disabled={!editable || !page?.directory_revision} onClick={() => setImporting(true)}>
           <PlusIcon className="size-3.5" aria-hidden="true" />
           <span>{tx('resources:plugins.import')}</span>
         </Button>
-      </header>
+      </CatalogHeader>
       <div className={catalogCss.controls}>
         {scopeControls}
         <div className={clsx(catalogCss.controlsRight, 'max-[760px]:basis-full max-[760px]:justify-end')}>
@@ -244,7 +246,7 @@ function PluginInventory({ client, visible, read, hostCall, directTarget, toolCa
       </div>
       <div role="tabpanel" aria-label={tx(`resources:scope.${scope}`)}>
         {messages}
-        {!read && !awaiting && catalog.connected && <p role="status" className={catalogCss.state}>{tx('resources:scope.unavailable')}</p>}
+        {!read && !awaiting && catalog.connected && <p role="status" className={catalogCss.state}>{unavailable}</p>}
         {binding && page && !catalog.loading && !entry && <p role="status" className={catalogCss.banner}>{tx('resources:plugins.reference-unavailable', { p0: binding })}</p>}
         {(awaiting || catalog.loading) && !page ? <CatalogListSkeleton label={tx('resources:loading')} /> : page && <>
           <PluginDiagnostics diagnostics={page.diagnostics} />

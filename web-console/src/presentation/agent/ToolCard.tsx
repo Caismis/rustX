@@ -61,7 +61,7 @@ export function ToolCard({ tool, children, inspect, onOpenAgent, onOpenPath, onE
   const linkHref = settledWithCue ? undefined : tool.href;
   const showPathLink = exitLabel === null && !!onOpenPath && !settledWithCue;
 
-  return <div className="rounded-[var(--dsw-radius-sm)]" data-tool-call-id={tool.identity !== 'job' ? tool.id : undefined} data-job-id={tool.identity === 'job' ? tool.id : undefined} data-tool-renderer={tool.variant} data-tool-name={tool.nativeName}>
+  return <div className="rounded-sm" data-tool-call-id={tool.identity !== 'job' ? tool.id : undefined} data-job-id={tool.identity === 'job' ? tool.id : undefined} data-tool-renderer={tool.variant} data-tool-name={tool.nativeName}>
     <div className={toolCss.root} data-state={state} data-variant={tool.variant}>
       <DisclosureRow rowClassName={toolCss.row} leadingClassName={toolCss.leading} titleClassName={toolCss.titleCls} chevronClassName={toolCss.chevron}
         running={tool.state === 'running'}
@@ -102,7 +102,7 @@ export function ToolCard({ tool, children, inspect, onOpenAgent, onOpenPath, onE
           {inspect && <ToolInspectionButton inspect={inspect}/>}
         </div></DisclosureRow>
       <span className={toolCss.visuallyHidden} aria-label={tx('tools:tool-card.tool-status')}>{tool.background ? backgroundLabel : tx(`common:state.${tool.state}`)}</span>
-    </div>{children && <div className="flex flex-col gap-[4px] mt-[4px] mb-[2px] ml-[22px] mr-0 pl-[8px] [border-left:0.5px_solid_var(--dsw-alias-border-l2)]">{children}</div>}</div>;
+    </div>{children && <div className="flex flex-col gap-[4px] mt-[4px] mb-[2px] ml-[22px] mr-0 pl-[8px] [border-left:1px_solid_var(--border)]">{children}</div>}</div>;
 }
 
 /** Pure presentation: the Conversation owner supplies native location and fences. */

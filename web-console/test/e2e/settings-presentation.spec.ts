@@ -9,7 +9,7 @@ const fixtureOrigin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { expectStableScreenshot } from './screenshot';
-import { openResourceModule, returnHome, openSettingsPage, openWorkspaceSettings, selectedSettingsPage, settingsSectionMenu, settledSetting } from './shell-actions';
+import { openResourceModule, returnHome, openSettingsPage, openWorkspaceSettings, savePage, selectedSettingsPage, settingsSectionMenu, settledSetting } from './shell-actions';
 import { selectCossOption } from './coss-select';
 
 const fixture = `${fixtureOrigin}/test/fixtures/settings.html`;
@@ -130,11 +130,11 @@ test('desktop: six pages share one stable Harness frame, distinct icons and one 
   await expect(instructions).toHaveAttribute('data-authored', 'absent');
   await expect(settings.getByText('/home/user/rustx/.agents/AGENTS.md', { exact: true })).toBeVisible();
   await expect(settings.getByRole('button', { name: /^Author (Global instructions|Project guidance)$/ })).toHaveCount(0);
-  // A scalar unit commits itself: the draft marker appears on the edit and
-  // clears when the write has settled.
+  // An edit stages a draft; the footer Save commits it and clears the marker.
   await expect(instructions).not.toHaveAttribute('data-draft', /./);
   await instructions.getByRole('textbox', { name: 'Global instructions', exact: true }).fill('Review the changes.');
   await expect(instructions).toHaveAttribute('data-draft', 'true');
+  await savePage(settings);
   await settledSetting(instructions);
   const unit = await instructions.evaluate(el => {
     const style = getComputedStyle(el);
@@ -164,11 +164,12 @@ test('Workspace inherited and overridden units, restore versus deletion, nested 
   await openWorkspaceSettings(page, 'Workspace A');
   await expect(settings.getByRole('button', { name: 'Workspace A', exact: true })).toBeVisible();
   // Inherited (clean module): Follow global settings starts ON on Advanced and
-  // hides sub-options; toggling OFF reveals native defaults with 0 writes.
+  // shows the inherited values read-only; toggling OFF opens them with 0 writes.
   await openSettingsPage(page, 'Advanced');
   const followAdvanced = settings.getByRole('switch', { name: 'Follow global settings', exact: true });
   await expect(followAdvanced).toBeChecked();
-  await expect(settings.getByRole('form', { name: 'Model timeout' })).toHaveCount(0);
+  const following = settings.locator('[data-following-global]');
+  await expect(following.getByRole('form', { name: 'Model timeout' })).toHaveAttribute('data-authored', 'absent');
   await followAdvanced.click();
   await expect(followAdvanced).not.toBeChecked();
   const contextForm = settings.getByRole('form', { name: 'Model timeout' });
@@ -176,7 +177,7 @@ test('Workspace inherited and overridden units, restore versus deletion, nested 
   await expect(contextForm).not.toHaveAttribute('data-draft', /./);
   await followAdvanced.click();
   await expect(followAdvanced).toBeChecked();
-  await expect(settings.getByRole('form', { name: 'Model timeout' })).toHaveCount(0);
+  await expect(following.getByRole('form', { name: 'Model timeout' })).toBeVisible();
 
   // Mixed module (Tools & Permissions): Workspace A overrides Built-in tools
   // while inheriting Approval mode without per-unit Override / Use global default buttons.
@@ -191,8 +192,8 @@ test('Workspace inherited and overridden units, restore versus deletion, nested 
   await expectAccessible(page, settingsScope);
   await expectStableScreenshot(settings, 'settings-workspace-inherited-light.png');
 
-  // Overridden and dirty: sub-options start visible; a scalar edit stages a
-  // draft that commits itself after a short debounce.
+  // Overridden and dirty: sub-options start visible; an edit stages a draft
+  // that the footer Save commits.
   await openSettingsPage(page, 'Agent');
   const followAgent = settings.getByRole('switch', { name: 'Follow global settings', exact: true });
   await expect(followAgent).not.toBeChecked();
@@ -203,17 +204,18 @@ test('Workspace inherited and overridden units, restore versus deletion, nested 
   const writes = () => page.evaluate(() => (window as unknown as { rustxWorkspaceWrites: () => number }).rustxWorkspaceWrites());
   await guidance.getByRole('switch', { name: 'Automatically load project guidance' }).click();
   await expect(guidance).toHaveAttribute('data-draft', 'true');
+  await savePage(settings);
   await settledSetting(guidance);
   expect(await writes()).toBe(1);
   await expectStableScreenshot(settings, 'settings-workspace-override-light.png');
 
   // Turning Follow global settings ON while overrides exist confirms the
-  // destructive clear first; confirming commits it — no footer, no staging.
+  // destructive clear first; confirming commits it without the footer Save.
   await followAgent.click();
   await settings.getByRole('button', { name: 'Clear workspace overrides', exact: true }).click();
   await expect(followAgent).toBeChecked();
-  await expect(guidance).toHaveCount(0);
   await expect.poll(writes).toBe(2);
+  await expect(guidance).toHaveAttribute('data-authored', 'absent');
   await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
 });
 
@@ -243,7 +245,7 @@ test('deletion confirmation, CAS conflict review, loading and read failure are d
   await expect(settings.getByRole('alert').filter({ hasText: 'A setting was not saved because the source changed.' })).toBeVisible();
   await expect(endpoint).toHaveValue('https://user.invalid/v2');
   await endpoint.scrollIntoViewIfNeeded();
-  await expect(unit.getByRole('button', { name: 'Apply my changes', exact: true })).toBeInViewport();
+  await expect(unit.getByRole('button', { name: 'Review latest provider', exact: true })).toBeInViewport();
   await expectAccessible(page, settingsScope);
   await expectStableScreenshot(settings, 'settings-conflict-light.png');
   expect(errors).toEqual([]);
@@ -372,12 +374,12 @@ test('390 × 844: section menu, list → detail → back, long identities and no
   await expect(guidance.getByRole('button', { name: 'Advanced options' })).toHaveCount(0);
   await automatic.press('Space');
   await expect(automatic).not.toBeChecked();
-  await settledSetting(guidance);
+  await savePage(settings);
   await expectNoHorizontalOverflow(page);
   await expectAccessible(page, settingsScope);
   await expectStableScreenshot(page, 'settings-agent-mobile-dark.png');
   await automatic.press('Space');
-  await settledSetting(guidance);
+  await savePage(settings);
   await expect(automatic).toBeChecked();
 
   // Subagent details now belong to their independent resource module.
@@ -696,7 +698,8 @@ test('toggling Follow global settings commits the restore of inheritance while t
 
   await releaseWrites(page);
   await expect(follow).toBeChecked();
-  await expect(unit).toHaveCount(0);
+  await expect(unit).toHaveAttribute('data-authored', 'absent');
+  await expect(unit.getByRole('switch')).toBeDisabled();
   expect(await keyboard(page)).toEqual({ body: false, disabled: false, settings: true, rendered: true, connected: true });
   await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
 });
@@ -907,14 +910,16 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
   });
 }
 
-test('scalar pages have no footer; the structured provider editor keeps one flush at viewport bottom, and Connection controls render cleanly', async ({ page }) => {
+test('General has no footer; structured pages and the provider editor keep one flush at viewport bottom, and Connection controls render cleanly', async ({ page }) => {
   const errors = await start(page);
   await openUserSettings(page);
   const settings = settingsPage(page);
 
-  for (const name of ['General', 'Models', 'Agent', 'Advanced'] as const) {
+  await openSettingsPage(page, 'General');
+  await expect(settings.locator('[data-settings-footer]')).toHaveCount(0);
+  for (const name of ['Models', 'Agent', 'Advanced'] as const) {
     await openSettingsPage(page, name);
-    await expect(settings.locator('[data-settings-footer]')).toHaveCount(0);
+    await expect(settings.locator('[data-settings-footer]')).toBeVisible();
   }
   await openSettingsPage(page, 'Models');
   await settings.getByRole('button', { name: 'transport →', exact: true }).click();

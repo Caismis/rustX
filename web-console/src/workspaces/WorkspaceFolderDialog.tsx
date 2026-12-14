@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from '../locale/react';
-import { Button } from '../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { Input } from '../presentation/primitives/Input';
 import { Modal } from '../presentation/primitives/Modal';
 import { IconFolderClose16 } from '../presentation/primitives/icons';
@@ -150,7 +150,7 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
     className="w-[min(640px,100%)]" description={tx('workspace:folder-browser.description')}
     footer={<>
       <Button variant="outline" onClick={dismiss}>{tx('common:conversation-composer.cancel')}</Button>
-      <Button variant="primary" disabled={listing?.path !== path || !!pending || !!uncertain || !!created} onClick={add}>{tx('workspace:folder-browser.add-folder')}</Button>
+      <Button variant="default" disabled={listing?.path !== path || !!pending || !!uncertain || !!created} onClick={add}>{tx('workspace:folder-browser.add-folder')}</Button>
     </>}>
     <div className="grid gap-3">
       <form className="flex gap-2" onSubmit={event => { event.preventDefault(); navigate(path); }}>
@@ -183,10 +183,10 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
             {tx('workspace:folder-browser.show-hidden', { p0: hiddenCount })}
           </label>
         </div>
-        <ul className="max-h-[280px] min-h-14 overflow-auto list-none m-0 p-0 border rounded-[10px] [border-color:var(--dsw-alias-border-l3)]" aria-label={listing.path} aria-busy={pending === 'list' || undefined}>
+        <ul className="max-h-[280px] min-h-14 overflow-auto list-none m-0 p-0 border rounded-[10px] [border-color:var(--input)]" aria-label={listing.path} aria-busy={pending === 'list' || undefined}>
           {entries.map(entry => <li key={entry.name}><Button className="w-full justify-start whitespace-normal text-left wrap-anywhere" variant="ghost" disabled={locked} onClick={() => navigate(childPath(listing.path, entry.name))}>
             <IconFolderClose16 aria-hidden="true" />{entry.name}
-            {entry.symlink && <span className="text-xs [color:var(--dsw-alias-label-secondary)]">{tx('workspace:folder-browser.symlink')}</span>}
+            {entry.symlink && <span className="text-xs text-muted-foreground">{tx('workspace:folder-browser.symlink')}</span>}
           </Button></li>)}
           {entries.length === 0 && (onlyHidden || !listing.truncated) && <li className="p-3 text-sm">{tx(onlyHidden ? 'workspace:folder-browser.only-hidden' : 'workspace:folder-browser.empty')}</li>}
         </ul>
@@ -195,7 +195,7 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
           : <form className="flex flex-wrap items-center gap-2" onSubmit={event => { event.preventDefault(); mkdir(); }}>
             <Input aria-label={tx('workspace:folder-browser.folder-name')} placeholder={tx('workspace:folder-browser.folder-name')}
               disabled={busy || !!uncertain} value={name} onChange={event => setName(event.target.value)} />
-            <Button type="submit" size="sm" disabled={!!pending || !name}>{tx(uncertain ? 'workspace:folder-browser.check-folder' : 'workspace:folder-browser.create-folder')}</Button>
+            <Button variant="ghost" type="submit" size="sm" disabled={!!pending || !name}>{tx(uncertain ? 'workspace:folder-browser.check-folder' : 'workspace:folder-browser.create-folder')}</Button>
             {!uncertain && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setName(undefined)}>{tx('common:conversation-composer.cancel')}</Button>}
           </form>}
       </>}

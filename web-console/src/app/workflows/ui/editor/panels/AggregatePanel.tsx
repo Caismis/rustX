@@ -3,7 +3,7 @@ import { useTranslation } from '../../../../../locale/react';
 import { Switch } from '../../../../../presentation/primitives/Switch';
 import { IconTrashOutline16 } from '../../../../../presentation/primitives/icons';
 import { Modal } from '../../../../../presentation/primitives/Modal';
-import { Button } from '../../../../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { renameAggregateOutput } from '../../../document/commands';
 import { aggregateGroupUsed, removeAggregateGroup, toggleAggregateGroups } from '../../../document/aggregate';
 import { variableType } from '../../../document/data-nodes';
@@ -211,9 +211,9 @@ export function AggregatePanel(props: PanelProps) {
           onClose={() => setConfirm(undefined)}
           footer={
             <>
-              <Button onClick={() => setConfirm(undefined)}>{tx('workflows:dialog.cancel')}</Button>
+              <Button variant="ghost" onClick={() => setConfirm(undefined)}>{tx('workflows:dialog.cancel')}</Button>
               <Button
-                variant="primary"
+                variant="default"
                 onClick={() => {
                   if (confirm.kind === 'disable') toggle(false);
                   else remove(confirm.name);

@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from '../../../locale/react';
 import type { AgentProjectInstructionsDocument, RuntimeLayer, SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v91';
-import { Switch } from '@/components/ui/switch';
+import { Toggle } from '../primitives/aria';
 import { Textarea } from '@/components/ui/textarea';
-import { UnitForm } from '../forms/bridge';
+import { PageTransactionFooter, UnitForm } from '../forms/bridge';
 import { SettingsNotice } from '../SettingsFeedback';
 import { SettingsPageShell, SettingsGroup } from '../../../presentation/settings/SettingsPageShell';
 import { PageScopeToolbar, PageRefreshButton } from '../ScopeToolbar';
@@ -35,10 +35,11 @@ export function AgentPage({ scope = 'user', config, globalGuidance, closed, body
       title={tx('settings:agent-page.agent')}
       bodyDisabled={bodyDisabled}
       toolbar={<><PageScopeToolbar /><PageRefreshButton /></>}
+      footer={<PageTransactionFooter />}
     >
       {globalGuidance && (
         <SettingsGroup title={instructions} description={<code className="font-mono text-xs text-muted-foreground wrap-anywhere">{globalGuidance.path}</code>}>
-          <UnitForm<string> immediate
+          <UnitForm<string>
             title={instructions}
             legendHidden
             authored={globalGuidance.authored ?? undefined}
@@ -71,7 +72,7 @@ export function AgentPage({ scope = 'user', config, globalGuidance, closed, body
             title={tx('settings:agent-page.project-guidance')}
             description={tx('settings:agent-page.automatic-guidance-description')}
           >
-            <UnitForm<AgentProjectInstructionsDocument> immediate
+            <UnitForm<AgentProjectInstructionsDocument>
               title={tx('settings:agent-page.project-guidance')}
               legendHidden
               authored={config.document.agent?.agents_md ?? undefined}
@@ -80,14 +81,8 @@ export function AgentPage({ scope = 'user', config, globalGuidance, closed, body
               mutation={authored => ({ kind: 'config', mutation: { unit: 'project_guidance', authored } })}
             >
               {(value, change) => (
-                <div className="flex items-center justify-between gap-4 py-1">
-                  <span className="text-sm font-medium text-foreground">{tx('settings:agent-page.automatic-guidance')}</span>
-                  <Switch
-                    aria-label={tx('settings:agent-page.automatic-guidance')}
-                    checked={value.inherit ?? true}
-                    onCheckedChange={inherit => change({ inherit })}
-                  />
-                </div>
+                <Toggle label={tx('settings:agent-page.automatic-guidance')}
+                  checked={value.inherit ?? true} onChange={inherit => change({ inherit })} />
               )}
             </UnitForm>
           </SettingsGroup>

@@ -109,6 +109,7 @@ test('Client HOME picker adds and configures independent workspaces before start
       await enableWorkspaceCustomization(page);
       const tools = page.getByRole('form', { name: 'Built-in tools', exact: true });
       await tools.getByRole('switch', { name: tool, exact: true }).uncheck();
+      await page.getByRole('region', { name: 'Settings', exact: true }).locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true }).click();
       // Wait for the physical Client write and the resulting source observation.
       await expect(tools).not.toHaveAttribute('data-draft', /./, { timeout: 20_000 });
       const authored = readFileSync(join(directory, 'rustx.toml'), 'utf8');

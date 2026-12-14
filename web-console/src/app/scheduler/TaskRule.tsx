@@ -52,14 +52,14 @@ export function TaskRule({ record, model, connected, scope }: {
     {incoming && <section className="mt-4 p-3.5 rounded-xl border border-destructive/35 bg-destructive/6 flex flex-col gap-2 text-xs text-foreground" role="alert">
       <p className="m-0 text-destructive-foreground font-medium">{t('edit.conflict')}</p><strong>{t('edit.latest')}</strong><p className="m-0">{incoming.values.title}</p>
       <pre className={schedCss.savedVersion}>{incoming.unsafeArguments ? t('content.unsafe-saved') : incoming.values.content}</pre>
-      <div className={schedCss.inlineActions}><Button variant="outline" size="coss-sm" onClick={cancel}>{t('edit.use-latest')}</Button><Button variant="outline" size="coss-sm" onClick={editor.rebase}>{t('edit.keep-edits')}</Button></div>
+      <div className={schedCss.inlineActions}><Button variant="outline" size="sm" onClick={cancel}>{t('edit.use-latest')}</Button><Button variant="outline" size="sm" onClick={editor.rebase}>{t('edit.keep-edits')}</Button></div>
     </section>}
     {editor.dirty && <footer className={taskManagerCss.saveFooter}>
       <div className={taskManagerCss.saveNotice}>{t('edit.unsaved')}</div>
       {(validation || error) && <p className={taskManagerCss.saveFailure} role="alert">{validation ?? t(error === 'conflict' ? 'edit.conflict' : error === 'uncertain' ? 'edit.uncertain' : 'edit.invalid')} {detail}</p>}
       <div className={schedCss.inlineActions}>
-        <Button variant="ghost" size="coss-sm" disabled={saving} onClick={cancel}>{t('action.cancel')}</Button>
-        <Button variant="default" size="coss-sm" disabled={disabled || 'error' in prepared || !Object.keys(prepared.patch).length || !!incoming} onClick={() => void save()}>{t(saving ? 'action.saving' : 'action.save')}</Button>
+        <Button variant="ghost" size="sm" disabled={saving} onClick={cancel}>{t('action.cancel')}</Button>
+        <Button variant="default" size="sm" disabled={disabled || 'error' in prepared || !Object.keys(prepared.patch).length || !!incoming} onClick={() => void save()}>{t(saving ? 'action.saving' : 'action.save')}</Button>
       </div>
     </footer>}
   </>;

@@ -12,9 +12,10 @@ import { useSettingsActor, useUnitTransaction } from '../machines/react';
 import { admitsSourceMutation, committedUnit, unitOutcome, type MutationOutcome } from '../machines/settings-target';
 import { awaitingCommitObservation, committed as unitCommitted, discardable, editingCompletion, requiresReview, unsavedIntent } from '../machines/unit-transaction';
 import {
-  revisionSelector, selectedRevision, shadowedDefinition, unitFacts, unitOwnership,
+  provenanceLabel, revisionSelector, selectedRevision, shadowedDefinition, unitFacts, unitOwnership,
   type RevisionSelector, type ShadowedDefinition,
 } from '../projection';
+import { FollowingGlobalContext } from '../primitives/following-global';
 import { ConfirmAction } from '../primitives/aria';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
 
@@ -538,8 +539,8 @@ export function PageTransactionFooter({ leading, status, cancelAlwaysEnabled = f
   return <SettingsPageFooter dirty={page.dirty} cancelEnabled={cancelAlwaysEnabled} saving={page.saving} leading={footerLeading}
     status={conflict ? <span role="alert" className="inline-flex flex-wrap items-center gap-2 text-destructive-foreground">
       {tx('settings:unsaved.save-conflict')}
-      <Button variant="ghost" size="coss-sm" onClick={conflict.adopt}>{tx('settings:unsaved.adopt-latest')}</Button>
-      <Button variant="ghost" size="coss-sm" onClick={conflict.retry}>{tx('settings:bridge.use-reviewed-revision')}</Button>
+      <Button variant="ghost" size="sm" onClick={conflict.adopt}>{tx('settings:unsaved.adopt-latest')}</Button>
+      <Button variant="ghost" size="sm" onClick={conflict.retry}>{tx('settings:bridge.retry-save')}</Button>
     </span> : status}
     onCancel={page.cancelPage} onSave={page.savePage} />;
 }
@@ -625,9 +626,6 @@ export interface UnitEditing<T> {
   readonly restore: (value: (clean: T) => T) => void;
   /** One explicit quick-setting gesture, refused while another draft needs review. */
   readonly apply: (value: T) => void;
-  /** Immediate-write commit for auto-save surfaces: identical to `apply` but
-   * tolerates a staged draft — the committed value supersedes it. */
-  readonly commit: (value: T) => void;
   readonly submit: (remove?: boolean) => void;
   readonly discard: () => void;
   readonly review: () => void;
@@ -646,11 +644,6 @@ export interface UnitEditing<T> {
   /** The exact submission accepted for this editing flow. Never inferred from
    * another editor's outcome or a unit's historical completion. */
   readonly submission?: { identity: string; token: number };
-  /** The current draft generation already crossed the native submission
-   * boundary once. After a refused outcome it keeps its intent but does not
-   * re-earn write authorization: autosave must not replay it — only a further
-   * edit or the explicit review gesture clears this. */
-  readonly attempted: boolean;
   readonly busy: boolean;
   readonly admitted: boolean;
   readonly reviewNeeded: boolean;
@@ -759,7 +752,10 @@ export function useUnitEditing<T>({ authored, authoredPresent = authored !== und
   const admitted = useSelector(actor, target => admitsSourceMutation(target.context));
   // The target reports one outcome at a time; this reads only the one that is
   // about this unit, so two independent sections never borrow each other's.
-  const outcome = useSelector(actor, target => unitOutcome(target, identity), (left, right) => left.kind === right.kind && JSON.stringify(left) === JSON.stringify(right));
+  // Once a later unit's submission replaces it, this unit's own unconfirmed
+  // transaction still carries how native refused it.
+  const targetOutcome = useSelector(actor, target => unitOutcome(target, identity), (left, right) => left.kind === right.kind && JSON.stringify(left) === JSON.stringify(right));
+  const outcome: MutationOutcome = targetOutcome.kind === 'none' && transaction?.refusal ? transaction.refusal : targetOutcome;
   // A settled transaction may already have retired. An unresolved commit
   // cannot retire, so only the absence of a live transaction allows the
   // target's observed outcome to stand for completed settlement.
@@ -806,7 +802,8 @@ export function useUnitEditing<T>({ authored, authoredPresent = authored !== und
       : inheritedValue !== undefined ? inheritedValue
         : definition === 'inherited' ? overrideSeed : blank;
   const displayed: T = draft ? draft.value : cleanValue;
-  const writable = definition !== 'inherited' && !awaitingObservation;
+  const followingGlobal = useContext(FollowingGlobalContext);
+  const writable = !followingGlobal && definition !== 'inherited' && !awaitingObservation;
   const begin = (value: T) => actor.send({ type: 'UNIT.EDIT', identity, selector, revision, value });
   const submit = (value: T | null) => {
     const previous = actor.getSnapshot().context.submission;
@@ -819,7 +816,6 @@ export function useUnitEditing<T>({ authored, authoredPresent = authored !== und
   };
   const result: UnitEditing<T> = {
     identity, displayed, outcome, resets, draft: draft !== undefined, authoredPresent, unparsed,
-    attempted: transaction?.attempted !== undefined && transaction.attempted === transaction.generation,
     embedded,
     overriding: draft !== undefined || authoredPresent, inheritance, committed, settled, submission, busy, admitted,
     base, observed, scope, facts, configUnit: unitMutation.kind === 'config',
@@ -842,12 +838,7 @@ export function useUnitEditing<T>({ authored, authoredPresent = authored !== und
       begin(value);
       submit(value);
     },
-    commit: (value: T) => {
-      if (!writable || !admitted || busy || (snapshot && requiresReview(snapshot))) return;
-      begin(value);
-      submit(value);
-    },
-    override: definition === 'inherited' ? () => { if (!awaitingObservation) begin(overrideSeed); } : undefined,
+    override: definition === 'inherited' && !followingGlobal ? () => { if (!awaitingObservation) begin(overrideSeed); } : undefined,
     submit: (remove = false) => {
       if (!remove && !draft) return;
       // Only the mutation itself carries the authored payload; the transaction
@@ -889,14 +880,11 @@ export function useUnitEditing<T>({ authored, authoredPresent = authored !== und
  *
  * The frame renders the actions; it never owns them. Every one of them is a
  * message to the unit's transaction actor. */
-function UnitShell<T>({ title, unit, redacted = false, removable, removalNotice, saveLabel, children, presentation, legendHidden = false, onCancel, onSubmit, explicitSave }: {
+function UnitShell<T>({ title, unit, redacted = false, removable, removalNotice, saveLabel, children, presentation, legendHidden = false, onCancel, onSubmit }: {
   title: string; unit: UnitEditing<T>; redacted?: boolean; removable: boolean;
   removalNotice?: ReactNode; saveLabel?: string | undefined; children: ReactNode;
   presentation?: 'resource' | 'dialog'; legendHidden?: boolean; onCancel?: () => void;
   onSubmit?: () => void;
-  /** A write-only field's one explicit save gesture (no autosave, no page
-   * footer): commits the staged replacement draft. */
-  explicitSave?: () => void;
 }) {
   const tx = useTranslation();
   // Portaled editors do not inherit the page fieldset's disabled state.
@@ -950,6 +938,9 @@ function UnitShell<T>({ title, unit, redacted = false, removable, removalNotice,
           : unit.facts.effective.state === 'invalid' ? `${tx('settings:bridge.native-effective-resolution-failed')} ${unit.facts.effective.diagnostic}` : undefined}/>
       </>}
       {redacted && <p className={settingsContentCss.hintCls}>{tx('settings:forms.secret-replacement')}</p>}
+      {/* An inherited value names its native source; precedence stays native. */}
+      {unit.inheritance && !unit.draft && unit.facts.authored.state === 'absent' && unit.facts.effective.state !== 'invalid'
+        && <p className={settingsContentCss.hintCls} data-origin>{provenanceLabel(tx, unit.facts.origin)}</p>}
       {unit.definition && (!presentation || unit.definition === 'inherited' || unit.definition === 'overriding' || unit.unparsed) && <DefinitionNotice unit={unit} />}
       {/* Inspecting an inherited definition shows its safe native facts in the
           same fields, and none of them is writable until the explicit
@@ -959,23 +950,19 @@ function UnitShell<T>({ title, unit, redacted = false, removable, removalNotice,
         fallback={<div className={settingsContentCss.review}><p role="status">{tx(unit.committed && !unit.draft ? 'settings:forms.committed-changed-elsewhere' : 'settings:forms.changed-elsewhere')}</p></div>}/>}
       {!unit.embedded && <UnitOutcomeNotice title={title} outcome={unit.outcome} />}
       </div>
-      {(presentation === 'dialog' || !!unit.override || (removable && (!presentation ? !workspace && unit.authoredPresent : false)) || (unit.reviewNeeded && !unit.embedded) || !!onCancel || !!explicitSave) && <div className={presentation === 'dialog' ? settingsContentCss.dialogActions : settingsContentCss.actions}>
-        {explicitSave && <Button type="button" variant="default" size="coss-sm" aria-label={`${tx('settings:bridge.save')} ${title}`} aria-busy={saving}
-          disabled={!unit.draft || !unit.admitted || unit.busy || unit.awaitingObservation} onClick={explicitSave}>
-          {saving ? tx('settings:catalog.saving') : tx('settings:bridge.save')}
-        </Button>}
+      {(presentation === 'dialog' || !!unit.override || (removable && (!presentation ? !workspace && unit.authoredPresent : false)) || (unit.reviewNeeded && !unit.embedded) || !!onCancel) && <div className={presentation === 'dialog' ? settingsContentCss.dialogActions : settingsContentCss.actions}>
         {/* Only a dialog commits itself; a page commits through its footer. */}
-        {presentation === 'dialog' && <Button variant="default" size="coss-sm" type="submit" aria-label={saveLabel ?? `${tx('settings:bridge.save')} ${title}`} aria-busy={saving} disabled={!unit.draft || !unit.admitted}>
+        {presentation === 'dialog' && <Button variant="default" size="sm" type="submit" aria-label={saveLabel ?? `${tx('settings:bridge.save')} ${title}`} aria-busy={saving} disabled={!unit.draft || !unit.admitted}>
           {saving ? tx('settings:catalog.saving') : saveLabel ?? tx('settings:bridge.save')}
         </Button>}
-        {unit.override && <Button type="button" variant="default" size="coss-sm"
+        {unit.override && <Button type="button" variant="default" size="sm"
           aria-label={`${tx('settings:bridge.override')} ${title} ${tx('settings:bridge.in-this-workspace')}`}
           title={tx('settings:bridge.begin-a-workspace-definition-of-value-from-the-inherited-one-not', { p0: title })}
           disabled={unit.awaitingObservation} onClick={unit.override}>{tx('settings:forms.customize')}</Button>}
         {presentation === 'dialog' ? removal : !presentation && removable && !workspace ? removal : null}
-        {presentation === 'dialog' && <Button type="button" variant="outline" size="coss-sm" disabled={!unit.intent} onClick={unit.discard}>{tx('settings:models.reset-form')}</Button>}
-        {unit.reviewNeeded && !unit.embedded && <Button type="button" variant="outline" size="coss-sm" onClick={unit.review}>{tx('settings:bridge.use-reviewed-revision')}</Button>}
-        {onCancel && <Button type="button" variant="outline" size="coss-sm" onClick={() => { unit.discard(); onCancel(); }}>{tx('settings:aria.cancel')}</Button>}
+        {presentation === 'dialog' && <Button type="button" variant="outline" size="sm" disabled={!unit.intent} onClick={unit.discard}>{tx('settings:models.reset-form')}</Button>}
+        {unit.reviewNeeded && !unit.embedded && <Button type="button" variant="outline" size="sm" onClick={unit.review}>{tx('settings:bridge.use-reviewed-revision')}</Button>}
+        {onCancel && <Button type="button" variant="outline" size="sm" onClick={() => { unit.discard(); onCancel(); }}>{tx('settings:aria.cancel')}</Button>}
       </div>}
     </fieldset>
   </form></UnitReset.Provider>;
@@ -1005,36 +992,11 @@ export function UnitOutcomeNotice({ title, outcome }: { title: string; outcome: 
   return <SettingsNotice text={text} fallback={<p role="alert" className={settingsContentCss.error}>{text}</p>}/>;
 }
 
-/** Auto-save flush for `immediate` forms: a change stages the draft and a
- * short debounce commits it, matching how DSH/pi-web/ZCode write scalar
- * settings on every gesture. The debounce gives typing a single commit per
- * pause and gives a superseding gesture a chance to supersede the draft
- * before it is submitted. */
-function useImmediateCommit<T>(unit: UnitEditing<T>, enabled: boolean) {
-  const latest = useRef(unit);
-  latest.current = unit;
-  useEffect(() => {
-    if (!enabled || !unit.draft || !unit.admitted || unit.busy || unit.awaitingObservation) return;
-    // A draft pending review (external divergence or a failed commit) waits
-    // for the explicit review gesture — auto-save never retries into it.
-    if (unit.reviewNeeded) return;
-    // This draft generation already crossed the submission boundary once.
-    // Whether its outcome committed, conflicted, was rejected or is unknown,
-    // a mount/unmount, a filter switch or a refresh must never re-authorize
-    // the write: only a further edit (a newer generation) or `review` does.
-    // The attempt record lives in the transaction actor, not this component,
-    // so a remounted editor sees the same fact.
-    if (unit.attempted) return;
-    const timer = setTimeout(() => latest.current.commit(latest.current.displayed), 400);
-    return () => clearTimeout(timer);
-  }, [enabled, unit.draft, unit.admitted, unit.busy, unit.awaitingObservation, unit.reviewNeeded, unit.attempted, unit.displayed]);
-}
-
 /** One native semantic unit's editing surface, with a plain value contract.
  *
  * Used where the unit is a single scalar or a small closed choice, so a typed
  * form layer would add mechanics without removing any. */
-export function UnitForm<T>({ title, children, removable = true, removalNotice, saveLabel, presentation, legendHidden, immediate = false, ...options }: UnitOptions<T> & {
+export function UnitForm<T>({ title, children, removable = true, removalNotice, saveLabel, presentation, legendHidden, ...options }: UnitOptions<T> & {
   title: string; children: (value: T, change: (value: T) => void, restore: (update: (clean: T) => T) => void) => ReactNode;
   removable?: boolean; removalNotice?: ReactNode; saveLabel?: string;
   /** 'dialog' gives the unit its own Save inside the card; a structured
@@ -1043,17 +1005,9 @@ export function UnitForm<T>({ title, children, removable = true, removalNotice, 
   /** Inside a `SettingsGroup` the group's own title is the visible heading;
    * the legend stays as the fieldset's accessible name only. */
   legendHidden?: boolean;
-  /** Auto-save: every staged draft commits on a short debounce; the form
-   * renders no Save affordance. */
-  immediate?: boolean;
 }) {
   const unit = useUnitEditing(options);
-  // A write-only field (redacted secret replacement) is one complete edit:
-  // it never commits on a typing pause — only the explicit save gesture.
-  const autosave = immediate && !options.redacted;
-  useImmediateCommit(unit, autosave);
-  return <UnitShell title={title} unit={unit} redacted={options.redacted} removable={removable} removalNotice={removalNotice} saveLabel={saveLabel} presentation={presentation} legendHidden={legendHidden}
-    explicitSave={immediate && !!options.redacted ? () => unit.commit(unit.displayed) : undefined}>
+  return <UnitShell title={title} unit={unit} redacted={options.redacted} removable={removable} removalNotice={removalNotice} saveLabel={saveLabel} presentation={presentation} legendHidden={legendHidden}>
     {children(unit.displayed, unit.edit, unit.restore)}
   </UnitShell>;
 }
@@ -1079,16 +1033,12 @@ export function UnitForm<T>({ title, children, removable = true, removalNotice, 
  *    the transaction owns; this component never calls a native operation.
  *
  * There is therefore exactly one value called the draft, and the actor owns it. */
-export function TypedUnitForm<T>({ title, children, removable = true, removalNotice, presentation, legendHidden, onCancel, onSaved, immediate = false, ...options }: UnitOptions<T> & {
+export function TypedUnitForm<T>({ title, children, removable = true, removalNotice, presentation, legendHidden, onCancel, onSaved, ...options }: UnitOptions<T> & {
   title: string; children: (form: TypedUnitForm<T>) => ReactNode;
   removable?: boolean; removalNotice?: ReactNode;
   presentation?: 'resource' | 'dialog'; legendHidden?: boolean; onCancel?: () => void;
-  /** Auto-save: every staged draft commits on a short debounce. */
-  immediate?: boolean;
 }) {
   const unit = useUnitEditing({ ...options, onSaved });
-  const autosave = immediate && !options.redacted;
-  useImmediateCommit(unit, autosave);
   // The value this form last pushed into the transaction actor. Comparing the
   // actor's current value against it — rather than against the form's own
   // state — is what tells an external change apart from this form's own edit.
@@ -1126,8 +1076,7 @@ export function TypedUnitForm<T>({ title, children, removable = true, removalNot
     form.reset(unit.displayed);
   }, [form, unit.displayed]);
   return <UnitShell title={title} unit={unit} redacted={options.redacted} removable={removable} removalNotice={removalNotice} presentation={presentation} legendHidden={legendHidden} onCancel={onCancel}
-    onSubmit={() => { void form.handleSubmit(); }}
-    explicitSave={immediate && !!options.redacted ? () => unit.commit(unit.displayed) : undefined}>
+    onSubmit={() => { void form.handleSubmit(); }}>
     {children(form)}
   </UnitShell>;
 }

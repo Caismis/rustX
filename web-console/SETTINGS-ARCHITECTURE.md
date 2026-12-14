@@ -1,6 +1,6 @@
 # Native Settings and auxiliary presentation (#347)
 
-DeepSeek Harness supplies presentation. Rust owns CFG3 parsing, semantic validation,
+[DESIGN.md](../DESIGN.md) governs presentation. Rust owns CFG3 parsing, semantic validation,
 overlays, identity, provenance, CAS, serialization, publication and execution.
 The browser separates User/Workspace source authoring from Session selection and
 adoption. No Session is an authority for source reads, writes or rescans.
@@ -233,17 +233,13 @@ base       following ⇄ pinned
 mutation   idle → submitting → acknowledged.{awaitingObservation → diverged} → settled
                             ↘ unconfirmed
 lifetime   live → retired (terminal)
-autosave   off ⇄ debouncing / held → ready → off
 ```
 
-Provider autosave is another orthogonal region on this same unit actor. It owns
-the debounce timer and the pending draft generation across editor unmount; it
-never copies the authored value. The UI sends field-edit, blur, hold, flush and
-cancel gestures. Once ready, the actor asks its target to submit only when the
-existing admission barrier and exact reviewed revision permit it. Observations
-and explicit review wake that wait. Submission consumes the pending generation;
-a rejection or uncertain outcome cannot replay it. Stopping the actor cancels
-its timer. No external WeakMap, subscription or queued mutation owns this work.
+
+The page footer submits structured edits through the existing unit actors.
+Typing, blur, review and remount do not submit a draft. Independent activation
+switches dispatch their own mutation on the user's gesture. Each write keeps
+its own revision, outcome and authoritative reread.
 
 Native mutation settlement and editor completion are separate facts. The unit
 records the settled submission token and its draft generation; shared
@@ -889,14 +885,10 @@ revision settles it — with no replay and no second write.
 
 `presentation/settings/SettingsRoot` presents a normal full-content-area page.
 It owns generic section tabs, the narrow section menu and responsive focus
-handoff (see *Presentation (#393)*). Vertical tabs remain React Aria `Tabs` with
-Harness classes. The page has no mask, focus trap, close control or Escape close;
-transient operation confirmations retain the shared Base UI `DialogSurface`.
-`SettingsContent.module.css` adapts the pinned Harness Models editor and Plugin
-field/inventory vocabulary: outlined identity cards, filled editing modules,
-compact field rows, disclosures, diagnostics and narrow layouts. `Switch` is the
-pinned controlled Harness primitive. `SettingsContent.tsx` contains small
-rustX-authored presentation seats, with no protocol imports or persistence.
+handoff (see *Presentation (#393)*). The page has no mask, focus trap, close control or Escape close.
+Transient operation confirmations retain the shared Base UI `DialogSurface`.
+Settings composes identity cards, editing groups, field rows, disclosures, and diagnostics
+with shared controls. Presentation has no protocol imports or persistence.
 
 `app/settings/Settings` renders one Settings presentation and owns no
 asynchronous configuration semantics at all: it attaches to the Settings
@@ -1342,7 +1334,7 @@ setup treats every anchor as rendered; Chromium proves the contract.
 focus destination.** `DialogSurface` wraps Base UI 1.8.0 Dialog/AlertDialog for
 transient Settings confirmations. Base UI owns layering,
 containment, Escape, outside dismissal, initial focus and the public `finalFocus`
-lifecycle. rustX retains Harness DOM styling, tokens, icons and vocabulary.
+lifecycle. The shared theme supplies colors, controls, and icons.
 Portaled menus and selects share the containing dialog portal as siblings of
 the popup, keeping their own focus scopes and restoration owners. Their existing
 interaction engines, Floating UI geometry, anchor liveness and focus owners are
@@ -1373,31 +1365,13 @@ assumptions are gone. No Settings/XState/native ownership or transaction semanti
 change. Held-write fixtures count User RPC writes and Workspace Product Host
 writes at their actual boundaries before releasing either response.
 
-Screenshot evidence follows the unchanged contract: a stable capture, compared
-exactly, with only same-implementation rasterizer noise excepted. Moving the
-Settings panel and its confirmations under the Base UI portal changes how
-Chromium composites the backdrop-filtered mask and the r24 panel shadow. Twenty
-Settings references (the desktop pages, workspace, conflict, loading,
-read-error, Advanced, the 390px pages and section menu, the deletion
-confirmation, and the shell Settings references) change only in the panel's
-edge/shadow coverage and in the blurred page behind the mask (maximum channel
-delta 6); the dialog content and geometry are unchanged. Each reference rendered
-one byte-identical output in nine repeated same-HEAD captures in the pinned
-container. That is deterministic implementation output, so the references were
-reviewed and regenerated through `RUSTX_SCREENSHOT_UPDATE`. The noise manifest
-gains no entry. The earlier provider-detail mobile corner entry (bimodal before
-this change) was removed, because the current implementation renders that corner
-one way in every capture.
-
-**Page vocabulary.** `SettingsContent.module.css` scopes one hierarchy to the
-Settings section (`.page`): page title and description, group headings,
-16 px-radius setting-row cards (≥ 56 px, 12 × 16 px padding) whose action row
-closes the card and sticks to the pane bottom while the card holds a draft,
-14 px-radius resource rows with the identity and its actions on one line and
-secondary badges below, and a designed pending state for a target with no
-projection. Toned badges, errors and alerts keep full-contrast text and carry
-state as border/marker color, so the words carry the meaning. A resource detail
-pins its back control to the top of the pane.
+**Page layout.** `SettingsPageShell` keeps the title, scope and actions above
+scrollable content. The page footer stays reachable while the user edits a
+structured draft. If a malformed file prevents structured editing, the repair
+form owns its Save action. A confirmed override removal submits immediately.
+After the authoritative read, the section shows inherited values read-only.
+[DESIGN.md](../DESIGN.md) defines the visual roles. [CONFORMANCE.md](CONFORMANCE.md)
+describes the screenshot checks.
 
 **Session configuration banner.** `SessionConfiguration` renders the same
 predicates as before as compact lines — unavailable, preparing, ready, blocked,
@@ -1438,10 +1412,9 @@ flight and its trigger is disabled, and that Cancel and Escape return focus to
 the trigger;
 `agent.spec.ts` proves the ModelSelect submenus inside a 390px viewport.
 
-## Harness Models cards and shared composer ownership (#402)
+## Models cards and shared composer ownership (#402)
 
-The Models landing page uses pinned Harness provider-card geometry and React Aria
-GridList actions. It emphasizes provider identity and authored/inherited facts.
+The Models landing page uses provider cards and accessible list actions. It emphasizes provider identity and authored/inherited facts.
 Endpoint, credential and complete typed model configuration remain in the existing
 Provider/Model details; defaults and additional model authoring use disclosures.
 No status implies endpoint health or reachability. Built-in/custom provider

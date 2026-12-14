@@ -1,5 +1,6 @@
 import type { Translate } from '../locale/translation';
 import type { ClientView, SessionView } from '../client/contracts';
+import type { ThreadActiveFlag } from '../../../protocol/app-server/v91';
 
 export type SessionRecovery = 'connect' | 'connection-settings' | 'open' | 'refresh';
 /** `edit` is an edited-message send: a lineage handoff that must read as quiet
@@ -11,6 +12,19 @@ export interface SessionProductState {
   detail?: string;
   severity: 'quiet' | 'warning' | 'error';
   recovery?: { action: SessionRecovery; label: string };
+}
+
+/** Native active work as one fact for the header, navigation and transcript.
+ * Waiting is never work. Stopping names this client's stop request for the
+ * observed Attempt; only native settlement ends it. */
+export type SessionActivity = { status: 'working' | 'stopping' | 'waiting'; labels: string[] };
+export function deriveSessionActivity(tx: Translate, flags: readonly ThreadActiveFlag[], view?: Pick<SessionView, 'cancellation' | 'snapshot'>): SessionActivity {
+  const cancellation = view?.cancellation;
+  if (cancellation && cancellation.status !== 'uncertain' && cancellation.attemptId !== undefined && cancellation.attemptId === view?.snapshot?.attempt?.attempt_id) {
+    return { status: 'stopping', labels: [tx('common:session-product.stopping')] };
+  }
+  if (flags.length) return { status: 'waiting', labels: flags.map(flag => tx(flag === 'waitingOnApproval' ? 'workspace:status.waitingApproval' : 'workspace:status.waitingAnswer')) };
+  return { status: 'working', labels: [] };
 }
 
 /** Pure display projection. Stale snapshots never imply current execution or
@@ -71,7 +85,10 @@ export function deriveSessionProductState(tx: Translate, state: Pick<ClientView,
       case 'notLoaded':return {status:'idle',severity:'quiet'};
       case 'idle':return {status:'idle',severity:'quiet'};
       case 'systemError':return {status:'failure',severity:'error',label:tx('workspace:status.systemError')};
-      case 'active':return {status:entry.status.activeFlags.length?'waiting':'working',severity:'quiet',label:entry.status.activeFlags.length?entry.status.activeFlags.map(flag=>tx(flag==='waitingOnApproval'?'workspace:status.waitingApproval':'workspace:status.waitingAnswer')).join(' · '):undefined};
+      case 'active': {
+        const activity = deriveSessionActivity(tx, entry.status.activeFlags, view);
+        return { status: activity.status, severity: 'quiet', label: activity.labels.join(' · ') || undefined };
+      }
     }
   }
   if (view && !view.error && (view.observationState === 'attached' || view.observationState === 'checkpointLoading' || view.observationState === 'subscribePending')) return { status: 'connecting', severity: 'quiet' };

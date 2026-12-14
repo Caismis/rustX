@@ -63,7 +63,7 @@ export function TaskFields({ draft, change, disabled, record, unsafe }: {
       <label htmlFor={id + '-workflow'}>{t('workflow.id')}</label>
       <Input type="text" id={id + '-workflow'} value={draft.workflowId} disabled={disabled || unsafe} onChange={event => change({ workflowId: event.target.value })}/>
       {record?.workflow_id && <><small className="text-muted-foreground wrap-anywhere">{t('workflow.pin', { version: record.pinned_workflow_version ?? record.workflow_id })}</small>
-        {draft.workflowId === record.workflow_id && <Button type="button" variant="outline" size="coss-sm" className="self-start" aria-pressed={!!draft.repin} disabled={disabled || unsafe} onClick={() => change({ repin: !draft.repin })}>{t(draft.repin ? 'workflow.keep' : 'workflow.repin')}</Button>}
+        {draft.workflowId === record.workflow_id && <Button type="button" variant="outline" size="sm" className="self-start" aria-pressed={!!draft.repin} disabled={disabled || unsafe} onClick={() => change({ repin: !draft.repin })}>{t(draft.repin ? 'workflow.keep' : 'workflow.repin')}</Button>}
       </>}
     </div>}
     <div className="flex flex-col gap-1">

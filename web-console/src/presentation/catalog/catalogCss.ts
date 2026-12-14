@@ -1,7 +1,8 @@
 export const catalogCss = {
   surface: 'flex flex-col h-full min-h-0 bg-background text-foreground',
   library: 'flex-1 min-h-0 overflow-auto py-7 px-[clamp(20px,4vw,40px)] pb-10 box-border [&>*]:max-w-[960px] [&>*]:mx-auto max-[760px]:px-4 max-[760px]:py-5',
-  pageHead: 'flex items-start justify-between gap-4 min-h-12 mb-4',
+  pageHead: 'flex flex-wrap items-start justify-between gap-x-4 gap-y-2 min-h-12 mb-4',
+  pageActions: 'flex flex-wrap items-center gap-2 ms-auto',
   pageTitle: 'm-0 mb-1 text-[22px] leading-[30px] font-semibold tracking-[-0.015em] text-foreground',
   muted: 'text-muted-foreground text-[13px] leading-5 m-0',
   tabs: 'inline-flex p-0.5 gap-0.5 rounded-lg bg-muted flex-none',

@@ -43,7 +43,7 @@ export const ZoomControls = forwardRef<ZoomControlsHandle, {
   ]
   const selectedId = fitWidth ? 'fit-width'
     : ZOOM_OPTIONS.includes(displayZoom as typeof ZOOM_OPTIONS[number]) ? String(displayZoom) : undefined
-  const panelBase = 'absolute z-[2] start-1/2 bottom-[14px] flex items-center gap-[2px] box-border px-[6px] py-[4px] border-0 rounded-[var(--dsw-radius-lg)] [color:var(--dsw-alias-label-primary)] bg-[var(--dsw-specific-menu)] shadow-[var(--dsw-elevation-prominent)] text-[12px] leading-[18px] [will-change:opacity,translate,scale] motion-reduce:[transition-duration:0.01ms]'
+  const panelBase = 'absolute z-[2] start-1/2 bottom-[14px] flex items-center gap-[2px] box-border px-[6px] py-[4px] border-0 rounded-lg text-foreground bg-popover shadow-[var(--shadow-md)] text-[12px] leading-[18px] [will-change:opacity,translate,scale] motion-reduce:[transition-duration:0.01ms]'
   const panelHidden = 'opacity-0 pointer-events-none translate-x-[-50%] translate-y-[16px] scale-[0.98] transition-[opacity,translate,scale] duration-[160ms] ease-in'
   const panelShown = 'opacity-100 pointer-events-auto translate-x-[-50%] translate-y-0 scale-100 transition-[opacity,translate,scale] duration-[180ms] ease-out'
   // Touch devices cannot hover the toolbar into view: it is always visible.
@@ -61,7 +61,7 @@ export const ZoomControls = forwardRef<ZoomControlsHandle, {
         </svg>
       </Button></span>
     </Tooltip>
-    <Menu open={open} align="start" dense listClassName="[--menu-min-width:112px] [box-shadow:var(--dsw-elevation-prominent)]"
+    <Menu open={open} align="start" dense listClassName="[--menu-min-width:112px] [box-shadow:var(--shadow-md)]"
       anchor={<Button size="sm" className="box-border inline-flex items-center justify-center gap-[2px] w-[58px] px-[6px] [font-variant-numeric:tabular-nums] [&_svg]:size-[12px] [&_svg]:flex-none" aria-label={labels.menu} aria-expanded={open}
         onMouseDown={(event) => { event.preventDefault() }} onClick={() => { setOpen(value => !value) }}>
         <span>{labels.value(Math.round(displayZoom * 100))}</span>

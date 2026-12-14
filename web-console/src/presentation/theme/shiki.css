@@ -1,22 +1,20 @@
 /* Copyright (c) 2026 DeepSeek. MIT. See PROVENANCE.md. */
 /* Syntax-highlight token palette: the values behind shiki's css-variables
    theme (--shiki-* custom properties emitted by the ui-primitives CodeBlock).
-   Light values on :root, dark overrides on the body attribute — the same
-   cascade as every other token sheet. Background/foreground deliberately
-   alias the markdown code-block tokens so highlighted and plain blocks agree. */
+   Resolve the foreground on the themed body so plain tokens follow theme changes. */
 
-:root {
-  --shiki-foreground: var(--dsw-alias-label-primary);
-  --shiki-background: var(--dsw-alias-markdown-code-block);
-  --shiki-token-constant: #1c7ed6;
-  --shiki-token-string: #2f9e44;
-  --shiki-token-comment: #868e96;
-  --shiki-token-keyword: #d6336c;
-  --shiki-token-parameter: #e8590c;
+body {
+  --shiki-foreground: var(--foreground);
+  --shiki-background: transparent;
+  --shiki-token-constant: #165fa2;
+  --shiki-token-string: #207236;
+  --shiki-token-comment: #59636b;
+  --shiki-token-keyword: #b52155;
+  --shiki-token-parameter: #af4208;
   --shiki-token-function: #6741d9;
-  --shiki-token-string-expression: #2b8a3e;
+  --shiki-token-string-expression: #207236;
   --shiki-token-punctuation: #495057;
-  --shiki-token-link: #1971c2;
+  --shiki-token-link: var(--link);
 }
 
 body[data-ds-dark-theme] {

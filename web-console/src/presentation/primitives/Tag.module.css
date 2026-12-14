@@ -2,7 +2,6 @@
   display: inline-flex;
   align-items: center;
   border-radius: 999px;
-  corner-shape: round;
   padding: 1px 8px;
   font-size: 11px;
   line-height: 17px;
@@ -11,40 +10,40 @@
 }
 
 .tag[data-tone='outline'] {
-  border: 0.5px solid var(--dsw-alias-border-l4);
-  color: var(--dsw-alias-label-tertiary);
+  border: 1px solid var(--input);
+  color: var(--muted-foreground);
 }
 
 .tag[data-tone='solid'] {
-  background: var(--dsw-alias-label-primary);
-  color: var(--dsw-alias-bg-layer-3);
+  background: var(--foreground);
+  color: var(--popover);
 }
 
 .tag[data-tone='neutral'] {
-  background: var(--dsw-alias-bg-module-platform);
-  color: var(--dsw-alias-label-secondary);
+  background: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .tag[data-tone='quiet'] {
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--muted-foreground);
 }
 
 .tag[data-tone='success'] {
-  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);
-  color: var(--dsw-alias-state-success-primary);
+  background: color-mix(in srgb, var(--success-foreground) 10%, transparent);
+  color: var(--success-foreground);
 }
 
 .tag[data-tone='info'] {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
-  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--link) 10%, transparent);
+  color: var(--link);
 }
 
 .tag[data-tone='warning'] {
-  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);
-  color: var(--dsw-alias-state-warn-primary);
+  background: color-mix(in srgb, var(--warning-foreground) 12%, transparent);
+  color: var(--warning-foreground);
 }
 
 .tag[data-tone='danger'] {
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
-  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--destructive-foreground) 10%, transparent);
+  color: var(--destructive-foreground);
 }

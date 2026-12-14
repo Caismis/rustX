@@ -77,6 +77,8 @@ for (const asset of ['dist/license.occt-import-js.txt', 'dist/license.occt.txt']
   packages.set(`occt-import-js ${cadVersion} (${asset})`, readFileSync(join(dirname(cadPackage), asset), 'utf8').replace(/\r\n/g, '\n'));
 }
 packages.set('Lucide 0.468.0 (vendored git-fork and wrench icons)', readFileSync(join(root, 'public/LICENSE-Lucide.txt'), 'utf8'));
+packages.set('MiSans 4.009 (bundled UI font, src/presentation/theme/fonts/MiSansVF.ttf)', readFileSync(join(root, 'licenses/misans-4.009.txt'), 'utf8'));
+packages.set('JetBrains Mono 2.304 (bundled code font, src/presentation/theme/fonts/JetBrainsMono[wght].ttf)', readFileSync(join(root, 'licenses/jetbrains-mono-2.304.txt'), 'utf8'));
 packages.set('CopilotKit A2UI Playground (catalog renderers, examples and styles)', readFileSync(join(root, 'src/presentation/markdown/vendor/playground/LICENSE'), 'utf8'));
 packages.set('coss ui 11f4620 (vendored Playground primitives and palette)', readFileSync(join(root, 'src/presentation/markdown/vendor/playground/components/ui/LICENSE'), 'utf8'));
 packages.set('Google A2UI Express parser (vendored)', readFileSync(join(root, 'src/presentation/markdown/vendor/a2ui-express/LICENSE'), 'utf8'));

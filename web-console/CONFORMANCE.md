@@ -183,24 +183,16 @@ the last two captures and their diff attached — distinct from a regression.
 sequences, no browser and no clock. Screenshots are exact product-output
 contracts: dimensions must match exactly and every RGBA byte of every pixel
 must match exactly. There is no global perceptual threshold anywhere; the
-former `threshold: 0.027` contract is gone. The only tolerance is the explicit
-exception manifest `test/fixtures/rasterizer-noise.json`: reference-local
-measured rasterizer noise (sidebar gear glyphs, the narrow Settings panel's
-rounded corners, the New Session button corner arc, and the narrow dark
-composer's focus corner)
-grouped into bounded spatial regions,
-each with a changed-pixel budget and a raw channel-delta bound derived from its
-recorded evidence pixels. A changed pixel outside every registered region fails
-at any amplitude; a count or delta beyond a region's bounds fails; a reference
-without an entry is strict by default. Failures report the reference,
+former `threshold: 0.027` contract is gone. The live exception manifest in
+`test/fixtures/rasterizer-noise.json` is empty. Previous glyph positions and
+corner pixels do not describe the current controls. Frozen fixtures under
+`test/fixtures/screenshot-comparator` still exercise the regional exception
+logic, including its pixel counts and per-channel limits. Failures report the reference,
 dimensions, changed and outside-region counts, per-region budgets, the maximum
 observed channel delta and the first unexpected coordinates, and attach the
 actual and diff PNGs under `test-results/`. `test/screenshot-comparison.test.ts`
 holds the contract to the measured noise and to out-of-region, large-area,
 whole-image, budget, delta, layout, missing-element and dimension regressions.
-The composer exception covers 16 measured sites in four disjoint one-pixel
-rows, with channel bounds 14/18/11/13, verified under the pinned Playwright
-container.
 
 Baseline updates are an explicit intentional action. An intentional UI change
 is reviewed, then `pnpm --dir web-console test:e2e:update` — the whole browser

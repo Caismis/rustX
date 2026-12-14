@@ -28,7 +28,7 @@ export const modelsCss = {
   defaultChoices: 'grid grid-cols-[repeat(auto-fit,minmax(min(100%,210px),1fr))] gap-3',
   templates: 'flex flex-wrap gap-1.5 mb-2',
   overlay: 'fixed inset-0 z-[1200] flex items-center justify-center p-4 box-border bg-black/45 backdrop-blur-[4px]',
-  modelDialog: 'flex flex-col overflow-hidden box-border w-[min(672px,100%)] max-h-[min(768px,calc(100dvh-32px))] border border-border rounded-2xl p-6 gap-0 bg-popover text-foreground shadow-lg/10 outline-none max-[480px]:p-4',
+  modelDialog: 'flex flex-col overflow-hidden box-border max-w-[672px] max-h-[min(768px,calc(100dvh-32px))] border border-border rounded-2xl p-6 gap-0 bg-popover text-foreground shadow-lg/10 outline-none max-[480px]:p-4',
   nameDialog: 'flex flex-col overflow-hidden box-border w-[min(672px,100%)] max-w-[440px] max-h-[min(768px,calc(100dvh-32px))] border border-border rounded-2xl p-6 gap-0 bg-popover text-foreground shadow-lg/10 outline-none max-[480px]:p-4',
   dialogHeader: 'flex items-center gap-4 justify-between flex-none pb-4',
   dialogTitle: 'm-0 text-base font-semibold text-foreground',

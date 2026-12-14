@@ -33,8 +33,8 @@ export function PathLabel({ path, className, ...attributes }: {
   return (
     <span {...attributes} ref={boxRef} className={clsx('flex flex-1 justify-end min-w-0 overflow-hidden text-[12px] whitespace-nowrap [&[data-path-clipped]]:[mask-image:linear-gradient(to_right,transparent,black_28px)]', className)} title={path} data-path-label>
       <span ref={textRef} className="flex-none mr-auto">
-        {directory !== '' && <span className="[color:var(--dsw-alias-label-tertiary)]">{directory}</span>}
-        <span className="[color:var(--dsw-alias-label-primary)]">{name}</span>
+        {directory !== '' && <span className="text-muted-foreground">{directory}</span>}
+        <span className="text-foreground">{name}</span>
       </span>
     </span>
   )

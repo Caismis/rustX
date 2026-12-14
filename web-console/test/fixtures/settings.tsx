@@ -11,10 +11,8 @@ import { RpcFailure } from '../../src/client/errors';
 import type { ConfigurationApplication, RuntimeClientEvent, SourceMutation } from '../../../protocol/app-server/v91';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
-import '../../src/presentation/theme/gradient-shadow-text.css';
-import '../../src/presentation/theme/design-platform.css';
+import '../../src/presentation/theme/typography.css';
 import '../../src/presentation/theme/scrollbar.css';
-import '../../src/presentation/theme/corner-shape.css';
 import '../../src/presentation/theme/shiki.css';
 import '../../src/presentation/theme/reset.css';
 import '../../src/app/console.css';
@@ -59,7 +57,7 @@ server.handlers.set('configuration/sourcesRead', () => {
   return { type: 'source_settings', projection:boundedSettings({ ...source, target: { kind: 'user' } }) };
 });
 if (variant.get('scenario') === 'loading') server.held.add('configuration/sourcesRead');
-// Scalar Settings units auto-commit: any User write advances the revision.
+// Each committed User write advances the revision.
 // Scenario variants that shape the acknowledgement override this handler.
 let userRevision = 0;
 server.handlers.set('configuration/sourceWrite', request => {
@@ -74,7 +72,7 @@ if (variant.get('scenario') === 'conflict') server.handlers.set('configuration/s
   source.user.revision = 'user-external-edit';
   throw new RpcFailure({ code: -32000, message: 'Conflict', data: { kind: 'source_conflict', scope: 'user', expected: request.params.expected_revision, actual: source.user.revision } });
 });
-if (variant.get('scenario') === 'provider-autosave') server.handlers.set('configuration/sourceWrite', request => {
+if (variant.get('scenario') === 'provider-save') server.handlers.set('configuration/sourceWrite', request => {
   if (request.method !== 'configuration/sourceWrite' || request.params.expected_revision !== source.user.revision
     || request.params.mutation.kind !== 'config' || request.params.mutation.mutation.unit !== 'provider') throw new Error('Expected a Provider write at the current revision');
   const { id, authored } = request.params.mutation.mutation;
@@ -112,7 +110,19 @@ let workspaceWrites = 0;
 (window as unknown as { rustxWorkspaceWrites: () => number }).rustxWorkspaceWrites = () => workspaceWrites;
 server.workspaceHost.configureWorkspace = async (_id, _endpoint, operation) => {
   const projection = { ...source, target: { kind: 'workspace' as const, directory: '/workspace' } };
-  if (operation.kind === 'write') { workspaceWrites++; return { kind: 'write', commit: { acknowledgement: sourceReceipt(projection), reread: { status: 'observed', projection } } }; }
+  if (operation.kind === 'write') {
+    workspaceWrites++;
+    const change = operation.mutation;
+    if (variant.get('write') !== 'held' && change.kind === 'config' && change.mutation.unit === 'project_guidance') {
+      const workspace = source.workspace!;
+      const agent = workspace.authored!.agent!;
+      if (change.mutation.authored) agent.agents_md = change.mutation.authored;
+      else delete agent.agents_md;
+      workspace.revision += '+';
+      projection.resolved = { ...source.user.authored, ...workspace.authored };
+    }
+    return { kind: 'write', commit: { acknowledgement: sourceReceipt(projection), reread: { status: 'observed', projection } } };
+  }
   if (operation.kind === 'model_probe') return { kind: 'model_probe', outcome: 'connected' };
   if (operation.kind === 'mcp_probe') return {kind:'mcp_probe',result:{id:operation.id,revision:operation.expected_revision,outcome:variant.get('scenario') === 'mcp-probe' && operation.id === 'broken' ? 'connection_failed' : 'reachable'}};
   return { kind: operation.kind, projection };

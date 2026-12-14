@@ -1,0 +1,25 @@
+/* Copyright (c) 2026 DeepSeek. MIT. Derived from pinned Harness; see PROVENANCE.md. */
+body {
+  --dsh-content-font-delta: calc(var(--dsh-content-font-size, 14px) - 14px);
+  --dsh-content-font-size-secondary: max(12px, min(calc(var(--dsh-content-font-size, 14px) - 1px), max(13px, calc(var(--dsh-content-font-size, 14px) - 2px))));
+  --dsh-content-font-delta-secondary: calc(var(--dsh-content-font-size-secondary) - 13px);
+
+  --type-markdown-h1: 700 calc(21px + var(--dsh-content-font-delta)) / calc(30px + var(--dsh-content-font-delta)) var(--font-sans);
+  --type-markdown-h2: 700 calc(19px + var(--dsh-content-font-delta)) / calc(28px + var(--dsh-content-font-delta)) var(--font-sans);
+  --type-markdown-h3: 700 calc(18px + var(--dsh-content-font-delta)) / calc(26px + var(--dsh-content-font-delta)) var(--font-sans);
+  --type-markdown-h4: 600 var(--dsh-content-font-size, 14px) / calc(24px + var(--dsh-content-font-delta)) var(--font-sans);
+  --type-markdown-base: var(--dsh-content-font-size, 14px) / calc(24px + var(--dsh-content-font-delta)) var(--font-sans);
+  --type-markdown-base-strong: 600 var(--dsh-content-font-size, 14px) / calc(24px + var(--dsh-content-font-delta)) var(--font-sans);
+  --type-markdown-table: var(--dsh-content-font-size-secondary, 13px)/calc(22px + var(--dsh-content-font-delta-secondary, 0px)) var(--font-sans);
+  --type-markdown-table-head: 500 var(--dsh-content-font-size-secondary, 13px)/calc(22px + var(--dsh-content-font-delta-secondary, 0px)) var(--font-sans);
+  --type-markdown-small: 12px/20px var(--font-sans);
+  --type-markdown-code: 13px/20px var(--font-mono);
+  --type-markdown-code-block: 13px/20px var(--font-mono);
+  --type-markdown-code-block-small: 13px/20px var(--font-mono);
+  --type-l-20: 500 20px/28px var(--font-sans);
+  --type-s-14: 14px/22px var(--font-sans);
+  --type-xs-13: 13px/20px var(--font-sans);
+  --type-xs-strong-13: 500 13px/20px var(--font-sans);
+  --type-xxs-12: 12px/18px var(--font-sans);
+  --type-xxxs-11: 12px/16px var(--font-sans);
+}

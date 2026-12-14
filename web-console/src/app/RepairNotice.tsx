@@ -4,7 +4,7 @@ import type { AppServerClient } from '../client/app-server';
 import { useClientSelector } from '../client/selectors';
 import { useTranslation } from '../locale/react';
 import type { Translate } from '../locale/translation';
-import { Button } from '../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { repairCount } from './settings/advanced/AutoRepair';
 import { mostSevere, type RepairAcknowledgements, repairIdentity, unacknowledgedRepairs } from './repair-notices';
 import type { RepairInspection } from './settings/machines/navigation';
@@ -56,7 +56,7 @@ export function RepairNotice({ client, viewDetails, acknowledgements }: {
   const failed = subject.receipt.status !== 'repaired';
   return <div className={`repair-notice${failed ? ' error' : ''}`} role={failed ? 'alert' : 'status'} aria-live={failed ? 'assertive' : 'polite'} aria-label={tx('settings:auto-repair.toast-label')}>
     <span>{repairNoticeText(tx, receipts)}</span>
-    <Button size="sm" onClick={() => viewDetails({ ...repairIdentity(subject), source: subject.receipt.target })}>{tx('settings:auto-repair.view-details')}</Button>
+    <Button variant="ghost" size="sm" onClick={() => viewDetails({ ...repairIdentity(subject), source: subject.receipt.target })}>{tx('settings:auto-repair.view-details')}</Button>
     <Button size="sm" variant="ghost" onClick={() => acknowledgements.acknowledge(repairs.map(repairIdentity))}>{tx('settings:auto-repair.dismiss')}</Button>
   </div>;
 }

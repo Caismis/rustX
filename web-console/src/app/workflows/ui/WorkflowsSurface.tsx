@@ -20,7 +20,7 @@ export function WorkflowsSurface({ surface, authority }: { surface: WorkflowSurf
   const catalog = useSyncExternalStore(authority.subscribe, authority.getCatalog);
   const target = editor?.getSnapshot().context.target;
   const scopeLabel = target?.scope.kind === 'workspace' ? catalog?.workspaces.find(row => row.id === (target.scope as { workspaceId: string }).workspaceId)?.displayName ?? '' : tx('workflows:scope.global');
-  return <div className={editor ? 'flex flex-col h-full min-h-0 bg-[var(--dsw-alias-bg-base)] [color:var(--dsw-alias-label-primary)]' : catalogCss.surface} data-workflows-level={editor ? 'editor' : 'library'}>
+  return <div className={editor ? 'flex flex-col h-full min-h-0 bg-background text-foreground' : catalogCss.surface} data-workflows-level={editor ? 'editor' : 'library'}>
     {editor
       ? <Suspense fallback={<p className={catalogCss.state} role="status">{tx('workflows:editor.loading')}</p>}>
         <WorkflowEditor key={editor.id + (target ? JSON.stringify(target) : '')} surface={surface} editor={editor} scopeLabel={scopeLabel} />
@@ -28,7 +28,7 @@ export function WorkflowsSurface({ surface, authority }: { surface: WorkflowSurf
       : <WorkflowLibrary surface={surface} authority={authority} />}
     <Modal open={confirming} onClose={() => surface.send({ type: 'CANCEL' })} title={tx('workflows:editor.leave-title')} closeLabel={tx('workflows:dialog.close')}
       description={tx('workflows:editor.leave-body', { p0: target?.id ?? '' })}
-      footer={<><Button variant="outline" size="coss-sm" onClick={() => surface.send({ type: 'CANCEL' })}>{tx('workflows:editor.leave-cancel')}</Button>
-        <Button variant="destructive" size="coss-sm" onClick={() => surface.send({ type: 'CONFIRM' })}>{tx('workflows:editor.leave-confirm')}</Button></>} />
+      footer={<><Button variant="outline" size="sm" onClick={() => surface.send({ type: 'CANCEL' })}>{tx('workflows:editor.leave-cancel')}</Button>
+        <Button variant="destructive" size="sm" onClick={() => surface.send({ type: 'CONFIRM' })}>{tx('workflows:editor.leave-confirm')}</Button></>} />
   </div>;
 }

@@ -1,3 +1,4 @@
+import { textContrast } from './text-contrast';
 import { test, expect, type Locator, type Page } from '@playwright/test';
 const origin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;
 
@@ -6,24 +7,6 @@ const copy = {
   en: { active: 'Retrying model request (attempt 1/3)', settled: 'Model request retried (attempt 1/3)' },
   zh: { active: '正在重试模型请求（第 1/3 次）', settled: '已重试模型请求（第 1/3 次）' },
 } as const;
-
-/** Relative luminance of a computed CSS color, 0 (black) to 1 (white). */
-async function luminance(element: Locator, property: 'color' | 'background-color') {
-  return element.evaluate((node, property) => {
-    let target: Element | null = node;
-    let value = getComputedStyle(node).getPropertyValue(property);
-    // A transparent background shows its nearest painted ancestor.
-    while (property === 'background-color' && target && /rgba\(.*,\s*0\)$|transparent/.test(value)) {
-      target = target.parentElement;
-      value = target ? getComputedStyle(target).getPropertyValue(property) : 'rgb(255, 255, 255)';
-    }
-    const [r, g, b] = value.match(/[\d.]+/g)!.slice(0, 3).map(Number).map(channel => {
-      const c = channel / 255;
-      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  }, property);
-}
 
 async function open(page: Page, mode: 'retry-active' | 'retry-settled', locale: 'en' | 'zh', theme: 'light' | 'dark', width: number) {
   await page.setViewportSize({ width, height: 900 });
@@ -43,10 +26,9 @@ async function presented(page: Page, notice: Locator, theme: 'light' | 'dark') {
   expect(await page.locator('body').evaluate(body => body.hasAttribute('data-ds-dark-theme'))).toBe(theme === 'dark');
   const summary = notice.locator('summary');
   // Readable in its theme: light text on dark, dark text on light.
-  const text = await luminance(summary, 'color');
-  const ground = await luminance(summary, 'background-color');
-  expect(theme === 'dark' ? text > ground : text < ground).toBe(true);
-  expect((Math.max(text, ground) + 0.05) / (Math.min(text, ground) + 0.05)).toBeGreaterThan(3);
+  const [{ text, background, ratio }] = await textContrast(summary);
+  expect(theme === 'dark' ? text > background : text < background).toBe(true);
+  expect(ratio).toBeGreaterThanOrEqual(4.5);
   // Within the viewport, with no horizontal page overflow.
   const box = (await summary.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(0);

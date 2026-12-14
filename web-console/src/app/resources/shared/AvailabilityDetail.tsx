@@ -52,7 +52,7 @@ function RootSourcePolicy({ source, scope, revision, id, definitionOwner, tools,
       {('diagnostic' in application) && ` · ${application.diagnostic}`}
     </p>}
     {unit.authoredPresent && <div>
-      <Button type="button" variant="outline" size="coss-sm" disabled={blocked} onClick={() => unit.submit(true)}>
+      <Button type="button" variant="outline" size="sm" disabled={blocked} onClick={() => unit.submit(true)}>
         {tx(scope === 'workspace' ? 'resources:source-policy.inherit' : 'resources:source-policy.remove')}
       </Button>
     </div>}

@@ -631,6 +631,16 @@ async function leaveSettings(name: string) {
   await screen.findByRole('tab', { name, selected: true });
 }
 
+const pageSave = () => within(document.querySelector<HTMLElement>('[data-settings-footer]')!).getByRole<HTMLButtonElement>('button', { name: 'Save' });
+/** A staged edit writes nothing on its own: past any typing pause the page is
+ * still dirty and offers Save, and no write has left. Then Save commits it. */
+async function savePageAfterNoWrite(s: Server) {
+  await act(() => new Promise(resolve => setTimeout(resolve, 500)));
+  expect(sent(s, 'configuration/sourceWrite')).toHaveLength(0);
+  expect(pageSave().disabled).toBe(false);
+  fireEvent.click(pageSave());
+}
+
 it('renders Auto Repair from the authoritative read and keeps an unsaved draft fenced', async () => {
   const native = new Native();
   const s = new Server();
@@ -683,7 +693,7 @@ it('shows an unresolved repair as a failure next to the manual repair', async ()
   expect(await screen.findByText(/malformed TOML at line 3, column 1/)).toBeTruthy();
   expect(within(section).getByText('No backup copy was made.')).toBeTruthy();
   expect(within(section).getByText('Use Repair invalid source below to correct the document by hand.')).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
+  expect(within(screen.getByRole('form', { name: 'Repair invalid source' })).getByRole('button', { name: 'Save' })).toBeTruthy();
   s.client.disconnect();
 });
 
@@ -885,7 +895,8 @@ it('WEB-BOUND-08 repair observations never touch a Settings draft, its CAS base,
   await leaveSettings('Advanced');
   s.held.add('configuration/sourceWrite');
   fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
-  // The scalar unit commits itself; native holds the write in flight.
+  // Page Save commits the staged scalar; native holds the write in flight.
+  await savePageAfterNoWrite(s);
   await waitFor(() => expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1));
   const [write] = sent(s, 'configuration/sourceWrite');
   expect(write.params).toMatchObject({ expected_revision: 'user-1' });
@@ -1130,7 +1141,8 @@ it('LEDGER-EVICT-08 a warning whose receipt native forgets retires while W0 stay
   expect(automaticGuidance().getAttribute('aria-checked')).toBe('false');
   await leaveSettings('Advanced');
   fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
-  // The scalar unit commits itself.
+  // Page Save commits the staged scalar on the untouched base.
+  await savePageAfterNoWrite(s);
   await waitFor(() => expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1));
   expect(sent(s, 'configuration/sourceWrite')[0].params).toMatchObject({ expected_revision: 'user-1' });
   s.client.disconnect();
@@ -1206,7 +1218,8 @@ it('CONVERGE-WEB a stale warning retires when native re-admits its forgotten Wor
   expect(automaticGuidance().getAttribute('aria-checked')).toBe('false');
   await leaveSettings('Advanced');
   fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
-  // The scalar unit commits itself.
+  // Page Save commits the staged scalar on the untouched base.
+  await savePageAfterNoWrite(s);
   await waitFor(() => expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1));
   expect(sent(s, 'configuration/sourceWrite')[0].params).toMatchObject({ expected_revision: 'user-1' });
   s.client.disconnect();

@@ -11,8 +11,8 @@ import {
   Route,
   Star,
 } from "lucide-react";
-import { Badge } from "../../../components/ui/badge";
-import { Button } from "../../../components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { cn } from "../../../lib/utils";
 import { directionsUrl, isLngLat, validPath, validPoints } from "./map/geo";
 import type { MapPoint } from "./map/geo";

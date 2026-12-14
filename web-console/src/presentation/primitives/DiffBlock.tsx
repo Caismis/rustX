@@ -57,11 +57,11 @@ function assertNever(value: never): never {
 
 /** The dim class per row kind (path/gap chrome vs the diff's own +/- colors). */
 const ROW_CLASS: Record<DiffRow['kind'], string | undefined> = {
- path: '[color:var(--dsw-alias-label-primary)] font-semibold pr-[56px]',
- del: '[color:var(--dsw-alias-state-error-primary)] before:content-["-_"] before:[color:var(--dsw-alias-state-error-primary)]',
- add: '[color:var(--dsw-alias-state-success-primary)] before:content-["+_"] before:[color:var(--dsw-alias-state-success-primary)]',
- context: '[color:var(--dsw-alias-label-secondary)] before:content-["__"]',
- gap: '[color:var(--dsw-alias-label-tertiary)]',
+ path: 'text-foreground font-semibold pr-[56px]',
+ del: 'text-destructive-foreground before:content-["-_"] before:text-destructive-foreground',
+ add: 'text-success-foreground before:content-["+_"] before:text-success-foreground',
+ context: 'text-muted-foreground before:content-["__"]',
+ gap: 'text-muted-foreground',
 }
 
 /** Bound synchronous edit-graph search; one replacement consumes two edits. */
@@ -204,17 +204,17 @@ export function DiffBlock({ diffs, labels, maxLines = DEFAULT_DIFF_MAX_LINES, cl
  const tail = capped ? rows.slice(rows.length - tailLines) : []
 
  return (
- <div className={clsx('relative mx-0 my-[16px] [color:var(--dsw-alias-label-primary)] bg-[var(--dsw-alias-markdown-code-block)] rounded-[12px] [--dsl-diff-radius:12px] [--dsl-diff-line-height:22px]', className)} data-diff="">
- <button type="button" className="absolute top-[8px] right-[12px] z-[1] bg-transparent border-none p-0 m-0 [color:var(--dsw-alias-label-secondary)] cursor-pointer [font:var(--dsw-font-xs-13)]" onClick={onCopy}>
+ <div className={clsx('relative mx-0 my-[16px] text-foreground bg-muted rounded-[12px] [--dsl-diff-radius:12px] [--dsl-diff-line-height:22px]', className)} data-diff="">
+ <button type="button" className="absolute top-[8px] right-[12px] z-[1] bg-transparent border-none p-0 m-0 text-muted-foreground cursor-pointer [font:var(--type-xs-13)]" onClick={onCopy}>
  {copied ? labels.copied : labels.copy}
  </button>
- <div className="px-[14px] py-[12px] [font:var(--dsw-font-markdown-code-block)] overflow-x-auto overflow-y-hidden">
+ <div className="px-[14px] py-[12px] [font:var(--type-markdown-code-block)] overflow-x-auto overflow-y-hidden">
  {head.map((row, index) => (
  <div key={index} className={clsx('min-h-[var(--dsl-diff-line-height)] whitespace-pre', ROW_CLASS[row.kind])}>{row.text}</div>
  ))}
  {hidden > 0 && (
  <FoldToggle
- className="block w-full p-0 border-none bg-transparent [color:var(--dsw-alias-label-tertiary)] cursor-pointer text-left hover:[color:var(--dsw-alias-label-secondary)]"
+ className="block w-full p-0 border-none bg-transparent text-muted-foreground cursor-pointer text-left hover:text-muted-foreground"
  expanded={expanded}
  hidden={hidden}
  labels={labels}
@@ -225,7 +225,7 @@ export function DiffBlock({ diffs, labels, maxLines = DEFAULT_DIFF_MAX_LINES, cl
  <div key={index} className={clsx('min-h-[var(--dsl-diff-line-height)] whitespace-pre', ROW_CLASS[row.kind])}>{row.text}</div>
  ))}
  </div>
- <div className="pt-0 px-[14px] pb-[12px] [font:var(--dsw-font-markdown-code-block)] [color:var(--dsw-alias-label-tertiary)]">└ +{added} -{removed} · {labels.files(files)}</div>
+ <div className="pt-0 px-[14px] pb-[12px] [font:var(--type-markdown-code-block)] text-muted-foreground">└ +{added} -{removed} · {labels.files(files)}</div>
  </div>
  )
 }

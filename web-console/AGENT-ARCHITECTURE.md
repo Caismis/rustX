@@ -30,8 +30,8 @@ Surface classification:
 | Approval / Questionnaire takeover | B | Native pending interaction and exact response schema; drafts only are local |
 | Model / reasoning menu and popup | B | Native catalog, Session selection and revision; no provider inference |
 | Permission selector | B | CFG3 source CAS and automatic native application; attempt policy stays frozen |
-| Agent CSS, disclosure and shared primitives | A | Pinned Harness source with bounded environment adaptations |
-| Todo / Goal / Queue, lineage, activity, transport notices | C | Existing native owners; Harness seats/primitives |
+| Conversation and disclosure | B | Retain Harness turn composition with shared controls under [DESIGN.md](../DESIGN.md) |
+| Todo / Goal / Queue, lineage, activity, transport notices | C | Existing native owners and shared presentation |
 
 `presentation/agent` imports only presentation and React. `app/agent` and
 `bindings` translate native DTOs into finite render props. AppServerClient owns

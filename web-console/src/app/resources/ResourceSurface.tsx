@@ -12,6 +12,8 @@ import { clientCatalogWorkspace, type WorkspaceAssociations } from '../../worksp
 import { useTranslation } from '../../locale/react';
 import { CatalogSearch, CatalogViewSwitch, type CatalogView } from '../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../presentation/catalog/catalogCss';
+import { CatalogAlert } from '../../presentation/catalog/CatalogFeedback';
+import { CatalogHeader } from '../../presentation/catalog/CatalogHeader';
 import { PlusIcon, RefreshCwIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { CatalogListSkeleton, DetailFormSkeleton } from '../../presentation/primitives/Skeleton';
@@ -67,21 +69,16 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const tx = useTranslation();
   const catalog = useSyncExternalStore(authority.subscribe, authority.getCatalog);
   useEffect(() => { if (visible) void authority.observe().catch(() => {}); }, [authority, visible]);
-  const [tab, setTab] = useState<'workspace' | 'global'>(initialWorkspace ? 'workspace' : 'global');
-  const [workspaceId, setWorkspace] = useState(initialWorkspace);
-  const chosen = useRef(!!initialWorkspace);
   const workspaces = catalog?.workspaces ?? [];
   const linked = useSyncExternalStore(associations.subscribe, associations.getSnapshot);
   const sessionAssociation = executionSession && linked.entries.get(executionSession.id);
   const clientWorkspace = clientCatalogWorkspace(sessionAssociation);
-  useEffect(() => {
-    if (chosen.current) return;
-    if (clientWorkspace && workspaces.some(row => row.id === clientWorkspace)) {
-      chosen.current = true; setWorkspace(clientWorkspace); setTab('workspace');
-    } else if (workspaces.length && (!executionSession || (sessionAssociation?.status !== 'pending' && !!sessionAssociation))) {
-      chosen.current = true; setWorkspace(workspaces[0].id);
-    }
-  }, [clientWorkspace, executionSession, sessionAssociation, workspaces]);
+  // Only an explicit choice or the session's valid association selects a Workspace; never the first row.
+  const associated = clientWorkspace && workspaces.some(row => row.id === clientWorkspace) ? clientWorkspace : undefined;
+  const [pickedTab, setTab] = useState<'workspace' | 'global' | undefined>(initialWorkspace ? 'workspace' : undefined);
+  const [pickedWorkspace, setWorkspace] = useState(initialWorkspace);
+  const tab = pickedTab ?? (associated ? 'workspace' : 'global');
+  const workspaceId = pickedWorkspace ?? associated;
   const workspace = workspaces.find(row => row.id === workspaceId);
   const showingWorkspace = tab === 'workspace';
   const openPlugin = onOpenPlugin && ((focus: PluginFocus) => onOpenPlugin({ ...focus, workspaceId: showingWorkspace ? workspaceId : undefined }));
@@ -230,7 +227,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     setNewAgent(tools ? { ...fields, tools: { builtin: tools.builtin, codemode: tools.codemode, derived: tools.derived } } : fields);
     setQuery('');
     setTab(next.kind === 'user' ? 'global' : 'workspace');
-    if (next.kind === 'workspace') { chosen.current = true; setWorkspace(next.id); }
+    if (next.kind === 'workspace') setWorkspace(next.id);
   };
   const mcpCatalog = useMemo<McpCatalog>(() => {
     const hostAuthority = authority.capture();
@@ -416,7 +413,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         </div>
       </SettingsPageShell>}
     </SettingsFeedback></div> : detail ? <div className="flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden" key={lifetime}>
-      {!!detailErrors.length && <div className="flex-none px-[clamp(20px,4vw,40px)] pt-[10px] pb-0 [&>*]:max-w-[960px] [&>*]:mx-auto">{detailErrors.map((error, index) => <p className={catalogCss.banner} role="alert" key={index}>{error}</p>)}</div>}
+      {!!detailErrors.length && <div className="flex-none px-[clamp(20px,4vw,40px)] pt-[10px] pb-0 [&>*]:max-w-[960px] [&>*]:mx-auto">{detailErrors.map((error, index) => <CatalogAlert key={index}>{error}</CatalogAlert>)}</div>}
       {editorSource && mcpFocus ? <SettingsActorContext value={editorActor}><SourceContext value={editorSource}>
         <PageTransactionProvider>
         <McpDetail source={editorSource} scope={editorTarget.kind} revision={editorConfig.state === 'structured' ? editorConfig.revision : undefined}
@@ -432,15 +429,14 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         <div className="py-[8px] px-0"><DetailFormSkeleton label={tx('resources:loading')} /></div>
       </SettingsPageShell>}
     </div> : <div className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : catalogCss.library}>
-      {!skillFocused && <header className={clsx(catalogCss.pageHead, 'max-[600px]:flex-wrap')}>
-        <div className="min-w-0"><h1 ref={listTitle} tabIndex={-1} className={catalogCss.pageTitle}>{title}</h1><p className={catalogCss.muted}>{tx(`resources:${module}.description`)}</p></div>
+      {!skillFocused && <CatalogHeader title={title} titleRef={listTitle}>
         {module === 'mcp' && <McpActions disabled={!editable || !(scope === 'user' ? source?.user_mcp : source?.workspace_mcp)?.authored} onFocus={focusMcp} />}
-        {module === 'subagents' && <Button variant="default" size="coss-sm" disabled={!editable} onClick={() => setNewAgent({})}><PlusIcon className="size-3.5" aria-hidden="true" /><span>{tx('resources:subagents.new')}</span></Button>}
-      </header>}
+        {module === 'subagents' && <Button variant="default" size="sm" disabled={!editable} onClick={() => setNewAgent({})}><PlusIcon className="size-3.5" aria-hidden="true" /><span>{tx('resources:subagents.new')}</span></Button>}
+      </CatalogHeader>}
       <div className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : undefined}>
         {!skillFocused && <div className={clsx(catalogCss.controls, 'max-[760px]:min-h-0 max-[760px]:py-1')}>
           <ResourceScopeControls tab={tab} setTab={value => { resetScope(); setTab(value); }} workspaces={workspaces}
-            workspace={workspace} pick={id => { chosen.current = true; resetScope(); setWorkspace(id); }} />
+            workspace={workspace} pick={id => { resetScope(); setWorkspace(id); }} />
           <div className={clsx(catalogCss.controlsRight, 'max-[760px]:basis-full max-[760px]:justify-end')}>
             <CatalogSearch label={tx(module === 'mcp' ? 'settings:mcp.search' : 'resources:search')} value={query} onChange={setQuery} />
             <CatalogViewSwitch view={view} onChange={setView} />
@@ -453,7 +449,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
           {awaitingAssociation ? <CatalogListSkeleton label={tx('resources:loading')} />
           : sessionCandidate && module === 'skills' ? <SettingsActorContext value={actor}>
             <SourceContext value={authoringConfirmed ? source : undefined}>
-              {!skillFocused && authoringConfirmed && [readError, maintenanceError, convergenceError].filter(Boolean).map((error, index) => <p className={catalogCss.banner} role="alert" key={index}>{error}</p>)}
+              {!skillFocused && authoringConfirmed && [readError, maintenanceError, convergenceError].filter(Boolean).map((error, index) => <CatalogAlert key={index}>{error}</CatalogAlert>)}
               <ResourceBrowser key={visible ? browserKey : undefined} active={visible} client={client} source={source} target={{ kind: 'workspace', directory: sessionCandidate.cwd }} scope="workspace" revision={revision}
                 query={query} view={view} refresh={catalogRefresh} onRefresh={refresh} workspaceLabel={workspace?.displayName} executionSession={sessionCandidate.id}
                 openPlugin={openPlugin} bindDisplayWrite={bindSkillDisplayWrite} bindDelete={bindSkillDelete} onTransfer={transfer} transferDisabled={transferDisabled}
@@ -462,10 +458,10 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
           </SettingsActorContext> : sessionCandidate && !authoringConfirmed && module === 'mcp' ? (
             boundSource?.authority === 'client' && boundSource.source ? <McpPage workspaceDocument={boundSource.source} pluginDefinitions={boundSource.plugins} loadPlugins={boundSource.loadPlugins} openPlugin={openPlugin} scope="workspace" query={query} view={view}
               probeStates={probes.states} testConnection={probes.testConnection} probeAvailable={probes.available} />
-              : boundSource?.error ? <p className={catalogCss.banner} role="alert">{boundSource.error}</p>
+              : boundSource?.error ? <CatalogAlert>{boundSource.error}</CatalogAlert>
                 : <CatalogListSkeleton label={tx('resources:loading')} />
-          ) : !available ? <p className={catalogCss.state} role="status">{tx(workspaceId ? 'resources:scope.unavailable' : 'resources:scope.empty')}</p> : <>
-            {!skillFocused && [readError, maintenanceError, convergenceError].filter(Boolean).map((error, index) => <p className={catalogCss.banner} role="alert" key={index}>{error}</p>)}
+          ) : !available ? <p className={catalogCss.state} role="status">{tx(workspaceId ? 'resources:scope.unavailable' : workspaces.length ? 'resources:scope.required' : 'resources:scope.empty')}</p> : <>
+            {!skillFocused && [readError, maintenanceError, convergenceError].filter(Boolean).map((error, index) => <CatalogAlert key={index}>{error}</CatalogAlert>)}
             {!source ? <CatalogListSkeleton label={tx('resources:loading')} /> : <SettingsActorContext value={actor}><SourceContext value={source}>
               {module === 'skills' ? <ResourceBrowser key={workspaceSkills && visible ? browserKey : undefined} active={visible} client={client}
                 source={source} target={source.target} scope={scope} revision={revision}
@@ -476,7 +472,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
                 : <fieldset className="border-0 p-0 m-0 min-w-0" disabled={!editable} key={lifetime}>{renderResources(source, scope)}</fieldset>}
             </SourceContext></SettingsActorContext>}
           </>}
-          {showingWorkspace && module !== 'skills' && (globalError ? <p className={catalogCss.banner} role="alert">{globalError}</p>
+          {showingWorkspace && available && module !== 'skills' && (globalError ? <CatalogAlert>{globalError}</CatalogAlert>
             : globalSource ? <SettingsActorContext value={globalActor}><SourceContext value={globalSource}>
               <fieldset className={clsx('border-0 p-0 m-0 min-w-0', catalogCss.scopeGroup)} disabled={!globalEditable}>{renderResources(globalSource, 'user', true)}</fieldset>
             </SourceContext></SettingsActorContext> : <CatalogListSkeleton label={tx('resources:loading')} />)}
@@ -484,17 +480,16 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
       </div>
     </div>}
     {[...transferNotices].filter(([, notice]) => notice.scope === lifetime).map(([token, notice]) =>
-      <div className={catalogCss.banner} role="alert" key={token}>
-        <p><strong>{notice.name}</strong> {tx(`resources:transfer.notice-${notice.reason}`)}</p>
-        <p>{tx(notice.operation === 'move' ? 'resources:transfer.notice-move-target' : 'resources:transfer.notice-copy-target', {
-          p0: notice.fromLabel, p1: notice.destination, p2: notice.destinationLabel,
-        })}</p>
-        <Button size="coss-sm" variant="outline" onClick={() => setTransferNotices(current => {
+      <CatalogAlert key={token} action={<Button size="sm" variant="outline" onClick={() => setTransferNotices(current => {
           const remaining = new Map(current);
           remaining.delete(token);
           return remaining;
-        })}>{tx('workflows:dialog.close')}</Button>
-      </div>)}
+        })}>{tx('workflows:dialog.close')}</Button>}>
+        <p className="m-0"><strong>{notice.name}</strong> {tx(`resources:transfer.notice-${notice.reason}`)}</p>
+        <p className="m-0">{tx(notice.operation === 'move' ? 'resources:transfer.notice-move-target' : 'resources:transfer.notice-copy-target', {
+          p0: notice.fromLabel, p1: notice.destination, p2: notice.destinationLabel,
+        })}</p>
+      </CatalogAlert>)}
     {activeTransfer && <TransferDialog key={activeTransfer.token} intent={activeTransfer.intent}
       close={() => setPendingTransfer(current => current?.token === activeTransfer.token ? undefined : current)}
       refresh={activeTransfer.intent.family === 'skill' ? () => refreshTransferredWorkspace(lifetime, activeTransfer.token) : refresh}

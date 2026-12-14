@@ -1,6 +1,6 @@
 # rustX Web console
 
-Harness owns the presentation baseline; rustX owns all runtime/product semantics.
+Read [DESIGN.md](../DESIGN.md) first for coss UI, typography, interaction rules, and the retained conversation layout. rustX owns all runtime and product semantics.
 The ordinary Session surface follows the [WEB-12 product audit](PRODUCT-SURFACE.md):
 one identity/view header, contextual product status, and a Session actions menu.
 Normal opening and restoration use the existing native client attachment path
@@ -454,7 +454,7 @@ named local provider scenarios, exact prompts/gates, editor/CAS checks, and
 keyboard/responsive checks. The fixture must be paired with its printed Host
 configuration; running an unconfigured Web server intentionally fails closed.
 
-## Harness presentation shell
+## Application shell
 
 [SHELL-ARCHITECTURE.md](SHELL-ARCHITECTURE.md) records the #345 baseline and
 #536 navigation ownership. `AppFrame` composes a permanent 56px primary rail,

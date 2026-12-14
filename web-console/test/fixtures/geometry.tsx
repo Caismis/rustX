@@ -17,7 +17,6 @@ import { Server } from '../fixture';
 import type { SessionFileReference } from '../../../protocol/app-server/v91';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
-import '../../src/presentation/theme/design-platform.css';
 import '../../src/presentation/theme/reset.css';
 
 const names = ['cube.glb', 'cube.stl', 'cube-ascii.stl', 'cube.step', 'cube-inch.step', 'cube.iges', 'cube.brep', 'cube-textured.glb'];

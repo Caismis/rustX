@@ -124,6 +124,7 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
   // Scope switching is page-level navigation: a dirty page asks first.
   const scopeNav = {
     target: activeTarget,
+    lastWorkspaceId: useSelector(navigation, snapshot => snapshot.context.lastWorkspaceId),
     host,
     open: (next: SettingsTarget) => guard.guard(() => {
       navigation.send({ type: 'OPEN', target: next });
@@ -198,8 +199,8 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
     {/* A malformed configuration closes extension grants, while the native
         managed-Python inventory remains available for inspection. */}
     {current === 'extensions' && <ExtensionsPage source={source} scope={scope}
-      revision={structured ? config.revision : undefined} focus={focus.extensions} onFocus={onFocus}
-      filter={extensionFilter} onFilter={setExtensionFilter} refresh={() => actor.send({type:'RECONCILE'})} refreshing={busy || reconciling}
+      revision={structured ? config.revision : undefined} focus={focus.extensions} onFocus={next => guard.guard(() => onFocus(next))}
+      filter={extensionFilter} onFilter={next => guard.guard(() => setExtensionFilter(next))} refresh={() => actor.send({type:'RECONCILE'})} refreshing={busy || reconciling}
       scopeControl={<PageScopeToolbar />} bodyDisabled={bodyDisabled} />}
     {current === 'advanced' && (structured
       ? <AdvancedPage source={source} scope={scope}
@@ -208,7 +209,7 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
         inspection={inspection}
         repairPresented={observed && targetValid ? receiptId => navigation.send({ type: 'INSPECTED', receiptId, source: scope === 'user' ? { kind: 'user' } : observed.target }) : undefined}
         closed={<MalformedNotice config={config} />}
-        openConnection={connectionReachable ? () => onFocus(connectionFocus) : undefined}
+        openConnection={connectionReachable ? () => guard.guard(() => onFocus(connectionFocus)) : undefined}
         busy={busy} targetValid={targetValid} bodyDisabled={bodyDisabled} />
       : config.state === 'malformed'
         ? <AdvancedPage source={source} scope={scope}
@@ -260,7 +261,7 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
                 {/* Connection is client-owned global configuration: it never
                     waits for a source read, unlike every unit editor. */}
                 {connectionReachable && <SettingsGroup title={tx('settings:connection-settings.connection')}>
-                  <div><Button variant="outline" size="coss-sm" onClick={() => onFocus(connectionFocus)}>{tx('settings:connection-settings.connection')}</Button></div>
+                  <div><Button variant="outline" size="sm" onClick={() => onFocus(connectionFocus)}>{tx('settings:connection-settings.connection')}</Button></div>
                 </SettingsGroup>}
                 {lifecycle === 'loading' || lifecycle === 'connecting'
                   ? <SettingsPageSkeleton bodyOnly lifecycle={lifecycle} label={tx(lifecycle === 'connecting' ? 'settings:copy.configuration-is-shown-once-the-app-server-connection-is-established' : 'settings:copy.reading-this-source-from-the-app-server-nothing-is-shown-until-native-answers')} />
@@ -288,7 +289,7 @@ function SourcePending({ lifecycle, retry }: { lifecycle: ReturnType<typeof sett
       : tx('settings:copy.reading-this-source-from-the-app-server-nothing-is-shown-until-native-answers');
   return <div className={settingsContentCss.pending} data-lifecycle={lifecycle} aria-busy={lifecycle === 'loading' || lifecycle === 'connecting'}>
     <p>{text}</p>
-    {retry && <Button variant="outline" size="coss-sm" onClick={retry}>{tx('common:session-configuration.retry')}</Button>}
+    {retry && <Button variant="outline" size="sm" onClick={retry}>{tx('common:session-configuration.retry')}</Button>}
   </div>;
 }
 

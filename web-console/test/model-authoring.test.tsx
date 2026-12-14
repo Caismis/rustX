@@ -76,7 +76,7 @@ it('changes API format once on the provider without exposing protocol identifier
   expect(within(screen.getByRole('dialog', { name: 'Add Model' })).queryByLabelText('API format')).toBeNull();
 });
 
-it('autosaves a newer Provider edit after the previous write is observed', async () => {
+it('saves a newer Provider edit on request after the previous write is observed', async () => {
   let release!: () => void;
   const held = new Promise<void>(done => { release = done; });
   let revision = 1;
@@ -209,7 +209,7 @@ it('switching credential modes removes the previous mode and its secret from the
   expect(JSON.stringify(writes(subject))).not.toContain('"value"');
 });
 
-it('automatically saves provider icons and retains saved credentials', async () => {
+it('saves provider icons on request and retains saved credentials', async () => {
   const subject = cfg3Client(async (operation, source) => {
     if (operation.method !== 'configuration/sourceWrite') return;
     const mutation = operation.params.mutation;

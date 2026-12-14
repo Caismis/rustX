@@ -6,7 +6,7 @@ import type { AppServerClient } from '../../client/app-server';
 import type { CheckpointPage } from '../../../../protocol/app-server/v91';
 import { lineageSwitchSafe } from '../../bindings/projection';
 import { Modal } from '../../presentation/primitives/Modal';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { CommandSession, type HistoricalSelection, type HistoryAction } from './native';
 import type { CommandId } from './registry';
 import { useReadSnapshot } from '../useReadSnapshot';
@@ -110,13 +110,13 @@ export function CommandPanel({ request, client, sessionId, current, close, succe
       }
     };
     return <Modal open title={tx('commands:goal.create')} closeLabel={tx('commands:command-panel.close-dialog')} onClose={close}>
-      <div className="flex flex-col gap-3" data-coss-surface="">
+      <div className="flex flex-col gap-3">
         {goal?.current?.phase === 'complete' && <p>{tx('commands:goal.finished')} {goal.current.objective}</p>}
         <label htmlFor="new-goal-objective">{tx('agent:goal-dock.goal-objective')}</label>
         <Textarea id="new-goal-objective" data-modal-autofocus="" disabled={disabled} value={objective} onChange={event => setObjective(event.target.value)}/>
         {(!canCreate || stale) && <p role="status">{tx('commands:goal.changed')}</p>}
         {error && <p role="alert">{error}</p>}
-        <Button disabled={disabled || !objective.trim()} onClick={() => void create()}>{tx('commands:goal.create')}</Button>
+        <Button variant="ghost" disabled={disabled || !objective.trim()} onClick={() => void create()}>{tx('commands:goal.create')}</Button>
       </div>
     </Modal>;
   }
@@ -139,6 +139,6 @@ export function CommandPanel({ request, client, sessionId, current, close, succe
       <div ref={options} className={commandsCss.options} id="command-options" role="listbox" aria-label={historical ? tx('commands:command-panel.historical-boundaries') : tx('commands:command-panel.native-choices')}>{filtered.map((row, index) => <button type="button" role="option" data-choice-id={row.id} id={`choice-${index}`} aria-selected={active === index} disabled={busy || stale || blocked} key={row.id} className={commandsCss.row} onClick={() => void choose(row.choice)}>
         <span>{displayText(tx, row.label)}</span><small>{displayText(tx, row.detail ?? '')}</small>
       </button>)}</div></>}
-    {(historical || request.id === 'tree') && next != null && !request.messageId && <Button disabled={busy} onClick={() => { setBusy(true); void (request.id === 'tree' ? loadTree(next) : loadBoundaries(next)).catch(cause => { if (valid()) setError(String(cause)); }).finally(() => { if (valid()) setBusy(false); }); }}>{tx('commands:command-panel.more')}{' '}{historical ? tx('commands:command-panel.boundaries') : tx('commands:command-panel.nodes')}</Button>}
+    {(historical || request.id === 'tree') && next != null && !request.messageId && <Button variant="ghost" disabled={busy} onClick={() => { setBusy(true); void (request.id === 'tree' ? loadTree(next) : loadBoundaries(next)).catch(cause => { if (valid()) setError(String(cause)); }).finally(() => { if (valid()) setBusy(false); }); }}>{tx('commands:command-panel.more')}{' '}{historical ? tx('commands:command-panel.boundaries') : tx('commands:command-panel.nodes')}</Button>}
   </Modal>;
 }

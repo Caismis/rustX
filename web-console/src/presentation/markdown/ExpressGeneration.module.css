@@ -1,16 +1,16 @@
 .pending,
 .overlay {
-  --wire: var(--dsw-alias-label-secondary);
+  --wire: var(--muted-foreground);
   --wire-edge: color-mix(in srgb, var(--wire) 63%, transparent);
   --wire-field: color-mix(in srgb, var(--wire) 23%, transparent);
-  --wire-paper: var(--dsw-alias-bg-layer-1);
+  --wire-paper: var(--card);
   --wire-grid: radial-gradient(circle at 1px 1px, var(--wire-field) .8px, transparent 1.2px) 0 0 / 15px 15px;
 }
 
 .pending {
   margin-block: 1rem;
   padding: .75rem clamp(.75rem, 2.2vw, 1.25rem) 1rem;
-  border: 1px solid var(--dsw-alias-border-l4);
+  border: 1px solid var(--input);
   border-radius: 16px;
   background: var(--wire-grid), var(--wire-paper);
 }

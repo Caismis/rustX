@@ -12,7 +12,7 @@ import { ApprovalTakeover } from '../../presentation/agent/ApprovalTakeover';
 import { Questionnaire, type QuestionnaireProps } from './Questionnaire';
 import { useReadSnapshot } from '../useReadSnapshot';
 import { questionPanelKey, useQuestionPanels } from './QuestionPanels';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 export function Interactions({ client, state, view }: {
   client: AppServerClient; state: ClientView; view: SessionView;
 }) {
@@ -76,7 +76,7 @@ export function Interactions({ client, state, view }: {
       </div>;
     }
     if(!body)return <section key={key} className="interaction">
-      {failure?.key===key ? <><p role="alert">{failure.message}</p><Button disabled={disabled} onClick={()=>{setFailure(undefined);setBodyRetry(value=>value+1);}}>{tx('interactions:interactions.retry-details')}</Button></>
+      {failure?.key===key ? <><p role="alert">{failure.message}</p><Button variant="ghost" disabled={disabled} onClick={()=>{setFailure(undefined);setBodyRetry(value=>value+1);}}>{tx('interactions:interactions.retry-details')}</Button></>
         : <p role="status">{tx('common:activity.loading')}</p>}
     </section>;
     const kind = body.request.kind;
@@ -105,8 +105,8 @@ export function Interactions({ client, state, view }: {
     </div>;
   })}
   {failure?.key==='page'&&<p role="alert">{failure.message}</p>}
-  {selected&&selected.offset>0&&<Button disabled={loading} onClick={()=>page(0)}>{tx('common:activity.first-interactions')}</Button>}
-  {next!=null&&<Button disabled={loading||!client.isAttachmentControlCurrent(view.id,view.attachmentObservation)} onClick={()=>page(Number(next))}>{tx('common:activity.next-interactions')}</Button>}
+  {selected&&selected.offset>0&&<Button variant="ghost" disabled={loading} onClick={()=>page(0)}>{tx('common:activity.first-interactions')}</Button>}
+  {next!=null&&<Button variant="ghost" disabled={loading||!client.isAttachmentControlCurrent(view.id,view.attachmentObservation)} onClick={()=>page(Number(next))}>{tx('common:activity.next-interactions')}</Button>}
   </>;
 }
 function PendingQuestionnaire({ panelKeys, ...props }: QuestionnaireProps & { panelKeys: string[] }) {
@@ -162,6 +162,6 @@ function Approval({ client, view, index, identity, header, approval, disabled, s
       {typeof program === 'string' && <pre>{program}</pre>}
       {input !== undefined && <><div>{tx('interactions:approval-takeover.input')}</div><pre aria-busy={!ready}>{json(input)}</pre></>}
       {!ready && input === undefined && !error && <p role="status">{tx('common:activity.loading')}</p>}
-      {error && <><p role="alert">{error}</p><Button onClick={() => setRetry(value => value + 1)}>{tx('interactions:interactions.retry-details')}</Button></>}
+      {error && <><p role="alert">{error}</p><Button variant="ghost" onClick={() => setRetry(value => value + 1)}>{tx('interactions:interactions.retry-details')}</Button></>}
     </>}/>;
 }

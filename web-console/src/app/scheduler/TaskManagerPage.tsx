@@ -67,16 +67,16 @@ export function TaskManagerPage({ client, sessionId, openSession }: { client: Ap
   const statusVariant = (state: 'active' | 'paused' | 'ended') =>
     state === 'active' ? 'success' : state === 'paused' ? 'secondary' : 'outline';
 
-  return <section className={taskManagerCss.page} aria-label={t('title')} data-shell-route="schedules" data-coss-surface="">
+  return <section className={taskManagerCss.page} aria-label={t('title')} data-shell-route="schedules">
     <div className={taskManagerCss.listPane}><div ref={scroll} className={taskManagerCss.pageScroll}><div className={taskManagerCss.pageContent}>
       <header className={taskManagerCss.pageHeading}>
         <h1 className={taskManagerCss.pageTitle}>{t('title')}</h1>
         <div className={taskManagerCss.creationActions}>
-          <Button variant="outline" size="coss-sm" disabled={!connected || loading} onClick={() => void model.refresh()}>
+          <Button variant="outline" size="sm" disabled={!connected || loading} onClick={() => void model.refresh()}>
             <RefreshCwIcon className="size-3.5" aria-hidden="true" />
             <span>{t('action.refresh')}</span>
           </Button>
-          <Button variant="default" size="coss-sm" onClick={newTask}>
+          <Button variant="default" size="sm" onClick={newTask}>
             <PlusIcon className="size-3.5" aria-hidden="true" />
             <span>{t('new.action')}</span>
           </Button>
@@ -112,12 +112,12 @@ export function TaskManagerPage({ client, sessionId, openSession }: { client: Ap
         </InputGroup>
       </div>
       {!connected && <p className={taskManagerCss.notice} role="status">{t('connection.disconnected')}</p>}
-      {issue && <div className={taskManagerCss.notice} role="alert"><p className="m-0 flex-1">{t('list.partial')}</p><Button variant="outline" size="coss-sm" disabled={!connected || loading} onClick={() => void model.refresh()}>{t('list.retry')}</Button></div>}
+      {issue && <div className={taskManagerCss.notice} role="alert"><p className="m-0 flex-1">{t('list.partial')}</p><Button variant="outline" size="sm" disabled={!connected || loading} onClick={() => void model.refresh()}>{t('list.retry')}</Button></div>}
       {loading && !records.length && <p role="status" className={schedCss.loading}>{t('list.loading')}</p>}
       {!loading && rows.length === 0 && <div className={taskManagerCss.empty}>
         <span className={taskManagerCss.emptyGlyph}><ClockIcon className="size-5" aria-hidden="true" /></span>
         <h2 className={taskManagerCss.emptyTitle}>{t(search ? 'list.noMatches' : filter === 'paused' ? 'list.paused-empty' : filter === 'ended' ? 'list.ended-empty' : 'list.empty')}</h2>
-        {!search && <Button variant="outline" size="coss-sm" className={taskManagerCss.emptyAction} onClick={newTask}>{t('empty.action')}</Button>}
+        {!search && <Button variant="outline" size="sm" className={taskManagerCss.emptyAction} onClick={newTask}>{t('empty.action')}</Button>}
       </div>}
       <ul className={taskManagerCss.listRows} aria-label={t('list.label')} aria-busy={loading} style={{ height: virtual.getTotalSize(), position: 'relative' }}>
         {virtual.getVirtualItems().map(item => { const row = rows[item.index], key = taskKey(taskRef(row)), next = row.status === 'active' && row.scheduledAt && displayInstant(row.scheduledAt, locale, now);

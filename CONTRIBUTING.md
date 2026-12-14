@@ -1,5 +1,7 @@
 # Contributing
 
+For product UI work, start with [the design contract and acceptance checklist](DESIGN.md).
+
 rustX is currently pre-1.0 and architecture-first.
 
 The normative repository rules are defined in [`docs/repository-policy.md`](docs/repository-policy.md). This document summarizes the contributor workflow.

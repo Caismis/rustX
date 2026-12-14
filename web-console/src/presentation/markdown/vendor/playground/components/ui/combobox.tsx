@@ -1,7 +1,7 @@
 "use client";
 
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
-import { Input } from "./input";
+import { Input } from "@/components/ui/input";
 import { ScrollArea } from "./scroll-area";
 import { cn } from "../../lib/utils";
 import { ChevronsUpDownIcon, XIcon } from "lucide-react";

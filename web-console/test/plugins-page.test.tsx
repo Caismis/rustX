@@ -86,6 +86,14 @@ const action = async (name: string) => {
   fireEvent.click(await screen.findByRole('menuitem', { name }));
 };
 
+it('asks for a Workspace instead of silently choosing the first one', async () => {
+  const { workspace } = await open();
+  fireEvent.click(screen.getByRole('tab', { name: 'Workspace' }));
+  await screen.findByText('Choose a Workspace to view its resources.');
+  expect(button('Choose Workspace')).toBeTruthy();
+  expect(workspace).not.toHaveBeenCalled();
+});
+
 it('routes Workspace edits through the selected Host and restores the inherited installation', async () => {
   const { workspace } = await open();
   fireEvent.keyDown(screen.getByRole('tab', { name: 'Global' }), { key: 'ArrowLeft' });

@@ -74,8 +74,9 @@ test('publications and an acknowledgement during outstanding convergence reads c
     await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
     const field = settings.getByLabel('Response start timeout (ms)', { exact: true });
     const unit = settings.getByRole('form', { name: 'Model timeout', exact: true });
-    // Scalar units commit themselves; the staged-draft marker clears when the
-    // write has settled. Settle a save whose acknowledgement already landed:
+    const save = settings.locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true });
+    // The footer Save commits the unit; the staged-draft marker clears when
+    // the write has settled. Settle a save whose acknowledgement already landed:
     // release held authoritative reads one at a time until the post-commit
     // read is adopted. Each stale or superseded read may owe exactly one more
     // bounded read.
@@ -94,6 +95,7 @@ test('publications and an acknowledgement during outstanding convergence reads c
     // First save: acknowledgements flow, authoritative reads are held.
     probe.armReads();
     await field.fill('19');
+    await save.click();
     await expect.poll(() => probe.readsIssued()).toBeGreaterThan(1);
     await settle();
     expect(probe.writes()).toBe(1);
@@ -105,6 +107,7 @@ test('publications and an acknowledgement during outstanding convergence reads c
     probe.releaseReads();
     await expect(field).toBeEnabled();
     await field.fill('20');
+    await save.click();
     await expect.poll(() => probe.changed()).toBeGreaterThan(changedBefore);
     await settle();
     probe.releaseReads();
@@ -140,6 +143,7 @@ test('a delayed write acknowledgement cannot regress a newer authoritative sourc
     probe.armWrites();
     probe.armReads();
     await settings.getByLabel('Maximum concurrent subagents', { exact: true }).fill('19');
+    await settings.locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true }).click();
     await expect.poll(() => probe.heldWrites.length).toBe(1);
     await expect.poll(() => probe.heldReads.length).toBeGreaterThan(0);
 

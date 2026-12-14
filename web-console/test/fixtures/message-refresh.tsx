@@ -23,7 +23,6 @@ import { Server, checkpoint, domainReceipt, interaction, projectionHead, snapsho
 import { workflowRun } from '../workflow-data';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
-import '../../src/presentation/theme/design-platform.css';
 import '../../src/presentation/theme/reset.css';
 
 applyTheme(readTheme());

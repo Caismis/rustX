@@ -65,9 +65,9 @@ export function LibraryDialog({ confirmation, scopeLabel, library }: {
   const file = confirmation.file!;
   if (confirmation.kind === 'copy') {
     return <Modal open onClose={dismiss} title={tx('workflows:dialog.copy-title')} closeLabel={tx('workflows:dialog.close')} description={tx('workflows:dialog.copy-body', { p0: file.relative_path })} className="w-[min(480px,100%)]"
-      footer={<div data-coss-surface="" className="flex items-center gap-2"><Button variant="outline" size="coss-sm" onClick={dismiss} disabled={busy}>{tx('workflows:dialog.cancel')}</Button>
-        <Button variant="default" size="coss-sm" disabled={!!problem || blocked} onClick={submit}>{busy ? tx('workflows:dialog.copying') : tx('workflows:dialog.copy')}</Button></div>}>
-      <form data-coss-surface="" className="flex flex-col gap-3.5 px-6" onSubmit={event => { event.preventDefault(); if (!problem && !blocked) submit(); }}>
+      footer={<div className="flex items-center gap-2"><Button variant="outline" size="sm" onClick={dismiss} disabled={busy}>{tx('workflows:dialog.cancel')}</Button>
+        <Button variant="default" size="sm" disabled={!!problem || blocked} onClick={submit}>{busy ? tx('workflows:dialog.copying') : tx('workflows:dialog.copy')}</Button></div>}>
+      <form className="flex flex-col gap-3.5 px-6" onSubmit={event => { event.preventDefault(); if (!problem && !blocked) submit(); }}>
         <dl className={factsGrid}>
           <dt className={factsTerm}>{tx('workflows:dialog.copy-source')}</dt><dd className={factsValue}><code className="font-mono text-[11.5px]">{file.relative_path}</code></dd>
           <dt className={factsTerm}>{tx('workflows:dialog.revision')}</dt><dd className={factsValue}><code className="font-mono text-[11.5px]">{file.revision.slice(0, 19)}</code></dd>
@@ -79,9 +79,9 @@ export function LibraryDialog({ confirmation, scopeLabel, library }: {
     </Modal>;
   }
   return <Modal open onClose={dismiss} title={tx('workflows:dialog.delete-title')} closeLabel={tx('workflows:dialog.close')} description={tx('workflows:dialog.delete-body')} className="w-[min(480px,100%)]"
-    footer={<div data-coss-surface="" className="flex items-center gap-2"><Button variant="outline" size="coss-sm" onClick={dismiss} disabled={busy}>{tx('workflows:dialog.cancel')}</Button>
-      <Button variant="destructive" size="coss-sm" disabled={blocked} onClick={submit}>{busy ? tx('workflows:dialog.deleting') : tx('workflows:dialog.delete')}</Button></div>}>
-    <div data-coss-surface="" className="flex flex-col gap-3.5 px-6">
+    footer={<div className="flex items-center gap-2"><Button variant="outline" size="sm" onClick={dismiss} disabled={busy}>{tx('workflows:dialog.cancel')}</Button>
+      <Button variant="destructive" size="sm" disabled={blocked} onClick={submit}>{busy ? tx('workflows:dialog.deleting') : tx('workflows:dialog.delete')}</Button></div>}>
+    <div className="flex flex-col gap-3.5 px-6">
       {facts(file.relative_path)}
       <dl className={factsGrid}><dt className={factsTerm}>{tx('workflows:dialog.revision')}</dt><dd className={factsValue}><code className="font-mono text-[11.5px]">{file.revision.slice(0, 19)}</code></dd></dl>
       {file.shadows_global && <p className="m-0 text-xs text-warning-foreground">{tx('workflows:dialog.delete-override')}</p>}
@@ -128,8 +128,8 @@ function InfoDialog({ confirmation, scopeLabel, library, busy }: { confirmation:
   const dismiss = () => { if (!busy) library.send({ type: 'CANCEL', seq: confirmation.seq }); };
   const title = tx(editing ? 'workflows:dialog.edit-title' : 'workflows:dialog.new-title');
   if (editing && (!source || 'failure' in source)) return <Modal open onClose={dismiss} title={title} closeLabel={tx('workflows:dialog.close')} className="w-[min(800px,100%)]"
-    footer={<div data-coss-surface=""><Button variant="outline" size="coss-sm" onClick={dismiss}>{tx('workflows:dialog.cancel')}</Button></div>}>
-    <div data-coss-surface="" className="px-6">
+    footer={<div><Button variant="outline" size="sm" onClick={dismiss}>{tx('workflows:dialog.cancel')}</Button></div>}>
+    <div className="px-6">
       {source ? <p className="m-0 text-xs text-destructive-foreground" role="alert"><FailureText failure={source.failure} /></p> : <p className={catalogCss.muted} role="status">{tx('workflows:dialog.loading')}</p>}
     </div>
   </Modal>;
@@ -161,9 +161,9 @@ function InfoForm({ confirmation, scopeLabel, library, busy, title: heading, sou
   const dismiss = () => { if (!busy) library.send({ type: 'CANCEL', seq: confirmation.seq }); };
   const action = source ? (busy ? 'workflows:dialog.saving' : 'workflows:dialog.save') : (busy ? 'workflows:dialog.creating' : 'workflows:dialog.create');
   return <Modal open onClose={dismiss} title={heading} closeLabel={tx('workflows:dialog.close')} description={tx(source ? 'workflows:dialog.edit-body' : 'workflows:dialog.new-body')} className="w-[min(800px,100%)]"
-    footer={<div data-coss-surface="" className="flex items-center gap-2"><Button variant="outline" size="coss-sm" onClick={dismiss} disabled={busy}>{tx('workflows:dialog.cancel')}</Button>
-      <Button variant="default" size="coss-sm" disabled={!ready || blocked} onClick={submit}>{tx(action)}</Button></div>}>
-    <form data-coss-surface="" className="flex flex-col gap-3.5 px-6" onSubmit={event => { event.preventDefault(); if (ready && !blocked) submit(); }}>
+    footer={<div className="flex items-center gap-2"><Button variant="outline" size="sm" onClick={dismiss} disabled={busy}>{tx('workflows:dialog.cancel')}</Button>
+      <Button variant="default" size="sm" disabled={!ready || blocked} onClick={submit}>{tx(action)}</Button></div>}>
+    <form className="flex flex-col gap-3.5 px-6" onSubmit={event => { event.preventDefault(); if (ready && !blocked) submit(); }}>
       <div className="grid grid-cols-2 gap-7 max-[720px]:grid-cols-1 max-[720px]:gap-5">
         <section className="flex flex-col gap-3.5 min-w-0">
           <p className="m-0 pb-2 border-b border-border text-xs font-medium text-muted-foreground">{tx('workflows:dialog.for-people')}</p>

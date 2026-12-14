@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AppFrame } from '../../src/presentation/layout/AppFrame';
-import { Button } from '../../src/presentation/primitives/Button';
+import { Button } from '../../src/components/ui/button';
 import { Input } from '../../src/presentation/primitives/Input';
 import { Menu } from '../../src/presentation/primitives/Menu';
 import { useTranslation } from '../../src/locale/react';
@@ -11,8 +11,7 @@ import { DisclosureRow } from '../../src/presentation/primitives/DisclosureRow';
 import { MarkdownText } from '../../src/presentation/markdown/MarkdownText';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
-import '../../src/presentation/theme/gradient-shadow-text.css';
-import '../../src/presentation/theme/design-platform.css';
+import '../../src/presentation/theme/typography.css';
 import '../../src/presentation/theme/shiki.css';
 import '../../src/presentation/theme/reset.css';
 
@@ -42,7 +41,7 @@ function Fixture() {
   return <AppFrame primary={() => <nav aria-label="Primary navigation fixture" />} dismissSidebarLabel="Close navigation" sidebar={() => <div>Navigation fixture</div>}>
     <h1>Foundation contracts</h1>
     <form onSubmit={event => { event.preventDefault(); setSubmitted(value => value + 1); }}>
-      <Input aria-label="Form value" /><Button>Ordinary button</Button><Button type="submit">Submit form</Button><Button disabled>Disabled button</Button>
+      <Input aria-label="Form value" /><Button size="sm" variant="outline">Ordinary button</Button><Button type="submit">Submit form</Button><Button disabled>Disabled button</Button>
       <output aria-label="Submissions">{submitted}</output>
     </form>
     <Menu open={menu} onClose={() => setMenu(false)} autoFocus anchor={<Button onClick={() => setMenu(!menu)}>Actions</Button>} items={[{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Blocked', disabled: true }, { id: 'c', label: 'Charlie' }]} onSelect={id => { setSelected(id); setMenu(false); }} />

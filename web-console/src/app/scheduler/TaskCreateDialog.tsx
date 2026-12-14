@@ -42,11 +42,11 @@ export function TaskCreateDialog({ client, creation, open, close, created, sessi
     else if (session) void creation.submit({ session_id: session.id, node_id: session.active_node }, draft);
   };
   return <Modal open={open} onClose={close} title={t('create.title')} closeLabel={t('create.close')} className="w-[min(620px,100%)] gap-4"
-    footer={<div data-coss-surface="" className="flex items-center gap-2">
-      <Button variant="outline" type="button" size="coss-sm" onClick={close}>{t('action.cancel')}</Button>
-      <Button type="button" size="coss-sm" disabled={!connected || pending || !retry && (!session || 'error' in prepared)} onClick={submit}>{t(pending ? 'create.pending' : retry ? 'create.retry' : 'create.confirm')}</Button>
+    footer={<div className="flex items-center gap-2">
+      <Button variant="outline" type="button" size="sm" onClick={close}>{t('action.cancel')}</Button>
+      <Button type="button" size="sm" disabled={!connected || pending || !retry && (!session || 'error' in prepared)} onClick={submit}>{t(pending ? 'create.pending' : retry ? 'create.retry' : 'create.confirm')}</Button>
     </div>}>
-    <div data-coss-surface="" className="flex flex-col gap-3 min-w-0 text-sm">
+    <div className="flex flex-col gap-3 min-w-0 text-sm">
       <label htmlFor={id}>{t('create.name')}</label>
       <Input id={id} type="text" data-modal-autofocus="" value={draft.title} disabled={locked} onChange={event => setDraft({ ...draft, title: event.target.value })}/>
       <SessionPicker sessions={sessions} selected={state.operation?.scope.session_id ?? session?.id} change={select} disabled={locked}/>

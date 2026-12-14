@@ -22,6 +22,13 @@ const sourcesReads = (s: ReturnType<typeof cfg3Client>) => s.request.mock.calls.
 const writes = (s: ReturnType<typeof cfg3Client>) => s.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite');
 const readTarget = (op: { params: unknown }) => (op.params as { target: { kind: string; directory?: string } }).target;
 const writeTarget = (op: { params: unknown }) => (op.params as { target: { kind: string; directory?: string } }).target;
+const footerSave = () => screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+/** Structured settings stage an edit as a page draft: nothing is written, until the page footer's Save. */
+async function savePage(s: ReturnType<typeof cfg3Client>) {
+  expect(writes(s)).toHaveLength(0);
+  expect(footerSave().disabled).toBe(false);
+  fireEvent.click(footerSave());
+}
 
 it('S1-01 User Settings opens with zero Sessions and zero Workspaces without hidden runtime allocation', async () => {
   const s = cfg3Client(); s.state.views = {}; s.state.sessions = [];
@@ -54,7 +61,7 @@ it('S1-02 Workspace Settings stays bound to its exact target across Session focu
   fireEvent.click(screen.getByRole('button', { name: 'Reload configuration' }));
   await screen.findByRole('alert');
   expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
-  // Scalar settings auto-save on edit; no footer Save exists.
+  // The draft stays staged for the footer Save; nothing was written.
   expect(writes(s)).toHaveLength(0);
   expect(s.request.mock.calls.every(([op]) => op.method !== 'configuration/sourceWrite' || writeTarget(op).kind === 'workspace')).toBe(true);
 });
@@ -86,7 +93,9 @@ it('S1-04 an inherited unit displays the native effective value and authors noth
 
 it('S1-04 opening an inherited unit and saving without an edit writes nothing', async () => {
   const s = cfg3Client(); await inheritedTools(s);
-  // Scalar settings auto-save on edit; no footer Save exists.
+  // With no draft the footer Save is unavailable, and submitting the unit
+  // (Enter in a field) never bypasses the footer.
+  expect(footerSave().disabled).toBe(true);
   fireEvent.submit(screen.getByRole('form', { name: 'Built-in tools' }));
   await waitFor(() => expect(sourcesReads(s).length).toBeGreaterThanOrEqual(1));
   // No `configuration/sourceWrite` at all: the inherited read selection is never
@@ -98,7 +107,7 @@ it('S1-04 an explicit edit authors exactly the edited unit', async () => {
   const s = cfg3Client(); const form = await inheritedTools(s);
   fireEvent.click(form.getByLabelText('write'));
   expect((screen.getByRole('form', { name: 'Built-in tools' }) as HTMLFormElement).dataset.draft).toBe('true');
-  // Scalar settings auto-save on edit; no footer Save exists.
+  await savePage(s);
   // The edit starts from the displayed native effective value, so the authored
   // unit is exactly what the user sees plus the change they made.
   await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { read: 'direct', write: 'direct' } } } } }));
@@ -111,7 +120,7 @@ it('S1-04 turning Follow global settings off then authoring an explicit empty se
   expect(form.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
   fireEvent.click(form.getByLabelText('read'));
   expect(form.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('false');
-  // Scalar settings auto-save on edit; no footer Save exists.
+  await savePage(s);
   await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: {} } } } }));
   // An explicit empty map is a legal authored value, never a removal.
   expect((writes(s)[0][0].params as { mutation: { mutation: { authored: unknown } } }).mutation.mutation.authored).toEqual({});
@@ -160,7 +169,7 @@ it('S1-04 Follow global settings removes a real Workspace override through exact
   await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: null } } } }));
   await waitForSettingsRevision('saved-2');
   // The authoritative reread settles back to Follow global settings ON cleanly.
-  expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  expect(footerSave().disabled).toBe(true);
   expect(screen.getByRole('switch', { name: 'Follow global settings' }).getAttribute('aria-checked')).toBe('true');
   expect(writes(s)).toHaveLength(1);
   // Revealing controls shows the native inherited value with absent workspace authoring.
@@ -213,9 +222,6 @@ it('S1-04 an invalid Workspace document offers no unit editor and no removal, be
   expect(writes(s)).toHaveLength(0);
 });
 
-// Auto-save has no Cancel gesture: re-editing simply writes the selection
-// again through the same semantic-unit path as the first edit.
-
 it('S1-04 an authored Workspace override is displayed and reported as an override, not as inheritance', async () => {
   const s = cfg3Client();
   s.source.resolved = { agent: { tools: { builtin: { bash: 'direct' } } } } as never;
@@ -251,7 +257,7 @@ it('S1-13 an unresolvable configuration never presents the effective value as Un
   expect(screen.getByRole('form', { name: 'Built-in tools' }).querySelector('pre')).toBeNull();
   // The valid Workspace source remains authorable through exact CAS.
   fireEvent.click(form.getByLabelText('read'));
-  // Scalar settings auto-save on edit; no footer Save exists.
+  await savePage(s);
   await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { read: 'direct' } } } } }));
 });
 
@@ -268,7 +274,7 @@ it('S1-06 a successful read clears only the relevant read error, never a distinc
   fireEvent.click(screen.getByLabelText('read'));
   // A distinct write failure.
   failWrites = true;
-  // Scalar settings auto-save on edit; no footer Save exists.
+  await savePage(s);
   await screen.findByText(/native write rejected/);
   // A failed read reports its own error.
   failReads = true;
@@ -291,7 +297,7 @@ it('S1-07 a committed save followed by a failed reread is saved plus uncertain, 
   enableWorkspaceCustomization();
   fireEvent.click(screen.getByLabelText('read'));
   failReads = true;
-  // Scalar settings auto-save on edit; no footer Save exists.
+  await savePage(s);
   await waitForSettingsSave();
   expect(screen.getByText(/Could not load settings/)).toBeTruthy();
   expect(document.querySelector('[data-lifecycle=stale]')).toBeTruthy();
@@ -309,7 +315,7 @@ it('S1-09 a lost write reply rereads authority once and never replays or leaks a
   await waitForSettingsRevision('workspace-1'); fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   enableWorkspaceCustomization();
   fireEvent.click(screen.getByLabelText('read'));
-  // Scalar settings auto-save on edit; no footer Save exists.
+  await savePage(s);
   await screen.findByText(/The save result is unknown/);
   await waitFor(() => expect(sourcesReads(s).length).toBeGreaterThanOrEqual(2));
   expect(writes(s)).toHaveLength(1);
@@ -327,7 +333,7 @@ it.each(['before', 'after'] as const)('S1-09 an uncertain save stays uncertain w
   render(<SettingsSurface client={s.client} target={userSettingsTarget} />);
   await waitForSettingsRevision('user-1'); fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   fireEvent.click(screen.getByLabelText('read'));
-  // Scalar settings auto-save on edit; no footer Save exists.
+  await savePage(s);
   await waitFor(() => expect(writes(s)).toHaveLength(1));
   const outcome = async () => { await act(async () => { fail(); await held.catch(() => {}); }); await screen.findByText(/The save result is unknown/); };
   // The App Server connection is replaced: a new generation with its own

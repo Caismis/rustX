@@ -490,12 +490,6 @@
         "hash": "f8adc5e12025"
       }
     ],
-    "src/app/components/WorkbenchTerminal.tsx": [
-      {
-        "owner": "WorkbenchTerminal",
-        "hash": "6ed437951535"
-      }
-    ],
     "src/app/components/documents/GeometryDocument.tsx": [
       {
         "owner": "GeometryDocument",
@@ -678,10 +672,6 @@
       {
         "owner": "ResourcePage",
         "hash": "dfdd19552a13"
-      },
-      {
-        "owner": "ResourcePage",
-        "hash": "1fa269585ce9"
       },
       {
         "owner": "ResourcePage",
@@ -882,10 +872,6 @@
       {
         "owner": "useUnitEditing",
         "hash": "e326dc66ed0d"
-      },
-      {
-        "owner": "useImmediateCommit",
-        "hash": "ffa13675114b"
       },
       {
         "owner": "TypedUnitForm",
@@ -1216,10 +1202,6 @@
       {
         "owner": "WorkflowLibrary",
         "hash": "f683ed89b8cb"
-      },
-      {
-        "owner": "WorkflowLibrary",
-        "hash": "49e3b91b4c1d"
       },
       {
         "owner": "WorkflowLibrary",

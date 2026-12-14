@@ -37,7 +37,7 @@ for (const locale of ['en', 'zh'] as const) for (const narrow of [false, true]) 
       const box = element.getBoundingClientRect();
       return { left: box.left, right: box.right, width: box.width, height: box.height, radius: getComputedStyle(element).borderRadius };
     }));
-    expect(boxes.map(box => [box.width, box.height, box.radius])).toEqual([[28, 28, '8px'], [28, 28, '8px'], [28, 28, '8px']]);
+    expect(boxes.map(box => [box.width, box.height, box.radius])).toEqual([[28, 28, '6px'], [28, 28, '6px'], [28, 28, '6px']]);
     expect(boxes[1]!.left - boxes[0]!.right).toBeCloseTo(8, 3);
     expect(boxes[2]!.left - boxes[1]!.right).toBeCloseTo(8, 3);
     await collapse.hover();
