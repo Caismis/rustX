@@ -1,7 +1,5 @@
-//! Delegation inputs are authored as complete text. Only the runtime can mint
-//! a reference, scoped to one already reserved child incarnation. Its files
-//! live until physical rollback/reap. Ordinary child inbound owns the durable
-//! copy after acceptance, independent of those files and the parent.
+//! Delegations cross IPC under the reserved child's identity. Before ordinary
+//! inbound acceptance the child copies large inputs to its durable store.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -13,17 +11,15 @@ use sha2::{Digest, Sha256};
 use super::ipc::{DelegationFrame, MAX_FRAME_BYTES};
 use crate::message::content::TextBlock;
 use crate::message::types::UserContentBlock;
-use crate::runtime::identity::{ArtifactId, ConversationId};
+use crate::runtime::cancellation::CancellationSignal;
+use crate::runtime::identity::ConversationId;
 use crate::tools::ArtifactStore;
+use crate::tools::text_input::{TextInput, TextRef};
 
 pub(super) const TASK_INLINE_BYTES: usize = 32 * 1024;
 pub(super) const CONTEXT_INLINE_BYTES: usize = 64 * 1024;
 pub type ActivationTask = ActivationText<TASK_INLINE_BYTES>;
 pub type ActivationContext = ActivationText<CONTEXT_INLINE_BYTES>;
-
-// Ordinary inbound needs contiguous UTF-8 text for both blocks at once.
-// Bound that working set independently of the encoded control frame.
-pub(super) const INBOUND_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -34,17 +30,18 @@ pub(crate) enum DelegationText<R> {
 
 /// Immutable input before the child identity is allocated. Cloning a start
 /// spec never duplicates a long task or context. Callers cannot name a file.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(from = "String")]
-pub struct ActivationText<const INLINE: usize>(DelegationText<Arc<String>>);
+#[derive(Debug, Clone)]
+pub struct ActivationText<const INLINE: usize>(Source);
+
+#[derive(Debug, Clone)]
+enum Source {
+    Text(Arc<String>),
+    Artifact(TextRef, ArtifactStore),
+}
 
 impl<const INLINE: usize> From<String> for ActivationText<INLINE> {
     fn from(text: String) -> Self {
-        Self(if text.len() <= INLINE {
-            DelegationText::Inline(text)
-        } else {
-            DelegationText::Reference(Arc::new(text))
-        })
+        Self(Source::Text(Arc::new(text)))
     }
 }
 
@@ -55,81 +52,109 @@ impl<const INLINE: usize> From<&str> for ActivationText<INLINE> {
 }
 
 impl<const INLINE: usize> ActivationText<INLINE> {
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        match &self.0 {
-            DelegationText::Inline(text) => text,
-            DelegationText::Reference(text) => text,
+    pub(crate) fn bind(input: TextInput<String>, store: &ArtifactStore) -> Self {
+        match input {
+            TextInput::Inline(text) => text.into(),
+            TextInput::Reference(source) => Self(Source::Artifact(source, store.clone())),
         }
     }
 
-    fn stage(self, store: Option<&ArtifactStore>) -> Result<WireText, String> {
-        let text = match self.0 {
-            DelegationText::Inline(text) => return Ok(DelegationText::Inline(text)),
-            DelegationText::Reference(text) => text,
-        };
+    pub(super) fn text(&self) -> Option<&str> {
+        match &self.0 {
+            Source::Text(text) => Some(text),
+            Source::Artifact(..) => None,
+        }
+    }
+
+    fn needs_store(&self) -> bool {
+        self.text().is_none_or(|text| text.len() > INLINE)
+    }
+
+    fn stage(
+        self,
+        store: Option<&ArtifactStore>,
+        cancel: &CancellationSignal,
+    ) -> Result<WireText, String> {
+        if let Some(text) = self.text().filter(|_| !self.needs_store()) {
+            return Ok(DelegationText::Inline(text.to_owned()));
+        }
         let store = store.ok_or("missing child input store")?;
         let artifact_id = store.create_artifact().map_err(|e| e.to_string())?;
         let mut writer = store.open_writer(&artifact_id).map_err(|e| e.to_string())?;
-        writer
-            .write_all(text.as_bytes())
-            .map_err(|e| e.to_string())?;
+        let source = match self.0 {
+            Source::Artifact(source, owner) => {
+                source
+                    .copy_verified(&owner, &mut writer, || cancel.is_cancelled())
+                    .map_err(|e| e.to_string())?;
+                TextRef {
+                    artifact_id,
+                    ..source
+                }
+            }
+            Source::Text(text) => {
+                let mut digest = Sha256::new();
+                for chunk in text.as_bytes().chunks(CONTEXT_INLINE_BYTES) {
+                    if cancel.is_cancelled() {
+                        return Err("delegation cancelled".into());
+                    }
+                    writer.write_all(chunk).map_err(|e| e.to_string())?;
+                    digest.update(chunk);
+                }
+                TextRef {
+                    artifact_id,
+                    bytes: text.len() as u64,
+                    sha256: format!("{:x}", digest.finalize()),
+                }
+            }
+        };
         writer.finish().map_err(|e| e.to_string())?;
-        Ok(DelegationText::Reference(InputRef {
-            artifact_id,
-            bytes: text.len(),
-            sha256: Sha256::digest(text.as_bytes()).into(),
-        }))
+        Ok(DelegationText::Reference(source))
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct InputRef {
-    artifact_id: ArtifactId,
-    bytes: usize,
-    sha256: [u8; 32],
-}
-
-pub(crate) type WireText = DelegationText<InputRef>;
+pub(crate) type WireText = DelegationText<TextRef>;
 
 impl WireText {
-    fn bytes<const INLINE: usize>(&self) -> Result<usize, String> {
-        match self {
-            Self::Inline(text) if text.len() <= INLINE => Ok(text.len()),
-            Self::Reference(source) if source.bytes > INLINE => Ok(source.bytes),
-            _ => Err("noncanonical delegation input representation".into()),
-        }
-    }
-
-    fn resolve(self, root: &Path, child: &ConversationId, prefix: &str) -> Result<String, String> {
+    fn resolve(
+        self,
+        root: &Path,
+        child: &ArtifactStore,
+        inline: usize,
+        allow_blank: bool,
+        cancel: &CancellationSignal,
+    ) -> Result<String, String> {
         let source = match self {
-            Self::Inline(text) if prefix.is_empty() => return Ok(text),
-            Self::Inline(text) => return Ok(format!("{prefix}{text}")),
+            Self::Inline(text) if text.len() <= inline => return Ok(text),
+            Self::Inline(_) => return Err("oversized inline delegation".into()),
             Self::Reference(source) => source,
         };
-        let reader =
-            ArtifactStore::open_owned_reader(&root.join("delegation"), child, &source.artifact_id)
-                .map_err(|e| e.to_string())?;
-        if reader.len != source.bytes as u64 {
-            return Err("delegation input length mismatch".into());
-        }
-        let mut body = Vec::with_capacity(prefix.len() + source.bytes);
-        body.extend_from_slice(prefix.as_bytes());
-        let mut digest = Sha256::new();
-        reader
-            .stream_verified(|chunk| {
-                digest.update(chunk);
-                body.extend_from_slice(chunk);
-                Ok(())
-            })
+        let staged = ArtifactStore::new(child.conversation_id().clone(), root.join("delegation"))
             .map_err(|e| e.to_string())?;
-        if body.len() != prefix.len() + source.bytes
-            || <[u8; 32]>::from(digest.finalize()) != source.sha256
-        {
-            return Err("delegation input integrity mismatch".into());
+        if source.bytes <= CONTEXT_INLINE_BYTES as u64 {
+            let mut body = Vec::new();
+            source
+                .copy_verified(&staged, &mut body, || cancel.is_cancelled())
+                .map_err(|e| e.to_string())?;
+            return String::from_utf8(body).map_err(|e| e.to_string());
         }
-        String::from_utf8(body).map_err(|_| "delegation input is not UTF-8".into())
+        let id = child.create_artifact().map_err(|e| e.to_string())?;
+        let mut writer = child.open_writer(&id).map_err(|e| e.to_string())?;
+        let nonblank = source
+            .copy_verified(&staged, &mut writer, || cancel.is_cancelled())
+            .map_err(|e| e.to_string())?;
+        if !allow_blank && !nonblank {
+            return Err("empty delegated task".into());
+        }
+        writer.finish().map_err(|e| e.to_string())?;
+        let reader = ArtifactStore::open_owned_reader(child.root(), child.conversation_id(), &id)
+            .map_err(|e| e.to_string())?;
+        let path = crate::tools::text_input::delegation_path(&id, &reader.version(), 0);
+        let page = crate::tools::text_input::read_page(child, &path).map_err(|e| e.to_string())?;
+        let preview = &page[..page.floor_char_boundary(4096)];
+        Ok(format!(
+            "Delegated text ({} bytes, SHA-256 {}). Read from {path} for the complete text.\n{preview}",
+            source.bytes, source.sha256
+        ))
     }
 }
 
@@ -138,19 +163,18 @@ impl DelegationFrame {
         admission: &super::ActivationAdmission,
         root: &Path,
         child: &ConversationId,
+        cancel: &CancellationSignal,
     ) -> Result<Self, String> {
+        let cancel = cancel.clone();
         let task = admission.task.clone();
         let context = admission.context.clone();
         let attachments = admission.attachments.clone();
-        let needs_store = matches!(task.0, DelegationText::Reference(_))
-            || matches!(
-                context.as_ref().map(|text| &text.0),
-                Some(DelegationText::Reference(_))
-            );
+        let needs_store =
+            task.needs_store() || context.as_ref().is_some_and(ActivationText::needs_store);
         let frame = move |store: Option<&ArtifactStore>| {
             let frame = Self {
-                task: task.stage(store)?,
-                context: context.map(|text| text.stage(store)).transpose()?,
+                task: task.stage(store, &cancel)?,
+                context: context.map(|text| text.stage(store, &cancel)).transpose()?,
                 attachments,
                 // The driver samples the watch again at delivery. False is
                 // the larger JSON encoding of the two possible values.
@@ -177,16 +201,18 @@ impl DelegationFrame {
     pub(crate) async fn materialize(
         self,
         root: &Path,
-        child: &ConversationId,
+        child: &ArtifactStore,
+        cancel: &CancellationSignal,
     ) -> Result<Vec<UserContentBlock>, String> {
         if matches!(self.task, WireText::Inline(_))
             && !matches!(self.context, Some(WireText::Reference(_)))
         {
-            return self.into_content(root, child);
+            return self.into_content(root, child, cancel);
         }
         let root = root.to_owned();
         let child = child.clone();
-        tokio::task::spawn_blocking(move || self.into_content(&root, &child))
+        let cancel = cancel.clone();
+        tokio::task::spawn_blocking(move || self.into_content(&root, &child, &cancel))
             .await
             .map_err(|error| error.to_string())?
     }
@@ -194,29 +220,25 @@ impl DelegationFrame {
     fn into_content(
         self,
         root: &Path,
-        child: &ConversationId,
+        child: &ArtifactStore,
+        cancel: &CancellationSignal,
     ) -> Result<Vec<UserContentBlock>, String> {
-        let task_bytes = self.task.bytes::<TASK_INLINE_BYTES>()?;
-        let context_bytes = self
-            .context
-            .as_ref()
-            .map(WireText::bytes::<CONTEXT_INLINE_BYTES>)
-            .transpose()?
-            .unwrap_or(0);
-        if task_bytes.saturating_add(context_bytes) > INBOUND_TEXT_BYTES {
-            return Err("delegation exceeds the child inbound materialization budget".into());
-        }
         let mut content = Vec::new();
         if let Some(context) = self.context {
             content.push(UserContentBlock::Text(TextBlock {
-                text: context.resolve(
-                    root,
-                    child,
-                    "Context supplied by the delegating agent:\n",
-                )?,
+                text: format!(
+                    "Context supplied by the delegating agent:\n{}",
+                    context.resolve(root, child, CONTEXT_INLINE_BYTES, true, cancel)?
+                ),
             }));
         }
-        let task = self.task.resolve(root, child, "")?;
+        let task = self.task.resolve(
+            root,
+            child,
+            TASK_INLINE_BYTES,
+            !self.attachments.is_empty(),
+            cancel,
+        )?;
         if task.trim().is_empty() && self.attachments.is_empty() {
             return Err("empty delegated task".into());
         }
@@ -252,13 +274,16 @@ mod tests {
     async fn representation_counts_utf8_bytes_and_verifies_the_exact_child_owned_source() {
         let dir = tempfile::tempdir().unwrap();
         let child = ConversationId::new("conv_5d71cacf-35af-790f-8022-fe16cd1b9fe0");
-        let other = ConversationId::new("conv_70bbecdd-3617-7fdf-b79d-bb3881570201");
+        let other =
+            ArtifactStore::new(ConversationId::generate(), dir.path().join("other")).unwrap();
+        let cancel = CancellationSignal::new();
         let mut task = "🙂".repeat(TASK_INLINE_BYTES / 4);
         let mut context = "é".repeat(CONTEXT_INLINE_BYTES / 2);
         let inline = DelegationFrame::stage(
             &admission(task.clone(), context.clone()),
             dir.path(),
             &child,
+            &cancel,
         )
         .await
         .unwrap();
@@ -272,9 +297,11 @@ mod tests {
             &admission(task.clone(), context.clone()),
             dir.path(),
             &child,
+            &cancel,
         )
         .await
         .unwrap();
+        let child = ArtifactStore::new(child, dir.path().join("child")).unwrap();
         let encoded = serde_json::to_vec(&frame).unwrap();
         assert!(encoded.len() < 1024);
         let decoded: DelegationFrame = serde_json::from_slice(&encoded).unwrap();
@@ -285,16 +312,16 @@ mod tests {
             let WireText::Reference(source) = field else {
                 panic!("expected a sealed reference")
             };
-            assert_eq!(source.bytes, expected.len());
+            assert_eq!(source.bytes, expected.len() as u64);
             assert_eq!(
                 source.sha256,
-                <[u8; 32]>::from(Sha256::digest(expected.as_bytes()))
+                format!("{:x}", Sha256::digest(expected.as_bytes()))
             );
         }
         assert!(
             decoded
                 .clone()
-                .materialize(dir.path(), &other)
+                .materialize(dir.path(), &other, &cancel)
                 .await
                 .is_err()
         );
@@ -302,9 +329,9 @@ mod tests {
         let WireText::Reference(source) = &mut bad.task else {
             unreachable!()
         };
-        source.sha256[0] ^= 1;
+        source.sha256.clear();
         assert!(
-            bad.materialize(dir.path(), &child)
+            bad.materialize(dir.path(), &child, &cancel)
                 .await
                 .unwrap_err()
                 .contains("integrity")
@@ -315,38 +342,109 @@ mod tests {
         };
         source.bytes += 1;
         assert!(
-            bad.materialize(dir.path(), &child)
+            bad.materialize(dir.path(), &child, &cancel)
                 .await
                 .unwrap_err()
                 .contains("length")
         );
         let mut bad = decoded.clone();
         bad.task = WireText::Inline(task.clone());
-        assert!(bad.materialize(dir.path(), &child).await.is_err());
-        let blocks = decoded.materialize(dir.path(), &child).await.unwrap();
+        assert!(bad.materialize(dir.path(), &child, &cancel).await.is_err());
+        let blocks = decoded
+            .materialize(dir.path(), &child, &cancel)
+            .await
+            .unwrap();
         let [UserContentBlock::Text(first), UserContentBlock::Text(last)] = blocks.as_slice()
         else {
             panic!("context and task")
         };
-        assert_eq!(
-            first.text,
-            format!("Context supplied by the delegating agent:\n{context}")
+        assert!(
+            first
+                .text
+                .starts_with("Context supplied by the delegating agent:\n")
         );
+        check_pages(&child, &first.text, &context);
         assert_eq!(last.text, task);
+    }
+
+    fn check_pages(store: &ArtifactStore, message: &str, expected: &str) {
+        assert!(message.len() < CONTEXT_INLINE_BYTES);
+        let mut path = message
+            .split("Read from ")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        let mut remaining = expected;
+        loop {
+            let page = crate::tools::text_input::read_page(store, &path).unwrap();
+            if let Some((text, next)) = page.rsplit_once("\n[Continue with read path ") {
+                remaining = remaining.strip_prefix(text).unwrap();
+                path = next.strip_suffix(']').unwrap().to_owned();
+            } else {
+                assert_eq!(page, remaining);
+                break;
+            }
+        }
     }
 
     #[tokio::test]
     async fn larger_than_frame_bodies_round_trip_and_oversized_metadata_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let child = ConversationId::new("conv_5d71cacf-35af-790f-8022-fe16cd1b9fe0");
-        let task = format!("{}\r\n尾", "\"\\".repeat(MAX_FRAME_BYTES / 2));
-        let input = admission(task.clone(), "context".into());
-        let frame = DelegationFrame::stage(&input, dir.path(), &child)
+        let task = format!("a{}\r\n尾", "🦀".repeat(4 * 1024 * 1024));
+        let parent =
+            ArtifactStore::new(ConversationId::generate(), dir.path().join("parent")).unwrap();
+        let id = parent.create_artifact().unwrap();
+        let mut writer = parent.open_writer(&id).unwrap();
+        writer.write_all(task.as_bytes()).unwrap();
+        writer.finish().unwrap();
+        let source = TextRef {
+            artifact_id: id,
+            bytes: task.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(&task)),
+        };
+        let mut input = admission(String::new(), String::new());
+        input.task = ActivationTask::bind(TextInput::Reference(source.clone()), &parent);
+        input.context = Some(ActivationContext::bind(
+            TextInput::Reference(source),
+            &parent,
+        ));
+        let cancel = CancellationSignal::new();
+        let frame = DelegationFrame::stage(&input, dir.path(), &child, &cancel)
             .await
             .unwrap();
         assert!(serde_json::to_vec(&frame).unwrap().len() < 1024);
-        let blocks = frame.materialize(dir.path(), &child).await.unwrap();
-        assert!(matches!(&blocks[1], UserContentBlock::Text(text) if text.text == task));
+        drop(input);
+        drop(parent);
+        std::fs::remove_dir_all(dir.path().join("parent")).unwrap();
+        let store = ArtifactStore::new(child.clone(), dir.path().join("child")).unwrap();
+        let stopped = CancellationSignal::new();
+        stopped.cancel();
+        assert!(
+            frame
+                .clone()
+                .materialize(dir.path(), &store, &stopped)
+                .await
+                .unwrap_err()
+                .contains("cancelled")
+        );
+        let blocks = frame
+            .materialize(dir.path(), &store, &cancel)
+            .await
+            .unwrap();
+        drop(store);
+        std::fs::remove_dir_all(dir.path().join("delegation")).unwrap();
+        let reopened = ArtifactStore::new(child.clone(), dir.path().join("child")).unwrap();
+        assert_eq!(blocks.len(), 2);
+        for block in blocks {
+            let UserContentBlock::Text(text) = block else {
+                panic!("expected ordinary inbound text")
+            };
+            check_pages(&reopened, &text.text, &task);
+        }
         let mut oversized = admission("task".into(), "context".into());
         oversized
             .attachments
@@ -355,7 +453,7 @@ mod tests {
                 batch_id: "batch".into(),
             });
         assert!(
-            DelegationFrame::stage(&oversized, dir.path(), &child)
+            DelegationFrame::stage(&oversized, dir.path(), &child, &cancel)
                 .await
                 .unwrap_err()
                 .contains("control frame")

@@ -251,7 +251,11 @@ async fn rendered_agent_task_is_preserved_across_the_delegate_frame() {
         .pop()
         .unwrap()
         .child_conversation_id;
-    let blocks = delegate.materialize(&child.root, &owner).await.unwrap();
+    let artifacts = crate::tools::ArtifactStore::new(owner, child.root.join("artifacts")).unwrap();
+    let blocks = delegate
+        .materialize(&child.root, &artifacts, &CancellationSignal::new())
+        .await
+        .unwrap();
     assert!(
         matches!(blocks.as_slice(), [crate::message::types::UserContentBlock::Text(text)] if text.text == expected)
     );

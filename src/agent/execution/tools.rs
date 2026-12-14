@@ -828,6 +828,7 @@ impl AgentExecution<'_> {
                         auth_cancels.insert(slot_index, auth_trigger);
                         let workspace = self.tool_runtime.workspace();
                         let tool_output = self.tool_runtime.tool_output();
+                        let artifacts = self.tool_runtime.artifacts();
                         let pre = hooks.pre.as_ref();
                         let runtime = self.tool_runtime.hooks.as_deref();
                         let store = self.store.as_ref();
@@ -843,11 +844,15 @@ impl AgentExecution<'_> {
                                     &prepared.invocation.arguments,
                                     workspace,
                                     tool_output,
+                                    artifacts,
                                     &cancellation,
                                 )
                                 .await
                                 {
-                                    Ok(bound) => {
+                                    Ok(mut bound) => {
+                                        if let Some(review) = bound.as_mut().and_then(|target| target.review.take()) {
+                                            facts.arguments = review;
+                                        }
                                         facts.mutation_target = bound.as_ref().map(|target| {
                                             target.path().to_path_buf()
                                         });

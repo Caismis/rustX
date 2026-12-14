@@ -7,7 +7,7 @@ use super::super::activity::SubagentExecutionProfile;
 use super::super::catalog::NamedAgentDefinitionDigest;
 use super::super::catalog::SubagentExecutionDeadline;
 use super::super::catalog::SubagentName;
-use super::super::input::{ActivationContext, ActivationTask, INBOUND_TEXT_BYTES};
+use super::super::input::{ActivationContext, ActivationTask};
 use super::super::ipc::DelegationFrame;
 use super::super::process::StagedChild;
 use super::super::resolver::SubagentExecutionProfileDigest;
@@ -305,21 +305,11 @@ impl SubagentRegistry {
         if preparation_cancellation.is_cancelled() {
             return Err(SubagentStartError::Cancelled);
         }
-        let task = spec.admission.task.as_str();
-        if task.trim().is_empty() && spec.admission.attachments.is_empty() {
+        if let Some(task) = spec.admission.task.text()
+            && task.trim().is_empty()
+            && spec.admission.attachments.is_empty()
+        {
             return Err(SubagentStartError::InvalidTask { bytes: task.len() });
-        }
-        let context_bytes = spec
-            .admission
-            .context
-            .as_ref()
-            .map_or(0, |text| text.as_str().len());
-        if task.len().saturating_add(context_bytes) > INBOUND_TEXT_BYTES {
-            return Err(SubagentStartError::DelegationInput {
-                detail: format!(
-                    "task and context exceed the {INBOUND_TEXT_BYTES}-byte child inbound materialization budget"
-                ),
-            });
         }
         #[cfg(test)]
         self.state
@@ -527,9 +517,13 @@ impl SubagentRegistry {
             break (subagent_id, child_conversation_id, child_agent_id, staged);
         };
         // Never publish ownership until both inputs and the exact envelope are ready.
-        let input =
-            DelegationFrame::stage(&spec.admission, staged.input_root(), &child_conversation_id)
-                .await;
+        let input = DelegationFrame::stage(
+            &spec.admission,
+            staged.input_root(),
+            &child_conversation_id,
+            preparation_cancellation,
+        )
+        .await;
         let delegation = match input {
             Ok(frame) if !preparation_cancellation.is_cancelled() => frame,
             result => {

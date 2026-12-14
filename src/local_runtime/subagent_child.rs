@@ -618,9 +618,17 @@ pub(crate) async fn serve_child_delegation(
     // The delegated task enters through the child's ordinary durable
     // inbound path. IPC transports the envelope; it never appends.
     let content = delegate
-        .materialize(input_root, runtime.conversation_id())
-        .await
-        .map_err(ChildExit::Protocol)?;
+        .materialize(
+            input_root,
+            runtime.tool_runtime().artifacts(),
+            handle.input_cancellation(),
+        )
+        .await;
+    if handle.input_cancellation().is_cancelled() {
+        let _ = runtime.shutdown().await;
+        return Ok(());
+    }
+    let content = content.map_err(ChildExit::Protocol)?;
     let accepted = match runtime.submit_sourced_inbound(
         UserSource::Agent {
             agent_id: parent_agent_id.clone(),
@@ -2366,6 +2374,7 @@ pub(crate) mod tests {
     /// loop over a real control socket pair, with the test holding the
     /// parent end.
     struct SealFixture {
+        input_root: tempfile::TempDir,
         parent: tokio::net::UnixStream,
         serve: tokio::task::JoinHandle<Result<(), ChildExit>>,
         observations: Arc<PendingObservations>,
@@ -2447,6 +2456,8 @@ pub(crate) mod tests {
             .expect("child runtime")
             .gate_child_turns();
         runtime.activate();
+        let input_root = tempfile::tempdir().unwrap();
+        let root = input_root.path().to_owned();
         let child_runtime = runtime.clone();
         let serve = tokio::spawn(async move {
             let mut dispatcher = ChildControlDispatcher::start(child_end, observation_child);
@@ -2455,7 +2466,7 @@ pub(crate) mod tests {
                 &mut dispatcher,
                 &handle,
                 AgentId::new("agent-parent"),
-                tempfile::tempdir().unwrap().path(),
+                &root,
                 child_runtime,
                 workflow_output.map(crate::runtime::workflow::WorkflowChildTerminal::Output),
             )
@@ -2464,6 +2475,7 @@ pub(crate) mod tests {
             result
         });
         SealFixture {
+            input_root,
             parent,
             serve,
             observations,
@@ -2491,6 +2503,61 @@ pub(crate) mod tests {
             Some("native execution completed")
         );
         assert_eq!(model.requests().len(), 1);
+        fixture.serve.await.unwrap().unwrap();
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn delegated_artifacts_enter_the_ordinary_child_turn() {
+        use crate::runtime::subagent::ipc::{DelegationFrame, WireText, write_parent_frame};
+        use crate::tools::text_input::TextRef;
+        use sha2::{Digest, Sha256};
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let model = Arc::new(FakeModel::new(vec![answer("accepted")]));
+        let id = ConversationId::generate();
+        let runtime = child_test_runtime(&dir, None, None, id.clone(), model.clone()).await;
+        let mut fixture = serve_child(&runtime);
+        let store =
+            crate::tools::ArtifactStore::new(id, fixture.input_root.path().join("delegation"))
+                .unwrap();
+        let artifact_id = store.create_artifact().unwrap();
+        let mut writer = store.open_writer(&artifact_id).unwrap();
+        let body = "inspect this text\n".repeat(4096);
+        writer.write_all(body.as_bytes()).unwrap();
+        writer.finish().unwrap();
+        let source = WireText::Reference(TextRef {
+            artifact_id,
+            bytes: body.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(&body)),
+        });
+        write_parent_frame(
+            &mut fixture.parent,
+            &ParentFrame::Delegate(DelegationFrame {
+                attachments: vec![],
+                task: source.clone(),
+                context: Some(source),
+                interaction_provider_available: false,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            crate::runtime::subagent::ipc::read_child_frame(&mut fixture.parent)
+                .await
+                .unwrap(),
+            Some(ChildFrame::DelegateAccepted(_))
+        ));
+        assert_eq!(
+            read_result(&mut fixture.parent).await.status,
+            ChildResultStatus::Succeeded
+        );
+        let request = model.requests().pop().unwrap();
+        assert!(request.messages.iter().any(|message| matches!(message,
+            crate::model::input::ModelInputMessage::Canonical(crate::message::types::MessageBlock::User(user))
+                if user.content.iter().filter(|block| matches!(block, crate::message::types::UserContentBlock::Text(text)
+                    if text.text.contains("inspect this text") && text.text.contains("/.rustx-output/delegation/") && text.text.len() < body.len())).count() == 2
+        )));
         fixture.serve.await.unwrap().unwrap();
         runtime.shutdown().await.unwrap();
     }

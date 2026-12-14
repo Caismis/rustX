@@ -211,6 +211,7 @@ pub(super) async fn invoke(
         &prepared.invocation.arguments,
         runtime.workspace(),
         runtime.tool_output(),
+        runtime.artifacts(),
         cancellation,
     )
     .await
@@ -240,7 +241,11 @@ pub(super) async fn invoke(
         tool_name: &definition.name,
         origin: &prepared.origin,
         mode: prepared.invocation.mode,
-        arguments: reviewed,
+        arguments: prepared
+            .mutation_target
+            .as_ref()
+            .and_then(|target| target.review.as_ref())
+            .unwrap_or(reviewed),
         audit_arguments: reviewed,
         elevation_reason: prepared.elevation_reason.as_deref(),
         workspace_root: Some(runtime.workspace().root()),

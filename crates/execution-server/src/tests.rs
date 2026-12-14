@@ -1980,6 +1980,172 @@ fn a_peer_without_the_write_capability_gets_no_request() {
 }
 
 #[test]
+fn write_reader_checks_inline_lengths_before_sending_even_for_empty_files() {
+    let (binding, hello) = write_rig();
+    let (mut connection, mut peer) = live(&binding, &hello);
+    let answer = thread::spawn(move || {
+        for bytes in [b"".as_slice(), b"abc"] {
+            let request: ClientRequest = read_request(&mut peer).unwrap();
+            assert_eq!(
+                request,
+                ClientRequest::PrepareWrite {
+                    relative_path: Path::new("file").to_owned(),
+                    expectation: WriteExpectation::Current,
+                    data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                }
+            );
+            let ticket = DecimalU64::new(1);
+            write_record(
+                &mut peer,
+                &ClientReply::WritePrepared {
+                    ticket,
+                    original: None,
+                },
+            )
+            .unwrap();
+            let request: ClientRequest = read_request(&mut peer).unwrap();
+            assert_eq!(request, ClientRequest::AbortWrite { ticket });
+            write_record(&mut peer, &ClientReply::WriteAborted { ticket }).unwrap();
+        }
+    });
+    for (bytes, len) in [(b"x".as_slice(), 0), (b"x", 2), (b"", 0), (b"abc", 3)] {
+        let result = connection.prepare_write_reader(
+            Path::new("file"),
+            &WriteExpectation::Current,
+            bytes,
+            len,
+            None,
+            &|| Ok(()),
+            &|| (),
+        );
+        if bytes.len() as u64 == len {
+            let prepared = result.unwrap();
+            assert_eq!(prepared.size, len);
+            connection
+                .abort_prepared(&prepared, None, &|| Ok(()), &|| ())
+                .unwrap();
+        } else {
+            assert!(result.is_err());
+        }
+    }
+    answer.join().unwrap();
+}
+
+#[test]
+fn write_reader_streams_one_frame_at_a_time_and_aborts_length_mismatches() {
+    let (binding, hello) = write_rig();
+    let (mut connection, mut peer) = live(&binding, &hello);
+    let len = MAX_RAW_CHUNK_BYTES as u64 + 1;
+    let answer = thread::spawn(move || {
+        for id in 1..=4 {
+            let ticket = DecimalU64::new(id);
+            let request: ClientRequest = read_request(&mut peer).unwrap();
+            assert!(
+                matches!(request, ClientRequest::BeginWrite { total, .. } if total.get() == len)
+            );
+            write_record(
+                &mut peer,
+                &ClientReply::WritePrepared {
+                    ticket,
+                    original: None,
+                },
+            )
+            .unwrap();
+            let mut received = 0;
+            loop {
+                let request: ClientRequest = read_request(&mut peer).unwrap();
+                let ClientRequest::WriteChunk {
+                    ticket: sent,
+                    offset,
+                    data_base64,
+                } = request
+                else {
+                    assert_eq!(request, ClientRequest::AbortWrite { ticket });
+                    write_record(&mut peer, &ClientReply::WriteAborted { ticket }).unwrap();
+                    break;
+                };
+                assert_eq!(sent, ticket);
+                assert_eq!(offset.get(), received);
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(data_base64)
+                    .unwrap();
+                assert_eq!(
+                    data.len(),
+                    if received == 0 {
+                        MAX_RAW_CHUNK_BYTES
+                    } else {
+                        1
+                    }
+                );
+                assert!(data.iter().all(|&byte| byte == b'x'));
+                received += data.len() as u64;
+                assert!(received <= len);
+                write_record(
+                    &mut peer,
+                    &ClientReply::WriteChunkReceived { ticket, offset },
+                )
+                .unwrap();
+            }
+            assert_eq!(received, if id == 4 { len } else { len - 1 });
+        }
+    });
+    struct Source<'a> {
+        sent: &'a std::cell::Cell<usize>,
+        remaining: usize,
+        read: usize,
+    }
+    impl Read for Source<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            assert!(buf.len() <= MAX_RAW_CHUNK_BYTES);
+            assert!(self.sent.get() > self.read / MAX_RAW_CHUNK_BYTES);
+            let n = buf.len().min(self.remaining).min(8191);
+            buf[..n].fill(b'x');
+            self.remaining -= n;
+            self.read += n;
+            Ok(n)
+        }
+    }
+    for (actual, expected_error) in [
+        (len - 1, Some(io::ErrorKind::UnexpectedEof)),
+        (len + 1, Some(io::ErrorKind::InvalidData)),
+        (len, Some(io::ErrorKind::Interrupted)),
+        (len, None),
+    ] {
+        let sent = std::cell::Cell::new(0);
+        let reader = Source {
+            sent: &sent,
+            remaining: actual as usize,
+            read: 0,
+        };
+        let result = connection.prepare_write_reader(
+            Path::new("file"),
+            &WriteExpectation::Current,
+            reader,
+            len,
+            None,
+            &|| {
+                if expected_error == Some(io::ErrorKind::Interrupted) && sent.get() == 2 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                Ok(())
+            },
+            &|| sent.set(sent.get() + 1),
+        );
+        if let Some(kind) = expected_error {
+            assert_eq!(result.unwrap_err().kind(), kind);
+        } else {
+            let prepared = result.unwrap();
+            assert_eq!(prepared.size, len);
+            connection
+                .abort_prepared(&prepared, None, &|| Ok(()), &|| ())
+                .unwrap();
+        }
+    }
+    answer.join().unwrap();
+    assert_eq!(binding.status().phase, BindingPhase::Live);
+}
+
+#[test]
 fn a_conditional_write_prepares_authorizes_and_commits_on_one_connection() {
     let (binding, hello) = write_rig();
     let (mut connection, mut peer) = live(&binding, &hello);

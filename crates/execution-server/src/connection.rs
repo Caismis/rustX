@@ -3210,6 +3210,34 @@ impl LocalConnection {
         admit: &impl Fn() -> io::Result<()>,
         sent: &impl Fn(),
     ) -> io::Result<PreparedMutation> {
+        self.prepare_write_reader(
+            relative_path,
+            expectation,
+            bytes,
+            bytes.len() as u64,
+            deadline,
+            admit,
+            sent,
+        )
+    }
+
+    /// Prepare a write from exactly `len` bytes, buffering one raw frame at a time.
+    ///
+    /// # Errors
+    ///
+    /// In addition to [`prepare_write`](Self::prepare_write) errors, propagates
+    /// reader errors and rejects premature EOF or trailing bytes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_write_reader(
+        &mut self,
+        relative_path: &Path,
+        expectation: &WriteExpectation,
+        mut reader: impl io::Read,
+        len: u64,
+        deadline: Option<Instant>,
+        admit: &impl Fn() -> io::Result<()>,
+        sent: &impl Fn(),
+    ) -> io::Result<PreparedMutation> {
         if !self.capabilities.contains(&Capability::ConditionalWrite) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -3224,7 +3252,11 @@ impl LocalConnection {
                 "expected revision outside the bounded write policy",
             ));
         }
-        let reply = if bytes.len() <= MAX_RAW_CHUNK_BYTES {
+        let reply = if let Ok(size) = usize::try_from(len)
+            && size <= MAX_RAW_CHUNK_BYTES
+        {
+            let mut bytes = vec![0; size];
+            read_final_chunk(&mut reader, &mut bytes)?;
             self.exchange_admitted(
                 &ClientRequest::PrepareWrite {
                     relative_path: relative_path.to_path_buf(),
@@ -3239,7 +3271,7 @@ impl LocalConnection {
             return self.prepare_chunked(
                 relative_path,
                 expectation,
-                Upload::Write(bytes),
+                Upload::Write(&mut reader, len),
                 deadline,
                 admit,
                 sent,
@@ -3248,7 +3280,7 @@ impl LocalConnection {
         if let ClientReply::Error { kind } = reply {
             return Err(read_error(kind));
         }
-        self.valid_prepared(reply, expectation, bytes.len() as u64)
+        self.valid_prepared(reply, expectation, len)
     }
 
     /// One ticket and one absolute deadline for every chunk. A failed
@@ -3257,16 +3289,16 @@ impl LocalConnection {
         &mut self,
         relative_path: &Path,
         expectation: &WriteExpectation,
-        upload: Upload<'_>,
+        mut upload: Upload<'_>,
         deadline: Option<Instant>,
         admit: &impl Fn() -> io::Result<()>,
         sent: &impl Fn(),
     ) -> io::Result<PreparedMutation> {
         let begin = match upload {
-            Upload::Write(bytes) => ClientRequest::BeginWrite {
+            Upload::Write(_, len) => ClientRequest::BeginWrite {
                 relative_path: relative_path.to_owned(),
                 expectation: expectation.clone(),
-                total: DecimalU64::new(bytes.len() as u64),
+                total: DecimalU64::new(len),
             },
             Upload::Edit(_) => ClientRequest::BeginEdit {
                 relative_path: relative_path.to_owned(),
@@ -3314,7 +3346,7 @@ impl LocalConnection {
                 }
             })?;
             match upload {
-                Upload::Write(_) => prepared.size = offset,
+                Upload::Write(..) => prepared.size = offset,
                 Upload::Edit(edits) => {
                     let reply = self.exchange_admitted(
                         &ClientRequest::FinishEdit {
@@ -3744,16 +3776,45 @@ impl LocalConnection {
     }
 }
 
-#[derive(Clone, Copy)]
+// Check EOF before sending the final frame, including a zero-length write.
+fn read_final_chunk(reader: &mut dyn io::Read, bytes: &mut [u8]) -> io::Result<()> {
+    reader.read_exact(bytes)?;
+    loop {
+        match reader.read(&mut [0]) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "write exceeds declared length",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 enum Upload<'a> {
-    Write(&'a [u8]),
+    Write(&'a mut dyn io::Read, u64),
     Edit(&'a [TextReplacement]),
 }
 
 impl Upload<'_> {
-    fn send(self, send: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
+    fn send(&mut self, mut send: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
         match self {
-            Self::Write(bytes) => bytes.chunks(MAX_RAW_CHUNK_BYTES).try_for_each(send),
+            Self::Write(reader, len) => {
+                let mut remaining = *len;
+                let mut buffer = vec![0; MAX_RAW_CHUNK_BYTES];
+                while remaining > MAX_RAW_CHUNK_BYTES as u64 {
+                    reader.read_exact(&mut buffer)?;
+                    send(&buffer)?;
+                    remaining -= MAX_RAW_CHUNK_BYTES as u64;
+                }
+                let size = usize::try_from(remaining).map_err(io::Error::other)?;
+                let last = &mut buffer[..size];
+                read_final_chunk(*reader, last)?;
+                send(last)
+            }
             Self::Edit(edits) => {
                 // serde writes fragments as small as one byte. Buffer only one
                 // frame and never retry a failed send (including Interrupted).

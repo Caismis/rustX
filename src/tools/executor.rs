@@ -284,6 +284,7 @@ impl<'a> ToolExecutionContext<'a> {
             &prepared.invocation.arguments,
             self.workspace,
             self.tool_output,
+            self.artifacts,
             &self.cancellation,
         )
         .await?;

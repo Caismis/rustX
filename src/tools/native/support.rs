@@ -110,6 +110,7 @@ pub async fn bind_invocation_mutation_target(
     arguments: &serde_json::Value,
     workspace: &crate::tools::workspace::Workspace,
     tool_output: &ManagedToolOutput,
+    artifacts: &crate::tools::ArtifactStore,
     cancellation: &crate::runtime::cancellation::ExecutionCancellation,
 ) -> Result<Option<BoundMutationTarget>, String> {
     if !matches!(origin, crate::tools::types::ToolOrigin::Builtin)
@@ -138,17 +139,22 @@ pub async fn bind_invocation_mutation_target(
             verb(tool_name),
         ));
     };
+    let mut review = None;
     let prepared = match tool_name {
         "write" => {
             let Ok(input) = super::write::WriteInput::parse(arguments) else {
                 return Ok(None);
             };
+            let staged = super::write::stage(input.content, artifacts, cancellation)
+                .await
+                .map_err(|error| format!("cannot persist {requested}: {error}"))?;
+            if let Some(text) = staged.review {
+                let mut resolved = arguments.clone();
+                resolved["content"] = text.into();
+                review = Some(resolved);
+            }
             scope
-                .prepare_write(
-                    &interpreted,
-                    input.content.as_bytes().to_vec(),
-                    cancellation,
-                )
+                .prepare_write_reader(&interpreted, staged.reader, staged.len, cancellation)
                 .await
                 .map_err(|error| format!("cannot persist {requested}: {error}"))
         }
@@ -184,6 +190,7 @@ pub async fn bind_invocation_mutation_target(
     }?;
     Ok(Some(BoundMutationTarget::ready(
         interpreted,
+        review,
         std::sync::Arc::new(PreparedRemoteMutation::new(scope, prepared)),
     )))
 }
@@ -384,6 +391,13 @@ mod tests {
             dir.path().join("tool-output"),
         )
         .unwrap();
+        let artifacts = crate::tools::ArtifactStore::new(
+            crate::runtime::identity::ConversationId::new(
+                "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
+            ),
+            dir.path().join("artifacts"),
+        )
+        .unwrap();
         let cancellation = cancellation();
         for origin in [
             ToolOrigin::Mcp {
@@ -407,6 +421,7 @@ mod tests {
                         &serde_json::json!({}),
                         &workspace,
                         &output,
+                        &artifacts,
                         &cancellation,
                     )
                     .await
@@ -420,6 +435,7 @@ mod tests {
                         &serde_json::json!({"path": output.root().unwrap()}),
                         &workspace,
                         &output,
+                        &artifacts,
                         &cancellation,
                     )
                     .await
@@ -435,6 +451,7 @@ mod tests {
                 &serde_json::json!({}),
                 &workspace,
                 &output,
+                &artifacts,
                 &cancellation,
             )
             .await

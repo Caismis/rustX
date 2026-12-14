@@ -169,6 +169,7 @@ struct DispatcherInner {
     /// still owns the interaction and consumes the resulting permit.
     interaction_admissions: Mutex<HashMap<u64, InteractionAdmissionWaiter>>,
     next_interaction_admission_id: std::sync::atomic::AtomicU64,
+    input_cancel: crate::runtime::cancellation::CancellationSignal,
     parent_lost: tokio::sync::watch::Sender<bool>,
 }
 
@@ -326,6 +327,10 @@ impl ChildControlHandle {
     /// traffic only — never anything a consumer must observe.
     pub(crate) fn publish_activity(&self, frame: ActivityFrame) {
         self.inner.activity.send_replace(frame);
+    }
+
+    pub(crate) fn input_cancellation(&self) -> &crate::runtime::cancellation::CancellationSignal {
+        &self.inner.input_cancel
     }
 
     /// Whether the parent control channel has already reached EOF.
@@ -530,6 +535,7 @@ impl ChildControlDispatcher {
             pending: Mutex::new(HashMap::new()),
             interaction_admissions: Mutex::new(HashMap::new()),
             next_interaction_admission_id: std::sync::atomic::AtomicU64::new(1),
+            input_cancel: crate::runtime::cancellation::CancellationSignal::new(),
             parent_lost: lost_tx,
         });
 
@@ -565,6 +571,7 @@ impl ChildControlDispatcher {
                         }
                     }
                     Ok(Some(ParentFrame::Cancel { reason })) => {
+                        reader_inner.input_cancel.cancel();
                         if events_tx
                             .send(ChildControlEvent::Cancel { reason })
                             .await
@@ -864,6 +871,7 @@ impl DispatcherInner {
         // `parent_lost()` and `parent_lost_signal()` read the current value.
         // Losing this publication would make a child wait forever for a
         // parent that is already gone.
+        self.input_cancel.cancel();
         self.parent_lost.send_replace(true);
         let pending = std::mem::take(
             &mut *self

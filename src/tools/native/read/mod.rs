@@ -104,6 +104,27 @@ async fn run_read(
     if context.cancellation.is_cancelled() {
         return cancelled_result(context.cancellation.reason());
     }
+    if input
+        .path
+        .starts_with(crate::tools::text_input::DELEGATION_PREFIX)
+    {
+        if input.offset.is_some() || input.limit.is_some() {
+            return failed_result("use the delegation continuation path without offset or limit");
+        }
+        let store = context.artifacts.clone();
+        let page = tokio::task::spawn_blocking(move || {
+            crate::tools::text_input::read_page(&store, &input.path)
+        })
+        .await;
+        if context.cancellation.is_cancelled() {
+            return cancelled_result(context.cancellation.reason());
+        }
+        return match page {
+            Ok(Ok(text)) => success_text(text, None),
+            Ok(Err(error)) => failed_result(error.to_string()),
+            Err(error) => failed_result(error.to_string()),
+        };
+    }
     if image::supports(&target) {
         return image::read(
             target,
@@ -827,6 +848,43 @@ mod tests {
         ] {
             assert!(super::ReadInput::parse(&args).is_err(), "{args}");
         }
+    }
+
+    #[tokio::test]
+    async fn delegation_read_follows_the_sealed_cursor_across_one_long_line() {
+        use crate::tools::text_input::delegation_path;
+        use std::io::Write as _;
+        let fixture = TestRead::new();
+        let store = &fixture.artifacts;
+        let id = store.create_artifact().unwrap();
+        let mut writer = store.open_writer(&id).unwrap();
+        let body = format!("a{}尾", "🦀".repeat(17000));
+        writer.write_all(body.as_bytes()).unwrap();
+        writer.finish().unwrap();
+        let reader =
+            ArtifactStore::open_owned_reader(store.root(), store.conversation_id(), &id).unwrap();
+        let path = delegation_path(&id, &reader.version(), 0);
+        let first = fixture
+            .read("start", serde_json::json!({"path":path}))
+            .await;
+        let (prefix, next) = text_of(&first)
+            .rsplit_once("\n[Continue with read path ")
+            .unwrap();
+        let last = fixture
+            .read(
+                "finish",
+                serde_json::json!({"path":next.strip_suffix(']').unwrap()}),
+            )
+            .await;
+        assert_eq!(body.strip_prefix(prefix).unwrap(), text_of(&last));
+        let stale = delegation_path(&id, &"0".repeat(64), 0);
+        let failed = fixture
+            .read("stale", serde_json::json!({"path":stale}))
+            .await;
+        assert!(matches!(
+            failed.status,
+            crate::tools::types::ToolExecutionStatus::Failed { .. }
+        ));
     }
 
     #[tokio::test]

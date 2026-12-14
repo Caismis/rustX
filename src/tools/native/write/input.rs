@@ -10,8 +10,9 @@ pub(in crate::tools::native) struct WriteInput<'a> {
     /// A relative path resolved against the execution cwd, or an absolute
     /// path on the Client filesystem.
     pub path: &'a str,
-    /// The complete new UTF-8 content of the file.
-    pub content: &'a str,
+    /// Complete UTF-8 text or a sealed text artifact from this conversation.
+    #[serde(borrow)]
+    pub content: crate::tools::text_input::TextInput<&'a str>,
 }
 
 impl<'a> WriteInput<'a> {

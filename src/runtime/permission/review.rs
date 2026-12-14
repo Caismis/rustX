@@ -188,7 +188,7 @@ fn review_schema() -> Result<ResponseSchema, crate::model::ModelError> {
 /// never be inferred from a truncated prefix of the invocation that will run.
 const REVIEW_ARGUMENTS_BUDGET: usize = 8_192;
 
-const LARGE_ARGUMENTS_BUDGET: usize = 64 * 1024;
+pub(crate) const LARGE_ARGUMENTS_BUDGET: usize = 64 * 1024;
 // Leave room for the task, native findings and reviewer instructions.
 const REVIEW_PROMPT_OVERHEAD: usize = 24 * 1024;
 
@@ -204,8 +204,12 @@ fn is_builtin_write(view: &PreToolView<'_>) -> bool {
 /// A write that cannot be inspected in full needs the ordinary human approval gate.
 pub(crate) fn oversized_write_approval(view: &PreToolView<'_>) -> Option<String> {
     if is_builtin_write(view)
-        && crate::context::resources::bounded_encoded_len(view.arguments, LARGE_ARGUMENTS_BUDGET)
-            .is_err()
+        && (view.arguments["content"].is_object()
+            || crate::context::resources::bounded_encoded_len(
+                view.arguments,
+                LARGE_ARGUMENTS_BUDGET,
+            )
+            .is_err())
     {
         Some(format!(
             "Write arguments exceed the {LARGE_ARGUMENTS_BUDGET}-byte automatic review limit. Human approval is required for this write."
@@ -227,6 +231,9 @@ fn arguments_budget(view: &PreToolView<'_>) -> usize {
 }
 
 fn check_review_arguments(view: &PreToolView<'_>) -> Result<(), String> {
+    if is_builtin_write(view) && view.arguments["content"].is_object() {
+        return Err("automatic review requires the complete write content".into());
+    }
     let limit = arguments_budget(view);
     crate::context::resources::bounded_encoded_len(view.arguments, limit)
         .map(|_| ())
@@ -731,6 +738,12 @@ mod tests {
         let oversized = serde_json::json!({"path": "file", "content": "x".repeat(content_len + 1)});
         view.arguments = &oversized;
         assert!(complete_review_prompt(&view, "review").is_err());
+        let reference = serde_json::json!({"path":"file", "content":{
+            "artifact_id":"artifact_1", "bytes":LARGE_ARGUMENTS_BUDGET + 1, "sha256":"ab".repeat(32)
+        }});
+        view.arguments = &reference;
+        assert!(complete_review_prompt(&view, "review").is_err());
+        assert!(oversized_write_approval(&view).is_some());
         view.arguments = &arguments;
         let host = ToolOrigin::Host {
             namespace: None,

@@ -101,9 +101,11 @@ pub(super) fn definition(catalog: &AgentCatalog) -> ToolDefinition {
 pub(super) struct SubagentInput {
     /// Name of an admitted Named Agent Profile.
     pub agent: String,
-    /// Complete task and context for the child.
-    #[schemars(with = "String")]
-    pub prompt: crate::runtime::subagent::ActivationTask,
+    /// Complete task text or a sealed UTF-8 artifact from this conversation.
+    pub prompt: crate::tools::text_input::TextInput<String>,
+    /// Additional text or a sealed UTF-8 artifact for the child.
+    #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
+    pub context: Option<crate::tools::text_input::TextInput<String>>,
     /// Optional concise label for this Agent in lists and tool rows.
     #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
     pub description: Option<String>,
@@ -177,8 +179,16 @@ impl ToolExecutor for SubagentExecutor {
                     },
                     admission: crate::runtime::subagent::ActivationAdmission {
                         attachments: Vec::new(),
-                        task: input.prompt,
-                        context: None,
+                        task: crate::runtime::subagent::ActivationTask::bind(
+                            input.prompt,
+                            context.artifacts,
+                        ),
+                        context: input.context.map(|text| {
+                            crate::runtime::subagent::ActivationContext::bind(
+                                text,
+                                context.artifacts,
+                            )
+                        }),
                         origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                             invocation_id: invocation.id,
                         },
@@ -310,11 +320,22 @@ mod tests {
     }
 
     #[test]
+    fn delegation_accepts_sealed_task_and_context() {
+        let source = serde_json::json!({"artifact_id": "artifact_1", "bytes": 16777217, "sha256": "ab".repeat(32)});
+        SubagentInput::parse(
+            &serde_json::json!({"agent":"explore", "prompt":source, "context":source}),
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn only_a_named_agent_prompt_and_optional_description_are_accepted() {
         let prompt = format!("{}\r\n", "🦀".repeat(8192));
         let mut arguments = serde_json::json!({"agent": "explore", "prompt": prompt});
         let input = SubagentInput::parse(&arguments).unwrap();
-        assert_eq!(input.prompt.as_str(), prompt);
+        assert!(
+            matches!(input.prompt, crate::tools::text_input::TextInput::Inline(text) if text == prompt)
+        );
         assert!(input.description.is_none());
         arguments["description"] = "  Inspect workspace  ".into();
         assert_eq!(
@@ -328,7 +349,6 @@ mod tests {
             "profile",
             "title",
             "task",
-            "context",
             "override",
             "authority",
             "domain",
@@ -673,6 +693,74 @@ chat_reasoning_replay = "omit"
         assert!(!plane.runtime_root.join("subagents").exists());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn referenced_prompt_and_context_reach_the_child_through_the_intrinsic() {
+        use crate::runtime::subagent::{
+            ipc::{ParentFrame, read_parent_frame},
+            process::StagedChild,
+        };
+        use sha2::{Digest, Sha256};
+        use std::io::Write as _;
+        let plane = delegation_plane();
+        let (driver, mut peer) = tokio::net::UnixStream::pair().unwrap();
+        let (observations, _other) = tokio::net::UnixStream::pair().unwrap();
+        let child = tokio::process::Command::new("true")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let root = plane.runtime_root.join("test-child");
+        std::fs::create_dir_all(&root).unwrap();
+        plane.subagents.push_staged_override(StagedChild::for_test(
+            child,
+            driver,
+            observations,
+            root.clone(),
+        ));
+        let id = plane.artifacts.create_artifact().unwrap();
+        let mut writer = plane.artifacts.open_writer(&id).unwrap();
+        let chunk = [b'x'; 65536];
+        let mut digest = Sha256::new();
+        for _ in 0..257 {
+            writer.write_all(&chunk).unwrap();
+            digest.update(chunk);
+        }
+        writer.finish().unwrap();
+        let sha = format!("{:x}", digest.finalize());
+        let source = serde_json::json!({"artifact_id":id, "bytes":257*chunk.len(), "sha256":sha});
+        let result = invoke_subagent(
+            &plane,
+            serde_json::json!({"agent":"reviewer", "prompt":source, "context":source}),
+        )
+        .await;
+        assert_eq!(
+            result.status,
+            crate::tools::types::ToolExecutionStatus::Success
+        );
+        let Some(ParentFrame::Delegate(frame)) = read_parent_frame(&mut peer).await.unwrap() else {
+            panic!("expected delegation")
+        };
+        let owner = plane
+            .subagents
+            .all_snapshots()
+            .pop()
+            .unwrap()
+            .child_conversation_id;
+        let store = crate::tools::ArtifactStore::new(owner, root.join("artifacts")).unwrap();
+        let blocks = frame
+            .materialize(&root, &store, &crate::runtime::CancellationSignal::new())
+            .await
+            .unwrap();
+        assert_eq!(blocks.len(), 2);
+        for block in blocks {
+            let crate::message::types::UserContentBlock::Text(text) = block else {
+                panic!("expected delegated text")
+            };
+            assert!(text.text.contains(&sha));
+            assert!(text.text.len() < 8192);
+        }
+    }
+
     /// T02: registry publication precedes the model-created delegation, but
     /// the actual intrinsic forwards the admitting Attempt's immutable policy.
     #[cfg(unix)]
@@ -740,7 +828,7 @@ chat_reasoning_replay = "omit"
             .expect("object schema");
         let mut names = properties.keys().cloned().collect::<Vec<_>>();
         names.sort();
-        assert_eq!(names, vec!["agent", "description", "prompt"]);
+        assert_eq!(names, vec!["agent", "context", "description", "prompt"]);
         for forbidden in [
             "timeout",
             "timeoutMs",

@@ -29,6 +29,7 @@ use crate::runtime::types::CancellationReason;
 /// Server-side `stat`, `canonicalize`, or re-resolution ever proves it.
 #[derive(Clone)]
 pub struct BoundMutationTarget {
+    pub(crate) review: Option<serde_json::Value>,
     logical: PathBuf,
     prepared: Arc<PreparedRemoteMutation>,
 }
@@ -70,8 +71,13 @@ impl BoundMutationTarget {
     }
 
     /// A bound target holding the shared remote owner.
-    pub(crate) fn ready(logical: PathBuf, owner: Arc<PreparedRemoteMutation>) -> Self {
+    pub(crate) fn ready(
+        logical: PathBuf,
+        review: Option<serde_json::Value>,
+        owner: Arc<PreparedRemoteMutation>,
+    ) -> Self {
         Self {
+            review,
             logical,
             prepared: owner,
         }
