@@ -4,14 +4,34 @@ import type { Response } from '../../../protocol/app-server/v91';
  * client and the application flows that classify its failures, so neither
  * depends on the other to recognise an unsent, refused or uncertain request. */
 /** The request owner proves that transport dispatch never began. */
+export type RequestNotDispatchedReason = 'offline' | 'stale_scope' | 'capacity';
 export class RequestNotDispatched extends Error {
-  constructor(cause: unknown) {
+  constructor(cause: unknown, readonly reason?: RequestNotDispatchedReason) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
   }
 }
 /** Capacity refusal carries the exact readiness cut at which nothing was sent. */
 export class RequestAdmissionDeferred extends RequestNotDispatched {
-  constructor(readonly revision: number) { super('Client request capacity reached.'); }
+  constructor(readonly revision: number) { super('Client request capacity reached.', 'capacity'); }
+}
+/** Transport closed while an idempotent read request was already in flight. */
+export class ConnectionClosedError extends Error {
+  constructor(message = 'Disconnected before a response.') {
+    super(message);
+    this.name = 'ConnectionClosedError';
+  }
+}
+export class TraceScopeReplacedError extends Error {
+  constructor(message = 'Trace view was replaced.') {
+    super(message);
+    this.name = 'TraceScopeReplacedError';
+  }
+}
+export class TraceOfflineError extends Error {
+  constructor(message = 'Not connected to App Server.') {
+    super(message);
+    this.name = 'TraceOfflineError';
+  }
 }
 export class OutcomeUncertain extends Error {
   constructor() { super('Response lost after transmission. Outcome uncertain; the request was not replayed. Reconnect and inspect authoritative state.'); }

@@ -2599,6 +2599,7 @@
         "../../locale/react",
         "../../presentation/primitives/icons",
         "../workflows/run-canvas/context",
+        "./TraceErrorNotice",
         "./TrajectoryInspector",
         "./TrajectoryLedger",
         "./TrajectoryRow",
@@ -2673,7 +2674,7 @@
           "treatment": "Toolbar markup adapted; Actual time stays a visible rustX switch."
         }
       ],
-      "local_sha256": "38d222a179923824765c0f9d2f448b0abbef664a37268da9fdd681dfc62466f3"
+      "local_sha256": "e98a0db1fd92ad9c1702cdba82fe96887635f383a9a0bbe4aeb1e4c137967828"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -2739,6 +2740,7 @@
         "../../client/request-system",
         "../../client/trace",
         "../../client/trace-content",
+        "../../client/trace-errors",
         "../../locale/react",
         "../../locale/translation",
         "../../presentation/agent/ToolDetails",
@@ -2755,6 +2757,7 @@
         "../components/Artifact",
         "./CompactionInspection",
         "./RequestInput",
+        "./TraceErrorNotice",
         "./TraceFields",
         "./TrajectoryCell",
         "./TrajectoryRow",
@@ -2816,7 +2819,7 @@
           "treatment": "Render recorded image results in the shared inline gallery."
         }
       ],
-      "local_sha256": "6a51a99376ab21eccb77fd03ed99cb2848b3f2252ca9324f01a421dda75f9a30"
+      "local_sha256": "ae243ff4ee10012408e6932e859d420e1310b9c9f0d5a68c1386c016d8f045eb"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
@@ -3401,7 +3404,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "ac1bbe541c212b08d3c7dc73aac7d995f5a22a4aeabcf65d718125a8ac6628a4"
+      "local_sha256": "57c74f08bd3cc6fb0f224933eff0209afd6bf97076b81fe31d7f06a116eac7c9"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/excel/locales.ts",
@@ -6389,7 +6392,7 @@
           "upstream_sha256": "8b0a7e2827df55d62aa456570d5fdc012964f94953edf1fbaa95c20b1842f225"
         }
       ],
-      "local_sha256": "ee040cb143595102a29b612b573fe4fc7a6e1120052a9be9a904f3d85448d94e"
+      "local_sha256": "c9a276bac3a632d27500b3cb3e61f02482230480d0440fdfde7c5a466fad0b8c"
     },
     {
       "upstream": "packages/client/ui-chat/tests/turn-navigator-fixture.ts",

@@ -25,10 +25,10 @@ function valueReply(request:Request,text='"console-model"'):MethodResult {
 async function root(){
  const server=new Server();servers.push(server);server.snapshots.set('A',{...snapshot(),trace:{records:[record()],next_cursor:null}});
  const cut={...checkpoint(snapshot()).read_cut,revision:'9',through:'7'};
- server.handlers.set('session/traceDetail',()=>({type:'domain_page',page:descriptor(cut)}));
+ server.handlers.set('session/traceHistoryDetail',()=>({type:'session_trace_history_detail',conversation_id:cut.conversation_id,page:descriptor(cut)}));
  const original=requestDetail(4);original.request!.model='console-model';const native=nativeTraceFixture(record(),original,cut);
- server.handlers.set('conversation/checkpointPage',request=>{if(request.method!=='conversation/checkpointPage')throw Error('page');return {type:'checkpoint_page',page:native.original.page(request.params.cut,request.params.domain,request.params.offset,()=>true)};});
- server.handlers.set('conversation/checkpointValueRead',request=>{if(request.method!=='conversation/checkpointValueRead')throw Error('value');return {type:'checkpoint_value_chunk',chunk:native.original.value(request.params.cut,request.params,request.params.offset,()=>true)};});
+ server.handlers.set('session/tracePage',request=>{if(request.method!=='session/tracePage')throw Error('page');return {type:'checkpoint_page',page:native.original.page(request.params.cut,request.params.domain,request.params.offset,()=>true)};});
+ server.handlers.set('session/traceValueRead',request=>{if(request.method!=='session/traceValueRead')throw Error('value');return {type:'checkpoint_value_chunk',chunk:native.original.value(request.params.cut,request.params,request.params.offset,()=>true)};});
  await server.attached('A');await server.client.loadTraceDetail('A','trace:4');server.client.selectTrace('A','trace:4');
  return {server,cut};
 }
@@ -38,16 +38,16 @@ it('retains a positive deferred header and reads selected Options at its own ret
  expect(entry.page).toEqual(descriptor(cut));expect(entry.detail).toBeUndefined();expect(entry.error).toBeUndefined();
  const load=show(server);expect(screen.queryByRole('alert')).toBeNull();expect(load).not.toHaveBeenCalled();
  await screen.findByText('"console-model"');expect(screen.queryByRole('combobox')).toBeNull();
- await waitFor(()=>expect(server.requests.filter(row=>row.request.method==='conversation/checkpointValueRead')).toHaveLength(5+Math.max(1,requestDetail(4).request!.options.length)));
- const reads=server.requests.filter(row=>row.request.method==='conversation/checkpointValueRead');
+ await waitFor(()=>expect(server.requests.filter(row=>row.request.method==='session/traceValueRead')).toHaveLength(5+Math.max(1,requestDetail(4).request!.options.length)));
+ const reads=server.requests.filter(row=>row.request.method==='session/traceValueRead');
  expect(reads.every(row=>'cut' in row.request.params&&JSON.stringify(row.request.params.cut)===JSON.stringify(cut))).toBe(true);
  expect(reads[0].request.params).toMatchObject({cut,domain:'trace.records.4.detail.request.model',item_offset:0,path:[],offset:0,max_bytes:65536});
- await server.client.loadTraceDetail('A','trace:4');expect(server.requests.filter(row=>row.request.method==='session/traceDetail')).toHaveLength(1);
+ await server.client.loadTraceDetail('A','trace:4');expect(server.requests.filter(row=>row.request.method==='session/traceHistoryDetail')).toHaveLength(1);
 });
 it('automatically assembles original Options with exact numbers and no field selector',async()=>{
  const {server}=await root(),prefix='{"text":"',value=prefix+'x'.repeat(65535-prefix.length)+'🙂","opaque":18446744073709551615}';
- const previous=server.handlers.get('conversation/checkpointValueRead')!;
- server.handlers.set('conversation/checkpointValueRead',request=>request.method==='conversation/checkpointValueRead'&&request.params.domain.endsWith('.options')?valueReply(request,JSON.stringify({name:'native-option',value:{value:null,truncated:false}}).replace('null',value)):previous(request));
+ const previous=server.handlers.get('session/traceValueRead')!;
+ server.handlers.set('session/traceValueRead',request=>request.method==='session/traceValueRead'&&request.params.domain.endsWith('.options')?valueReply(request,JSON.stringify({name:'native-option',value:{value:null,truncated:false}}).replace('null',value)):previous(request));
  show(server);await screen.findByText('native-option:');await screen.findByText('18446744073709551615');
  expect(document.body.textContent).not.toContain('18446744073709552000');expect(screen.queryByRole('combobox')).toBeNull();expect(screen.queryByRole('button',{name:/Read original|Read next chunk/})).toBeNull();
 });
@@ -72,7 +72,7 @@ it.each(['root','child','historical'] as const)('%s keeps its own page cut and s
   await server.client.loadTraceDetail('A','trace:4');entry=server.client.getSnapshot().views.A.tracePreview!.cache.details['trace:4'];retire=async()=>{server.reply(request);await opening;};
  }
  expect(entry.error).toBeUndefined();expect(entry.page).toEqual(descriptor(cut));expect(entry.reader).toBeTruthy();
- const method=kind==='historical'?'session/traceValueRead':'conversation/checkpointValueRead';server.held.add(method);
+ const method=kind==='child'?'conversation/checkpointValueRead':'session/traceValueRead';server.held.add(method);
  const field={domain:'trace.records.4.detail.request.model',item_offset:0,path:[]};
  const pending=entry.reader!.value(cut,field,0,()=>true),rejected=expect(pending).rejects.toThrow();const request=await server.waitFor(method,1);
  expect(request.params).toMatchObject({cut,...field,offset:0,max_bytes:65536});if(kind==='child')expect(request.params).toMatchObject({agent_id:'agent-child'});
@@ -84,37 +84,37 @@ it('Diff selects the exact native predecessor prompt at the current retained det
  const cache=server.client.getSnapshot().views.A.trace!;cache.page.records=[earlier,current];cache.selection=current;
  const oldDetail=requestDetail(2),newDetail=requestDetail(4);oldDetail.request!.effective_system_prompt.text='ORIGINAL_PRIOR_PROMPT';newDetail.request!.effective_system_prompt.text='CURRENT_PROMPT';
  const oldSource=nativeTraceFixture(earlier,oldDetail,cut),newSource=nativeTraceFixture(current,newDetail,cut);
- server.handlers.set('conversation/checkpointPage',request=>{if(request.method!=='conversation/checkpointPage')throw Error('page');const source=request.params.domain.startsWith('trace.records.2.')?oldSource:newSource;return {type:'checkpoint_page',page:source.original.page(cut,request.params.domain,request.params.offset,()=>true)};});
- server.handlers.set('conversation/checkpointValueRead',request=>{if(request.method!=='conversation/checkpointValueRead')throw Error('value');const source=request.params.domain.startsWith('trace.records.2.')?oldSource:newSource;return {type:'checkpoint_value_chunk',chunk:source.original.value(cut,request.params,request.params.offset,()=>true)};});
+ server.handlers.set('session/tracePage',request=>{if(request.method!=='session/tracePage')throw Error('page');const source=request.params.domain.startsWith('trace.records.2.')?oldSource:newSource;return {type:'checkpoint_page',page:source.original.page(cut,request.params.domain,request.params.offset,()=>true)};});
+ server.handlers.set('session/traceValueRead',request=>{if(request.method!=='session/traceValueRead')throw Error('value');const source=request.params.domain.startsWith('trace.records.2.')?oldSource:newSource;return {type:'checkpoint_value_chunk',chunk:source.original.value(cut,request.params,request.params.offset,()=>true)};});
  render(<Trajectory cache={cache} loadEarlier={()=>{}} onSelect={()=>{}} onLoadDetail={()=>{}}/>);
  fireEvent.click(document.querySelector('[data-display-type="SystemPromptCell"][data-owner="trace:4"]')!);fireEvent.click(screen.getByRole('tab',{name:'Diff'}));
  await screen.findByText('-ORIGINAL_PRIOR_PROMPT');await screen.findByText('+CURRENT_PROMPT');
- const read=server.requests.find(row=>row.request.method==='conversation/checkpointValueRead'&&row.request.params.domain.startsWith('trace.records.2.'))!.request;
+ const read=server.requests.find(row=>row.request.method==='session/traceValueRead'&&row.request.params.domain.startsWith('trace.records.2.'))!.request;
  expect(read.params).toMatchObject({cut,domain:'trace.records.2.detail.request.effective_system_prompt',item_offset:0,path:[],offset:0,max_bytes:65536});
- expect(server.requests.filter(row=>row.request.method==='session/traceDetail')).toHaveLength(1);
+ expect(server.requests.filter(row=>row.request.method==='session/traceHistoryDetail')).toHaveLength(1);
 });
 it('Diff resolves a predecessor outside the loaded window through native immutable Trace pages',async()=>{
  const {server,cut}=await root(),cache=server.client.getSnapshot().views.A.trace!,row=cache.page.records[0];row.request!.system_prompt.state='changed';cache.selection=row;cache.page.next_cursor='trace:4';const earlier=vi.fn();
  const previous=traceRecord(2);previous.request!.request_id='previous-request';
  const priorDetail=requestDetail(2);priorDetail.request!.effective_system_prompt.text='OUTSIDE_WINDOW_PRIOR';
- const prior=nativeTraceFixture(previous,priorDetail,cut),pageHandler=server.handlers.get('conversation/checkpointPage')!,valueHandler=server.handlers.get('conversation/checkpointValueRead')!;
+ const prior=nativeTraceFixture(previous,priorDetail,cut),pageHandler=server.handlers.get('session/tracePage')!,valueHandler=server.handlers.get('session/traceValueRead')!;
  const previousPromptDomain='trace.records.4.detail.request.previous_system_prompt';
  const nativePromptDomain='trace.records.2.detail.request.effective_system_prompt';
- server.handlers.set('conversation/checkpointPage',request=>{
-  if(request.method!=='conversation/checkpointPage')throw Error('page');
+ server.handlers.set('session/tracePage',request=>{
+  if(request.method!=='session/tracePage')throw Error('page');
   const p=request.params;
   if(p.domain===previousPromptDomain)return {type:'checkpoint_page',page:{...prior.original.page(p.cut,nativePromptDomain,p.offset,()=>true),domain:p.domain}};
   return pageHandler(request);
  });
- server.handlers.set('conversation/checkpointValueRead',request=>request.method==='conversation/checkpointValueRead'&&request.params.domain===previousPromptDomain
+ server.handlers.set('session/traceValueRead',request=>request.method==='session/traceValueRead'&&request.params.domain===previousPromptDomain
   ?{type:'checkpoint_value_chunk',chunk:{...prior.original.value(request.params.cut,{...request.params,domain:nativePromptDomain},request.params.offset,()=>true),domain:request.params.domain}}
   :valueHandler(request));
  render(<Trajectory cache={cache} loadEarlier={earlier} onSelect={()=>{}} onLoadDetail={()=>{}}/>);
  fireEvent.click(document.querySelector('[data-display-type="SystemPromptCell"][data-owner="trace:4"]')!);fireEvent.click(screen.getByRole('tab',{name:'Diff'}));
  await screen.findByText('-OUTSIDE_WINDOW_PRIOR');
  expect(earlier).not.toHaveBeenCalled();expect(screen.queryByRole('alert')).toBeNull();
- expect(server.requests.filter(row=>row.request.method==='conversation/checkpointPage'&&row.request.params.domain==='trace.records')).toHaveLength(0);
- expect(server.requests.filter(row=>row.request.method==='conversation/checkpointPage'&&row.request.params.domain===previousPromptDomain).map(row=>row.request.params)).toEqual([expect.objectContaining({cut,offset:0})]);
+ expect(server.requests.filter(row=>row.request.method==='session/tracePage'&&row.request.params.domain==='trace.records')).toHaveLength(0);
+ expect(server.requests.filter(row=>row.request.method==='session/tracePage'&&row.request.params.domain===previousPromptDomain).map(row=>row.request.params)).toEqual([expect.objectContaining({cut,offset:0})]);
 });
 it('Diff on an inherited composed request uses its own predecessor aliases instead of local record sequences',async()=>{
  const cut={...checkpoint(snapshot()).read_cut,revision:'0',through:'7'};
@@ -165,14 +165,14 @@ it('Tool-only changes open Diff and include full uncalled description and schema
  const cache=server.client.getSnapshot().views.A.trace!;cache.page.records=[earlier,current];cache.selection=current;
  const before=requestDetail(2),after=requestDetail(4);after.request!.tools[0].description.text='UPDATED_UNUSED_TOOL';after.request!.tools[0].input_schema.value={type:'object',required:['command']};
  const oldSource=nativeTraceFixture(earlier,before,cut),newSource=nativeTraceFixture(current,after,cut);
- server.handlers.set('conversation/checkpointPage',request=>{if(request.method!=='conversation/checkpointPage')throw Error('page');const source=request.params.domain.startsWith('trace.records.2.')?oldSource:newSource;return {type:'checkpoint_page',page:source.original.page(cut,request.params.domain,request.params.offset,()=>true)};});
- server.handlers.set('conversation/checkpointValueRead',request=>{if(request.method!=='conversation/checkpointValueRead')throw Error('value');const source=request.params.domain.startsWith('trace.records.2.')?oldSource:newSource;return {type:'checkpoint_value_chunk',chunk:source.original.value(cut,request.params,request.params.offset,()=>true)};});
+ server.handlers.set('session/tracePage',request=>{if(request.method!=='session/tracePage')throw Error('page');const source=request.params.domain.startsWith('trace.records.2.')?oldSource:newSource;return {type:'checkpoint_page',page:source.original.page(cut,request.params.domain,request.params.offset,()=>true)};});
+ server.handlers.set('session/traceValueRead',request=>{if(request.method!=='session/traceValueRead')throw Error('value');const source=request.params.domain.startsWith('trace.records.2.')?oldSource:newSource;return {type:'checkpoint_value_chunk',chunk:source.original.value(cut,request.params,request.params.offset,()=>true)};});
  render(<Trajectory cache={cache} loadEarlier={()=>{}} onSelect={()=>{}} onLoadDetail={()=>{}}/>);
  fireEvent.click(document.querySelector('[data-display-type="SystemPromptCell"][data-owner="trace:4"]')!);
  expect(screen.getByRole('tab',{name:'Diff'}).getAttribute('aria-selected')).toBe('true');
  await screen.findByText(/\+.*UPDATED_UNUSED_TOOL/);await screen.findByText(/\+.*"required"/);
  expect(screen.queryByRole('heading',{name:'System Prompt'})).toBeNull();
- expect(server.requests.filter(row=>row.request.method==='conversation/checkpointValueRead'&&row.request.params.domain==='trace.records.2.detail.request.effective_system_prompt')).toHaveLength(0);
+ expect(server.requests.filter(row=>row.request.method==='session/traceValueRead'&&row.request.params.domain==='trace.records.2.detail.request.effective_system_prompt')).toHaveLength(0);
 });
 it('detail descriptor replacement invalidates the reader while the existing finite cache retains headers within its count bound',async()=>{
  const {server,cut}=await root(),entry=server.client.getSnapshot().views.A.trace!.details['trace:4'];
@@ -184,14 +184,14 @@ it('detail descriptor replacement invalidates the reader while the existing fini
  // Same epoch/owner, a different retained detail page still cannot authorize the old reader.
  server.client.getSnapshot().views.A.trace!.details={...detail,'trace:4':{...entry,page:structuredClone(entry.page)}};
  await expect(entry.reader!.value(cut,{domain:'trace.records.4.detail.request.model',item_offset:0,path:[]},0,()=>true)).rejects.toThrow('replaced');
- expect(server.requests.filter(row=>row.request.method==='conversation/checkpointValueRead')).toHaveLength(0);
+ expect(server.requests.filter(row=>row.request.method==='session/traceValueRead')).toHaveLength(0);
 });
 it('late selected field pages cannot publish into another explicit field selection',async()=>{
- const {server}=await root();server.held.add('conversation/checkpointPage');show(server);
- const request=await server.waitFor('conversation/checkpointPage',1);
+ const {server}=await root();server.held.add('session/tracePage');show(server);
+ const request=await server.waitFor('session/tracePage',1);
  fireEvent.click(screen.getByRole('tab',{name:'Timing'}));
  await act(async()=>server.socket.success(request,fieldPage(request)));
- expect(screen.queryByRole('alert')).toBeNull();expect(server.requests.filter(row=>row.request.method==='conversation/checkpointValueRead')).toHaveLength(0);
+ expect(screen.queryByRole('alert')).toBeNull();expect(server.requests.filter(row=>row.request.method==='session/traceValueRead')).toHaveLength(0);
  expect(screen.getByRole('tab',{name:'Timing'}).getAttribute('aria-selected')).toBe('true');
 });
 it('an original field continuation rejects changed or unsafe authoritative byte extents',async()=>{
@@ -204,49 +204,49 @@ it('an original field continuation rejects changed or unsafe authoritative byte 
 });
 it('a foreign deferred descriptor is an explicit unavailable error rather than a retained positive header',async()=>{
  const {server,cut}=await root();await server.client.release('A');await server.client.attach('A');
- server.handlers.set('session/traceDetail',()=>({type:'domain_page',page:descriptor({...cut,conversation_id:'foreign'})}));
+ server.handlers.set('session/traceHistoryDetail',()=>({type:'session_trace_history_detail',conversation_id:cut.conversation_id,page:descriptor({...cut,conversation_id:'foreign'})}));
  await server.client.loadTraceDetail('A','trace:4');const entry=server.client.getSnapshot().views.A.trace!.details['trace:4'];
  expect(entry.page).toBeUndefined();expect(entry.detail).toBeUndefined();expect(entry.error).toContain('source changed');
 });
 it('checkpoint authority replacement evicts a deferred reader and permits a fresh original detail selection',async()=>{
  const {server,cut}=await root(),first=server.client.getSnapshot().views.A.trace!.details['trace:4'];
- server.held.add('conversation/checkpointValueRead');const field={domain:'trace.records.4.detail.request.model',item_offset:0,path:[]};
- const pending=first.reader!.value(cut,field,0,()=>true),rejected=expect(pending).rejects.toThrow();const request=await server.waitFor('conversation/checkpointValueRead',1);
+ server.held.add('session/traceValueRead');const field={domain:'trace.records.4.detail.request.model',item_offset:0,path:[]};
+ const pending=first.reader!.value(cut,field,0,()=>true),rejected=expect(pending).rejects.toThrow();const request=await server.waitFor('session/traceValueRead',1);
  await server.client.refresh('A');expect(server.client.getSnapshot().views.A.trace!.details['trace:4']).toBeUndefined();
  server.socket.success(request,valueReply(request));await rejected;
  await server.client.loadTraceDetail('A','trace:4');const next=server.client.getSnapshot().views.A.trace!.details['trace:4'];
  expect(next.page).toEqual(descriptor(cut));expect(next.page).not.toBe(first.page);expect(next.error).toBeUndefined();
- server.held.delete('conversation/checkpointValueRead');server.handlers.set('conversation/checkpointValueRead',request=>valueReply(request));
+ server.held.delete('session/traceValueRead');server.handlers.set('session/traceValueRead',request=>valueReply(request));
  expect(await next.reader!.value(cut,field,0,()=>true)).toMatchObject({cut,domain:field.domain});
- expect(server.requests.filter(row=>row.request.method==='session/traceDetail')).toHaveLength(2);
+ expect(server.requests.filter(row=>row.request.method==='session/traceHistoryDetail')).toHaveLength(2);
 });
 it.each([false,true])('checkpoint refresh retains inline bytes only when no fenced content reader is required (bindings=%s)',async bindings=>{
  const {server,cut}=await root();await server.client.refresh('A');
  const ref={conversation_id:'conversation-A',source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:1},block_index:0},representation:'utf8_text' as const,content_revision:1,readable_end:4};
  const page=descriptor(cut);page.items[0]={...page.items[0],value:requestDetail(4),deferred:false,content:bindings?[{path:['request','effective_system_prompt','text'],content_ref:ref,deferred:true}]:[]};
- server.handlers.set('session/traceDetail',()=>({type:'domain_page',page}));
- server.handlers.set('conversation/contentRead',request=>{if(request.method!=='conversation/contentRead')throw Error('content');return {type:'content_chunk',chunk:{content_ref:request.params.content_ref,offset:0,data_base64:btoa('body'),end_offset:4,readable_end:4,next_offset:null,complete:true}};});
+ server.handlers.set('session/traceHistoryDetail',()=>({type:'session_trace_history_detail',conversation_id:cut.conversation_id,page}));
+ server.handlers.set('session/traceContentRead',request=>{if(request.method!=='session/traceContentRead')throw Error('content');return {type:'content_chunk',chunk:{content_ref:request.params.content_ref,offset:0,data_base64:btoa('body'),end_offset:4,readable_end:4,next_offset:null,complete:true}};});
  await server.client.loadTraceDetail('A','trace:4');const first=server.client.getSnapshot().views.A.trace!.details['trace:4'];expect(first.detail).toEqual(requestDetail(4));
- const count=server.requests.filter(row=>row.request.method==='session/traceDetail').length;
+ const count=server.requests.filter(row=>row.request.method==='session/traceHistoryDetail').length;
  await server.client.refresh('A');const retained=server.client.getSnapshot().views.A.trace!.details['trace:4'];
  if(bindings){
   expect(retained).toBeUndefined();await expect(first.readContent!(ref,0,()=>true)).rejects.toThrow();
-  expect(server.requests.filter(row=>row.request.method==='conversation/contentRead')).toHaveLength(0);
+  expect(server.requests.filter(row=>row.request.method==='session/traceContentRead')).toHaveLength(0);
   await server.client.loadTraceDetail('A','trace:4');const next=server.client.getSnapshot().views.A.trace!.details['trace:4'];
   expect(next.detail).toEqual(first.detail);expect(await next.readContent!(ref,0,()=>true)).toMatchObject({content_ref:ref,data_base64:btoa('body')});
-  expect(server.requests.filter(row=>row.request.method==='session/traceDetail')).toHaveLength(count+1);
+  expect(server.requests.filter(row=>row.request.method==='session/traceHistoryDetail')).toHaveLength(count+1);
  }else{
-  expect(retained).toBe(first);await server.client.loadTraceDetail('A','trace:4');expect(server.requests.filter(row=>row.request.method==='session/traceDetail')).toHaveLength(count);
+  expect(retained).toBe(first);await server.client.loadTraceDetail('A','trace:4');expect(server.requests.filter(row=>row.request.method==='session/traceHistoryDetail')).toHaveLength(count);
  }
 });
 
 it('rejects a selected page cursor that differs from its exact returned read cut before any value read',async()=>{
  const {server}=await root();
- server.handlers.set('conversation/checkpointPage',request=>{const result=fieldPage(request);if(result.type!=='checkpoint_page')throw Error('page');return {...result,page:{...result.page,cursor:'10'}};});
+ server.handlers.set('session/tracePage',request=>{const result=fieldPage(request);if(result.type!=='checkpoint_page')throw Error('page');return {...result,page:{...result.page,cursor:'10'}};});
  show(server);
  await waitFor(()=>expect(screen.getByRole('alert').textContent).toContain('Original Trace content page changed'));
  expect(server.client.getSnapshot().views.A.trace!.details['trace:4'].page).toBeDefined();
- expect(server.requests.filter(row=>row.request.method==='conversation/checkpointValueRead')).toHaveLength(0);
+ expect(server.requests.filter(row=>row.request.method==='session/traceValueRead')).toHaveLength(0);
 });
 
 it.each(['terminal refresh','owner terminal refresh','explicit reselect'] as const)('a resident child inspector retries a failed detail after %s without rebuilding its reader',async recovery=>{
@@ -284,4 +284,361 @@ it.each(['terminal refresh','owner terminal refresh','explicit reselect'] as con
  expect(reader.snapshot().details[row.id]).toBe(body);
  expect(server.requests.filter(item=>item.request.method==='agent/traceDetail')).toHaveLength(2);
  reader.retire();
+});
+
+it.each(['header', 'page', 'value', 'chunk', 'content'] as const)('recovers coherently when read_cut_expired occurs at %s without mixing chunks across cuts', async stage => {
+  const { useSyncExternalStore } = await import('react');
+  const { RpcFailure } = await import('../src/client/errors');
+  const { traceTool } = await import('./trace-fixture');
+  const server = new Server(); servers.push(server);
+  const expiredError = () => new RpcFailure({ code: -32000, message: 'Read cut expired', data: { kind: 'read_cut_expired' } });
+  const baseCut = checkpoint(snapshot()).read_cut;
+  const cut1: CheckpointReadCut = { ...baseCut, revision: '10', through: '10' };
+  const cut2: CheckpointReadCut = { ...baseCut, revision: '11', through: '11' };
+
+  if (stage === 'content') {
+    const toolRec = traceTool(4);
+    const oldBody = JSON.stringify({ payload: 'OLD_CUT_PREFIX_' + 'a'.repeat(65536) + '_OLD_SUFFIX' });
+    const newBody = JSON.stringify({ payload: 'NEW_CUT_PREFIX_' + 'b'.repeat(65530) + '🙂_NEW_SUFFIX' });
+    const oldBytes = new TextEncoder().encode(oldBody);
+    const newBytes = new TextEncoder().encode(newBody);
+    const makeRef = (bytes: Uint8Array) => ({
+      conversation_id: baseCut.conversation_id,
+      source: { type: 'canonical_message_block' as const, component: 'payload' as const, locator: { type: 'by_ledger_position' as const, position: 1 }, block_index: 0 },
+      representation: 'raw_json_utf8' as const,
+      content_revision: 1,
+      readable_end: bytes.length,
+    });
+    const makeToolPage = (cut: CheckpointReadCut, bytes: Uint8Array): CheckpointPage => {
+      const rec = traceTool(4);
+      rec.tool!.fields = [{ type: 'content', field: 'arguments', binding: { path: ['tool', 'arguments'], source_path: [], content_ref: makeRef(bytes), deferred: true } }];
+      const head = { id: rec.id, kind: rec.kind, record: rec, content: { type: 'tool', definition: { type: 'absent' } } };
+      return { domain: 'trace.records.4.detail', cursor: cut.revision, read_cut: cut, total: '1', next_offset: null, collections: [], items: [{ offset: '0', identity: rec.id, key: null, value: JSON.parse(JSON.stringify(head)), deferred: true, body_complete: false, content: [] }] };
+    };
+    server.snapshots.set('A', { ...snapshot(), trace: { records: [toolRec], next_cursor: null } });
+    await server.attached('A');
+    let detailCalls = 0;
+    server.handlers.set('session/traceHistoryDetail', () => {
+      const cut = ++detailCalls === 1 ? cut1 : cut2;
+      const bytes = detailCalls === 1 ? oldBytes : newBytes;
+      return { type: 'session_trace_history_detail', conversation_id: baseCut.conversation_id, page: makeToolPage(cut, bytes) };
+    });
+    server.handlers.set('session/traceContentRead', request => {
+      if (request.method !== 'session/traceContentRead') throw Error('content');
+      if (request.params.cut.revision === '10' && request.params.offset > 0) throw expiredError();
+      const bytes = request.params.cut.revision === '10' ? oldBytes : newBytes;
+      const start = request.params.offset, end = Math.min(start + request.params.max_bytes, bytes.length);
+      return { type: 'content_chunk', chunk: { content_ref: request.params.content_ref, offset: start, data_base64: btoa(String.fromCharCode(...bytes.slice(start, end))), end_offset: end, readable_end: bytes.length, next_offset: end < bytes.length ? end : null, complete: end === bytes.length } };
+    });
+    server.client.selectTrace('A', toolRec.id);
+    function View() {
+      const cache = useSyncExternalStore(server.client.subscribe, () => server.client.getSnapshot().views.A.trace!);
+      return <Trajectory cache={cache} loadEarlier={() => {}} onSelect={id => server.client.selectTrace('A', id)} onLoadDetail={id => void server.client.loadTraceDetail('A', id)} onRetryDetail={id => void server.client.loadTraceDetail('A', id, { force: true })} />;
+    }
+    render(<View />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Payload' }));
+    await waitFor(() => expect(document.body.textContent).toContain('NEW_CUT_PREFIX_'));
+    expect(document.body.textContent).toContain('🙂_NEW_SUFFIX');
+    expect(document.body.textContent).not.toContain('OLD_CUT_PREFIX_');
+    expect(detailCalls).toBe(2);
+    return;
+  }
+
+  const row = record();
+  const detail1 = requestDetail(4); detail1.request!.model = 'OLD_MODEL';
+  const detail2 = requestDetail(4); detail2.request!.model = 'RECOVERED_MODEL';
+  const source1 = nativeTraceFixture(row, detail1, cut1);
+  const source2 = nativeTraceFixture(row, detail2, cut2);
+  const chunkOld = JSON.stringify({ name: 'multi', value: { value: 'OLD_PREFIX_' + 'x'.repeat(65530) + '_OLD_TAIL', truncated: false } });
+  const chunkNew = JSON.stringify({ name: 'multi', value: { value: 'NEW_PREFIX_' + 'y'.repeat(65525) + '🙂_NEW_TAIL', truncated: false } });
+
+  server.snapshots.set('A', { ...snapshot(), trace: { records: [row], next_cursor: null } });
+  await server.attached('A');
+  let detailCalls = 0;
+  server.handlers.set('session/traceHistoryDetail', () => {
+    detailCalls += 1;
+    if (stage === 'header' && detailCalls === 1) throw expiredError();
+    const cut = stage === 'header' ? cut2 : detailCalls === 1 ? cut1 : cut2;
+    return { type: 'session_trace_history_detail', conversation_id: baseCut.conversation_id, page: descriptor(cut) };
+  });
+  server.handlers.set('session/tracePage', request => {
+    if (request.method !== 'session/tracePage') throw Error('page');
+    if (stage === 'page' && request.params.cut.revision === '10') throw expiredError();
+    const src = request.params.cut.revision === '10' ? source1 : source2;
+    return { type: 'checkpoint_page', page: src.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
+  });
+  server.handlers.set('session/traceValueRead', request => {
+    if (request.method !== 'session/traceValueRead') throw Error('value');
+    if (stage === 'value' && request.params.cut.revision === '10') throw expiredError();
+    if (stage === 'chunk' && request.params.domain.endsWith('.options')) {
+      if (request.params.cut.revision === '10' && request.params.offset > 0) throw expiredError();
+      return valueReply(request, request.params.cut.revision === '10' ? chunkOld : chunkNew);
+    }
+    const src = request.params.cut.revision === '10' ? source1 : source2;
+    return { type: 'checkpoint_value_chunk', chunk: src.original.value(request.params.cut, request.params, request.params.offset, () => true) };
+  });
+  server.client.selectTrace('A', row.id);
+  function View() {
+    const cache = useSyncExternalStore(server.client.subscribe, () => server.client.getSnapshot().views.A.trace!);
+    return <Trajectory cache={cache} loadEarlier={() => {}} onSelect={id => server.client.selectTrace('A', id)} onLoadDetail={id => void server.client.loadTraceDetail('A', id)} onRetryDetail={id => void server.client.loadTraceDetail('A', id, { force: true })} />;
+  }
+  render(<View />);
+  fireEvent.click(screen.getByRole('tab', { name: 'Options' }));
+  await screen.findByText('"RECOVERED_MODEL"');
+  if (stage === 'chunk') {
+    expect(document.body.textContent).toContain('NEW_PREFIX_');
+    expect(document.body.textContent).toContain('🙂_NEW_TAIL');
+    expect(document.body.textContent).not.toContain('OLD_PREFIX_');
+  }
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(detailCalls).toBe(2);
+});
+
+it.each(['header', 'page', 'value'] as const)('child agent recovers coherently from read_cut_expired at %s', async stage => {
+  const { useSyncExternalStore } = await import('react');
+  const { RpcFailure } = await import('../src/client/errors');
+  const server = new Server(); servers.push(server);
+  await server.attached('A');
+  const expiredError = () => new RpcFailure({ code: -32000, message: 'Read cut expired', data: { kind: 'read_cut_expired' } });
+  const baseCut = { ...checkpoint(snapshot('child')).read_cut, activation_id: 'activation-child' };
+  const cut1: CheckpointReadCut = { ...baseCut, revision: '20', through: '20' };
+  const cut2: CheckpointReadCut = { ...baseCut, revision: '21', through: '21' };
+  const row = record();
+  const d1 = requestDetail(4); d1.request!.model = 'CHILD_OLD';
+  const d2 = requestDetail(4); d2.request!.model = 'CHILD_RECOVERED';
+  const src1 = nativeTraceFixture(row, d1, cut1);
+  const src2 = nativeTraceFixture(row, d2, cut2);
+  let detailCalls = 0;
+  server.handlers.set('agent/trace', request => ({ refreshed: traceRefreshed(request), type: 'trace', page: { read_cut: detailCalls ? cut2 : cut1, records: [row], next_cursor: null } }));
+  server.handlers.set('agent/traceDetail', () => {
+    detailCalls += 1;
+    if (stage === 'header' && detailCalls === 1) throw expiredError();
+    return { type: 'domain_page', page: descriptor(stage === 'header' || detailCalls > 1 ? cut2 : cut1) };
+  });
+  server.handlers.set('conversation/checkpointPage', request => {
+    if (request.method !== 'conversation/checkpointPage') throw Error('page');
+    if (stage === 'page' && request.params.cut.revision === '20') throw expiredError();
+    const src = request.params.cut.revision === '20' ? src1 : src2;
+    return { type: 'checkpoint_page', page: src.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
+  });
+  server.handlers.set('conversation/checkpointValueRead', request => {
+    if (request.method !== 'conversation/checkpointValueRead') throw Error('value');
+    if (stage === 'value' && request.params.cut.revision === '20') throw expiredError();
+    const src = request.params.cut.revision === '20' ? src1 : src2;
+    return { type: 'checkpoint_value_chunk', chunk: src.original.value(request.params.cut, request.params, request.params.offset, () => true) };
+  });
+  const child = new AgentTraceReader(server.client, 'A', server.client.getSnapshot().views.A.attachmentObservation!, { agent_id: 'child', activation_id: 'activation-child', child_conversation_id: baseCut.conversation_id, state: 'active' });
+  await child.refresh(); child.select(row.id);
+  function View() {
+    const cache = useSyncExternalStore(child.subscribe, child.snapshot);
+    return <Trajectory cache={cache} loadEarlier={() => {}} onSelect={child.select} onLoadDetail={child.detail} onRetryDetail={id => void child.detail(id, { force: true })} />;
+  }
+  render(<View />);
+  fireEvent.click(screen.getByRole('tab', { name: 'Options' }));
+  await screen.findByText('"CHILD_RECOVERED"');
+  expect(detailCalls).toBe(2);
+  child.retire();
+});
+
+it('bounds persistent read_cut_expired retries cleanly, shows localized error, and succeeds after explicit Retry', async () => {
+  const { useSyncExternalStore } = await import('react');
+  const { RpcFailure } = await import('../src/client/errors');
+  const { MAX_CUT_RECOVERY_ATTEMPTS } = await import('../src/client/trace-content');
+  const server = new Server(); servers.push(server);
+  const row = record();
+  const baseCut = checkpoint(snapshot()).read_cut;
+  let rev = 10;
+  let persistExpire = true;
+  const freshDetail = requestDetail(4); freshDetail.request!.model = 'AFTER_RETRY_MODEL';
+  server.snapshots.set('A', { ...snapshot(), trace: { records: [row], next_cursor: null } });
+  await server.attached('A');
+  server.handlers.set('session/traceHistoryDetail', () => {
+    const cut = { ...baseCut, revision: String(++rev), through: String(rev) };
+    return { type: 'session_trace_history_detail', conversation_id: baseCut.conversation_id, page: descriptor(cut) };
+  });
+  server.handlers.set('session/tracePage', request => {
+    if (request.method !== 'session/tracePage') throw Error('page');
+    if (persistExpire) throw new RpcFailure({ code: -32000, message: 'Read cut expired', data: { kind: 'read_cut_expired' } });
+    const native = nativeTraceFixture(row, freshDetail, request.params.cut);
+    return { type: 'checkpoint_page', page: native.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
+  });
+  server.handlers.set('session/traceValueRead', request => {
+    if (request.method !== 'session/traceValueRead') throw Error('value');
+    const native = nativeTraceFixture(row, freshDetail, request.params.cut);
+    return { type: 'checkpoint_value_chunk', chunk: native.original.value(request.params.cut, request.params, request.params.offset, () => true) };
+  });
+  server.client.selectTrace('A', row.id);
+  function View() {
+    const cache = useSyncExternalStore(server.client.subscribe, () => server.client.getSnapshot().views.A.trace!);
+    return <Trajectory cache={cache} loadEarlier={() => {}} onSelect={id => server.client.selectTrace('A', id)} onLoadDetail={id => void server.client.loadTraceDetail('A', id)} onRetryDetail={id => void server.client.loadTraceDetail('A', id, { force: true })} />;
+  }
+  render(<View />);
+  fireEvent.click(screen.getByRole('tab', { name: 'Options' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert.getAttribute('data-trace-error-kind')).toBe('read_cut_expired');
+  expect(alert.querySelector('span')?.textContent).toBe('This event view expired while the session updated. Retry to load the latest snapshot.');
+  expect(alert.querySelector('span')?.textContent).not.toContain('-32000');
+  const detailCountAfterExhaust = server.requests.filter(r => r.request.method === 'session/traceHistoryDetail').length;
+  expect(detailCountAfterExhaust).toBe(1 + MAX_CUT_RECOVERY_ATTEMPTS);
+
+  persistExpire = false;
+  fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+  await screen.findByText('"AFTER_RETRY_MODEL"');
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(server.requests.filter(r => r.request.method === 'session/traceHistoryDetail').length).toBe(detailCountAfterExhaust + 1);
+});
+
+it('drops held late replies across record, tab, and session switches with zero cross-leakage', async () => {
+  const { useSyncExternalStore } = await import('react');
+  const server = new Server(); servers.push(server);
+  const r4 = record();
+  const r5 = traceRecord(5); r5.request!.model = 'RECORD_5_MODEL';
+  const rB = traceRecord(6); rB.request!.model = 'SESSION_B_MODEL';
+  server.snapshots.set('A', { ...snapshot('A'), trace: { records: [r4, r5], next_cursor: null } });
+  server.snapshots.set('B', { ...snapshot('B'), trace: { records: [rB], next_cursor: null } });
+  await server.attached('A');
+  await server.attached('B');
+  const cutA = { ...checkpoint(snapshot('A')).read_cut, revision: '5', through: '5' };
+  const cutB = { ...checkpoint(snapshot('B')).read_cut, revision: '5', through: '5' };
+  const d4 = requestDetail(4); d4.request!.model = 'LEAKED_RECORD_4';
+  const d5 = requestDetail(5); d5.request!.model = 'CLEAN_RECORD_5';
+  const dB = requestDetail(6); dB.request!.model = 'CLEAN_SESSION_B';
+  const f4 = nativeTraceFixture(r4, d4, cutA);
+  const f5 = nativeTraceFixture(r5, d5, cutA);
+  const fB = nativeTraceFixture(rB, dB, cutB);
+  server.handlers.set('session/traceHistoryDetail', request => {
+    if (request.method !== 'session/traceHistoryDetail') throw Error('detail');
+    if (request.params.session_id === 'B') return { type: 'session_trace_history_detail', conversation_id: cutB.conversation_id, page: fB.page };
+    return { type: 'session_trace_history_detail', conversation_id: cutA.conversation_id, page: request.params.record_id === 'trace:4' ? f4.page : f5.page };
+  });
+  server.handlers.set('session/tracePage', request => {
+    if (request.method !== 'session/tracePage') throw Error('page');
+    const src = request.params.session_id === 'B' ? fB : request.params.domain.includes('.4.') ? f4 : f5;
+    return { type: 'checkpoint_page', page: src.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
+  });
+  server.handlers.set('session/traceValueRead', request => {
+    if (request.method !== 'session/traceValueRead') throw Error('value');
+    const src = request.params.session_id === 'B' ? fB : request.params.domain.includes('.4.') ? f4 : f5;
+    return { type: 'checkpoint_value_chunk', chunk: src.original.value(request.params.cut, request.params, request.params.offset, () => true) };
+  });
+  server.held.add('session/traceHistoryDetail');
+  server.client.selectTrace('A', 'trace:4');
+  let activeSession: 'A' | 'B' = 'A';
+  function View({ sid }: { sid: 'A' | 'B' }) {
+    const cache = useSyncExternalStore(server.client.subscribe, () => server.client.getSnapshot().views[sid].trace!);
+    return <Trajectory key={sid} cache={cache} loadEarlier={() => {}} onSelect={id => server.client.selectTrace(sid, id)} onLoadDetail={id => void server.client.loadTraceDetail(sid, id)} />;
+  }
+  const ui = render(<View sid={activeSession} />);
+  fireEvent.click(screen.getByRole('tab', { name: 'Options' }));
+  const held4 = await server.waitFor('session/traceHistoryDetail', 1);
+  fireEvent.click(document.querySelector('[data-request-owner="trace:5"]')!);
+  const held5 = await server.waitFor('session/traceHistoryDetail', 2);
+  server.held.delete('session/traceHistoryDetail');
+  await act(async () => { server.reply(held5); });
+  await screen.findByText('"CLEAN_RECORD_5"');
+  await act(async () => { server.reply(held4); });
+  expect(screen.getByText('"CLEAN_RECORD_5"')).toBeTruthy();
+  expect(screen.queryByText('"LEAKED_RECORD_4"')).toBeNull();
+  activeSession = 'B';
+  server.client.selectTrace('B', 'trace:6');
+  ui.rerender(<View sid={activeSession} />);
+  fireEvent.click(screen.getByRole('tab', { name: 'Options' }));
+  await screen.findByText('"CLEAN_SESSION_B"');
+  expect(screen.queryByText('"CLEAN_RECORD_5"')).toBeNull();
+});
+
+it('serves completed immutable content from cache, reloads cleanly after LRU eviction, and never falls through to Chat on empty Trajectory', async () => {
+  const { ConversationLive } = await import('../src/app/agent/ConversationLive');
+  const { TraceImmutableCache } = await import('../src/client/trace');
+  const lru = new TraceImmutableCache(2, 1024);
+  expect(lru.set('k1', { v: 1 })).toBe(true);
+  expect(lru.set('k2', { v: 2 })).toBe(true);
+  expect(lru.get('k1')).toEqual({ v: 1 });
+  expect(lru.set('k3', { v: 3 })).toBe(true);
+  expect(lru.get('k2')).toBeUndefined();
+  expect(lru.get('k1')).toEqual({ v: 1 });
+  expect(lru.get('k3')).toEqual({ v: 3 });
+
+  const server = new Server(); servers.push(server);
+  server.snapshots.set('A', { ...snapshot('A'), trace: { records: [], next_cursor: null } });
+  await server.attached('A');
+  const ui = render(<ConversationLive client={server.client} sessionId="A" mode="trajectory" disabled={false} onHistorical={() => {}} />);
+  expect(screen.getByRole('table', { name: 'Trace ledger' })).toBeTruthy();
+  expect(screen.getByText('No records in the loaded window.')).toBeTruthy();
+  expect(screen.queryByLabelText('Canonical conversation')).toBeNull();
+
+  await act(async () => { server.client.disconnect(); });
+  ui.rerender(<ConversationLive client={server.client} sessionId="A" mode="trajectory" disabled={false} onHistorical={() => {}} />);
+  expect(screen.queryByLabelText('Canonical conversation')).toBeNull();
+  expect(screen.getAllByRole('status').some(el => el.textContent?.includes('Offline'))).toBe(true);
+});
+
+it('preserves verified content offline, shows explicit offline state for unloaded records, and auto-resumes on reconnect', async () => {
+  const { ConversationLive } = await import('../src/app/agent/ConversationLive');
+  const server = new Server(); servers.push(server);
+  const r4 = record();
+  const r5 = traceRecord(5); r5.request!.model = 'RESUMED_MODEL';
+  const cut = { ...checkpoint(snapshot('A')).read_cut, revision: '7', through: '7' };
+  const d4 = requestDetail(4); d4.request!.model = 'VERIFIED_MODEL';
+  const d5 = requestDetail(5); d5.request!.model = 'RESUMED_MODEL';
+  const f4 = nativeTraceFixture(r4, d4, cut);
+  const f5 = nativeTraceFixture(r5, d5, cut);
+  server.snapshots.set('A', { ...snapshot('A'), trace: { records: [r4, r5], next_cursor: null } });
+  server.handlers.set('session/traceHistoryDetail', request => {
+    if (request.method !== 'session/traceHistoryDetail') throw Error('detail');
+    return { type: 'session_trace_history_detail', conversation_id: cut.conversation_id, page: request.params.record_id === 'trace:4' ? f4.page : f5.page };
+  });
+  server.handlers.set('session/tracePage', request => {
+    if (request.method !== 'session/tracePage') throw Error('page');
+    const src = request.params.domain.includes('.4.') ? f4 : f5;
+    return { type: 'checkpoint_page', page: src.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
+  });
+  server.handlers.set('session/traceValueRead', request => {
+    if (request.method !== 'session/traceValueRead') throw Error('value');
+    const src = request.params.domain.includes('.4.') ? f4 : f5;
+    return { type: 'checkpoint_value_chunk', chunk: src.original.value(request.params.cut, request.params, request.params.offset, () => true) };
+  });
+  await server.attached('A');
+  render(<ConversationLive client={server.client} sessionId="A" mode="trajectory" disabled={false} onHistorical={() => {}} />);
+  fireEvent.click(document.querySelector('[data-request-owner="trace:4"]')!);
+  fireEvent.click(screen.getByRole('tab', { name: 'Options' }));
+  await screen.findByText('"VERIFIED_MODEL"');
+  const readsBeforeSwitch = server.requests.filter(r => r.request.method === 'session/traceValueRead').length;
+
+  await act(async () => { server.socket.close(); });
+  expect(screen.getByText('"VERIFIED_MODEL"')).toBeTruthy();
+  expect(screen.getAllByRole('status').some(el => el.textContent?.includes('Offline'))).toBe(true);
+
+  fireEvent.click(document.querySelector('[data-request-owner="trace:5"]')!);
+  expect(screen.queryByText('Loading details…')).toBeNull();
+  expect(screen.getByText(/Connection lost/)).toBeTruthy();
+
+  await act(async () => { await server.connect(); await server.client.attach('A'); });
+  await screen.findByText('"RESUMED_MODEL"');
+
+  const readsBeforeCached = server.requests.filter(r => r.request.method === 'session/traceValueRead').length;
+  fireEvent.click(document.querySelector('[data-request-owner="trace:4"]')!);
+  await screen.findByText('"VERIFIED_MODEL"');
+  expect(server.requests.filter(r => r.request.method === 'session/traceValueRead').length).toBe(readsBeforeCached);
+  expect(readsBeforeSwitch).toBeGreaterThan(0);
+
+  server.client.getSnapshot().views.A.trace!.contentCache!.clear();
+  fireEvent.click(document.querySelector('[data-request-owner="trace:5"]')!);
+  fireEvent.click(document.querySelector('[data-request-owner="trace:4"]')!);
+  await waitFor(() => expect(server.requests.filter(r => r.request.method === 'session/traceValueRead').length).toBeGreaterThan(readsBeforeCached));
+  await screen.findByText('"VERIFIED_MODEL"');
+});
+
+it('does not reset or re-run trace search on streaming appends while query and epoch are unchanged', async () => {
+  const { replaceTrace, refreshTrace } = await import('../src/client/trace');
+  const search = vi.fn(async () => ({ records: [traceRecord(4)], next_cursor: null }));
+  const cut = checkpoint(snapshot('A')).read_cut;
+  let cache = replaceTrace({ read_cut: cut, records: [traceRecord(4)], next_cursor: null });
+  const ui = render(<Trajectory cache={cache} searchTrace={search} loadEarlier={() => {}} onSelect={() => {}} onLoadDetail={() => {}} />);
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search trajectory' }), { target: { value: 'hello' } });
+  await waitFor(() => expect(search).toHaveBeenCalledTimes(1));
+  cache = refreshTrace(cache, { read_cut: { ...cut, revision: '2', through: '2' }, records: [traceRecord(4), traceRecord(5)], next_cursor: null });
+  ui.rerender(<Trajectory cache={cache} searchTrace={search} loadEarlier={() => {}} onSelect={() => {}} onLoadDetail={() => {}} />);
+  await new Promise(resolve => setTimeout(resolve, 250));
+  expect(search).toHaveBeenCalledTimes(1);
 });

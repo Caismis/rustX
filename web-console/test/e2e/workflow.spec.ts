@@ -72,7 +72,7 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     const graphReview = canvas.getByRole('group', { name: /^Agent node review(?:,|$)/ });
     await graphReview.click();
     // Opening and selecting headers reads no original I/O bodies.
-    expect(wire.requests.slice(requestStart).filter(request => request.method === 'conversation/checkpointValueRead')).toHaveLength(0);
+    expect(wire.requests.slice(requestStart).filter(request => request.method === 'session/traceValueRead' || request.method === 'conversation/checkpointValueRead')).toHaveLength(0);
     await canvas.getByRole('tab', { name: 'Input', exact: true }).click();
     await expect(canvas.getByRole('tabpanel')).toContainText('workflow conformance request');
     await canvas.getByRole('tab', { name: 'Output', exact: true }).click();

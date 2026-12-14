@@ -882,24 +882,6 @@
         "hash": "e03506e280f2"
       }
     ],
-    "src/app/trajectory/CompactionInspection.tsx": [
-      {
-        "owner": "CompactionInspection",
-        "hash": "4ec0660c6777"
-      },
-      {
-        "owner": "CompactionInspection",
-        "hash": "4c1ee1eb9c6e"
-      },
-      {
-        "owner": "PhysicalRequests",
-        "hash": "4ec0660c6777"
-      },
-      {
-        "owner": "PhysicalRequests",
-        "hash": "7d424447e6be"
-      }
-    ],
     "src/app/trajectory/TrajectoryInspector.tsx": [
       {
         "owner": "CopyAction",
@@ -924,30 +906,6 @@
       {
         "owner": "TimelineInteraction",
         "hash": "1b1f65f4ba5c"
-      }
-    ],
-    "src/app/trajectory/useTraceContexts.ts": [
-      {
-        "owner": "useTraceContexts",
-        "hash": "b13713c98f68"
-      }
-    ],
-    "src/app/trajectory/useTraceSearch.ts": [
-      {
-        "owner": "useTraceSearch",
-        "hash": "e2ba0ae5722a"
-      }
-    ],
-    "src/app/trajectory/useWorkflowNodeContent.ts": [
-      {
-        "owner": "useWorkflowNodeContent",
-        "hash": "b54a62959d00"
-      }
-    ],
-    "src/app/trajectory/useWorkflowNodes.ts": [
-      {
-        "owner": "useWorkflowNodes",
-        "hash": "750bc81450b3"
       }
     ],
     "src/app/workflows/run-canvas/ConversationRunCanvasHost.tsx": [

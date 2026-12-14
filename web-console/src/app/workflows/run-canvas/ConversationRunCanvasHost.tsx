@@ -455,7 +455,10 @@ export function ConversationRunCanvasHost({
       });
     }
 
-    const cut = resolvedTarget.traceCut ?? historyCut;
+    const cut = resolvedTarget.traceCut
+      ?? historyCut
+      ?? traceCache?.page.read_cut
+      ?? (resolvedTarget.traceRoot ? traceCache?.readCuts?.[resolvedTarget.traceRoot.id] : undefined);
     if (sessionId && cut) {
       return createHistorySnapshotTransport(invoker, {
         sessionId,
@@ -466,7 +469,7 @@ export function ConversationRunCanvasHost({
     }
 
     return null;
-  }, [client, currentScope, attachmentTarget, agentId, liveCheckpointCut, sessionId, historyNodeId, historyCut]);
+  }, [client, currentScope, attachmentTarget, agentId, liveCheckpointCut, sessionId, historyNodeId, historyCut, traceCache]);
 
   const isSourceLiveAttached = Boolean(attachmentTarget) && scopeValidNow;
   const authoritativeLiveRuns = useMemo(() => {

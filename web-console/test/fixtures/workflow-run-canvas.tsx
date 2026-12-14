@@ -267,7 +267,7 @@ server.handlers.set('session/traceLocateWorkflow', request => {
   } };
 });
 
-server.handlers.set('conversation/checkpointPage', request => {
+server.handlers.set('session/tracePage', request => {
   const { domain, offset = 0, limit = 32 } = request.params as { domain: string; offset?: number; limit?: number };
   if (domain !== traceDomain) {
     throw new Error(`Unexpected checkpointPage domain: ${domain}`);
@@ -301,8 +301,8 @@ server.handlers.set('conversation/checkpointPage', request => {
   return { type: 'checkpoint_page' as const, page };
 });
 
-server.handlers.set('conversation/workflowTraceNode', request => {
-  if (request.method !== 'conversation/workflowTraceNode') throw Error('Unexpected node lookup method');
+server.handlers.set('session/workflowTraceNode', request => {
+  if (request.method !== 'session/workflowTraceNode') throw Error('Unexpected node lookup method');
   const { cut: reqCut, instance } = request.params;
   if (JSON.stringify(reqCut) !== JSON.stringify(currentTraceCut)) {
     throw new Error('Stale cut in workflowTraceNode fixture lookup');

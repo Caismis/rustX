@@ -1464,21 +1464,21 @@ describe('WorkflowRunCanvas UI and integration', () => {
       expect(request.params.run_id).toEqual(run);
       return { type: 'trace_workflow_location', location: { record_id: 'trace:1', page: { read_cut: currentCut, records: [root()], updates: [], next_cursor: null } } };
     });
-    server.handlers.set('conversation/checkpointPage', request => {
-      if (request.method !== 'conversation/checkpointPage') throw Error('wrong page method');
+    server.handlers.set('session/tracePage', request => {
+      if (request.method !== 'session/tracePage') throw Error('wrong page method');
       return { type: 'checkpoint_page', page: { domain: request.params.domain, read_cut: request.params.cut, cursor: request.params.cut.revision, total: '2', collections: [], next_offset: null,
         items: [node(1), node(2)].map((visit, index) => ({ offset: String(index), identity: visit.id, value: visit as unknown as Record<string, unknown>, content: [], deferred: false, body_complete: true })),
       } };
     });
-    server.handlers.set('conversation/checkpointValueRead', request => {
-      if (request.method !== 'conversation/checkpointValueRead') throw Error('wrong value method');
+    server.handlers.set('session/traceValueRead', request => {
+      if (request.method !== 'session/traceValueRead') throw Error('wrong value method');
       if (request.params.cut.revision === '1' && request.params.domain === 'journal.9') {
         throw new RpcFailure({ code: -32000, message: 'stale retained cut', data: { kind: 'read_cut_expired' } });
       }
       const bytes = Buffer.from(JSON.stringify(bodies[request.params.domain]));
       return { type: 'checkpoint_value_chunk', chunk: { representation: 'canonical_json_v1', cut: request.params.cut, domain: request.params.domain, item_offset: request.params.item_offset, path: request.params.path, offset: 0, readable_end: bytes.length, bytes_base64: bytes.toString('base64'), next_offset: null } };
     });
-    server.held.add('conversation/checkpointValueRead');
+    server.held.add('session/traceValueRead');
     const liveRun: WorkflowRunView = {
       id: run, workflow_id: 'nested_flow', program_digest: 'sha256:fixture', resource_revision: '1', state: { type: 'settled', outcome: 'completed' },
       instances: [1, 2].map(iteration => makeVisitInstance(run, iteration, 0, { state: { type: 'settled', outcome: 'completed' } })), omitted_instances: 0,
@@ -1503,14 +1503,14 @@ describe('WorkflowRunCanvas UI and integration', () => {
         expect(option).toBeTruthy(); fireEvent.click(option!);
       };
       choose(1);
-      expect(server.requests.filter(item => item.request.method === 'conversation/checkpointValueRead')).toHaveLength(0);
+      expect(server.requests.filter(item => item.request.method === 'session/traceValueRead')).toHaveLength(0);
       fireEvent.click(screen.getByRole('tab', { name: 'Output' }));
-      const oldVisit = await server.waitFor('conversation/checkpointValueRead', 1);
+      const oldVisit = await server.waitFor('session/traceValueRead', 1);
       choose(2);
-      const oldCut = await server.waitFor('conversation/checkpointValueRead', 2);
+      const oldCut = await server.waitFor('session/traceValueRead', 2);
       const flow = screen.getByRole('dialog').querySelector('.react-flow');
       currentCut = nextCut; ui.rerender(surface(nextCut));
-      const currentRead = await server.waitFor('conversation/checkpointValueRead', 3);
+      const currentRead = await server.waitFor('session/traceValueRead', 3);
       await act(async () => { server.reply(currentRead); });
       await waitFor(() => expect(screen.getByRole('tabpanel').textContent).toContain('current payload'));
       await act(async () => { server.reply(oldVisit); server.reply(oldCut); });
@@ -3466,8 +3466,8 @@ describe('WorkflowRunCanvas UI and integration', () => {
       if (!outcome) throw new Error('missing locate outcome');
       return outcome();
     });
-    server.handlers.set('conversation/checkpointPage', request => {
-      if (request.method !== 'conversation/checkpointPage') throw new Error('unexpected method');
+    server.handlers.set('session/tracePage', request => {
+      if (request.method !== 'session/tracePage') throw new Error('unexpected method');
       const isCut11 = request.params.cut.revision === '11';
       const node = isCut11 ? node11 : node10;
       return {
@@ -3483,8 +3483,8 @@ describe('WorkflowRunCanvas UI and integration', () => {
         },
       };
     });
-    server.handlers.set('conversation/checkpointValueRead', request => {
-      if (request.method !== 'conversation/checkpointValueRead') throw new Error('unexpected method');
+    server.handlers.set('session/traceValueRead', request => {
+      if (request.method !== 'session/traceValueRead') throw new Error('unexpected method');
       return {
         type: 'checkpoint_value_chunk' as const,
         chunk: {

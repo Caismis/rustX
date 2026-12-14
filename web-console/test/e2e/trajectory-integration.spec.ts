@@ -38,11 +38,12 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     const bindingB = (await readEffective(remote, attachedB.target)).adopted_binding;
     const trace = async () => (await remote.client.call('session/trace', { target: attachedA.target, limit: 32 }, 'trace')).page;
     const detail = async (record_id: string) => {
-      const {page}=await remote.client.call('session/traceDetail',{target:attachedA.target,record_id},'domain_page');
-      const value=await domainOriginalValue<import('../../../protocol/app-server/v91').TraceDetail>(page,{
-        current:()=>!remote.client.closed,
-        page:async(previous,offset)=>(await remote.client.call('conversation/checkpointPage',{target:attachedA.target,agent_id:null,cut:previous.read_cut,domain:previous.domain,offset,limit:32},'checkpoint_page')).page,
-        value:async(previous,item,offset)=>(await remote.client.call('conversation/checkpointValueRead',{target:attachedA.target,agent_id:null,cut:previous.read_cut,domain:previous.domain,item_offset:Number(item.offset),path:[],offset,max_bytes:65536},'checkpoint_value_chunk')).chunk});
+      const { page } = await remote.client.call('session/traceHistoryDetail', { session_id: attachedA.target.session_id, node_id: null, record_id }, 'session_trace_history_detail');
+      const value = await domainOriginalValue<import('../../../protocol/app-server/v91').TraceDetail>(page, {
+        current: () => !remote.client.closed,
+        page: async (previous, offset) => (await remote.client.call('session/tracePage', { session_id: attachedA.target.session_id, node_id: null, cut: previous.read_cut, domain: previous.domain, offset, limit: 32 }, 'checkpoint_page')).page,
+        value: async (previous, item, offset) => (await remote.client.call('session/traceValueRead', { session_id: attachedA.target.session_id, node_id: null, cut: previous.read_cut, domain: previous.domain, item_offset: Number(item.offset), path: [], offset, max_bytes: 65536 }, 'checkpoint_value_chunk')).chunk,
+      });
       return value.request!;
     };
     await remote.client.call('inbound/queue', { inputId:crypto.randomUUID(), target: attachedA.target, content: [{ type: 'text', text: 'Before automatic commit' }] }, 'inbound_accepted');
@@ -149,7 +150,7 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     await expect(inspector.getByRole('tabpanel')).toContainText('TRACE_NEW_INSTRUCTIONS');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await captureEvidence(page, 'request-configuration-diff-mobile');
-    expect(wire.requests.some(request => request.method === 'session/traceDetail' && request.params.record_id === committed.id)).toBe(false);
+    expect(wire.requests.some(request => (request.method === 'session/traceDetail' || request.method === 'session/traceHistoryDetail') && request.params.record_id === committed.id)).toBe(false);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     expect(browserErrors).toEqual([]);
     passed = true;

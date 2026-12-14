@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef } from 'react';
+import { useReadSnapshot } from '../useReadSnapshot';
 import { isComposedTraceId } from '../../client/trace';
+import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
 import type { TracePage, TraceRecord } from '../../../../protocol/app-server/v91';
 
 export type TraceSearch = (query: string, before: string | null, current: () => boolean) => Promise<TracePage | undefined>;
@@ -9,40 +11,46 @@ interface SearchResult {
   before: string | null;
   loading: boolean;
   error?: string;
+  errorKind?: TraceReadErrorKind;
 }
 
-export function useTraceSearch(search: TraceSearch | undefined, query: string, epoch: number, head: string | undefined) {
-  const [result, setResult] = useState<(SearchResult & { query: string; epoch: number; head?: string })>();
+export function useTraceSearch(search: TraceSearch | undefined, query: string, epoch: number) {
   const reader = useRef<(before: string | null) => void>(undefined);
-  useEffect(() => {
+  const result = useReadSnapshot<SearchResult & { query: string; epoch: number }>((signal, publish) => {
     if (!search || !query) return;
-    let active = true;
     let loading = false;
-    const current = () => active;
-    const publish = (update: (previous: SearchResult) => SearchResult) => {
-      setResult(previous => ({ ...update(previous?.query === query && previous.epoch === epoch && previous.head === head
-        ? previous : { records: [], before: null, loading: false }), query, epoch, head }));
+    let state: SearchResult = { records: [], before: null, loading: false };
+    const current = () => !signal.aborted;
+    const emit = (next: SearchResult) => {
+      state = next;
+      if (current()) publish({ ...next, query, epoch });
     };
     const load = (before: string | null) => {
       if (!current() || loading) return;
       loading = true;
-      publish(previous => ({ ...previous, loading: true, error: undefined }));
+      emit({ ...state, loading: true, error: undefined, errorKind: undefined });
       void search(query, before, current).then(page => {
         if (!current()) return;
-        publish(previous => page ? {
-          records: before ? [...page.records, ...previous.records] : page.records,
+        emit(page ? {
+          records: before ? [...page.records, ...state.records] : page.records,
           before: page.next_cursor ?? null,
           loading: false,
-        } : { ...previous, loading: false });
+        } : { ...state, loading: false });
       }).catch(error => {
-        if (current()) publish(previous => ({ ...previous, loading: false, error: String(error) }));
+        if (current() && !isReplacedScopeError(error)) {
+          emit({ ...state, loading: false, error: rawTraceErrorDetail(error), errorKind: classifyTraceError(error) });
+        }
       }).finally(() => { loading = false; });
     };
     reader.current = load;
     const timer = window.setTimeout(() => load(null), 180);
-    return () => { active = false; reader.current = undefined; window.clearTimeout(timer); };
-  }, [search, query, epoch, head]);
-  const visible = search && result?.query === query && result.epoch === epoch && result.head === head ? result : undefined;
+    signal.addEventListener('abort', () => {
+      if (reader.current === load) reader.current = undefined;
+      window.clearTimeout(timer);
+    }, { once: true });
+  }, [search, query, epoch], Boolean(search && query));
+
+  const visible = search && result?.query === query && result.epoch === epoch ? result : undefined;
   return { result: visible, earlier: () => { if (visible?.before) reader.current?.(visible.before); } };
 }
 

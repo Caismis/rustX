@@ -32,14 +32,18 @@ it.each(['root', 'child'] as const)('%s inspector stays mounted across live upda
   };
   let native = make('ORIGINAL_MODEL');
   const sources = new Map([[native.page.read_cut.revision, native]]);
-  const detailMethod = kind === 'root' ? 'session/traceDetail' : 'agent/traceDetail';
-  server.handlers.set(detailMethod, () => ({ type: 'domain_page', page: native.page }));
-  server.handlers.set('conversation/checkpointPage', request => {
-    if (request.method !== 'conversation/checkpointPage') throw Error('page');
+  const detailMethod = kind === 'root' ? 'session/traceHistoryDetail' : 'agent/traceDetail';
+  const pageMethod = kind === 'root' ? 'session/tracePage' : 'conversation/checkpointPage';
+  const valueMethod = kind === 'root' ? 'session/traceValueRead' : 'conversation/checkpointValueRead';
+  server.handlers.set(detailMethod, () => kind === 'root'
+    ? { type: 'session_trace_history_detail', conversation_id: base.conversation_id, page: native.page }
+    : { type: 'domain_page', page: native.page });
+  server.handlers.set(pageMethod, request => {
+    if (request.method !== pageMethod) throw Error('page');
     return { type: 'checkpoint_page', page: sources.get(request.params.cut.revision)!.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
   });
-  server.handlers.set('conversation/checkpointValueRead', request => {
-    if (request.method !== 'conversation/checkpointValueRead') throw Error('value');
+  server.handlers.set(valueMethod, request => {
+    if (request.method !== valueMethod) throw Error('value');
     return { type: 'checkpoint_value_chunk', chunk: sources.get(request.params.cut.revision)!.original.value(request.params.cut, request.params, request.params.offset, () => true) };
   });
   server.snapshots.set('A', { ...snapshot(), trace: { records: [record], next_cursor: null } });
@@ -92,14 +96,14 @@ it.each(['root', 'child'] as const)('%s inspector stays mounted across live upda
     await act(pulse);
   }
   expect(count()).toBe(2);
-  const valuesBefore = server.requests.filter(row => row.request.method === 'conversation/checkpointValueRead').length;
-  server.held.add('conversation/checkpointValueRead');
+  const valuesBefore = server.requests.filter(row => row.request.method === valueMethod).length;
+  server.held.add(valueMethod);
   await act(async () => server.reply(pending));
-  const value = await server.waitFor('conversation/checkpointValueRead', valuesBefore + 1);
+  const value = await server.waitFor(valueMethod, valuesBefore + 1);
   expect(screen.getByText('"ORIGINAL_MODEL"')).toBeTruthy();
   expect(screen.queryByRole('status')).toBeNull();
   expect(screen.getByRole('tree')).toBe(tree);
-  server.held.delete('conversation/checkpointValueRead');
+  server.held.delete(valueMethod);
   await act(async () => server.reply(value));
   await screen.findByText('"UPDATED_MODEL"');
   expect(screen.queryByText('"ORIGINAL_MODEL"')).toBeNull();

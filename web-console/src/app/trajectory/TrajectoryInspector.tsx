@@ -2,7 +2,9 @@ import { modelToolCall } from '../../../../protocol/app-server/model-tool-call';
 import { CODE_MODE_TOOL_ID, codeModeDomain } from '../../../../protocol/app-server/code-mode';
 import { CodeModeChildren, useCodeModeRun } from '../agent/CodeModeChildren';
 import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
-import { isComposedTraceId, originalTraceId, traceInspectionHead } from '../../client/trace';
+import { isComposedTraceId, originalTraceId, traceInspectionHead, type TraceImmutableCache } from '../../client/trace';
+import type { TraceReadErrorKind } from '../../client/trace-errors';
+import { TraceErrorNotice } from './TraceErrorNotice';
 import {traceRequestAccepts,sameTraceStep,traceOccurrenceKey,traceFieldKey} from '../../../../protocol/app-server/trace-identity';
 import type { TraceDisplayBlock } from '../../client/trace-content';
 import { completeTools } from '../../client/request-system';
@@ -124,16 +126,19 @@ function NoPayload({ children }: { children: ReactNode }) {
   return <p className={trajectoryCss.noPayload}>{children}</p>;
 }
 
-/** Detail-backed content waits for its read, or names a failed one. */
-function DetailPending({ error, deferred }: { error: string | undefined; deferred?:boolean }) {
+function DetailPending({ error, errorKind, deferred, offline, onRetry }: { error: string | undefined; errorKind?: TraceReadErrorKind; deferred?: boolean; offline?: boolean; onRetry?: () => void }) {
   const tx = useTranslation();
-  return error
-    ? <p role="alert" className={`${trajectoryCss.noPayload} ${trajectoryCss.error}`}>{error}</p>
-    : <p role="status" className={trajectoryCss.noPayload}>{tx(deferred?'common:activity.loading':'trajectory:details.loading')}</p>;
+  if (error) {
+    return <TraceErrorNotice error={error} errorKind={errorKind} onRetry={onRetry} />;
+  }
+  if (offline) {
+    return <TraceErrorNotice error={undefined} errorKind="offline" onRetry={onRetry} />;
+  }
+  return <p role="status" className={trajectoryCss.noPayload}>{tx(deferred ? 'common:activity.loading' : 'trajectory:details.loading')}</p>;
 }
 
 /** Keep the selected visit available while its reader is pending or failed. */
-export function WorkflowNodeReadInspector({ node, error, onRetry, onClose }: { node: WorkflowNodeInstance; error?: string; onRetry: () => void; onClose: () => void }) {
+export function WorkflowNodeReadInspector({ node, error, errorKind, onRetry, onClose }: { node: WorkflowNodeInstance; error?: string; errorKind?: TraceReadErrorKind; onRetry: () => void; onClose: () => void }) {
   const tx = useTranslation();
   return <>
     <div className={trajectoryCss.detailsHeader}>
@@ -144,8 +149,7 @@ export function WorkflowNodeReadInspector({ node, error, onRetry, onClose }: { n
       <button type="button" className={trajectoryCss.close} aria-label={tx('trajectory:details.close')} onClick={onClose}><span aria-hidden="true">×</span></button>
     </div>
     {error ? <div className={trajectoryCss.detailBody}>
-      <DetailPending error={error} />
-      <Button variant="ghost" onClick={onRetry}>{tx('interactions:interactions.retry-details')}</Button>
+      <DetailPending error={error} errorKind={errorKind} onRetry={onRetry} />
     </div> : <div className={trajectoryCss.detailBody} role="status" aria-busy="true" aria-label={tx('trajectory:details.loading')} />}
   </>;
 }
@@ -608,8 +612,14 @@ export interface TrajectoryInspectorProps {
   loading?: boolean | undefined;
   stale?: boolean;
   error?: string | undefined;
+  errorKind?: TraceReadErrorKind | undefined;
+  offline?: boolean | undefined;
+  contentCache?: TraceImmutableCache | undefined;
+  conversationId?: string | undefined;
   /** Request the heavy detail of this record; the owner fences the reply. */
   onLoadDetail: (id: string) => void;
+  /** Force-invalidate stale headers/cuts and reload this record's detail. */
+  onRetryDetail?: (id: string) => void;
   onLoadEarlier?:()=>void;
   onClose: () => void;
   /** Turn and group labels of the selected record in the loaded ledger. */
@@ -636,7 +646,7 @@ export interface TrajectoryInspectorProps {
  * @param props - the selected item, its fetched detail and navigation.
  * @returns the details panel contents.
  */
-export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailReader,item, partial, firstOutput, liveToolResult, facet, onFacet, detail, loading,stale,error,onLoadDetail,onLoadEarlier, onClose, location, records, executions, requestNumbers, completeHistory, onOpen, onOpenWorkflowCanvas, messageHistory, turnLabel, onFocusTurn }: TrajectoryInspectorProps) {
+export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailReader,item, partial, firstOutput, liveToolResult, facet, onFacet, detail, loading,stale,error,errorKind,offline,contentCache,conversationId,onLoadDetail,onRetryDetail,onLoadEarlier, onClose, location, records, executions, requestNumbers, completeHistory, onOpen, onOpenWorkflowCanvas, messageHistory, turnLabel, onFocusTurn }: TrajectoryInspectorProps) {
   const tx = useTranslation();
   const inspection=detailPage?traceInspectionHead(detailPage,originalTraceId(item.record.id)):undefined;
   const messagesHead=inspection?.content.type==='messages'?inspection.content.page:undefined;
@@ -644,6 +654,7 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
   // The selected durable content head never replaces the outer live lifecycle.
   const sourceRecord=inspection?.record??record;
   const hasInputReader = facet === 'request-input' && inputCut != null && inputReader != null;
+  const retryDetail = useCallback(() => { (onRetryDetail ?? onLoadDetail)(record.id); }, [onRetryDetail, onLoadDetail, record.id]);
   useEffect(() => {
     if (item.type !== 'WorkflowNode' && record.has_detail && (stale || !detail && !detailPage) && !loading && !error) onLoadDetail(record.id);
   }, [item.type, record.id, record.has_detail, detail, detailPage,loading, stale, error, onLoadDetail]);
@@ -655,15 +666,15 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
   const nodeBody = (field: 'input' | 'output', preview = false) => {
     if (!workflowNode) return null;
     if (!workflowNode[field]) return <NoPayload>{tx(workflowNode[`${field}_omitted`] ? 'trajectory:workflow.body-omitted' : field === 'input' ? 'trajectory:workflow.input-not-recorded' : 'trajectory:workflow.output-not-recorded')}</NoPayload>;
-    if (nodeContent?.error) return <DetailPending error={nodeContent.error}/>;
-    if (!nodeContent?.values) return <DetailPending error={undefined}/>;
+    if (nodeContent?.error) return <DetailPending error={nodeContent.error} errorKind={nodeContent.errorKind} offline={offline} onRetry={nodeContent.retry}/>;
+    if (!nodeContent?.values) return <DetailPending error={undefined} offline={offline} onRetry={nodeContent.retry}/>;
     return <Json value={nodeContent.values[field]} label={tx(field === 'input' ? 'trajectory:tab.payload' : 'trajectory:tab.result')} preview={preview}/>;
   };
   const predecessor=record.request?.predecessor;
   const previous=!isComposedTraceId(record.id)&&predecessor?.availability==='available'?records.find(row=>row.request&&(predecessor.request_id!=null?row.request.request_id===predecessor.request_id:predecessor.request_id_source!=null&&row.request.request_id_source!=null&&traceFieldKey(predecessor.request_id_source)===traceFieldKey(row.request.request_id_source))):undefined;
   const previousSequence=previous&&!isComposedTraceId(previous.id)&&/^trace:(0|[1-9][0-9]*)$/.exec(previous.id)?.[1];
   const previousDomain=previousSequence?`trace.records.${previousSequence}.detail.request.effective_system_prompt`:undefined;
-  const native = useTraceContent(detailPage, detailReader, inspection, item, active, previousDomain);
+  const native = useTraceContent(detailPage, detailReader, inspection, item, active, previousDomain, contentCache, conversationId);
   const resolved = native?.content;
   // Grouped inputs use their own canonical positions inside the inspector.
   const adoptedVersions = messageHistory && item.type === 'RecordRow' && record.kind === 'user'
@@ -715,10 +726,18 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
   const programOccurrence = record.tool?.tool_id === CODE_MODE_TOOL_ID ? record.tool.occurrence : undefined;
   const programDomain = programOccurrence && codeModeDomain(programOccurrence);
   const [programOpen, setProgramOpen] = useState(false);
-  const programRun = useCodeModeRun({ identity: JSON.stringify([detailReader?.scope, record.id]), revision: detailPage?.read_cut.revision,
-    children: programOpen, read: programDomain && detailPage && detailReader
+  const programRun = useCodeModeRun({
+    identity: JSON.stringify([detailReader?.scope, record.id]),
+    revision: detailPage?.read_cut.revision,
+    children: programOpen,
+    cut: detailPage?.read_cut,
+    domain: programDomain ?? undefined,
+    reader: detailReader,
+    onRetryDetail: retryDetail,
+    read: programDomain && detailPage && detailReader
       ? { page: (offset, limit, owns) => detailReader.page(detailPage.read_cut, programDomain, offset, owns, limit),
-        value: (...args) => detailReader.value(...args) } : undefined });
+        value: (...args) => detailReader.value(...args) } : undefined,
+  });
   const usage = usageOf(item.type === 'RequestBoundary' ? record : ownRequest);
   const cumulative = (() => {
     if (!completeHistory) return undefined;
@@ -746,17 +765,18 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
   } : undefined);
   const pending = record.has_detail && !detail && !resolved;
   const detailError = native?.error ?? error;
+  const detailErrorKind = native?.error ? native.errorKind : errorKind;
   const toolResult = (preview = false) => pending
-    ? <><DetailPending error={detailError} />
+    ? <><DetailPending error={detailError} errorKind={detailErrorKind} offline={offline} onRetry={retryDetail} />
       {(record.tool?.tool_id !== READ_TOOL || !record.attachments.some(artifact => artifact.image) || detailError) && <Attachments artifacts={record.attachments} preview={preview} />}
     </>
     : <ToolResult record={record} detail={toolDetail} preview={preview} />;
   const schema = (preview = false) => inspection?.content.type === 'tool' && inspection.content.definition.type !== 'available'
     ? <NoPayload>{tx(inspection.content.definition.type === 'absent' ? 'trajectory:record.schema-absent' : 'trajectory:record.schema-unavailable')}</NoPayload>
-    : pending ? <DetailPending error={detailError} /> : <Schema definition={toolDetail?.definition} preview={preview} />;
+    : pending ? <DetailPending error={detailError} errorKind={detailErrorKind} offline={offline} onRetry={retryDetail} /> : <Schema definition={toolDetail?.definition} preview={preview} />;
   const requestNumber = requestNumbers.get(record.id);
   const content = (rendered: boolean, preview = false) => pending && (!fallback || !!detailError) && !blocks
-    ? <DetailPending error={detailError} />
+    ? <DetailPending error={detailError} errorKind={detailErrorKind} offline={offline} onRetry={retryDetail} />
     : <>{record.kind === 'compaction' && !blocks && record.preview?.truncated && <p>{tx('agent:context.summary-truncated')}</p>}<MessageContent blocks={blocks} fallback={fallback} artifacts={artifacts} rendered={rendered} preview={preview} thinkingExpanded={thinkingExpanded} onThinkingExpanded={setThinkingExpanded} onOpenCall={partial || record.kind === 'compaction' || item.type === 'ContextRow' || item.type === 'RequestBoundary' ? undefined : openCall} /></>;
   const tabLabel = (tab: TrajectoryFacet) => tab === 'input' && program ? tx('trajectory:code.source') : tab === 'raw' && record.kind === 'compaction' ? tx('trajectory:tab.raw-output') : tx(TAB_LABEL[tab]);
   const sectionLabel = isBetweenTurnsItem(item) ? tx('trajectory:section.between-turns') : location?.turn;
@@ -778,7 +798,7 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
 
   const overview = () => {
     if (record.kind === 'hook') {
-      if (inspection?.content.type !== 'hook') return <DetailPending error={detailError} />;
+      if (inspection?.content.type !== 'hook') return <DetailPending error={detailError} errorKind={detailErrorKind} offline={offline} onRetry={retryDetail} />;
       const { run, outcome, disposition } = inspection.content;
       return <><dl className={trajectoryCss.overview}>
         <div><dt>{tx('resources:hooks.id')}</dt><dd>{run.scoped_rule_id}</dd></div>
@@ -789,7 +809,7 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
       </dl>{inspection.record.fields.filter(field => field.field.startsWith('hook_') && field.field !== 'hook_outcome').map(field =>
         <section key={traceFieldKey(field)} className={trajectoryCss.overviewSections}>
           <h4>{tx(`trajectory:evidence.${field.field as 'hook_input' | 'hook_stdout' | 'hook_stderr' | 'hook_mcp_arguments' | 'hook_mcp_reply'}`)}</h4>
-          <TraceFields fields={[field]} cut={detailPage?.read_cut} reader={detailReader} owned={() => !stale}/>
+          <TraceFields fields={[field]} cut={detailPage?.read_cut} reader={detailReader} owned={() => !stale} onRetry={retryDetail}/>
         </section>)}</>;
     }
     if (item.type === 'RequestBoundary') {
@@ -807,7 +827,7 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
         </dl>
         <div className={trajectoryCss.overviewSections}>
           <OverviewSection label={tx('trajectory:tab.options')} onOpen={() => onFacet('options')}>
-            {options ? <Json value={options} label={tx('trajectory:options.json')} preview /> : pending ? <DetailPending error={detailError} /> : <NoPayload>{tx('trajectory:options.not-recorded')}</NoPayload>}
+            {options ? <Json value={options} label={tx('trajectory:options.json')} preview /> : pending ? <DetailPending error={detailError} errorKind={detailErrorKind} offline={offline} onRetry={retryDetail} /> : <NoPayload>{tx('trajectory:options.not-recorded')}</NoPayload>}
           </OverviewSection>
           <OverviewSection label={tx('trajectory:tab.usage')} onOpen={() => onFacet('usage')}><UsageRows usage={usage} /></OverviewSection>
           <OverviewSection label={tx('trajectory:tab.timing')} onOpen={() => onFacet('timing')}><RequestTiming request={record} firstOutput={firstOutput} /></OverviewSection>
@@ -836,8 +856,8 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
         </dl>
         {inspection?.content.type === 'compaction' && detailPage && detailReader
           ? <CompactionInspection initial={inspection.content.page} checkpoint={inspection.content.checkpoint}
-            cut={detailPage.read_cut} reader={detailReader} accepted={inspection.record.compaction?.status?.accepted_fragments}/>
-          : record.compaction?.outcome === 'committed' && record.preview ? content(true) : <DetailPending error={detailError}/>}
+            cut={detailPage.read_cut} reader={detailReader} accepted={inspection.record.compaction?.status?.accepted_fragments} onRetryDetail={retryDetail}/>
+          : record.compaction?.outcome === 'committed' && record.preview ? content(true) : <DetailPending error={detailError} errorKind={detailErrorKind} offline={offline} onRetry={retryDetail}/>}
       </>;
     }
     const markdown = record.kind !== 'tool';
@@ -866,7 +886,7 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
             ? <>
               {program
                 ? <ProgramInput source={program.text.text} language={program.language ?? undefined} args={toolDetail?.arguments} onOpen={() => onFacet('input')} />
-                : <OverviewSection label={tx('trajectory:tab.payload')} onOpen={() => onFacet('input')}>{pending ? <DetailPending error={detailError} /> : <ToolPayload value={toolDetail?.arguments} preview />}</OverviewSection>}
+                : <OverviewSection label={tx('trajectory:tab.payload')} onOpen={() => onFacet('input')}>{pending ? <DetailPending error={detailError} errorKind={detailErrorKind} offline={offline} onRetry={retryDetail} /> : <ToolPayload value={toolDetail?.arguments} preview />}</OverviewSection>}
               {programDomain && <details open={programOpen} onToggle={event => setProgramOpen(event.currentTarget.open)}>
                 <summary>{tx('tools:code-mode.title')}{programRun.value && ` · ${tx('tools:code-mode.count', { count: programRun.value.total })}`}</summary>
                 {programOpen && <CodeModeChildren run={programRun}/>}
@@ -887,7 +907,7 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
       if (active === 'input') return nodeBody('input');
       if (active === 'output') return nodeBody('output');
       if (active === 'schema') return !nodeContent?.values
-        ? <DetailPending error={nodeContent?.error}/>
+        ? <DetailPending error={nodeContent?.error} errorKind={nodeContent?.errorKind} offline={offline} onRetry={nodeContent?.retry}/>
         : <Schema definition={nodeContent.values.definition as TraceToolDefinition}/>;
       if (active === 'timing') return <RecordTiming record={{ ...record, timing: workflowNode.timing }}/>;
       return <><dl className={trajectoryCss.overview}>
@@ -900,23 +920,23 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
       </div></>;
     }
     switch (active) {
-      case 'request-input': return <RequestInput record={record} cut={hasInputReader ? inputCut : detailPage?.read_cut} reader={hasInputReader ? inputReader : detailReader} inline={requestDetail} error={error} retry={() => onLoadDetail(record.id)} />;
+      case 'request-input': return <RequestInput record={record} cut={hasInputReader ? inputCut : detailPage?.read_cut} reader={hasInputReader ? inputReader : detailReader} inline={requestDetail} error={error} errorKind={errorKind} offline={offline} retry={retryDetail} />;
       case 'overview': return overview();
       case 'system-prompt': {
         const prompt = resolved?.request?.effective_system_prompt ?? requestDetail?.effective_system_prompt;
-        if (!prompt) return <DetailPending error={detailError} />;
+        if (!prompt) return <DetailPending error={detailError} errorKind={detailErrorKind} offline={offline} onRetry={retryDetail} />;
         return prompt.text === '' ? <NoPayload>{tx('trajectory:record.system-prompt-missing')}</NoPayload>
           : <div className={`${trajectoryCss.markdownPayload} ${trajectoryCss.systemPrompt}`}><MarkdownText text={prompt.text} /></div>;
       }
       case 'tools': {
         const tools = resolved?.request?.tools ?? requestDetail?.tools;
-        return tools ? <ToolCatalog tools={tools} /> : <DetailPending error={detailError} />;
+        return tools ? <ToolCatalog tools={tools} /> : <DetailPending error={detailError} errorKind={detailErrorKind} offline={offline} onRetry={retryDetail} />;
       }
       case 'diff': {
         if (!detailReader && !requestDetail && predecessor?.availability === 'available' && !previousDomain) return <p role="status" className={trajectoryCss.noPayload}>{tx('trajectory:field.previous-not-loaded')}{onLoadEarlier && <Button variant="ghost" onClick={onLoadEarlier}>{tx('trajectory:history.load-earlier')}</Button>}</p>;
         const current = resolved?.request?.effective_system_prompt ?? requestDetail?.effective_system_prompt;
         return current ? <SystemPromptDiff promptChanged={record.request?.system_prompt.state === 'changed'} toolsChanged={record.request?.tool_catalog === 'changed'} tools={resolved?.request?.tools ?? requestDetail?.tools} previousTools={resolved?.request?.previous_tools} detail={{ predecessor: requestDetail?.predecessor ?? record.request?.predecessor ?? { availability: 'not_applicable' }, effective_system_prompt: current, previous_system_prompt: resolved?.request?.previous_system_prompt ?? requestDetail?.previous_system_prompt }} />
-          : <DetailPending error={detailError} />;
+          : <DetailPending error={detailError} errorKind={detailErrorKind} offline={offline} onRetry={retryDetail} />;
       }
       case 'rendered': return content(true);
       case 'raw': return liveToolResult != null ? <Json value={liveToolResult} label={tx('trajectory:tab.raw')} />
@@ -926,11 +946,11 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
         : content(false);
       case 'source': return <MessageSource source={source} />;
       case 'input':
-        if (pending) return <DetailPending error={detailError} />;
+        if (pending) return <DetailPending error={detailError} errorKind={detailErrorKind} offline={offline} onRetry={retryDetail} />;
         return program ? <ProgramInput source={program.text.text} language={program.language ?? undefined} args={toolDetail?.arguments} /> : <ToolPayload value={toolDetail?.arguments} />;
       case 'output': return toolResult();
       case 'schema': return schema();
-      case 'options': return options ? <Json value={options} label={tx('trajectory:options.json')} /> : pending ? <DetailPending error={detailError} /> : <NoPayload>{tx('trajectory:options.not-recorded')}</NoPayload>;
+      case 'options': return options ? <Json value={options} label={tx('trajectory:options.json')} /> : pending ? <DetailPending error={detailError} errorKind={detailErrorKind} offline={offline} onRetry={retryDetail} /> : <NoPayload>{tx('trajectory:options.not-recorded')}</NoPayload>;
       case 'usage': return <div className={trajectoryCss.usagePanel}>
         <section className={trajectoryCss.usageGroup}><h4 className={trajectoryCss.usageHeading}>{tx('trajectory:usage.this-request')}</h4><UsageRows usage={usage} /></section>
         <section className={trajectoryCss.usageGroup}><h4 className={trajectoryCss.usageHeading}>{tx('trajectory:usage.session-cumulative')}</h4><UsageRows usage={cumulative} /></section>
@@ -952,15 +972,16 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
       </button>)}
     </div>
     <div id="trajectory-detail-panel" className={panelClass} role="tabpanel" aria-labelledby={`trajectory-detail-${active}`}>
-      {detailError && !pending && <DetailPending error={detailError}/>}
+      {detailError && !pending && <DetailPending error={detailError} errorKind={detailErrorKind} offline={offline} onRetry={retryDetail}/>}
+      {offline && !detailError && !pending && <p role="status" className={trajectoryCss.noPayload}>{tx('trajectory:state.offline-retained')}</p>}
       {adoptedVersions.length > 0 && <ul className={trajectoryCss.adoptedVersions}>{adoptedVersions}</ul>}
-      {native?.view?.originals.map((source, index) => <OriginalViewer key={index} source={source} owned={() => !stale}/>)}
+      {native?.view?.originals.map((source, index) => <OriginalViewer key={index} source={source} owned={() => !stale} onRetry={retryDetail}/>)}
       {native?.pages.map(({domain, offset, total, next}) => <div key={domain}>
         {offset > 0 && <Button variant="ghost" disabled={native.refreshing} onClick={() => native.navigate({domain, total, offset: 0})}>↤</Button>}
         {domain} · {offset} / {total}
         {next !== undefined && <Button variant="ghost" disabled={native.refreshing} onClick={() => native.navigate({domain, total, offset: next})}>{tx('trajectory:input.more')}</Button>}
       </div>)}
-      {native?.original ? <OriginalViewer source={native.original} owned={() => !stale}/> : body()}
+      {native?.original ? <OriginalViewer source={native.original} owned={() => !stale} onRetry={retryDetail}/> : body()}
     </div>
   </>;
 }
