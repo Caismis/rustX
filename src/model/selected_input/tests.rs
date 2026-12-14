@@ -158,7 +158,6 @@ fn assert_flat(
     if let Some(digest) = selected.semantic_digest() {
         assert_eq!(digest, flat_semantic(flat));
     }
-    selected.validate_budget().unwrap();
     let mut request = crate::scripted_suites::common::simple_request(
         crate::model::ModelProtocol::OpenAiChatCompletions,
         "test",
@@ -328,7 +327,6 @@ fn certify(selected: &mut SelectedInputManifest) {
 
 fn seed_certificates(node: &InputNode) {
     node.digest.set([7; 32]).unwrap();
-    assert_eq!(*node.budget.get_or_init(|| Ok(0)), Ok(0));
     if let InputNodeKind::Branch { left, right } = &node.kind {
         seed_certificates(left);
         seed_certificates(right);
@@ -337,7 +335,6 @@ fn seed_certificates(node: &InputNode) {
 
 fn assert_changed_path_uncertified(node: &InputNode, index: usize) {
     assert!(node.digest.get().is_none());
-    assert!(node.budget.get().is_none());
     assert!(node.actual.is_none());
     if let InputNodeKind::Branch { left, right } = &node.kind {
         if index < left.count {
@@ -402,7 +399,7 @@ fn empty_snapshot(request: &crate::model::ModelRequest) -> crate::model::Request
 }
 
 #[test]
-fn cold_freeze_rejects_overbudget_before_constructing_cloning_or_hashing_input() {
+fn cold_freeze_preserves_selected_content_across_the_former_encoded_limit() {
     let scope = ConversationId::generate();
     let mut request = crate::scripted_suites::common::simple_request(
         crate::model::ModelProtocol::OpenAiChatCompletions,
@@ -410,7 +407,6 @@ fn cold_freeze_rejects_overbudget_before_constructing_cloning_or_hashing_input()
         "original",
     );
     let mut snapshot = empty_snapshot(&request);
-    let before = snapshot.clone();
     let source = request.messages[0].as_canonical().unwrap();
     let derived = DerivedModelMessage {
         message: ProjectedMessage::User {
@@ -426,17 +422,9 @@ fn cold_freeze_rejects_overbudget_before_constructing_cloning_or_hashing_input()
         transformations: vec![SemanticTransformation::UploadRendering],
     };
     request.messages = vec![ModelInputMessage::Derived(derived)].into();
-    take_node_work();
-    take_hash_work();
-    assert!(
-        snapshot
-            .freeze_input(&scope, &request)
-            .unwrap_err()
-            .contains("byte budget")
-    );
-    assert_eq!(take_node_work(), (0, 0, 0, 0));
-    assert_eq!(take_hash_work(), (0, 0));
-    assert_eq!(snapshot, before);
+    snapshot.freeze_input(&scope, &request).unwrap();
+    let rebuilt = snapshot.reconstruct_with(|_| unreachable!()).unwrap();
+    assert_eq!(rebuilt.messages, request.messages);
     request.messages = (0..8193).map(user).collect::<Vec<_>>().into();
     snapshot.freeze_input(&scope, &request).unwrap();
     assert_eq!(snapshot.input.len(), 8193);

@@ -7941,6 +7941,11 @@ completion or receipt insert. Parent-only provenance remains valid and prior mat
 receipts retain their existing recovery ordering. Request-only synthetic input is
 outside this historical rule.
 
+The compiler checks every summary dependency before it substitutes a scoped
+checkpoint reference in the selected input. Selection and request freezing have
+no cumulative 8 MiB quota on serialized Derived messages. Model input policy,
+image budgets and physical storage limits still apply.
+
 Default Summary planning renders history once. Exact monotone whole-request prices
 from `DefaultTokenEstimator` support complete binary interval selection without
 per-message rounded token sums: deleting a prefix with fixed core inputs cannot

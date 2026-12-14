@@ -228,6 +228,7 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
     let scope = &candidate.read_cut.conversation_id;
     let mut messages = SelectedInputManifest::from_messages(scope, std::iter::empty()).messages();
     let mut call_owners = BTreeMap::new();
+    let fingerprint = std::cell::OnceCell::new();
     for (index, item) in candidate.items.iter().enumerate() {
         let message = match &item.message {
             CheckpointMessage::Original(reference) => {
@@ -277,7 +278,29 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
                 if let Some(replay) = replay {
                     replay.validate()?;
                 }
-                ModelInputMessage::Derived(derived.as_ref().clone())
+                let selected = if matches!(
+                    &derived.message,
+                    ProjectedMessage::User {
+                        kind: crate::model::projected::ProjectedUserKind::CompactionContext,
+                        ..
+                    }
+                ) {
+                    DerivedModelMessage {
+                        message: derived.message.clone(),
+                        transformations: derived.transformations.clone(),
+                        sources: Vec::new(),
+                        checkpoint_sources: vec![crate::model::projected::CheckpointSourceRef {
+                            conversation_id: scope.clone(),
+                            checkpoint_id: candidate.checkpoint_id.clone(),
+                            content_digest: fingerprint
+                                .get_or_init(|| candidate.fingerprint())
+                                .clone(),
+                        }],
+                    }
+                } else {
+                    derived.as_ref().clone()
+                };
+                ModelInputMessage::Derived(selected)
             }
         };
         for source in &item.call_sources {
@@ -961,6 +984,52 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn summary_freezes_the_verified_checkpoint_instead_of_copying_its_proof() {
+        let user = MessageBlock::User(UserMessageBlock {
+            id: MessageId::new("source"),
+            content: vec![],
+            source: UserSource::Human,
+            kind: InboundKind::Message,
+            timestamp: None,
+        });
+        let mut item = derived_item(&user);
+        let CheckpointMessage::Derived(body) = &mut item.message else {
+            unreachable!()
+        };
+        body.message = ProjectedMessage::User {
+            source: UserSource::Runtime,
+            kind: crate::model::projected::ProjectedUserKind::CompactionContext,
+            content: vec![UserContentBlock::Text(TextBlock {
+                text: "short".into(),
+            })],
+            timestamp: None,
+        };
+        body.sources.resize(50_000, body.sources[0].clone());
+        let mut checkpoint = candidate(vec![item]);
+        let (bytes, digest) = checkpoint.encoded_identity();
+        assert!(bytes > 8 * 1024 * 1024);
+        let compiled = compile(&checkpoint, std::slice::from_ref(&user)).unwrap();
+        let manifest = compiled.messages.into_manifest();
+        assert!(serde_json::to_vec(&manifest).unwrap().len() < 1024);
+        let Some(crate::model::projected::FrozenModelInput::Derived(summary)) = manifest.get(0)
+        else {
+            unreachable!()
+        };
+        assert!(summary.sources.is_empty());
+        assert_eq!(summary.checkpoint_sources.len(), 1);
+        assert_eq!(
+            summary.checkpoint_sources[0].checkpoint_id,
+            checkpoint.checkpoint_id
+        );
+        assert_eq!(summary.checkpoint_sources[0].content_digest, digest);
+        let CheckpointMessage::Derived(body) = &mut checkpoint.items[0].message else {
+            unreachable!()
+        };
+        body.sources.last_mut().unwrap().content_digest.clear();
+        assert!(compile(&checkpoint, &[user]).is_err());
+    }
+
     #[test]
     fn historical_derived_requires_a_real_source_even_with_summary_label() {
         let user = MessageBlock::User(UserMessageBlock {

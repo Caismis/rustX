@@ -141,37 +141,6 @@ impl From<ConversationError> for RequestReconstructionError {
     }
 }
 
-pub const MAX_FROZEN_DERIVED_BYTES: usize = 8 * 1024 * 1024;
-
-/// Counts serializer output without allocating a serialized copy of a body.
-struct InputByteBudget {
-    remaining: usize,
-}
-impl std::io::Write for InputByteBudget {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.remaining = self
-            .remaining
-            .checked_sub(bytes.len())
-            .ok_or_else(|| std::io::Error::other("frozen Derived input exceeds byte budget"))?;
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn validate_frozen_budget(request: &ModelRequest) -> Result<(), String> {
-    let mut bytes = InputByteBudget {
-        remaining: MAX_FROZEN_DERIVED_BYTES,
-    };
-    for message in &request.messages {
-        if let ModelInputMessage::Derived(derived) = message {
-            serde_json::to_writer(&mut bytes, derived)
-                .map_err(|_| "frozen Derived input exceeds byte budget")?;
-        }
-    }
-    Ok(())
-}
 #[derive(Default)]
 struct SnapshotInput {
     manifest: rustx_types::model::selected_input::SelectedInputManifest,
@@ -193,7 +162,6 @@ impl SnapshotInput {
             return Err("native selected input count disagrees with request".into());
         }
         request.continuation_boundary()?;
-        selected.validate_budget()?;
         rustx_types::model::images::validate_request_images(request)?;
         Ok(Self {
             manifest: selected.clone(),
@@ -385,14 +353,12 @@ impl RequestSnapshot {
 
     /// Freeze the final provider-neutral request, after all semantic transformations.
     /// # Errors
-    /// Rejects cumulative Derived byte and image budget violations
-    /// before cloning retained bodies.
+    /// Rejects invalid continuation boundaries and image bindings.
     pub fn freeze_input(
         &mut self,
         conversation: &rustx_types::runtime::identity::ConversationId,
         request: &ModelRequest,
     ) -> Result<(), String> {
-        validate_frozen_budget(request)?;
         let selected = request.messages.freeze(conversation);
         self.freeze_selected_input(conversation, request, &selected)?;
         self.tool_associations = crate::model::occurrence::canonical_associations(

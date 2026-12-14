@@ -2471,6 +2471,10 @@ identities and independently recorded usage. Context is visible on later retries
 and introduced only by its original start; exact lost-receipt replay preserves
 that start's introduced set. Image downgrade and upload rendering are frozen
 request-local Derived content, with pure structural validation before start.
+The checkpoint owns the source list for each compaction summary. After validating
+the sources, the compiler projects the summary text with the conversation ID,
+checkpoint ID and SHA-256 of the complete candidate. A frozen request carries
+that reference. A subsequent compaction can cite the same checkpoint directly.
 
 Canonical execution and historical projection timelines have separate native
 client contracts. Inherited activations preserve source origin and destination
