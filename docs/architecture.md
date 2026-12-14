@@ -2723,6 +2723,15 @@ publication. A direct wait also needs its native wait owner. Other interrupted
 batches use ordinary repair. A resumed turn retains its Attempt ID and ordinal
 and reaches the next model request through the usual batch settlement.
 
+When that settlement admits another turn, the transaction stores one compact
+handover receipt per Conversation. Its sequence identifies the committed
+`TurnStarted`. A lost commit acknowledgement can continue only while that
+event remains the last journal fact, the original Attempt remains open, its
+Assistant and principal match and the execution binding is unchanged. This
+path hydrates the closed conversation and consumes the existing turn start.
+It skips the VM, tools, Store merge and canonical publication. Later journal
+activity invalidates this narrowly scoped receipt, including any new provider
+request start.
 
 Worker reservation is independent of ordinary child execution capacity. A
 failed reservation returns `CapacityUnavailable` before startup. The host closes

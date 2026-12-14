@@ -850,20 +850,27 @@ impl RuntimeInner {
             else {
                 unreachable!("recovered tool batch has an assistant")
             };
-            match super::ConversationRuntime::open_tool_turn(self.store.as_ref(), &batch.assistant)
-            {
-                Ok(conversation) => {
-                    state.foreground.slot = super::foreground::ForegroundSlot::Idle(
-                        super::foreground::IdleConversation::Owned(conversation),
-                    );
-                }
-                Err(error) => {
-                    self.record_durability_failure(
-                        &mut state,
-                        DurableOperation::HydrateConversation,
-                        error.to_string(),
-                    );
-                    return;
+            if matches!(
+                batch.phase,
+                crate::runtime::recovery::RecoveredToolPhase::Open(_)
+            ) {
+                match super::ConversationRuntime::open_tool_turn(
+                    self.store.as_ref(),
+                    &batch.assistant,
+                ) {
+                    Ok(conversation) => {
+                        state.foreground.slot = super::foreground::ForegroundSlot::Idle(
+                            super::foreground::IdleConversation::Owned(conversation),
+                        );
+                    }
+                    Err(error) => {
+                        self.record_durability_failure(
+                            &mut state,
+                            DurableOperation::HydrateConversation,
+                            error.to_string(),
+                        );
+                        return;
+                    }
                 }
             }
         }

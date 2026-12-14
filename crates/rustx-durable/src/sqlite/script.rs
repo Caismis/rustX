@@ -1,12 +1,22 @@
 use super::{SqliteConversationStore, encode, storage};
 use crate::ConversationStoreError;
 use crate::records::{documents, sql_error};
-use crate::script::{ParkDependencies, ScriptJournal};
+use crate::script::{Admission, Handover, ParkDependencies, ScriptJournal};
 use rustx_types::message::types::ToolCallOccurrenceRef;
 
 const KIND: &str = "code_mode";
 
+const RECEIPT: &str = "script_handover";
+
 impl ScriptJournal for SqliteConversationStore {
+    fn script_handover(&self) -> Result<Option<Handover>, ConversationStoreError> {
+        self.read_transaction(|tx| {
+            documents::read_document(tx, self.conversation_id.as_str(), RECEIPT, "latest")?
+                .map(|doc| super::decode(&doc.content, RECEIPT))
+                .transpose()
+        })
+    }
+
     fn script_transition(
         &self,
         owner: &ToolCallOccurrenceRef,
@@ -69,12 +79,56 @@ pub(super) fn retire(
     tx: &rusqlite::Transaction<'_>,
     scope: &str,
     owner: &ToolCallOccurrenceRef,
-) -> Result<(), ConversationStoreError> {
+) -> Result<Option<Handover>, ConversationStoreError> {
     let key = encode(owner, KIND)?;
-    if documents::live_revision(tx, scope, KIND, &key)?.is_some() {
-        documents::retire_document(tx, scope, KIND, &key)?;
+    if documents::live_revision(tx, scope, KIND, &key)?.is_none() {
+        return Ok(None);
     }
-    Ok(())
+    let body: String = tx
+        .query_row(
+            "SELECT content FROM addressed_revisions WHERE scope=rustx_conversation_row()
+        AND kind=?1 AND key=?2 AND seq=1",
+            rusqlite::params![KIND, key],
+            |r| r.get(0),
+        )
+        .map_err(|e| sql_error("read script admission", &e))?;
+    let admission: Admission = super::decode(&body, KIND)?;
+    documents::retire_document(tx, scope, KIND, &key)?;
+    Ok((!admission.hooks).then(|| Handover {
+        attempt: admission.attempt,
+        principal: admission.principal,
+        assistant: owner.assistant_message_id.clone(),
+        binding: admission.binding,
+        turn: admission.turn,
+        sequence: 0,
+    }))
+}
+
+pub(super) fn handover(
+    tx: &rusqlite::Transaction<'_>,
+    scope: &str,
+    mut receipt: Handover,
+    next: &rustx_types::events::types::RuntimeEventEnvelope,
+) -> Result<(), ConversationStoreError> {
+    if next.attempt_id.as_ref() != Some(&receipt.attempt)
+        || next
+            .turn_id
+            .as_ref()
+            .and_then(|id| id.as_str().parse::<u32>().ok())
+            != receipt.turn.checked_add(1)
+    {
+        return Err(storage("script handover does not match the next turn"));
+    }
+    receipt.sequence = next.sequence;
+    documents::put_document_current(
+        tx,
+        scope,
+        RECEIPT,
+        "latest",
+        None,
+        None,
+        &encode(&receipt, RECEIPT)?,
+    )
 }
 
 #[cfg(test)]
@@ -100,9 +154,26 @@ mod tests {
             attempt_id: attempt.clone(),
             child_sequence: 1,
         };
+        let admission = Admission {
+            attempt: attempt.clone(),
+            principal: rustx_types::runtime::identity::AgentId::new("root"),
+            turn: 1,
+            invocation: rustx_types::tools::types::ToolInvocation {
+                id: ToolInvocationId::Agent {
+                    call_id: rustx_types::runtime::identity::ToolCallId::new("script"),
+                },
+                tool_id: rustx_types::runtime::identity::ToolId::new("codemode"),
+                tool_name: "codemode".into(),
+                mode: rustx_types::tools::types::ToolInvocationMode::Foreground,
+                arguments: serde_json::json!({"code":"return 1"}),
+            },
+            approved: false,
+            binding: "original".into(),
+            hooks: false,
+        };
         assert!(
             store
-                .commit_script_transition(&owner, 0, "{}".into(), None)
+                .commit_script_transition(&owner, 0, encode(&admission, KIND).unwrap(), None)
                 .unwrap()
         );
         assert!(
@@ -135,9 +206,11 @@ mod tests {
         assert_eq!(store.script_transition(&owner, 3).unwrap(), None);
         let retired = owner.clone();
         let scope = store.conversation_id().clone();
-        store
+        let receipt = store
             .write_batch(move |tx| super::retire(tx, scope.as_str(), &retired))
+            .unwrap()
             .unwrap();
+        assert_eq!(receipt.binding, admission.binding);
         assert!(store.script_transition(&owner, 1).unwrap().is_none());
         assert!(
             store

@@ -377,12 +377,67 @@ impl RecoveryEvidence {
         Ok(evidence)
     }
 
+    fn handed_over_batch(
+        &self,
+        store: &dyn ConversationStore,
+        principal: &rustx_types::runtime::identity::AgentId,
+    ) -> Result<Option<RecoveredToolBatch>, RecoveryError> {
+        if self.unsettled_attempts.is_empty()
+            || self.stop_boundary.is_some()
+            || !self.unsettled_publications.is_empty()
+        {
+            return Ok(None);
+        }
+        let Some(receipt) = store.script_handover()? else {
+            return Ok(None);
+        };
+        let Some(open) = self.unsettled_attempts.get(&receipt.attempt) else {
+            return Ok(None);
+        };
+        if &receipt.principal != principal
+            || open.last_accepted_assistant.as_ref() != Some(&receipt.assistant)
+            || open.tools == ToolExternalSummary::UnknownIrreversible
+            || !matches!(
+                open.request,
+                ExternalRequestLifecycle::StartedOutcomeKnown {
+                    request_id: Some(_),
+                    outcome: RequestOutcome::Completed
+                }
+            )
+            || !store
+                .read_events(Some(receipt.sequence), 1)?
+                .events
+                .is_empty()
+        {
+            return Ok(None);
+        }
+        let next = Self::journal_fact(store, receipt.sequence)?;
+        if next.attempt_id.as_ref() != Some(&receipt.attempt)
+            || !matches!(next.event, RuntimeEvent::TurnStarted)
+        {
+            return Err(RecoveryError::Durable(
+                "invalid script handover receipt".into(),
+            ));
+        }
+        Ok(Some(RecoveredToolBatch {
+            attempt_id: receipt.attempt,
+            assistant: receipt.assistant,
+            turn: receipt.turn,
+            phase: RecoveredToolPhase::HandedOver {
+                binding: receipt.binding,
+            },
+        }))
+    }
+
     fn resumable_batch(
         &self,
         store: &dyn ConversationStore,
         principal: &rustx_types::runtime::identity::AgentId,
     ) -> Result<Option<RecoveredToolBatch>, RecoveryError> {
         use rustx_types::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+        if self.active.is_empty() {
+            return self.handed_over_batch(store, principal);
+        }
         let [MessageBlock::Assistant(assistant)] = self.active.as_slice() else {
             return Ok(None);
         };
@@ -463,7 +518,7 @@ impl RecoveryEvidence {
             attempt_id: attempt.clone(),
             assistant: assistant.id.clone(),
             turn,
-            completed: std::sync::Arc::new(completed),
+            phase: RecoveredToolPhase::Open(std::sync::Arc::new(completed)),
         }))
     }
 
@@ -898,7 +953,13 @@ pub struct RecoveredToolBatch {
     pub attempt_id: AttemptId,
     pub assistant: MessageId,
     pub turn: u32,
-    pub completed: std::sync::Arc<BTreeMap<ToolCallId, ToolExecutionResult>>,
+    pub phase: RecoveredToolPhase,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RecoveredToolPhase {
+    Open(std::sync::Arc<BTreeMap<ToolCallId, ToolExecutionResult>>),
+    HandedOver { binding: String },
 }
 
 /// What the recovered runtime is permitted to continue.

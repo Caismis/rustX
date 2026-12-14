@@ -900,8 +900,23 @@ impl<'a> AgentExecution<'a> {
         batch: crate::runtime::recovery::RecoveredToolBatch,
     ) -> Option<Terminal> {
         use crate::message::types::MessageBlock;
+        use crate::runtime::recovery::RecoveredToolPhase;
         let owner = batch.assistant;
         let turn = batch.turn;
+        let completed = match batch.phase {
+            RecoveredToolPhase::Open(results) => results,
+            RecoveredToolPhase::HandedOver { binding } => {
+                self.turn = turn;
+                if self.script_binding().as_ref() != Ok(&binding) {
+                    return Some(self.durable_failure_terminal(
+                        "script continuation environment changed",
+                        &owner,
+                    ));
+                }
+                self.next_turn_started = true;
+                return self.safe_boundary_drain(false).err();
+            }
+        };
         let Some(MessageBlock::Assistant(assistant)) = self.conversation.ledger().get(&owner)
         else {
             return Some(self.durable_failure_terminal("missing original Assistant", &owner));
@@ -935,7 +950,7 @@ impl<'a> AgentExecution<'a> {
         };
         let mut slots = Self::tool_slots(calls, preflight);
         for slot in &mut slots {
-            slot.resume(&batch.completed);
+            slot.resume(&completed);
         }
         self.finish_tool_turn(
             slots,

@@ -11,7 +11,21 @@ pub struct ParkDependencies {
     pub children: Vec<ToolInvocationId>,
 }
 
+/// One bounded handover receipt per Conversation. Only a `TurnStarted` still
+/// at the journal head can grant continuation after a lost acknowledgement.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Handover {
+    pub attempt: AttemptId,
+    pub principal: rustx_types::runtime::identity::AgentId,
+    pub assistant: rustx_types::runtime::identity::MessageId,
+    pub turn: u32,
+    pub binding: String,
+    pub sequence: u64,
+}
+
 pub trait ScriptJournal: Send + Sync {
+    fn script_handover(&self) -> Result<Option<Handover>, ConversationStoreError>;
+
     /// Reads exactly one transition. A missing revision inside the head is corruption.
     fn script_transition(
         &self,

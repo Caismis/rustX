@@ -1472,13 +1472,7 @@ impl AgentExecution<'_> {
         }
     }
 
-    fn admit_resumable(
-        &self,
-        owner: &crate::message::types::ToolCallOccurrenceRef,
-        invocation: &crate::tools::types::ToolInvocation,
-        review: Review,
-    ) -> Result<Option<Review>, String> {
-        use crate::durable::script::Admission;
+    pub(super) fn script_binding(&self) -> Result<String, String> {
         let snapshot = self.capability.snapshot();
         let binding = serde_json::to_vec(&(
             self.request.model.primary().invocation_config(),
@@ -1489,13 +1483,26 @@ impl AgentExecution<'_> {
             self.capability.code_directory().review_capabilities(),
         ))
         .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "{:x}",
+            <sha2::Sha256 as sha2::Digest>::digest(&binding)
+        ))
+    }
+
+    fn admit_resumable(
+        &self,
+        owner: &crate::message::types::ToolCallOccurrenceRef,
+        invocation: &crate::tools::types::ToolInvocation,
+        review: Review,
+    ) -> Result<Option<Review>, String> {
+        use crate::durable::script::Admission;
         let mut admission = Admission {
             attempt: self.request.attempt_id.clone(),
             principal: self.request.agent_id.clone(),
             turn: self.turn,
             invocation: invocation.clone(),
             approved: review == Review::HumanApproved,
-            binding: format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&binding)),
+            binding: self.script_binding()?,
             hooks: self
                 .tool_runtime
                 .hooks
