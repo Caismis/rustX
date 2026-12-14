@@ -2911,13 +2911,19 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
         })
         .collect();
     let mut endpoints = vec![0; expected_lengths.len()];
-    for (_, ranges, _) in &accepted {
-        for range in *ranges {
-            let index = range.projection_index as usize;
-            assert_eq!(range.byte_start, endpoints[index]);
-            assert!(range.byte_end <= expected_lengths[index]);
-            endpoints[index] = range.byte_end;
-        }
+    for (_, _, generation) in &accepted {
+        let call_id = &generation.as_ref().unwrap().call_id;
+        driver
+            .store
+            .visit_summary_sources(call_id, |page| {
+                for range in page {
+                    let index = range.projection_index as usize;
+                    assert_eq!(range.byte_start, endpoints[index]);
+                    assert!(range.byte_end <= expected_lengths[index]);
+                    endpoints[index] = range.byte_end;
+                }
+            })
+            .unwrap();
     }
     assert_eq!(
         endpoints, expected_lengths,
