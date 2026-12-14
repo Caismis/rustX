@@ -773,8 +773,8 @@ async fn thread_identity_tools_names_archive_and_unarchive_remain_native_metadat
         let tools = vec![crate::tools::host::HostToolDefinition {
             output_schema: None,namespace:Some("business".into()),name:"lookup".into(),description:"Look up an application record".into(),permissions: None,
             input_schema:serde_json::json!({"type":"object","properties":{},"additionalProperties":false})}];
-        let MethodResult::SessionTransition {thread,session,..} = call(&first,100,Method::SessionCreate {input_references: None,dynamic_tools:tools.clone(),submission: false,settings:crate::local_runtime::session::SessionPersistentState {session_config: None,session_resources: None,cwd:f.workspaces[0].clone(),model:None}}).await else {panic!("Thread creation")};
-        assert_eq!(thread.id,session.active_conversation_id); assert_eq!(thread.node_id,session.active_node); assert_eq!(thread.dynamic_tools,tools);
+        let MethodResult::SessionTransition {thread,session,..} = call(&first,100,Method::SessionCreate {input_references: None,dynamic_tools:tools.clone().into(),submission: false,settings:crate::local_runtime::session::SessionPersistentState {session_config: None,session_resources: None,cwd:f.workspaces[0].clone(),model:None}}).await else {panic!("Thread creation")};
+        assert_eq!(thread.id,session.active_conversation_id); assert_eq!(thread.node_id,session.active_node); assert_eq!(thread.dynamic_tools.count,tools.len());
         let MethodResult::Attached {target:a,..}=call(&first,101,Method::SessionAttach {thread_id:thread.id.clone()}).await else {panic!("resume")};
         let MethodResult::Attached {target:b,..}=call(&second,102,Method::SessionAttach {thread_id:thread.id.clone()}).await else {panic!("shared resume")};
         assert_eq!(a.runtime_incarnation,b.runtime_incarnation); assert_ne!(a.attachment_id,b.attachment_id);
@@ -788,7 +788,7 @@ async fn thread_identity_tools_names_archive_and_unarchive_remain_native_metadat
         // Keep second's old native route without consuming its Closed notification.
         assert_eq!(rejected(&first,Method::SessionAttach {thread_id:thread.id.clone()}).await,ErrorData::OperationFailed);
         let MethodResult::Threads {data,..}=call(&first,107,Method::ThreadList {offset:0,limit:32,archived:true}).await else {panic!("archived list")};assert_eq!(data.len(),1);assert_eq!(data[0].id,thread.id);
-        let MethodResult::Thread {thread:restored}=call(&first,108,Method::ThreadUnarchive {thread_id:thread.id.clone()}).await else {panic!("unarchive")};assert!(!restored.archived);assert_eq!(restored.name,renamed.name);assert_eq!(restored.dynamic_tools,tools);
+        let MethodResult::Thread {thread:restored}=call(&first,108,Method::ThreadUnarchive {thread_id:thread.id.clone()}).await else {panic!("unarchive")};assert!(!restored.archived);assert_eq!(restored.name,renamed.name);assert_eq!(restored.dynamic_tools,thread.dynamic_tools);
         let MethodResult::Attached {target:next,..}=call(&first,109,Method::SessionAttach {thread_id:thread.id.clone()}).await else {panic!("resume restored Thread")};assert_ne!(next.runtime_incarnation,a.runtime_incarnation);assert_eq!(next.conversation_id,thread.id);
         {
             use crate::tools::{host::HostToolDispatcher,ToolInvocation,ToolInvocationMode,ToolExecutionStatus};
@@ -809,7 +809,7 @@ async fn thread_identity_tools_names_archive_and_unarchive_remain_native_metadat
             assert!(matches!(operation.await.status,ToolExecutionStatus::Success));
         }
         call(&second,106,Method::SessionDetach {target:b}).await;
-        let controller=crate::runtime::local_storage::ProductRoot::existing(&f.archive_root).unwrap();let persisted=crate::local_runtime::session::SessionCatalog::read_under_guard(&controller).unwrap().unwrap().thread(&thread.id).unwrap();assert_eq!(persisted.id,restored.id);assert_eq!(persisted.name,restored.name);assert_eq!(persisted.archived,restored.archived);assert_eq!(persisted.dynamic_tools,restored.dynamic_tools);
+        let controller=crate::runtime::local_storage::ProductRoot::existing(&f.archive_root).unwrap();let persisted=crate::local_runtime::session::SessionCatalog::read_under_guard(&controller).unwrap().unwrap().thread(&thread.id).unwrap();assert_eq!(persisted.id,restored.id);assert_eq!(persisted.name,restored.name);assert_eq!(persisted.archived,restored.archived);assert_eq!(persisted.dynamic_tools,tools);
         first.close(); second.close(); f.manager.unload(&thread.id).await.unwrap(); f.close().await;
     }).await;
 }

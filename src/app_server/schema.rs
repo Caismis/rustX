@@ -120,7 +120,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         ProtocolMessage::Request(Box::new(Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("create-with-initial-model".into()),
-            call: Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: false,
+            call: Method::SessionCreate { input_references: None, dynamic_tools: Default::default(), submission: false,
                 settings: crate::local_runtime::session::SessionPersistentState {
                     session_config: None,
                     session_resources: None,
@@ -134,7 +134,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         ProtocolMessage::Request(Box::new(Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("create-with-native-default".into()),
-            call: Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: false,
+            call: Method::SessionCreate { input_references: None, dynamic_tools: Default::default(), submission: false,
                 settings: crate::local_runtime::session::SessionPersistentState {
                     session_config: None,
                     session_resources: None,
@@ -166,7 +166,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             id: RequestId::String("first-submission-create".into()),
             call: Method::SessionCreate {
                 input_references: None,
-                dynamic_tools: Vec::new(),
+                dynamic_tools: Default::default(),
                 settings: crate::local_runtime::session::SessionPersistentState { session_config: None, session_resources: None, cwd: "/workspace".into(), model: None },
                 submission: true,
             },

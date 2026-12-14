@@ -999,7 +999,7 @@ async fn issue422_creation_binding_precedes_multi_client_visibility() {
                     1,
                     Method::SessionCreate {
                         input_references: None,
-                        dynamic_tools: Vec::new(),
+                        dynamic_tools: Default::default(),
                         submission: submitted,
                         settings: SessionPersistentState {
                             cwd,
@@ -2217,7 +2217,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
                     session_config: Some(source.clone()), session_resources: Some(source.clone()),
                 }),
                 submission: false,
-                dynamic_tools: Vec::new(),
+                dynamic_tools: Default::default(),
             },
         ).await else { panic!("created from exact saved Session inputs"); };
         let (reused_revision, snapshot) = fixture.manager.sessions.read_settings(&reused.id).await.unwrap();

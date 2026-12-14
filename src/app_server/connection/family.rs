@@ -135,7 +135,10 @@ impl Family<'_> {
             | Method::SessionRetryInitialization { .. }
             | Method::SessionDetach { .. }
             | Method::SessionAttachmentStatus { .. } => Family::Attachment,
-            Method::ThreadRead { .. }
+            Method::ThreadToolsRead { .. }
+            | Method::ThreadToolsStage { .. }
+            | Method::ThreadToolsAbort { .. }
+            | Method::ThreadRead { .. }
             | Method::ThreadList { .. }
             | Method::ThreadLoadedList { .. }
             | Method::ThreadName { .. }

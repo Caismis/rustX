@@ -28,7 +28,7 @@ pub(super) async fn host_session(
         .rpc(Method::SessionCreate {
             input_references: None,
             submission: false,
-            dynamic_tools: dynamic_tools.to_vec(),
+            dynamic_tools: dynamic_tools.to_vec().into(),
             settings: SessionPersistentState {
                 cwd,
                 model: None,

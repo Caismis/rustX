@@ -110,8 +110,9 @@ impl AppServerConnection {
                 let _owner = owner;
                 let _association = association;
                 connection.observe_repair_workspace(&settings.cwd);
-                drop(connection);
                 let result = async {
+                    let dynamic_tools = connection.resolve_tools(dynamic_tools).await?;
+                    drop(connection);
                     let settings = manager
                         .resolve_session_input_references(settings, input_references)
                         .await

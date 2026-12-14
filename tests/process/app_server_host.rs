@@ -88,7 +88,7 @@ async fn host_effect_is_unknown_after_process_death_and_is_never_automatically_r
         let definition=HostToolDefinition {
             output_schema: None,namespace:Some("business".into()),name:"lookup".into(),description:"Read application record".into(),permissions: None,
             input_schema:serde_json::json!({"type":"object","properties":{"key":{"type":"string"}},"required":["key"],"additionalProperties":false})};
-        let MethodResult::SessionTransition {thread,session,..}=client.rpc(Method::SessionCreate {input_references: None,settings:SessionPersistentState {session_config: None,session_resources: None,cwd:workspace,model:None},submission:false,dynamic_tools:vec![definition.clone()]}).await else {panic!("Thread")};
+        let MethodResult::SessionTransition {thread,session,..}=client.rpc(Method::SessionCreate {input_references: None,settings:SessionPersistentState {session_config: None,session_resources: None,cwd:workspace,model:None},submission:false,dynamic_tools:vec![definition.clone()].into()}).await else {panic!("Thread")};
         client.rpc(Method::SessionName {session_id:session.id.clone(),name:"Host crash recovery".into()}).await;
         let target=client.follow(thread.id.clone()).await;
         client.rpc(Method::TurnStart {target,input_id:"crash-input".into(),content:vec![UserInputBlock::Text(TextBlock {text:"crash-host".into()})]}).await;
@@ -106,7 +106,9 @@ async fn host_effect_is_unknown_after_process_death_and_is_never_automatically_r
         let (mut reopened,endpoint,diagnostics)=start(root.path()).await;
         let mut client=Peer::connect(&endpoint).await;
         let MethodResult::Thread {thread:stored}=client.rpc(Method::ThreadRead {thread_id:thread.id.clone()}).await else {panic!("persisted Thread")};
-        assert_eq!(stored.dynamic_tools,vec![definition]);assert_eq!(stored.node_id,thread.node_id);
+        assert_eq!(stored.dynamic_tools,thread.dynamic_tools);assert_eq!(stored.node_id,thread.node_id);
+        let MethodResult::ThreadToolsPage {definitions,..}=client.rpc(Method::ThreadToolsRead {thread_id:thread.id.clone(),catalog:stored.dynamic_tools,offset:0}).await else {panic!("persisted declarations")};
+        assert_eq!(definitions,vec![definition]);
         let target=client.follow(thread.id.clone()).await;
         let MethodResult::Checkpoint {checkpoint}=client.rpc(Method::SessionCheckpoint {target,trace_records:Vec::new()}).await else {panic!("recovery checkpoint")};
         assert!(checkpoint.snapshot.attempt.as_ref().is_none_or(|attempt|matches!(attempt.phase,rustx::runtime_client::RuntimeClientAttemptPhase::Settled {..})));
@@ -184,7 +186,7 @@ async fn host_stream_without_client_storage(concurrent_candidate: bool) {
         });
         let MethodResult::SessionTransition { session, thread, .. } = host.rpc(Method::SessionCreate {
             input_references: None,
-            dynamic_tools: definitions.to_vec(), submission: false,
+            dynamic_tools: definitions.to_vec().into(), submission: false,
             settings: SessionPersistentState { session_config: None, session_resources: None, cwd: workspace.clone(), model: None },
         }).await else { panic!("Session creation") };
         host.rpc(Method::SessionName { session_id: session.id.clone(), name: "Installed Host stream".into() }).await;
@@ -233,7 +235,8 @@ async fn host_stream_without_client_storage(concurrent_candidate: bool) {
         let mut counts = (0, 0);
         #[cfg(target_os = "linux")]
         let upload_started = std::time::Instant::now();
-        accepted(send(&mut host, &mut counts, "begin", json!({"candidate":candidate,"items":items,"success":true})).await);
+        accepted(send(&mut host, &mut counts, "begin", json!({"candidate":candidate,"count":1,"total":body.len().to_string(),"success":true})).await);
+        accepted(send(&mut host, &mut counts, "descriptors", json!({"candidate":candidate,"offset":0,"items":items})).await);
         let mut losing_counts = (0, 0);
         let losing = if let Some(peer) = loser.as_mut() {
             let ServerMessage::Request(copy) = peer.callback().await else { panic!("second Host callback") };
@@ -245,7 +248,8 @@ async fn host_stream_without_client_storage(concurrent_candidate: bool) {
             losing["turnId"] = json!(turn_id);
             losing["callId"] = json!(call.call_id);
             losing["uploadId"] = json!(uuid::Uuid::new_v4().to_string());
-            accepted(send(peer, &mut losing_counts, "begin", json!({"candidate":losing,"items":items,"success":true})).await);
+            accepted(send(peer, &mut losing_counts, "begin", json!({"candidate":losing,"count":1,"total":body.len().to_string(),"success":true})).await);
+            accepted(send(peer, &mut losing_counts, "descriptors", json!({"candidate":losing,"offset":0,"items":items})).await);
             // Keep one incomplete candidate live while the other validates
             // its whole body with Client storage unavailable.
             for (index, chunk) in body.as_bytes().chunks(MAX_CHUNK_BYTES).take(4).enumerate() {
@@ -266,7 +270,7 @@ async fn host_stream_without_client_storage(concurrent_candidate: bool) {
                 "sha256":format!("{:x}", Sha256::digest(chunk)),
             })).await);
         }
-        let mut end = json!({"candidate":candidate,"items":items,"success":true,"total":body.len().to_string(),"digest":"0".repeat(64)});
+        let mut end = json!({"candidate":candidate,"count":1,"success":true,"total":body.len().to_string(),"digest":"0".repeat(64)});
         assert!(matches!(send(&mut host, &mut counts, "end", end.clone()).await, Response::Failure(error)
             if matches!(error.error.data, Some(ErrorData::HostUploadRejected { reason: HostUploadRefusal::DigestMismatch }))));
         let digest: sha2::digest::Output<Sha256> = canonical_digest(&[(1, body.as_bytes())]).into();

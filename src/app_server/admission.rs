@@ -24,7 +24,10 @@ impl RequestLane {
             Method::AgentObserve { .. } => Self::Observation,
             // Inert catalog reads and durable identity creation precede first
             // submission; none initializes MCP or borrows control capacity.
-            Method::ThreadRead { .. }
+            Method::ThreadToolsRead { .. }
+            | Method::ThreadToolsStage { .. }
+            | Method::ThreadToolsAbort { .. }
+            | Method::ThreadRead { .. }
             | Method::ThreadList { .. }
             | Method::ThreadName { .. }
             | Method::ThreadArchive { .. }

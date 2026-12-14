@@ -3665,7 +3665,7 @@ async fn installed_stdio_lists_local_workspace_skills_without_the_web_picker() {
             settings: SessionPersistentState::from_input(&SessionConfigInput::new(workspace.clone())),
             input_references: None,
             submission: false,
-            dynamic_tools: Vec::new(),
+            dynamic_tools: Default::default(),
         }).await else { panic!("installed stdio created its local Session") };
         let pending = fixture.root.path().join("runtime/execution-pending");
         let markers = || std::fs::read_dir(&pending).unwrap().map(|entry| entry.unwrap().path())
@@ -3726,7 +3726,7 @@ async fn installed_stdio_tolerates_slow_local_domain_authority_sync() {
                 )),
                 input_references: None,
                 submission: false,
-                dynamic_tools: Vec::new(),
+                dynamic_tools: Default::default(),
             },
         )
         .await
@@ -3899,7 +3899,7 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
             assert!(settings["Ok"]["workspace_mcp"]["authored"].get(marker).is_some(), "{settings}");
             let MethodResult::SessionTransition { session, .. } = result(&client, Method::SessionCreate {
                 settings: SessionPersistentState::from_input(&SessionConfigInput::new(workspace.clone())),
-                input_references: None, submission: false, dynamic_tools: Vec::new(),
+                input_references: None, submission: false, dynamic_tools: Default::default(),
             }).await else { panic!("create a Session on the registered workspace") };
             let MethodResult::Skills { page, authority } = result(&client, Method::SkillsList {
                 target: SourceTarget::Workspace { directory: workspace.clone() }, execution_session: Some(session.id.clone()),
@@ -3913,7 +3913,7 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         }
         let MethodResult::SessionTransition { session: spare, .. } = result(&client, Method::SessionCreate {
             settings: SessionPersistentState::from_input(&SessionConfigInput::new(a.clone())),
-            input_references: None, submission: false, dynamic_tools: Vec::new(),
+            input_references: None, submission: false, dynamic_tools: Default::default(),
         }).await else { panic!("another context on the same Client") };
         let MethodResult::Deletion { result: SessionDeletionResult::Preview { preview } } = result(&client,
             Method::SessionDeletePreview { session_id: spare.id.clone() }
@@ -4210,7 +4210,7 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         std::fs::write(physical.join("client-only/marker"), b"from the Client").unwrap();
         let MethodResult::SessionTransition { session, .. } = result(&app, Method::SessionCreate {
             settings: SessionPersistentState::from_input(&SessionConfigInput::new(workspace.clone())),
-            input_references: None, submission: false, dynamic_tools: Vec::new(),
+            input_references: None, submission: false, dynamic_tools: Default::default(),
         }).await else { panic!("Session on the Client mount") };
         let MethodResult::FileChunk { chunk } = result(&app, Method::FsReadFile {
             session_id: session.id.clone(), path: workspace.join("client-only/marker").display().to_string(),
@@ -5531,7 +5531,7 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
                 &client,
                 Method::SessionCreate {
                     input_references: None,
-                    dynamic_tools: Vec::new(),
+                    dynamic_tools: Default::default(),
                     submission: false,
                     settings: SessionPersistentState::from_input(&SessionConfigInput::new(
                         f.root.path().join(cwd),
@@ -5884,7 +5884,7 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             let client = driver::websocket(&endpoint).await;
             initialize_client(&client).await;
             // Exercise independent Sessions on one machine Client.
-            let MethodResult::SessionTransition { session: other, .. } = result(&client, Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: false,
+            let MethodResult::SessionTransition { session: other, .. } = result(&client, Method::SessionCreate { input_references: None, dynamic_tools: Default::default(), submission: false,
                 settings: SessionPersistentState::from_input(&SessionConfigInput::new(user.root.path().join("a")))
             }).await else { panic!("created") };
             let session = user.sessions[0].clone();
@@ -5908,7 +5908,7 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
         for (index, count) in [(0, 1), (1, 2)] {
             let mut id = targets[index].session_id.clone();
             for _ in 0..count {
-                let MethodResult::SessionTransition { session, .. } = result(&clients[index], Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: false,
+                let MethodResult::SessionTransition { session, .. } = result(&clients[index], Method::SessionCreate { input_references: None, dynamic_tools: Default::default(), submission: false,
                     settings: SessionPersistentState::from_input(&SessionConfigInput::new(users[index].1.root.path().join("b")))
                 }).await else { panic!("private Session") };
                 id = session.id;
@@ -8003,7 +8003,7 @@ os.execv({client:?}, [{client:?}, *sys.argv[1:]])
                     )),
                     input_references: None,
                     submission: false,
-                    dynamic_tools: Vec::new(),
+                    dynamic_tools: Default::default(),
                 },
             )
             .await
@@ -8325,7 +8325,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
                     )),
                     input_references: None,
                     submission: false,
-                    dynamic_tools: Vec::new(),
+                    dynamic_tools: Default::default(),
                 }
             )
             .await,

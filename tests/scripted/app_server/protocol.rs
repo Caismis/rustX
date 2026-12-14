@@ -10,6 +10,7 @@ mod admission;
 mod attachment;
 mod auxiliary;
 mod catalog;
+mod hosted;
 mod configuration;
 mod control;
 pub(crate) mod delivery;

@@ -111,6 +111,33 @@ pub struct Request {
 
 pub use crate::local_runtime::session::uploads::UserInputBlock;
 
+/// Ordered Hosted declarations, identified by a digest of their JSON records.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HostCatalog {
+    pub count: usize,
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum DynamicTools {
+    Inline(Vec<crate::tools::host::HostToolDefinition>),
+    Staged(HostCatalog),
+}
+
+impl From<Vec<crate::tools::host::HostToolDefinition>> for DynamicTools {
+    fn from(tools: Vec<crate::tools::host::HostToolDefinition>) -> Self {
+        Self::Inline(tools)
+    }
+}
+
+impl Default for DynamicTools {
+    fn default() -> Self {
+        Self::Inline(Vec::new())
+    }
+}
+
 /// A single public method space, with no nested Runtime Client envelope.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
@@ -250,6 +277,21 @@ pub enum Method {
         watch_id: String,
     },
 
+    #[serde(rename = "thread/tools/stage")]
+    ThreadToolsStage {
+        previous: Option<HostCatalog>,
+        count: usize,
+        definitions: Vec<crate::tools::host::HostToolDefinition>,
+    },
+    #[serde(rename = "thread/tools/abort")]
+    ThreadToolsAbort { catalog: HostCatalog },
+    #[serde(rename = "thread/tools/read")]
+    ThreadToolsRead {
+        #[serde(rename = "threadId")]
+        thread_id: ConversationId,
+        catalog: HostCatalog,
+        offset: usize,
+    },
     #[serde(rename = "thread/read")]
     ThreadRead {
         #[serde(rename = "threadId")]
@@ -712,7 +754,7 @@ pub enum Method {
     #[serde(rename = "thread/start")]
     SessionCreate {
         #[serde(default, rename = "dynamicTools")]
-        dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
+        dynamic_tools: DynamicTools,
         settings: SessionPersistentState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_references: Option<crate::local_runtime::session_inputs::SessionInputReferences>,
@@ -1378,6 +1420,7 @@ impl Method {
             | Self::FsReadFile { .. }
             | Self::FsReadDirectory { .. }
             | Self::FsGetMetadata { .. }
+            | Self::ThreadToolsRead { .. }
             | Self::ThreadRead { .. }
             | Self::ThreadList { .. }
             | Self::ThreadLoadedList { .. }
@@ -1520,6 +1563,8 @@ impl Method {
             | Self::AgentInterrupt { .. }
             | Self::Initialize(..)
             | Self::SessionExportPrepare { .. }
+            | Self::ThreadToolsStage { .. }
+            | Self::ThreadToolsAbort { .. }
             | Self::SessionCreate { .. }
             | Self::WorkflowScheduledCancel { .. }
             | Self::WorkflowScheduledReconcile { .. }
@@ -1867,6 +1912,9 @@ pub enum MethodResult {
     FileChunk { chunk: crate::local_runtime::environment::files::FileChunk },
     FileMetadata { metadata: crate::local_runtime::environment::files::FileMetadata },
     DirectoryPage { page: crate::local_runtime::environment::files::DirectoryPage },
+    ThreadToolsStaged { catalog: HostCatalog },
+    ThreadToolsAborted {},
+    ThreadToolsPage { catalog: HostCatalog, definitions: Vec<crate::tools::host::HostToolDefinition> },
     Thread { thread: super::thread_status::Thread },
     Threads { data: Vec<super::thread_status::ThreadSummary>, next_offset: Option<usize> },
     LoadedThreads { data: Vec<super::thread_status::ThreadStatusEntry>, next_offset: Option<usize> },

@@ -1,5 +1,5 @@
 //! One connection negotiates once and routes independent Session attachments.
-//! Only the attachment map is connection-owned; all semantic work is delegated.
+//! Attachments and unpublished Hosted declarations belong to this connection.
 //!
 //! This owner admits every request — decoding, association, host admission,
 //! attachment reservation and registration — and accepts its final reply.
@@ -11,6 +11,7 @@ mod catalog;
 mod configuration;
 mod environment;
 mod family;
+mod hosted;
 pub(super) use environment::error as environment_error;
 mod history;
 mod notifications;
@@ -155,6 +156,7 @@ pub(super) struct Route {
 pub struct AppServerConnection {
     /// Exact launch path the stdio owner may register through `thread/start`.
     pub(super) session_workspace: Option<std::path::PathBuf>,
+    hosted: Arc<Mutex<Option<hosted::Staging>>>,
     callbacks: Arc<super::callbacks::Client>,
     thread_status_events: Arc<
         tokio::sync::Mutex<
@@ -355,6 +357,7 @@ impl AppServerConnection {
         let schedule_changes = Arc::new(Mutex::new(host.manager().schedule_catalog_changes()));
         Self {
             session_workspace: None,
+            hosted: Arc::default(),
             callbacks: host.callbacks().connect(),
             thread_status_events: Arc::new(tokio::sync::Mutex::new(
                 host.manager().status_notifications(),
@@ -523,6 +526,7 @@ impl AppServerConnection {
             route.capacity.release();
         }
         self.close_environment();
+        self.hosted.lock().expect("Hosted staging lock").take();
         self.workflow_documents.clear();
         self.associations.close();
         self.changed.notify_one();

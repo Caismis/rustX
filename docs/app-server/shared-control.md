@@ -163,10 +163,24 @@ independent canonical result or bypasses native cleanup/durability.
 
 ## Host Tool declarations and execution
 
-`dynamicTools` contains at most 64 declarations with optional namespace, name,
-description and canonical `inputSchema`. Nonempty identity parts are bounded to
-128 ASCII letters/digits/underscores/hyphens; descriptions are at most 16 KiB,
-schemas 64 KiB each and all declarations 256 KiB. Duplicate effective identities,
+`thread/start.dynamicTools` accepts an inline array or a staged catalog receipt.
+For a large catalog, send `thread/tools/stage` on one connection with the final
+`count`, a nonempty `definitions` batch and `previous: null`. Send the returned
+`catalog` as `previous` on each subsequent batch. The receipt contains the
+accepted count and the SHA-256 revision of the ordered JSON declarations, each
+followed by a newline. Use the final receipt in `thread/start`. An incomplete
+catalog cannot start a Thread. `thread/tools/abort` takes the latest `catalog`
+and discards the upload. Disconnect also releases unpublished data.
+
+Thread metadata returns the `dynamicTools` receipt. Call `thread/tools/read`
+with `threadId`, `catalog` and a zero-based `offset`. Advance by the number of
+returned `definitions` until the offset equals `catalog.count`. A revision
+mismatch rejects the request.
+
+Each declaration has an optional namespace, name, description and canonical
+`inputSchema`. Nonempty identity parts allow up to 128 ASCII letters, digits,
+underscores or hyphens. Descriptions allow 16 KiB and schemas allow 64 KiB
+per declaration. Duplicate effective identities,
 reserved helpers and collisions with effective Builtin/MCP/managed Python tools
 refuse before model execution. Distinct namespaces may use the same short name.
 
@@ -193,7 +207,7 @@ unknown, without replaying a Host invocation or automatically resending a model
 request. Restart recovery and live pending-request replay are different operations.
 
 An application can also submit a large UTF-8 result with
-`item/tool/result/{begin,chunk,end,abort}` using the `uploadScope` in
+`item/tool/result/{begin,descriptors,chunk,end,abort}` using the `uploadScope` in
 its copy of `item/tool/call`. A verified End competes in the same
 complete-response arbitration as a single-message reply or error.
 

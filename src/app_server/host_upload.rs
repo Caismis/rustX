@@ -3,7 +3,7 @@
 //! Upload record budgets are independent of the encoded transport frame limit
 //! and the callback broker's admission and lifecycle limits.
 
-use std::fmt;
+use std::{collections::VecDeque, fmt};
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,9 @@ use crate::runtime::identity::{AttemptId, ConversationId, ToolCallId};
 
 /// The only type tag this contract defines: one UTF-8 text item.
 pub const TYPE_TAG_INPUT_TEXT: u16 = 0x0001;
-/// Item window for the Hosted result preview. The descriptor list is frame-bounded.
+/// Maximum number of item descriptors per page.
+pub const MAX_DESCRIPTORS: usize = 1024;
+/// Item window for the Hosted result preview.
 pub(crate) const PREVIEW_ITEMS: usize = 1024;
 /// At most this many raw bytes in one chunk.
 pub const MAX_CHUNK_BYTES: usize = 64 * 1024;
@@ -216,7 +218,7 @@ pub struct HostUploadItem {
     pub length: LosslessU64,
 }
 
-/// `item/tool/result/begin`: captures the immutable success and descriptors.
+/// `item/tool/result/begin`: fixes the result metadata before the first page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HostUploadBeginParams {
@@ -224,7 +226,24 @@ pub struct HostUploadBeginParams {
     pub candidate: HostUploadCandidate,
     /// The tool result's success flag, fixed at begin.
     pub success: bool,
-    /// The ordered item descriptors.
+    /// Number of items across all pages.
+    pub count: u32,
+    /// Total raw bytes across all items.
+    #[schemars(with = "String")]
+    #[schemars(regex(pattern = "^(0|[1-9][0-9]{0,19})$"))]
+    pub total: LosslessU64,
+}
+
+/// `item/tool/result/descriptors`: finish this page's bodies before the next page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostUploadDescriptorsParams {
+    /// The active upload.
+    pub candidate: HostUploadCandidate,
+    /// Global zero-based index of the first item in this page.
+    pub offset: u32,
+    /// Ordered descriptors for the next consecutive items.
+    #[schemars(length(min = 1, max = 1024))]
     pub items: Vec<HostUploadItem>,
 }
 
@@ -261,8 +280,8 @@ pub struct HostUploadEndParams {
     pub candidate: HostUploadCandidate,
     /// The success flag, which must equal the begin's.
     pub success: bool,
-    /// The item descriptors, which must equal the begin's.
-    pub items: Vec<HostUploadItem>,
+    /// The item count, which must equal the begin's.
+    pub count: u32,
     /// The declared total length, which must equal the sum of the items.
     #[schemars(with = "String")]
     #[schemars(regex(pattern = "^(0|[1-9][0-9]{0,19})$"))]
@@ -288,6 +307,9 @@ pub enum HostUploadMethod {
     /// Begins a candidate.
     #[serde(rename = "item/tool/result/begin")]
     Begin(HostUploadBeginParams),
+    /// Declares the next page of items.
+    #[serde(rename = "item/tool/result/descriptors")]
+    Descriptors(HostUploadDescriptorsParams),
     /// Appends one chunk.
     #[serde(rename = "item/tool/result/chunk")]
     Chunk(HostUploadChunkParams),
@@ -318,6 +340,7 @@ impl HostUploadMethod {
         matches!(
             method,
             "item/tool/result/begin"
+                | "item/tool/result/descriptors"
                 | "item/tool/result/chunk"
                 | "item/tool/result/end"
                 | "item/tool/result/abort"
@@ -327,6 +350,7 @@ impl HostUploadMethod {
     pub(crate) fn candidate(&self) -> &HostUploadCandidate {
         match self {
             Self::Begin(params) => &params.candidate,
+            Self::Descriptors(params) => &params.candidate,
             Self::Chunk(params) => &params.candidate,
             Self::End(params) => &params.candidate,
             Self::Abort(params) => &params.candidate,
@@ -368,7 +392,7 @@ pub enum HostUploadRefusal {
     InvalidUtf8,
     /// The end arrived before every item was complete.
     Incomplete,
-    /// The end's success or descriptors differ from the begin's.
+    /// The result metadata or descriptor lengths disagree with the begin.
     MetadataMismatch,
 }
 
@@ -428,7 +452,7 @@ impl HostUploadExpected {
 pub struct ValidatedEnd {
     candidate: HostUploadCandidate,
     success: bool,
-    items: Vec<HostUploadItem>,
+    count: u32,
     total: u64,
     digest: [u8; 32],
     _sealed: (),
@@ -447,10 +471,10 @@ impl ValidatedEnd {
         self.success
     }
 
-    /// The verified immutable descriptors.
+    /// The verified number of items.
     #[must_use]
-    pub fn items(&self) -> &[HostUploadItem] {
-        &self.items
+    pub const fn count(&self) -> u32 {
+        self.count
     }
 
     /// The verified declared total.
@@ -508,7 +532,8 @@ impl HostUploadSlot {
         &mut self,
         candidate: HostUploadCandidate,
         success: bool,
-        items: &[HostUploadItem],
+        count: u32,
+        total: u64,
     ) -> Result<(), HostUploadRefusal> {
         if !self.expected.matches(&candidate) {
             return Err(HostUploadRefusal::Foreign);
@@ -517,15 +542,29 @@ impl HostUploadSlot {
             if verifier.closed {
                 return Err(HostUploadRefusal::Late);
             }
-            return if *active == candidate && verifier.same_metadata(success, items) {
+            return if *active == candidate && verifier.same_metadata(success, count, total) {
                 Ok(())
             } else {
                 Err(HostUploadRefusal::Conflict)
             };
         }
-        let verifier = HostUploadVerifier::begin(success, items)?;
+        let verifier = HostUploadVerifier::begin(success, count, total)?;
         self.active = Some((candidate, verifier));
         Ok(())
+    }
+
+    /// Declares the next page for the active candidate.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Foreign` for a different identity or the verifier's refusal.
+    pub fn descriptors(
+        &mut self,
+        candidate: &HostUploadCandidate,
+        offset: u32,
+        items: &[HostUploadItem],
+    ) -> Result<(), HostUploadRefusal> {
+        self.active_for(candidate)?.descriptors(offset, items)
     }
 
     /// Feeds one chunk to the active candidate.
@@ -557,17 +596,17 @@ impl HostUploadSlot {
         &mut self,
         candidate: &HostUploadCandidate,
         success: bool,
-        items: &[HostUploadItem],
+        count: u32,
         total: u64,
         digest: &[u8; 32],
     ) -> Result<ValidatedEnd, HostUploadRefusal> {
         let verified = self
             .active_for(candidate)?
-            .end(success, items, total, digest)?;
+            .end(success, count, total, digest)?;
         Ok(ValidatedEnd {
             candidate: candidate.clone(),
             success,
-            items: items.to_vec(),
+            count,
             total,
             digest: verified,
             _sealed: (),
@@ -628,7 +667,7 @@ pub fn canonical_digest(items: &[(u16, &[u8])]) -> [u8; 32] {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LastChunk {
     sequence: u64,
-    item: usize,
+    item: u32,
     offset: u64,
     length: u64,
     sha256: [u8; 32],
@@ -640,11 +679,11 @@ struct LastChunk {
 #[derive(Debug, Clone)]
 pub struct HostUploadVerifier {
     success: bool,
-    items: Vec<HostUploadItem>,
+    count: u32,
     total: u64,
-    index: usize,
+    page: VecDeque<u64>,
+    index: u32,
     offset: u64,
-    headers: usize,
     received: u64,
     next_sequence: u64,
     digest: Sha256,
@@ -655,35 +694,27 @@ pub struct HostUploadVerifier {
 }
 
 impl HostUploadVerifier {
-    /// Begins a candidate, validating every descriptor and the bounded total.
+    /// Begins a candidate without allocating storage proportional to its count.
     ///
     /// # Errors
     ///
-    /// The first descriptor or budget refusal, in order.
-    pub fn begin(success: bool, items: &[HostUploadItem]) -> Result<Self, HostUploadRefusal> {
-        let count = u32::try_from(items.len()).map_err(|_| HostUploadRefusal::InvalidEncoding)?;
-        let mut total: u64 = 0;
-        for item in items {
-            match item.type_tag {
-                TYPE_TAG_INPUT_TEXT => {}
-                0 => return Err(HostUploadRefusal::ReservedTag),
-                _ => return Err(HostUploadRefusal::UnknownTag),
-            }
-            let length = item.length.get();
-            total = total
-                .checked_add(length)
-                .filter(|total| *total <= MAX_TOTAL_BYTES)
-                .ok_or(HostUploadRefusal::TotalTooLarge)?;
+    /// Rejects totals above the raw byte budget.
+    pub fn begin(success: bool, count: u32, total: u64) -> Result<Self, HostUploadRefusal> {
+        if total > MAX_TOTAL_BYTES {
+            return Err(HostUploadRefusal::TotalTooLarge);
+        }
+        if count == 0 && total != 0 {
+            return Err(HostUploadRefusal::MetadataMismatch);
         }
         let mut digest = Sha256::new();
         digest.update(count.to_le_bytes());
-        let mut verifier = Self {
+        Ok(Self {
             success,
-            items: items.to_vec(),
+            count,
             total,
+            page: VecDeque::new(),
             index: 0,
             offset: 0,
-            headers: 0,
             received: 0,
             next_sequence: 1,
             digest,
@@ -691,15 +722,61 @@ impl HostUploadVerifier {
             pending_len: 0,
             last: None,
             closed: false,
-        };
-        verifier.skip_empty_items();
-        Ok(verifier)
+        })
     }
 
-    /// Advances the cursor past every zero-length item, so empty items carry
-    /// headers but never bytes, and the cursor always names a non-empty item.
-    fn skip_empty_items(&mut self) {
-        while self.index < self.items.len() && self.items[self.index].length.get() == 0 {
+    /// Accepts one page once all preceding bodies have arrived.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing, repeated, oversized or inconsistent pages atomically.
+    pub fn descriptors(
+        &mut self,
+        offset: u32,
+        items: &[HostUploadItem],
+    ) -> Result<(), HostUploadRefusal> {
+        if self.closed {
+            return Err(HostUploadRefusal::Late);
+        }
+        if items.is_empty() || items.len() > MAX_DESCRIPTORS {
+            return Err(HostUploadRefusal::InvalidEncoding);
+        }
+        if !self.page.is_empty() || offset != self.index {
+            return Err(HostUploadRefusal::OutOfOrder);
+        }
+        let remaining = (self.count - offset) as usize;
+        if items.len() > remaining {
+            return Err(HostUploadRefusal::MetadataMismatch);
+        }
+        let mut total = self.received;
+        for item in items {
+            match item.type_tag {
+                TYPE_TAG_INPUT_TEXT => {}
+                0 => return Err(HostUploadRefusal::ReservedTag),
+                _ => return Err(HostUploadRefusal::UnknownTag),
+            }
+            total = total
+                .checked_add(item.length.get())
+                .filter(|sum| *sum <= MAX_TOTAL_BYTES)
+                .ok_or(HostUploadRefusal::TotalTooLarge)?;
+        }
+        if total > self.total || (items.len() == remaining && total != self.total) {
+            return Err(HostUploadRefusal::MetadataMismatch);
+        }
+        self.page.extend(items.iter().map(|item| item.length.get()));
+        self.start_item();
+        Ok(())
+    }
+
+    // Each header precedes its own body, even when no chunk will follow.
+    fn start_item(&mut self) {
+        while let Some(&length) = self.page.front() {
+            self.digest.update(TYPE_TAG_INPUT_TEXT.to_le_bytes());
+            self.digest.update(length.to_le_bytes());
+            if length != 0 {
+                break;
+            }
+            self.page.pop_front();
             self.index += 1;
         }
     }
@@ -726,7 +803,6 @@ impl HostUploadVerifier {
         if Sha256::digest(data).as_slice() != sha256 {
             return Err(HostUploadRefusal::DigestMismatch);
         }
-        let item = usize::try_from(item).map_err(|_| HostUploadRefusal::Foreign)?;
         let length = u64::try_from(data.len()).map_err(|_| HostUploadRefusal::InvalidEncoding)?;
         let candidate = LastChunk {
             sequence,
@@ -750,13 +826,13 @@ impl HostUploadVerifier {
         if sequence > self.next_sequence {
             return Err(HostUploadRefusal::Gap);
         }
-        if item >= self.items.len() {
+        if item >= self.count {
             return Err(HostUploadRefusal::Foreign);
         }
         if item != self.index || offset != self.offset {
             return Err(HostUploadRefusal::OutOfOrder);
         }
-        let remaining = self.items[item].length.get() - self.offset;
+        let remaining = *self.page.front().ok_or(HostUploadRefusal::OutOfOrder)? - self.offset;
         if length > remaining {
             return Err(HostUploadRefusal::Conflict);
         }
@@ -769,7 +845,6 @@ impl HostUploadVerifier {
             .next_sequence
             .checked_add(1)
             .ok_or(HostUploadRefusal::Conflict)?;
-        self.write_headers_through(item);
         self.digest.update(data);
         self.received += length;
         self.next_sequence = next_sequence;
@@ -779,15 +854,15 @@ impl HostUploadVerifier {
         if completes {
             self.index += 1;
             self.offset = 0;
-            self.skip_empty_items();
+            self.page.pop_front();
+            self.start_item();
         } else {
             self.offset += length;
         }
         Ok(ChunkAck::Accepted)
     }
 
-    /// Ends the candidate. The end must echo the begin's success and
-    /// descriptors, every item must be complete, and the digest must match.
+    /// Ends the candidate after every body, metadata field and digest match.
     ///
     /// # Errors
     ///
@@ -795,34 +870,26 @@ impl HostUploadVerifier {
     pub fn end(
         &mut self,
         success: bool,
-        items: &[HostUploadItem],
+        count: u32,
         total: u64,
         digest: &[u8; 32],
     ) -> Result<[u8; 32], HostUploadRefusal> {
         if self.closed {
             return Err(HostUploadRefusal::Late);
         }
-        if success != self.success || items != self.items.as_slice() || total != self.total {
+        if !self.same_metadata(success, count, total) {
             return Err(HostUploadRefusal::MetadataMismatch);
         }
-        if self.index != self.items.len() || self.received != self.total {
+        if self.index != self.count || self.received != self.total {
             return Err(HostUploadRefusal::Incomplete);
         }
         // Finish on a copy: a digest mismatch must leave the verifier unchanged.
         let mut finished = self.digest.clone();
-        let mut headers = self.headers;
-        while headers < self.items.len() {
-            finished.update(self.items[headers].type_tag.to_le_bytes());
-            finished.update(self.items[headers].length.get().to_le_bytes());
-            headers += 1;
-        }
         finished.update(total.to_le_bytes());
-        let computed: [u8; 32] = finished.clone().finalize().into();
+        let computed: [u8; 32] = finished.finalize().into();
         if &computed != digest {
             return Err(HostUploadRefusal::DigestMismatch);
         }
-        self.digest = finished;
-        self.headers = headers;
         self.closed = true;
         Ok(computed)
     }
@@ -840,19 +907,8 @@ impl HostUploadVerifier {
         Ok(())
     }
 
-    fn same_metadata(&self, success: bool, items: &[HostUploadItem]) -> bool {
-        self.success == success && self.items == items
-    }
-
-    /// Hashes the canonical headers of every item up to and including `through`,
-    /// in order, so each header precedes its own bytes.
-    fn write_headers_through(&mut self, through: usize) {
-        while self.headers <= through && self.headers < self.items.len() {
-            let header = self.items[self.headers];
-            self.digest.update(header.type_tag.to_le_bytes());
-            self.digest.update(header.length.get().to_le_bytes());
-            self.headers += 1;
-        }
+    fn same_metadata(&self, success: bool, count: u32, total: u64) -> bool {
+        self.success == success && self.count == count && self.total == total
     }
 }
 
@@ -898,7 +954,13 @@ pub fn fixtures() -> Vec<HostUploadEnvelope> {
         HostUploadMethod::Begin(HostUploadBeginParams {
             candidate: candidate.clone(),
             success: true,
-            items: items.clone(),
+            count: 1,
+            total: LosslessU64(8),
+        }),
+        HostUploadMethod::Descriptors(HostUploadDescriptorsParams {
+            candidate: candidate.clone(),
+            offset: 0,
+            items,
         }),
         HostUploadMethod::Chunk(HostUploadChunkParams {
             candidate: candidate.clone(),
@@ -911,7 +973,7 @@ pub fn fixtures() -> Vec<HostUploadEnvelope> {
         HostUploadMethod::End(HostUploadEndParams {
             candidate: candidate.clone(),
             success: true,
-            items,
+            count: 1,
             total: LosslessU64(8),
             digest: Sha256Hex(canonical_digest(&[(TYPE_TAG_INPUT_TEXT, bytes)])),
         }),
@@ -964,6 +1026,49 @@ mod tests {
         Sha256::digest(bytes).into()
     }
 
+    fn with_page(items: &[HostUploadItem]) -> HostUploadVerifier {
+        let total = items.iter().map(|item| item.length.get()).sum();
+        let mut verifier =
+            HostUploadVerifier::begin(true, items.len().try_into().unwrap(), total).unwrap();
+        verifier.descriptors(0, items).unwrap();
+        verifier
+    }
+
+    #[test]
+    fn pages_are_consecutive_and_require_all_prior_bodies() {
+        let mut verifier = HostUploadVerifier::begin(true, 4, 2).unwrap();
+        let digest = canonical_digest(&[(1, b""), (1, b"ab"), (1, b""), (1, b"")]);
+        assert_eq!(
+            verifier.descriptors(1, &[item(2)]),
+            Err(HostUploadRefusal::OutOfOrder)
+        );
+        verifier.descriptors(0, &[item(0), item(2)]).unwrap();
+        assert_eq!(
+            verifier.descriptors(2, &[item(0)]),
+            Err(HostUploadRefusal::OutOfOrder)
+        );
+        verifier.chunk(1, 1, 0, b"ab", &sha(b"ab")).unwrap();
+        assert_eq!(
+            verifier.end(true, 4, 2, &digest),
+            Err(HostUploadRefusal::Incomplete)
+        );
+        verifier.descriptors(2, &[item(0)]).unwrap();
+        assert_eq!(
+            verifier.descriptors(2, &[item(0)]),
+            Err(HostUploadRefusal::OutOfOrder)
+        );
+        assert_eq!(
+            verifier.descriptors(3, &[item(0), item(0)]),
+            Err(HostUploadRefusal::MetadataMismatch)
+        );
+        verifier.descriptors(3, &[item(0)]).unwrap();
+        assert_eq!(verifier.end(true, 4, 2, &digest).unwrap(), digest);
+        assert_eq!(
+            verifier.descriptors(4, &[item(0)]),
+            Err(HostUploadRefusal::Late)
+        );
+    }
+
     fn named_items() -> Vec<HostUploadItem> {
         vec![item(6), item(0), item(7)]
     }
@@ -988,20 +1093,15 @@ mod tests {
 
     #[test]
     fn the_named_example_digest_matches_the_independent_layout() {
-        let mut verifier = HostUploadVerifier::begin(true, &named_items()).unwrap();
+        let mut verifier = with_page(&named_items());
         feed_named(&mut verifier);
-        let digest = verifier
-            .end(true, &named_items(), 13, &sha(b""))
-            .unwrap_err();
+        let digest = verifier.end(true, 3, 13, &sha(b"")).unwrap_err();
         // The wrong digest is refused; the independent one is accepted.
         assert_eq!(digest, HostUploadRefusal::DigestMismatch);
         let expected = decode_hex(NAMED_DIGEST);
-        let mut verifier = HostUploadVerifier::begin(true, &named_items()).unwrap();
+        let mut verifier = with_page(&named_items());
         feed_named(&mut verifier);
-        assert_eq!(
-            verifier.end(true, &named_items(), 13, &expected).unwrap(),
-            expected
-        );
+        assert_eq!(verifier.end(true, 3, 13, &expected).unwrap(), expected);
         assert_eq!(
             canonical_digest(&[(1, "héllo".as_bytes()), (1, b""), (1, " wörld".as_bytes())]),
             expected
@@ -1024,19 +1124,16 @@ mod tests {
         let wrong: [u8; 32] = wrong.finalize().into();
         assert_ne!(interleaved, wrong);
         let items_desc = vec![item(2), item(2)];
-        let mut verifier = HostUploadVerifier::begin(true, &items_desc).unwrap();
+        let mut verifier = with_page(&items_desc);
         verifier.chunk(0, 1, 0, b"ab", &sha(b"ab")).unwrap();
         verifier.chunk(1, 2, 0, b"cd", &sha(b"cd")).unwrap();
-        assert_eq!(
-            verifier.end(true, &items_desc, 4, &interleaved).unwrap(),
-            interleaved
-        );
+        assert_eq!(verifier.end(true, 2, 4, &interleaved).unwrap(), interleaved);
     }
 
     #[test]
     fn a_replayed_last_chunk_is_idempotent_and_older_or_conflicting_replays_are_refused() {
         let items = vec![item(4)];
-        let mut verifier = HostUploadVerifier::begin(true, &items).unwrap();
+        let mut verifier = with_page(&items);
         verifier.chunk(0, 1, 0, b"ab", &sha(b"ab")).unwrap();
         assert_eq!(
             verifier.chunk(0, 1, 0, b"ab", &sha(b"ab")).unwrap(),
@@ -1057,13 +1154,13 @@ mod tests {
     fn utf8_split_within_an_item_is_accepted_and_an_invalid_scalar_is_refused() {
         // A lone continuation byte is invalid as soon as it arrives.
         let items = vec![item(3)];
-        let mut verifier = HostUploadVerifier::begin(true, &items).unwrap();
+        let mut verifier = with_page(&items);
         assert_eq!(
             verifier.chunk(0, 1, 0, &[0xA9, b'x', b'y'], &sha(&[0xA9, b'x', b'y'])),
             Err(HostUploadRefusal::InvalidUtf8)
         );
         // An incomplete scalar may be carried across chunks inside the item.
-        let mut split = HostUploadVerifier::begin(true, &[item(3)]).unwrap();
+        let mut split = with_page(&[item(3)]);
         assert_eq!(
             split
                 .chunk(0, 1, 0, &[b'a', 0xC3], &sha(&[b'a', 0xC3]))
@@ -1076,7 +1173,7 @@ mod tests {
         );
         // An item that completes while a scalar is still incomplete is refused,
         // and the refusal advances nothing.
-        let mut ends = HostUploadVerifier::begin(true, &[item(2)]).unwrap();
+        let mut ends = with_page(&[item(2)]);
         assert_eq!(
             ends.chunk(0, 1, 0, &[b'a', 0xC3], &sha(&[b'a', 0xC3])),
             Err(HostUploadRefusal::InvalidUtf8)
@@ -1086,41 +1183,49 @@ mod tests {
 
     #[test]
     fn every_negative_descriptor_and_chunk_case_is_refused_without_advancing() {
+        let mut verifier = HostUploadVerifier::begin(true, 1, 2).unwrap();
+        for (type_tag, reason) in [
+            (2, HostUploadRefusal::UnknownTag),
+            (0, HostUploadRefusal::ReservedTag),
+        ] {
+            assert_eq!(
+                verifier.descriptors(
+                    0,
+                    &[HostUploadItem {
+                        type_tag,
+                        ..item(2)
+                    }]
+                ),
+                Err(reason)
+            );
+        }
         assert_eq!(
-            HostUploadVerifier::begin(
-                true,
-                &[HostUploadItem {
-                    type_tag: 2,
-                    length: item(1).length
-                }]
-            )
-            .err(),
-            Some(HostUploadRefusal::UnknownTag)
-        );
-        assert_eq!(
-            HostUploadVerifier::begin(
-                true,
-                &[HostUploadItem {
-                    type_tag: 0,
-                    length: item(1).length
-                }]
-            )
-            .err(),
-            Some(HostUploadRefusal::ReservedTag)
-        );
-        assert_eq!(
-            HostUploadVerifier::begin(true, &[item(MAX_TOTAL_BYTES + 1)]).err(),
+            HostUploadVerifier::begin(true, 1, MAX_TOTAL_BYTES + 1).err(),
             Some(HostUploadRefusal::TotalTooLarge)
         );
-        let mut many = vec![item(0); PREVIEW_ITEMS + 1];
-        many.push(item(MAX_TOTAL_BYTES));
-        assert!(HostUploadVerifier::begin(true, &many).is_ok());
-        many.push(item(1));
         assert_eq!(
-            HostUploadVerifier::begin(true, &many).err(),
-            Some(HostUploadRefusal::TotalTooLarge)
+            verifier.descriptors(0, &[]),
+            Err(HostUploadRefusal::InvalidEncoding)
         );
-        let mut verifier = HostUploadVerifier::begin(true, &[item(2)]).unwrap();
+        assert_eq!(
+            verifier.descriptors(0, &vec![item(0); MAX_DESCRIPTORS + 1]),
+            Err(HostUploadRefusal::InvalidEncoding)
+        );
+        assert_eq!(
+            verifier.descriptors(0, &[item(u64::MAX)]),
+            Err(HostUploadRefusal::TotalTooLarge)
+        );
+        for length in [1, 3] {
+            assert_eq!(
+                verifier.descriptors(0, &[item(length)]),
+                Err(HostUploadRefusal::MetadataMismatch)
+            );
+        }
+        assert_eq!(
+            verifier.chunk(0, 1, 0, b"ab", &sha(b"ab")),
+            Err(HostUploadRefusal::OutOfOrder)
+        );
+        verifier.descriptors(0, &[item(2)]).unwrap();
         assert_eq!(
             verifier.chunk(0, 1, 0, b"", &sha(b"")),
             Err(HostUploadRefusal::InvalidEncoding)
@@ -1153,30 +1258,30 @@ mod tests {
     fn the_end_must_echo_the_begin_metadata_and_be_complete() {
         let items = vec![item(2)];
         let digest = canonical_digest(&[(1, b"ab")]);
-        let mut verifier = HostUploadVerifier::begin(true, &items).unwrap();
+        let mut verifier = with_page(&items);
         assert_eq!(
-            verifier.end(true, &items, 2, &digest),
+            verifier.end(true, 1, 2, &digest),
             Err(HostUploadRefusal::Incomplete)
         );
         verifier.chunk(0, 1, 0, b"ab", &sha(b"ab")).unwrap();
         assert_eq!(
-            verifier.end(false, &items, 2, &digest),
+            verifier.end(false, 1, 2, &digest),
             Err(HostUploadRefusal::MetadataMismatch),
             "success is part of the begin metadata"
         );
         assert_eq!(
-            verifier.end(true, &[item(3)], 2, &digest),
+            verifier.end(true, 2, 2, &digest),
             Err(HostUploadRefusal::MetadataMismatch)
         );
         assert_eq!(
-            verifier.end(true, &items, 3, &digest),
+            verifier.end(true, 1, 3, &digest),
             Err(HostUploadRefusal::MetadataMismatch)
         );
         assert_eq!(
-            verifier.end(true, &items, 2, &[0u8; 32]),
+            verifier.end(true, 1, 2, &[0u8; 32]),
             Err(HostUploadRefusal::DigestMismatch)
         );
-        assert_eq!(verifier.end(true, &items, 2, &digest).unwrap(), digest);
+        assert_eq!(verifier.end(true, 1, 2, &digest).unwrap(), digest);
         assert_eq!(verifier.abort(), Err(HostUploadRefusal::Late));
         assert_eq!(
             verifier.chunk(0, 2, 2, b"x", &sha(b"x")),
@@ -1303,7 +1408,8 @@ mod slot_tests {
         let good = candidate("11111111-2222-4333-8444-555555555555");
         let mut slot = slot();
         let items = [item(2)];
-        slot.begin(good.clone(), true, &items).unwrap();
+        slot.begin(good.clone(), true, 1, 2).unwrap();
+        slot.descriptors(&good, 0, &items).unwrap();
         for wrong in [
             HostUploadCandidate {
                 subscription_incarnation: OpaqueToken::try_from("sub-2".to_owned()).unwrap(),
@@ -1320,11 +1426,15 @@ mod slot_tests {
             },
         ] {
             assert_eq!(
+                slot.descriptors(&wrong, 0, &items),
+                Err(HostUploadRefusal::Foreign)
+            );
+            assert_eq!(
                 slot.chunk(&wrong, 0, 1, 0, b"ab", &sha(b"ab")),
                 Err(HostUploadRefusal::Foreign)
             );
             assert_eq!(
-                slot.end(&wrong, true, &items, 2, &sha(b"")),
+                slot.end(&wrong, true, 1, 2, &sha(b"")),
                 Err(HostUploadRefusal::Foreign)
             );
             assert_eq!(slot.abort(&wrong), Err(HostUploadRefusal::Foreign));
@@ -1337,14 +1447,14 @@ mod slot_tests {
     fn a_second_begin_with_other_metadata_or_upload_conflicts_and_an_identical_one_replays() {
         let good = candidate("11111111-2222-4333-8444-555555555555");
         let mut slot = slot();
-        slot.begin(good.clone(), true, &[item(2)]).unwrap();
-        slot.begin(good.clone(), true, &[item(2)]).unwrap();
+        slot.begin(good.clone(), true, 1, 2).unwrap();
+        slot.begin(good.clone(), true, 1, 2).unwrap();
         assert_eq!(
-            slot.begin(good.clone(), false, &[item(2)]),
+            slot.begin(good.clone(), false, 1, 2),
             Err(HostUploadRefusal::Conflict)
         );
         assert_eq!(
-            slot.begin(good, true, &[item(3)]),
+            slot.begin(good, true, 1, 3),
             Err(HostUploadRefusal::Conflict)
         );
     }
@@ -1354,10 +1464,11 @@ mod slot_tests {
         let good = candidate("11111111-2222-4333-8444-555555555555");
         let mut slot = slot();
         let items = [item(2)];
-        slot.begin(good.clone(), true, &items).unwrap();
+        slot.begin(good.clone(), true, 1, 2).unwrap();
+        slot.descriptors(&good, 0, &items).unwrap();
         slot.chunk(&good, 0, 1, 0, b"ab", &sha(b"ab")).unwrap();
         let digest = canonical_digest(&[(TYPE_TAG_INPUT_TEXT, b"ab")]);
-        let end = slot.end(&good, true, &items, 2, &digest).unwrap();
+        let end = slot.end(&good, true, 1, 2, &digest).unwrap();
         assert_eq!(end.total(), 2);
         assert_eq!(end.digest(), &digest);
         assert_eq!(slot.abort(&good), Err(HostUploadRefusal::Late));
@@ -1372,24 +1483,25 @@ mod slot_tests {
         let good = candidate("11111111-2222-4333-8444-555555555555");
         let mut slot = slot();
         let items = [item(2)];
-        slot.begin(good.clone(), true, &items).unwrap();
+        slot.begin(good.clone(), true, 1, 2).unwrap();
+        slot.descriptors(&good, 0, &items).unwrap();
         slot.chunk(&good, 0, 1, 0, b"ab", &sha(b"ab")).unwrap();
         assert_eq!(
-            slot.end(&good, true, &items, 2, &[0u8; 32]).map(|_| ()),
+            slot.end(&good, true, 1, 2, &[0u8; 32]).map(|_| ()),
             Err(HostUploadRefusal::DigestMismatch)
         );
         let digest = canonical_digest(&[(TYPE_TAG_INPUT_TEXT, b"ab")]);
-        slot.end(&good, true, &items, 2, &digest).unwrap();
+        slot.end(&good, true, 1, 2, &digest).unwrap();
     }
 
     #[test]
     fn an_empty_descriptor_array_begins_and_ends_without_panicking() {
         let good = candidate("11111111-2222-4333-8444-555555555555");
         let mut slot = slot();
-        slot.begin(good.clone(), true, &[]).unwrap();
+        slot.begin(good.clone(), true, 0, 0).unwrap();
         let digest = canonical_digest(&[]);
-        let end = slot.end(&good, true, &[], 0, &digest).unwrap();
-        assert_eq!(end.items(), []);
+        let end = slot.end(&good, true, 0, 0, &digest).unwrap();
+        assert_eq!(end.count(), 0);
         assert_eq!(end.total(), 0);
     }
 }
