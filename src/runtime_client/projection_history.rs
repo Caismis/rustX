@@ -16,15 +16,26 @@ pub(crate) fn page(
     after: ProjectionActivationId,
     limit: usize,
 ) -> Result<ProjectionPage, crate::durable::ConversationStoreError> {
-    let page = store.projection_timeline_at_journal_cut(through, after, limit)?;
+    use crate::observation::trace::bounds::{TRACE_PAGE_BYTES, encoded_len};
+    let timeline = store.projection_timeline_at_journal_cut(through, after, limit)?;
+    let mut records: Vec<RuntimeClientProjectionHeadView> = Vec::new();
+    let mut bytes = 2usize;
+    let mut next_activation = timeline.next_activation;
+    for checkpoint in timeline.records {
+        let detail = store.observation_projection_activation(checkpoint.activation.activation)?;
+        bytes = bytes
+            .saturating_add(encoded_len(&detail))
+            .saturating_add(usize::from(!records.is_empty()));
+        if bytes > TRACE_PAGE_BYTES
+            && let Some(last) = records.last()
+        {
+            next_activation = Some(last.activation_id);
+            break;
+        }
+        records.push(detail);
+    }
     Ok(ProjectionPage {
-        records: page
-            .records
-            .into_iter()
-            .map(|checkpoint| {
-                store.observation_projection_activation(checkpoint.activation.activation)
-            })
-            .collect::<Result<_, _>>()?,
-        next_activation: page.next_activation,
+        records,
+        next_activation,
     })
 }
