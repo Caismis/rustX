@@ -56,7 +56,7 @@ export function TaskManagerPage({ client, sessionId, openSession }: { client: Ap
   const [now, setNow] = useState(Date.now);
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 30_000); return () => window.clearInterval(timer); }, []);
   useEffect(() => { document.title = t('title') + ' — rustX'; return () => { document.title = 'rustX'; }; }, [locale]);
-  const search = query.trim().toLocaleLowerCase();
+  const search = query.trim().toLowerCase();
   const remote = !!search && connected && records.some(row => row.prompt_ref);
   const result = useReadSnapshot<{ revisions?: Map<string, string> }>((signal, publish) => {
     const timer = setTimeout(() => {
@@ -70,7 +70,7 @@ export function TaskManagerPage({ client, sessionId, openSession }: { client: Ap
   const issue = catalogIssue || (result && !result.revisions);
   const rows = records.filter(row => (filter === 'all' || row.status === filter)
     && (!search || (row.prompt_ref && result?.revisions?.get(row.id) === row.revision) || [row.title, row.id, row.rrule, row.prompt, row.workflow_id, JSON.stringify(row.workflow_arguments), row.target.kind === 'new' ? '' : row.target.sessionId]
-      .some(value => value?.toLocaleLowerCase().includes(search))))
+      .some(value => value?.toLowerCase().includes(search))))
     .sort((a, b) => Number(b.status === 'active') - Number(a.status === 'active') || (a.scheduledAt ?? '9999').localeCompare(b.scheduledAt ?? '9999') || a.id.localeCompare(b.id));
   const scroll = useRef<HTMLDivElement>(null);
   const virtual = useVirtualizer({ count: rows.length, getItemKey: index => taskKey(taskRef(rows[index])), getScrollElement: () => scroll.current, estimateSize: () => 80, gap: 2, overscan: 5, initialRect: { width: 700, height: 800 } });

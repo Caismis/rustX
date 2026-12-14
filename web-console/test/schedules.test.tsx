@@ -84,11 +84,13 @@ it.each([null, 'corrupt'])('blocks edits when a prompt page is unavailable or da
 it('searches frozen instructions through the catalog without fetching prompt pages', async () => {
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(500);
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(700);
-  const value = frozen('x'.repeat(17000) + 'needle'), f = await fixture([value]);
+  const lower = String.prototype.toLocaleLowerCase;
+  vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (this: string) { return lower.call(this, 'tr'); });
+  const value = frozen('x'.repeat(17000) + 'INDEX'), f = await fixture([value]);
   render(<TaskManagerPage client={f.server.client} openSession={() => {}}/>);
   await screen.findByText(value.title);
-  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Needle' } });
-  expect((await f.server.waitFor('schedule/catalog', 2)).params).toMatchObject({ query: 'needle' });
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'INDEX' } });
+  expect((await f.server.waitFor('schedule/catalog', 2)).params).toMatchObject({ query: 'index' });
   await screen.findByText(value.title);
   expect(f.server.requests.some(row => row.request.method === 'schedule/promptPage')).toBe(false);
 });
