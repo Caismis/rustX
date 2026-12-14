@@ -193,6 +193,7 @@ impl Run {
                 tools["codemode"] = json!("on");
                 tools["builtin"]["ask_user_question"] = json!("direct");
                 tools["builtin"]["write"] = json!("direct");
+                tools["builtin"]["todo_write"] = json!("direct");
             }
             Scenario::Question => tools["builtin"]["ask_user_question"] = json!("code_mode"),
             Scenario::ReviewTimeout => {

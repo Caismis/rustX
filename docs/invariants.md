@@ -1355,6 +1355,29 @@ settlement, attempt-task exit, and `Quiescent`. A parked waiter keeps shutdown
 incomplete even when the pending map is empty, and no stale response can call
 back after quiescence.
 
+### Code Mode replay and handover
+
+One Assistant block owns a revision stream. Admission binds the invocation,
+principal, approval decision and environment. Start fixes VM inputs and the
+original deadline. Logical call IDs advance on JavaScript issuance. A worker
+message number, output cursor or delivery sequence cannot identify a child.
+Each Ready revision contains the exact worker-visible result. A delivery
+names that call and commits the sequence and clock before IPC. Reconstruction
+matches the historical frontier and reads the receipt by revision. An
+unresolved dispatch without native wait evidence blocks new execution.
+
+A park requires a nonempty set of pending calls equal to the registered
+native waits at an acknowledged idle frontier. The conversation writer
+rechecks all dependencies before recording the park. Physical worker exit
+precedes capacity release. Native tasks retain ownership through wake.
+The original deadline applies throughout reconstruction.
+
+A candidate is provisional. Cancellation observed before sibling Store
+settlement discards its delta. The canonical batch publishes sealed Todo
+effects in Assistant order and retires replay evidence in the transaction
+that commits results and Store. A completed sibling is never dispatched
+again to restore a Todo replacement.
+
 ### Identity, provider availability, and recovery
 
 Process-local interactions use `{AttemptId}-interaction-{ordinal}`. An

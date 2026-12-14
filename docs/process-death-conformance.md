@@ -22,9 +22,10 @@ questionnaire after the park commit. It does not cover death during dispatch
 or final handover.
 
 The direct-call test `direct_question_rejoins_a_completed_write_sibling`
-waits for the sibling completion in the Journal before moving its file and
-killing the server. It checks both result slots in the next model request,
-the original interaction identity and an empty pending head after settlement.
+waits for Write and Todo completion in the Journal before moving the file and
+killing the server. It checks the original interaction identity, the Write
+and question results in the next model request, the committed Todo list and
+an empty pending head after settlement.
 
 The installed test `parked_job_recovers_without_starting_another_process`
 counts starts with an append-only file. It kills the server after parking,

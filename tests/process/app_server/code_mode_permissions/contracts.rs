@@ -507,14 +507,15 @@ async fn direct_question_rejoins_a_completed_write_sibling() {
         let mut run = Run::start(ApprovalMode::FullAccess, Scenario::DirectQuestion).await;
         let reply = completion(&json!({"role":"assistant","tool_calls":[
             {"index":0,"id":"written","type":"function","function":{"name":"write","arguments":json!({"path":"effect","content":"once"}).to_string()}},
-            {"index":1,"id":"question","type":"function","function":{"name":"ask_user_question","arguments":json!({"questions":[{"id":"note","question":"Any notes?"}]}).to_string()}}
+            {"index":1,"id":"tasks","type":"function","function":{"name":"todo_write","arguments":json!({"todos":[{"content":"Retain me","status":"pending"}]}).to_string()}},
+            {"index":2,"id":"question","type":"function","function":{"name":"ask_user_question","arguments":json!({"questions":[{"id":"note","question":"Any notes?"}]}).to_string()}}
         ]}), "tool_calls");
         let turn = run.begin("Write and ask", [reply]).await;
         let ServerMessage::Request(first) = run.peer.callback().await else { panic!("missing request") };
         let ServerRequestMethod::Interaction { interaction: original, .. } = first.call else { panic!("questionnaire") };
         let db = database(&run);
         while !db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM entries WHERE json_extract(event_json,'$.event.type')='tool_execution_completed' AND json_extract(event_json,'$.event.tool_call_id')='written')",
+            "SELECT count(DISTINCT json_extract(event_json,'$.event.tool_call_id'))=2 FROM entries WHERE json_extract(event_json,'$.event.type')='tool_execution_completed' AND json_extract(event_json,'$.event.tool_call_id') IN ('written','tasks')",
             [], |row| row.get::<_,bool>(0)
         ).unwrap() {
             tokio::task::yield_now().await;
@@ -537,7 +538,9 @@ async fn direct_question_rejoins_a_completed_write_sibling() {
         assert!(tool_result(&next,"written").contains("Successfully wrote"));
         assert!(tool_result(&next,"question").contains("Ship it"));
         assert!(!run.workspace.join("effect").exists());
-        assert_eq!(run.checkpoint().await.snapshot.pending_interactions.len(), 0);
+        let snapshot = run.checkpoint().await.snapshot;
+        assert_eq!(snapshot.pending_interactions.len(), 0);
+        assert_eq!(snapshot.todos.unwrap().todos[0].content, "Retain me");
         run.shutdown().await;
     }).await;
 }

@@ -425,9 +425,9 @@ impl RecoveryEvidence {
                 return Ok(None);
             }
             if let ToolExternalLifecycle::OutcomeKnown(result) = &repair.lifecycle {
-                if !result.todo_effects.is_empty()
-                    || matches!(result.status, ToolExecutionStatus::OutcomeUnknown { .. })
-                {
+                // A sealed result already owns its ordered Todo replacements.
+                // TodoBatch publishes from canonical blocks, even after restart.
+                if matches!(result.status, ToolExecutionStatus::OutcomeUnknown { .. }) {
                     return Ok(None);
                 }
                 completed.insert(call.id.clone(), (**result).clone());

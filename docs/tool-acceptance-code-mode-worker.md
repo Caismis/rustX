@@ -79,3 +79,40 @@ for side in ("base", "current"):
         print(side, key, statistics.median(values), min(values), max(values))
 PY
 ```
+
+## Installed-layout restart sample
+
+On the same Linux host, five runs of
+`parked_question_recovers_twice_without_repeating_a_write` used Cargo's test
+profile with all features, the fake provider, and the binaries staged in the
+installed directory structure. Each run began a new conversation, emitted text,
+wrote a file once and asked one question. The harness moved the file, killed
+the server twice and answered the original question. All five observed a single
+write, one prefix, two provider requests including continuation and zero live
+worker descendants at each of the three park checks.
+
+| Measurement | Median | Range |
+| --- | ---: | ---: |
+| First park, Code Mode JSON bytes before receipt deduplication (5) | 2,253 | 2,252–2,254 |
+| First park, Code Mode JSON bytes after deduplication (5) | 2,185 | 2,184–2,185 |
+| Kill through reconnected question and worker exit (10) | 472 ms | 423–9,049 ms |
+| Answer submission through settled turn (5) | 411 ms | 404–521 ms |
+| Final model-facing script result (5) | 133 bytes | 132–134 bytes |
+
+The first park used 13 document revisions including admission. Each re-park
+added one 12-byte record. The harness sums UTF-8 content in
+`document_revisions` for `kind='code_mode'`. This excludes indexes, SQLite
+pages, WAL, native receipts and observation events. The earlier build was
+`3e047fccf`, the later build `6a50ff0fb`. Main has no park operation to time.
+Local builds and browser tests ran concurrently. The long restart sample is
+included. These timings include supervisor settlement, WebSocket startup and
+client synchronization. They cannot isolate VM replay cost or establish a
+latency threshold.
+
+With installed products prepared and the emulator enabled, repeat five times
+and retain the harness output.
+
+```sh
+RUSTX_REQUIRE_PROVIDER_EMULATOR=1 cargo test --locked --all-features --test process \
+  parked_question_recovers_twice_without_repeating_a_write -- --ignored --nocapture
+```
