@@ -22,8 +22,9 @@ fn provenance_prefix<
     remaining: &mut usize,
 ) -> Vec<T> {
     references
-        .iter()
+        .try_iter()
         .take(64)
+        .map_while(Result::ok)
         .take_while(|reference| {
             let Some(bytes) = crate::observation::bounded::bounded_bytes(reference, *remaining)
             else {
