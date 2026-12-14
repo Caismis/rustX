@@ -6,11 +6,11 @@ import type {
 } from '../../../../../protocol/app-server/v91';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { UnitForm } from '../forms/bridge';
+import { PageTransactionFooter, UnitForm } from '../forms/bridge';
 import { TextField } from '../forms/controls';
 import { Choice } from '../primitives/aria';
 import { reachableEnvironment } from '../projection';
-import { useSettingsActor } from '../machines/react';
+import { useSettingsActor, useUnitTransaction } from '../machines/react';
 import { AutoRepairSection } from './AutoRepair';
 import { SettingsPageShell, SettingsGroup, SettingsRow } from '../../../presentation/settings/SettingsPageShell';
 import { PageScopeToolbar, PageRefreshButton } from '../ScopeToolbar';
@@ -60,14 +60,14 @@ export function AdvancedPage({
       description={tx('settings:advanced-page.runtime-limits-environment-process-policy-and-the-native-diagnos')}
       bodyDisabled={bodyDisabled}
       toolbar={<><PageScopeToolbar /><PageRefreshButton /></>}
+      footer={config && <PageTransactionFooter />}
     >
       {openConnection && (
-        <SettingsGroup title={tx('settings:connection-settings.connection')}>
+        <SettingsGroup>
           <SettingsRow
             label={tx('settings:connection-settings.connection')}
-            description={tx('settings:connection-settings.connection-settings')}
             control={
-              <Button variant="outline" size="coss-sm" onClick={openConnection}>
+              <Button variant="outline" size="sm" onClick={openConnection}>
                 {tx('settings:connection-settings.connection')}
               </Button>
             }
@@ -79,7 +79,7 @@ export function AdvancedPage({
         ? <AdvancedEditors source={source} scope={scope} document={config.document} revision={config.revision} />
         : closed}
 
-      <SettingsGroup title={tx('settings:advanced-page.advanced')}>
+      <SettingsGroup>
         <div className="flex flex-col gap-3 py-2">
           <AutoRepairSection
             receipt={scope === 'user' ? source.user_repair : source.workspace_repair}
@@ -89,7 +89,7 @@ export function AdvancedPage({
             presented={repairPresented}
           />
           <div>
-            <Button variant="outline" size="coss-sm" disabled={busy || !targetValid} onClick={() => actor.send({ type: 'RECONCILE' })}>
+            <Button variant="outline" size="sm" disabled={busy || !targetValid} onClick={() => actor.send({ type: 'RECONCILE' })}>
               {tx('settings:advanced-page.rescan-configuration-files')}
             </Button>
           </div>
@@ -102,7 +102,7 @@ export function AdvancedPage({
 
 /** Explicit token cap editing keeps the empty intermediate string local:
  * an incomplete edit authors nothing, while a valid positive integer commits
- * through the surrounding immediate unit. */
+ * through the surrounding page transaction. */
 
 /** The semantic-unit editors of this scope's parsed `rustx.toml`. */
 function AdvancedEditors({ source, scope, document, revision }: {
@@ -110,7 +110,14 @@ function AdvancedEditors({ source, scope, document, revision }: {
 }) {
   const tx = useTranslation();
   const [environment, setEnvironment] = useState('');
-  const [selectedEnvironment, selectEnvironment] = useState('');
+  const [selectedEnvironment, setSelectedEnvironment] = useState('');
+  // Every variable opened on this page keeps its editor mounted while it
+  // stages a value, so the page Save owns each staged replacement it lists.
+  const [openedEnvironments, setOpenedEnvironments] = useState<readonly string[]>([]);
+  const selectEnvironment = (name: string) => {
+    setSelectedEnvironment(name);
+    setOpenedEnvironments(current => current.includes(name) ? current : [...current, name]);
+  };
   const resolved = source.resolved;
 
   const hasWorkspaceOverrides = scope === 'workspace' && (
@@ -130,7 +137,7 @@ function AdvancedEditors({ source, scope, document, revision }: {
     <WorkspaceFollowGlobal scope={scope} hasOverrides={hasWorkspaceOverrides} authoredRemovals={workspaceRemovals} units={['model_timeout', 'tool_deadline', 'capacity', 'environment']}>
 
       <SettingsGroup title={tx('settings:advanced-page.context-and-runtime-limits')}>
-        <UnitForm<TimeoutLayer> immediate
+        <UnitForm<TimeoutLayer>
           title={tx('settings:advanced-page.model-timeout')}
           authored={document.model_timeout_policy ?? undefined}
           blank={{}}
@@ -151,7 +158,7 @@ function AdvancedEditors({ source, scope, document, revision }: {
           )}
         </UnitForm>
 
-        <UnitForm<ToolDeadlineLayer> immediate
+        <UnitForm<ToolDeadlineLayer>
           title={tx('settings:advanced-page.tool-deadline')}
           authored={document.tool_deadline_policy ?? undefined}
           blank={{}}
@@ -182,7 +189,7 @@ function AdvancedEditors({ source, scope, document, revision }: {
           )}
         </UnitForm>
 
-        <UnitForm<SubagentsLayer> immediate
+        <UnitForm<SubagentsLayer>
           title={tx('settings:advanced-page.child-capacity')}
           authored={document.subagents ?? undefined}
           blank={{}}
@@ -209,7 +216,7 @@ function AdvancedEditors({ source, scope, document, revision }: {
             <div className="flex-1 min-w-[200px]">
               <TextField label={tx('settings:advanced-page.environment-variable-identity')} value={environment} change={setEnvironment} />
             </div>
-            <Button size="coss-sm" variant="outline" disabled={!environment} onClick={() => selectEnvironment(environment)}>
+            <Button size="sm" variant="outline" disabled={!environment} onClick={() => selectEnvironment(environment)}>
               {tx('settings:advanced-page.edit-environment-variable')}
             </Button>
           </div>
@@ -217,28 +224,44 @@ function AdvancedEditors({ source, scope, document, revision }: {
             <ul className="m-0 p-0 list-none flex flex-wrap gap-1.5">
               {reachableEnvironment(scope, document.environment, resolved?.environment).map(name => (
                 <li key={name}>
-                  <Button variant="secondary" size="coss-sm" onClick={() => selectEnvironment(name)}>{name}</Button>
+                  <Button variant="secondary" size="sm" onClick={() => selectEnvironment(name)}>{name}</Button>
                 </li>
               ))}
             </ul>
           )}
         </div>
-        {selectedEnvironment && (
-          <UnitForm<string> immediate
-            key={selectedEnvironment}
-            title={tx('settings:advanced-page.environment-value', { p0: selectedEnvironment })}
-            authored={document.environment?.includes(selectedEnvironment) ? '' : undefined}
-            blank=""
-            revision={revision}
-            redacted
-            mutation={authored => ({ kind: 'config', mutation: { unit: 'environment', name: selectedEnvironment, authored } })}
-          >
-            {(value, change) => (
-              <TextField label={tx('settings:advanced-page.literal-tool-environment-value')} secret value={value} change={change} />
-            )}
-          </UnitForm>
-        )}
+        {openedEnvironments.map(name => (
+          <EnvironmentEditor key={name} name={name} selected={name === selectedEnvironment}
+            authored={document.environment?.includes(name) ? '' : undefined} revision={revision} />
+        ))}
       </SettingsGroup>
     </WorkspaceFollowGlobal>
+  );
+}
+
+/** One environment variable's value editor. It stays mounted while it is the
+ * selected variable or while it holds a staged value, never as a hidden draft
+ * that the page Save would skip. */
+function EnvironmentEditor({ name, selected, authored, revision }: {
+  name: string; selected: boolean; authored: string | undefined; revision: string;
+}) {
+  const tx = useTranslation();
+  const actor = useSettingsActor();
+  const mutation = (value: string | null): SourceMutation => ({ kind: 'config', mutation: { unit: 'environment', name, authored: value } });
+  const staged = useUnitTransaction(actor, JSON.stringify(mutation(null)))?.context.draft !== undefined;
+  if (!selected && !staged) return null;
+  return (
+    <UnitForm<string>
+      title={tx('settings:advanced-page.environment-value', { p0: name })}
+      authored={authored}
+      blank=""
+      revision={revision}
+      redacted
+      mutation={mutation}
+    >
+      {(value, change) => (
+        <TextField label={tx('settings:advanced-page.literal-tool-environment-value')} secret value={value} change={change} />
+      )}
+    </UnitForm>
   );
 }

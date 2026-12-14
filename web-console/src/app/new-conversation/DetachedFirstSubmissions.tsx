@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { AppServerClient } from '../../client/app-server';
 import { useTranslation } from '../../locale/react';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { firstSubmissions } from './first-submit';
 
 /** Retained input belongs to the old authority. Inspection/discard only; never
@@ -15,7 +15,7 @@ export function DetachedFirstSubmissions({ client, binding, active }: { client: 
       <pre>{value.draft.text}</pre>
       <ul>{value.draft.files.map((file, index) => <li key={index}>{file.name}</li>)}</ul>
       <p>{tx('common:startup.detached-receipts', { count: value.receipts.length })}</p>
-      <Button disabled={!['rejected', 'failed', 'uncertain'].includes(value.phase)} onClick={() => owner.discard(value)}>{tx('common:conversation-composer.discard-first-submission-draft')}</Button>
+      <Button variant="ghost" disabled={!['rejected', 'failed', 'uncertain'].includes(value.phase)} onClick={() => owner.discard(value)}>{tx('common:conversation-composer.discard-first-submission-draft')}</Button>
     </details>
   </section>);
 }

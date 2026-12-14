@@ -50,6 +50,8 @@ function browserCapture(target: Page | Locator): Capture {
   return async settleMs => {
     if (!primed) {
       primed = true;
+      // Bundled fonts swap in when loaded; never capture fallback glyphs.
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
       await page.evaluate(() => {
         const root = document.body;
         root.style.display = 'none';

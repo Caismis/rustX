@@ -302,6 +302,28 @@ it('N10 real App: OPEN.CONNECTION from Workspace Settings retargets to User Adva
   expect(connectionShown()).toBe(true);
 });
 
+it('asks for a Workspace, remembers the chosen owner and forgets it when authority retires', async () => {
+  await server.connect();
+  const navigation = openSettingsNavigation(userSettingsTarget, 'advanced');
+  const host = hostWith(async () => catalog());
+  await act(async () => { render(<SettingsSurface client={server.client} target={userSettingsTarget} navigation={navigation} host={host} />); });
+  const workspaces = () => screen.getByRole('button', { name: 'Workspaces' });
+  const global = () => screen.getByRole('button', { name: 'User (global)' });
+  fireEvent.click(workspaces());
+  const second = await screen.findByRole('menuitem', { name: 'Workspace B' });
+  expect(global().getAttribute('aria-pressed')).toBe('true');
+  await act(async () => { fireEvent.click(second); });
+  await screen.findByRole('button', { name: 'Workspace B' });
+  await act(async () => { fireEvent.click(global()); });
+  await act(async () => { fireEvent.click(workspaces()); });
+  await screen.findByRole('button', { name: 'Workspace B' });
+  await act(async () => { fireEvent.click(global()); });
+  act(() => { navigation.send({ type: 'RETIRE' }); });
+  fireEvent.click(workspaces());
+  await screen.findByRole('menuitem', { name: 'Workspace A' });
+  expect(global().getAttribute('aria-pressed')).toBe('true');
+});
+
 it('N11 a Workspace navigation state cannot be forced into Connection, with the product controller supplied', async () => {
   await server.connect();
   const navigation = openSettingsNavigation(workspaceSettingsTarget('wB', 'Workspace B'), 'advanced');

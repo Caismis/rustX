@@ -1,24 +1,24 @@
 .invalid {
   margin-block: 1rem;
   padding: .625rem .875rem;
-  border: .5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-alias-bg-layer-1);
-  color: var(--dsw-alias-label-secondary);
+  border: .5px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .message { margin: 0; }
 .details { margin-block-start: .375rem; }
-.details > summary { color: var(--dsw-alias-label-tertiary); font-size: 12px; cursor: pointer; }
+.details > summary { color: var(--muted-foreground); font-size: 12px; cursor: pointer; }
 .error, .source {
   margin: .5rem 0 0;
   padding: .5rem .625rem;
-  border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-alias-bg-base);
-  font-family: var(--ds-font-family-code);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  font-family: var(--font-mono);
   font-size: 11px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.error { color: var(--dsw-alias-state-warn-primary); }
+.error { color: var(--warning-foreground); }
 .source { max-height: 16rem; overflow: auto; }

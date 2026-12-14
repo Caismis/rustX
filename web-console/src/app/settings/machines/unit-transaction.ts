@@ -93,17 +93,15 @@ export interface UnitTransactionContext {
   /** Exact submission observed at its committed revision. This may belong to
    * an older intent generation and cannot complete a newer editing flow. */
   completion?: { token: number; generation: number };
-  /** Pending Provider autosave owns only the draft generation, never a second
-   * copy of its value or a native mutation waiting outside the actor. */
-  autosaveGeneration?: number;
-  /** The draft generation last handed to a native submission. A generation
-   * whose submit ended in rejection, conflict or an unknown outcome keeps its
-   * intent but never re-earns write authorization by itself: remounting an
-   * editor, switching a filter or refreshing the projection must not replay
-   * it — only a further edit (a newer generation) or the explicit review
-   * gesture clears this. */
-  attempted?: number;
+  /** How native refused the last submission, while it stands unconfirmed. The
+   * owning target reports one mutation outcome at a time, and the next unit of
+   * a page save replaces it; this keeps each refusal with its own intent until
+   * that intent is submitted again or discarded. */
+  refusal?: UnitRefusal;
 }
+
+/** A submission that ended without a definitive commit. */
+export type UnitRefusal = { kind: 'conflict' } | { kind: 'rejected'; detail: string } | { kind: 'uncertain' };
 
 export type UnitTransactionEvent =
   | { type: 'EDIT'; value: unknown }
@@ -113,10 +111,9 @@ export type UnitTransactionEvent =
   | { type: 'RESTORE'; value: unknown }
   | { type: 'DISCARD' }
   | { type: 'REVIEW' }
-  | { type: 'AUTOSAVE'; action: 'idle' | 'blur' | 'now' | 'flush' | 'hold' | 'cancel' }
   | { type: 'SUBMIT'; token: number; selector: RevisionSelector }
   | { type: 'COMMITTED'; token: number; revision: string }
-  | { type: 'FAILED'; token: number }
+  | { type: 'FAILED'; token: number; refusal: UnitRefusal }
   /** An authoritative projection carries `revision` for this unit.
    * `postCommit` is true exactly when the read that produced it was issued after
    * every definitive commit the owning target has recorded, so it is evidence
@@ -166,14 +163,11 @@ export const unitTransactionMachine = setup({
     ownsNothing: and([stateIn({ intent: 'clean' }), stateIn({ base: 'following' }), 'noMutationObligation']),
   },
   actions: {
-    scheduleAutosave: assign({ autosaveGeneration: ({ context }) => context.generation }),
-    clearAutosave: assign({ autosaveGeneration: () => undefined }),
-    requestAutosave: sendParent({ type: 'AUTOSAVE.CHECK' }),
     recordObservation: assign({ observed: ({ context, event }) => event.type === 'OBSERVED' ? event.revision : context.observed }),
     followObservation: assign({ base: ({ context, event }) => event.type === 'OBSERVED' ? event.revision : context.observed }),
     beginSubmission: assign({
       completion: () => undefined,
-      attempted: ({ context }) => context.generation,
+      refusal: () => undefined,
       selector: ({ context, event }) => event.type === 'SUBMIT' ? event.selector : context.selector,
       submitted: ({ context, event }) => event.type === 'SUBMIT'
         ? { token: event.token, generation: context.generation }
@@ -186,6 +180,7 @@ export const unitTransactionMachine = setup({
         : context.submitted,
     }),
     retireSubmission: assign({ submitted: () => undefined }),
+    recordRefusal: assign({ refusal: ({ context, event }) => event.type === 'FAILED' ? event.refusal : context.refusal }),
     recordCompletion: assign({ completion: ({ context }) => context.submitted && {
       token: context.submitted.token, generation: context.submitted.generation,
     } }),
@@ -199,7 +194,7 @@ export const unitTransactionMachine = setup({
     }),
     /** The explicit review gesture re-arms the write path: the kept draft is
      * rebased on the reviewed revision and may be submitted again. */
-    reviewObservation: assign({ base: ({ context }) => context.observed, attempted: () => undefined }),
+    reviewObservation: assign({ base: ({ context }) => context.observed }),
     announceRetirement: sendParent(({ context }) => ({ type: 'UNIT.RETIRED' as const, identity: context.identity })),
     /** The owner replaced what every editor of this unit presents — a
      * discarded intent or a reviewed revision — so editor-local buffers that
@@ -218,50 +213,6 @@ export const unitTransactionMachine = setup({
   }),
   type: 'parallel',
   states: {
-    /** Provider field gestures schedule this generation. Timers, admission
-     * waits, and cancellation survive editor unmount under the target actor. */
-    autosave: {
-      initial: 'off',
-      on: {
-        EDIT: { guard: 'editable', target: '.off', actions: 'clearAutosave' },
-        RESTORE: { guard: 'editable', target: '.off', actions: 'clearAutosave' },
-        DISCARD: { guard: not('inFlight'), target: '.off', actions: 'clearAutosave' },
-        SUBMIT: { target: '.off', actions: 'clearAutosave' },
-        AUTOSAVE: [
-          { guard: ({ event }) => event.action === 'idle', target: '.debouncing', actions: 'scheduleAutosave' },
-          { guard: ({ event }) => event.action === 'blur', target: '.held', actions: 'scheduleAutosave' },
-          { guard: ({ event }) => event.action === 'now', target: '.ready', actions: 'scheduleAutosave' },
-          { guard: ({ event }) => event.action === 'cancel', target: '.off', actions: 'clearAutosave' },
-        ],
-      },
-      states: {
-        off: {},
-        held: { on: { AUTOSAVE: { guard: ({ event }) => event.action === 'flush', target: 'ready' } } },
-        debouncing: {
-          after: { 1200: 'ready' },
-          on: { AUTOSAVE: [
-            { guard: ({ event }) => event.action === 'idle', target: 'debouncing', reenter: true, actions: 'scheduleAutosave' },
-            { guard: ({ event }) => event.action === 'flush', target: 'ready' },
-            { guard: ({ event }) => event.action === 'hold', target: 'held' },
-          ] },
-        },
-        ready: {
-          entry: 'requestAutosave',
-          on: {
-            // The target sends observations to its children after its own
-            // transition. Check admission only once this actor has also
-            // applied the new revision and any proven local rebase.
-            OBSERVED: { actions: 'requestAutosave' },
-            AUTOSAVE: [
-              { guard: ({ event }) => event.action === 'now', actions: ['scheduleAutosave', 'requestAutosave'] },
-              { guard: ({ event }) => event.action === 'hold', target: 'held' },
-              { guard: ({ event }) => event.action === 'flush', actions: 'requestAutosave' },
-            ],
-          },
-        },
-      },
-    },
-    /** Does this browser hold a value override for the unit? */
     intent: {
       initial: 'clean',
       on: {
@@ -326,7 +277,7 @@ export const unitTransactionMachine = setup({
         submitting: {
           on: {
             COMMITTED: { guard: 'isCurrentSubmission', target: 'acknowledged', actions: 'recordCommit' },
-            FAILED: { guard: 'isCurrentSubmission', target: 'unconfirmed', actions: 'retireSubmission' },
+            FAILED: { guard: 'isCurrentSubmission', target: 'unconfirmed', actions: ['retireSubmission', 'recordRefusal'] },
           },
         },
         /** The native write is definitive and `submitted.committed` names it.
@@ -443,9 +394,4 @@ export function editingCompletion(snapshot: UnitTransactionSnapshot): number | u
   const { completion, generation } = snapshot.context;
   return snapshot.matches({ mutation: 'settled' }) && snapshot.matches({ intent: 'clean' })
     && !discardable(snapshot) && completion?.generation === generation ? completion.token : undefined;
-}
-
-export function autosaveReady(snapshot: UnitTransactionSnapshot): boolean {
-  return snapshot.matches({ autosave: 'ready' }) && snapshot.context.draft !== undefined
-    && snapshot.context.autosaveGeneration === snapshot.context.generation;
 }

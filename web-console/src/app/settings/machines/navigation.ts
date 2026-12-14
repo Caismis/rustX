@@ -144,6 +144,7 @@ export interface SettingsNavigationContext {
   focus: FocusMap;
   /** The owner an opened Settings instance is permanently bound to. */
   target: SettingsTarget;
+  lastWorkspaceId?: string;
   /** An unresolved owner never borrows the previous target's authoring UI. */
   targetReady: boolean;
   /** Where an owner lookup in flight lands once it resolves: the landing page
@@ -238,6 +239,7 @@ export const settingsNavigationMachine = setup({
     discardInspection: assign({ inspection: () => undefined, pendingInspection: () => undefined }),
     completeInspection: ({ context }) => { if (context.inspection) context.inspected?.(context.inspection); },
     openTarget: assign({
+      lastWorkspaceId: ({ context, event }) => event.type === 'OPEN' && event.target.kind === 'workspace' ? event.target.id : context.lastWorkspaceId,
       targetReady: () => true,
       target: ({ context, event }) => event.type === 'OPEN' ? event.target : context.target,
       // The landing page is derived from the pages that owner authorizes, so a
@@ -300,6 +302,10 @@ export const settingsNavigationMachine = setup({
     }),
     landOnOwner: assign({ landing: () => undefined, targetReady: () => false }),
     openResolvedOwner: assign({
+      lastWorkspaceId: ({ context, event }) => {
+        const output = (event as unknown as { output: OwnerResolution }).output;
+        return output.kind === 'resolved' ? output.id : context.lastWorkspaceId;
+      },
       targetReady: () => true,
       target: ({ context, event }) => {
         const output = (event as unknown as { output: OwnerResolution }).output;
@@ -370,7 +376,7 @@ export const settingsNavigationMachine = setup({
     // Authority replacement retires the lookup without reinterpreting the
     // presentation decision the user already made; an inspection of the old
     // authority's receipt cannot complete under the new one.
-    RETIRE: { target: '.idle', reenter: true, actions: ['discardInspection', 'clearError'] },
+    RETIRE: { target: '.idle', reenter: true, actions: ['discardInspection', 'clearError', assign({ lastWorkspaceId: undefined })] },
     DISMISS: { actions: 'clearError' },
     INSPECTED: { guard: 'inspectionPresented', actions: ['completeInspection', 'discardInspection'] },
   },

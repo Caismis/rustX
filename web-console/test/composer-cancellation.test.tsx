@@ -31,17 +31,20 @@ it('eligible double Escape sends exactly one native target; a gated reply and se
   expect(request).toMatchObject({ method: 'turn/interrupt', params: { turnId:'attempt-A', target: server.target('A') } }); expect(cancels()).toHaveLength(1);
   expect(server.client.getSnapshot().views.A.cancellation).toEqual({ attemptId: 'attempt-A', status: 'in-flight' });
   expect(server.client.getSnapshot().views.A.threadStatus?.status.type).toBe('active');
-  expect(screen.queryByLabelText('Session status')).toBeNull();
+  // A stop request is visible, and it stays distinct from settlement.
+  expect(screen.getByLabelText('Session status').textContent).toContain('Stopping…');
   for (let i = 0; i < 4; i++) escape(); expect(cancels()).toHaveLength(1);
   expect(input().value).toBe('keep draft'); expect([input().selectionStart, input().selectionEnd]).toEqual([2, 5]);
   expect(screen.getByRole('button', { name: 'Remove kept.txt' })).toBeTruthy();
   await act(async () => { server.reply(request); });
   expect(server.client.getSnapshot().views.A.cancellation?.status).toBe('acknowledged');
   expect(server.client.getSnapshot().views.A.snapshot?.attempt?.phase.type).toBe('running');
+  expect(screen.getByLabelText('Session status').textContent).toContain('Stopping…');
   fireEvent.change(input(), { target: { value: 'replacement draft' } });
   const settled = running(); settled.attempt!.phase = { type: 'settled', outcome: { type: 'cancelled', reason: 'user_requested' } };
   await act(async () => { server.snapshots.set('A', settled); await server.client.refresh('A'); });
   expect(server.client.getSnapshot().views.A.cancellation).toBeUndefined(); expect(input().value).toBe('replacement draft');
+  expect(screen.queryByLabelText('Session status')).toBeNull();
   expect(screen.getByRole('button', { name: 'Remove kept.txt' })).toBeTruthy(); expect(cancels()).toHaveLength(1);
   // Cancellation never consumes the receipt. The existing Send operation still owns it.
   await act(async () => fireEvent.keyDown(input(), { key: 'Enter' }));

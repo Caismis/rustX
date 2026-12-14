@@ -8,9 +8,14 @@ export function settledSave(scope: Page | Locator, title?: string) {
   return scope.getByRole('button', { name: title ? `Save ${title}` : 'Save', exact: true })
     .and(scope.locator('button[aria-busy="false"]:disabled'));
 }
-/** Scalar settings commit themselves after a short debounce: the form's
- * staged-draft marker clears when the write has settled. Structured editors
- * still save through `settledSave`. */
+/** Structured settings pages commit through the page footer: Save sends every
+ * staged draft, and the write has settled once that Save is idle and disabled. */
+export async function savePage(settings: Locator) {
+  const footer = settings.locator('[data-settings-footer]');
+  await footer.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(settledSave(footer)).toBeVisible();
+}
+/** A unit's staged-draft marker clears once its saved write has settled. */
 export async function settledSetting(form: Locator) {
   await expect(form).not.toHaveAttribute('data-draft', /./);
 }

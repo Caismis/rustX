@@ -25,10 +25,10 @@ export function Names({ label, value, change }: { label: string; value: string[]
     {value.map((name, index) => <div className={settingsContentCss.names} key={index}>
       <Input aria-label={tx('settings:extension-detail.value-value', { p0: label, p1: index + 1 })} value={name}
         onChange={event => change(value.map((item, at) => at === index ? event.target.value : item))} />
-      <Button variant="outline" size="coss-sm" aria-label={tx('settings:controls.remove-value-value', { p0: label, p1: index + 1 })} onClick={() => change(value.filter((_, at) => at !== index))}>{tx('settings:controls.remove')}</Button>
+      <Button variant="outline" size="sm" aria-label={tx('settings:controls.remove-value-value', { p0: label, p1: index + 1 })} onClick={() => change(value.filter((_, at) => at !== index))}>{tx('settings:controls.remove')}</Button>
     </div>)}
     <div>
-      <Button variant="outline" size="coss-sm" onClick={() => change([...value, ''])}>{tx('settings:extensions-page.add')}{' '}{label}</Button>
+      <Button variant="outline" size="sm" onClick={() => change([...value, ''])}>{tx('settings:extensions-page.add')}{' '}{label}</Button>
     </div>
     {!value.length && <p className={settingsContentCss.hintCls}>{tx('settings:controls.empty-list-no-entries')}</p>}
   </fieldset>;

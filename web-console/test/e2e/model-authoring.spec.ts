@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { AppServerHost } from '../../../tui/src/app-server/host';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
-import { choose, connectRemote, leaveRetainedDetail, openEmptySession, openSettingsPage, settledSave, settledSetting } from './shell-actions';
+import { choose, connectRemote, leaveRetainedDetail, openEmptySession, openSettingsPage, savePage, settledSave } from './shell-actions';
 import { captureEvidence } from './screenshot';
 import { wireProbe } from './wire-probe';
 
@@ -26,8 +26,7 @@ test('new sessions receive independently configured title and compaction models'
     await expect(auxiliary).toHaveAttribute('aria-expanded', 'false');
     await auxiliary.click();
     await choose(defaults, 'Auxiliary model', 'fixture/second-model');
-    // Scalar units commit on change; settling the form means the write landed.
-    await settledSetting(defaults);
+    await savePage(settingsPage);
     const session = await openEmptySession(page, fixture, 'Workspace A');
     native = await AppServerHost.connectRemote({endpoint:fixture.endpoint, token:fixture.token});
     const { settings } = await native.readSettings(session);
@@ -213,7 +212,7 @@ for (const width of [1440, 390]) test(`provider-only setup stays editable and ad
     await settings.getByRole('button', { name: 'Model Settings', exact: true }).click();
     const defaults = settings.getByRole('form', { name: 'Default model', exact: true });
     await choose(defaults, 'Model', 'custom/first-model');
-    await settledSetting(defaults);
+    await savePage(settings);
     await expect.poll(() => readFileSync(fixture.settings, 'utf8')).toContain('model = "custom/first-model"');
     const sessionId = await openEmptySession(page, fixture, 'Workspace A');
     expect(sessionId).toBeTruthy();

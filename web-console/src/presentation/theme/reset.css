@@ -1,22 +1,13 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Focus paint adapted from ui-theme/styles/focus.css; see PROVENANCE.md. */
 @layer base {
 html, body, #root { width: 100%; height: 100%; margin: 0; }
-body { font: 14px/1.5 var(--dsw-font-family); color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); }
+body { font: 14px/1.5 var(--font-sans); color: var(--foreground); background: var(--background); }
 * { box-sizing: border-box; }
 button, input, textarea, select { font: inherit; }
 button { color: inherit; }
-:root { --dsw-focus-ring-width: 2px; }
-/* DSH supplies paint defaults, never a style that overrides a component's
-   outline: none. Text editors use their field/card border for focus. */
+:root { --focus-width: 2px; }
 :focus-visible {
-  outline-color: var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-width: var(--dsw-focus-ring-width);
-}
-:where(input:read-write, textarea, [contenteditable='true']) { outline: none; }
-/* Keep the existing keyboard geometry for non-text controls. */
-:where(button, select, summary, [tabindex]):where(:not(input, textarea, [contenteditable])):focus-visible {
-  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline: var(--focus-width) solid var(--ring);
   outline-offset: 2px;
 }
-
 }

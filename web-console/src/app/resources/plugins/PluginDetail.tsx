@@ -99,20 +99,20 @@ export function PluginDetail({ entry, page, details, enabled, scope, scopeLabel,
         <PluginFacts entry={entry} scope={scope} />
       </div>
       <div className={actionRow}>
-        <Button variant="default" size="coss-sm" disabled={!canToggle} onClick={() => void edit({ unit: 'plugin_package', binding: entry.binding,
+        <Button variant="default" size="sm" disabled={!canToggle} onClick={() => void edit({ unit: 'plugin_package', binding: entry.binding,
           authored: { ...entry.authored, enabled: !entry.desired_enabled,
             ...(toggleReference ? { reference: toggleReference } : {}) } })}>
           {tx(entry.desired_enabled ? scope === 'workspace' ? 'resources:plugins.disable-workspace' : 'resources:plugins.disable-global'
             : scope === 'workspace' ? 'resources:plugins.enable-workspace' : 'resources:plugins.enable-global')}
         </Button>
-        <Button variant="outline" size="coss-sm" disabled={!canRefresh} onClick={() => refresh(false)}>{tx('resources:plugins.check-version')}</Button>
+        <Button variant="outline" size="sm" disabled={!canRefresh} onClick={() => refresh(false)}>{tx('resources:plugins.check-version')}</Button>
         <Menu open={menu} autoFocus items={items} onClose={() => setMenu(false)} onSelect={action => {
           setMenu(false);
           if (action === 'force' && canRefresh) refresh(true);
           else if (action === 'restore' && canEdit) void edit({ unit: 'plugin_package', binding: entry.binding, authored: null });
           else if (action === 'global' && globalSource) global(globalSource);
           else if (action === 'remove' && canRemove) { setRemoveError(false); setRemoving(true); }
-        }} anchor={<Button ref={more} variant="outline" size="coss-sm" aria-expanded={menu} aria-haspopup="menu"
+        }} anchor={<Button ref={more} variant="outline" size="sm" aria-expanded={menu} aria-haspopup="menu"
           onClick={() => setMenu(value => !value)}><MoreHorizontalIcon className="size-3.5" aria-hidden="true" /><span>{tx('resources:plugins.more')}</span></Button>} />
       </div>
       {details && <>
@@ -144,9 +144,9 @@ export function PluginDetail({ entry, page, details, enabled, scope, scopeLabel,
     </div>
     {removing && <Modal open onClose={() => { if (!removePending) setRemoving(false); }} title={tx('resources:plugins.remove')}
       closeLabel={tx('resources:close')} description={tx('resources:plugins.remove-description', { p0: title, p1: scopeLabel })}
-      finalFocus={() => more.current ?? false} footer={<div data-coss-surface="" className="flex items-center gap-2">
-        <Button data-modal-autofocus variant="outline" size="coss-sm" disabled={removePending} onClick={() => setRemoving(false)}>{tx('resources:cancel')}</Button>
-        <Button variant="destructive" size="coss-sm" disabled={!canRemove || removePending} onClick={async () => {
+      finalFocus={() => more.current ?? false} footer={<div className="flex items-center gap-2">
+        <Button data-modal-autofocus variant="outline" size="sm" disabled={removePending} onClick={() => setRemoving(false)}>{tx('resources:cancel')}</Button>
+        <Button variant="destructive" size="sm" disabled={!canRemove || removePending} onClick={async () => {
           setRemovePending(true);
           if (!await remove()) { setRemoveError(true); setRemovePending(false); }
         }}>{tx('resources:plugins.remove')}</Button>
@@ -190,7 +190,7 @@ function PluginMcp({ entry, server, tools, scope, enabled, edit, toolCatalog }: 
         {permissions(name)}
       </div>)} />
     {server.selection && <div>
-      <Button type="button" size="coss-sm" variant="outline" disabled={!enabled}
+      <Button type="button" size="sm" variant="outline" disabled={!enabled}
         onClick={() => void edit({ unit: 'source_tools', id: server.id, authored: null })}>
         {tx(scope === 'workspace' ? 'resources:source-policy.inherit' : 'resources:source-policy.remove')}
       </Button>
@@ -212,8 +212,8 @@ function PluginPermissions({ enabled, value, save }: {
     <fieldset disabled={!enabled} className="grid gap-2.5 m-0 border-0 p-0 pt-2 min-w-0">
       <ResourcePermissionFields value={draft} change={setDraft} />
       <div className={actionRow}>
-        <Button variant="outline" size="coss-sm" disabled={JSON.stringify(draft) === JSON.stringify(value)} onClick={() => void save(draft ?? null)}>{tx('resources:mcp.save-rules')}</Button>
-        <Button variant="outline" size="coss-sm" disabled={!value} onClick={() => void save(null)}>{tx('resources:plugins.restore-permissions')}</Button>
+        <Button variant="outline" size="sm" disabled={JSON.stringify(draft) === JSON.stringify(value)} onClick={() => void save(draft ?? null)}>{tx('resources:mcp.save-rules')}</Button>
+        <Button variant="outline" size="sm" disabled={!value} onClick={() => void save(null)}>{tx('resources:plugins.restore-permissions')}</Button>
       </div>
     </fieldset>
     {!enabled && <p className="m-0 mt-1.5 text-xs text-muted-foreground">{tx('resources:plugins.permissions-local')}</p>}

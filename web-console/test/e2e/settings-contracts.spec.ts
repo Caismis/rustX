@@ -1,4 +1,4 @@
-import {editMcpConnection, openResourceModule, settledSetting } from './shell-actions';
+import {editMcpConnection, openResourceModule, savePage } from './shell-actions';
 import { expandModelAuthoring } from './shell-actions';
 import { openEmptySession } from './shell-actions';
 import { connectRemote } from './shell-actions';
@@ -54,9 +54,8 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
       const title = owner === 'Root' ? 'Default model' : 'Agent optional';
       const form = surface.getByRole('form', { name: title, exact: true });
       const save = async () => {
-        // The scalar 'Default model' unit commits itself after a short
-        // debounce; the structured subagent editor still saves explicitly.
-        if (owner === 'Root') await settledSetting(form);
+        // 'Default model' saves through the Models page footer.
+        if (owner === 'Root') await savePage(surface);
         else {
           await surface.getByRole('button', { name: 'Save', exact: true }).click();
           await expect(surface.getByRole('button', { name: 'optional', exact: true })).toBeVisible({ timeout: 15_000 });

@@ -40,9 +40,9 @@ export function TaskDeleteDialog({ client, record, scope, close, deleted }: {
     } finally { if (mounted.current) setBusy(false); }
   };
   return <Modal open title={t('delete.confirm')} closeLabel={t('action.cancel')} description={t('delete.explanation')} onClose={close}
-    className={taskManagerCss.confirmDialog} footer={<div data-coss-surface="" className={taskManagerCss.confirmActions}><Button variant="outline" size="coss-sm" onClick={close}>{t('action.cancel')}</Button>
-      <Button variant="destructive" size="coss-sm" disabled={!connected || busy} onClick={() => void remove()}>{t(busy ? 'delete.pending' : 'action.delete')}</Button></div>}>
-    <div data-coss-surface="" className="px-6 flex flex-col gap-2">
+    className={taskManagerCss.confirmDialog} footer={<div className={taskManagerCss.confirmActions}><Button variant="outline" size="sm" onClick={close}>{t('action.cancel')}</Button>
+      <Button variant="destructive" size="sm" disabled={!connected || busy} onClick={() => void remove()}>{t(busy ? 'delete.pending' : 'action.delete')}</Button></div>}>
+    <div className="px-6 flex flex-col gap-2">
       <p className="m-0 text-sm font-medium text-foreground">{record.title}</p>
       {failure && <p role="alert" className="m-0 text-xs text-destructive-foreground">{t(failure === 'conflict' ? 'edit.conflict' : failure === 'uncertain' ? 'edit.uncertain' : 'delete.failed')}</p>}
     </div>
@@ -81,7 +81,7 @@ export function TaskDetail({ client, task, title, close, openSession, sessionId 
     catch (cause) { setRetryFailure(cause instanceof TaskChangeError && cause.kind !== 'failed' ? cause.kind : 'invalid'); }
     finally { setChanging(false); }
   };
-  return <aside ref={aside} className={taskManagerCss.detail} tabIndex={-1} aria-label={t('detail.label')} data-task-detail data-coss-surface="">
+  return <aside ref={aside} className={taskManagerCss.detail} tabIndex={-1} aria-label={t('detail.label')} data-task-detail>
     <Tabs value={tab} onValueChange={next => setTab(next as 'rule' | 'records')} className="flex flex-1 flex-col min-h-0 gap-0">
       <div className={taskManagerCss.detailTabsBar}>
         <TabsList activateOnFocus variant="underline" size="sm" aria-label={t('detail.tabs')}
@@ -111,11 +111,11 @@ export function TaskDetail({ client, task, title, close, openSession, sessionId 
       <div className={taskManagerCss.detailScroll}>
         {!connected && <p className={taskManagerCss.detailNotice} role="status">{t('connection.disconnected')}</p>}
         {unresolved && <section className={taskManagerCss.notice} role="alert"><p className="m-0 flex-1">{t('edit.uncertain')}</p>
-          <Button variant="outline" size="coss-sm" disabled={!connected || changing} onClick={() => void retry()}>{t(changing ? 'action.saving' : 'edit.retry-previous')}</Button>
+          <Button variant="outline" size="sm" disabled={!connected || changing} onClick={() => void retry()}>{t(changing ? 'action.saving' : 'edit.retry-previous')}</Button>
         </section>}
         {retryFailure && !(unresolved && retryFailure === 'uncertain') && <p role="alert" className={taskManagerCss.detailNotice}>{t(retryFailure === 'conflict' ? 'edit.conflict' : retryFailure === 'uncertain' ? 'edit.uncertain' : 'edit.invalid')}</p>}
         {catalogLoading && !record && <p role="status">{t('list.loading')}</p>}
-        {issue && <div className={taskManagerCss.notice} role="alert"><p className="m-0 flex-1">{t('list.error')}</p><Button variant="outline" size="coss-sm" onClick={() => void model.refresh()}>{t('action.retry')}</Button></div>}
+        {issue && <div className={taskManagerCss.notice} role="alert"><p className="m-0 flex-1">{t('list.error')}</p><Button variant="outline" size="sm" onClick={() => void model.refresh()}>{t('action.retry')}</Button></div>}
         {!catalogLoading && !record && !issue && <div className={taskManagerCss.empty}><h2 className={taskManagerCss.emptyTitle}>{title}</h2><p className="m-0">{t('list.no-task')}</p></div>}
         {record && <>
           <TabsPanel value="rule" keepMounted>

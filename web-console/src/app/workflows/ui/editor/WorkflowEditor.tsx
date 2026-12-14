@@ -8,7 +8,7 @@ import { ToolCatalogProvider } from './toolCatalog';
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
 import { useTranslation } from '../../../../locale/react';
-import { Button } from '../../../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { writeClipboard } from '../../../../presentation/primitives/clipboard';
 import { Menu } from '../../../../presentation/primitives/Menu';
 import { Modal } from '../../../../presentation/primitives/Modal';
@@ -193,7 +193,7 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
       {base.source.diagnostic.correction && <small>{base.source.diagnostic.correction}</small>}</li></ul>}
     <div className={editorCss.stateActions}>
       <Button variant="outline" size="sm" onClick={() => surface.send({ type: 'BACK' })}>{tx('workflows:editor.back')}</Button>
-      <Button variant="primary" size="sm" onClick={() => editor.send({ type: 'RELOAD' })}>{tx('workflows:editor.reload')}</Button>
+      <Button variant="default" size="sm" onClick={() => editor.send({ type: 'RELOAD' })}>{tx('workflows:editor.reload')}</Button>
     </div>
   </div>;
   else content = <ToolCatalogProvider catalog={context.port.catalog}><div className={editorCss.body}>
@@ -214,7 +214,7 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
       <div className={editorCss.headMain}>
         <div className={editorCss.crumbLine}>
           <button type="button" className={editorCss.iconButton} aria-label={tx('workflows:editor.back')} title={tx('workflows:editor.back')} onClick={() => surface.send({ type: 'BACK' })}><IconArrowLeft /></button>
-          <span className={editorCss.muted}>{tx('workflows:library.title')}</span><span aria-hidden className={editorCss.sep}>/</span>
+          <span className={clsx(editorCss.muted, editorCss.wideOnly)}>{tx('workflows:library.title')}</span><span aria-hidden className={clsx(editorCss.sep, editorCss.wideOnly)}>/</span>
           <span className={editorCss.muted}>{target.scope.kind === 'user' ? tx('workflows:scope.global') : tx('workflows:scope.workspace-value', { p0: scopeLabel })}</span><span aria-hidden className={editorCss.sep}>/</span>
           {document?.editor?.display && <WorkflowIcon icon={document.editor.display.icon} size={16} />}
           <h1 id="workflow-editor-title" className={editorCss.titleCls}>{document?.editor?.display?.title.trim() || target.id}</h1>
@@ -227,7 +227,7 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
         <button type="button" className={editorCss.iconButton} aria-label={tx('workflows:editor.undo')} title={tx('workflows:editor.undo')} disabled={!context.past.length} onClick={() => editor.send({ type: 'UNDO' })}><IconUndo /></button>
         <button type="button" className={editorCss.iconButton} aria-label={tx('workflows:editor.redo')} title={tx('workflows:editor.redo')} disabled={!context.future.length} onClick={() => editor.send({ type: 'REDO' })}><IconRedo /></button>
         {editable && <Checklist items={items} onGo={go} />}
-        <Button variant="primary" size="sm" icon={<IconFile />} disabled={!editable || saving || !dirty || !!context.uncertain} onClick={save}>{saving ? tx('workflows:editor.saving') : tx('workflows:editor.save')}</Button>
+        <Button variant="default" size="sm" disabled={!editable || saving || !dirty || !!context.uncertain} onClick={save}>{<IconFile />}{saving ? tx('workflows:editor.saving') : tx('workflows:editor.save')}</Button>
         <Menu open={menu} onClose={() => setMenu(false)} align="end" autoFocus onSelect={id => {
           setMenu(false);
           if (id === 'settings') setSelection({ kind: 'block' });
@@ -246,7 +246,7 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
       drafts={context.drafts} show={show} discardField={field => editor.send({ type: 'DISCARD_DRAFT', field })} />
     {content}
     <Modal open={reloading} onClose={() => setReloading(false)} title={tx('workflows:editor.reload-title')} closeLabel={tx('workflows:dialog.close')} description={tx('workflows:editor.reload-body')}
-      footer={<><Button variant="outline" onClick={() => setReloading(false)}>{tx('workflows:dialog.cancel')}</Button><Button variant="primary" onClick={() => { setReloading(false); editor.send({ type: 'RELOAD' }); }}>{tx('workflows:editor.reload-confirm')}</Button></>} />
+      footer={<><Button variant="outline" onClick={() => setReloading(false)}>{tx('workflows:dialog.cancel')}</Button><Button variant="default" onClick={() => { setReloading(false); editor.send({ type: 'RELOAD' }); }}>{tx('workflows:editor.reload-confirm')}</Button></>} />
   </section>;
 }
 
@@ -270,7 +270,7 @@ function EditorNotices({ notice, uncertain, reconcile, dismiss, discard, drafts,
     <span>{text}</span>
     {uncertain && <Button size="sm" variant="outline" onClick={reconcile}>{tx('workflows:notice.reconcile')}</Button>}
     {notice?.kind === 'pending_fields' && <Button size="sm" variant="outline" onClick={discard}>{tx('workflows:notice.discard-fields')}</Button>}
-    {notice && <Button size="sm" onClick={dismiss}>{tx('workflows:notice.dismiss')}</Button>}
+    {notice && <Button variant="ghost" size="sm" onClick={dismiss}>{tx('workflows:notice.dismiss')}</Button>}
     {notice?.kind === 'pending_fields' && <ul className={editorCss.pendingFields} aria-label={tx('workflows:notice.pending-list')}>
       {Object.entries(drafts).map(([field, draft]) => <li key={field}>
         <code>{describeField(draft.address)}</code>

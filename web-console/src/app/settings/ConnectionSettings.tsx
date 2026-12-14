@@ -100,14 +100,14 @@ export function ConnectionSettings({ connection, client }: { connection: Connect
         )}
         <div className="flex flex-wrap items-center gap-2 py-3">
           {selection.selectedMode === 'remote' && (
-            <Button variant="default" size="coss-sm" disabled={selection.busy} onClick={() => void connection.connectRemote(endpoint, token)}>
+            <Button variant="default" size="sm" disabled={selection.busy} onClick={() => void connection.connectRemote(endpoint, token)}>
               {tx('settings:connection-settings.connect')}
             </Button>
           )}
-          <Button variant="outline" size="coss-sm" disabled={selection.busy} onClick={() => void connection.reconnect()}>
+          <Button variant="outline" size="sm" disabled={selection.busy} onClick={() => void connection.reconnect()}>
             {tx('settings:connection-settings.reconnect')}
           </Button>
-          <Button variant="destructive-outline" size="coss-sm" onClick={() => void connection.disconnect()}>
+          <Button variant="destructive-outline" size="sm" onClick={() => void connection.disconnect()}>
             {tx('settings:connection-settings.disconnect')}
           </Button>
         </div>
@@ -137,7 +137,7 @@ export function ConnectionSettings({ connection, client }: { connection: Connect
                       ))}
                       {!!evidence.operations.length && <p className="m-0 text-xs text-muted-foreground">{tx('settings:connection.pending-count', { count: evidence.operations.length })}</p>}
                       <div className="pt-1">
-                        <Button size="coss-sm" variant="outline" onClick={() => client.acknowledgeDetached(index)}>
+                        <Button size="sm" variant="outline" onClick={() => client.acknowledgeDetached(index)}>
                           {tx('settings:connection-settings.i-have-reviewed-this-historical-evidence')}
                         </Button>
                       </div>
@@ -162,7 +162,7 @@ export function ConnectionSettings({ connection, client }: { connection: Connect
                       {view.modelMutation && <p className="m-0 text-xs text-muted-foreground">{tx('settings:connection.review-model-change')}</p>}
                       {view.cancellation && <p className="m-0 text-xs text-muted-foreground">{tx('settings:connection.review-cancellation')}</p>}
                       <div className="pt-1">
-                        <Button size="coss-sm" variant="outline" onClick={() => client.acknowledgeSessionDiagnostic(view.id)}>
+                        <Button size="sm" variant="outline" onClick={() => client.acknowledgeSessionDiagnostic(view.id)}>
                           {tx('settings:connection-settings.i-have-reviewed-this-historical-evidence')}
                         </Button>
                       </div>
@@ -184,7 +184,7 @@ export function ConnectionSettings({ connection, client }: { connection: Connect
                       <p className="m-0 text-[13px] font-medium">{item.sessionId ? tx('settings:connection.review-conversation', { id: item.sessionId }) : tx('settings:connection.pending-operation', { number: index + 1 })}</p>
                       {item.diagnostic && <p className="m-0 text-xs text-muted-foreground">{displayText(tx, item.diagnostic)}</p>}
                       <div className="pt-1">
-                        <Button size="coss-sm" variant="outline" onClick={() => client.acknowledgeDiagnostic(item.id)}>
+                        <Button size="sm" variant="outline" onClick={() => client.acknowledgeDiagnostic(item.id)}>
                           {tx('settings:connection-settings.i-have-verified-the-affected-work')}
                         </Button>
                       </div>

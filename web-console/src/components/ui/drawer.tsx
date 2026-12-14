@@ -70,7 +70,6 @@ export function DrawerPopup({
           position === "bottom" && "items-end justify-center",
           variant === "inset" && "sm:p-3",
         )}
-        data-coss-surface=""
         data-slot="drawer-viewport"
       >
         <DrawerPrimitive.Popup

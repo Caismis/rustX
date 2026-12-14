@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
 .root :global([data-dockkit-pane][data-sidebar-right-flash]),
 .root :global([data-dockkit-float][data-sidebar-right-flash]) {
-  --sidebar-right-flash-color: var(--dsw-specific-sidebar-right-flash);
+  --sidebar-right-flash-color: var(--primary);
   --sidebar-right-flash-ring: color-mix(in srgb, var(--sidebar-right-flash-color) 48%, transparent);
   --sidebar-right-flash-near: color-mix(in srgb, var(--sidebar-right-flash-color) 16%, transparent);
   --sidebar-right-flash-far: color-mix(in srgb, var(--sidebar-right-flash-color) 10%, transparent);
@@ -27,19 +27,19 @@
 
 .root :global([data-dockkit-float][data-sidebar-right-flash]) {
   --sidebar-right-flash-from:
-    var(--dsw-elevation-prominent),
+    var(--shadow-md),
     0 0 0 1px var(--sidebar-right-flash-ring),
     0 2px 4px 0 var(--sidebar-right-flash-near),
     0 0 10px 0 var(--sidebar-right-flash-far);
   --sidebar-right-flash-to:
-    var(--dsw-elevation-prominent),
+    var(--shadow-md),
     0 0 0 1px transparent, 0 2px 4px 0 transparent, 0 0 10px 0 transparent;
 }
 
 .root :global([data-dockkit-pane][data-sidebar-right-flash])::after,
 .root :global([data-dockkit-float][data-sidebar-right-flash]) {
-  animation-duration: calc(var(--ds-transition-duration-slow) * 2);
-  animation-timing-function: var(--ds-ease-in-out);
+  animation-duration: calc(var(--panel-duration) * 2);
+  animation-timing-function: var(--ease-in-out);
 }
 
 .root :global([data-dockkit-pane][data-sidebar-right-flash='odd'])::after,

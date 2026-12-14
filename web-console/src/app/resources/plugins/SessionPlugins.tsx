@@ -2,11 +2,11 @@ import { useId, useMemo, useState } from 'react';
 import type { PluginInventoryEntry, PluginPin, PluginRef, PluginSection, SessionPluginOverride } from '../../../../../protocol/app-server/v91';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
-import { Button } from '../../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { PluginFacts } from './PluginDetail';
 import { pluginList, usePluginCatalog, usePluginConnection } from './usePluginCatalog';
 
-const sessionPluginInput = 'min-w-0 w-full rounded-md border border-[var(--dsw-alias-border-l2)] bg-[var(--dsw-alias-bg-layer-1)] text-[var(--dsw-alias-label-primary)] px-2 py-1 focus-visible:outline-2 focus-visible:outline-[var(--dsw-focus-ring-color)]';
+const sessionPluginInput = 'min-w-0 w-full rounded-md border border-[var(--border)] bg-card text-[var(--foreground)] px-2 py-1 focus-visible:outline-2 focus-visible:outline-[var(--ring)]';
 
 const referenceSection: readonly PluginSection[] = ['references'];
 const referenceKey = (ref: PluginPin) => JSON.stringify([ref.source.scope, ref.source.authority, ref.source.binding,
@@ -31,9 +31,9 @@ function SessionChoices({ client, sessionId, observation }: { client: AppServerC
   const revision = session?.session_id === sessionId ? session.settings_revision : undefined;
   const unit = session?.capability_unit;
   const references = catalog.details?.flatMap(item => item.kind === 'reference' ? [item.item] : []);
-  return <section className="sp-section border-t border-[var(--dsw-alias-border-l2)] px-[6px] py-2 grid gap-2 min-w-0 wrap-anywhere"
+  return <section className="sp-section border-t border-[var(--border)] px-[6px] py-2 grid gap-2 min-w-0 wrap-anywhere"
     aria-labelledby={title} data-session-panel-section="plugins">
-    <h2 id={title} className="m-0 [font:var(--dsw-font-xxs-12)] font-medium">{tx('resources:plugins.session-title')}</h2>
+    <h2 id={title} className="m-0 [font:var(--type-xxs-12)] font-medium">{tx('resources:plugins.session-title')}</h2>
     <div className="sp-body"><div data-slot="" className="grid gap-2">
       {!catalog.connected && <p className="m-0" role="status">{tx('resources:plugins.disconnected')}</p>}
       {catalog.stale && (!catalog.connected || catalog.readError || catalog.page?.authority === 'last_observed')

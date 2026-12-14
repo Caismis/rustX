@@ -5,7 +5,7 @@ import { useId, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { format as formatDate, isValid, parseISO } from "date-fns";
 import { CalendarDays, Check, ChevronsUpDown, Search } from "lucide-react";
-import { Button } from "../../../components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Calendar } from "../../../components/ui/calendar";
 import {
   Combobox,
@@ -21,8 +21,8 @@ import {
   Popover,
   PopoverPopup,
   PopoverTrigger,
-} from "../../../components/ui/popover";
-import { Switch } from "../../../components/ui/switch";
+} from "@/components/ui/popover";
+import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "../../../components/ui/toggle-group";
 import { cn } from "../../../lib/utils";
 import { asArray } from "./format";
@@ -108,6 +108,7 @@ export const inputRenderers: RendererMap<InputKeys> = {
             id={id}
             render={
               <Button
+                size="default"
                 variant="outline"
                 className={cn(
                   control,
@@ -190,6 +191,7 @@ export const inputRenderers: RendererMap<InputKeys> = {
             id={id}
             render={
               <Button
+                size="default"
                 variant="outline"
                 className={cn(
                   control,

@@ -5,7 +5,7 @@ import { deliveryHead, deliveryItemKey, deliveryPage, readDeliveryMetadata } fro
 import { latestTurnDeliveries, type DeliveryBatch } from '../../bindings/present';
 import { observationSourceIdentity, readObservationValue, useObservationSource } from './ObservationSource';
 import { DeliveryCards } from '../components/Artifact';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { useTranslation } from '../../locale/react';
 
 /** One settled Turn's file row, between its final content and its actions. */
@@ -81,7 +81,7 @@ function NativeTurnDeliveries({ batches, conversationId }: { batches: readonly D
   }, [identity, missingKey, source?.client, active]);
   return <section data-turn-deliveries>
     <DeliveryCards conversationId={sourceCid ?? conversationId} owned={source?.owned} deliveries={latestTurnDeliveries(shown)}/>
-    {continuation && <Button disabled={loaded?.pending || !source?.owned()} onClick={() => void next()}>{tx('common:activity.show-more')}</Button>}
+    {continuation && <Button variant="ghost" disabled={loaded?.pending || !source?.owned()} onClick={() => void next()}>{tx('common:activity.show-more')}</Button>}
     {loaded?.error && <p role="alert">{loaded.error}</p>}
   </section>;
 }

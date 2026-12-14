@@ -17,7 +17,7 @@ import type { SessionSummary, SessionView } from '../../client/contracts';
 import type { SourceTarget } from '../../../../protocol/app-server/v91';
 import { useClientSelector } from '../../client/selectors';
 import { Menu } from '../../presentation/primitives/Menu';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { IconEllipsisOutline16, IconDownloadOutline16, IconForkOutline16 } from '../../presentation/primitives/icons';
 import { navigateTabs } from '../../presentation/primitives/tabs';
 import { lineageSwitchSafe } from '../../bindings/projection';
@@ -64,7 +64,7 @@ function SessionActions({ client, sessionId, connected, attached, commandOpen, t
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
   const safe = useClientSelector(client, state => lineageSwitchSafe(state.views[sessionId]));
   return <Menu open={sessionMenuOpen} onClose={() => setSessionMenuOpen(false)} align="end" dense autoFocus
-          anchor={<Button size="sm" className={conversationCss.iconButton} aria-label={tx('agent:conversation-header.session-actions')} aria-haspopup="menu" aria-expanded={sessionMenuOpen} onClick={() => setSessionMenuOpen(value => !value)}><IconEllipsisOutline16 /></Button>}
+          anchor={<Button variant="ghost" size="sm" className={conversationCss.iconButton} aria-label={tx('agent:conversation-header.session-actions')} aria-haspopup="menu" aria-expanded={sessionMenuOpen} onClick={() => setSessionMenuOpen(value => !value)}><IconEllipsisOutline16 /></Button>}
           items={[{ id: 'export', label: tx('agent:conversation-header.export'), icon: <IconDownloadOutline16/>, disabled: !connected }, { id: 'tree', label: tx('agent:conversation-header.session-tree'), icon: <IconForkOutline16/>, disabled: !attached || commandOpen || !safe }]}
           onSelect={id => { setSessionMenuOpen(false); if (id === 'tree') tree(); else if (id === 'export') exportSession(); }} />;
 }

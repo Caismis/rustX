@@ -135,7 +135,7 @@ export function SettingsPageFooter({
         <div className={settingsPageShellCss.footerButtons} ref={buttons} tabIndex={-1}>
           <Button
             variant="ghost"
-            size="coss-sm"
+            size="sm"
             disabled={(!dirty && !cancelEnabled) || !!saving}
             onClick={onCancel}
           >
@@ -143,7 +143,7 @@ export function SettingsPageFooter({
           </Button>
           <Button
             variant="default"
-            size="coss-sm"
+            size="sm"
             disabled={!dirty || !!saving}
             aria-busy={!!saving}
             onClick={onSave}

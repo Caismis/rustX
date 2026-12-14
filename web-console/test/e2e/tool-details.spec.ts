@@ -28,7 +28,7 @@ for (const theme of ['light', 'dark'] as const) test(`Harness tool details: inde
     return { font: getComputedStyle(output).fontSize, lineHeight: line.lineHeight, minHeight: line.minHeight, margin: style.marginTop, indent: style.marginLeft, radius: style.borderRadius,
       bannerHeight: banner.clientHeight, outputHeight: output.clientHeight, bannerScroll: banner.scrollHeight > banner.clientHeight, outputScroll: output.scrollHeight > output.clientHeight };
   });
-  expect(metrics).toMatchObject({ font: '11px', lineHeight: '16px', minHeight: '18px', margin: '4px', indent: '4px', radius: '16px', bannerScroll: true, outputScroll: true });
+  expect(metrics).toMatchObject({ font: '13px', lineHeight: '20px', minHeight: '18px', margin: '4px', indent: '4px', radius: '10px', bannerScroll: true, outputScroll: true });
   expect(metrics.bannerHeight).toBeLessThanOrEqual(150);
   expect(metrics.outputHeight).toBeLessThanOrEqual(224);
   await banner.evaluate(node => node.scrollTop = node.scrollHeight);

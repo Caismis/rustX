@@ -117,7 +117,7 @@ test('Harness guide geometry, single-row tabs, shell menu, split and terminal th
   const files = panel.getByRole('button', { name: /Workspace files/ });
   await expect(files).toBeEnabled();
   await expect.poll(() => files.evaluate(el => getComputedStyle(el).width)).toBe('380px');
-  expect(await files.evaluate(el => ({ padding: getComputedStyle(el).padding, fontWeight: getComputedStyle(el).fontWeight, radius: getComputedStyle(el).borderRadius }))).toEqual({ padding: '14px 20px', fontWeight: '400', radius: '20px' });
+  expect(await files.evaluate(el => ({ padding: getComputedStyle(el).padding, fontWeight: getComputedStyle(el).fontWeight, radius: getComputedStyle(el).borderRadius }))).toEqual({ padding: '14px 20px', fontWeight: '400', radius: '14px' });
   await expect(panel.locator('[data-dockkit-strip]:visible')).toHaveCount(1);
   expect(await panel.locator('[data-dockkit-strip]:visible').evaluate(el => el.getBoundingClientRect().height)).toBe(38);
   await panel.getByRole('button', { name: 'Terminal shell', exact: true }).click();

@@ -5,7 +5,7 @@ import { canonicalLocatorKey } from '../../../../protocol/app-server/content-ide
 import { readContentText } from '../../client/content-text';
 import { useContentSource, observationSourceIdentity } from '../agent/ObservationSource';
 import { readToolOccurrence } from '../agent/tool-source';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { IconClockOutline16 } from '../../presentation/primitives/icons';
 import { useTaskCopy } from './copy';
 import { useTaskNavigation } from './SessionTasks';
@@ -59,6 +59,6 @@ function CreatedTask({ tool, source, read }: {
   const record = records.find(row => row.id === receipt.id);
   return <article className={schedCss.created} aria-label={t('task.created')}><IconClockOutline16/>
     <div><strong>{record?.title || receipt.title || t('task.created')}</strong><small>{record?.rrule ?? receipt.rrule}</small></div>
-    <Button size="sm" disabled={!record} onClick={() => record && navigation?.openTask(taskRef(record), record.title)}>{t('task.open')}</Button>
+    <Button variant="ghost" size="sm" disabled={!record} onClick={() => record && navigation?.openTask(taskRef(record), record.title)}>{t('task.open')}</Button>
   </article>;
 }

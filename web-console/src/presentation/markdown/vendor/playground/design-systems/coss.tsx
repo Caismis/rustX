@@ -20,9 +20,9 @@ import { standardUI, useGenerativeUIAccessibility } from "@copilotkit/react-core
 import { asArray, httpsUrl } from "../a2ui/catalog/renderers/format";
 import { MarkdownText } from "../../../MarkdownText";
 import type { RendererMap } from "../a2ui/catalog/renderers/types";
-import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
-import { Badge } from "../components/ui/badge";
-import { Button } from "../components/ui/button";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card } from "../components/ui/card";
 import { Progress } from "../components/ui/progress";
 import { Separator } from "../components/ui/separator";

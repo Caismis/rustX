@@ -1,26 +1,26 @@
-# Harness presentation ownership
+# Shell ownership
 
 Base: rustX `533cd341a3cd899e5fa9fdc693899cd35cd9a15b`.
 Upstream: https://github.com/deepseek-ai/deepseek-harness at
 `ddefc45fbc7f8e46dd73185e68295696d1297887` (current master release HEAD inspected
 at implementation start; immutable source, never a runtime dependency).
 
-Harness owns the presentation baseline; rustX owns product/runtime semantics.
+[DESIGN.md](../DESIGN.md) governs presentation. The classifications below describe source origins and composition. rustX owns product and runtime semantics.
 The shell decision from #345 remains in force. #346 completes the Agent seats;
 [AGENT-ARCHITECTURE.md](AGENT-ARCHITECTURE.md) records their ownership.
 
 | Surface | Classification | Treatment |
 | --- | --- | --- |
-| Theme/typography/reset/elevation/scrollbars | A direct reuse | Current sheets; remove rustX accent overrides |
-| Button/Input/Pill/StateDot/Menu/HoverCard/Tooltip | A direct reuse | Preserve DOM/CSS/interaction; local imports |
-| Modal | A direct reuse, accessibility adaptation | Preserve mask/panel; focus containment/restoration |
+| Theme and typography | Product theme | Use the coss roles and local fonts defined in DESIGN.md |
+| Shared controls | coss UI | Keep domain behavior in presentation adapters |
+| Modal | Base UI | Contain and restore focus with the shared dialog |
 | Markdown/code | A bounded reuse | Audited incremental machinery and native-safe links; current styles |
 | AppFrame/column solver | A environment adaptation | Permanent 56px primary rail, resizable 280px Home sidebar, 1024px overlay breakpoint and retained right-panel seat |
 | HomeSidebar / PrimaryNavigationRail | B adapted Home sidebar + C original rail | Home owns brand/new/workspace/session browsing; the separate rail binds to the committed Shell destination |
 | Workspace browser/rows | B Harness UI + rustX binding | Compact tree/search/hover/menu; native DTO projections; archive becomes native deletion preview |
 | SettingsRoot | B Harness UI + rustX binding | Independent page/nav/content seats; existing CFG3 editors; no modal visibility authority or Settings Controller |
 | Conversation/composer/tools/interactions/model/permission | B Harness UI + rustX binding | Pinned Agent presentation, bounded native adapters; see AGENT-ARCHITECTURE.md |
-| Connection/CFG3 scopes | C rustX extension | Harness primitives/panel seats; native product semantics |
+| Connection/CFG3 scopes | C rustX extension | Common controls with native product semantics |
 | Workflows library and editor (#491) | C rustX extension | One primary-rail destination; content seat without the Home sidebar; React Flow canvas only, native file semantics |
 
 ## Boundary

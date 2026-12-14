@@ -63,8 +63,8 @@ export function FrontmatterFields({ source, fallback }: FrontmatterFieldsProps):
     <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-[16px] gap-y-[4px] m-0">
       {fields.map((field, index) => (
         <div key={index} className="contents">
-          <dt className="[color:var(--dsw-alias-label-secondary)] [font-family:var(--ds-font-family-code)]">{field.key}</dt>
-          <dd className={field.block ? 'm-0 [font-family:var(--ds-font-family-code)]' : 'm-0'}>{field.value}</dd>
+          <dt className="text-muted-foreground font-mono">{field.key}</dt>
+          <dd className={field.block ? 'm-0 font-mono' : 'm-0'}>{field.value}</dd>
         </div>
       ))}
     </dl>

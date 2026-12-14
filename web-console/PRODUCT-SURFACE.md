@@ -70,7 +70,7 @@ ownership counts; its exact target revision remains an internal operation argume
 Harness inspection: Epic baseline `c291e7961a515f6d7af9304e7fd1d257929aef26`
 and re-fetched current `ddefc45fbc7f8e46dd73185e68295696d1297887`.
 Header title/actions/utilities/corner and view-tab hierarchy inform the composition;
-existing imported shell/primitives remain the implementation baseline. No Harness
+[DESIGN.md](../DESIGN.md) defines the visual baseline. No Harness
 runtime, slot system, docking framework or persistence is adopted.
 
 ## Primary shell destinations (#536)

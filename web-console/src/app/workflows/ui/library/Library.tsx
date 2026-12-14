@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { Switch } from '@/components/ui/switch';
+import { CatalogHeader } from '../../../../presentation/catalog/CatalogHeader';
 import { CardMenu } from '../../../../presentation/catalog/CardMenu';
 import { TransferDialog, transferActions, type TransferIntent } from '../../../resources/shared/ResourceTransfer';
 import { CatalogSearch, CatalogViewSwitch, type CatalogView } from '../../../../presentation/catalog/CatalogControls';
@@ -54,23 +55,12 @@ export function WorkflowLibrary({ surface, authority }: { surface: WorkflowSurfa
   useEffect(() => { if (!catalog) void authority.observe().catch(() => {}); }, [catalog, authority]);
   const workspaces = catalog?.workspaces ?? [];
   const [tab, setTab] = useState<'workspace' | 'global'>(scope.kind === 'workspace' ? 'workspace' : 'global');
-  const chosen = useRef(scope.kind === 'workspace');
-  // Until the author picks a tab, the first registered Workspace is shown.
-  useEffect(() => {
-    if (chosen.current || !workspaces.length) return;
-    chosen.current = true;
-    setTab('workspace');
-    library.send({ type: 'SCOPE', scope: { kind: 'workspace', workspaceId: workspaces[0].id } });
-  }, [workspaces, library]);
-  const lastWorkspace = useRef(scope.kind === 'workspace' ? scope.workspaceId : undefined);
-  if (scope.kind === 'workspace') lastWorkspace.current = scope.workspaceId;
-  const select = (next: WorkflowScope) => { chosen.current = true; library.send({ type: 'SCOPE', scope: next }); };
+  const select = (next: WorkflowScope) => { library.send({ type: 'SCOPE', scope: next }); };
   const chooseTab = (next: 'workspace' | 'global') => {
-    chosen.current = true;
     setTab(next);
     if (next === 'global') select(USER_SCOPE);
     else {
-      const id = workspaces.find(row => row.id === lastWorkspace.current)?.id ?? workspaces[0]?.id;
+      const id = workspaces.find(row => row.id === state.context.lastWorkspaceId)?.id;
       if (id) select({ kind: 'workspace', workspaceId: id });
     }
   };
@@ -102,18 +92,14 @@ export function WorkflowLibrary({ surface, authority }: { surface: WorkflowSurfa
   const onTransfer = transferAvailable ? startTransfer : undefined;
   const context = listing && !(showingWorkspace && !workspace) && <p className={catalogCss.context}>{scopeLabel}<span aria-hidden> · </span>{listing.files.length === 1 ? tx('workflows:library.count-one') : tx('workflows:library.count', { p0: listing.files.length })}</p>;
 
-  return <section className={catalogCss.library} aria-labelledby="workflows-title" data-coss-surface="">
-    <header className={catalogCss.pageHead}>
-      <div className="min-w-0">
-        <h1 id="workflows-title" className={catalogCss.pageTitle}>{tx('workflows:library.title')}</h1>
-        <p className={catalogCss.muted}>{tx('workflows:library.subtitle')}</p>
-      </div>
-      <Button variant="default" size="coss-sm" disabled={!settled || !listing || (showingWorkspace && (!workspace || revoked))}
+  return <section className={catalogCss.library} aria-labelledby="workflows-title">
+    <CatalogHeader id="workflows-title" title={tx('workflows:library.title')}>
+      <Button variant="default" size="sm" disabled={!settled || !listing || (showingWorkspace && (!workspace || revoked))}
         onClick={() => library.send({ type: 'CONFIRM', kind: 'create' })}>
         <PlusIcon className="size-3.5" aria-hidden="true" />
         <span>{tx('workflows:library.new')}</span>
       </Button>
-    </header>
+    </CatalogHeader>
     <div className={clsx(catalogCss.controls, !showingWorkspace && catalogCss.globalControls)}>
       <div className={catalogCss.controlsLeft}>
         <div className={catalogCss.tabs} role="tablist" aria-label={tx('workflows:library.scopes')}>
@@ -137,9 +123,10 @@ export function WorkflowLibrary({ surface, authority }: { surface: WorkflowSurfa
     </div>
     {context}
     {showingWorkspace && catalog && !workspaces.length ? <p className={catalogCss.state}>{tx('workflows:library.no-workspaces')}</p>
+      : showingWorkspace && scope.kind === 'user' ? <p className={catalogCss.state} role="status">{tx('workflows:scope.choose-workspace')}</p>
       : <WorkflowFiles library={library} state={state} scopeLabel={scopeLabel} query={query} view={view} revoked={revoked}
         onTransfer={onTransfer} transferDisabled={transferDisabled} />}
-    {showingWorkspace && <section className={catalogCss.scopeGroup} aria-label={tx('resources:scope.inherited')}>
+    {showingWorkspace && workspace && <section className={catalogCss.scopeGroup} aria-label={tx('resources:scope.inherited')}>
       <h2 className={catalogCss.context}>{tx('resources:scope.inherited')}{globalListing && <> · {globalListing.files.length}</>}</h2>
       <WorkflowFiles library={globalLibrary} state={globalState} scopeLabel={tx('workflows:scope.global-files')} query={query} view={view}
         onTransfer={onTransfer} transferDisabled={transferDisabled} />
@@ -197,8 +184,8 @@ function WorkflowFiles({ library, state, scopeLabel, query, view, revoked, onTra
   };
 
   let body;
-  if (revoked || listFailure?.kind === 'unavailable') body = <div className={catalogCss.state} role="alert"><p className="m-0">{tx('workflows:library.unavailable')}</p><Button variant="outline" size="coss-sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button></div>;
-  else if (state.matches('failed') && listFailure) body = <div className={catalogCss.state} role="alert"><p className="m-0">{tx('workflows:library.read-failed', { p0: listFailure.kind === 'failed' ? listFailure.message : listFailure.kind })}</p><Button variant="outline" size="coss-sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button></div>;
+  if (revoked || listFailure?.kind === 'unavailable') body = <div className={catalogCss.state} role="alert"><p className="m-0">{tx('workflows:library.unavailable')}</p><Button variant="outline" size="sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button></div>;
+  else if (state.matches('failed') && listFailure) body = <div className={catalogCss.state} role="alert"><p className="m-0">{tx('workflows:library.read-failed', { p0: listFailure.kind === 'failed' ? listFailure.message : listFailure.kind })}</p><Button variant="outline" size="sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button></div>;
   else if (!listing) body = <CatalogListSkeleton label={tx('workflows:library.loading')} />;
   else if (listing.diagnostic) body = <p className={catalogCss.state} role="alert">{tx('workflows:library.directory-invalid', { p0: listing.diagnostic.reason })}</p>;
   else if (!files.length) body = <p className={catalogCss.state}>{query.trim() ? tx('workflows:library.empty-search') : tx('workflows:library.empty')}</p>;
@@ -234,7 +221,7 @@ function WorkflowFiles({ library, state, scopeLabel, query, view, revoked, onTra
           ? tx('workflows:library.operation-uncertain', { p0: operationName(operationFailure.operation) })
           : <FailureText failure={operationFailure.failure} operation={operationName(operationFailure.operation)} />}
       </span>
-      {!confirmation && <Button variant="outline" size="coss-sm" onClick={() => library.send({ type: 'DISMISS' })}>{tx('workflows:notice.dismiss')}</Button>}
+      {!confirmation && <Button variant="outline" size="sm" onClick={() => library.send({ type: 'DISMISS' })}>{tx('workflows:notice.dismiss')}</Button>}
     </div>}
     {body}
     {confirmation && <LibraryDialog key={confirmation.seq} confirmation={confirmation} scopeLabel={scopeLabel} library={library} />}

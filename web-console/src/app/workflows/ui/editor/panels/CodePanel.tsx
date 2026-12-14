@@ -4,7 +4,7 @@ import type { WorkflowVarType } from '../../../../../../../protocol/app-server/v
 import { useTranslation } from '../../../../../locale/react';
 import { IconCheckOutline16, IconCopyOutline16, IconFullscreenOutline16, IconTrashOutline16 } from '../../../../../presentation/primitives/icons';
 import { Modal } from '../../../../../presentation/primitives/Modal';
-import { Button } from '../../../../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { useCopyFeedback } from '../../../../../presentation/primitives/use-copy-feedback';
 import { CommandRejected, freshKey, renameCodeOutput, replaceNodeExits } from '../../../document/commands';
 import { encodeField, fieldValue, setField } from '../../../document/fields';
@@ -71,7 +71,7 @@ export function CodePanel(props:PanelProps) {
       <p className={workflowCodeCss.help}>{tx('workflows:code.output-help')}</p>
     </section>
     <CodeFailure {...props}/>
-    {removing!==undefined&&<Modal open title={tx('workflows:code.remove-title')} description={tx('workflows:code.remove-description',{p0:removing})} closeLabel={tx('workflows:dialog.close')} onClose={()=>setRemoving(undefined)} footer={<><Button onClick={()=>setRemoving(undefined)}>{tx('workflows:dialog.cancel')}</Button><Button variant="primary" onClick={()=>{removeOutput(removing);setRemoving(undefined);}}>{tx('workflows:code.confirm-remove')}</Button></>}/>}
+    {removing!==undefined&&<Modal open title={tx('workflows:code.remove-title')} description={tx('workflows:code.remove-description',{p0:removing})} closeLabel={tx('workflows:dialog.close')} onClose={()=>setRemoving(undefined)} footer={<><Button variant="ghost" onClick={()=>setRemoving(undefined)}>{tx('workflows:dialog.cancel')}</Button><Button variant="default" onClick={()=>{removeOutput(removing);setRemoving(undefined);}}>{tx('workflows:code.confirm-remove')}</Button></>}/>}
   </div>;
 }
 

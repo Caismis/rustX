@@ -26,7 +26,6 @@ import { Server, snapshot, checkpoint, projectionHead } from '../fixture';
 import { foldRuntimeEvent } from '../../../protocol/app-server/projection';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
-import '../../src/presentation/theme/design-platform.css';
 import '../../src/presentation/theme/reset.css';
 
 const mode = new URLSearchParams(location.search).get('mode');

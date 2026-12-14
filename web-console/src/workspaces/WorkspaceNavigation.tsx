@@ -7,9 +7,9 @@ import type { AppServerClient } from '../client/app-server';
 import type { ClientView, SessionSummary } from '../client/contracts';
 import { clientSelectorStore, useClientSelector, sameValue, type ShellView } from '../client/selectors';
 import { sessionDisplayTitle } from '../bindings/session-title';
-import { deriveSessionProductState, type SessionTransition } from '../bindings/session-product';
+import { deriveSessionActivity, deriveSessionProductState, type SessionTransition } from '../bindings/session-product';
 import { actionError } from '../bindings/action-error';
-import { Button } from '../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { Input } from '../presentation/primitives/Input';
 import { Modal } from '../presentation/primitives/Modal';
 import { WorkspaceBrowser } from '../presentation/workspace/WorkspaceBrowser';
@@ -152,10 +152,10 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
       }} />
       : dialog && <Modal closeLabel={tx('workspace:workspace-navigation.close-dialog')} open title={dialog.kind === 'remove' ? tx('workspace:workspace-navigation.unregister-value', { p0: dialog.name }) : tx('workspace:rename.workspace')} onClose={() => { if (!busy) setDialog(undefined); }}>
       {error && <p role="alert">{error}</p>}
-      {dialog.kind === 'remove' ? <><p>{tx('workspace:workspace-navigation.only-the-navigation-registration-is-removed-sessions-cwd-history')}</p><Button disabled={busy} onClick={() => void mutate(() => host.removeWorkspace(dialog.mutation.scope, dialog.id), dialog.mutation, dialog.id)}>{tx(catalog?.workspaces.find(row => row.id === dialog.id)?.removing ? 'workspace:workspace-navigation.retry-unregister' : 'workspace:workspace-navigation.unregister')}</Button></>
+      {dialog.kind === 'remove' ? <><p>{tx('workspace:workspace-navigation.only-the-navigation-registration-is-removed-sessions-cwd-history')}</p><Button variant="ghost" disabled={busy} onClick={() => void mutate(() => host.removeWorkspace(dialog.mutation.scope, dialog.id), dialog.mutation, dialog.id)}>{tx(catalog?.workspaces.find(row => row.id === dialog.id)?.removing ? 'workspace:workspace-navigation.retry-unregister' : 'workspace:workspace-navigation.unregister')}</Button></>
             : <form onSubmit={event => { event.preventDefault(); void mutate(async () => {
               await host.renameWorkspace(dialog.mutation.scope, dialog.id, name);
-            }, dialog.mutation); }}><Input autoFocus disabled={busy} onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault(); }} aria-label={tx('workspace:workspace-navigation.name')} value={name} onChange={event => setName(event.target.value)} /><Button type="submit" disabled={busy || !name.trim()}>{tx('workspace:workspace-navigation.save-name')}</Button></form>}
+            }, dialog.mutation); }}><Input autoFocus disabled={busy} onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault(); }} aria-label={tx('workspace:workspace-navigation.name')} value={name} onChange={event => setName(event.target.value)} /><Button variant="ghost" type="submit" disabled={busy || !name.trim()}>{tx('workspace:workspace-navigation.save-name')}</Button></form>}
     </Modal>}
   </>;
 }
@@ -177,7 +177,13 @@ function LiveSessionNode({ client, node, children, transition }: { client: AppSe
       case 'idle': runtimeStatus = { state: 'done', labels: [tx('workspace:status.idle')] }; break;
       case 'notLoaded': runtimeStatus = { state: 'done', labels: [tx('workspace:status.notLoaded')] }; break;
       case 'systemError': runtimeStatus = { state: 'error', labels: [tx('workspace:status.systemError')] }; break;
-      case 'active': runtimeStatus = { state: entry.status.activeFlags.length ? 'warning' : 'ongoing', labels: entry.status.activeFlags.length ? entry.status.activeFlags.map(flag => tx(flag === 'waitingOnApproval' ? 'workspace:status.waitingApproval' : 'workspace:status.waitingAnswer')) : [tx('workspace:status.running')] }; break;
+      case 'active': {
+        const work = deriveSessionActivity(tx, entry.status.activeFlags, view);
+        runtimeStatus = work.status === 'working'
+          ? { state: 'ongoing', labels: [tx('workspace:status.running')] }
+          : { state: 'warning', labels: work.labels };
+        break;
+      }
     }
     return { connected, generation: state.generation, synchronized: state.threadStatusSynchronized !== false,
       running: connected && entry?.status.type === 'active',

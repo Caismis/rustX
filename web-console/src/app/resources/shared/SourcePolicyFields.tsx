@@ -48,7 +48,7 @@ export function SourcePolicyFields({ name, agent, value: authored, change, disab
         ['disabled', tx('resources:source-policy.disabled')],
       ]} onChange={exposure => change({ ...value, exposure })} />
     <Collapsible onOpenChange={open => { if (!open) request.current?.abort(); }}>
-      <CollapsibleTrigger render={<Button variant="ghost" size="coss-sm" />} type="button"
+      <CollapsibleTrigger render={<Button variant="ghost" size="sm" />} type="button"
         aria-label={tx('resources:source-policy.tools-for', { p0: name })}>
         {tx('resources:source-policy.tool-scope')} · {scope}<ChevronDownIcon aria-hidden="true" />
       </CollapsibleTrigger>
@@ -61,7 +61,7 @@ export function SourcePolicyFields({ name, agent, value: authored, change, disab
                 : failed ? 'resources:subagents.mcp-tools-failed'
                   : listed?.tools.length ? 'resources:source-policy.catalog-listed' : 'resources:subagents.mcp-empty')}
             </span>}
-            <Button type="button" size="coss-sm" variant="outline" disabled={listing.status === 'loading'} onClick={() => list(listing.status !== 'idle')}>
+            <Button type="button" size="sm" variant="outline" disabled={listing.status === 'loading'} onClick={() => list(listing.status !== 'idle')}>
               {tx(failed ? 'resources:subagents.retry-mcp-tools' : listing.status === 'idle' ? 'resources:plugins.load-tools' : 'resources:refresh')}
             </Button>
           </div>}
@@ -133,7 +133,7 @@ function PolicySelection({ name, value, change, disabled, tools }: {
             if (event.key === 'Enter') { event.preventDefault(); add(); }
           }} />
         </label>
-      <Button type="button" size="coss-sm" variant="outline" disabled={!canAdd} onClick={add}>
+      <Button type="button" size="sm" variant="outline" disabled={!canAdd} onClick={add}>
         {tx(mode === 'all' ? 'settings:tools-page.override' : 'resources:plugins.select-tool')}
       </Button>
     </div>

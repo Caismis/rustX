@@ -63,10 +63,25 @@ assert(violations.length === 0, `Layer boundary violations:\n${formatBoundaryVio
 for (const entry of inventory.inspected_only) verifyReference(entry);
 const notice = inventory.files.find((entry: { upstream: string }) => entry.upstream === 'LICENSE');
 assert(createHash('sha256').update(readFileSync(resolve(repository, notice.destination))).digest('hex') === notice.upstream_sha256, 'Harness license changed');
+// Bundled fonts ship byte-identical to the pinned upstream files (PROVENANCE.md);
+// the MiSans agreement permits no conversion or subsetting.
+const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+const fonts = [
+  { source: 'src/presentation/theme/fonts/MiSansVF.ttf', sha256: '0ddef90648998900175cfdca9a6f087a2544c182f130b0ad4f7e94a03a115e79', notice: 'licenses/misans-4.009.txt' },
+  { source: 'src/presentation/theme/fonts/JetBrainsMono[wght].ttf', sha256: '662a196d58f1183bf2d77428b6d5283fe3f45161ab021bea4036bc98e5cac016', notice: 'licenses/jetbrains-mono-2.304.txt' },
+];
+const shippedNotices = readFileSync(resolve(web, 'public/THIRD-PARTY-NOTICES.txt'), 'utf8');
+for (const font of fonts) {
+  assert(sha256(readFileSync(resolve(web, font.source))) === font.sha256, `Bundled font changed: ${font.source}`);
+  assert(shippedNotices.includes(readFileSync(resolve(web, font.notice), 'utf8')), `Missing font notice ${font.notice}`);
+}
 if (process.argv.includes('--artifact')) {
   for (const name of ['LICENSE-DeepSeek-Harness.txt', 'THIRD-PARTY-NOTICES.txt']) assert(readFileSync(resolve(web, 'dist', name)).equals(readFileSync(resolve(web, 'public', name))), `Missing production notice ${name}`);
   // Form state, secret field values included, must have no devtools channel in
   // the shipped bundle (see src/app/settings/forms/inert-devtools-event-client.ts).
   for (const file of walk(resolve(web, 'dist')).filter(path => path.endsWith('.js'))) assert(!readFileSync(file, 'utf8').includes('tanstack-connect'), `Form devtools channel shipped in ${file}`);
+  const shipped = new Set(walk(resolve(web, 'dist')).filter(path => path.endsWith('.ttf')).map(path => sha256(readFileSync(path))));
+  for (const font of fonts) assert(shipped.has(font.sha256), `Bundled font missing from dist: ${font.source}`);
+  for (const file of walk(resolve(web, 'dist')).filter(path => path.endsWith('.css'))) assert(!/@font-face\s*{[^}]*url\(\s*['"]?(?:https?:)?\/\//.test(readFileSync(file, 'utf8')), `Remote font source in ${file}`);
 }
 console.log(`Verified ${destinations.size} source records and ${checkedFiles} layered boundary files`);

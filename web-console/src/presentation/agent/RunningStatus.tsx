@@ -26,3 +26,13 @@ export const RunningStatus = memo(function RunningStatus({ startTime, holding = 
     <span className={chatCss.runningContent}><RunningWhaleTail /><TextShimmer active={!holding} className={chatCss.runningText}>{label}</TextShimmer></span>
   </div>;
 });
+
+/** Waiting or stopping in the running seat: not model work, so no timer,
+ * animation or work label. */
+export function PausedStatus({ label }: { label: string }) {
+  return <div className={chatCss.runningCls} data-chat-running="paused">
+    <span className={chatCss.runningAnnouncement} role="status" aria-live="polite" aria-atomic="true">{label}</span>
+    <span className={chatCss.runningDivider} aria-hidden="true" />
+    <span className={chatCss.runningContent} aria-hidden="true"><span className={chatCss.runningText}>{label}</span></span>
+  </div>;
+}

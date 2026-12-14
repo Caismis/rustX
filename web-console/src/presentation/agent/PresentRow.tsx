@@ -25,7 +25,7 @@ export function PresentRow({ row, inspect }: { row: PresentRowView; inspect?: ()
   const tx = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const expandable = row.details !== '';
-  return <div className="rounded-[var(--dsw-radius-sm)]" data-tool-call-id={row.id} data-tool-name="present">
+  return <div className="rounded-sm" data-tool-call-id={row.id} data-tool-name="present">
     <div className={toolCss.root} data-tool="present" data-state={row.phase === 'preparing' ? 'running' : row.phase} data-present-phase={row.phase}
       aria-label={row.phase === 'preparing' ? tx('tools:present.preparing') : undefined}>
       <DisclosureRow rowClassName={toolCss.row} leadingClassName={toolCss.leading} titleClassName={toolCss.titleCls} chevronClassName={toolCss.chevron}
@@ -35,7 +35,7 @@ export function PresentRow({ row, inspect }: { row: PresentRowView; inspect?: ()
           <span className="shrink-0">{tx(`tools:present.${row.phase}`)}</span>
           {row.phase !== 'preparing' && <span className="overflow-hidden text-ellipsis whitespace-nowrap ml-[8px]">{row.paths}</span>}
         </span></>}>
-        {expanded && expandable && <div className={toolCss.bodyWrap}><pre className="my-[8px] mx-0 p-[12px] rounded-[16px] bg-[var(--dsw-alias-bg-layer-1)] [color:var(--dsw-alias-label-secondary)] whitespace-pre-wrap wrap-anywhere text-[12px]">{row.details}</pre>{inspect && <ToolInspectionButton inspect={inspect}/>}</div>}
+        {expanded && expandable && <div className={toolCss.bodyWrap}><pre className="my-[8px] mx-0 p-[12px] rounded-[16px] bg-card text-muted-foreground whitespace-pre-wrap wrap-anywhere text-[12px]">{row.details}</pre>{inspect && <ToolInspectionButton inspect={inspect}/>}</div>}
       </DisclosureRow>
     </div>
   </div>;

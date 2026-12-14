@@ -197,7 +197,7 @@ export function SkillDetail({ client, target, executionSession, name, display, o
         <Badge variant="outline" size="sm">{tx(owner === 'user' ? 'resources:scope.global' : 'resources:scope.workspace')}</Badge>
         {content?.path && <code className="min-w-0 wrap-anywhere font-mono text-xs text-muted-foreground">{content.path}</code>}
       </div>
-      {!plugin && onDelete && <Button variant="outline" size="coss-sm" onClick={onDelete}>
+      {!plugin && onDelete && <Button variant="outline" size="sm" onClick={onDelete}>
         <Trash2Icon className="size-3.5" aria-hidden="true" />
         <span>{tx('resources:skills.delete')}</span>
       </Button>}
@@ -216,12 +216,12 @@ export function SkillDetail({ client, target, executionSession, name, display, o
         <div className="flex items-center flex-wrap gap-2">
           <input ref={fileInput} type="file" hidden accept=".png,.jpg,.jpeg,.webp,.svg"
             aria-label={tx('resources:skills.upload-image')} onChange={event => void chooseImage(event)} />
-          <Button variant="outline" size="coss-sm" disabled={reading || saving} onClick={() => fileInput.current?.click()}>
+          <Button variant="outline" size="sm" disabled={reading || saving} onClick={() => fileInput.current?.click()}>
             {tx('resources:skills.upload-image')}
           </Button>
           <IconPicker value={clean.icon ?? ''} label={tx('resources:skills.choose-iconify')}
             onChange={setIcon} disabled={reading || saving} />
-          {(selectedImage || assetPath || clean.icon) && <Button variant="ghost" size="coss-sm" disabled={saving} onClick={() => setIcon()}>
+          {(selectedImage || assetPath || clean.icon) && <Button variant="ghost" size="sm" disabled={saving} onClick={() => setIcon()}>
             {tx('resources:skills.clear-icon')}
           </Button>}
         </div>

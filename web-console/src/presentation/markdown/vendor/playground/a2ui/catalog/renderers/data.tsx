@@ -43,9 +43,9 @@ import {
   AvatarGroupCount,
   AvatarImage,
 } from "../../../components/ui/avatar";
-import { Badge } from "../../../components/ui/badge";
-import { Button } from "../../../components/ui/button";
-import { Input } from "../../../components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Progress } from "../../../components/ui/progress";
 import {
   Table,
@@ -54,13 +54,13 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "../../../components/ui/table";
+} from "@/components/ui/table";
 import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
-} from "../../../components/ui/tooltip";
+} from "@/components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import { asArray, formatNumber, httpsUrl } from "./format";
 import type { RendererMap } from "./types";

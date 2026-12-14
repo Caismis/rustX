@@ -11,7 +11,6 @@ import { WorkspaceAuthority } from '../../src/workspaces/authority';
 import { Server } from '../fixture';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
-import '../../src/presentation/theme/design-platform.css';
 import '../../src/presentation/theme/reset.css';
 const server = new Server();
 const original = '# Managed report\r\n\r\nOriginal **bytes**: 报告\r\n';

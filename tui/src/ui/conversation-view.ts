@@ -20,7 +20,7 @@ import type { InputBoundary } from '../presentation/input-boundaries.ts';
 import { renderTranscript } from "./components/transcript.ts";
 import { banded } from "./components/transcript-block.ts";
 import type { PresentationPreferences } from "./preferences.ts";
-import { style } from "./theme.ts";
+import { role, style } from "./theme.ts";
 
 /** Everything one total render reads besides the projection itself. */
 export interface ConversationRenderContext {
@@ -146,12 +146,15 @@ export class ConversationView {
 
     const status=context.threadStatus;
     const summaries = backgroundCompactionStatus(state);
-    const working = state.context.compaction_in_progress ? workingStatus(state) : status?.status.type === 'active'
-      ? status.status.activeFlags.length ? threadStatusText(status) : workingStatus({...state, pendingInteractions: []}) ?? 'Working…'
+    // Waiting for a human is not work: it gets a still line, never the spinner.
+    const waiting = !state.context.compaction_in_progress && status?.status.type === 'active' && status.status.activeFlags.length > 0;
+    const working = state.context.compaction_in_progress ? workingStatus(state) : status?.status.type === 'active' && !waiting
+      ? workingStatus({...state, pendingInteractions: []}) ?? 'Working…'
       : undefined;
     const notice = compactionNotice(state);
     if (working === undefined) {
       this.#loader.stop();
+      if (waiting) { this.activity.addChild(new Spacer(1)); this.activity.addChild(new Text(role.pending(threadStatusText(status)), 1, 0)); }
     } else {
       this.#loader.setMessage(working);
       this.#loader.start();

@@ -12,7 +12,7 @@ export function MenuGroup({ label, children }: { label: string; children?: React
   return (
     <section role="group" aria-labelledby={headingId} data-menu-group="" className="relative [section+&]:mt-[3px]">
       <span aria-hidden="true" data-menu-group-start="" className="absolute top-0 left-0 w-[1px] h-[1px] opacity-0 pointer-events-none" />
-      <div id={headingId} data-menu-group-heading="" className="sticky top-0 z-[1] pt-[4px] px-[7px] pb-[2px] bg-transparent [color:var(--dsw-alias-label-tertiary)] text-[11px] leading-[16px] font-medium [&[data-stuck]]:bg-[var(--dsw-alias-menu-group-header-fill)] [html:not([data-platform=darwin])_&]:rounded-[var(--dsw-radius-md)]">{label}</div>
+      <div id={headingId} data-menu-group-heading="" className="sticky top-0 z-[1] pt-[4px] px-[7px] pb-[2px] bg-transparent text-muted-foreground text-[11px] leading-[16px] font-medium [&[data-stuck]]:bg-muted [html:not([data-platform=darwin])_&]:rounded-md">{label}</div>
       {children}
     </section>
   )

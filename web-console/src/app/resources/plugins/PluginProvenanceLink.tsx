@@ -1,6 +1,6 @@
 import type { PluginProvenance } from '../../../../../protocol/app-server/v91';
 import { useTranslation } from '../../../locale/react';
-import { Button } from '../../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import type { PluginFocus } from '../types';
 
 export function PluginProvenanceLink({ provenance, open }: { provenance: PluginProvenance; open?: (focus: PluginFocus) => void }) {

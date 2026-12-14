@@ -393,7 +393,7 @@ test('a Menu whose trigger scrolls out of view closes without undoing the scroll
  * list's scroll stands; Escape then closes the list as usual. */
 test('a submenu whose row scrolls out of the list closes without undoing the scroll', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
-  await page.setViewportSize({ width: 900, height: 300 });
+  await page.setViewportSize({ width: 900, height: 220 });
   await page.goto(`${fixtureOrigin}/test/fixtures/foundation.html`);
   const menu = nestedMenu(page);
   await menu.pin('position: fixed; left: 200px; top: 8px;');

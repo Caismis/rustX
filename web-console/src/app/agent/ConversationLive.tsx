@@ -11,13 +11,14 @@ import { AgentTranscript } from './AgentTranscript';
 import { ContextSeat } from './ContextSeat';
 import { CompactionCheckpoint } from './CompactionCheckpoint';
 import { useCompactionHistory } from './useCompactionHistory';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { sameWorkflowView, useWorkflowContent } from './useWorkflowContent';
 import { ConversationStats } from './UsageStats';
 import { TodoDock } from '../composer/TodoDock';
 import { GoalDock } from '../composer/GoalDock';
 import { QueueDock } from '../composer/QueueDock';
 import { activeAttempt, lineageSwitchSafe } from '../../bindings/projection';
+import { deriveSessionProductState } from '../../bindings/session-product';
 import { todoDock, goalDock, queueRows } from '../../bindings/composer-context';
 import { ChatViewport } from '../../presentation/layout/ChatViewport';
 import { Trajectory } from '../trajectory/Trajectory';
@@ -51,6 +52,12 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
   const scope = useSubagents();
   const tx=useTranslation(), viewport=useRef<ChatViewport>(null), [active,setActive]=useState<string | null>();
   const submission = useSyncExternalStore(firstSubmissions(client).subscribe, () => sessionId ? firstSubmissions(client).session(sessionId) : undefined);
+  // The header's projection; the transcript never labels waiting or stopping as work.
+  const pause = useClientSelector(client, state => {
+    if (!sessionId) return undefined;
+    const product = deriveSessionProductState(tx, state, state.views[sessionId], sessionId);
+    return product.status === 'waiting' || product.status === 'stopping' ? product.label : undefined;
+  });
   const tracePreview = useClientSelector(client, state => {
     const view = sessionId ? state.views[sessionId] : undefined;
     return mode === 'trajectory' && isDurableColdRead(view) ? view?.tracePreview : undefined;
@@ -252,10 +259,10 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
   if (currentLedger) return present(currentLedger);
   if (sessionId && tracePreview) return wrapCanvas(<Trajectory key={sessionId} cache={tracePreview.cache} searchTrace={searchTrace} onSelect={id => client.selectTrace(sessionId, id)} onLoadDetail={id => { if (readingOwner.connected) void client.loadTraceDetail(sessionId, id); }} loadEarlier={() => void client.loadEarlierTrace(sessionId).catch(() => {})}/>);
   if (sessionId && mode === 'trajectory' && readingOwner.coldReadable && !view?.trace) return <ChatViewport latestLabel={tx('agent:agent-transcript.return-to-latest')}>
-    {readingOwner.loading && !waiting && <div className="h-[2px] w-full bg-[var(--dsw-alias-bg-skeleton)] animate-pending-reveal motion-reduce:animate-none" role="status" aria-label={tx('common:activity.loading')}/>}
+    {readingOwner.loading && !waiting && <div className="h-[2px] w-full bg-muted animate-pending-reveal motion-reduce:animate-none" role="status" aria-label={tx('common:activity.loading')}/>}
   </ChatViewport>;
   if (!view) return sessionId ? <ChatViewport latestLabel={tx('agent:agent-transcript.return-to-latest')}>
-    {readingOwner.loading && !waiting && <div className="h-[2px] w-full bg-[var(--dsw-alias-bg-skeleton)] animate-pending-reveal motion-reduce:animate-none" role="status" aria-label={tx('common:activity.loading')}/>}
+    {readingOwner.loading && !waiting && <div className="h-[2px] w-full bg-muted animate-pending-reveal motion-reduce:animate-none" role="status" aria-label={tx('common:activity.loading')}/>}
     <PendingMessage client={client} sessionId={sessionId}/>
   </ChatViewport> : null;
   return present(<JournalSourceProvider presentationOwner={presentationOwner} historical={view.readingPreview || !!view.history?.window} content={view.content} messages={view.messages} transcript={view.transcript} history={view.history?.page} source={readingPending ? undefined : view.readingPreview&&view.history?.page.source_cut?{client,sessionId:view.id,nodeId:view.nodeId,historyCut:view.history.page.source_cut,cut:()=>undefined,owned:ownsHistory}:view.target ? {client,target:view.target,cut:()=>client.getSnapshot().views[view.id]?.checkpoint?.read_cut,owned:ownsContent} : undefined}><ToolInspectionContext value={inspect}><ChatViewport chromeVisible={!scope?.selected} ref={viewport} key={view.id} resetKey={readingScope} memoryKey={scrollMemoryKey} latestLabel={tx('agent:agent-transcript.return-to-latest')}
@@ -276,7 +283,7 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
       initialHistoryLoading={readingPending || view.readingPreview || view.history?.initialLoading} historical={!!view.history?.window && !view.readingPreview} onLatest={() => { client.returnToLatest(view.id); void client.loadInitialHistory(view.id); }} onActiveTurn={setActive}
       onReachTop={!readingPending && !view.retrying && !view.history?.initialLoading && !view.history?.loading && view.history?.page.next_cursor != null ? () => { viewport.current?.beginNavigation(); void (view.readingPreview ? client.loadEarlierPreview(view.id) : client.loadEarlier(view.id)).catch(() => {}); } : undefined}>
       <ExpressEventContext value={sendExpressEvent}>
-      {(view.messages.length > 0 || !!view.transcript.entries?.length || !waiting) && <AgentTranscript accepted={[...(view.submissions ?? []), ...(view.sendingSubmissions ?? [])].filter(value => value.messageId !== submission?.acceptedMessageId && value.placement !== 'queued')} retrying={view.retrying} compactions={checkpoints.markers.map(({ head, command }) => ({ head, content: <CompactionCheckpoint head={head} title={command ? tx('agent:context.command-title') : undefined}/> }))} contextActivity={!readingPending && !view.retrying && !view.readingPreview && <ContextSeat key={`${view.id}:${view.target?.attachment_id}`} client={client} sessionId={view.id}/>} retryAttached={view.readable} snapshot={view} workflows={!readingPending && !view.retrying && !view.readingPreview && !view.history?.window ? workflows.snapshot : undefined} history={view.history} loadLater={readingPending ? undefined : () => client.loadLater(view.id)} loadEarlier={readingPending ? undefined : () => { viewport.current?.beginNavigation(); void (view.readingPreview ? client.loadEarlierPreview(view.id) : client.loadEarlier(view.id)).catch(() => {}); }} lineageSwitchSafe={view.safe} forking={forking} historicalDisabled={view.disabled || historicalPending} onHistorical={onHistorical}
+      {(view.messages.length > 0 || !!view.transcript.entries?.length || !waiting) && <AgentTranscript accepted={[...(view.submissions ?? []), ...(view.sendingSubmissions ?? [])].filter(value => value.messageId !== submission?.acceptedMessageId && value.placement !== 'queued')} retrying={view.retrying} compactions={checkpoints.markers.map(({ head, command }) => ({ head, content: <CompactionCheckpoint head={head} title={command ? tx('agent:context.command-title') : undefined}/> }))} contextActivity={!readingPending && !view.retrying && !view.readingPreview && <ContextSeat key={`${view.id}:${view.target?.attachment_id}`} client={client} sessionId={view.id}/>} retryAttached={view.readable} snapshot={view} workflows={!readingPending && !view.retrying && !view.readingPreview && !view.history?.window ? workflows.snapshot : undefined} history={view.history} loadLater={readingPending ? undefined : () => client.loadLater(view.id)} loadEarlier={readingPending ? undefined : () => { viewport.current?.beginNavigation(); void (view.readingPreview ? client.loadEarlierPreview(view.id) : client.loadEarlier(view.id)).catch(() => {}); }} lineageSwitchSafe={view.safe} forking={forking} historicalDisabled={view.disabled || historicalPending} onHistorical={onHistorical} pause={view.retrying ? undefined : pause}
         editedMessage={view.retrying ? retry?.edited : undefined}
         userMessageHistory={messageControls && !view.readingPreview && !view.retrying ? {
           versions, retry: onRetryMessage, switchVersion,
@@ -284,9 +291,9 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
       </ExpressEventContext>
       {eventError?.owner === contentView && <p role="alert">{eventError.message}</p>}
       {(checkpoints.earlier || checkpoints.later || checkpoints.error) && <div data-compaction-history-navigation="">
-        {checkpoints.earlier && <Button onClick={checkpoints.earlier}>{tx('agent:context.earlier-summaries')}</Button>}
-        {checkpoints.later && <Button onClick={checkpoints.later}>{tx('agent:context.later-summaries')}</Button>}
-        {checkpoints.error && <p role="alert">{checkpoints.error} <Button onClick={checkpoints.retry}>{tx('agent:context.retry-summary')}</Button></p>}
+        {checkpoints.earlier && <Button variant="ghost" onClick={checkpoints.earlier}>{tx('agent:context.earlier-summaries')}</Button>}
+        {checkpoints.later && <Button variant="ghost" onClick={checkpoints.later}>{tx('agent:context.later-summaries')}</Button>}
+        {checkpoints.error && <p role="alert">{checkpoints.error} <Button variant="ghost" onClick={checkpoints.retry}>{tx('agent:context.retry-summary')}</Button></p>}
       </div>}
       {view.configurationObservation?.error && <div className="flex flex-col gap-[20px] pb-[16px] w-full max-w-[var(--dsh-chat-content-width)] mx-auto"><p role="alert">{view.configurationObservation.error}</p></div>}
 
@@ -347,7 +354,7 @@ export function ConversationTotals({ client, sessionId }: { client: AppServerCli
 }
 
 function ConversationSkeleton({ label, phase }: { label: string; phase?: string }) {
-  return <div className="grid gap-[0.7em] w-[min(100%,32rem)] py-[0.5em] animate-pending-reveal motion-reduce:[animation-timing-function:step-end] [&_span]:h-[0.75em] [&_span]:rounded-[0.25em] [&_span]:bg-[linear-gradient(100deg,transparent_30%,var(--dsw-alias-bg-skeleton)_50%,transparent_70%)_100%_0/240%_100%_var(--dsw-alias-bg-skeleton)] [&_span]:animate-pending-sweep motion-reduce:[&_span]:animate-none [&_span:nth-child(2)]:w-[86%] [&_span:last-child]:w-[57%]" role="status" aria-label={label} data-first-submission={phase}>
+  return <div className="grid gap-[0.7em] w-[min(100%,32rem)] py-[0.5em] animate-pending-reveal motion-reduce:[animation-timing-function:step-end] [&_span]:h-[0.75em] [&_span]:rounded-[0.25em] [&_span]:bg-[linear-gradient(100deg,transparent_30%,var(--muted)_50%,transparent_70%)_100%_0/240%_100%_var(--muted)] [&_span]:animate-pending-sweep motion-reduce:[&_span]:animate-none [&_span:nth-child(2)]:w-[86%] [&_span:last-child]:w-[57%]" role="status" aria-label={label} data-first-submission={phase}>
     <span aria-hidden="true"/><span aria-hidden="true"/><span aria-hidden="true"/>
   </div>;
 }

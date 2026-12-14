@@ -22,15 +22,22 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 390])
     expect((await ledger.boundingBox())!.y + (await ledger.boundingBox())!.height).toBe(body.y + body.height);
     expect((await last.boundingBox())!.y + (await last.boundingBox())!.height).toBeLessThanOrEqual(seatBox.y - 16);
     const png = PNG.sync.read(await page.screenshot({ ...(draft === '' ? { path: `/tmp/rustx-trajectory-resting-${theme}-${width}.png` } : {}) }));
-    const sample = (offset: number) => png.data[(Math.floor(seatBox.y + offset) * png.width + Math.floor(body.x + 4)) * 4]!;
-    const top = sample(0), middle = sample(18), solid = sample(40);
+    // Average a patch and compare 8-bit channels after Chromium's gradient dithering.
+    const sample = (offset: number) => {
+      let red = 0;
+      for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+        red += png.data[((Math.floor(seatBox.y) + offset + y) * png.width + Math.floor(body.x) + 2 + x) * 4]!;
+      }
+      return Math.round(red / 16);
+    };
+    const top = sample(0), middle = sample(12), solid = sample(40);
     expect(await seat.evaluate(el => getComputedStyle(el, el.hasAttribute('data-sticky-overflow') ? '::before' : null).backgroundImage)).toContain('30px');
     if (theme === 'dark') {
       expect(middle).toBeGreaterThan(Math.min(top, solid));
       expect(middle).toBeLessThan(Math.max(top, solid));
       expect(sample(36)).toBe(solid);
     } else {
-      // Harness light tokens use white for both bg-base and bg-layer-1.
+      // Both light surfaces are white.
       expect(middle).toBe(255);
     }
   }

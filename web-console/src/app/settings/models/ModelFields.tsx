@@ -115,7 +115,7 @@ function Profiles({ form, modelParameters }: { form: TypedForm<Model>; modelPara
     return <fieldset className={modelsCss.profiles}><legend className={modelsCss.profilesLegend}>{tx('settings:models-page.model-profiles')}</legend>
       <div className={modelsCss.profileChips} ref={chips}>
         {identities.map(id => <div className={modelsCss.profileChip} key={id} data-selected={id === current}>
-          <Button size="coss-sm" variant="ghost" className={modelsCss.profileChipSelect} aria-label={tx('settings:models-page.profile-value', { p0: id })} aria-pressed={id === current}
+          <Button size="sm" variant="ghost" className={modelsCss.profileChipSelect} aria-label={tx('settings:models-page.profile-value', { p0: id })} aria-pressed={id === current}
             onClick={() => { if (id !== current && canSwitch()) setSelected(id); }}>{id}</Button>
           <Button size="icon-xs" variant="ghost" className={modelsCss.profileChipDelete} aria-label={`${tx('settings:models-page.delete-profile')} ${id}`} onClick={() => {
             const next = { ...profiles }; delete next[id];
@@ -177,8 +177,8 @@ function ReasoningOrder({ identities, order, appended, change }: {
   return <section className={modelsCss.reasoningOrder} aria-labelledby={label}>
     <div className={modelsCss.reasoningHeading}><span id={label}>{tx('settings:models-page.reasoning-order')}</span>
       {identities.length > 0 && (order
-        ? <Button size="coss-sm" variant="ghost" onClick={() => change(undefined)}>{tx('settings:models-page.clear-reasoning-order')}</Button>
-        : <Button size="coss-sm" variant="outline" onClick={() => change([...identities].sort())}>{tx('settings:models-page.configure-reasoning-order')}</Button>)}
+        ? <Button size="sm" variant="ghost" onClick={() => change(undefined)}>{tx('settings:models-page.clear-reasoning-order')}</Button>
+        : <Button size="sm" variant="outline" onClick={() => change([...identities].sort())}>{tx('settings:models-page.configure-reasoning-order')}</Button>)}
     </div>
     {!identities.length ? <p className={settingsContentCss.hintCls}>{tx('settings:models-page.reasoning-requires-profiles')}</p>
       : !order ? <p className={settingsContentCss.hintCls}>{tx('settings:models-page.reasoning-not-configured')}</p>

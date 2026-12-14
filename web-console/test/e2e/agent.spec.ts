@@ -133,20 +133,20 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 390])
       await reader.evaluate(element => { element.scrollTop = element.scrollHeight; });
       await expect.poll(() => reader.evaluate(element => element.scrollTop === element.scrollHeight - element.clientHeight)).toBe(true);
       if (state === 'context' && theme === 'dark' && width === 390) {
-        // Bind the native model/profile labels to the intended centered toolbar
-        // seat as well as their exact catalog text and font metrics.
-        const labels = await stack.evaluate(root => {
-          const origin = root.getBoundingClientRect();
-          return [...root.querySelectorAll('[data-model-select] > span:not(:last-child)')].map(node => {
-            const r = node.getBoundingClientRect(), s = getComputedStyle(node);
-            return { text: node.textContent, x: r.x-origin.x, y: r.y-origin.y, width:r.width, height:r.height,
-              fontSize:s.fontSize, fontWeight:s.fontWeight, lineHeight:s.lineHeight, color:s.color, transform:s.transform };
-          });
-        });
-        expect(labels).toEqual([
-          { text:'native/coder', x:143.453125, y:259, width:70.78125, height:20, fontSize:'13px', fontWeight:'400', lineHeight:'20px', color:'rgb(207, 211, 214)', transform:'none' },
-          { text:'deliberate', x:218.234375, y:259, width:20.765625, height:20, fontSize:'13px', fontWeight:'400', lineHeight:'20px', color:'rgb(129, 133, 140)', transform:'none' },
-        ]);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const labels = stack.locator('[data-model-select] > span:not(:last-child)');
+        await expect(labels).toHaveText(['native/coder', 'deliberate']);
+        const boxes = await labels.evaluateAll(nodes => nodes.map(node => {
+          const style = getComputedStyle(node);
+          const rect = node.getBoundingClientRect();
+          return { clipped: node.scrollWidth > node.clientWidth, top: rect.top, height: rect.height,
+            left: rect.left, right: rect.right, fontSize: style.fontSize, weight: style.fontWeight };
+        }));
+        for (const box of boxes) {
+          expect(box).toMatchObject({ clipped: false, height: 20, fontSize: '13px', weight: '400' });
+        }
+        expect(boxes[1].top).toBe(boxes[0].top);
+        expect(boxes[1].left - boxes[0].right).toBe(4);
       }
       await expectStableScreenshot(stack, `composer-${state}-${theme}-${width}.png`);
     };

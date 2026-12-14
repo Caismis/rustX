@@ -57,8 +57,8 @@ export function ProviderNameDialog({ exists, revision, onCreate, onClose }: {
     </div>
     <form className="flex flex-col gap-3" onSubmit={event => { event.preventDefault(); if (name && !duplicate && !invalid) { unit.edit(blank); onCreate(name); } }}>
       <div className={modelsCss.templates} aria-label={tx('settings:models.templates')} role="group">
-        <Button size="coss-sm" variant={!template ? 'secondary' : 'outline'} aria-pressed={!template} onClick={() => { setTemplate(undefined); setIdentity(''); }}><ProviderIcon size={14}/>{tx('settings:models.custom-template')}</Button>
-        {providerTemplates.map(item => <Button key={item.name} size="coss-sm" variant={template === item ? 'secondary' : 'outline'} aria-pressed={template === item}
+        <Button size="sm" variant={!template ? 'secondary' : 'outline'} aria-pressed={!template} onClick={() => { setTemplate(undefined); setIdentity(''); }}><ProviderIcon size={14}/>{tx('settings:models.custom-template')}</Button>
+        {providerTemplates.map(item => <Button key={item.name} size="sm" variant={template === item ? 'secondary' : 'outline'} aria-pressed={template === item}
           onClick={() => { setTemplate(item); setIdentity(item.name); }}><ProviderIcon icon={item.icon} size={14}/>{item.name}</Button>)}
       </div>
       <label className={modelsCss.fieldLabel}>{tx('settings:models-page.new-provider-identity')}
@@ -66,8 +66,8 @@ export function ProviderNameDialog({ exists, revision, onCreate, onClose }: {
       </label>
       <SettingsNotice text={duplicate ? tx('settings:models.duplicate') : invalid ? tx('settings:models.invalid-provider-name') : undefined}/>
       <div className={modelsCss.nameActions}>
-        <Button variant="outline" size="coss-sm" onClick={onClose}>{tx('settings:aria.cancel')}</Button>
-        <Button type="submit" variant="default" size="coss-sm" disabled={!name || duplicate || invalid}>{tx('settings:models.continue')}</Button>
+        <Button variant="outline" size="sm" onClick={onClose}>{tx('settings:aria.cancel')}</Button>
+        <Button type="submit" variant="default" size="sm" disabled={!name || duplicate || invalid}>{tx('settings:models.continue')}</Button>
       </div>
     </form>
   </DialogSurface>;

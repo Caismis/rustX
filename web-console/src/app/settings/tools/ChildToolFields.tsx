@@ -32,10 +32,10 @@ export function ChildToolFields({ resources, profile, value, change, todo }: {
       {copy && <>
         <Choice label={tx('settings:tools-page.from')} value={from ?? ''} onChange={setSelected}
           options={[...choices.keys()].map(name => [name, name || tx('resources:source-policy.root')] as const)} />
-        <Button type="button" size="coss-sm" variant="outline" onClick={() => change(childSelection(copy))}>{tx('settings:tools-page.copy')}</Button>
+        <Button type="button" size="sm" variant="outline" onClick={() => change(childSelection(copy))}>{tx('settings:tools-page.copy')}</Button>
       </>}
-      <Button type="button" size="coss-sm" variant="outline" onClick={() => change(cleared)}>{tx('resources:subagents.clear-tools')}</Button>
-      <Button type="button" size="coss-sm" variant="outline" onClick={() => change({ ...cleared,
+      <Button type="button" size="sm" variant="outline" onClick={() => change(cleared)}>{tx('resources:subagents.clear-tools')}</Button>
+      <Button type="button" size="sm" variant="outline" onClick={() => change({ ...cleared,
         builtin: { read: 'direct', grep: 'direct', find: 'direct', ls: 'direct' },
       })}>{tx('settings:tools-page.preset')}</Button>
     </div>

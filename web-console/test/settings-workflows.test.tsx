@@ -113,6 +113,8 @@ it('S2-03 saving the default model writes the root_model source unit and sends n
   const before = methods(s).length;
   const form = screen.getByRole('form', { name: 'Default model' });
   await chooseOption('Model', 'main', within(form));
+  expect(writes(s)).toHaveLength(0);
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(1));
   expect(writes(s)[0].params).toMatchObject({ target: { kind: 'user' }, mutation: { kind: 'config', mutation: { unit: 'root_model', authored: { model: 'main' } } } });
   await waitForSettingsSave();
@@ -430,7 +432,7 @@ it('S2-06 a conflicted write keeps the draft; Adopt latest abandons it without a
   expect(writes(s)).toHaveLength(2);
 });
 
-it('S2-06 Use latest setting resubmits a conflicted intent with a fresh CAS base', async () => {
+it('S2-06 Retry save resubmits a conflicted intent with a fresh CAS base', async () => {
   const s = cfg3Client(async op => {
     if (op.method === 'configuration/sourceWrite' && op.params.mutation.kind === 'mcp')
       throw new RpcFailure({ code: -32000, message: 'source changed', data: { kind: 'source_conflict', scope: 'user', expected: 'mcp-1', actual: 'mcp-9' } });
@@ -439,7 +441,7 @@ it('S2-06 Use latest setting resubmits a conflicted intent with a fresh CAS base
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(2));
   const alert = (await screen.findAllByRole('alert')).find(el => el.textContent?.includes('A setting was not saved because the source changed'))!;
-  fireEvent.click(within(alert).getByRole('button', { name: 'Use latest setting' }));
+  fireEvent.click(within(alert).getByRole('button', { name: 'Retry save with latest settings' }));
   // The intent is kept and rebased on the reviewed revision: exactly one
   // resubmission carrying a real CAS — and it stays kept, not adopted, when
   // the conflict persists.
@@ -942,12 +944,12 @@ it('S2-09 an incomplete Provider draft survives navigation and needs review afte
   // and replacing against the newer revision is an explicit review gesture.
   s.source.user.revision = 'user-external';
   fireEvent.click(screen.getByRole('button', { name: 'Reload configuration' }));
-  const review = await screen.findByRole('button', { name: 'Apply my changes' });
+  const review = await screen.findByRole('button', { name: 'Review latest provider' });
   expect(endpoint().value).toBe('incomplete');
   fireEvent.change(endpoint(), { target: { value: 'https://draft.invalid' } });
   reject = true;
   fireEvent.click(review);
-  // Reviewing only re-fences the draft; the page Save submits it.
+  expect(writes(s)).toHaveLength(0);
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await screen.findByText(/native rejected the Provider/);
   expect(endpoint().value).toBe('https://draft.invalid');
@@ -955,7 +957,7 @@ it('S2-09 an incomplete Provider draft survives navigation and needs review afte
   expect(writes(s)[0].params.expected_revision).toBe('user-external');
 });
 
-it('S2-09 a Provider autosave waits for the committed Model reread and uses its revision', async () => {
+it('S2-09 a Provider save waits for the committed Model reread and uses its revision', async () => {
   // Native applies each write and acknowledges it at a new revision; the read
   // after a commit is held until the test releases it.
   let revision = 1;
@@ -1010,7 +1012,7 @@ it('S2-09 a Provider autosave waits for the committed Model reread and uses its 
   } });
   await act(async () => reread!.resolve());
   await waitForSettingsSave();
-  expect(screen.queryByRole('button', { name: 'Apply my changes' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Review latest provider' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Edit Model main' }));
   await waitFor(() => expect(wire().value).toBe('wire-new'));
   expect(contextWindow().closest('fieldset')!.disabled).toBe(false);
@@ -1027,7 +1029,7 @@ it('S2-09 a Provider autosave waits for the committed Model reread and uses its 
   await waitForSettingsSave();
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));
   expect((screen.getByLabelText('Base URL') as HTMLInputElement).value).toBe('https://draft.invalid');
-  expect(screen.queryByRole('button', { name: 'Apply my changes' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Review latest provider' })).toBeNull();
   expect(screen.queryByText('Provider transport saved.')).toBeNull();
 });
 

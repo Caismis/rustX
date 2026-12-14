@@ -27,11 +27,11 @@ export function SkillDeleteDialog({ name, scope, path, remove, close }: {
   };
   return <Modal open onClose={dismiss} title={tx('resources:skills.delete-title')} closeLabel={tx('resources:close')}
     description={tx('resources:skills.delete-body', { p0: name, p1: scope })}
-    footer={<div data-coss-surface="" className="flex items-center gap-2">
-      <Button variant="outline" size="coss-sm" disabled={busy} onClick={dismiss}>{tx('resources:cancel')}</Button>
-      <Button variant="destructive" size="coss-sm" disabled={busy || failed} onClick={() => void submit()}>{tx('resources:skills.delete')}</Button>
+    footer={<div className="flex items-center gap-2">
+      <Button variant="outline" size="sm" disabled={busy} onClick={dismiss}>{tx('resources:cancel')}</Button>
+      <Button variant="destructive" size="sm" disabled={busy || failed} onClick={() => void submit()}>{tx('resources:skills.delete')}</Button>
     </div>}>
-    <div data-coss-surface="" className="px-6 flex flex-col gap-2">
+    <div className="px-6 flex flex-col gap-2">
       <code className="font-mono text-xs text-muted-foreground wrap-anywhere">{path}</code>
       {failed && <p role="alert" className="m-0 text-xs text-destructive-foreground">{tx('resources:skills.delete-failed')}</p>}
     </div>

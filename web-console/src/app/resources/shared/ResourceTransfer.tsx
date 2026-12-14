@@ -101,11 +101,11 @@ export function TransferDialog({ intent, close, refresh, onReopen }: {
   const dismiss = () => { if (!submitting.current) close(); };
   return <Modal open onClose={dismiss} title={tx(moving ? 'resources:transfer.move-title' : 'resources:transfer.copy-title')}
     closeLabel={tx('workflows:dialog.close')} description={tx(moving ? 'resources:transfer.move-body' : 'resources:transfer.copy-body', { p0: intent.name, p1: intent.destinationLabel })}
-    footer={<div data-coss-surface="" className="flex items-center gap-2"><Button variant="outline" size="coss-sm" onClick={dismiss} disabled={busy}>{tx('resources:cancel')}</Button>
-      <Button variant="default" size="coss-sm" onClick={() => void submit()} disabled={busy || reopen || invalid || taken}>
+    footer={<div className="flex items-center gap-2"><Button variant="outline" size="sm" onClick={dismiss} disabled={busy}>{tx('resources:cancel')}</Button>
+      <Button variant="default" size="sm" onClick={() => void submit()} disabled={busy || reopen || invalid || taken}>
         {tx(moving ? 'resources:transfer.move' : 'resources:transfer.copy')}
       </Button></div>}>
-    <form data-coss-surface="" className={`${settingsContentCss.settings} flex flex-col gap-2 px-6`} onSubmit={event => { event.preventDefault(); void submit(); }}>
+    <form className={`${settingsContentCss.settings} flex flex-col gap-2 px-6`} onSubmit={event => { event.preventDefault(); void submit(); }}>
       <label htmlFor={input} className="text-[13px] font-medium text-foreground">{tx('resources:transfer.destination-name')}</label>
       <Input id={input} value={name} data-modal-autofocus spellCheck={false} disabled={busy || reopen}
         aria-invalid={invalid || taken} aria-describedby={intent.family === 'skill' ? `${input}-hint` : undefined}

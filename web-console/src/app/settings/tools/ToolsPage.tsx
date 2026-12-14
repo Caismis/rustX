@@ -10,7 +10,7 @@ import { BuiltinFields, DerivedFields, ModeField } from './ToolFields';
 import type { AppServerClient } from '../../../client/app-server';
 import { InstanceTools } from './InstanceTools';
 import { EffectiveTools } from './EffectiveTools';
-import { UnitForm } from '../forms/bridge';
+import { PageTransactionFooter, UnitForm } from '../forms/bridge';
 import { TextField } from '../forms/controls';
 import { AvailabilityDetail } from '../../resources/shared/AvailabilityDetail';
 import { Choice } from '../primitives/aria';
@@ -49,10 +49,11 @@ export function ToolsPage({ source, document, scope, revision, client, openExten
       title={tx('settings:tools-page.tools-amp-permissions')}
       bodyDisabled={bodyDisabled}
       toolbar={<><PageScopeToolbar /><PageRefreshButton /></>}
+      footer={<PageTransactionFooter />}
     >
       <WorkspaceFollowGlobal scope={scope} hasOverrides={workspaceRemovals.length > 0} authoredRemovals={workspaceRemovals} units={['approval', 'code_mode', 'native_tools', 'derived_tools', 'source_tools']}>
         <SettingsGroup title={tx('settings:tools-page.approval-mode')}>
-          <UnitForm<ApprovalMode> immediate
+          <UnitForm<ApprovalMode>
             title={tx('settings:tools-page.approval-mode')}
             legendHidden
             authored={document.approval_mode ?? undefined}
@@ -73,7 +74,7 @@ export function ToolsPage({ source, document, scope, revision, client, openExten
         </SettingsGroup>
 
         <SettingsGroup title={tx('resources:source-policy.code_mode')}>
-          <UnitForm<NonNullable<ToolSelectionDocument['codemode']>> immediate legendHidden
+          <UnitForm<NonNullable<ToolSelectionDocument['codemode']>> legendHidden
             title={tx('resources:source-policy.code_mode')} authored={agent?.tools?.codemode ?? undefined} blank="on" revision={revision}
             mutation={authored => ({ kind: 'config', mutation: { unit: 'code_mode', authored } })}>
             {(value, change) => <ModeField value={value} change={change} />}
@@ -81,7 +82,7 @@ export function ToolsPage({ source, document, scope, revision, client, openExten
         </SettingsGroup>
 
         <SettingsGroup title={tx('settings:extension-detail.native-tools')}>
-          <UnitForm<NonNullable<ToolSelectionDocument['builtin']>> immediate
+          <UnitForm<NonNullable<ToolSelectionDocument['builtin']>>
             title={tx('settings:extension-detail.native-tools')}
             legendHidden
             authored={agent?.tools?.builtin ?? undefined}
@@ -94,7 +95,7 @@ export function ToolsPage({ source, document, scope, revision, client, openExten
         </SettingsGroup>
 
         <SettingsGroup title={tx('settings:tools-page.derived')}>
-          <UnitForm<NonNullable<ToolSelectionDocument['derived']>> immediate legendHidden
+          <UnitForm<NonNullable<ToolSelectionDocument['derived']>> legendHidden
             title={tx('settings:tools-page.derived')} authored={agent?.tools?.derived ?? undefined} blank={{}} revision={revision}
             inherited={() => undefined}
             mutation={authored => ({ kind: 'config', mutation: { unit: 'derived_tools', authored } })}>
@@ -111,14 +112,14 @@ export function ToolsPage({ source, document, scope, revision, client, openExten
             <div className="flex-1 min-w-[200px]">
               <TextField label={tx('settings:tools-page.source-identity')} value={source_} change={setSource} />
             </div>
-            <Button size="coss-sm" variant="outline" disabled={!source_} onClick={() => { setAdded(current => [...current, `python:${source_}`]); setSource(''); }}>
+            <Button size="sm" variant="outline" disabled={!source_} onClick={() => { setAdded(current => [...current, `python:${source_}`]); setSource(''); }}>
               {tx('settings:tools-page.add-source-selection')}
             </Button>
           </div>
           {scopeNotice && <div className="pt-1 empty:hidden"><SettingsNotice text={scopeNotice} /></div>}
         </SettingsGroup>
       </WorkspaceFollowGlobal>
-      {openExtensions && <Button type="button" size="coss-sm" variant="outline" onClick={openExtensions}>{tx('settings:native-extensions.native-extensions')}</Button>}
+      {openExtensions && <Button type="button" size="sm" variant="outline" onClick={openExtensions}>{tx('settings:native-extensions.native-extensions')}</Button>}
       <EffectiveTools inspection={source.prospective_resources?.main} mode={source.prospective_approval_mode} />
       {client && <InstanceTools client={client} directory={source.target.kind === 'workspace' ? source.target.directory : undefined} />}
     </SettingsPageShell>

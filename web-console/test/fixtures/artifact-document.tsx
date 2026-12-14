@@ -10,7 +10,6 @@ import { ArtifactPreview, type PreviewArtifact } from '../../src/app/components/
 import type { PreviewViewState } from '../../src/presentation/right-panel/preview-view-state';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
-import '../../src/presentation/theme/design-platform.css';
 import '../../src/presentation/theme/reset.css';
 const client = new AppServerClient(), host = new HttpWorkspaceHost(), authority = new WorkspaceAuthority(host);
 client.setSessionAdmission(new WorkspaceSessionAdmission(authority, client).admit);

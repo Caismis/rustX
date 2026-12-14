@@ -5,7 +5,7 @@ import type { Observation } from '../../client/session-lifecycle/port';
 import { AgentTraceReader } from '../../client/agent-trace';
 import { Trajectory } from '../trajectory/Trajectory';
 import { useTranslation } from '../../locale/react';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 const noSubscription = () => () => {};
 export interface SubagentTraceHandle { locate: (locator: TraceToolLocator) => Promise<boolean> }
 export function SubagentTrajectory({ agent, client, sessionId, visible, ref, observationRevision }: { agent: RuntimeClientAgent; client: AppServerClient; sessionId: string; visible: boolean; observationRevision?: string; ref?: Ref<SubagentTraceHandle> }) {
@@ -24,6 +24,6 @@ export function SubagentTrajectory({ agent, client, sessionId, visible, ref, obs
 
   useEffect(() => { if (visible) void reader?.refresh(agent.state).then(() => reader.initial()); }, [reader, visible, agent.activation_id, agent.state, agent.observation.revision, observationRevision]);
   if (!reader || !cache) return null;
-  return <>{cache.loading && cache.page.records.length === 0 && <p role="status">{tx('common:activity.reading')}</p>}{cache.error && <Button size="sm" onClick={() => void reader.refresh()}>{tx('trajectory:toolbar.refresh')}</Button>}
+  return <>{cache.loading && cache.page.records.length === 0 && <p role="status">{tx('common:activity.reading')}</p>}{cache.error && <Button variant="ghost" size="sm" onClick={() => void reader.refresh()}>{tx('trajectory:toolbar.refresh')}</Button>}
     <Trajectory cache={cache} onLatest={() => void reader.latest().then(() => reader.initial())} onSelect={reader.select} loadEarlier={before => void reader.earlier(false, before)} onLoadDetail={id => void reader.detail(id)}/></>;
 }

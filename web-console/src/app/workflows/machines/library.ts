@@ -48,6 +48,7 @@ export interface PendingOperation {
 export interface LibraryContext {
   readonly ports: (scope: WorkflowScope) => WorkflowScopePort;
   scope: WorkflowScope;
+  lastWorkspaceId?: string;
   /** The port of the read in flight; a newer read replaces it. */
   reading?: WorkflowScopePort;
   /** The accepted listing of exactly `scope`. It stays visible while a
@@ -64,6 +65,7 @@ export interface LibraryContext {
 }
 
 export type LibraryEvent =
+  | { type: 'PREFER'; workspaceId: string }
   | { type: 'SCOPE'; scope: WorkflowScope }
   | { type: 'REFRESH' }
   /** The library became visible: list now. Nothing is read before. */
@@ -174,9 +176,15 @@ export const workflowLibraryMachine = setup({
   states: {
     // A listing always starts from a port created for it, so it reads the
     // authorities current when it starts, never ones from App startup.
-    dormant: { on: { ACTIVATE: 'loading', REFRESH: 'loading' } },
+    dormant: { on: {
+      PREFER: { actions: assign({ scope: ({ event }) => ({ kind: 'workspace' as const, workspaceId: event.workspaceId }) }) },
+      ACTIVATE: 'loading', REFRESH: 'loading',
+    } },
     loading: {
-      entry: assign(({ context }) => ({ reading: context.ports(context.scope), listFailure: undefined })),
+      entry: assign(({ context }) => ({
+        reading: context.ports(context.scope), listFailure: undefined,
+        lastWorkspaceId: context.scope.kind === 'workspace' ? context.scope.workspaceId : context.lastWorkspaceId,
+      })),
       invoke: {
         src: 'list', input: ({ context }) => ({ port: context.reading! }),
         onDone: {

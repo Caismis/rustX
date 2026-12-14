@@ -76,7 +76,8 @@ it('S1-15 Override authors an empty Workspace draft and sends only the newly typ
   fireEvent.change(field, { target: { value: 'WORKSPACE-ONLY' } });
   // A write-only field never commits on a typing pause — only its explicit
   // save gesture crosses the boundary, carrying the complete typed value.
-  fireEvent.click(form.getByRole('button', { name: 'Save Environment SECRET_ENV' }));
+  expect(writes(s)).toHaveLength(0);
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(1));
   expect(writes(s)[0][0]).toEqual({
     method: 'configuration/sourceWrite',

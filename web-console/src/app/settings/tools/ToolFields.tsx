@@ -1,3 +1,5 @@
+import { useContext } from 'react';
+import { FollowingGlobalContext } from '../primitives/following-global';
 import type { SourceExposure, ToolSelectionDocument } from '../../../../../protocol/app-server/v91';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Switch } from '@/components/ui/switch';
@@ -31,6 +33,7 @@ export function BuiltinFields({ value, change, child = false }: {
   value: Builtins; change: (next: Builtins) => void; child?: boolean;
 }) {
   const tx = useTranslation();
+  const following = useContext(FollowingGlobalContext);
   const Control = child ? Checkbox : Switch;
   return <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-2">
     {builtins.map(name => {
@@ -42,7 +45,7 @@ export function BuiltinFields({ value, change, child = false }: {
           {enabled && <Choice<Preference> hideLabel label={tx('settings:tools-page.exposure', { name })} value={exposure}
             options={[['direct', tx('resources:source-policy.direct')], ['code_mode', tx('resources:source-policy.code_mode')]]}
             onChange={next => change({ ...value, [name]: next })} />}
-          <Control aria-label={name} checked={enabled} onCheckedChange={on => {
+          <Control disabled={following} aria-label={name} checked={enabled} onCheckedChange={on => {
             const next = { ...value };
             if (on) next[name] = 'direct';
             else delete next[name];

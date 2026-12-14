@@ -11,13 +11,13 @@ import { settingsTargetKey, userSettingsTarget, workspaceSettingsTarget, type Se
 import { settingsPageShellCss } from '../../presentation/settings/settingsPageShellCss';
 
 export const ScopeNavContext = createContext<{
-  target: SettingsTarget; host?: ProductHostWorkspaces; open: (target: SettingsTarget) => void;
+  target: SettingsTarget; lastWorkspaceId?: string; host?: ProductHostWorkspaces; open: (target: SettingsTarget) => void;
 } | null>(null);
 
 export function PageScopeToolbar({ userLabel, disabled }: { userLabel?: string; disabled?: boolean }) {
   const nav = useContext(ScopeNavContext);
   if (!nav) return null;
-  return <ScopeToolbar target={nav.target} host={nav.host} onSelect={nav.open} userLabel={userLabel} disabled={disabled} />;
+  return <ScopeToolbar target={nav.target} lastWorkspaceId={nav.lastWorkspaceId} host={nav.host} onSelect={nav.open} userLabel={userLabel} disabled={disabled} />;
 }
 
 export function PageRefreshButton({ disabled = false }: { disabled?: boolean }) {
@@ -39,8 +39,8 @@ export function PageRefreshButton({ disabled = false }: { disabled?: boolean }) 
   );
 }
 
-export function ScopeToolbar({ target, host, onSelect, userLabel, disabled = false }: {
-  target: SettingsTarget; userLabel?: string; disabled?: boolean;
+export function ScopeToolbar({ target, lastWorkspaceId, host, onSelect, userLabel, disabled = false }: {
+  target: SettingsTarget; lastWorkspaceId?: string; userLabel?: string; disabled?: boolean;
   host?: ProductHostWorkspaces; onSelect: (target: SettingsTarget) => void;
 }) {
   const tx = useTranslation();
@@ -56,24 +56,35 @@ export function ScopeToolbar({ target, host, onSelect, userLabel, disabled = fal
   }, [host]);
   const workspaceActive = target.kind === 'workspace';
   const activeWorkspace = workspaceActive ? workspaces.find(row => row.id === target.id) : undefined;
-  const pickWorkspace = (workspace: ProductHostWorkspace) => {
-    setOpen(false);
-    if (`workspace:${workspace.id}` !== settingsTargetKey(target)) onSelect(workspaceSettingsTarget(workspace.id, workspace.displayName));
-  };
+  const previous = workspaces.find(row => row.id === lastWorkspaceId);
+  const choose = (workspace: ProductHostWorkspace) => onSelect(workspaceSettingsTarget(workspace.id, workspace.displayName));
+  const picker = (anchor: React.ReactNode) => (
+    <Menu open={open} onClose={() => setOpen(false)} autoFocus selectedId={settingsTargetKey(target)}
+      anchor={anchor}
+      items={workspaces.map(row => ({ id: `workspace:${row.id}`, label: row.displayName, icon: <IconFolderClose16 /> }))}
+      onSelect={id => {
+        setOpen(false);
+        const workspace = workspaces.find(row => `workspace:${row.id}` === id);
+        if (workspace && id !== settingsTargetKey(target)) choose(workspace);
+      }} />
+  );
+  const workspacesButton = (
+    <SegmentedControlItem type="button" aria-pressed={workspaceActive}
+      disabled={disabled || (!workspaceActive && !workspaces.length)}
+      aria-haspopup={!workspaceActive && !previous ? 'menu' : undefined}
+      aria-expanded={!workspaceActive && !previous ? open : undefined}
+      onClick={() => {
+        if (workspaceActive) return;
+        if (previous) choose(previous);
+        else setOpen(value => !value);
+      }}>
+      {tx('settings:catalog.workspaces')}
+    </SegmentedControlItem>
+  );
   return (
     <div className={settingsPageShellCss.scopeBar}>
       <SegmentedControl size="sm" role="group" aria-label={tx('settings:catalog.scope')}>
-        <SegmentedControlItem
-          type="button"
-          aria-pressed={workspaceActive}
-          disabled={disabled || (!workspaceActive && workspaces.length === 0)}
-          onClick={() => {
-            const next = activeWorkspace ?? workspaces[0];
-            if (!workspaceActive && next) onSelect(workspaceSettingsTarget(next.id, next.displayName));
-          }}
-        >
-          {tx('settings:catalog.workspaces')}
-        </SegmentedControlItem>
+        {workspaceActive || previous ? workspacesButton : picker(workspacesButton)}
         <SegmentedControlItem
           type="button"
           aria-pressed={!workspaceActive}
@@ -83,37 +94,13 @@ export function ScopeToolbar({ target, host, onSelect, userLabel, disabled = fal
           {userLabel ?? tx('settings:catalog.user')}
         </SegmentedControlItem>
       </SegmentedControl>
-      {workspaceActive && (
-        <Menu
-          open={open}
-          onClose={() => setOpen(false)}
-          autoFocus
-          selectedId={settingsTargetKey(target)}
-          anchor={
-            <button
-              type="button"
-              className={settingsPageShellCss.scopeChooser}
-              disabled={disabled}
-              aria-haspopup="menu"
-              aria-expanded={open}
-              onClick={() => setOpen(value => !value)}
-            >
-              <IconFolderClose16 aria-hidden="true" className="shrink-0 text-muted-foreground" />
-              <span className="truncate">{activeWorkspace?.displayName ?? target.displayName}</span>
-              <IconChevronDownOutline14 aria-hidden="true" className="shrink-0 text-muted-foreground" />
-            </button>
-          }
-          items={workspaces.map(workspace => ({
-            id: `workspace:${workspace.id}`,
-            label: workspace.displayName,
-            icon: <IconFolderClose16 />,
-          }))}
-          onSelect={id => {
-            const workspace = workspaces.find(row => `workspace:${row.id}` === id);
-            if (workspace) pickWorkspace(workspace);
-            else setOpen(false);
-          }}
-        />
+      {workspaceActive && picker(
+        <button type="button" className={settingsPageShellCss.scopeChooser} disabled={disabled}
+          aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+          <IconFolderClose16 aria-hidden="true" className="shrink-0 text-muted-foreground" />
+          <span className="truncate">{activeWorkspace?.displayName ?? target.displayName}</span>
+          <IconChevronDownOutline14 aria-hidden="true" className="shrink-0 text-muted-foreground" />
+        </button>
       )}
     </div>
   );

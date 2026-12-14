@@ -6,7 +6,7 @@ import { isOutcomeUncertain } from '../client/errors';
 import { useClientSelector, transportSelection, sameValue } from '../client/selectors';
 import { sessionDeletionNotice } from '../bindings/session-deletion';
 import { Modal } from '../presentation/primitives/Modal';
-import { Button } from '../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { workspaceBrowserCss } from '../presentation/workspace/workspaceBrowserCss';
 
 /** One action owns its confirmation, pending state, and rejection. Durable

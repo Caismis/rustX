@@ -13,6 +13,7 @@ import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmente
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { CatalogSearch } from '../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../presentation/catalog/catalogCss';
+import { CatalogHeader } from '../../presentation/catalog/CatalogHeader';
 import { CatalogListSkeleton } from '../../presentation/primitives/Skeleton';
 
 interface Props {
@@ -70,18 +71,14 @@ export function HooksPage({ client, session }: Props) {
       className={`primary-page ${catalogCss.surface}`}
       aria-label={tx('resources:hooks.title')}
       data-resource-module="hooks"
-      data-coss-surface=""
     >
       <div className={catalogCss.library}>
-        <header className={catalogCss.pageHead}>
-          <div className="min-w-0">
-            <h1 className={catalogCss.pageTitle}>{tx('resources:hooks.title')}</h1>
-          </div>
-          <Button variant="outline" size="coss-sm" onClick={() => setRefresh(value => value + 1)}>
+        <CatalogHeader title={tx('resources:hooks.title')}>
+          <Button variant="outline" size="sm" disabled={!available} onClick={() => setRefresh(value => value + 1)}>
             <RefreshCwIcon className="size-3.5" aria-hidden="true" />
             <span>{tx('resources:hooks.refresh')}</span>
           </Button>
-        </header>
+        </CatalogHeader>
 
         <div className={catalogCss.controls}>
           <div className={catalogCss.controlsLeft}>

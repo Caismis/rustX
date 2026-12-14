@@ -3,7 +3,7 @@ import type { AppServerClient } from '../../client/app-server';
 import { useTranslation } from '../../locale/react';
 import { displayText } from '../../locale/translation';
 import { jobDetails, jobResultItems, type JobResultItem } from '../../bindings/jobs';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { ToolDetails } from '../../presentation/agent/ToolDetails';
 import { useActivityRequest } from '../components/useActivityRequest';
 import { observationSourceIdentity, useObservationSource } from './ObservationSource';
@@ -35,8 +35,8 @@ function JobControls({ client, sessionId, jobId }: { client: AppServerClient; se
   }
   return <div className="flex flex-col gap-1" aria-busy={request.pending}>
     <div className="flex flex-wrap gap-2">
-      <Button disabled={request.disabled} onClick={() => inspect(false)}>{tx(shown ? 'common:session-product.refresh-observation' : 'common:activity.job-details')}</Button>
-      {shown && (shown.row.state === 'starting' || shown.row.state === 'running') && <Button disabled={request.disabled} onClick={() => armed ? inspect(true) : setArmed(true)}>
+      <Button variant="ghost" disabled={request.disabled} onClick={() => inspect(false)}>{tx(shown ? 'common:session-product.refresh-observation' : 'common:activity.job-details')}</Button>
+      {shown && (shown.row.state === 'starting' || shown.row.state === 'running') && <Button variant="ghost" disabled={request.disabled} onClick={() => armed ? inspect(true) : setArmed(true)}>
         {armed ? tx('common:activity.job-stop-action') : tx('common:activity.job-stop', { label: jobId })}
       </Button>}
     </div>

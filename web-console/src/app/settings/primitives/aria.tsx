@@ -1,5 +1,6 @@
 import { useTranslation } from '../../../locale/react';
-import { useId, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { FollowingGlobalContext } from './following-global';
+import { useContext, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { SearchIcon } from 'lucide-react';
 import { DialogSurface } from '../../../presentation/primitives/DialogSurface';
 import { Button } from '@/components/ui/button';
@@ -44,6 +45,7 @@ export function Choice<T extends string>({
   placeholder?: string;
   hideLabel?: boolean;
 }) {
+  const following = useContext(FollowingGlobalContext);
   const disabledSet = new Set(disabledKeys ?? []);
   const labelId = useId();
   return (
@@ -52,7 +54,7 @@ export function Choice<T extends string>({
       <CossSelect
         items={options.map(([optionValue, optionLabel]) => ({ value: optionValue, label: optionLabel }))}
         value={value}
-        disabled={disabled}
+        disabled={disabled || following}
         onValueChange={next => { if (next !== null) onChange(next as T); }}
       >
         <SelectTrigger aria-label={label} size="sm">
@@ -128,18 +130,19 @@ export function Toggle({
   onChange: (value: boolean) => void;
   disabled?: boolean;
 }) {
+  const following = useContext(FollowingGlobalContext);
   return (
     <div
       className={settingsWorkflowCss.switchRow}
       onClick={event => {
         if ((event.target as HTMLElement).closest('[role="switch"]') !== null) return;
-        if (!disabled) onChange(!checked);
+        if (!disabled && !following) onChange(!checked);
       }}
     >
       <span className="min-w-0 flex-1 text-[13px] font-medium text-foreground">{label}</span>
       <CossSwitch
         checked={checked}
-        disabled={disabled}
+        disabled={disabled || following}
         onCheckedChange={next => onChange(next)}
         aria-label={label}
       />
@@ -190,7 +193,7 @@ export function ConfirmAction({
           disabled={disabled}
           aria-label={label}
           variant={destructive ? 'destructive-outline' : 'outline'}
-          size="coss-sm"
+          size="sm"
           onClick={show}
         >
           {destructive && <IconTrashOutline16 aria-hidden="true" />}
@@ -220,13 +223,13 @@ export function ConfirmAction({
         <h2 className="m-0 mb-2 text-base font-semibold text-foreground">{title}</h2>
         <div className="text-[13px] leading-5 text-muted-foreground">{description}</div>
         <div className={settingsWorkflowCss.confirmActions}>
-          <Button type="button" ref={cancel} variant="ghost" size="coss-sm" onClick={() => setOpen(false)}>
+          <Button type="button" ref={cancel} variant="ghost" size="sm" onClick={() => setOpen(false)}>
             {tx('settings:aria.cancel')}
           </Button>
           <Button
             type="button"
             variant={destructive ? 'destructive' : 'default'}
-            size="coss-sm"
+            size="sm"
             onClick={() => {
               closing.current = 'confirmed';
               setOpen(false);
