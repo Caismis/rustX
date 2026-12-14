@@ -14,6 +14,24 @@ binding. Session Controller operations and Workflow compilation/catalog modules
 retain their original native authorities and public paths. See the
 [archived engineering report](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/evidence/issue-560-final-report.md) and its disposition maps.
 
+## Capacity and content ownership (#666)
+
+The [capacity register](capacity-baseline.tsv) follows each limit from its owner to its consumer. The [verification record](capacity-verification.md) identifies the original failures and the measurements that support the retained budgets.
+
+### Model input and durable publication
+
+The context planner spools rendered Summary sources and their coordinates separately. It prices a UTF-8 range against the complete model request. The auxiliary journal records the ordered ranges in manifest pages and carries their identity in the call and progress records. Storage page boundaries do not select the number of provider calls. Media selection charges the retained suffix before resolving its historical bodies.
+
+Checkpoint replay streams occurrences and provenance. The reference index orders and deduplicates identities on disk. A timeline page identifies activations and their checkpoints. Opening historical detail uses a separately sealed record, leaving the live preview small. Fork materialization remaps the selected checkpoints and copies referenced content, including child reports and captured Bash output, into the new Session.
+
+### Carriers and consumers
+
+The App Server stages Hosted tool declarations and accepts ordered result descriptor batches before completion. The Session resource writer resolves references before publishing a revision. The scheduler binds workflow dependencies and prompt content to the scheduled revision. The editor reads prompt pages at that revision and verifies their digest. Search runs against the native catalog.
+
+Write and delegation accept UTF-8 text or a sealed artifact identity with a byte count and SHA-256 digest. A child with Read can follow a child-owned path for large task or context text. Without Read, the child receives the full text up to 64 KiB per field. Larger fields fail explicitly before the child can act on a preview.
+
+Web folder, transcript, agent and canvas views use continuation positions. Text previews retain a range and can reread earlier ranges. The history reader publishes a contiguous range before evicting it. Complete original-byte downloads use the underlying content owner independently of the visible range.
+
 ## Bound Session resource ownership
 
 The authenticated Client reports its User root at admission. The Server
