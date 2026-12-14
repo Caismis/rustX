@@ -28,7 +28,7 @@ async fn hosted_catalog_crosses_frames_and_reopens_in_order() {
         initialize(&client).await;
         let tools = (0..65).map(|i| crate::tools::host::HostToolDefinition {
             namespace: None, name: format!("probe_{i}"), description: "x".repeat(16384),
-            input_schema: serde_json::json!({"type":"object", "properties":{}, "additionalProperties":false}), permissions: None,
+            input_schema: serde_json::json!({"type":"object", "properties":{}, "additionalProperties":false}), output_schema: None, permissions: None,
         }).collect::<Vec<_>>();
         assert!(serde_json::to_vec(&tools).unwrap().len() > 1024 * 1024);
         let stage = |previous, definitions| Method::ThreadToolsStage { previous, definitions, count: tools.len() };

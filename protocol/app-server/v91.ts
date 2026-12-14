@@ -178,6 +178,28 @@ export type Request1 =
       };
     }
   | {
+      method: 'thread/tools/stage';
+      params: {
+        previous?: HostCatalog | null;
+        count: number;
+        definitions: HostToolDefinition[];
+      };
+    }
+  | {
+      method: 'thread/tools/abort';
+      params: {
+        catalog: HostCatalog;
+      };
+    }
+  | {
+      method: 'thread/tools/read';
+      params: {
+        threadId: ConversationId;
+        catalog: HostCatalog;
+        offset: number;
+      };
+    }
+  | {
       method: 'thread/read';
       params: {
         threadId: ConversationId;
@@ -773,7 +795,7 @@ export type Request1 =
   | {
       method: 'thread/start';
       params: {
-        dynamicTools?: HostToolDefinition[];
+        dynamicTools?: DynamicTools;
         settings: SessionPersistentState;
         input_references?: SessionInputReferences | null;
         submission?: boolean;
@@ -1505,8 +1527,16 @@ export type Request1 =
       };
     }
   | {
+      method: 'session/resourcesUpload';
+      params: ResourceUpload;
+    }
+  | {
       method: 'session/inputsWrite';
       params: {
+        /**
+         * Consume a staged resource set in place of `session_resources`.
+         */
+        resource_upload?: string | null;
         session_id: SessionId;
         plugin_edit?: SessionPluginEdit | null;
         expected_revision: number;
@@ -1982,6 +2012,11 @@ export type SubagentId = string;
  * via the `definition` "RuntimeClientCursor".
  */
 export type RuntimeClientCursor = string;
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DynamicTools".
+ */
+export type DynamicTools = HostToolDefinition[] | HostCatalog;
 /**
  * Strict TOML source for one Session, with diagnostics that omit its value.
  *
@@ -2902,6 +2937,29 @@ export type WorkflowEdit =
       operation: 'delete';
     };
 /**
+ * A connection holds one upload. It expires after 60 seconds of inactivity.
+ * Creation or replacement consumes the ID once, including on validation failure.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ResourceUpload".
+ */
+export type ResourceUpload =
+  | {
+      byte_length: number;
+      sha256: string;
+      action: 'begin';
+    }
+  | {
+      upload_id: string;
+      offset: number;
+      data: string;
+      action: 'chunk';
+    }
+  | {
+      upload_id: string;
+      action: 'cancel';
+    };
+/**
  * An omitted field makes no edit. Clearing reveals the current lower layer.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -2959,6 +3017,10 @@ export type HostUploadEnvelope = {
       params: HostUploadBeginParams;
     }
   | {
+      method: 'item/tool/result/descriptors';
+      params: HostUploadDescriptorsParams;
+    }
+  | {
       method: 'item/tool/result/chunk';
       params: HostUploadChunkParams;
     }
@@ -3014,6 +3076,18 @@ export type MethodResult =
   | {
       page: DirectoryPage;
       type: 'directory_page';
+    }
+  | {
+      catalog: HostCatalog;
+      type: 'thread_tools_staged';
+    }
+  | {
+      type: 'thread_tools_aborted';
+    }
+  | {
+      catalog: HostCatalog;
+      definitions: HostToolDefinition[];
+      type: 'thread_tools_page';
     }
   | {
       thread: Thread;
@@ -3551,6 +3625,10 @@ export type MethodResult =
   | {
       projection: BoundedSessionSettings;
       type: 'settings';
+    }
+  | {
+      upload_id: string;
+      type: 'resource_upload_accepted';
     }
   | {
       revision: number;
@@ -5459,6 +5537,13 @@ export type RuntimeClientStatusSection =
  * via the `definition` "AuxiliarySourceRole".
  */
 export type AuxiliarySourceRole = 'user' | 'assistant' | 'tool';
+/**
+ * Exact lowercase SHA-256 fingerprint of frozen semantic execution metadata.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AuxiliaryFingerprint".
+ */
+export type AuxiliaryFingerprint = string;
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ResourceFamily".
@@ -10412,6 +10497,57 @@ export interface WriteParams {
   closeStdin?: boolean;
 }
 /**
+ * Ordered Hosted declarations, identified by a digest of their JSON records.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HostCatalog".
+ */
+export interface HostCatalog {
+  count: number;
+  revision: string;
+}
+/**
+ * Immutable declarations owned by native Session-node metadata. Omitted
+ * namespaces are unqualified; explicit namespaces are nonempty.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HostToolDefinition".
+ */
+export interface HostToolDefinition {
+  namespace?: string | null;
+  name: string;
+  description: string;
+  inputSchema: unknown;
+  outputSchema?: unknown;
+  /**
+   * Source-default three-mode permission object (Issue #544).
+   */
+  permissions?: ResourcePermissionSet | null;
+}
+/**
+ * Complete three-mode permission object for one resource or exact tool.
+ *
+ * An authored object must supply all three entries. Omission of the whole
+ * object inherits the winning source default or product defaults.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ResourcePermissionSet".
+ */
+export interface ResourcePermissionSet {
+  /**
+   * Plan-mode override.
+   */
+  plan: 'default' | 'allow' | 'ask' | 'deny';
+  /**
+   * Automatic-mode override.
+   */
+  automatic: 'default' | 'allow' | 'ask' | 'deny';
+  /**
+   * Full Access-mode override.
+   */
+  full_access: 'default' | 'allow' | 'ask' | 'deny';
+}
+/**
  * Every attached operation addresses all routing domains explicitly.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -10748,47 +10884,6 @@ export interface PresentationCapabilities {
   reviews: boolean;
 }
 /**
- * Immutable declarations owned by native Session-node metadata. Omitted
- * namespaces are unqualified; explicit namespaces are nonempty.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "HostToolDefinition".
- */
-export interface HostToolDefinition {
-  namespace?: string | null;
-  name: string;
-  description: string;
-  inputSchema: unknown;
-  outputSchema?: unknown;
-  /**
-   * Source-default three-mode permission object (Issue #544).
-   */
-  permissions?: ResourcePermissionSet | null;
-}
-/**
- * Complete three-mode permission object for one resource or exact tool.
- *
- * An authored object must supply all three entries. Omission of the whole
- * object inherits the winning source default or product defaults.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ResourcePermissionSet".
- */
-export interface ResourcePermissionSet {
-  /**
-   * Plan-mode override.
-   */
-  plan: 'default' | 'allow' | 'ask' | 'deny';
-  /**
-   * Automatic-mode override.
-   */
-  automatic: 'default' | 'allow' | 'ask' | 'deny';
-  /**
-   * Full Access-mode override.
-   */
-  full_access: 'default' | 'allow' | 'ask' | 'deny';
-}
-/**
  * Deliberate Session-owned intent. Effective configuration is never persisted.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -10859,6 +10954,10 @@ export interface PluginSourceId {
  * via the `definition` "SessionInputReferences".
  */
 export interface SessionInputReferences {
+  /**
+   * Consume a connection-owned upload instead of inline or saved resources.
+   */
+  resource_upload?: string | null;
   /**
    * Source of the initial Session config.
    */
@@ -11655,7 +11754,7 @@ export interface SessionApplicationRef {
   byte_length: number;
 }
 /**
- * `item/tool/result/begin`: captures the immutable success and descriptors.
+ * `item/tool/result/begin`: fixes the result metadata before the first page.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "HostUploadBeginParams".
@@ -11667,14 +11766,76 @@ export interface HostUploadBeginParams {
    */
   success: boolean;
   /**
-   * The ordered item descriptors.
+   * Number of items across all pages.
    */
-  items: HostUploadItem[];
+  count: number;
+  /**
+   * Total raw bytes across all items.
+   */
+  total: string;
 }
 /**
  * The candidate being begun.
  */
 export interface HostUploadCandidate {
+  /**
+   * The Server callback incarnation that issued the original request.
+   */
+  callbackIncarnation: string;
+  /**
+   * Integer request IDs use the JavaScript safe-integer range at admission.
+   */
+  requestId: string | number;
+  /**
+   * The conversation the tool call belongs to.
+   */
+  threadId: string;
+  /**
+   * Identifies one attempt to execute an agent manifest.
+   */
+  turnId: string;
+  /**
+   * Provider/model-issued opaque correlation string, scoped to a request/publication.
+   * Not a rustX global identity: canonical ownership uses `ToolCallOccurrenceRef`.
+   */
+  callId: string;
+  /**
+   * The callback connection incarnation the request was delivered on.
+   */
+  connectionIncarnation: string;
+  /**
+   * The selected subscription the request was delivered to.
+   */
+  subscriptionIncarnation: string;
+  /**
+   * The upload identifier, unique per candidate.
+   */
+  uploadId: string;
+}
+/**
+ * `item/tool/result/descriptors`: finish this page's bodies before the next page.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HostUploadDescriptorsParams".
+ */
+export interface HostUploadDescriptorsParams {
+  candidate: HostUploadCandidate1;
+  /**
+   * Global zero-based index of the first item in this page.
+   */
+  offset: number;
+  /**
+   * Ordered descriptors for the next consecutive items.
+   *
+   * @minItems 1
+   * @maxItems 1024
+   */
+  items: [HostUploadItem, ...HostUploadItem[]];
+}
+/**
+ * The active upload.
+ */
+export interface HostUploadCandidate1 {
   /**
    * The Server callback incarnation that issued the original request.
    */
@@ -11732,7 +11893,7 @@ export interface HostUploadItem {
  * via the `definition` "HostUploadChunkParams".
  */
 export interface HostUploadChunkParams {
-  candidate: HostUploadCandidate1;
+  candidate: HostUploadCandidate2;
   /**
    * The current item's index.
    */
@@ -11757,7 +11918,7 @@ export interface HostUploadChunkParams {
 /**
  * The candidate the chunk feeds.
  */
-export interface HostUploadCandidate1 {
+export interface HostUploadCandidate2 {
   /**
    * The Server callback incarnation that issued the original request.
    */
@@ -11799,15 +11960,15 @@ export interface HostUploadCandidate1 {
  * via the `definition` "HostUploadEndParams".
  */
 export interface HostUploadEndParams {
-  candidate: HostUploadCandidate2;
+  candidate: HostUploadCandidate3;
   /**
    * The success flag, which must equal the begin's.
    */
   success: boolean;
   /**
-   * The item descriptors, which must equal the begin's.
+   * The item count, which must equal the begin's.
    */
-  items: HostUploadItem[];
+  count: number;
   /**
    * The declared total length, which must equal the sum of the items.
    */
@@ -11820,7 +11981,7 @@ export interface HostUploadEndParams {
 /**
  * The candidate being ended.
  */
-export interface HostUploadCandidate2 {
+export interface HostUploadCandidate3 {
   /**
    * The Server callback incarnation that issued the original request.
    */
@@ -11862,12 +12023,12 @@ export interface HostUploadCandidate2 {
  * via the `definition` "HostUploadAbortParams".
  */
 export interface HostUploadAbortParams {
-  candidate: HostUploadCandidate3;
+  candidate: HostUploadCandidate4;
 }
 /**
  * The candidate being aborted.
  */
-export interface HostUploadCandidate3 {
+export interface HostUploadCandidate4 {
   /**
    * The Server callback incarnation that issued the original request.
    */
@@ -12115,7 +12276,7 @@ export interface Thread {
   nodeId: SessionNodeId;
   name?: string | null;
   archived: boolean;
-  dynamicTools: HostToolDefinition[];
+  dynamicTools: HostCatalog;
   status: ThreadStatus;
   statusRevision: string;
   runtimeIncarnation?: RuntimeIncarnationId | null;
@@ -12259,6 +12420,7 @@ export interface ScheduleValue {
   kind: ScheduleKind;
   rrule: string;
   prompt?: string | null;
+  prompt_ref?: ScheduleContentRef | null;
   workflow_id?: WorkflowId | null;
   workflow_arguments?: unknown;
   pinned_workflow_version?: string | null;
@@ -12270,6 +12432,14 @@ export interface ScheduleValue {
   updatedAt: string;
   lastDelivery?: LastDelivery | null;
   lastError?: ScheduleFailure | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ScheduleContentRef".
+ */
+export interface ScheduleContentRef {
+  bytes: string;
+  blake3: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -17279,8 +17449,23 @@ export interface RuntimeClientCompactionProgress {
    */
   mode: ('blocking' | 'manual' | 'proactive') | 'overflow';
   accepted_fragments: number;
-  source_ranges: AuxiliarySourceRange[];
+  /**
+   * Exact coverage of the latest accepted fragment, owned by its generation.
+   */
+  source_manifest?: AuxiliarySourceManifest | null;
   generation?: SummaryGenerationRef | null;
+}
+/**
+ * The enclosing Summary Call owns the ordered pages. The endpoints also
+ * identify the exact number of consecutive projection occurrences.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AuxiliarySourceManifest".
+ */
+export interface AuxiliarySourceManifest {
+  first: AuxiliarySourceRange;
+  last: AuxiliarySourceRange;
+  digest: AuxiliaryFingerprint;
 }
 /**
  * A half-open byte range in the deterministic rendered text of one selected
@@ -24246,7 +24431,7 @@ export interface BackgroundStatusConfig1 {
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "HostUploadCandidate".
  */
-export interface HostUploadCandidate4 {
+export interface HostUploadCandidate5 {
   /**
    * The Server callback incarnation that issued the original request.
    */

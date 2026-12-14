@@ -9759,6 +9759,60 @@
         {
           "type": "object",
           "properties": {
+            "catalog": {
+              "$ref": "#/$defs/HostCatalog"
+            },
+            "type": {
+              "type": "string",
+              "const": "thread_tools_staged"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "catalog"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "thread_tools_aborted"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "catalog": {
+              "$ref": "#/$defs/HostCatalog"
+            },
+            "definitions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HostToolDefinition"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "thread_tools_page"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "catalog",
+            "definitions"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "thread": {
               "$ref": "#/$defs/Thread"
             },
@@ -12152,6 +12206,23 @@
         {
           "type": "object",
           "properties": {
+            "upload_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "resource_upload_accepted"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "upload_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "revision": {
               "type": "integer",
               "format": "uint64",
@@ -12905,69 +12976,25 @@
         "metadata"
       ]
     },
-    "Thread": {
+    "HostCatalog": {
+      "description": "Ordered Hosted declarations, identified by a digest of their JSON records.",
       "type": "object",
       "properties": {
-        "id": {
-          "$ref": "#/$defs/ConversationId"
+        "count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
-        "sessionId": {
-          "$ref": "#/$defs/SessionId"
-        },
-        "nodeId": {
-          "$ref": "#/$defs/SessionNodeId"
-        },
-        "name": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "archived": {
-          "type": "boolean"
-        },
-        "dynamicTools": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/HostToolDefinition"
-          }
-        },
-        "status": {
-          "$ref": "#/$defs/ThreadStatus"
-        },
-        "statusRevision": {
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-        },
-        "runtimeIncarnation": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RuntimeIncarnationId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "revision": {
+          "type": "string"
         }
       },
       "additionalProperties": false,
       "required": [
-        "id",
-        "sessionId",
-        "nodeId",
-        "archived",
-        "dynamicTools",
-        "status",
-        "statusRevision"
+        "count",
+        "revision"
       ]
-    },
-    "SessionId": {
-      "type": "string",
-      "pattern": "^ses_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-    },
-    "SessionNodeId": {
-      "type": "string",
-      "pattern": "^node_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     },
     "HostToolDefinition": {
       "description": "Immutable declarations owned by native Session-node metadata. Omitted\nnamespaces are unqualified; explicit namespaces are nonempty.",
@@ -13005,6 +13032,67 @@
         "description",
         "inputSchema"
       ]
+    },
+    "Thread": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ConversationId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "nodeId": {
+          "$ref": "#/$defs/SessionNodeId"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "dynamicTools": {
+          "$ref": "#/$defs/HostCatalog"
+        },
+        "status": {
+          "$ref": "#/$defs/ThreadStatus"
+        },
+        "statusRevision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "runtimeIncarnation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeIncarnationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sessionId",
+        "nodeId",
+        "archived",
+        "dynamicTools",
+        "status",
+        "statusRevision"
+      ]
+    },
+    "SessionId": {
+      "type": "string",
+      "pattern": "^ses_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "SessionNodeId": {
+      "type": "string",
+      "pattern": "^node_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     },
     "ThreadStatus": {
       "oneOf": [
@@ -13765,6 +13853,16 @@
             "null"
           ]
         },
+        "prompt_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduleContentRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "workflow_id": {
           "anyOf": [
             {
@@ -13846,6 +13944,23 @@
       "type": "string",
       "enum": [
         "rrule"
+      ]
+    },
+    "ScheduleContentRef": {
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "blake3": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "bytes",
+        "blake3"
       ]
     },
     "ScheduleTarget": {
@@ -22257,11 +22372,16 @@
           "minimum": 0,
           "maximum": 4294967295
         },
-        "source_ranges": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/AuxiliarySourceRange"
-          }
+        "source_manifest": {
+          "description": "Exact coverage of the latest accepted fragment, owned by its generation.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AuxiliarySourceManifest"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "generation": {
           "anyOf": [
@@ -22278,8 +22398,28 @@
       "required": [
         "operation_id",
         "mode",
-        "accepted_fragments",
-        "source_ranges"
+        "accepted_fragments"
+      ]
+    },
+    "AuxiliarySourceManifest": {
+      "description": "The enclosing Summary Call owns the ordered pages. The endpoints also\nidentify the exact number of consecutive projection occurrences.",
+      "type": "object",
+      "properties": {
+        "first": {
+          "$ref": "#/$defs/AuxiliarySourceRange"
+        },
+        "last": {
+          "$ref": "#/$defs/AuxiliarySourceRange"
+        },
+        "digest": {
+          "$ref": "#/$defs/AuxiliaryFingerprint"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "first",
+        "last",
+        "digest"
       ]
     },
     "AuxiliarySourceRange": {
@@ -22324,6 +22464,10 @@
         "assistant",
         "tool"
       ]
+    },
+    "AuxiliaryFingerprint": {
+      "description": "Exact lowercase SHA-256 fingerprint of frozen semantic execution metadata.",
+      "type": "string"
     },
     "CapabilityView": {
       "description": "The deterministic capability projection.\n\nProjected from the active [`CapabilitySnapshot`]\n([`crate::capabilities::CapabilitySnapshot`]) plus the\ncoordinator-owned availability state (Issue #81): the revision, the\nactive Tool catalog, the complete available Tool catalog, the deterministic\nmodel-visible Skill catalog, and the typed per-source availability. No\nexecutors, environment paths, package-manager state, or private dependency\ninternals appear.",
@@ -37319,7 +37463,7 @@
           "const": "incomplete"
         },
         {
-          "description": "The end's success or descriptors differ from the begin's.",
+          "description": "The result metadata or descriptor lengths disagree with the begin.",
           "type": "string",
           "const": "metadata-mismatch"
         }
@@ -38682,6 +38826,112 @@
               "additionalProperties": false,
               "required": [
                 "watchId"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "thread/tools/stage"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "previous": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/HostCatalog"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "count": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "definitions": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/HostToolDefinition"
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "count",
+                "definitions"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "thread/tools/abort"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "catalog": {
+                  "$ref": "#/$defs/HostCatalog"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "catalog"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "thread/tools/read"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "threadId": {
+                  "$ref": "#/$defs/ConversationId"
+                },
+                "catalog": {
+                  "$ref": "#/$defs/HostCatalog"
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "threadId",
+                "catalog",
+                "offset"
               ]
             }
           },
@@ -41154,10 +41404,7 @@
               "type": "object",
               "properties": {
                 "dynamicTools": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/$defs/HostToolDefinition"
-                  },
+                  "$ref": "#/$defs/DynamicTools",
                   "default": []
                 },
                 "settings": {
@@ -44407,6 +44654,23 @@
           ]
         },
         {
+          "description": "Stage UTF-8 JSON for one `SessionResources` value on this connection.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "session/resourcesUpload"
+            },
+            "params": {
+              "$ref": "#/$defs/ResourceUpload"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
           "description": "Save a validated Session candidate at the current settings revision.",
           "type": "object",
           "properties": {
@@ -44417,6 +44681,13 @@
             "params": {
               "type": "object",
               "properties": {
+                "resource_upload": {
+                  "description": "Consume a staged resource set in place of `session_resources`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "session_id": {
                   "$ref": "#/$defs/SessionId"
                 },
@@ -45470,10 +45741,30 @@
         "reviews"
       ]
     },
+    "DynamicTools": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HostToolDefinition"
+          }
+        },
+        {
+          "$ref": "#/$defs/HostCatalog"
+        }
+      ]
+    },
     "SessionInputReferences": {
       "description": "Reference either input independently when creating a Session.",
       "type": "object",
       "properties": {
+        "resource_upload": {
+          "description": "Consume a connection-owned upload instead of inline or saved resources.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "session_config": {
           "description": "Source of the initial Session config.",
           "anyOf": [
@@ -47071,6 +47362,82 @@
         }
       ]
     },
+    "ResourceUpload": {
+      "description": "A connection holds one upload. It expires after 60 seconds of inactivity.\nCreation or replacement consumes the ID once, including on validation failure.",
+      "oneOf": [
+        {
+          "description": "Declare the exact UTF-8 JSON length and lowercase SHA-256 digest.",
+          "type": "object",
+          "properties": {
+            "byte_length": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "sha256": {
+              "type": "string"
+            },
+            "action": {
+              "type": "string",
+              "const": "begin"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "byte_length",
+            "sha256"
+          ]
+        },
+        {
+          "description": "Append up to 65536 UTF-8 bytes at the next byte offset.",
+          "type": "object",
+          "properties": {
+            "upload_id": {
+              "type": "string"
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "data": {
+              "type": "string"
+            },
+            "action": {
+              "type": "string",
+              "const": "chunk"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "upload_id",
+            "offset",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "upload_id": {
+              "type": "string"
+            },
+            "action": {
+              "type": "string",
+              "const": "cancel"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "upload_id"
+          ]
+        }
+      ]
+    },
     "SessionPluginEdit": {
       "description": "One binding edit in the Session settings transaction. A null value restores inheritance.",
       "type": "object",
@@ -47234,6 +47601,23 @@
           ]
         },
         {
+          "description": "Declares the next page of items.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "item/tool/result/descriptors"
+            },
+            "params": {
+              "$ref": "#/$defs/HostUploadDescriptorsParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
           "description": "Appends one chunk.",
           "type": "object",
           "properties": {
@@ -47287,7 +47671,7 @@
       ]
     },
     "HostUploadBeginParams": {
-      "description": "`item/tool/result/begin`: captures the immutable success and descriptors.",
+      "description": "`item/tool/result/begin`: fixes the result metadata before the first page.",
       "type": "object",
       "properties": {
         "candidate": {
@@ -47298,19 +47682,25 @@
           "description": "The tool result's success flag, fixed at begin.",
           "type": "boolean"
         },
-        "items": {
-          "description": "The ordered item descriptors.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/HostUploadItem"
-          }
+        "count": {
+          "description": "Number of items across all pages.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "total": {
+          "description": "Total raw bytes across all items.",
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
         }
       },
       "additionalProperties": false,
       "required": [
         "candidate",
         "success",
-        "items"
+        "count",
+        "total"
       ]
     },
     "HostUploadCandidate": {
@@ -47364,6 +47754,38 @@
         "connectionIncarnation",
         "subscriptionIncarnation",
         "uploadId"
+      ]
+    },
+    "HostUploadDescriptorsParams": {
+      "description": "`item/tool/result/descriptors`: finish this page's bodies before the next page.",
+      "type": "object",
+      "properties": {
+        "candidate": {
+          "description": "The active upload.",
+          "$ref": "#/$defs/HostUploadCandidate"
+        },
+        "offset": {
+          "description": "Global zero-based index of the first item in this page.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "items": {
+          "description": "Ordered descriptors for the next consecutive items.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HostUploadItem"
+          },
+          "minItems": 1,
+          "maxItems": 1024
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "candidate",
+        "offset",
+        "items"
       ]
     },
     "HostUploadItem": {
@@ -47447,12 +47869,12 @@
           "description": "The success flag, which must equal the begin's.",
           "type": "boolean"
         },
-        "items": {
-          "description": "The item descriptors, which must equal the begin's.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/HostUploadItem"
-          }
+        "count": {
+          "description": "The item count, which must equal the begin's.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "maximum": 4294967295
         },
         "total": {
           "description": "The declared total length, which must equal the sum of the items.",
@@ -47469,7 +47891,7 @@
       "required": [
         "candidate",
         "success",
-        "items",
+        "count",
         "total",
         "digest"
       ]

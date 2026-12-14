@@ -48,7 +48,7 @@ it('never renders scheduler bookkeeping phases as Chat copy', async () => {
 it('keeps a non-blocking proactive operation out of the reading flow', async () => {
   const view = render(<ContextSeat client={server.client} sessionId="A"/>);
   await observe({ ...base, compaction_in_progress: true, compaction_operations: [operation('generating')],
-    compaction_progress: { operation_id: 'background-operation', mode: 'proactive', accepted_fragments: 1, source_ranges: [], generation: null } });
+    compaction_progress: { operation_id: 'background-operation', mode: 'proactive', accepted_fragments: 1, source_manifest: null, generation: null } });
   expect(view.container.querySelector('[data-compaction-foreground]')).toBeNull();
   expect(view.container.querySelector('[data-compaction-periphery]')).toBeTruthy();
   expect(view.container.querySelectorAll('[data-compaction-operation]')).toHaveLength(1);
@@ -58,14 +58,14 @@ it('keeps a non-blocking proactive operation out of the reading flow', async () 
 it.each(['blocking', 'overflow'] as const)('a %s operation blocking the main request sits in the center', async mode => {
   const view = render(<ContextSeat client={server.client} sessionId="A"/>);
   await observe({ ...base, compaction_in_progress: true, compaction_operations: [operation('foreground_waiting')],
-    compaction_progress: { operation_id: 'background-operation', mode, accepted_fragments: 1, source_ranges: [], generation: null } });
+    compaction_progress: { operation_id: 'background-operation', mode, accepted_fragments: 1, source_manifest: null, generation: null } });
   expect(view.container.querySelector('[data-compaction-foreground]')?.getAttribute('data-compaction-operation')).toBe('background-operation');
   expect(view.container.querySelector('[data-shimmer]')).toBeTruthy();
 });
 
 it('projects each native fact to exactly one seat', () => {
   const op = { live: true, status: { operation_id: 'op', admission_generation: '1', phase: 'generating' as const, accepted_fragments: 0, diagnostic: null } };
-  const progress = { operation_id: 'op', mode: 'proactive' as const, accepted_fragments: 0, source_ranges: [], generation: null };
+  const progress = { operation_id: 'op', mode: 'proactive' as const, accepted_fragments: 0, source_manifest: null, generation: null };
   const seat = (context: RuntimeClientContextView) => projectCompactionSeat(context, undefined, undefined).map(node => node.placement);
   expect(seat({ ...base, compaction_operations: [op] })).toEqual(['periphery']);
   expect(seat({ ...base, compaction_in_progress: true, compaction_operations: [op], compaction_progress: progress })).toEqual(['periphery']);
@@ -79,7 +79,7 @@ it('projects each native fact to exactly one seat', () => {
 it('shows each competing operation once and does not turn repeated chunk progress into Chat markers', async () => {
   const view = render(<ContextSeat client={server.client} sessionId="A"/>);
   const context = { ...base, compaction_in_progress: true, compaction_operations: [operation('retrying')],
-    compaction_progress: { operation_id: 'foreground-operation', mode: 'overflow' as const, accepted_fragments: 3, source_ranges: [], generation: null } };
+    compaction_progress: { operation_id: 'foreground-operation', mode: 'overflow' as const, accepted_fragments: 3, source_manifest: null, generation: null } };
   await observe(context);
   expect(view.container.querySelectorAll('[data-compaction-operation]')).toHaveLength(2);
   expect(screen.getByRole('status').textContent).toContain('Context limit reached');
@@ -111,7 +111,7 @@ it('keeps background-only failures in operation details while a foreground failu
   background.status.diagnostic = diagnostic;
   const view = render(<ContextSeat client={server.client} sessionId="A"/>);
   await observe({ ...base, compaction_operations: [background], compaction_in_progress: true,
-    compaction_progress: { operation_id: 'foreground-operation', mode: 'overflow', accepted_fragments: 0, source_ranges: [], generation: null } });
+    compaction_progress: { operation_id: 'foreground-operation', mode: 'overflow', accepted_fragments: 0, source_manifest: null, generation: null } });
   expect(view.container.querySelector('[data-compaction-foreground]')?.getAttribute('data-compaction-operation')).toBe('foreground-operation');
   await observe({ ...base, compaction_operations: [background], compaction_error: diagnostic });
   expect(screen.queryByRole('button', { name: 'Context summary · Context summary failed' })).toBeNull();
@@ -125,7 +125,7 @@ it('shows one running notice when native manual progress precedes the matching c
   compact();
   await server.waitFor('context/compact', 1);
   await observe({ ...base, compaction_in_progress: true,
-    compaction_progress: { operation_id: 'manual-operation', mode: 'manual', accepted_fragments: 0, source_ranges: [], generation: null },
+    compaction_progress: { operation_id: 'manual-operation', mode: 'manual', accepted_fragments: 0, source_manifest: null, generation: null },
     manual_compaction: { request_id: 'previous-command', released: true, skipped: true, cancelled: false, error: null } });
   expect(container.querySelectorAll('[data-state="running"]')).toHaveLength(1);
   expect(server.client.getSnapshot().views.A.compactionRequest?.status).toBe('submitting');
@@ -225,7 +225,7 @@ it('retires the old manual receipt when a new foreground operation starts', asyn
   await act(async () => server.socket.deliver({ jsonrpc: '2.0', id: pending.id, error: { code: -32000, message: 'manual failure' } }));
   const request = server.client.getSnapshot().views.A.compactionRequest!;
   expect(request.status).toBe('failed');
-  await observe({ ...base, compaction_in_progress: true, compaction_progress: { operation_id: 'other-operation', mode: 'overflow', accepted_fragments: 1, source_ranges: [], generation: null } });
+  await observe({ ...base, compaction_in_progress: true, compaction_progress: { operation_id: 'other-operation', mode: 'overflow', accepted_fragments: 1, source_manifest: null, generation: null } });
   expect(server.client.getSnapshot().views.A.compactionRequest).toBeUndefined();
   expect(screen.getByRole('status').textContent).toContain('Context limit reached');
   expect(screen.getByRole('status').textContent).not.toContain('manual failure');

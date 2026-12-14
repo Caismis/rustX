@@ -620,8 +620,75 @@
         "description": "Name of an admitted Named Agent Profile."
       },
       "prompt": {
-        "type": "string",
-        "description": "Complete task and context for the child."
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "artifact_id": {
+                "type": "string",
+                "description": "Identifies a durable artifact produced or referenced by the runtime.\n\nAn artifact is identified by an opaque runtime-owned id, never by a\nlocal filesystem path: paths are executor concerns and are not a\nuniversal durable artifact identity."
+              },
+              "bytes": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "sha256": {
+                "type": "string",
+                "description": "Lowercase SHA-256 of the complete UTF-8 bytes."
+              }
+            },
+            "required": [
+              "artifact_id",
+              "bytes",
+              "sha256"
+            ]
+          }
+        ],
+        "description": "Complete task text or a sealed UTF-8 artifact from this conversation."
+      },
+      "context": {
+        "anyOf": [
+          {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "artifact_id": {
+                    "type": "string",
+                    "description": "Identifies a durable artifact produced or referenced by the runtime.\n\nAn artifact is identified by an opaque runtime-owned id, never by a\nlocal filesystem path: paths are executor concerns and are not a\nuniversal durable artifact identity."
+                  },
+                  "bytes": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "description": "Lowercase SHA-256 of the complete UTF-8 bytes."
+                  }
+                },
+                "required": [
+                  "artifact_id",
+                  "bytes",
+                  "sha256"
+                ]
+              }
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Additional text or a sealed UTF-8 artifact for the child."
       },
       "description": {
         "type": "string",
@@ -836,8 +903,36 @@
         "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
       },
       "content": {
-        "type": "string",
-        "description": "The complete new UTF-8 content of the file."
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "artifact_id": {
+                "type": "string",
+                "description": "Identifies a durable artifact produced or referenced by the runtime.\n\nAn artifact is identified by an opaque runtime-owned id, never by a\nlocal filesystem path: paths are executor concerns and are not a\nuniversal durable artifact identity."
+              },
+              "bytes": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "sha256": {
+                "type": "string",
+                "description": "Lowercase SHA-256 of the complete UTF-8 bytes."
+              }
+            },
+            "required": [
+              "artifact_id",
+              "bytes",
+              "sha256"
+            ]
+          }
+        ],
+        "description": "Complete UTF-8 text or a sealed text artifact from this conversation."
       },
       "elevation_reason": {
         "type": "string",

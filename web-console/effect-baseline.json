@@ -224,12 +224,6 @@
         "hash": "8facde783d70"
       }
     ],
-    "src/app/agent/SourceContent.tsx": [
-      {
-        "owner": "SourceContent",
-        "hash": "6e77c2c37c1a"
-      }
-    ],
     "src/app/agent/SubagentCatalog.tsx": [
       {
         "owner": "SubagentMenu",
@@ -320,12 +314,6 @@
       {
         "owner": "CopyMessage",
         "hash": "2eede6e39130"
-      }
-    ],
-    "src/app/agent/message-blocks.ts": [
-      {
-        "owner": "useMessageBlocks",
-        "hash": "d2d2600ab4cc"
       }
     ],
     "src/app/agent/message-version-reading.ts": [
@@ -918,12 +906,6 @@
         "hash": "7d424447e6be"
       }
     ],
-    "src/app/trajectory/TraceFields.tsx": [
-      {
-        "owner": "TraceValue",
-        "hash": "551a6a261073"
-      }
-    ],
     "src/app/trajectory/TrajectoryInspector.tsx": [
       {
         "owner": "CopyAction",
@@ -948,12 +930,6 @@
       {
         "owner": "TimelineInteraction",
         "hash": "1b1f65f4ba5c"
-      }
-    ],
-    "src/app/trajectory/useTraceContent.ts": [
-      {
-        "owner": "useTraceContent",
-        "hash": "ab5bcc3468c9"
       }
     ],
     "src/app/trajectory/useTraceContexts.ts": [
