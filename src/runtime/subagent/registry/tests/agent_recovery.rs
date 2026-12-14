@@ -117,22 +117,7 @@ async fn recovered_physical_receipt_requires_owner_release_and_durable_proof() {
         None,
         "receipt cannot pass a surviving incarnation's exact exclusive lease"
     );
-    assert!(matches!(
-        recovered
-            .send_message(
-                &admitted.child_agent_id,
-                "cannot overlap",
-                AgentActivationOrigin::ClientControl,
-                crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
-                    &std::collections::BTreeMap::new()
-                ),
-                CancellationSignal::new()
-            )
-            .await,
-        Err(AgentControlError::Settlement)
-    ));
-    assert_eq!(recovered.all_snapshots().len(), 1);
+    assert_resume_blocked(&recovered, &admitted).await;
     let (entered, entry) = tokio::sync::oneshot::channel();
     let (release, released) = std::sync::mpsc::sync_channel(0);
     recovered.state.lock().unwrap().recovery_probe_hook = Some(Box::new(move || {
@@ -214,6 +199,25 @@ async fn assert_interrupted_wait(
     assert!(
         matches!(recovered.wait_agent_event(Some(&admitted.child_agent_id), std::time::Duration::from_secs(30)).await.unwrap(), AgentWaitEvent::NoActivation(id) if id == admitted.child_agent_id)
     );
+}
+
+async fn assert_resume_blocked(recovered: &SubagentRegistry, admitted: &SubagentAccepted) {
+    assert!(matches!(
+        recovered
+            .send_message(
+                &admitted.child_agent_id,
+                "cannot overlap",
+                AgentActivationOrigin::ClientControl,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new()
+                ),
+                CancellationSignal::new()
+            )
+            .await,
+        Err(AgentControlError::Settlement)
+    ));
+    assert_eq!(recovered.all_snapshots().len(), 1);
 }
 
 async fn assert_admission_reopens(plane: &TestPlane, admitted: &SubagentAccepted) {

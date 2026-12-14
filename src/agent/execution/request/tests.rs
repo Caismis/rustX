@@ -324,6 +324,19 @@ async fn native_summary_case(count: usize, reject: Option<&str>) {
     verify_native_manifest(&store, &history, reject, &adapter.requests());
 }
 
+fn assert_no_summary_pages(store: &crate::durable::SqliteConversationStore) {
+    let pages: i64 = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM document_revisions WHERE kind='summary_sources'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(pages, 0);
+}
+
 fn verify_native_manifest(
     store: &crate::durable::SqliteConversationStore,
     history: &[MessageBlock],
@@ -369,17 +382,8 @@ fn verify_native_manifest(
         primary.len()
     );
     if reject == Some("auxiliary_call_started") {
-        assert!(calls.is_empty());
-        let pages: i64 = store
-            .lock()
-            .unwrap()
-            .query_row(
-                "SELECT count(*) FROM document_revisions WHERE kind='summary_sources'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(pages, 0);
+        assert_eq!(calls.len(), 0);
+        assert_no_summary_pages(store);
         return;
     }
     assert_eq!(calls.len(), 1);
