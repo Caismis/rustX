@@ -1485,15 +1485,42 @@ async fn long_delegation_survives_reap_in_child_history_and_the_frozen_request()
         .unwrap();
     assert_eq!(settled.state, SubagentState::Succeeded);
     await_serve(wired.serve).await;
-    let prefixed = format!("Context supplied by the delegating agent:\n{context}");
-    assert_eq!(
-        child_parent_authored_texts(&child),
-        vec![format!("{prefixed}{task}")]
-    );
+    let texts = child_parent_authored_texts(&child);
+    let [message] = texts.as_slice() else {
+        panic!("expected one delegation")
+    };
     let requests = child.model.requests();
     assert_eq!(requests.len(), 1);
-    assert!(request_carries_user_text(&requests[0], &prefixed));
-    assert!(request_carries_user_text(&requests[0], &task));
+    let mut paths = message.split("Read from ").skip(1);
+    for expected in [&context, &task] {
+        let mut path = paths
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        assert!(requests[0].messages.iter().any(|input| matches!(input,
+            rustx::model::input::ModelInputMessage::Canonical(MessageBlock::User(user))
+                if user.content.iter().any(|content| matches!(content, UserContentBlock::Text(text) if text.text.contains(&path)))
+        )));
+        let mut remaining = expected.as_str();
+        loop {
+            let page = crate::tools::text_input::read_page(
+                child.runtime.tool_runtime().artifacts(),
+                &path,
+            )
+            .unwrap();
+            if let Some((text, next)) = page.rsplit_once("\n[Continue with read path ") {
+                remaining = remaining.strip_prefix(text).unwrap();
+                path = next.strip_suffix(']').unwrap().to_owned();
+            } else {
+                assert_eq!(page, remaining);
+                break;
+            }
+        }
+    }
+    assert!(paths.next().is_none());
     child.runtime.shutdown().await.unwrap();
 }
 
