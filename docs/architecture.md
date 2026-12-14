@@ -1435,34 +1435,29 @@ propagated. `finish_attempt` clears the slot only after the attempt's semantic
 settlement and final callback, while interaction waiter admissions keep
 quiescence behind the same boundary.
 
-Interaction IDs are derived as `{AttemptId}-interaction-{ordinal}`. Attempt
-identities are recovered from durable history and never reused, so a process
-restart cannot make a delayed pre-crash response name post-restart work. Live
-pending interactions are process-owned observations, not durable workflow
-records. Recovery does not replay or reconstruct an old approval request; a
-new runtime starts with no phantom pending interaction.
+Process-local interactions use `{AttemptId}-interaction-{ordinal}`. An admitted
+native questionnaire uses a unique ID saved with its executable wait. On
+reentry the original direct call or programmatic child must match the owning
+Conversation, Attempt, Assistant occurrence, invocation, turn and questionnaire.
+The coordinator reuses the same pending ID or returns its committed settlement.
+A new call cannot receive the prior answer.
 
 ### 1.3.1 Durable interaction audit (FND-04 / Issue #109)
 
-The interaction plane owns two things that must never be confused:
-
-```text
-pending waiter / prompt lifecycle  = process-owned workflow state (never durable)
-requested / settled semantic facts = durable audit evidence (Event Journal)
-```
-
-Only the second is persisted, as two low-frequency Event Journal facts:
+The coordinator keeps live channels and cancellation handles in memory.
+A native questionnaire task references the exact committed request. The
+Event Journal owns both the immutable validation contract and the answer.
 
 ```text
 InteractionRequested { interaction_id, subject }
 InteractionSettled   { interaction_id, settlement }
 ```
 
-The coordinator reaches durability through the narrow
-`ConversationInteractionAudit` capability, which commits exactly those two
-facts and rejects every other payload. It receives no Ledger, Surface,
-Request Snapshot, publication, or general Journal authority, so an audit seam
-can never become a second way to authorize a side effect.
+`ConversationInteractionAudit` accepts only these two facts. For a native
+`ask_user_question` wait, `NativeWaitStore::commit_questionnaire` additionally
+creates or settles the task in that same transaction. An audit record alone
+cannot restore a prompt. Approval, MCP elicitation and Workflow review keep
+their live owners and have no executable wait record.
 
 The native Runtime Client projection and App Server clients fail closed for cursor contradictions:
 cursor absence is legal only for a hidden Context-kind User message. A visible
@@ -1551,20 +1546,9 @@ path. `InteractionSettled(Approved)` remains strictly before
 `ToolExecutionStarted`, but a historical or undiscoverable settled frame never
 grants recovery authority.
 
-The hard invariant is that this is audit and nothing more:
-
-> A historical `Approved` interaction is audit evidence only. It never grants
-> execution authority after recovery/restart.
-
-Recovery therefore has no interaction dimension at all. It takes the attempt
-identity watermark these facts carry and nothing else: it reconstructs no
-waiter, republishes no prompt, and never converts an old approval into
-permission to run the tool it referred to. A call whose `ToolExecutionStarted`
-is absent is simply a call that never started, and recovery settles it with
-the ordinary pre-start cancelled canonical result slot. After a restart the
-historical identity is durably spent in both directions, so a current runtime
-that wants the same tool must reach a **new** live approval under a new
-identity.
+Historical approval never grants permission to run a new tool. Only the
+original eligible invocation can resume its admitted work. A new approval
+uses a new identity. An abandoned owner cannot authorize a new prompt.
 
 Payloads stay bounded. A Questionnaire subject is stored by value because the
 questionnaire contract bounds every question, option description/preview, and

@@ -2614,6 +2614,7 @@ fn the_terminal_publication_boundary_recovers_differently_on_each_side() {
                         state: BackgroundTerminalState::Succeeded,
                     },
                 ),
+                None,
             )
             .expect("live terminal publication");
     }

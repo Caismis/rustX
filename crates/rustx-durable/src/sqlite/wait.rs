@@ -1,0 +1,433 @@
+//! Exact wait dependencies and observation receipts share the conversation writer.
+use super::{SqliteConversationStore, decode, encode, journal, storage};
+use crate::{
+    ConversationStoreError as Error, TranscriptCursor, process_death,
+    records::tasks,
+    wait::{
+        AuditReceipt, NativeWaitStore, Observation, ObservationClaim, ObservationClaims,
+        ObservationWait, QuestionnaireReceipt, WaitOwner,
+    },
+};
+use chrono::{TimeDelta, Utc};
+use rusqlite::Connection;
+use rustx_types::{
+    events::{
+        interaction::InteractionSubject,
+        types::{RuntimeEvent, RuntimeEventEnvelope},
+    },
+    runtime::{
+        identity::{AttemptId, ConversationId, InteractionId},
+        interaction::{interaction_requested_event_id, interaction_settled_event_id},
+    },
+    tools::types::{ToolInvocationId, ToolOrigin},
+};
+use serde::{Deserialize, Serialize};
+
+const KIND: &str = "native_wait";
+const CLAIMS: &str = "agent_observation_claims";
+
+#[derive(Deserialize, Serialize)]
+struct Question {
+    id: InteractionId,
+    cursor: TranscriptCursor,
+}
+
+fn mismatch() -> Error {
+    Error::InvalidReference("native wait does not match its original invocation".into())
+}
+
+fn key(owner: &WaitOwner) -> Result<String, Error> {
+    match (&owner.invocation, &owner.direct) {
+        (ToolInvocationId::Programmatic { attempt_id, .. }, None)
+            if attempt_id == &owner.attempt =>
+        {
+            encode(&(attempt_id, &owner.invocation), KIND)
+        }
+        (ToolInvocationId::Agent { .. }, Some(occurrence)) => {
+            encode(&(&owner.attempt, &owner.invocation, occurrence), KIND)
+        }
+        _ => Err(mismatch()),
+    }
+}
+
+pub(super) fn pending_wait(
+    conn: &Connection,
+    attempt: &AttemptId,
+    id: &ToolInvocationId,
+) -> Result<bool, Error> {
+    let key = encode(&(attempt, id), KIND)?;
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=rustx_conversation_row()
+         AND kind='native_wait' AND task_key=?1 AND status='waiting')",
+        [key],
+        |row| row.get(0),
+    )
+    .map_err(|e| crate::records::sql_error("verify wait dependency", &e))
+}
+
+fn claims(conn: &Connection, id: &ConversationId) -> Result<ObservationClaims, Error> {
+    tasks::read_task(conn, id, CLAIMS, "")?.map_or_else(
+        || Ok(ObservationClaims::default()),
+        |task| decode(&task.record, CLAIMS),
+    )
+}
+
+impl NativeWaitStore for SqliteConversationStore {
+    fn published_job(
+        &self,
+        id: &rustx_types::runtime::identity::ToolExecutionId,
+        agent: &rustx_types::runtime::identity::AgentId,
+    ) -> Result<Option<rustx_types::tools::background::JobOutput>, Error> {
+        use rustx_types::{
+            events::types::BackgroundTerminalState,
+            runtime::identity::EventId,
+            tools::background::{JobOutput, JobSnapshot, JobStatus},
+        };
+        self.read_transaction(|tx| {
+            if let Some(task) =
+                tasks::read_task(tx, &self.conversation_id, "job_output", id.as_str())?
+            {
+                let output: JobOutput = decode(&task.record, "job output")?;
+                if output.job.id != *id || output.job.owner_agent_id != *agent {
+                    return Err(mismatch());
+                }
+                return Ok(Some(output));
+            }
+            let event = EventId::new(format!("background-terminal-event:{id}"));
+            let Some(terminal) = journal::find_event_by_id(tx, &event)? else {
+                return Ok(None);
+            };
+            let RuntimeEvent::BackgroundTerminalPublished {
+                execution_id,
+                state: BackgroundTerminalState::OutcomeUnknown,
+                ..
+            } = terminal.event
+            else {
+                return Err(storage("terminal Job has no published snapshot"));
+            };
+            let event = EventId::new(format!("background-committed-event:{id}"));
+            let owned = journal::find_event_by_id(tx, &event)?.ok_or_else(mismatch)?;
+            let RuntimeEvent::BackgroundExecutionCommitted {
+                execution_id: committed,
+                tool_name,
+                ..
+            } = owned.event
+            else {
+                return Err(mismatch());
+            };
+            if execution_id != *id || committed != *id {
+                return Err(mismatch());
+            }
+            let detail =
+                "Job interrupted by restart. Its outcome is unknown and it was not restarted."
+                    .to_owned();
+            Ok(Some(JobOutput {
+                job: JobSnapshot {
+                    id: id.clone(),
+                    owner_agent_id: agent.clone(),
+                    label: tool_name.clone(),
+                    kind: tool_name,
+                    status: JobStatus::OutcomeUnknown,
+                    started_at: None,
+                    finished_at: Some(terminal.timestamp),
+                    exit_code: None,
+                    signal: None,
+                    full_output_path: None,
+                    detail: Some(detail.clone()),
+                },
+                output: String::new(),
+                full_output_path: None,
+                full_output_error: Some(detail),
+                truncated: true,
+                timed_out: false,
+            }))
+        })
+    }
+
+    fn has_native_wait(&self, owner: &WaitOwner) -> Result<bool, Error> {
+        let key = key(owner)?;
+        self.read_transaction(|tx| {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=rustx_conversation_row()
+                 AND kind='native_wait' AND task_key=?1)",
+                [key],
+                |row| row.get(0),
+            )
+            .map_err(|e| crate::records::sql_error("find native wait", &e))
+        })
+    }
+
+    fn questionnaire(&self, owner: &WaitOwner) -> Result<Option<QuestionnaireReceipt>, Error> {
+        let key = key(owner)?;
+        self.read_transaction(|tx| {
+            let Some(task) = tasks::read_task(tx, &self.conversation_id, KIND, &key)? else {
+                return Ok(None);
+            };
+            let Question { id, cursor } = decode(&task.record, KIND)?;
+            let request = journal::find_event_by_id(tx, &interaction_requested_event_id(&id))?
+                .ok_or_else(mismatch)?;
+            let settlement = if task.status == tasks::TERMINAL {
+                let event = journal::find_event_by_id(tx, &interaction_settled_event_id(&id))?
+                    .ok_or_else(mismatch)?;
+                let RuntimeEvent::InteractionSettled { settlement, .. } = event.event else {
+                    return Err(mismatch());
+                };
+                Some(settlement)
+            } else {
+                None
+            };
+            Ok(Some(QuestionnaireReceipt {
+                requested: (request, cursor),
+                settlement,
+            }))
+        })
+    }
+
+    fn commit_questionnaire(
+        &self,
+        owner: &WaitOwner,
+        event: RuntimeEventEnvelope,
+    ) -> Result<AuditReceipt, Error> {
+        let key = key(owner)?;
+        if event.attempt_id.as_ref() != Some(&owner.attempt) {
+            return Err(mismatch());
+        }
+        let opening = match &event.event {
+            RuntimeEvent::InteractionRequested {
+                interaction_id,
+                subject:
+                    InteractionSubject::Questionnaire {
+                        invocation_id,
+                        requester,
+                        ..
+                    },
+            } if invocation_id == &owner.invocation
+                && requester.origin == ToolOrigin::Builtin
+                && requester.tool_name == "ask_user_question" =>
+            {
+                Some(interaction_id.clone())
+            }
+            RuntimeEvent::InteractionSettled { .. } => None,
+            _ => return Err(mismatch()),
+        };
+        let store = self.clone();
+        let (audit, cursor) = self.write_batch(move |tx| {
+            let conversation = &store.conversation_id;
+            let persisted =
+                journal::persist_event_tx(&store.conn.event_guard, tx, conversation, event)?;
+            let cursor = persisted.transcript_cursor.ok_or_else(mismatch)?;
+            if let Some(id) = opening {
+                tasks::create_task(
+                    tx,
+                    conversation,
+                    KIND,
+                    &key,
+                    tasks::WAITING,
+                    None,
+                    &Question { id, cursor },
+                )?;
+            } else {
+                let task = tasks::read_task(tx, conversation, KIND, &key)?.ok_or_else(mismatch)?;
+                let question: Question = decode(&task.record, KIND)?;
+                if task.status != tasks::WAITING
+                    || persisted.event.event_id != interaction_settled_event_id(&question.id)
+                {
+                    return Err(mismatch());
+                }
+                tasks::put_task(
+                    tx,
+                    conversation,
+                    KIND,
+                    &key,
+                    tasks::TERMINAL,
+                    None,
+                    &question,
+                )?;
+            }
+            process_death::reach_event("before:interaction", &persisted.event.event);
+            Ok((persisted.event, cursor))
+        })?;
+        process_death::reach_event("after:interaction", &audit.event);
+        Ok((audit, cursor))
+    }
+
+    fn observation_wait(&self, owner: &WaitOwner) -> Result<Option<ObservationWait>, Error> {
+        let key = key(owner)?;
+        self.read_transaction(|tx| {
+            tasks::read_task(tx, &self.conversation_id, KIND, &key)?
+                .map(|task| decode(&task.record, KIND))
+                .transpose()
+        })
+    }
+
+    fn register_observation(
+        &self,
+        owner: &WaitOwner,
+        mut subject: Observation,
+        timeout_ms: u64,
+    ) -> Result<ObservationWait, Error> {
+        let key = key(owner)?;
+        let id = self.conversation_id.clone();
+        let deadline = i64::try_from(timeout_ms)
+            .ok()
+            .and_then(TimeDelta::try_milliseconds)
+            .and_then(|duration| Utc::now().checked_add_signed(duration))
+            .ok_or_else(|| storage("observation deadline out of range"))?;
+        self.write_batch(move |tx| {
+            if let Observation::Agent { start, .. } = &mut subject {
+                let latest = claims(tx, &id)?;
+                start.message = start.message.max(latest.message);
+                start.human_input = start.human_input.max(latest.human_input);
+            }
+            let wait = ObservationWait {
+                subject,
+                timeout_ms,
+                deadline,
+                result: None,
+            };
+            tasks::create_task(
+                tx,
+                &id,
+                KIND,
+                &key,
+                tasks::WAITING,
+                Some(&tasks::instant(deadline)),
+                &wait,
+            )?;
+            Ok(wait)
+        })
+    }
+
+    fn observation_claims(&self) -> Result<ObservationClaims, Error> {
+        self.read_transaction(|tx| claims(tx, &self.conversation_id))
+    }
+
+    fn settle_observation(
+        &self,
+        owner: &WaitOwner,
+        result: &rustx_types::tools::types::ToolExecutionResult,
+        claim: Option<ObservationClaim>,
+    ) -> Result<bool, Error> {
+        let key = key(owner)?;
+        let id = self.conversation_id.clone();
+        let result = result.clone();
+        self.write_batch(move |tx| {
+            let task = tasks::read_task(tx, &id, KIND, &key)?.ok_or_else(mismatch)?;
+            let mut wait: ObservationWait = decode(&task.record, KIND)?;
+            if task.status != tasks::WAITING || wait.result.is_some() {
+                return Err(mismatch());
+            }
+            if let Some(claim) = claim {
+                let Observation::Agent { start, target, .. } = &wait.subject else {
+                    return Err(mismatch());
+                };
+                let mut current = claims(tx, &id)?;
+                let (watermark, initial, sequence) = match claim {
+                    ObservationClaim::Message(sequence) if target.is_none() => {
+                        (&mut current.message, start.message, sequence)
+                    }
+                    ObservationClaim::HumanInput(sequence) => {
+                        (&mut current.human_input, start.human_input, sequence)
+                    }
+                    ObservationClaim::Message(_) => return Err(mismatch()),
+                };
+                if sequence <= (*watermark).max(initial) {
+                    return Ok(false);
+                }
+                *watermark = sequence;
+                tasks::put_task(tx, &id, CLAIMS, "", tasks::TERMINAL, None, &current)?;
+            }
+            wait.result = Some(Box::new(result));
+            tasks::put_task(tx, &id, KIND, &key, tasks::TERMINAL, None, &wait)?;
+            Ok(true)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sqlite::test_support::{store, success_result};
+    use rustx_types::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+    use rustx_types::runtime::identity::MessageId;
+
+    #[test]
+    fn a_claim_settles_only_its_winning_dependency_and_fences_a_late_park() {
+        let store = store();
+        let attempt = AttemptId::new("attempt");
+        let owner = |child_sequence| WaitOwner {
+            invocation: ToolInvocationId::Programmatic {
+                attempt_id: attempt.clone(),
+                parent: ToolCallOccurrenceRef::new(
+                    MessageId::new("parent"),
+                    ContentBlockIndex::new(0),
+                ),
+                child_sequence,
+            },
+            attempt: attempt.clone(),
+            direct: None,
+        };
+        let first = owner(1);
+        let second = owner(2);
+        let pending = |wait: &WaitOwner| {
+            store
+                .read_transaction(|tx| pending_wait(tx, &attempt, &wait.invocation))
+                .unwrap()
+        };
+        assert!(!pending(&first));
+        for wait in [&first, &second] {
+            store
+                .register_observation(
+                    wait,
+                    Observation::Agent {
+                        target: None,
+                        activations: Vec::new(),
+                        start: ObservationClaims::default(),
+                    },
+                    30_000,
+                )
+                .unwrap();
+            assert!(pending(wait));
+        }
+        let result = success_result("human wake");
+        let wake = Some(ObservationClaim::HumanInput(1));
+        assert!(store.settle_observation(&first, &result, wake).unwrap());
+        assert!(!pending(&first));
+        assert_eq!(
+            store
+                .observation_wait(&first)
+                .unwrap()
+                .unwrap()
+                .result
+                .as_deref(),
+            Some(&result)
+        );
+        assert!(store.settle_observation(&first, &result, None).is_err());
+        assert!(!store.settle_observation(&second, &result, wake).unwrap());
+        assert!(pending(&second));
+        assert!(
+            store
+                .observation_wait(&second)
+                .unwrap()
+                .unwrap()
+                .result
+                .is_none()
+        );
+        assert!(
+            store
+                .settle_observation(
+                    &second,
+                    &success_result("agent wake"),
+                    Some(ObservationClaim::Message(1))
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            store.observation_claims().unwrap(),
+            ObservationClaims {
+                message: 1,
+                human_input: 1
+            }
+        );
+    }
+}

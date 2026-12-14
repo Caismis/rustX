@@ -1365,6 +1365,7 @@ mod observation_tools;
 pub mod observation_trace;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod observation_trace;
+mod wait;
 mod workflow_documents;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod workflow_trace;

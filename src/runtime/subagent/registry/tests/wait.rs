@@ -176,3 +176,92 @@ async fn attempt_budget_outcomes_survive_terminal_publication_and_reopen() {
         );
     }
 }
+
+fn native_wait(plane: &TestPlane, sequence: u32) -> crate::runtime::wait::NativeWait {
+    use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+    use crate::runtime::identity::AttemptId;
+    use crate::tools::types::ToolInvocationId;
+    let attempt = AttemptId::new("agent-wait");
+    crate::runtime::wait::NativeWait::new(
+        plane.store.clone(),
+        attempt.clone(),
+        ToolInvocationId::Programmatic {
+            attempt_id: attempt,
+            parent: ToolCallOccurrenceRef::new(
+                MessageId::new("agent-parent"),
+                ContentBlockIndex::new(0),
+            ),
+            child_sequence: sequence,
+        },
+        Arc::new(|_| {}),
+    )
+}
+
+pub(super) async fn observe(
+    plane: &TestPlane,
+    registry: &SubagentRegistry,
+    target: Option<&AgentId>,
+    sequence: u32,
+) -> crate::tools::types::ToolExecutionResult {
+    let cancellation =
+        crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+    registry
+        .observe_agent(
+            target,
+            TIMEOUT,
+            native_wait(plane, sequence),
+            &cancellation.execution_cancellation(),
+            crate::tools::native::agents::wait_outcome,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn concurrent_waits_claim_human_input_once_without_adopting_messages_on_replay() {
+    use crate::durable::wait::NativeWaitStore;
+    use crate::tools::types::ToolResultContent;
+    let plane = plane(4);
+    let child = stage_exit0(&plane);
+    let admitted = start(&plane, &spec("wait")).await;
+    let registry = &plane.registry;
+    let mut targeted = Box::pin(observe(&plane, registry, Some(&admitted.child_agent_id), 1));
+    let mut other = Box::pin(observe(&plane, registry, None, 2));
+    assert!(futures_util::poll!(&mut targeted).is_pending());
+    assert!(futures_util::poll!(&mut other).is_pending());
+    enqueue(registry, "first", UserSource::Human);
+    let first = targeted.await;
+    assert!(
+        matches!(&first.content[..],[ToolResultContent::Json{value}] if value["reason"]=="user_input" && value["activation_id"]==admitted.subagent_id.as_str())
+    );
+    assert!(futures_util::poll!(&mut other).is_pending());
+    enqueue(registry, "second", UserSource::Human);
+    let second = other.await;
+    assert!(
+        matches!(&second.content[..],[ToolResultContent::Json{value}] if value["reason"]=="user_input" && value.get("activation_id").is_none())
+    );
+    let claims = plane.store.observation_claims().unwrap();
+    assert_eq!(claims.human_input, 2);
+    assert_eq!(
+        registry
+            .config
+            .mailbox
+            .select_pending_batch()
+            .unwrap()
+            .unwrap()
+            .items
+            .len(),
+        2
+    );
+    child.complete(ChildResultStatus::Succeeded, None).await;
+    registry
+        .wait_until_settled(&admitted.subagent_id)
+        .await
+        .unwrap();
+    let recovered = recovered_registry(&plane);
+    assert_eq!(
+        observe(&plane, &recovered, Some(&admitted.child_agent_id), 1).await,
+        first
+    );
+    assert_eq!(observe(&plane, &recovered, None, 2).await, second);
+    assert_eq!(plane.store.observation_claims().unwrap(), claims);
+}

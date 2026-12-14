@@ -162,22 +162,7 @@ impl ToolExecutor for AgentExecutor {
                     };
                 }
                 if invocation.tool_name == NAMES[2] {
-                    let input = match decode::<WaitInput>(NAMES[2], &invocation.arguments) {
-                        Ok(input) => input,
-                        Err(error) => return failed_result(error),
-                    };
-                    let timeout = Duration::from_millis(input.timeout_ms.unwrap_or(30_000));
-                    if timeout.is_zero() {
-                        return failed_result("wait_agent timeout_ms must be a positive integer");
-                    }
-                    return tokio::select! {
-                        biased;
-                        () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
-                        result = self.0.wait_agent_event(input.agent_id.as_ref(), timeout) => match result {
-                            Ok(event) => wait_result(event),
-                            Err(error) => failed_result(error.to_string()),
-                        },
-                    };
+                    return observe_agent(&self.0, &invocation, &cancellation).await;
                 }
                 let input = match decode::<TargetInput>(NAMES[3], &invocation.arguments) {
                     Ok(input) => input,
@@ -193,6 +178,37 @@ impl ToolExecutor for AgentExecutor {
             }),
             context.cancellation.clone(),
         )
+    }
+}
+
+async fn observe_agent(
+    registry: &SubagentRegistry,
+    invocation: &ToolInvocation,
+    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+) -> ToolExecutionResult {
+    let input = match decode::<WaitInput>(NAMES[2], &invocation.arguments) {
+        Ok(input) => input,
+        Err(error) => return failed_result(error),
+    };
+    let timeout = Duration::from_millis(input.timeout_ms.unwrap_or(30_000));
+    if timeout.is_zero() {
+        return failed_result("wait_agent timeout_ms must be a positive integer");
+    }
+    if let Some(wait) = crate::runtime::wait::NativeWait::current(&invocation.id) {
+        return registry
+            .observe_agent(
+                input.agent_id.as_ref(),
+                timeout,
+                wait,
+                cancellation,
+                wait_outcome,
+            )
+            .await;
+    }
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
+        result = registry.wait_agent_event(input.agent_id.as_ref(), timeout) => wait_outcome(result),
     }
 }
 
@@ -231,8 +247,20 @@ fn confirmed_result(snapshot: &SubagentSnapshot) -> Option<Value> {
     Some(result)
 }
 
-fn wait_result(event: AgentWaitEvent) -> ToolExecutionResult {
+pub(crate) fn wait_outcome(
+    event: Result<AgentWaitEvent, AgentControlError>,
+) -> ToolExecutionResult {
+    let event = match event {
+        Ok(event) => event,
+        Err(error) => return failed_result(error.to_string()),
+    };
     let value = match event {
+        AgentWaitEvent::Completed(snapshot) if snapshot.state == SubagentState::Interrupted => {
+            json!({
+                "reason":"agent_completed", "status":"interrupted",
+                "agent_id":snapshot.child_agent_id,"activation_id":snapshot.subagent_id,
+            })
+        }
         AgentWaitEvent::Completed(snapshot) => {
             let Some(mut result) = confirmed_result(&snapshot) else {
                 return failed_result(AgentControlError::Settlement.to_string());

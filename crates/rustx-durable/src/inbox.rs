@@ -688,6 +688,12 @@ pub trait ConversationInboundCapability: Send + Sync + 'static {
         draft: InboundDraft,
     ) -> Result<AcceptedInbound, ConversationStoreError>;
 
+    fn published_job(
+        &self,
+        id: &rustx_types::runtime::identity::ToolExecutionId,
+        agent: &rustx_types::runtime::identity::AgentId,
+    ) -> Result<Option<rustx_types::tools::background::JobOutput>, ConversationStoreError>;
+
     /// Atomically accepts one inbound item and its dependent background fact.
     ///
     /// This transition owns exactly the detached background terminal domain
@@ -699,6 +705,7 @@ pub trait ConversationInboundCapability: Send + Sync + 'static {
         &self,
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
+        output: Option<rustx_types::tools::background::JobOutput>,
     ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError>;
 
     /// Atomically accepts one subagent terminal publication — the one
@@ -849,8 +856,17 @@ impl<T: ConversationStore + ?Sized> ConversationInboundCapability for T {
         &self,
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
+        output: Option<rustx_types::tools::background::JobOutput>,
     ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError> {
-        InboxStore::accept_inbound_with_event(self, draft, event)
+        InboxStore::accept_inbound_with_event(self, draft, event, output)
+    }
+
+    fn published_job(
+        &self,
+        id: &rustx_types::runtime::identity::ToolExecutionId,
+        agent: &rustx_types::runtime::identity::AgentId,
+    ) -> Result<Option<rustx_types::tools::background::JobOutput>, ConversationStoreError> {
+        crate::wait::NativeWaitStore::published_job(self, id, agent)
     }
 
     fn accept_subagent_terminal(
@@ -1053,8 +1069,17 @@ impl ConversationInboundCapability for StoreInboundCapability {
         &self,
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
+        output: Option<rustx_types::tools::background::JobOutput>,
     ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError> {
-        self.store.accept_inbound_with_event(draft, event)
+        self.store.accept_inbound_with_event(draft, event, output)
+    }
+
+    fn published_job(
+        &self,
+        id: &rustx_types::runtime::identity::ToolExecutionId,
+        agent: &rustx_types::runtime::identity::AgentId,
+    ) -> Result<Option<rustx_types::tools::background::JobOutput>, ConversationStoreError> {
+        self.store.published_job(id, agent)
     }
 
     fn accept_subagent_terminal(
@@ -1250,6 +1275,7 @@ pub trait InboxStore: Send + Sync + 'static {
         &self,
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
+        output: Option<rustx_types::tools::background::JobOutput>,
     ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError>;
     /// Atomically accepts one subagent terminal publication — the one
     /// durable authority for every normal `SubagentTerminalPublished` fact

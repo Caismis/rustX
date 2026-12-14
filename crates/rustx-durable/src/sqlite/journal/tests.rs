@@ -249,13 +249,13 @@ fn background_terminal_publication_is_idempotent_and_terminal_unique() {
         correlation: Some("background:execution-1".to_owned()),
     };
     let (accepted, persisted) = store
-        .accept_inbound_with_event(draft_for_store(), event.clone())
+        .accept_inbound_with_event(draft_for_store(), event.clone(), None)
         .unwrap();
     assert!(!accepted.retried);
     assert_eq!(persisted.sequence, 1);
 
     let (retried, persisted_retry) = store
-        .accept_inbound_with_event(draft_for_store(), event)
+        .accept_inbound_with_event(draft_for_store(), event, None)
         .unwrap();
     assert!(retried.retried);
     assert_eq!(persisted_retry.sequence, persisted.sequence);
@@ -282,7 +282,7 @@ fn background_terminal_publication_is_idempotent_and_terminal_unique() {
         correlation: Some("background:execution-2".to_owned()),
     };
     assert!(matches!(
-        store.accept_inbound_with_event(second_draft, second_event),
+        store.accept_inbound_with_event(second_draft, second_event, None),
         Err(ConversationStoreError::TerminalViolation(_))
     ));
     assert_eq!(store.load_pending().unwrap().len(), 1);
@@ -596,7 +596,7 @@ fn subagent_terminal_publication_is_idempotent_and_terminal_unique() {
     // terminal fact — for either a success-shaped or a failure-shaped
     // payload.
     assert!(matches!(
-        store.accept_inbound_with_event(report.clone(), event.clone()),
+        store.accept_inbound_with_event(report.clone(), event.clone(), None),
         Err(ConversationStoreError::InvalidReference(_))
     ));
     assert_eq!(

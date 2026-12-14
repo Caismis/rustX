@@ -85,6 +85,11 @@ async fn recovered_physical_receipt_requires_owner_release_and_durable_proof() {
     let plane = plane(4);
     let child = stage_exit0(&plane);
     let admitted = start(&plane, &spec("crash before terminal publication")).await;
+    let target = Some(&admitted.child_agent_id);
+    {
+        let mut pending = Box::pin(super::wait::observe(&plane, &plane.registry, target, 1));
+        assert!(futures_util::poll!(&mut pending).is_pending());
+    }
     plane.store.arm_fail_accept_times(3);
     child
         .complete(ChildResultStatus::Succeeded, Some("unpublished answer"))
@@ -167,6 +172,11 @@ async fn recovered_physical_receipt_requires_owner_release_and_durable_proof() {
     assert_eq!(agent.state, AgentState::Inactive);
     assert_eq!(activation.state, SubagentState::Interrupted);
     assert!(activation.is_settled());
+    let observation = super::wait::observe(&plane, &recovered, target, 1).await;
+    assert!(
+        matches!(&observation.content[..],[crate::tools::types::ToolResultContent::Json{value}] if value["status"]=="interrupted" && value["activation_id"]==admitted.subagent_id.as_str())
+    );
+
     assert!(
         matches!(recovered.wait_agent_event(Some(&admitted.child_agent_id), std::time::Duration::from_secs(30)).await.unwrap(), AgentWaitEvent::NoActivation(id) if id == admitted.child_agent_id)
     );

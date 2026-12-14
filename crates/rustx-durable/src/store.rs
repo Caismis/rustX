@@ -181,6 +181,7 @@ pub trait ConversationStore:
     + ProjectionStore
     + ObservationStore
     + AuxiliaryStore
+    + crate::wait::NativeWaitStore
 {
     /// The conversation this store is the durable authority of.
     fn conversation_id(&self) -> &ConversationId;

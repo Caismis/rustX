@@ -1534,7 +1534,7 @@ impl RecoveryPlan {
                 &class.evidence.tool_name,
                 clock.now(),
             );
-            store.accept_inbound_with_event(draft, event)?;
+            store.accept_inbound_with_event(draft, event, None)?;
             committed
                 .background_terminals
                 .push(class.evidence.execution_id.clone());

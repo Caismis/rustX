@@ -581,13 +581,16 @@ impl ConversationInboundMailbox {
         &self,
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
+        output: Option<rustx_types::tools::background::JobOutput>,
     ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), MailboxError> {
         // This path is intentionally settlement-owned rather than normal
         // admission: a committed background execution must be able to
         // durably publish its terminal inbound while the conversation drains.
         let _settlement = self.begin_settlement_admission()?;
         let _publication = self.publication.lock().expect("inbound publication lock");
-        let (accepted, event) = self.inbound.accept_inbound_with_event(draft, event)?;
+        let (accepted, event) = self
+            .inbound
+            .accept_inbound_with_event(draft, event, output)?;
         if !accepted.retried {
             let state = self.state.lock().expect("inbound mailbox lock poisoned");
             if let Some(observer) = &state.observer {
@@ -596,6 +599,14 @@ impl ConversationInboundMailbox {
             self.notify_pending();
         }
         Ok((accepted, event))
+    }
+
+    pub(crate) fn published_job(
+        &self,
+        id: &crate::runtime::identity::ToolExecutionId,
+        agent: &crate::runtime::identity::AgentId,
+    ) -> Result<Option<rustx_types::tools::background::JobOutput>, MailboxError> {
+        Ok(self.inbound.published_job(id, agent)?)
     }
 
     /// Accepts one subagent terminal publication: the terminal report, its

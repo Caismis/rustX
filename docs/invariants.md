@@ -1357,14 +1357,13 @@ back after quiescence.
 
 ### Identity, provider availability, and recovery
 
-`InteractionId` is `{AttemptId}-interaction-{ordinal}`. The attempt identity
-domain is recovered from durable history and never reused, so a process-local
-ordinal reset after a crash cannot alias a delayed old response to new work.
-Pending interactions are process/operation-owned observations, not durable
-human-workflow records. A crash leaves no phantom pending interaction; M9
-recovery settles the owning interrupted work from durable evidence, does not
-replay the old request, and does not regenerate it from current policy or
-tool configuration.
+Process-local interactions use `{AttemptId}-interaction-{ordinal}`. An
+executable native questionnaire instead retains a unique ID across reentry
+of the same admitted occurrence. The restored request matches the exact
+Conversation, Attempt, turn, invocation, requester and validation contract.
+Settled requests return their original outcome without publication. Only a
+pending owner can accept a response. A historical audit record alone cannot
+create that owner.
 
 ### Routed interactions and the root human surface
 
@@ -1435,20 +1434,14 @@ router record prolongs the child's lifetime or becomes a replacement authority.
 
 ### Durable interaction audit (FND-04 / Issue #109)
 
-Pending interaction is workflow state; requested/settled facts are audit:
-
-```text
-pending waiter / prompt lifecycle  = process-owned workflow state (never durable)
-requested / settled semantic facts = durable audit evidence (Event Journal)
-```
-
-The Event Journal carries exactly two low-frequency interaction facts,
+Live channels remain process-owned. The Event Journal stores
 `InteractionRequested { interaction_id, subject }` and
-`InteractionSettled { interaction_id, settlement }`, covering Approval and
-Questionnaire/`ask_user_question` alike. The coordinator reaches them only through the
-narrow `ConversationInteractionAudit` capability, which rejects every other
-payload; it holds no Ledger, Surface, publication, or general Journal
-authority. `InteractionRequested` opens `interaction:{id}` and
+`InteractionSettled { interaction_id, settlement }`. For executable native
+questionnaires, opening or closing the corresponding task shares the same
+transaction as the journal fact. Approval and audit-only interactions use
+`ConversationInteractionAudit` and never acquire a task.
+
+`InteractionRequested` opens `interaction:{id}` and
 `InteractionSettled` closes it exactly once. The durable authority rejects a
 duplicate request, a duplicate or contradictory settlement, a settlement
 without its request, and a settlement whose terminal its subject cannot
@@ -1611,14 +1604,9 @@ list; attempt cancellation is still `ToolExecutionStatus::Cancelled`, and
 provider unavailability remains a failed result.
 
 **A historical `Approved` interaction is audit evidence only. It never grants
-execution authority after recovery/restart.** Recovery has no interaction
-dimension: it takes the attempt identity watermark these facts carry and
-nothing else, reconstructs no waiter, republishes no prompt, and never treats
-an old approval as permission to execute. A call whose `ToolExecutionStarted`
-is absent is a call that never started, and it receives the ordinary
-cancelled pre-start (`BeforeStart`) canonical result slot. After restart the historical
-identity is durably spent in both directions, so current semantics must reach
-a new live approval under a new identity.
+execution authority after recovery/restart.** An approval is spent once.
+The runtime must review new work under a new identity. Recovery can only
+continue the original authorized invocation from its admission evidence.
 
 Payloads are bounded. A Questionnaire subject is stored by value (the
 questionnaire contract bounds every question, option description/preview, and

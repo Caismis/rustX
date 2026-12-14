@@ -138,18 +138,7 @@ pub(crate) async fn execute(
             Ok(input) => input,
             Err(error) => return failed_result(error),
         };
-        let deadline = match input.deadline() {
-            Ok(deadline) => deadline,
-            Err(error) => return failed_result(error),
-        };
-        return tokio::select! {
-            biased;
-            output = registry.job_output(&input.job_id, deadline) => match output {
-                Ok(output) => success_json(serde_json::json!(output)),
-                Err(error) => control_error(Some(&input.job_id), error),
-            },
-            () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
-        };
+        return observe_job(registry, &invocation.id, input, &cancellation).await;
     }
     let input: KillInput = match decode(name, &invocation.arguments) {
         Ok(input) => input,
@@ -163,6 +152,49 @@ pub(crate) async fn execute(
             Err(error) => control_error(Some(&input.job_id), error),
         },
     }
+}
+
+async fn observe_job(
+    registry: &ConversationBackgroundRegistry,
+    id: &ToolInvocationId,
+    input: OutputInput,
+    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+) -> ToolExecutionResult {
+    use crate::durable::wait::Observation;
+    use crate::runtime::wait::{NativeWait, failure, remaining};
+    let mut deadline = match input.deadline() {
+        Ok(deadline) => deadline,
+        Err(error) => return failed_result(error),
+    };
+    let owner = deadline.and_then(|_| NativeWait::current(id));
+    if let Some(wait) = &owner {
+        let subject = Observation::Job {
+            id: input.job_id.clone(),
+        };
+        let record = match wait.observe(input.timeout_ms.get(), subject) {
+            Ok(record) => record,
+            Err(error) => return failure(cancellation, error),
+        };
+        if let Some(result) = record.result {
+            return *result;
+        }
+        deadline = Some(tokio::time::Instant::now() + remaining(&record));
+    }
+    let _registration = owner.as_ref().map(NativeWait::ready);
+    let result = tokio::select! {
+        biased;
+        output = registry.job_output(&input.job_id, deadline) => match output {
+            Ok(output) => success_json(serde_json::json!(output)),
+            Err(error) => control_error(Some(&input.job_id), error),
+        },
+        () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
+    };
+    if let Some(wait) = owner
+        && let Err(error) = wait.store.settle_observation(&wait.owner, &result, None)
+    {
+        return failure(cancellation, error);
+    }
+    result
 }
 
 #[cfg(test)]
