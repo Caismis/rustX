@@ -150,7 +150,7 @@ fn ordered_provenance_uses_the_same_window_on_capture_and_decode() {
         let cold: CheckpointCandidate = serde_json::from_reader(BufReader::new(file)).unwrap();
         assert_eq!(peak(), hot);
         assert_eq!(cold.fingerprint(), value.fingerprint());
-        let CheckpointMessage::Derived(summary) = &cold.items[0].message else {
+        let CheckpointMessage::Derived(summary) = &cold.items.first().unwrap().message else {
             unreachable!()
         };
         assert!(summary.sources.is_spooled() && summary.checkpoint_sources.is_spooled());

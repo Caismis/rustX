@@ -604,7 +604,7 @@ fn a_seeded_lineage_retains_projection_dependencies_after_source_deletion() {
                     reference.conversation_id = destination_id.clone();
                 }
                 rustx::context::checkpoint::CheckpointMessage::Derived(derived) => {
-                    for reference in &mut derived.sources {
+                    for reference in derived.sources.fixture_mut() {
                         reference.conversation_id = destination_id.clone();
                     }
                 }

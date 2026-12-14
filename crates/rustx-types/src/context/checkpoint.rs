@@ -525,7 +525,11 @@ fn collect_calls(
                         return Err("Derived call needs one explicit canonical block source".into());
                     }
                     let source = sources[0];
-                    if !derived.sources.contains(&source.assistant) {
+                    if !derived
+                        .sources
+                        .contains(&source.assistant)
+                        .map_err(|e| e.to_string())?
+                    {
                         return Err("Derived call source is absent from scoped provenance".into());
                     }
                     if call_owners.get(&(index, block)) != Some(&call.tool_id) {

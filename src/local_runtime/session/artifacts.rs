@@ -196,20 +196,8 @@ pub(super) fn materialize(
         // Index the frozen seed on disk. Preserve lexical allocation order across
         // canonical and projected references without retaining the ID set in RAM.
         let index = copy_index()?;
-        let mut insert = index.prepare("INSERT OR IGNORE INTO refs VALUES (?1)")?;
-        let mut remember = |id: &mut ArtifactId| -> CopyResult {
-            insert.execute([id.as_str()])?;
-            Ok(())
-        };
-        references(&mut canonical, &mut remember)?;
         let mut reports = seed.child_reports().clone();
-        for report in reports.values_mut() {
-            let archive = report.archive.as_mut().ok_or("missing child archive")?;
-            remember(&mut archive.artifact_id)?;
-        }
-        for checkpoint in seed.projections().iter() {
-            projected_references(&mut [checkpoint?], &mut remember)?;
-        }
+        index_references(&index, seed, &mut canonical)?;
         copy_artifacts(&index, source, &destination)?;
         let mut lookup = index.prepare("SELECT destination FROM copies WHERE source=?1")?;
         let mut remap = |id: &mut ArtifactId| -> CopyResult {
@@ -296,6 +284,27 @@ pub(super) fn materialize(
         path: root.into(),
         detail: e.to_string(),
     })
+}
+
+fn index_references(
+    index: &rusqlite::Connection,
+    seed: &LineageSeed,
+    canonical: &mut [MessageBlock],
+) -> CopyResult {
+    let mut insert = index.prepare("INSERT OR IGNORE INTO refs VALUES (?1)")?;
+    let mut remember = |id: &mut ArtifactId| -> CopyResult {
+        insert.execute([id.as_str()])?;
+        Ok(())
+    };
+    references(canonical, &mut remember)?;
+    for report in seed.child_reports().values() {
+        let archive = report.archive.as_ref().ok_or("missing child archive")?;
+        remember(&mut archive.artifact_id.clone())?;
+    }
+    for checkpoint in seed.projections().iter() {
+        projected_references(&mut [checkpoint?], &mut remember)?;
+    }
+    Ok(())
 }
 
 fn copy_artifacts(

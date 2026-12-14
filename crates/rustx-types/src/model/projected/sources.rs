@@ -98,6 +98,7 @@ impl<T: Clone + de::DeserializeOwned> SourceRefs<T> {
                 })
             }))
     }
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub fn iter(&self) -> impl Iterator<Item = T> + '_ {
         self.try_iter()
             .map(|r| r.expect("read immutable source spool"))
@@ -119,11 +120,20 @@ impl<T: Clone + de::DeserializeOwned> SourceRefs<T> {
         *self = writer.finish().map_err(io)?;
         Ok(())
     }
-    pub fn contains(&self, value: &T) -> bool
+    pub fn find(&self, matches: impl Fn(&T) -> bool) -> io::Result<Option<T>> {
+        for source in self.try_iter() {
+            let source = source?;
+            if matches(&source) {
+                return Ok(Some(source));
+            }
+        }
+        Ok(None)
+    }
+    pub fn contains(&self, value: &T) -> io::Result<bool>
     where
         T: PartialEq,
     {
-        self.iter().any(|r| &r == value)
+        Ok(self.find(|source| source == value)?.is_some())
     }
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn fixture_mut(&mut self) -> &mut Vec<T> {
@@ -135,7 +145,11 @@ impl<T: Clone + de::DeserializeOwned> SourceRefs<T> {
 }
 impl<T: Clone + PartialEq + de::DeserializeOwned> PartialEq for SourceRefs<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.len() == other.len() && self.iter().eq(other.iter())
+        self.len() == other.len()
+            && self
+                .try_iter()
+                .zip(other.try_iter())
+                .all(|pair| matches!(pair, (Ok(a), Ok(b)) if a == b))
     }
 }
 impl<T: Clone + Serialize + de::DeserializeOwned> Serialize for SourceRefs<T> {

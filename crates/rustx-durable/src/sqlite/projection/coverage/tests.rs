@@ -321,7 +321,8 @@ fn large_summary_proof_survives_cold_selection_and_primary_request_replay() {
     let store = open();
     {
         let cold = store.projection_head().unwrap().unwrap();
-        let CheckpointMessage::Derived(summary) = &cold.candidate.items[0].message else {
+        let CheckpointMessage::Derived(summary) = &cold.candidate.items.first().unwrap().message
+        else {
             unreachable!()
         };
         assert!(summary.sources.is_spooled());

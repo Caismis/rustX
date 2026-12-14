@@ -956,6 +956,7 @@ fn actual_leaf(node: &InputNode, index: usize) -> &InputNode {
 /// touches the appended suffix.
 #[derive(Default)]
 struct ContinuationIndex {
+    derived: imbl::Vector<usize>,
     prefix: crate::model::adapter::correlation::Prefix,
     positions: imbl::HashMap<crate::runtime::identity::MessageId, imbl::Vector<usize>>,
 }
@@ -1034,23 +1035,17 @@ impl SelectedModelInput {
                     .or_default()
                     .push_back(index);
             }
-            if let ModelInputMessage::Derived(derived) = message {
-                // Sources are evidence, not identity: one occurrence may cite
-                // the same source repeatedly. Register each (id, position)
-                // pair once; two distinct occurrences still read as ambiguous.
-                for source in derived.sources.iter() {
-                    let entry = cache
-                        .positions
-                        .entry(source.message_id.clone())
-                        .or_default();
-                    if entry.back() != Some(&index) {
-                        entry.push_back(index);
-                    }
-                }
+            if let ModelInputMessage::Derived(derived) = message
+                && !derived.sources.is_empty()
+            {
+                // One candidate per occurrence. Its proof can span many pages.
+                cache.derived.push_back(index);
             }
         }
         cache.prefix = crate::model::adapter::correlation::Prefix::capture(self);
-        cache.positions.get(id).cloned().unwrap_or_default()
+        let mut candidates = cache.positions.get(id).cloned().unwrap_or_default();
+        candidates.append(cache.derived.clone());
+        candidates
     }
 
     /// SHA-256 of the semantic encoding of the first `count` items.

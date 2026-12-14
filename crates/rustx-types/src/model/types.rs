@@ -312,7 +312,10 @@ impl ModelRequest {
             let message = &self.messages[index];
             let scoped = match message {
                 ModelInputMessage::Canonical(message) => source.assistant.matches(message),
-                ModelInputMessage::Derived(message) => message.sources.contains(&source.assistant),
+                ModelInputMessage::Derived(message) => message
+                    .sources
+                    .contains(&source.assistant)
+                    .map_err(|e| e.to_string())?,
                 ModelInputMessage::RequestOnly(_) => false,
             };
             if scoped

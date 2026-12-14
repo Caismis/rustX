@@ -1675,13 +1675,13 @@ fn invalid_immutable_derived_provenance_rolls_back_every_durable_authority() {
         } else {
             match kind {
                 "foreign-canonical" => {
-                    body.sources.fixture_mut()[0].conversation_id = ConversationId::generate()
+                    body.sources.fixture_mut()[0].conversation_id = ConversationId::generate();
                 }
                 "missing-canonical" => {
-                    body.sources.fixture_mut()[0].message_id = MessageId::new("missing")
+                    body.sources.fixture_mut()[0].message_id = MessageId::new("missing");
                 }
                 "corrupt-canonical" => {
-                    body.sources.fixture_mut()[0].content_digest = "corrupt".into()
+                    body.sources.fixture_mut()[0].content_digest = "corrupt".into();
                 }
                 "future-canonical" => {
                     body.sources.fixture_mut()[0] =

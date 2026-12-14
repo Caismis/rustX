@@ -1616,8 +1616,8 @@ fn assemble_history(
                 Some(FrozenModelInput::Original(source)) => source.clone(),
                 Some(FrozenModelInput::Derived(derived)) => derived
                     .sources
-                    .iter()
                     .find(|source| source.message_id == tool.canonical_source.assistant_message_id)
+                    .map_err(|_| invalid("unreadable Derived call source"))?
                     .ok_or_else(|| invalid("missing compiled Derived call source"))?,
                 _ => return Err(invalid("missing compiled call")),
             };
