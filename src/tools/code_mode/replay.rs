@@ -33,7 +33,11 @@ enum Record {
     Issued(RequestId, Request),
     Output(Output),
     Frontier(Frontier, bool),
-    Delivered(Delivery),
+    Delivered {
+        id: RequestId,
+        sequence: u32,
+        time_ms: u64,
+    },
     Park(Vec<RequestId>),
     Dispatched(RequestId, String),
     Completed {
@@ -70,6 +74,7 @@ struct Cursor {
     sequence: u32,
     time_ms: u64,
     pending: BTreeSet<RequestId>,
+    receipts: BTreeMap<RequestId, u64>,
     acknowledged: u32,
     outputs: u32,
     projected: u32,
@@ -115,8 +120,8 @@ impl History {
                     self.interrupted.remove(&id);
                     self.ready.insert(id, self.revision);
                 }
-                Record::Delivered(d) => {
-                    self.ready.remove(&d.id);
+                Record::Delivered { id, .. } => {
+                    self.ready.remove(&id);
                 }
                 Record::Candidate(result, delta) => {
                     self.candidate = Some((result, delta));
@@ -233,6 +238,7 @@ impl<'a> Replay<'a> {
                 sequence: 0,
                 time_ms: environment.start_ms,
                 pending: BTreeSet::new(),
+                receipts: BTreeMap::new(),
                 acknowledged: 0,
                 outputs: 0,
                 projected,
@@ -296,6 +302,11 @@ impl<'a> Replay<'a> {
                 .map_err(control)?
                 .ok_or_else(divergence)?;
             let record = serde_json::from_str(&body).map_err(control)?;
+            if let Record::Ready(id, _) = &record
+                && c.receipts.insert(*id, c.position + 1).is_some()
+            {
+                return Err(divergence());
+            }
             if !matches!(
                 record,
                 Record::Park(_)
@@ -338,13 +349,17 @@ impl<'a> Replay<'a> {
         let Some(seq) = self.ready.get(&id) else {
             return Ok(None);
         };
+        self.read_receipt(id, *seq).map(Some)
+    }
+
+    fn read_receipt(&self, id: RequestId, seq: u64) -> Result<Reply, Stop> {
         let body = self
             .store
-            .script_transition(&self.owner, *seq)
+            .script_transition(&self.owner, seq)
             .map_err(control)?
             .ok_or_else(divergence)?;
         match serde_json::from_str(&body).map_err(control)? {
-            Record::Ready(key, reply) if key == id => Ok(Some(reply)),
+            Record::Ready(key, reply) if key == id => Ok(reply),
             _ => Err(divergence()),
         }
     }
@@ -498,7 +513,15 @@ impl Controller for Replay<'_> {
             time_ms: now().max(c.time_ms),
             reply,
         };
-        self.observe(&mut c, &Record::Delivered(delivery.clone()))?;
+        self.observe(
+            &mut c,
+            &Record::Delivered {
+                id,
+                sequence: delivery.sequence,
+                time_ms: delivery.time_ms,
+            },
+        )?;
+        c.receipts.remove(&id);
         c.sequence = delivery.sequence;
         c.time_ms = delivery.time_ms;
         Ok(delivery)
@@ -507,7 +530,19 @@ impl Controller for Replay<'_> {
     fn replay(&self) -> Result<Option<Delivery>, Stop> {
         let mut c = self.cursor.lock().expect("script cursor");
         let d = match self.next(&mut c)? {
-            Some(Record::Delivered(d)) => d,
+            Some(Record::Delivered {
+                id,
+                sequence,
+                time_ms,
+            }) => {
+                let revision = c.receipts.remove(&id).ok_or_else(divergence)?;
+                Delivery {
+                    id,
+                    sequence,
+                    time_ms,
+                    reply: self.read_receipt(id, revision)?,
+                }
+            }
             None => return Ok(None),
             _ => return Err(divergence()),
         };
@@ -577,6 +612,7 @@ impl Controller for Replay<'_> {
         c.outputs = 0;
         c.acknowledged = 0;
         c.pending.clear();
+        c.receipts.clear();
         drop(c);
         self.progress.report(crate::tools::types::ToolProgress {
             message: Some("Resuming script".into()),

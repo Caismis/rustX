@@ -412,6 +412,7 @@ async fn parked_question_recovers_twice_without_repeating_a_write() {
         ";
         let turn=run.begin("Record once", [script("park",code,None)]).await;
         let mut original=None;
+        let mut started = std::time::Instant::now();
         for generation in 1..=3 {
             let ServerMessage::Request(request) = run.peer.callback().await else {
                 panic!("missing questionnaire in generation {generation}")
@@ -419,6 +420,12 @@ async fn parked_question_recovers_twice_without_repeating_a_write() {
             let ServerRequestMethod::Interaction{interaction,..}=request.call else {panic!("questionnaire")};
             assert_eq!(original.get_or_insert_with(||interaction.interaction.clone()),&interaction.interaction);
             wait_for_park(&run, generation).await;
+            let elapsed = started.elapsed();
+            let (rows, bytes): (i64, i64) = database(&run).query_row(
+                "SELECT count(*), sum(length(CAST(content AS BLOB))) FROM document_revisions WHERE kind='code_mode'",
+                [], |row| Ok((row.get(0)?, row.get(1)?))
+            ).unwrap();
+            eprintln!("generation {generation} parked in {elapsed:?}, {rows} revisions, {bytes} bytes");
             assert_eq!(run.provider.request_bodies().len(),1);
             if generation==1 {
                 let effect=run.workspace.join("effect");
@@ -426,6 +433,7 @@ async fn parked_question_recovers_twice_without_repeating_a_write() {
             }
             assert!(!run.workspace.join("effect").exists());
             if generation==3 {
+                started = std::time::Instant::now();
                 run.peer.reply(json!({"jsonrpc":"2.0","id":request.id,"result":{
                     "type":"questionnaire","response":{"type":"submitted","value":{"answers":[
                         {"question_index":0,"answer":{"type":"text","value":{"value":"Ship it"}}}
@@ -433,9 +441,11 @@ async fn parked_question_recovers_twice_without_repeating_a_write() {
                 }})).await;
                 break;
             }
+            started = std::time::Instant::now();
             restart(&mut run).await;
         }
         let result=run.finish(turn,"park",2).await;
+        eprintln!("answer to settled turn {:?}, {} result bytes", started.elapsed(), result.len());
         assert_eq!(result.matches("one-prefix").count(),1,"{result}");
         assert!(result.contains("Ship it") && result.contains(&fs::read_to_string(run.workspace.join("original")).unwrap()),"{result}");
         assert!(!run.workspace.join("effect").exists());

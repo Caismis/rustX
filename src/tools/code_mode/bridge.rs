@@ -454,7 +454,7 @@ impl<'a> Children<'a> {
     }
 }
 
-fn bounded_reply(reply: Reply) -> Reply {
+pub(super) fn bounded_reply(reply: Reply) -> Reply {
     // Record the rejection itself, so recovery cannot replay an undeliverable value.
     let Reply::Fulfilled { value } = &reply else {
         return reply;
@@ -507,9 +507,7 @@ impl<'a> Run<'a> {
                         let answer = match self.controller.replay()? {
                             Some(answer) => answer,
                             None => match (self.request)(call, request).await {
-                                Response::Reply(reply) => {
-                                    self.controller.delivery(call, bounded_reply(reply))?
-                                }
+                                Response::Reply(reply) => self.controller.delivery(call, reply)?,
                                 Response::Stop(stop) => return Err(stop),
                             },
                         };
@@ -552,7 +550,7 @@ impl<'a> Run<'a> {
                     }
                     let (id, reply) = children.ready.take().expect("completed child");
                     children.active.remove(&id);
-                    vm.deliver(self.controller.delivery(id, bounded_reply(reply))?, None)
+                    vm.deliver(self.controller.delivery(id, reply)?, None)
                         .await?;
                 }
                 WorkerMessage::Finished {

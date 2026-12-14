@@ -302,12 +302,14 @@ async fn dispatch_request(
         authority, program, controller, id, request, control,
     )))
     .await;
-    if let Response::Reply(reply) = &response
-        && let Err(stop) = controller.ready(id, reply)
-    {
-        return Response::Stop(stop);
+    let Response::Reply(reply) = response else {
+        return response;
+    };
+    let reply = bridge::bounded_reply(reply);
+    match controller.ready(id, &reply) {
+        Ok(()) => Response::Reply(reply),
+        Err(stop) => Response::Stop(stop),
     }
-    response
 }
 
 async fn handle_request(
