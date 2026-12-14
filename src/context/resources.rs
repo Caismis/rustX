@@ -98,18 +98,14 @@ impl<'a> CompactionResources<'a> {
     /// consumes it immediately or moves the body into its bounded selection.
     /// Detached page exports still share the cumulative materialization budget.
     /// # Errors
-    /// Missing, corrupt, foreign or oversized dependencies fail explicitly.
+    /// Missing, corrupt or foreign dependencies fail explicitly.
     pub(crate) fn dependency(
         &self,
         source: &crate::model::projected::CanonicalMessageRef,
         body_required: bool,
     ) -> Result<crate::context::checkpoint::CanonicalDependency, ConversationStoreError> {
-        let allowance = self.allowance()?;
-        let dependency =
-            self.store
-                .compaction_dependency(&self.cut, source, body_required, allowance)?;
-        bounded_encoded_len(&dependency, allowance.page_bytes)?;
-        Ok(dependency)
+        self.store
+            .compaction_dependency(&self.cut, source, body_required, self.allowance()?)
     }
 
     /// Read detached typed trajectory and lifecycle information without observing future facts.

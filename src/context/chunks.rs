@@ -5,7 +5,7 @@
 //! Only an accepted request can move the cursor.
 
 use std::collections::BTreeMap;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::checkpoint::SummaryGenerationRef;
 use super::error::{ContextError, ContextErrorKind};
 use super::resources::ResourceLimits;
-use super::summarizer::{SummaryGeneration, SummaryRequest, append_summary_message};
+use super::summarizer::{SummaryGeneration, SummaryRequest, write_summary_message};
 use crate::message::types::{
     AssistantContentBlock, ContextKind, InboundKind, MessageBlock, UserSource,
 };
@@ -183,7 +183,6 @@ struct Endpoint {
 pub(crate) struct ChunkPlan {
     sources: Vec<Source>,
     bodies: Mutex<tempfile::SpooledTempFile>,
-    current_body: std::sync::OnceLock<String>,
     index: usize,
     offset: usize,
     bound: usize,
@@ -199,28 +198,26 @@ fn failure(kind: ContextErrorKind, message: &str) -> ContextError {
 }
 
 impl ChunkPlan {
-    fn body(&self, source: &Source) -> Result<String, ContextError> {
+    fn window(&self, source: &Source, start: usize, limit: usize) -> Result<String, ContextError> {
         let mut bodies = self.bodies.lock().expect("source spool");
-        let mut bytes = vec![0; source.len];
+        let mut bytes = vec![0; (source.len - start).min(limit)];
         bodies
-            .seek(SeekFrom::Start(source.offset))
+            .seek(SeekFrom::Start(source.offset + start as u64))
             .and_then(|_| bodies.read_exact(&mut bytes))
             .map_err(|_| failure(ContextErrorKind::Internal, "cannot read frozen source"))?;
-        String::from_utf8(bytes)
-            .map_err(|_| failure(ContextErrorKind::Internal, "invalid frozen source encoding"))
-    }
-
-    // Interior probes and subsequent fragments reuse the same bounded record.
-    fn probe_body(&self, index: usize) -> Result<std::borrow::Cow<'_, str>, ContextError> {
-        if index != self.index {
-            return self.body(&self.sources[index]).map(std::borrow::Cow::Owned);
+        match String::from_utf8(bytes) {
+            Ok(text) => Ok(text),
+            Err(error) if error.utf8_error().error_len().is_none() => {
+                let end = error.utf8_error().valid_up_to();
+                let mut bytes = error.into_bytes();
+                bytes.truncate(end);
+                Ok(String::from_utf8(bytes).expect("validated prefix"))
+            }
+            Err(_) => Err(failure(
+                ContextErrorKind::Internal,
+                "invalid frozen source encoding",
+            )),
         }
-        if self.current_body.get().is_none() {
-            let _ = self.current_body.set(self.body(&self.sources[index])?);
-        }
-        Ok(std::borrow::Cow::Borrowed(
-            self.current_body.get().expect("initialized source"),
-        ))
     }
 
     /// Render once, spilling the ordered bodies after one in-memory page.
@@ -266,7 +263,6 @@ impl ChunkPlan {
                     "request-only input cannot be retired as compaction history",
                 ));
             }
-            validate_source_size(message, limits.record_bytes)?;
             let role = match message.view() {
                 ModelMessageView::User(_) => AuxiliarySourceRole::User,
                 ModelMessageView::Assistant(content) => {
@@ -294,33 +290,22 @@ impl ChunkPlan {
                 }
                 ModelMessageView::RequestOnly(_) => unreachable!("request-only input was rejected"),
             };
-            let mut text = String::new();
-            append_summary_message(message, &mut text);
-            let identity = source_identity(message);
             let offset = rendered_total;
-            rendered_total = rendered_total
-                .checked_add(text.len() as u64)
-                .ok_or_else(|| {
-                    failure(
-                        ContextErrorKind::CannotFit,
-                        "compaction source rendering exceeds its captured bounds",
-                    )
-                })?;
-            if text.len() > limits.record_bytes {
-                return Err(failure(
-                    ContextErrorKind::CannotFit,
-                    "compaction source rendering exceeds its captured bounds",
-                ));
-            }
-            progress_units = progress_units.saturating_add(text.len().max(1));
-            bodies
-                .write_all(text.as_bytes())
+            rendered_total = write_summary_message(message, &mut bodies, false)
+                .and_then(|()| bodies.stream_position())
                 .map_err(|_| failure(ContextErrorKind::Internal, "cannot store frozen source"))?;
+            let len = u32::try_from(rendered_total - offset).map_err(|_| {
+                failure(
+                    ContextErrorKind::CannotFit,
+                    "rendered source exceeds range coordinates",
+                )
+            })? as usize;
+            progress_units = progress_units.saturating_add(len.max(1));
             sources.push(Source {
                 offset,
-                len: text.len(),
+                len,
                 role,
-                identity,
+                identity: source_identity(message),
                 group_end: pending_count == 0,
             });
         }
@@ -333,7 +318,6 @@ impl ChunkPlan {
         Ok(Self {
             sources,
             bodies: Mutex::new(bodies),
-            current_body: std::sync::OnceLock::new(),
             index: 0,
             offset: 0,
             bound: progress_units,
@@ -391,10 +375,19 @@ impl ChunkPlan {
         })?;
         let mut digest = crate::model::projected::DigestWriter::default();
         let mut rendered_bytes = 0_u64;
+        let mut bodies = self.bodies.lock().expect("source spool");
+        let digest_error = || failure(ContextErrorKind::Internal, "frozen source digest failed");
+        bodies.rewind().map_err(|_| digest_error())?;
         for (index, source) in self.sources.iter().enumerate() {
-            serde_json::to_writer(&mut digest, &(index, &source.role, self.body(source)?))
-                .map_err(|_| failure(ContextErrorKind::Internal, "frozen source digest failed"))?;
-            rendered_bytes = rendered_bytes.saturating_add(source.len as u64);
+            // Length-frame the raw UTF-8 so hashing never needs a complete JSON string.
+            serde_json::to_writer(&mut digest, &(index, &source.role, source.len))
+                .map_err(|_| digest_error())?;
+            let copied = std::io::copy(&mut (&mut *bodies).take(source.len as u64), &mut digest)
+                .map_err(|_| digest_error())?;
+            if copied != source.len as u64 {
+                return Err(digest_error());
+            }
+            rendered_bytes += copied;
         }
         Ok(CompletedSourceCoverage {
             source_count: u32::try_from(self.sources.len()).map_err(|_| {
@@ -444,16 +437,21 @@ impl ChunkPlan {
                 "compaction source chunk limit exhausted",
             ));
         }
-        let max_body = ResourceLimits::default().record_bytes;
-        if previous.is_some_and(|value| value.text.len() > max_body)
-            || focus.is_some_and(|value| value.len() > max_body)
+        let limits = ResourceLimits::default();
+        if previous.is_some_and(|value| {
+            value.text.len() > super::summary_content::RENDERED_SUMMARY_BYTES_MAX
+        }) || focus.is_some_and(|value| value.len() > limits.record_bytes)
         {
             return Err(failure(
                 ContextErrorKind::CannotFit,
                 "compaction carryover or focus exceeds its captured body bound",
             ));
         }
-        let end_index = self.sources.len();
+        let window_end =
+            self.sources[self.index].offset + self.offset as u64 + limits.page_bytes as u64;
+        let end_index = self.index
+            + self.sources[self.index..]
+                .partition_point(|source| source.offset + source.len as u64 <= window_end);
         let endpoint = |index: usize| Endpoint {
             index,
             end: self.sources[index].len,
@@ -477,9 +475,15 @@ impl ChunkPlan {
                         .checked_sub(end.index - self.index + 1)
                         .ok_or_else(exhausted)?,
                 );
-                for source in &self.sources[self.index..=end.index] {
-                    bytes.set(bytes.get().checked_sub(source.len).ok_or_else(exhausted)?);
-                }
+                let size = self.sources[end.index].offset + end.end as u64
+                    - self.sources[self.index].offset
+                    - self.offset as u64;
+                bytes.set(
+                    bytes
+                        .get()
+                        .checked_sub(usize::try_from(size).map_err(|_| exhausted())?)
+                        .ok_or_else(exhausted)?,
+                );
             }
             Ok(estimate(&request(end)?)? <= input_limit)
         };
@@ -489,7 +493,7 @@ impl ChunkPlan {
             // itself be much larger than the active request window.
             let mut low = 0;
             let remaining = end_index - self.index;
-            let mut high = 1;
+            let mut high = 1.min(remaining);
             while high < remaining && fits(endpoint(self.index + high - 1))? {
                 low = high;
                 high = high.saturating_mul(2).min(remaining);
@@ -511,39 +515,25 @@ impl ChunkPlan {
                 return request(endpoint(best));
             }
 
-            // The first whole source is known not to fit. Search its interior
-            // byte boundaries without splitting a UTF-8 codepoint.
-            let source = self.probe_body(self.index)?;
-            let mut low = self.offset;
+            // Include the last complete scalar when the window ends inside a source.
+            let source = self.window(&self.sources[self.index], self.offset, limits.page_bytes)?;
+            let mut low = 0;
             let mut high = source.len();
             while low < high {
-                let mut next = low + 1;
-                while next < high && !source.is_char_boundary(next) {
-                    next += 1;
-                }
-                if next >= high {
-                    break;
-                }
-                let mut middle = low + (high - low) / 2;
-                while middle > low && !source.is_char_boundary(middle) {
-                    middle -= 1;
-                }
-                if middle == low {
-                    middle = next;
-                }
+                let middle = source.ceil_char_boundary(low + (high - low).div_ceil(2));
                 if fits(Endpoint {
                     index: self.index,
-                    end: middle,
+                    end: self.offset + middle,
                 })? {
                     low = middle;
                 } else {
-                    high = middle;
+                    high = source.floor_char_boundary(middle - 1);
                 }
             }
-            if low > self.offset {
+            if low > 0 {
                 return request(Endpoint {
                     index: self.index,
-                    end: low,
+                    end: self.offset + low,
                 });
             }
         } else {
@@ -557,14 +547,20 @@ impl ChunkPlan {
             // Scan every possible interior endpoint in descending order. When
             // the budget runs out, no claim about unchecked larger prefixes is
             // justified, even if a smaller sampled candidate would have fit.
+            let end_index = (end_index + 1).min(self.sources.len());
             for index in (self.index..end_index).rev() {
-                let source = self.probe_body(index)?;
                 let start = if index == self.index { self.offset } else { 0 };
-                for (end, _) in source.char_indices().rev() {
-                    if end <= start {
-                        break;
+                let limit = usize::try_from(window_end - self.sources[index].offset)
+                    .unwrap_or(limits.page_bytes);
+                let source = self.window(&self.sources[index], start, limit)?;
+                for end in source.char_indices().map(|(i, c)| i + c.len_utf8()).rev() {
+                    if start + end == self.sources[index].len {
+                        continue;
                     }
-                    let end = Endpoint { index, end };
+                    let end = Endpoint {
+                        index,
+                        end: start + end,
+                    };
                     if fits(end)? {
                         return request(end);
                     }
@@ -595,13 +591,12 @@ impl ChunkPlan {
             } else {
                 source.len
             };
-            let body = self.probe_body(index)?;
-            let slice = &body[start..end];
+            let slice = self.window(source, start, end - start)?;
             if !slice.is_empty() {
                 if !text.is_empty() {
                     text.push_str("\n\n");
                 }
-                text.push_str(slice);
+                text.push_str(&slice);
             }
             ranges.push(AuxiliarySourceRange {
                 projection_index: u32::try_from(index).expect("source count is bounded"),
@@ -646,32 +641,36 @@ impl ChunkPlan {
         }
         let mut index = self.index;
         let mut offset = self.offset;
-        let mut text = String::new();
+        let mut text = fragment.text.as_str();
+        let mut separated = false;
+        let mut remaining = ResourceLimits::default().page_bytes;
         for (position, range) in fragment.ranges.iter().enumerate() {
             let Some(source) = self.sources.get(index) else {
                 return Err(invalid());
             };
             let start = range.byte_start as usize;
             let end = range.byte_end as usize;
-            let body = self.probe_body(index)?;
             if range.projection_index as usize != index
                 || range.role != source.role
                 || fragment.sources[position] != source.identity
                 || start != offset
                 || end > source.len
                 || end < start
-                || !body.is_char_boundary(start)
-                || !body.is_char_boundary(end)
-                || (end == start && !body.is_empty())
+                || (end == start && source.len != 0)
             {
                 return Err(invalid());
             }
-            let slice = &body[start..end];
+            remaining = remaining.checked_sub(end - start).ok_or_else(invalid)?;
+            let slice = self.window(source, start, end - start)?;
+            if slice.len() != end - start {
+                return Err(invalid());
+            }
             if !slice.is_empty() {
-                if !text.is_empty() {
-                    text.push_str("\n\n");
+                if separated {
+                    text = text.strip_prefix("\n\n").ok_or_else(invalid)?;
                 }
-                text.push_str(slice);
+                text = text.strip_prefix(&slice).ok_or_else(invalid)?;
+                separated = true;
             }
             if end == source.len {
                 index += 1;
@@ -683,47 +682,12 @@ impl ChunkPlan {
                 offset = end;
             }
         }
-        if text != fragment.text {
+        if !text.is_empty() {
             return Err(invalid());
-        }
-        if self.index != index {
-            self.current_body.take();
         }
         self.index = index;
         self.offset = offset;
         self.accepted += 1;
-        Ok(())
-    }
-}
-
-fn validate_source_size(
-    message: &crate::model::ModelInputMessage,
-    limit: usize,
-) -> Result<(), ContextError> {
-    // Stream the encoding into a counting writer before rendering. This
-    // bounds temporary render allocation as well as the retained text.
-    let mut counter = BoundedWriter { bytes: 0, limit };
-    serde_json::to_writer(&mut counter, message).map_err(|_| {
-        failure(
-            ContextErrorKind::CannotFit,
-            "compaction source body exceeds its captured bounds",
-        )
-    })
-}
-
-struct BoundedWriter {
-    bytes: usize,
-    limit: usize,
-}
-impl Write for BoundedWriter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        if buffer.len() > self.limit.saturating_sub(self.bytes) {
-            return Err(io::Error::other("compaction source limit"));
-        }
-        self.bytes += buffer.len();
-        Ok(buffer.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }
@@ -800,14 +764,13 @@ mod tests {
         let expected: Vec<_> = plan
             .sources
             .iter()
-            .map(|source| plan.body(source).unwrap())
+            .map(|source| plan.window(source, 0, source.len).unwrap())
             .collect();
         let mut rendered = vec![String::new(); expected.len()];
         let mut calls = 0;
         while !plan.is_complete() {
             let request = plan.next(None, None, None, 113, true, cost).unwrap();
             let fragment = request.fragment.as_ref().unwrap();
-            assert!(plan.current_body.get().is_some());
             assert!(fragment.text.len() <= 113);
             let last = fragment.ranges.last().unwrap();
             let last_source = &expected[last.projection_index as usize];
@@ -1015,11 +978,11 @@ mod tests {
         );
         let mut digest = crate::model::projected::DigestWriter::default();
         for (index, source) in plan.sources.iter().enumerate() {
-            serde_json::to_writer(
-                &mut digest,
-                &(index, &source.role, plan.body(source).unwrap()),
-            )
-            .unwrap();
+            use std::io::Write as _;
+            serde_json::to_writer(&mut digest, &(index, &source.role, source.len)).unwrap();
+            digest
+                .write_all(plan.window(source, 0, source.len).unwrap().as_bytes())
+                .unwrap();
         }
         assert_eq!(
             witness.rendered_digest(),
@@ -1138,16 +1101,68 @@ mod tests {
     }
 
     #[test]
+    fn short_summary_keeps_large_provenance_out_of_the_fragment() {
+        use crate::model::projected::{CanonicalMessageRef, DerivedModelMessage};
+        let cut = capture_cut();
+        let mut reference = CanonicalMessageRef::of(&cut.conversation_id, &user("source"));
+        let sources = (0..10_000)
+            .map(|i| {
+                reference.message_id = MessageId::new(format!("source-{i}"));
+                reference.clone()
+            })
+            .collect();
+        let mut derived = DerivedModelMessage {
+            message: ProjectedMessage::from(&user("short")),
+            sources,
+            checkpoint_sources: Vec::new(),
+            transformations: vec![SemanticTransformation::Summary],
+        };
+        assert!(
+            serde_json::to_vec(&derived.sources).unwrap().len()
+                > ResourceLimits::default().record_bytes
+        );
+        let messages = SelectedModelInput::from(vec![crate::model::ModelInputMessage::Derived(
+            derived.clone(),
+        )]);
+        let mut plan = ChunkPlan::new_captured(&messages, &messages, 1, &cut).unwrap();
+        let request = plan.next(None, None, None, 64, true, cost).unwrap();
+        assert_eq!(
+            request.fragment.as_ref().unwrap().text,
+            "[Earlier summary]: short"
+        );
+        plan.accept(&request).unwrap();
+        let witness = plan.completed_coverage().unwrap();
+        derived.sources.pop();
+        let input =
+            SelectedModelInput::from(vec![crate::model::ModelInputMessage::Derived(derived)]);
+        assert_ne!(
+            witness.capture_digest(),
+            super::super::coverage::capture_digest(&cut, &input, 1).unwrap()
+        );
+    }
+
+    #[test]
     fn oversized_source_spills_and_preserves_exact_utf8_ranges() {
-        let text = "x界🦀".repeat(300_000);
+        let text = format!("!{}", "x界🦀".repeat(600_000));
         let messages = input(vec![user(&text)]);
         let mut plan = ChunkPlan::new_captured(&messages, &messages, 1, &capture_cut()).unwrap();
+        assert!(plan.bodies.lock().unwrap().is_rolled());
         let expected = format!("[User]: {text}");
         let mut offset = 0;
+        let page = ResourceLimits::default().page_bytes;
         while !plan.is_complete() {
-            let request = plan.next(None, None, None, 131_071, true, cost).unwrap();
+            let limit = if offset == 0 { page } else { 131_071 };
+            let request = plan
+                .next(None, None, None, limit as u64, true, |request| {
+                    assert!(request.fragment.as_ref().unwrap().text.len() <= page);
+                    cost(request)
+                })
+                .unwrap();
             let fragment = request.fragment.as_ref().unwrap();
-            assert!(fragment.text.len() <= 131_071);
+            assert_eq!(
+                fragment.text.len() + offset,
+                expected.floor_char_boundary(offset + limit)
+            );
             let [range] = fragment.ranges.as_ref() else {
                 panic!()
             };

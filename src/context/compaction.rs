@@ -686,7 +686,7 @@ pub(crate) async fn generate_compaction(
     let constraints = source.constraints.view(next_carryover);
     let mut active_constraints = source.constraints.view(next_carryover);
     let mut budgets = source.budgets;
-    let monotone = engine.supports_monotone_compaction(&projection.messages);
+    let monotone = engine.supports_monotone_summary(&projection.messages);
     let mut summary: Option<super::summarizer::SummaryGeneration> = None;
     let mut reductions = 0u8;
     let mut accepted_fragments = 0u32;

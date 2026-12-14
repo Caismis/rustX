@@ -529,6 +529,15 @@ impl ContextEngine {
             .is_ok_and(|rendered| self.estimator.supports_monotone_selected(&rendered))
     }
 
+    /// Summary probes only extend the already frozen transcript. They never
+    /// resolve historical media or reselect the primary request.
+    pub(crate) fn supports_monotone_summary(
+        &self,
+        messages: &crate::model::SelectedModelInput,
+    ) -> bool {
+        self.estimator.supports_monotone_selected(messages)
+    }
+
     pub(crate) fn supports_summary_floor(&self) -> bool {
         self.estimator.supports_summary_floor()
     }

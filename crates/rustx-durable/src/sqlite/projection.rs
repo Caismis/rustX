@@ -1042,21 +1042,19 @@ fn validate_summary_metadata(
         }
     }
     for source in original_sources.into_values() {
-        let page = super::compaction_resources::messages(
+        let dependency = super::compaction_resources::dependency(
             connection,
             scope,
             &value.read_cut,
-            LedgerFrontier(0),
-            Some(std::slice::from_ref(&source.message_id)),
-            ResourceLimits {
-                page_items: 1,
-                ..limits
-            },
+            source,
+            true,
+            limits,
         )?;
-        let (_, message) = page
-            .rows
-            .into_iter()
-            .next()
+        if dependency.reference != *source {
+            return Err(invalid("changed metadata source"));
+        }
+        let message = dependency
+            .body
             .ok_or_else(|| invalid("missing trusted metadata source"))?;
         let physical = rustx_types::context::compaction_metadata::retired_span_metadata(
             std::slice::from_ref(&message),
@@ -1451,29 +1449,27 @@ fn append_history_delta(
     history: &mut crate::projection::HistoricalModelInput,
     bodies: &rustx_conversation::bodies::CanonicalBodies,
 ) -> Result<(), ConversationStoreError> {
+    super::compaction_resources::validate(connection, scope, cut, ResourceLimits::default())?;
     let mut after = history.cut.ledger;
     let mut pending = std::collections::BTreeMap::new();
-    loop {
-        let page = super::compaction_resources::messages(
-            connection,
-            scope,
-            cut,
-            after,
-            None,
-            ResourceLimits::default(),
-        )?;
-        if page.rows.is_empty() {
-            break;
+    let mut query = connection
+        .prepare_cached(
+            "SELECT message_ordinal, message_id, resolved_message_json FROM canonical_messages
+             WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal",
+        )
+        .map_err(|e| storage(e.to_string()))?;
+    let mut rows = query
+        .query(params![after.0, cut.ledger.0])
+        .map_err(|e| storage(e.to_string()))?;
+    while let Some(row) = rows.next().map_err(|e| storage(e.to_string()))? {
+        let (position, message) = super::compaction_resources::history_message(row)?;
+        if after.0.checked_add(1) != Some(position) {
+            return Err(invalid("noncontiguous historical Tail"));
         }
-        for (position, message) in page.rows {
-            if after.0.checked_add(1) != Some(position) {
-                return Err(invalid("noncontiguous historical Tail"));
-            }
-            if !message.is_aborted_assistant() {
-                append_history_message(scope, history, &mut pending, bodies, message)?;
-            }
-            after = LedgerFrontier(position);
+        if !message.is_aborted_assistant() {
+            append_history_message(scope, history, &mut pending, bodies, message)?;
         }
+        after = LedgerFrontier(position);
     }
     if !pending.is_empty() {
         return Err(invalid(
