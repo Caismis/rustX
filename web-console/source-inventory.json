@@ -2674,7 +2674,7 @@
           "treatment": "Toolbar markup adapted; Actual time stays a visible rustX switch."
         }
       ],
-      "local_sha256": "e98a0db1fd92ad9c1702cdba82fe96887635f383a9a0bbe4aeb1e4c137967828"
+      "local_sha256": "83446044d5cd5c7432f8b77dd635fa180255f0854b034c61ea2606ed50f16016"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -2819,7 +2819,7 @@
           "treatment": "Render recorded image results in the shared inline gallery."
         }
       ],
-      "local_sha256": "ae243ff4ee10012408e6932e859d420e1310b9c9f0d5a68c1386c016d8f045eb"
+      "local_sha256": "557fff1b7429cb602a0cc1e6648c8d9eeed5df049d31a8493dd3a464746755a5"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",

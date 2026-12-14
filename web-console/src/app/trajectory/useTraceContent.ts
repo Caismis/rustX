@@ -29,11 +29,19 @@ export function useTraceContent(
   previousDomain?: string,
   contentCache?: TraceImmutableCache,
   conversationId?: string,
+  activationId?: string | null,
 ) {
-  const section = inspection?.content.type === 'tool' ? 'tool' : inspection?.content.type === 'messages' ? facet === 'source' ? 'source' : 'message' : item.record.kind === 'request' && (facet === 'overview' || facet === 'options') ? 'options' : facet;
+  const section = item.type === 'RecordRow' && item.record.kind === 'tool'
+    ? 'tool'
+    : item.type === 'RecordRow' && (item.record.kind === 'assistant' || item.record.kind === 'user' || item.record.kind === 'context')
+      ? facet === 'source' ? 'source' : 'message'
+      : item.record.kind === 'request' && (facet === 'overview' || facet === 'options')
+        ? 'options'
+        : facet;
   const selection = JSON.stringify([page, item.type, item.type === 'ContextRow' ? item.context.locator : undefined, section, previousDomain]);
   const ownerConversation = page?.read_cut.conversation_id ?? conversationId;
-  const owner = JSON.stringify([ownerConversation, page?.read_cut.activation_id ?? null,
+  const ownerActivation = page?.read_cut.activation_id ?? activationId ?? null;
+  const owner = JSON.stringify([ownerConversation, ownerActivation,
     item.owner_record_id, item.type, item.type === 'ContextRow' ? item.context.locator : undefined, section, previousDomain]);
   const [cursor, move] = useState<{ selection: string; positions: CollectionPosition[] }>();
   const positions = cursor?.selection === selection ? cursor.positions : [];
@@ -42,7 +50,7 @@ export function useTraceContent(
   const cacheKey = immutable && ownerConversation
     ? JSON.stringify([
       ownerConversation,
-      page?.read_cut.activation_id ?? null,
+      ownerActivation,
       item.owner_record_id,
       item.type,
       item.type === 'ContextRow' ? item.context.locator : null,

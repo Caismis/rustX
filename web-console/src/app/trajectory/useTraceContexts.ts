@@ -4,24 +4,41 @@ import type { TraceContextPresentation, TraceRecord } from '../../../../protocol
 import { canonicalLocatorKey, checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
 import { validateCanonicalInspectionPage } from '../../../../protocol/app-server/trace-inspection';
 import { runWithCutRecovery } from '../../client/trace-content';
-import { isComposedTraceId, TRACE_DETAIL_LIMIT, traceReaderIdentity, type TraceCache } from '../../client/trace';
+import { isComposedTraceId, TRACE_DETAIL_LIMIT, traceReaderIdentity, type TraceCache, type TraceFieldReader } from '../../client/trace';
 import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
 
-type ContextEntry = { identity: string; rows?: TraceContextPresentation[]; error?: string; errorKind?: TraceReadErrorKind };
+type ContextEntry = { identity: string; reader?: TraceFieldReader; rows?: TraceContextPresentation[]; error?: string; errorKind?: TraceReadErrorKind };
 
 /** Context continuation adds normal ledger rows for the inspected request. */
 export function useTraceContexts(cache: TraceCache, owner?: string) {
   const cutOf = (record: TraceRecord) => cache.details[record.id]?.page?.read_cut ?? cache.readCuts?.[record.id];
+  const contextIdentity = (target: TraceRecord) => {
+    const targetCut = cutOf(target);
+    return JSON.stringify([
+      cache.epoch,
+      target.id,
+      targetCut ? checkpointReadCutKey(targetCut) : undefined,
+      target.request?.context_domain,
+      target.request?.context_total,
+    ]);
+  };
   const record = cache.page.records.find(record => record.id === owner)
     ?? cache.lineageRecords?.find(record => record.id === owner);
   const request = record?.request;
   const cut = record && cutOf(record);
   const reader = record && (isComposedTraceId(record.id) ? (cache.details[record.id]?.reader ?? cache.fields) : cache.fields);
-  const identity = JSON.stringify([cache.epoch, record?.id, cut, request?.context_domain, request?.context_total]);
+  const identity = record ? contextIdentity(record) : JSON.stringify([cache.epoch, undefined, undefined, undefined, undefined]);
   const latest = useRef({ identity, reader });
   latest.current = { identity, reader };
   const retained = useRef<Record<string, ContextEntry>>({});
-  const shouldRead = Boolean(record && reader && request && cut && request.context_next_offset != null && !retained.current[record.id]?.rows);
+  const currentEntry = record ? retained.current[record.id] : undefined;
+  const hasCurrentResult = Boolean(
+    currentEntry
+    && currentEntry.identity === identity
+    && (currentEntry.rows != null
+      || (currentEntry.error != null && (currentEntry.errorKind !== 'offline' || currentEntry.reader === reader))),
+  );
+  const shouldRead = Boolean(record && reader && request && cut && request.context_next_offset != null && !hasCurrentResult);
 
   const snapshot = useReadSnapshot<Record<string, ContextEntry>>((signal, publish, previous) => {
     if (!record || !reader || !request || !cut || request.context_next_offset == null) return;
@@ -31,10 +48,10 @@ export function useTraceContexts(cache: TraceCache, owner?: string) {
       publish(base);
       return;
     }
-    const storeEntry = (value: Omit<ContextEntry, 'identity'>) => {
+    const storeEntry = (value: Omit<ContextEntry, 'identity' | 'reader'>) => {
       const next: Record<string, ContextEntry> = {
         ...Object.fromEntries(Object.entries(retained.current).filter(([id]) => id !== record.id).slice(-(TRACE_DETAIL_LIMIT - 1))),
-        [record.id]: { identity, ...value },
+        [record.id]: { identity, reader, ...value },
       };
       retained.current = next;
       publish(next);
@@ -78,7 +95,7 @@ export function useTraceContexts(cache: TraceCache, owner?: string) {
   const loaded = record && state[record.id]?.identity === identity ? state[record.id] : undefined;
   const apply = (source: readonly TraceRecord[]) => source.map(record => {
     const request = record.request, entry = state[record.id];
-    if (!request || !entry?.rows || entry.identity !== JSON.stringify([cache.epoch, record.id, cutOf(record), request.context_domain, request.context_total])) return record;
+    if (!request || !entry?.rows || entry.identity !== contextIdentity(record)) return record;
     return { ...record, request: { ...request, context_additions: [...request.context_additions, ...entry.rows], context_next_offset: null } };
   });
   const records = useMemo(() => apply(cache.page.records), [cache.page.records, cache.epoch, cache.readCuts, cache.details, state]);

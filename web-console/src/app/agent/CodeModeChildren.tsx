@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { codeModeChild, CODE_MODE_PAGE_SIZE } from '../../../../protocol/app-server/code-mode';
+import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
 import { readTraceValue, runWithCutRecovery } from '../../client/trace-content';
 import { parseJson } from '../../presentation/primitives/json';
-import type { TraceFieldReader } from '../../client/trace';
+import { traceReaderIdentity, type TraceFieldReader } from '../../client/trace';
 import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
 import type { CardTool } from '../../bindings/tools';
 import { ToolPresentation } from './ToolPresentation';
@@ -37,7 +38,10 @@ export function useCodeModeRun({ identity, revision, read, cut, domain, reader, 
 }) {
   const [limit, setLimit] = useState(CODE_MODE_PAGE_SIZE);
   const [retryCount, setRetryCount] = useState(0);
-  const requestKey = read && revision !== undefined ? JSON.stringify([revision, children, limit, retryCount]) : undefined;
+  const versionKey = cut ? checkpointReadCutKey(cut) : revision;
+  const requestKey = read && versionKey !== undefined
+    ? JSON.stringify([versionKey, reader ? traceReaderIdentity(reader) : null, children, limit, retryCount])
+    : undefined;
   const value = useCodeModeRead<CodeModeValue>(identity, requestKey, async (owns, previous) => {
     if (!read) return;
     const readWith = async (pageFn: ReadPage, valueReader: Pick<TraceFieldReader, 'value'>): Promise<CodeModeValue> => {

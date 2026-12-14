@@ -642,3 +642,260 @@ it('does not reset or re-run trace search on streaming appends while query and e
   await new Promise(resolve => setTimeout(resolve, 250));
   expect(search).toHaveBeenCalledTimes(1);
 });
+
+it('refreshes open Code Mode children when durable detail cut advances with revision zero', async () => {
+  const { replaceTrace, completeTraceDetail } = await import('../src/client/trace');
+  const { CODE_MODE_TOOL_ID, codeModeDomain } = await import('../../protocol/app-server/code-mode');
+  const occurrence = { locator: { type: 'by_ledger_position' as const, position: 10 }, block_index: 0 };
+  const domain = codeModeDomain(occurrence);
+  const baseCut = checkpoint(snapshot('A')).read_cut;
+  const cut1: CheckpointReadCut = { ...baseCut, revision: '0', through: '5', source_cut: { read: { conversation_id: baseCut.conversation_id, through: '5', journal: '5', transcript: '5', mutation_revision: '1', ledger_through: '5', surface_revision: '1', transcript_total: '5', pending_through: '0', pending_total: '0' }, ledger_through: '5', transcript_total: '5', surface_revision: '1', inherited_through: '0' } };
+  const cut2: CheckpointReadCut = { ...cut1, through: '9', source_cut: { ...cut1.source_cut!, read: { ...cut1.source_cut!.read, through: '9', journal: '9', transcript: '9', mutation_revision: '2', ledger_through: '9', transcript_total: '9' }, ledger_through: '9', transcript_total: '9' } };
+  const toolRecord = (state: 'running' | 'completed') => ({
+    id: 'trace:10',
+    position: '10',
+    kind: 'tool' as const,
+    state,
+    location: { attempt_id: 'attempt-1', step_id: 'step-1' },
+    timing: { started_at: '2026-10-20T00:00:00Z', ended_at: state === 'completed' ? '2026-10-20T00:00:02Z' : null, duration_ms: state === 'completed' ? '2000' : null },
+    calls: [],
+    attachments: [],
+    fields: [],
+    collections: [],
+    native_id: null,
+    has_detail: true,
+    truncated: false,
+    tool: { tool_id: CODE_MODE_TOOL_ID, name: 'execute_code', occurrence, started: true, fields: [], outcome: state === 'completed' ? ('success' as const) : null },
+  });
+  const detailPageFor = (cut: CheckpointReadCut, rec: ReturnType<typeof toolRecord>): CheckpointPage => ({
+    domain: 'trace.records.10.detail',
+    cursor: cut.revision,
+    read_cut: cut,
+    total: '1',
+    collections: [],
+    next_offset: null,
+    items: [{
+      offset: '0',
+      identity: 'trace:10',
+      key: null,
+      deferred: true,
+      body_complete: false,
+      content: [],
+      value: { id: 'trace:10', kind: 'tool', record: rec, content: { type: 'tool', definition: { type: 'absent' } } },
+    }],
+  });
+  const childItem = (sequence: number, name: string, status: 'running' | 'completed') => ({
+    offset: String(sequence),
+    identity: String(sequence),
+    key: null,
+    deferred: false,
+    body_complete: true,
+    content: [],
+    value: {
+      sequence,
+      tool_id: name,
+      name,
+      arguments: JSON.stringify({ path: `file-${sequence}.ts` }),
+      arguments_truncated: false,
+      state: status === 'running' ? { type: 'running' } : { type: 'settled', status: { type: 'success' } },
+      result: status === 'completed' ? { status: { type: 'success' }, content: [{ type: 'text', text: `done-${sequence}` }] } : null,
+    },
+  });
+  const reader = {
+    scope: 'code-mode-test',
+    value: vi.fn(),
+    content: vi.fn(),
+    page: vi.fn(async (cut: CheckpointReadCut, reqDomain: string, offset: number): Promise<CheckpointPage> => {
+      expect(reqDomain).toBe(domain);
+      const finished = cut.through === '9';
+      if (offset === 0) {
+        return { domain, cursor: cut.revision, read_cut: cut, total: finished ? '3' : '2', collections: [], next_offset: null, items: [{ offset: '0', identity: 'header', key: null, deferred: false, body_complete: true, content: [], value: null }] };
+      }
+      return {
+        domain,
+        cursor: cut.revision,
+        read_cut: cut,
+        total: finished ? '3' : '2',
+        collections: [],
+        next_offset: null,
+        items: finished
+          ? [childItem(1, 'first_tool', 'completed'), childItem(2, 'second_tool', 'completed')]
+          : [childItem(1, 'first_tool', 'running')],
+      };
+    }),
+  };
+  const running = toolRecord('running');
+  let cache = replaceTrace({ read_cut: cut1, records: [running], next_cursor: null });
+  cache = { ...cache, selection: running };
+  cache = completeTraceDetail(cache, 'trace:10', cache.epoch, undefined, undefined, [], undefined, detailPageFor(cut1, running), reader);
+  const ui = render(<Trajectory cache={cache} loadEarlier={() => {}} onSelect={() => {}} onLoadDetail={() => {}} />);
+  const inspector = screen.getByRole('complementary', { name: 'Event details' });
+  const details = inspector.querySelector<HTMLDetailsElement>('details')!;
+  expect(details).not.toBeNull();
+  details.open = true;
+  fireEvent(details, new Event('toggle'));
+  await screen.findByText('first_tool');
+  expect(screen.queryByText('second_tool')).toBeNull();
+
+  const completed = toolRecord('completed');
+  const nextCache = completeTraceDetail(
+    { ...cache, page: { ...cache.page, read_cut: cut2, records: [completed] }, selection: completed, readCuts: { 'trace:10': cut2 } },
+    'trace:10',
+    cache.epoch,
+    undefined,
+    undefined,
+    [],
+    undefined,
+    detailPageFor(cut2, completed),
+    reader,
+  );
+  ui.rerender(<Trajectory cache={nextCache} loadEarlier={() => {}} onSelect={() => {}} onLoadDetail={() => {}} />);
+  await screen.findByText('second_tool');
+});
+
+it('keeps loaded completed tool output visible offline after detachTraceTransport for root and subagent activations', async () => {
+  const { TraceImmutableCache, replaceTrace, completeTraceDetail, detachTraceTransport } = await import('../src/client/trace');
+  for (const activationId of [null, 'act-child-1']) {
+    const baseCut = checkpoint(snapshot('A')).read_cut;
+    const cut: CheckpointReadCut = { ...baseCut, revision: activationId ? '3' : '0', through: '8', activation_id: activationId };
+    const toolRow = {
+      id: 'trace:12',
+      position: '12',
+      kind: 'tool' as const,
+      state: 'completed' as const,
+      location: { attempt_id: 'attempt-1', step_id: 'step-1' },
+      timing: { started_at: '2026-10-20T00:00:00Z', ended_at: '2026-10-20T00:00:01Z', duration_ms: '1000' },
+      calls: [],
+      attachments: [],
+      fields: [],
+      collections: [{ domain: 'messages.ledger:12.blocks', revision: '1', total: '1', loaded: '0', next_offset: '0' }],
+      native_id: null,
+      has_detail: true,
+      truncated: false,
+      tool: { tool_id: 'read_file', name: 'read_file', occurrence: { locator: { type: 'by_ledger_position' as const, position: 12 }, block_index: 0 }, started: true, fields: [], outcome: 'success' as const },
+    };
+    const detailPage: CheckpointPage = {
+      domain: 'trace.records.12.detail',
+      cursor: cut.revision,
+      read_cut: cut,
+      total: '1',
+      collections: [],
+      next_offset: null,
+      items: [{
+        offset: '0',
+        identity: 'trace:12',
+        key: null,
+        deferred: true,
+        body_complete: false,
+        content: [],
+        value: { id: 'trace:12', kind: 'tool', record: toolRow, content: { type: 'tool', definition: { type: 'absent' } } },
+      }],
+    };
+    const reader = {
+      scope: `tool-offline-${activationId ?? 'root'}`,
+      value: vi.fn(),
+      content: vi.fn(),
+      page: vi.fn(async (_cut: CheckpointReadCut, domain: string): Promise<CheckpointPage> => ({
+        domain,
+        cursor: cut.revision,
+        read_cut: cut,
+        total: '1',
+        collections: [],
+        next_offset: null,
+        items: [{
+          offset: '0',
+          identity: 'text',
+          key: null,
+          deferred: false,
+          body_complete: true,
+          content: [],
+          value: { text: `TOOL_OUTPUT_${activationId ?? 'ROOT'}` },
+        }],
+      })),
+    };
+    let cache = replaceTrace({ read_cut: cut, records: [toolRow], next_cursor: null });
+    cache = { ...cache, selection: toolRow, contentCache: new TraceImmutableCache() };
+    cache = completeTraceDetail(cache, 'trace:12', cache.epoch, undefined, undefined, [], undefined, detailPage, reader);
+    const ui = render(<Trajectory cache={cache} conversationId={cut.conversation_id} loadEarlier={() => {}} onSelect={() => {}} onLoadDetail={() => {}} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Result' }));
+    await screen.findByText(`TOOL_OUTPUT_${activationId ?? 'ROOT'}`);
+
+    const detached = detachTraceTransport(cache);
+    ui.rerender(<Trajectory cache={detached} offline conversationId={cut.conversation_id} loadEarlier={() => {}} onSelect={() => {}} onLoadDetail={() => {}} />);
+    expect(screen.getByText(`TOOL_OUTPUT_${activationId ?? 'ROOT'}`)).toBeTruthy();
+    expect(screen.queryByText(/Connection lost/)).toBeNull();
+    ui.unmount();
+  }
+});
+
+it('reloads Context continuation when the owning cut or cache epoch changes without mixing cuts', async () => {
+  const { replaceTrace } = await import('../src/client/trace');
+  const { useTraceContexts } = await import('../src/app/trajectory/useTraceContexts');
+  const baseCut = checkpoint(snapshot('A')).read_cut;
+  const cut1: CheckpointReadCut = { ...baseCut, revision: '0', through: '5' };
+  const cut2: CheckpointReadCut = { ...baseCut, revision: '0', through: '9' };
+  const cut3: CheckpointReadCut = { ...baseCut, revision: '0', through: '12' };
+  const makeContextRow = (position: number, text: string) => ({
+    locator: { type: 'by_ledger_position' as const, position },
+    context_kind: 'native_environment' as const,
+    producer: { Native: 'workspace_instructions' as const },
+    source: { type: 'runtime' as const },
+    fields: [],
+    attachments: [],
+    preview: { text, truncated: false },
+    truncated: false,
+  });
+  const baseRecord = traceRecord(4);
+  baseRecord.request!.context_domain = 'trace.records.4.context';
+  baseRecord.request!.context_total = '2';
+  baseRecord.request!.context_next_offset = 1;
+  baseRecord.request!.context_additions = [makeContextRow(1, 'INLINE_PREFIX')];
+
+  const pageCalls: string[] = [];
+  const reader = {
+    scope: 'context-reload',
+    value: vi.fn(),
+    content: vi.fn(),
+    page: vi.fn(async (cut: CheckpointReadCut, domain: string, offset: number): Promise<CheckpointPage> => {
+      pageCalls.push(`${cut.through}:${offset}`);
+      return {
+        domain,
+        cursor: cut.revision,
+        read_cut: cut,
+        total: '2',
+        collections: [],
+        next_offset: null,
+        items: [{
+          offset: '1',
+          identity: `ctx-${cut.through}`,
+          key: null,
+          deferred: false,
+          body_complete: true,
+          content: [],
+          value: makeContextRow(2, `CONT_CUT_${cut.through}`) as unknown as Record<string, unknown>,
+        }],
+      };
+    }),
+  };
+
+  function Harness({ cache }: { cache: ReturnType<typeof replaceTrace> }) {
+    const { records } = useTraceContexts(cache, 'trace:4');
+    const texts = records[0]?.request?.context_additions.map(item => item.preview?.text ?? '') ?? [];
+    return <div data-testid="ctx-list">{texts.join('|')}</div>;
+  }
+
+  const cache1 = { ...replaceTrace({ read_cut: cut1, records: [baseRecord], next_cursor: null }), fields: reader };
+  const ui = render(<Harness cache={cache1} />);
+  await waitFor(() => expect(screen.getByTestId('ctx-list').textContent).toBe('INLINE_PREFIX|CONT_CUT_5'));
+
+  const cache2 = { ...cache1, readCuts: { 'trace:4': cut2 } };
+  ui.rerender(<Harness cache={cache2} />);
+  await waitFor(() => expect(screen.getByTestId('ctx-list').textContent).toBe('INLINE_PREFIX|CONT_CUT_9'));
+  expect(screen.getByTestId('ctx-list').textContent).not.toContain('CONT_CUT_5');
+
+  const cache3 = { ...replaceTrace({ read_cut: cut3, records: [baseRecord], next_cursor: null }, cache2), fields: reader };
+  ui.rerender(<Harness cache={cache3} />);
+  await waitFor(() => expect(screen.getByTestId('ctx-list').textContent).toBe('INLINE_PREFIX|CONT_CUT_12'));
+  expect(screen.getByTestId('ctx-list').textContent).not.toContain('CONT_CUT_9');
+  expect(pageCalls).toEqual(['5:1', '9:1', '12:1']);
+});

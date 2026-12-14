@@ -1459,6 +1459,8 @@ describe('WorkflowRunCanvas UI and integration', () => {
     });
     server.handlers.set('conversation/workflowRunSnapshotHeader', () => ({ type: 'workflow_run_snapshot_header', header }));
     server.handlers.set('conversation/workflowRunSnapshotChunk', () => ({ type: 'workflow_run_snapshot_chunk', chunk }));
+    server.handlers.set('session/workflowRunSnapshotHeader', () => ({ type: 'workflow_run_snapshot_header', header }));
+    server.handlers.set('session/workflowRunSnapshotChunk', () => ({ type: 'workflow_run_snapshot_chunk', chunk }));
     server.handlers.set('session/traceLocateWorkflow', request => {
       if (request.method !== 'session/traceLocateWorkflow') throw Error('wrong locator method');
       expect(request.params.run_id).toEqual(run);
@@ -2204,6 +2206,8 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const chunk = await transport.readChunk(0, 65536, () => true);
     server.handlers.set('conversation/workflowRunSnapshotHeader', () => ({ type: 'workflow_run_snapshot_header', header }));
     server.handlers.set('conversation/workflowRunSnapshotChunk', () => ({ type: 'workflow_run_snapshot_chunk', chunk }));
+    server.handlers.set('session/workflowRunSnapshotHeader', () => ({ type: 'workflow_run_snapshot_header', header }));
+    server.handlers.set('session/workflowRunSnapshotChunk', () => ({ type: 'workflow_run_snapshot_chunk', chunk }));
 
     const total = 70;
     const allNodes = Array.from({ length: total }, (_, idx) =>
@@ -3456,6 +3460,14 @@ describe('WorkflowRunCanvas UI and integration', () => {
       type: 'workflow_run_snapshot_chunk' as const,
       chunk: snapChunk,
     }));
+    server.handlers.set('session/workflowRunSnapshotHeader', () => ({
+      type: 'workflow_run_snapshot_header' as const,
+      header: snapHeader,
+    }));
+    server.handlers.set('session/workflowRunSnapshotChunk', () => ({
+      type: 'workflow_run_snapshot_chunk' as const,
+      chunk: snapChunk,
+    }));
 
     let locateCalls = 0;
     server.held.add('session/traceLocateWorkflow');
@@ -3746,5 +3758,106 @@ describe('WorkflowRunCanvas UI and integration', () => {
     expect(onRetryHost).toHaveBeenCalledTimes(1);
     expect(reader10.page).toHaveBeenCalledTimes(1);
     void cut11;
+  });
+
+  it('routes attached root Trajectory workflow canvas opens with durable history cuts through session/workflowRunSnapshot*', async () => {
+    const doc = makeNestedDoc();
+    const server = new Server();
+    await server.attached('A');
+    const attTarget = server.client.getSnapshot().views.A!.target!;
+    const convId = attTarget.conversation_id;
+    const run = baseRunId('803', convId);
+    const liveCut: CheckpointReadCut = { conversation_id: convId, revision: '4', through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const historyCut: CheckpointReadCut = { conversation_id: convId, revision: '0', through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const transport = makeTransport(doc, run, { workflowId: 'nested_flow' });
+    const header = await transport.readHeader(() => true);
+    const chunk = await transport.readChunk(0, 65536, () => true);
+    const liveHeaderSpy = vi.fn(() => {
+      throw new RpcFailure({ code: -32000, message: 'live snapshot rejects revision-0 history cut', data: { kind: 'read_cut_expired' } });
+    });
+    const historyHeaderSpy = vi.fn(() => ({ type: 'workflow_run_snapshot_header' as const, header }));
+    const historyChunkSpy = vi.fn(() => ({ type: 'workflow_run_snapshot_chunk' as const, chunk }));
+    server.handlers.set('conversation/workflowRunSnapshotHeader', liveHeaderSpy);
+    server.handlers.set('session/workflowRunSnapshotHeader', historyHeaderSpy);
+    server.handlers.set('session/workflowRunSnapshotChunk', historyChunkSpy);
+    server.handlers.set('session/traceLocateWorkflow', () => ({
+      type: 'trace_workflow_location',
+      location: null,
+    }));
+    const traceRoot: TraceRecord = {
+      id: 'trace:803',
+      position: '803',
+      location: { attempt_id: 'a803', step_id: 's1' },
+      kind: 'workflow',
+      state: 'completed',
+      timing: { started_at: '2026-10-20T00:00:00Z', ended_at: '2026-10-20T00:00:01Z', duration_ms: '50' },
+      calls: [],
+      attachments: [],
+      fields: [],
+      collections: [{ domain: 'trace.records.803.workflow.nodes', revision: '0', total: '1', loaded: '0', next_offset: '0' }],
+      native_id: null,
+      originating_tool_call_id: null,
+      has_detail: true,
+      truncated: false,
+    };
+    const reader: TraceFieldReader = {
+      page: vi.fn(async () => ({
+        domain: 'trace.records.803.workflow.nodes',
+        cursor: '0',
+        read_cut: historyCut,
+        total: '1',
+        collections: [],
+        next_offset: null,
+        items: [{
+          offset: '0',
+          identity: 'wn-803',
+          key: null,
+          value: makeTraceNode('wn-803', run, 1, 0, { type: 'settled', outcome: 'completed' }) as unknown as Record<string, unknown>,
+          content: [],
+          deferred: false,
+          body_complete: true,
+        }],
+      })),
+      value: vi.fn(),
+      content: vi.fn(),
+    };
+    let openCanvas!: (target: WorkflowRunCanvasTarget) => void;
+    function Opener({ onReady }: { onReady: (fn: (target: WorkflowRunCanvasTarget) => void) => void }) {
+      const ctx = useContext(WorkflowRunCanvasContext);
+      onReady(target => ctx?.openRunCanvas(target));
+      return null;
+    }
+    try {
+      render(
+        <ConversationRunCanvasHost
+          client={server.client}
+          sessionId="A"
+          conversationId={convId}
+          attachmentTarget={attTarget}
+          ownerCurrent
+          liveCheckpointCut={liveCut}
+        >
+          <Opener onReady={fn => { openCanvas = fn; }} />
+        </ConversationRunCanvasHost>,
+      );
+      act(() => {
+        openCanvas({
+          conversationId: convId,
+          runId: run,
+          workflowId: 'nested_flow',
+          sourceMode: 'history',
+          traceRoot,
+          traceCut: historyCut,
+          traceReader: reader,
+        });
+      });
+      const dialog = await screen.findByRole('dialog');
+      await waitFor(() => expect(dialog.querySelector('.react-flow__node')).not.toBeNull());
+      expect(historyHeaderSpy).toHaveBeenCalledTimes(1);
+      expect(historyChunkSpy).toHaveBeenCalledTimes(1);
+      expect(liveHeaderSpy).not.toHaveBeenCalled();
+    } finally {
+      server.client.disconnect();
+    }
   });
 });

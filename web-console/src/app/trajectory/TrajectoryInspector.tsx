@@ -616,6 +616,7 @@ export interface TrajectoryInspectorProps {
   offline?: boolean | undefined;
   contentCache?: TraceImmutableCache | undefined;
   conversationId?: string | undefined;
+  activationId?: string | null | undefined;
   /** Request the heavy detail of this record; the owner fences the reply. */
   onLoadDetail: (id: string) => void;
   /** Force-invalidate stale headers/cuts and reload this record's detail. */
@@ -646,7 +647,7 @@ export interface TrajectoryInspectorProps {
  * @param props - the selected item, its fetched detail and navigation.
  * @returns the details panel contents.
  */
-export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailReader,item, partial, firstOutput, liveToolResult, facet, onFacet, detail, loading,stale,error,errorKind,offline,contentCache,conversationId,onLoadDetail,onRetryDetail,onLoadEarlier, onClose, location, records, executions, requestNumbers, completeHistory, onOpen, onOpenWorkflowCanvas, messageHistory, turnLabel, onFocusTurn }: TrajectoryInspectorProps) {
+export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailReader,item, partial, firstOutput, liveToolResult, facet, onFacet, detail, loading,stale,error,errorKind,offline,contentCache,conversationId,activationId,onLoadDetail,onRetryDetail,onLoadEarlier, onClose, location, records, executions, requestNumbers, completeHistory, onOpen, onOpenWorkflowCanvas, messageHistory, turnLabel, onFocusTurn }: TrajectoryInspectorProps) {
   const tx = useTranslation();
   const inspection=detailPage?traceInspectionHead(detailPage,originalTraceId(item.record.id)):undefined;
   const messagesHead=inspection?.content.type==='messages'?inspection.content.page:undefined;
@@ -674,7 +675,7 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
   const previous=!isComposedTraceId(record.id)&&predecessor?.availability==='available'?records.find(row=>row.request&&(predecessor.request_id!=null?row.request.request_id===predecessor.request_id:predecessor.request_id_source!=null&&row.request.request_id_source!=null&&traceFieldKey(predecessor.request_id_source)===traceFieldKey(row.request.request_id_source))):undefined;
   const previousSequence=previous&&!isComposedTraceId(previous.id)&&/^trace:(0|[1-9][0-9]*)$/.exec(previous.id)?.[1];
   const previousDomain=previousSequence?`trace.records.${previousSequence}.detail.request.effective_system_prompt`:undefined;
-  const native = useTraceContent(detailPage, detailReader, inspection, item, active, previousDomain, contentCache, conversationId);
+  const native = useTraceContent(detailPage, detailReader, inspection, item, active, previousDomain, contentCache, conversationId, activationId);
   const resolved = native?.content;
   // Grouped inputs use their own canonical positions inside the inspector.
   const adoptedVersions = messageHistory && item.type === 'RecordRow' && record.kind === 'user'
