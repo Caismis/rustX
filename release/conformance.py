@@ -104,6 +104,7 @@ CLIENT_CASES = (
     "either_one_way_control_failure_recovers_the_same_authenticated_instance",
 )
 LINUX_CASES = (
+    "code_mode_permissions::contracts::eight_parked_questions_release_workers_before_answer_or_cancellation",
     "installed_code_mode::cancellation_reaps_the_installed_worker_before_turn_settlement",
     "local_client_setup_failure_settles_before_retrying_the_same_session",
     "local_restart_requires_namespace_settlement_after_server_sigkill",

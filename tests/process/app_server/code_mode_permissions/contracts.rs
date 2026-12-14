@@ -618,3 +618,61 @@ async fn parked_agent_wait_recovers_the_captured_activation() {
         }).await;
     }
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn eight_parked_questions_release_workers_before_answer_or_cancellation() {
+    bounded(async {
+        let mut parked = Vec::new();
+        for _ in 0..8 {
+            let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Question).await;
+            let code = r"
+                return await tools.ask_user_question({questions:[{id:'note',question:'Notes?'}]});
+            ";
+            let turn = run.begin("Ask", [script("park", code, None)]).await;
+            let ServerMessage::Request(request) = run.peer.callback().await else {
+                panic!("missing question")
+            };
+            wait_for_park(&run, 1).await;
+            parked.push((run, turn, request.id));
+        }
+        for (run, _, _) in &parked {
+            let pid = run.server.id().unwrap();
+            let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+            eprintln!(
+                "parked server {}",
+                status.lines().find(|s| s.starts_with("VmRSS:")).unwrap()
+            );
+            assert!(
+                !super::super::installed_code_mode::descendants(pid)
+                    .iter()
+                    .any(|(_, path)| path.ends_with("rustx-code-mode-worker"))
+            );
+            assert_eq!(run.provider.request_bodies().len(), 1);
+        }
+        for (i, (mut run, turn, id)) in parked.into_iter().enumerate() {
+            let start = std::time::Instant::now();
+            if i % 2 == 0 {
+                run.peer
+                    .rpc(Method::TurnCancel {
+                        target: run.target.clone(),
+                        turn_id: turn.id.clone(),
+                    })
+                    .await;
+                assert_eq!(run.settle(turn, true).await.len(), 1);
+                eprintln!("cancel us {}", start.elapsed().as_micros());
+            } else {
+                run.peer.reply(json!({"jsonrpc":"2.0","id":id,"result":{
+                    "type":"questionnaire","response":{"type":"submitted","value":{"answers":[
+                        {"question_index":0,"answer":{"type":"text","value":{"value":"Ship it"}}}
+                    ]}}
+                }})).await;
+                assert!(run.finish(turn, "park", 2).await.contains("Ship it"));
+                eprintln!("answer us {}", start.elapsed().as_micros());
+            }
+            run.shutdown().await;
+        }
+    })
+    .await;
+}

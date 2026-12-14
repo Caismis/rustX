@@ -116,3 +116,28 @@ and retain the harness output.
 RUSTX_REQUIRE_PROVIDER_EMULATOR=1 cargo test --locked --all-features --test process \
   parked_question_recovers_twice_without_repeating_a_write -- --ignored --nocapture
 ```
+
+### Eight simultaneous questionnaires on Linux
+
+Run the previous installed-layout command with the filter
+`eight_parked_questions_release_workers_before_answer_or_cancellation`.
+Three test-profile repetitions on the same machine each started eight
+independent App Servers using the code from `0e0505db5`. Each submitted
+one real questionnaire and waited for a committed park and worker exit
+before starting the next. Once all eight were pending, the harness sampled
+each server's Linux `/proc/<pid>/status` and enumerated its descendants.
+It then alternated cancellation and submission, one session at a time.
+
+| Measurement | Median | Range |
+| --- | ---: | ---: |
+| Code Mode worker descendants per parked server (24) | 0 | 0–0 |
+| App Server VmRSS in KiB (24) | 219,652 | 217,020–221,572 |
+| Cancel request through settled checkpoint (12) | 109 ms | 97–126 ms |
+| Answer through settled checkpoint (12) | 310 ms | 295–374 ms |
+
+Every cancelled session had one provider request, every answered session
+had two and returned the submitted value. No interaction remained pending.
+The RSS samples include the debug host and shared mappings, exclude other
+processes and cannot estimate incremental memory per wait within one server.
+The timers include client round trips and checkpoint reads. Main lacks a
+durable park transition. These observations impose no latency threshold.
