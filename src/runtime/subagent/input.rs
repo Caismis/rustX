@@ -130,7 +130,7 @@ impl WireText {
         };
         let staged = ArtifactStore::new(child.conversation_id().clone(), root.join("delegation"))
             .map_err(|e| e.to_string())?;
-        if source.bytes <= CONTEXT_INLINE_BYTES as u64 {
+        if source.bytes <= inline as u64 {
             let mut body = Vec::new();
             source
                 .copy_verified(&staged, &mut body, || cancel.is_cancelled())
@@ -364,7 +364,7 @@ mod tests {
                 .starts_with("Context supplied by the delegating agent:\n")
         );
         check_pages(&child, &first.text, &context);
-        assert_eq!(last.text, task);
+        check_pages(&child, &last.text, &task);
     }
 
     fn check_pages(store: &ArtifactStore, message: &str, expected: &str) {
