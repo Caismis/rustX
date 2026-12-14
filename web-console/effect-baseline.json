@@ -328,12 +328,6 @@
         "hash": "a19c9549dfc4"
       }
     ],
-    "src/app/agent/tool-source.ts": [
-      {
-        "owner": "useToolInput",
-        "hash": "a81cdb7a0a2f"
-      }
-    ],
     "src/app/agent/useCompactionHistory.ts": [
       {
         "owner": "useCompactionHistory",

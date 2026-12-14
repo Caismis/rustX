@@ -728,6 +728,7 @@
         "../../../../protocol/app-server/attempt-identity",
         "../../../../protocol/app-server/content-cache",
         "../../../../protocol/app-server/v91",
+        "../../client/content-text",
         "../../client/transcript",
         "../../locale/react",
         "../../presentation/primitives/StateDot",
@@ -737,9 +738,10 @@
         "../commands/native",
         "../conversation-preferences",
         "./ObservationSource",
-        "./SourceContent",
+        "./OriginalViewer",
         "./UsageStats",
         "./turnTailCss",
+        "@/components/ui/drawer",
         "react"
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
@@ -749,7 +751,7 @@
         "Cordis/plugin slots"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "dd23a2813f494a15b297a0ac38319ed6cd941051e1b3783c60a559d56e61dffd"
+      "local_sha256": "0087204cc55c80e2fe44e22681f8990a0d98abe3903ebdb7c89416534be521b7"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/StatsPills.tsx",

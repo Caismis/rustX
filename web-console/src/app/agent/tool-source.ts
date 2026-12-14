@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useReadSnapshot } from '../useReadSnapshot';
+import { useRef, useState } from 'react';
 import type { CanonicalContentLocator, CheckpointPage, ContentBinding, ForegroundToolExecution, ToolResultContent } from '../../../../protocol/app-server/v91';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
 import { canonicalLocatorKey, checkpointReadCutKey, entryReadCut, sameEntryReadCut } from '../../../../protocol/app-server/content-identity';
-import { readContentText } from '../../client/content-text';
+import { PagedOriginal, readContentText } from '../../client/content-text';
 import { codeModeDomain } from '../../../../protocol/app-server/code-mode';
 import type { TraceFieldReader } from '../../client/trace';
-import { readTraceBlocks } from '../../client/trace-content';
+import { CollectionView, readTraceBlocks } from '../../client/trace-content';
 import { childHistoryReadCut, observationSourceIdentity, useContentSource, useObservationSource } from './ObservationSource';
 
 type Source = NonNullable<ReturnType<typeof useObservationSource>>;
@@ -50,13 +51,13 @@ export function codeModeReader(source: Source, tool: ForegroundToolExecution) {
       ? (await fixed.client.request({ method: 'session/historyContentRead', params: { ...params, cut: entryReadCut(history) } }, 'content_chunk', undefined, current)).chunk
       : (await fixed.client.request({ method: 'session/traceContentRead', params: { ...params, cut } }, 'content_chunk', undefined, current)).chunk;
   };
-  const occurrence = async (open: boolean, current: () => boolean) => {
+  const occurrence = async (open: boolean, current: () => boolean, view: CollectionView) => {
     const { tool: original, page } = await readToolOccurrence(fixed, tool.occurrence.locator, tool.block_index, current, frozen);
     if (!open || !original.committed_result_deferred || !original.committed_result) return original;
     // The single-occurrence page names the committed result's own block collection.
     const blocks = await readTraceBlocks({ value, content,
       page: (_cut, domain, offset, owns) => readMessageObservation(fixed, domain, offset, 32, owns, frozen),
-    }, page.read_cut, page.collections ?? [], current);
+    }, page.read_cut, page.collections ?? [], current, undefined, undefined, view);
     if (!blocks) return original;
     const result = blocks.map((block): ToolResultContent => {
       if (block.type === 'text') return { type: 'text', text: block.text.text };
@@ -100,13 +101,10 @@ export function useToolInput(tool: ForegroundToolExecution, { initiallyExpanded 
   const latest = useRef({ identity, source }); latest.current = { identity, source };
   const [requestedManually, request] = useState(initiallyExpanded), [retry, setRetry] = useState(0);
   const requested = automaticallyExpanded || requestedManually;
-  const [state, setState] = useState<{ identity: string; arguments: string; error?: string }>();
-  const loaded = state?.identity === identity ? state : undefined;
   const deferred = tool.assembly_complete && tool.state.arguments === '', active = !!source?.owned();
-  useEffect(() => {
-    if (!requested || !deferred || !source || !active || loaded && !loaded.error) return;
-    let mounted = true;
-    const current = () => mounted && latest.current.identity === identity && !!latest.current.source?.owned();
+  const loaded = useReadSnapshot<{ arguments: string; original?: PagedOriginal; error?: string }>((signal, publish, previous) => {
+    if (!source || previous && !previous.error) return;
+    const current = () => !signal.aborted && latest.current.identity === identity && !!latest.current.source?.owned();
     const cache = new ContentCache((ref, offset, _max, owned) => read(ref, offset, owned));
     void (async () => {
       const original = await readToolOccurrence(source, tool.occurrence.locator, tool.block_index, current);
@@ -116,11 +114,11 @@ export function useToolInput(tool: ForegroundToolExecution, { initiallyExpanded 
         if (!binding) throw Error('Original Tool arguments are unavailable.');
         args = await readContentText(cache, binding.content_ref, current);
       }
-      if (current()) setState({ identity, arguments: args });
-    })().catch(error => { if (current()) setState({ identity, arguments: '', error: String(error) }); });
-    return () => { mounted = false; cache.clear(); };
-  }, [identity, requested, deferred, retry, read, source?.client, active]);
-  return { tool: loaded && !loaded.error ? { ...tool, state: { ...tool.state, arguments: loaded.arguments } } : tool,
+      if (current()) publish({ arguments: args });
+    })().catch(error => { if (current()) publish({ arguments: '', ...(error instanceof PagedOriginal ? { original: error } : { error: String(error) }) }); });
+  }, [identity, retry, read, source?.client], requested && deferred && active);
+  return { original: loaded?.original, owned: () => latest.current.identity === identity && !!latest.current.source?.owned(),
+    tool: loaded && !loaded.error ? { ...tool, state: { ...tool.state, arguments: loaded.arguments } } : tool,
     pending: requested && deferred && active && !loaded, error: loaded?.error ?? (requested && deferred && !active ? 'Tool source is unavailable.' : undefined),
-    expand: () => request(true), retry: () => { setState(undefined); setRetry(value => value + 1); } };
+    expand: () => request(true), retry: () => setRetry(value => value + 1) };
 }
