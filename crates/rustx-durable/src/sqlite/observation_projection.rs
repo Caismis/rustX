@@ -22,9 +22,9 @@ fn witness(fingerprint: &str, activation: &str, bytes: &[u8]) -> String {
     digest.update(bytes);
     format!("{:x}", digest.finalize())
 }
-fn summary(candidate: &CheckpointCandidate) -> Option<&str> {
+fn summary(item: &rustx_types::context::checkpoint::CheckpointItem) -> Option<&str> {
     use rustx_types::context::checkpoint::CheckpointMessage;
-    candidate.items.iter().find_map(|item| match &item.message {
+    match &item.message {
         CheckpointMessage::Derived(derived)
             if derived
                 .transformations
@@ -43,7 +43,7 @@ fn summary(candidate: &CheckpointCandidate) -> Option<&str> {
             }
         }
         _ => None,
-    })
+    }
 }
 fn view(
     connection: &Connection,
@@ -51,18 +51,18 @@ fn view(
     activation: &ProjectionActivation,
 ) -> Result<RuntimeClientProjectionHeadView, ConversationStoreError> {
     use rustx_types::context::checkpoint::CheckpointMessage;
-    let original_items = u32::try_from(
-        candidate
-            .items
-            .iter()
-            .filter(|item| matches!(item.message, CheckpointMessage::Original(_)))
-            .count(),
-    )
-    .map_err(|_| storage("projection display count overflow"))?;
     let total = u32::try_from(candidate.items.len())
         .map_err(|_| storage("projection display count overflow"))?;
-    let summary_preview =
-        summary(candidate).map(|text| crate::observation::trace::TraceText::bounded(text, 512));
+    let mut original_items = 0;
+    let mut summary_preview = None;
+    for item in candidate.items.iter() {
+        let item = item?;
+        original_items += u32::from(matches!(item.message, CheckpointMessage::Original(_)));
+        if summary_preview.is_none() {
+            summary_preview =
+                summary(&item).map(|text| crate::observation::trace::TraceText::bounded(text, 512));
+        }
+    }
     // Local activation observes pending inputs and terminal controls as well as
     // canonical messages. An inherited activation instead
     // uses the destination's translated canonical prefix, never the source's T.
@@ -124,9 +124,15 @@ pub fn index_activation(
             native.ok_or_else(|| storage("projection activation integrity unavailable"))?;
         let integrity = witness(fingerprint, &native, &bytes);
         let json = std::str::from_utf8(&bytes).expect("serialized JSON is UTF-8");
-        let detail = summary(candidate)
-            .filter(|text| text.len() > 512)
-            .map(crate::observation::trace::TraceText::detail);
+        let mut detail = None;
+        for item in candidate.items.iter() {
+            if let Some(text) = summary(item?.as_ref()) {
+                if text.len() > 512 {
+                    detail = Some(crate::observation::trace::TraceText::detail(text));
+                }
+                break;
+            }
+        }
         let encoded = serde_json::to_string(&detail).map_err(|e| storage(e.to_string()))?;
         let seal = witness(fingerprint, &native, encoded.as_bytes());
         transaction.execute("UPDATE entries SET record=json_set(record,'$.summary_detail',?4,'$.summary_detail_witness',?5,'$.observation_header',json(?1),'$.observation_header_witness',?2) WHERE conversation_id=rustx_conversation_row() AND position=(SELECT position FROM checkpoint_heads WHERE activation=?3)",params![json,integrity,activation.activation.0,encoded,seal]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;

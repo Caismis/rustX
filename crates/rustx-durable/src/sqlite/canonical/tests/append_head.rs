@@ -457,7 +457,9 @@ fn append_certificate_preserves_checkpoint_original_dependencies() {
         ),
         call_sources: vec![],
         result_call: None,
-    }];
+    }]
+    .try_into()
+    .unwrap();
     store
         .commit_projection(checkpoint_commit_fixture(&store, candidate, None))
         .unwrap();

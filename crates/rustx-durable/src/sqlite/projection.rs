@@ -1019,14 +1019,15 @@ fn validate_summary_metadata(
     };
     let mut parent_ids = std::collections::BTreeSet::new();
     let limits = ResourceLimits::default();
-    for item in &value.items {
+    for item in value.items.iter() {
+        let item = item?;
         if let CheckpointMessage::Derived(derived) = &item.message
             && derived
                 .transformations
                 .contains(&rustx_types::model::projected::SemanticTransformation::Summary)
         {
             for source in &derived.sources {
-                original_sources.insert(source.message_id.clone(), source);
+                original_sources.insert(source.message_id.clone(), source.clone());
             }
             for source in &derived.checkpoint_sources {
                 if !parent_ids.insert(source.checkpoint_id.clone()) {
@@ -1046,11 +1047,11 @@ fn validate_summary_metadata(
             connection,
             scope,
             &value.read_cut,
-            source,
+            &source,
             true,
             limits,
         )?;
-        if dependency.reference != *source {
+        if dependency.reference != source {
             return Err(invalid("changed metadata source"));
         }
         let message = dependency
@@ -1785,8 +1786,9 @@ pub fn validate_current_dependencies(
     value: &CheckpointCandidate,
 ) -> Result<(), ConversationStoreError> {
     crate::sqlite::auxiliary_lineage::validate_installed_reference(connection, scope, value)?;
-    for item in &value.items {
-        validate_item_dependencies(connection, scope, value, item)?;
+    for item in value.items.iter() {
+        let item = item?;
+        validate_item_dependencies(connection, scope, value, &item)?;
     }
     Ok(())
 }

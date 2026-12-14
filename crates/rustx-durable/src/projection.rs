@@ -223,8 +223,13 @@ impl HistoricalModelInput {
                 "compaction checkpoint content differs from the captured history".into(),
             ));
         }
-        let items = checkpoint.map_or(&[][..], |p| p.candidate.items.as_slice());
-        if items.len() > self.input_manifest.len()
+        let count = checkpoint.map_or(0, |p| p.candidate.items.len());
+        let items = || {
+            checkpoint
+                .into_iter()
+                .flat_map(|p| p.candidate.items.iter())
+        };
+        if count > self.input_manifest.len()
             || self.input_manifest.len() != self.messages.len()
             || offset > self.input_manifest.len()
         {
@@ -232,7 +237,8 @@ impl HistoricalModelInput {
                 "compaction items exceed the selected input".into(),
             ));
         }
-        for (item, frozen) in items.iter().zip(self.input_manifest.iter()) {
+        for (item, frozen) in items().zip(self.input_manifest.iter()) {
+            let item = item?;
             let same = match (&item.message, frozen) {
                 (CheckpointMessage::Original(source), FrozenModelInput::Original(reference)) => {
                     source == reference
@@ -251,7 +257,7 @@ impl HistoricalModelInput {
         let tail = self
             .input_manifest
             .iter()
-            .skip(items.len().max(offset))
+            .skip(count.max(offset))
             .map(|frozen| {
                 let FrozenModelInput::Original(reference) = frozen else {
                     return Err(crate::ConversationStoreError::InvalidReference(
@@ -264,10 +270,9 @@ impl HistoricalModelInput {
                     result_call: None,
                 }))
             });
-        Ok(items
-            .iter()
+        Ok(items()
             .skip(offset)
-            .map(|item| Ok(Cow::Borrowed(item)))
+            .map(|item| item.map_err(Into::into))
             .chain(tail))
     }
 }

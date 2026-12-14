@@ -93,7 +93,7 @@ impl<'de> Visitor<'de> for Candidate<'_> {
             expected_head,
             read_cut,
             base_frontier,
-            items: Vec::new(),
+            items: rustx_types::context::checkpoint::CheckpointItems::default(),
             prefix_coverage: None,
             summary_metadata: None,
             summary_generation: None,

@@ -417,7 +417,9 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
                         }),
                     }
                 })
-                .collect();
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
             store
                 .commit_projection(
                     crate::durable::sqlite::test_support::checkpoint_commit_fixture(

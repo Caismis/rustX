@@ -1180,7 +1180,7 @@ pub fn checkpoint_fixture(
         expected_head: history.cut.checkpoint_id,
         read_cut: store.compaction_resource_cut().unwrap(),
         base_frontier: history.cut.ledger,
-        items,
+        items: items.try_into().unwrap(),
         summary_metadata: Some(metadata),
         summary_generation: None,
     }

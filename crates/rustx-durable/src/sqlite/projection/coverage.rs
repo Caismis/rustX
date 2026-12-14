@@ -37,7 +37,10 @@ fn validate_native_shape(checkpoint: &ProjectionCheckpoint) -> Result<(), Conver
     let items = &checkpoint.candidate.items;
     if checkpoint.candidate.prefix_coverage.is_some()
         && (items.first().is_none_or(|item| !is_summary(item))
-            || items.iter().skip(1).any(is_summary))
+            || items
+                .iter()
+                .skip(1)
+                .any(|item| item.map_or(true, |item| is_summary(&item))))
     {
         return Err(invalid(
             "native coverage checkpoint has invalid Summary shape",
@@ -173,6 +176,7 @@ fn validate_current_suffix(
         ));
     }
     for (actual, existing) in candidate.items.iter().skip(1).zip(current_items) {
+        let actual = actual?;
         let mut expected = existing?;
         if expected.result_call.is_some() {
             let call = expected
@@ -191,7 +195,7 @@ fn validate_current_suffix(
                 .and_then(|index| index.checked_add(1))
                 .ok_or_else(|| invalid("retained Tool result crosses coverage boundary"))?;
         }
-        if actual != expected.as_ref() || is_summary(actual) {
+        if actual != expected || is_summary(&actual) {
             return Err(invalid(
                 "native coverage retained suffix differs from current history",
             ));

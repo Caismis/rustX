@@ -292,7 +292,9 @@ mod tests {
                 )),
                 call_sources: Vec::new(),
                 result_call: None,
-            }],
+            }]
+            .try_into()
+            .unwrap(),
             prefix_coverage: None,
             summary_metadata: None,
             summary_generation: None,

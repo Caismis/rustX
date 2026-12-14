@@ -96,11 +96,14 @@ pub(super) fn message(message: &crate::message::types::MessageBlock) -> Value {
 
 /// Export inspection bytes and scoped provenance without claiming exact native replay.
 /// No destination execution or canonical identities are invented for Derived messages.
-pub(super) fn checkpoint(checkpoint: &crate::durable::projection::ProjectionCheckpoint) -> Value {
+pub(super) fn checkpoint(
+    checkpoint: &crate::durable::projection::ProjectionCheckpoint,
+) -> std::io::Result<Value> {
     use crate::context::checkpoint::CheckpointMessage;
     use crate::message::types::AssistantContentBlock;
     use crate::model::projected::ProjectedMessage;
     let items=checkpoint.candidate.items.iter().map(|item| {
+        let item = item.map_err(std::io::Error::other)?;
         let message=match &item.message {
             CheckpointMessage::Original(reference)=>json!({"type":"original","reference":reference}),
             CheckpointMessage::Derived(derived)=>{
@@ -114,13 +117,15 @@ pub(super) fn checkpoint(checkpoint: &crate::durable::projection::ProjectionChec
                 json!({"type":"derived","body":body,"sources":derived.sources,"checkpoint_sources":derived.checkpoint_sources,"transformations":derived.transformations})
             }
         };
-        json!({"message":message,"call_sources":item.call_sources,"result_call":item.result_call})
-    }).collect::<Vec<_>>();
-    json!({"exact_reconstruction":false,"missing_input_components":["provider_native_replay_state"],
+        Ok(json!({"message":message,"call_sources":item.call_sources,"result_call":item.result_call}))
+    }).collect::<std::io::Result<Vec<_>>>()?;
+    Ok(
+        json!({"exact_reconstruction":false,"missing_input_components":["provider_native_replay_state"],
         "checkpoint_id":checkpoint.candidate.checkpoint_id,"candidate_fingerprint":checkpoint.fingerprint,
         "expected_head":checkpoint.candidate.expected_head,"read_cut":checkpoint.candidate.read_cut,
         "base_frontier":checkpoint.candidate.base_frontier,"items":items,
         "summary_metadata":checkpoint.candidate.summary_metadata,
         "summary_generation":checkpoint.candidate.summary_generation,
-        "activation":checkpoint.activation,"occupancy":checkpoint.occupancy})
+        "activation":checkpoint.activation,"occupancy":checkpoint.occupancy}),
+    )
 }

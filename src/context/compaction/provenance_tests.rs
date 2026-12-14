@@ -78,7 +78,7 @@ fn candidate(items: Vec<CheckpointItem>) -> CheckpointCandidate {
         },
         base_frontier: LedgerFrontier(2048),
         prefix_coverage: None,
-        items,
+        items: items.try_into().unwrap(),
         summary_metadata: None,
         summary_generation: None,
     }

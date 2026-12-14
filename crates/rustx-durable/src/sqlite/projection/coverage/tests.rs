@@ -79,7 +79,7 @@ fn candidate(store: &SqliteConversationStore, record: &PrefixCoverage) -> Checkp
         expected_head: None,
         base_frontier: cut.ledger,
         read_cut: cut,
-        items,
+        items: items.try_into().unwrap(),
         prefix_coverage: Some(record.clone()),
         summary_metadata: None,
         summary_generation: None,
@@ -148,7 +148,9 @@ fn coverage_replays_a_spilled_prefix_at_its_frozen_cut_and_keeps_the_new_tail() 
     )
     .unwrap();
     let mut missing = candidate;
-    missing.items.pop();
+    missing.items.edit_fixture(|items| {
+        items.pop();
+    });
     assert!(
         validate_current_suffix(
             &connection,
@@ -175,7 +177,7 @@ fn summary_proof_authenticates_the_last_byte_beyond_the_old_encoding_limits() {
     let record = record(&store, 1);
     let history = store.projected_history().unwrap();
     let mut value = candidate(&store, &record);
-    let CheckpointMessage::Derived(summary) = &mut value.items[0].message else {
+    let CheckpointMessage::Derived(summary) = &mut value.items.first_mut().unwrap().message else {
         unreachable!()
     };
     let ProjectedMessage::User { content, .. } = &mut summary.message else {
@@ -241,7 +243,7 @@ fn summary_proof_authenticates_the_last_byte_beyond_the_old_encoding_limits() {
     let owner = store.projection_head().unwrap().unwrap();
     assert_eq!(
         reopened.checkpoint_items(Some(&owner)).unwrap(),
-        owner.candidate.items
+        owner.candidate.items.fixture_items()
     );
     let mut forged = reopened;
     let mut changed = forged.messages[0].clone();
@@ -277,7 +279,7 @@ fn large_summary_proof_survives_cold_selection_and_primary_request_replay() {
     drop(messages);
     let record = record(&store, count);
     let value = candidate(&store, &record);
-    let CheckpointMessage::Derived(summary) = &value.items[0].message else {
+    let CheckpointMessage::Derived(summary) = &value.items.first().unwrap().message else {
         unreachable!()
     };
     let mut size = rustx_types::model::projected::DigestWriter::default();
@@ -352,7 +354,9 @@ fn installation_retains_every_current_suffix_occurrence_once() {
     )
     .unwrap();
     let mut missing = candidate.clone();
-    missing.items.pop();
+    missing.items.edit_fixture(|items| {
+        items.pop();
+    });
     assert!(
         validate_current_suffix(
             &connection,
@@ -365,7 +369,7 @@ fn installation_retains_every_current_suffix_occurrence_once() {
         .is_err()
     );
     let mut reordered = candidate.clone();
-    reordered.items.swap(1, 2);
+    reordered.items.edit_fixture(|items| items.swap(1, 2));
     assert!(
         validate_current_suffix(
             &connection,
@@ -378,7 +382,9 @@ fn installation_retains_every_current_suffix_occurrence_once() {
         .is_err()
     );
     let mut duplicated = candidate;
-    duplicated.items[1] = duplicated.items[2].clone();
+    duplicated
+        .items
+        .edit_fixture(|items| items[1] = items[2].clone());
     assert!(
         validate_current_suffix(
             &connection,

@@ -551,18 +551,22 @@ fn inherited_occupancy_absence_and_selected_projection_are_authoritative() {
                 Some(rustx_types::runtime::identity::LineageInstallationId::new(
                     "installation:occupancy",
                 ));
-            for item in &mut checkpoint.candidate.items {
-                match &mut item.message {
-                    rustx_types::context::checkpoint::CheckpointMessage::Original(reference) => {
-                        reference.conversation_id = destination.conversation_id().clone();
-                    }
-                    rustx_types::context::checkpoint::CheckpointMessage::Derived(derived) => {
-                        for reference in &mut derived.sources {
+            checkpoint.candidate.items.edit_fixture(|items| {
+                for item in items {
+                    match &mut item.message {
+                        rustx_types::context::checkpoint::CheckpointMessage::Original(
+                            reference,
+                        ) => {
                             reference.conversation_id = destination.conversation_id().clone();
+                        }
+                        rustx_types::context::checkpoint::CheckpointMessage::Derived(derived) => {
+                            for reference in &mut derived.sources {
+                                reference.conversation_id = destination.conversation_id().clone();
+                            }
                         }
                     }
                 }
-            }
+            });
             checkpoint.fingerprint = checkpoint.candidate.fingerprint();
         }
         let seed = seed

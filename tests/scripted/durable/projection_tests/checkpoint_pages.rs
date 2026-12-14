@@ -163,7 +163,7 @@ fn large_checkpoint_reopens_with_exact_occurrences_and_a_bounded_trace_prefix() 
     assert_eq!(history.messages.len(), 8194);
     assert_eq!(
         history.checkpoint_items(Some(&receipt.checkpoint)).unwrap(),
-        receipt.checkpoint.candidate.items
+        receipt.checkpoint.candidate.items.fixture_items()
     );
     let mut wrong = receipt.checkpoint.clone();
     wrong.activation.checkpoint_id = CheckpointId::new("different");
@@ -182,7 +182,7 @@ fn large_checkpoint_reopens_with_exact_occurrences_and_a_bounded_trace_prefix() 
 
     // Retire the entire reopened selection. Its repeated occurrences belong in
     // the capture digest, even though they share one canonical provenance ID.
-    let CheckpointMessage::Derived(body) = &mut child.items[0].message else {
+    let CheckpointMessage::Derived(body) = &mut child.items.first_mut().unwrap().message else {
         unreachable!()
     };
     let ProjectedMessage::User { kind, .. } = &mut body.message else {
@@ -311,10 +311,12 @@ fn repeated_checkpoint_sources_must_agree_on_the_complete_digest() {
     let item = parent_item(&store, &parent);
     let mut child = candidate(&store, "child", vec![item.clone(), item]);
     validate_current_dependencies(&store.lock().unwrap(), store.conversation_id(), &child).unwrap();
-    let CheckpointMessage::Derived(body) = &mut child.items[1].message else {
-        unreachable!()
-    };
-    body.checkpoint_sources[0].content_digest = "0".repeat(64);
+    child.items.edit_fixture(|items| {
+        let CheckpointMessage::Derived(body) = &mut items[1].message else {
+            unreachable!()
+        };
+        body.checkpoint_sources[0].content_digest = "0".repeat(64);
+    });
     assert!(
         validate_current_dependencies(&store.lock().unwrap(), store.conversation_id(), &child)
             .is_err()

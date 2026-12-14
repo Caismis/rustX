@@ -1227,7 +1227,9 @@ mod tests {
                         )),
                         call_sources: vec![],
                         result_call: None,
-                    }],
+                    }]
+                    .try_into()
+                    .unwrap(),
                     summary_metadata: None,
                     summary_generation: None,
                 },

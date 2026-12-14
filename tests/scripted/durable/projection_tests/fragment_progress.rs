@@ -44,7 +44,8 @@ fn commit_coverage(
         None,
     )
     .unwrap();
-    let CheckpointMessage::Derived(body) = &mut checkpoint.items[0].message else {
+    let CheckpointMessage::Derived(body) = &mut checkpoint.items.first_mut().unwrap().message
+    else {
         panic!()
     };
     let ProjectedMessage::User { kind, .. } = &mut body.message else {

@@ -373,7 +373,7 @@ async fn final_fit_reprices_a_longer_but_cheaper_reduction() {
     assert_eq!(summarizer.requests().len(), 2);
     let checkpoint = store.projection_head().unwrap().unwrap();
     let rustx::context::checkpoint::CheckpointMessage::Derived(summary) =
-        &checkpoint.candidate.items[0].message
+        &checkpoint.candidate.items.first().unwrap().message
     else {
         panic!("derived Summary")
     };

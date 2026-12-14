@@ -101,7 +101,7 @@ fn assert_primary(body: &str) {
 
 fn assert_manifest(store: &SqliteConversationStore, retired: &[MessageBlock]) {
     let head = store.projection_head().unwrap().unwrap();
-    let CheckpointMessage::Derived(summary) = &head.candidate.items[0].message else {
+    let CheckpointMessage::Derived(summary) = &head.candidate.items.first().unwrap().message else {
         panic!("expected the checkpoint to begin with the summary");
     };
     assert!(

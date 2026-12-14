@@ -297,7 +297,13 @@ impl GeneratedCompaction {
     }
 
     pub(crate) fn generated_summary(&self) -> &DerivedModelMessage {
-        match &self.captured_candidate.items[0].message {
+        match &self
+            .captured_candidate
+            .items
+            .first()
+            .expect("generated summary")
+            .message
+        {
             CheckpointMessage::Derived(summary) => summary,
             CheckpointMessage::Original(_) => unreachable!("generated Summary is Derived"),
         }
@@ -954,11 +960,14 @@ pub(crate) async fn generate_compaction(
     };
     let checkpoint_id =
         crate::runtime::identity::CheckpointId::new(uuid::Uuid::now_v7().to_string());
-    let mut items = vec![CheckpointItem {
-        message: CheckpointMessage::Derived(Box::new(derived)),
-        call_sources: Vec::new(),
-        result_call: None,
-    }];
+    let mut items = crate::context::checkpoint::CheckpointItems::default();
+    items
+        .push(CheckpointItem {
+            message: CheckpointMessage::Derived(Box::new(derived)),
+            call_sources: Vec::new(),
+            result_call: None,
+        })
+        .map_err(|e| CompactionExecutionError::Durable(e.to_string()))?;
     for occurrence in history.retained_items(retired_count) {
         let mut item = occurrence.map_err(resource_failure)?;
         if let Some(call) = &mut item.result_call {
@@ -974,7 +983,9 @@ pub(crate) async fn generate_compaction(
                     CompactionExecutionError::Durable("retained result crosses retired call".into())
                 })?;
         }
-        items.push(item);
+        items
+            .push(item)
+            .map_err(|e| CompactionExecutionError::Durable(e.to_string()))?;
     }
     let mut candidate = CheckpointCandidate {
         checkpoint_id,
@@ -987,7 +998,12 @@ pub(crate) async fn generate_compaction(
         summary_generation: None,
     };
     let (after_projection, after) = loop {
-        let CheckpointMessage::Derived(derived) = &mut candidate.items[0].message else {
+        let CheckpointMessage::Derived(derived) = &mut candidate
+            .items
+            .first_mut()
+            .expect("generated summary")
+            .message
+        else {
             unreachable!("generated Summary is Derived")
         };
         let ProjectedMessage::User { content, .. } = &mut derived.message else {

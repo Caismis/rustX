@@ -433,7 +433,7 @@ fn candidate(
             .map(|p| p.candidate.checkpoint_id),
         base_frontier: cut.ledger,
         read_cut: cut,
-        items,
+        items: items.try_into().unwrap(),
         summary_metadata: None,
         summary_generation: None,
     }
@@ -542,7 +542,7 @@ fn operation_receipts_are_idempotent_conflicting_and_never_rewind_a_newer_head()
     );
     assert_eq!(store.projection_head().unwrap().unwrap(), second.checkpoint);
     let mut conflicting = first;
-    conflicting.candidate.items = vec![summary("changed candidate")];
+    conflicting.candidate.items = vec![summary("changed candidate")].try_into().unwrap();
     assert!(
         store
             .commit_projection(conflicting)
@@ -998,7 +998,7 @@ fn dependency_free_checkpoint_rejects_every_future_resource_cut_atomically() {
         let store = store();
         store.initialize(&[message(1)]).unwrap();
         let mut value = candidate(&store, "P-invalid", vec![summary("detached")]);
-        let CheckpointMessage::Derived(body) = &mut value.items[0].message else {
+        let CheckpointMessage::Derived(body) = &mut value.items.first_mut().unwrap().message else {
             unreachable!()
         };
         body.sources.clear();
@@ -1554,7 +1554,7 @@ fn source_free_historical_derived_is_rejected_without_any_durable_mutation() {
         let before_counts = counts();
         let before = store.compaction_resource_cut().unwrap();
         let mut value = candidate(&store, "invalid", vec![item]);
-        let CheckpointMessage::Derived(body) = &mut value.items[0].message else {
+        let CheckpointMessage::Derived(body) = &mut value.items.first_mut().unwrap().message else {
             unreachable!()
         };
         body.sources.clear();
@@ -1591,7 +1591,7 @@ fn parent_only_and_combined_immutable_provenance_commit_and_recover_receipts() {
     let first = store.commit_projection(first_input.clone()).unwrap();
     for (id, canonical) in [("parent-only", false), ("combined", true)] {
         let mut next = candidate(&store, id, vec![summary(id)]);
-        let CheckpointMessage::Derived(body) = &mut next.items[0].message else {
+        let CheckpointMessage::Derived(body) = &mut next.items.first_mut().unwrap().message else {
             unreachable!()
         };
         if !canonical {
@@ -1648,7 +1648,7 @@ fn invalid_immutable_derived_provenance_rolls_back_every_durable_authority() {
         } else {
             value = candidate(&store, "child", vec![summary("child")]);
         }
-        let CheckpointMessage::Derived(body) = &mut value.items[0].message else {
+        let CheckpointMessage::Derived(body) = &mut value.items.first_mut().unwrap().message else {
             unreachable!()
         };
         if kind.ends_with("parent") {
@@ -2587,7 +2587,7 @@ fn receipt_and_parent_provenance_fingerprints_share_preallocation_admission() {
         .projection_checkpoint(&CheckpointId::new("P2"))
         .unwrap();
     let mut child = candidate(&store, "P3", vec![summary("from parent")]);
-    let CheckpointMessage::Derived(body) = &mut child.items[0].message else {
+    let CheckpointMessage::Derived(body) = &mut child.items.first_mut().unwrap().message else {
         unreachable!()
     };
     body.sources.clear();
@@ -3089,13 +3089,15 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
         projection.candidate.read_cut.conversation_id = destination_id.clone();
         projection.candidate.read_cut.journal = JournalFrontier(0);
         projection.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
-        for item in &mut projection.candidate.items {
-            if let CheckpointMessage::Derived(body) = &mut item.message {
-                for reference in &mut body.sources {
-                    reference.conversation_id = destination_id.clone();
+        projection.candidate.items.edit_fixture(|items| {
+            for item in items {
+                if let CheckpointMessage::Derived(body) = &mut item.message {
+                    for reference in &mut body.sources {
+                        reference.conversation_id = destination_id.clone();
+                    }
                 }
             }
-        }
+        });
         projection.fingerprint = projection.candidate.fingerprint();
     }
     let seed = crate::durable::LineageSeed::history(canonical)
@@ -3339,13 +3341,15 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
         projection.candidate.read_cut.conversation_id = destination_id.clone();
         projection.candidate.read_cut.journal = JournalFrontier(0);
         projection.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
-        for item in &mut projection.candidate.items {
-            if let CheckpointMessage::Derived(body) = &mut item.message {
-                for reference in &mut body.sources {
-                    reference.conversation_id = destination_id.clone();
+        projection.candidate.items.edit_fixture(|items| {
+            for item in items {
+                if let CheckpointMessage::Derived(body) = &mut item.message {
+                    for reference in &mut body.sources {
+                        reference.conversation_id = destination_id.clone();
+                    }
                 }
             }
-        }
+        });
         projection.fingerprint = projection.candidate.fingerprint();
     }
     let seed = crate::durable::LineageSeed::history(canonical)
@@ -4004,7 +4008,7 @@ fn compaction_items_are_materialized_from_the_exact_checkpoint_and_tail() {
     let checkpoint = store.projection_head().unwrap().unwrap();
     store.append_canonical(&message(9)).unwrap();
     let history = store.projected_history().unwrap();
-    let mut expected = checkpoint.candidate.items.clone();
+    let mut expected = checkpoint.candidate.items.fixture_items();
     expected.push(CheckpointItem {
         message: CheckpointMessage::Original(CanonicalMessageRef::of(
             store.conversation_id(),
@@ -4019,7 +4023,10 @@ fn compaction_items_are_materialized_from_the_exact_checkpoint_and_tail() {
     );
     assert!(history.checkpoint_items(None).is_err());
     let mut changed = checkpoint.clone();
-    changed.candidate.items.swap(0, 1);
+    changed
+        .candidate
+        .items
+        .edit_fixture(|items| items.swap(0, 1));
     assert!(
         history.checkpoint_items(Some(&changed)).is_err(),
         "matching cut coordinates cannot authenticate changed checkpoint content"

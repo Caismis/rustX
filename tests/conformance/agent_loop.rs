@@ -2891,7 +2891,9 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
         .items
         .iter()
         .filter_map(|item| {
-            if let rustx::context::checkpoint::CheckpointMessage::Original(source) = &item.message {
+            if let rustx::context::checkpoint::CheckpointMessage::Original(source) =
+                &item.unwrap().message
+            {
                 Some(source.message_id.clone())
             } else {
                 None

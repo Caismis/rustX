@@ -83,41 +83,45 @@ fn projected_references(
     use crate::context::checkpoint::CheckpointMessage;
     use crate::model::projected::ProjectedMessage;
     for checkpoint in checkpoints {
-        for item in &mut checkpoint.candidate.items {
-            let CheckpointMessage::Derived(derived) = &mut item.message else {
-                continue;
-            };
-            match &mut derived.message {
-                ProjectedMessage::User { content, .. } => {
-                    for block in content {
-                        match block {
-                            UserContentBlock::File(r) => visit(&mut r.artifact_id)?,
-                            UserContentBlock::Image(r) => visit(&mut r.artifact_id)?,
-                            _ => {}
+        checkpoint.candidate.items.remap(
+            |item| -> CopyResult {
+                let CheckpointMessage::Derived(derived) = &mut item.message else {
+                    return Ok(());
+                };
+                match &mut derived.message {
+                    ProjectedMessage::User { content, .. } => {
+                        for block in content {
+                            match block {
+                                UserContentBlock::File(r) => visit(&mut r.artifact_id)?,
+                                UserContentBlock::Image(r) => visit(&mut r.artifact_id)?,
+                                _ => {}
+                            }
                         }
                     }
-                }
-                ProjectedMessage::Assistant { content } => {
-                    for block in content {
-                        if let AssistantContentBlock::Image(r) = block {
+                    ProjectedMessage::Assistant { content } => {
+                        for block in content {
+                            if let AssistantContentBlock::Image(r) = block {
+                                visit(&mut r.artifact_id)?;
+                            }
+                        }
+                    }
+                    ProjectedMessage::Tool { result, .. } => {
+                        for r in &mut result.artifacts {
                             visit(&mut r.artifact_id)?;
                         }
-                    }
-                }
-                ProjectedMessage::Tool { result, .. } => {
-                    for r in &mut result.artifacts {
-                        visit(&mut r.artifact_id)?;
-                    }
-                    for block in &mut result.content {
-                        match block {
-                            ToolResultContent::File(r) => visit(&mut r.artifact_id)?,
-                            ToolResultContent::Image(r) => visit(&mut r.artifact_id)?,
-                            _ => {}
+                        for block in &mut result.content {
+                            match block {
+                                ToolResultContent::File(r) => visit(&mut r.artifact_id)?,
+                                ToolResultContent::Image(r) => visit(&mut r.artifact_id)?,
+                                _ => {}
+                            }
                         }
                     }
                 }
-            }
-        }
+                Ok(())
+            },
+            Into::into,
+        )?;
     }
     Ok(())
 }
@@ -241,27 +245,31 @@ pub(super) fn materialize(
                 *reference = crate::model::projected::CanonicalMessageRef::of(conversation,message);
                 Ok(())
             };
-            for item in &mut checkpoint.candidate.items {
-                match &mut item.message {
-                    crate::context::checkpoint::CheckpointMessage::Original(reference) => {
-                        remap(reference)?;
-                    }
-                    crate::context::checkpoint::CheckpointMessage::Derived(derived) => {
-                        for source in &mut derived.sources {
-                            remap(source)?;
+            checkpoint.candidate.items.remap(
+                |item| -> CopyResult {
+                    match &mut item.message {
+                        crate::context::checkpoint::CheckpointMessage::Original(reference) => {
+                            remap(reference)?;
                         }
-                        for source in &mut derived.checkpoint_sources {
-                            source.content_digest = fingerprints
-                                .get(&source.checkpoint_id)
-                                .cloned()
-                                .ok_or("missing copied checkpoint dependency")?;
+                        crate::context::checkpoint::CheckpointMessage::Derived(derived) => {
+                            for source in &mut derived.sources {
+                                remap(source)?;
+                            }
+                            for source in &mut derived.checkpoint_sources {
+                                source.content_digest = fingerprints
+                                    .get(&source.checkpoint_id)
+                                    .cloned()
+                                    .ok_or("missing copied checkpoint dependency")?;
+                            }
                         }
                     }
-                }
-                for source in &mut item.call_sources {
-                    remap(&mut source.assistant)?;
-                }
-            }
+                    for source in &mut item.call_sources {
+                        remap(&mut source.assistant)?;
+                    }
+                    Ok(())
+                },
+                Into::into,
+            )?;
             checkpoint.fingerprint = checkpoint.candidate.fingerprint();
             fingerprints.insert(
                 checkpoint.candidate.checkpoint_id.clone(),

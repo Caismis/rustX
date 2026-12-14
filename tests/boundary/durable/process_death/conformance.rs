@@ -1591,7 +1591,7 @@ fn compaction_checkpoint_receipt_and_activation_are_atomic() {
     );
     let head = durable.store().projection_head().unwrap().unwrap();
     assert!(matches!(
-        &head.candidate.items[0].message,
+        &head.candidate.items.first().unwrap().message,
         rustx::context::checkpoint::CheckpointMessage::Derived(_)
     ));
     assert_eq!(

@@ -614,34 +614,38 @@ fn inherit_projections(
         checkpoint.candidate.read_cut.conversation_id = destination.clone();
         checkpoint.candidate.read_cut.journal = crate::context::resources::JournalFrontier(0);
         checkpoint.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
-        for item in &mut checkpoint.candidate.items {
-            match &mut item.message {
-                CheckpointMessage::Original(reference) => remap_ref(reference)?,
-                CheckpointMessage::Derived(derived) => {
-                    for reference in &mut derived.sources {
-                        remap_ref(reference)?;
-                    }
-                    for reference in &mut derived.checkpoint_sources {
-                        let old = reference.checkpoint_id.clone();
-                        reference.checkpoint_id = ids
-                            .get(&old)
-                            .cloned()
-                            .ok_or_else(|| fail("missing inherited checkpoint dependency"))?;
-                        reference.content_digest = fingerprints
-                            .get(&old)
-                            .cloned()
-                            .ok_or_else(|| fail("out-of-order inherited checkpoint dependency"))?;
-                        reference.conversation_id = destination.clone();
+        checkpoint.candidate.items.remap(
+            |item| {
+                match &mut item.message {
+                    CheckpointMessage::Original(reference) => remap_ref(reference)?,
+                    CheckpointMessage::Derived(derived) => {
+                        for reference in &mut derived.sources {
+                            remap_ref(reference)?;
+                        }
+                        for reference in &mut derived.checkpoint_sources {
+                            let old = reference.checkpoint_id.clone();
+                            reference.checkpoint_id = ids
+                                .get(&old)
+                                .cloned()
+                                .ok_or_else(|| fail("missing inherited checkpoint dependency"))?;
+                            reference.content_digest =
+                                fingerprints.get(&old).cloned().ok_or_else(|| {
+                                    fail("out-of-order inherited checkpoint dependency")
+                                })?;
+                            reference.conversation_id = destination.clone();
+                        }
                     }
                 }
-            }
-            for source in &mut item.call_sources {
-                remap_ref(&mut source.assistant)?;
-            }
-            if let Some(call) = &mut item.result_call {
-                call.message.checkpoint_id = checkpoint.candidate.checkpoint_id.clone();
-            }
-        }
+                for source in &mut item.call_sources {
+                    remap_ref(&mut source.assistant)?;
+                }
+                if let Some(call) = &mut item.result_call {
+                    call.message.checkpoint_id = checkpoint.candidate.checkpoint_id.clone();
+                }
+                Ok(())
+            },
+            |error| fail(&error.to_string()),
+        )?;
         checkpoint.fingerprint = checkpoint.candidate.fingerprint();
         fingerprints.insert(original_id, checkpoint.fingerprint.clone());
         checkpoint.activation.checkpoint_id = checkpoint.candidate.checkpoint_id.clone();

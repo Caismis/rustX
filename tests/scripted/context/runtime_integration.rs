@@ -136,7 +136,7 @@ fn assert_summary_original_sources(
     let checkpoint = store.projection_checkpoint(&owner.checkpoint_id).unwrap();
     assert_eq!(checkpoint.fingerprint, owner.content_digest);
     let rustx::context::checkpoint::CheckpointMessage::Derived(stored) =
-        &checkpoint.candidate.items[0].message
+        &checkpoint.candidate.items.first().unwrap().message
     else {
         panic!("expected stored Summary")
     };
@@ -470,8 +470,8 @@ fn committed_summary(result: &AgentExecutionResult) -> &rustx::model::projected:
     checkpoint
         .candidate
         .items
-        .iter()
-        .find_map(|item| match &item.message {
+        .first()
+        .and_then(|item| match &item.message {
             rustx::context::checkpoint::CheckpointMessage::Derived(message)
                 if message
                     .transformations

@@ -3,6 +3,8 @@
 //! A checkpoint decides all eligible history through its base Ledger frontier.
 //! Its occurrence coordinates are separate from physical canonical Tool calls,
 //! actual-request coordinates and provider wire correlation strings.
+mod items;
+pub use items::CheckpointItems;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -116,7 +118,7 @@ pub struct CheckpointCandidate {
     pub expected_head: Option<CheckpointId>,
     pub read_cut: ResourceReadCut,
     pub base_frontier: LedgerFrontier,
-    pub items: Vec<CheckpointItem>,
+    pub items: CheckpointItems,
     /// Authenticated continuous-prefix coverage, only for native Summary projections.
     pub prefix_coverage: Option<super::coverage::PrefixCoverage>,
     /// Trusted cumulative file facts, validated from canonical sources and earlier checkpoints.
@@ -225,8 +227,8 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
     mut resolve: impl FnMut(&CanonicalMessageRef, bool) -> Result<CanonicalDependency, E>,
 ) -> Result<CompiledCheckpoint, E> {
     let mut compiler = CheckpointCompiler::new(candidate, None)?;
-    for item in &candidate.items {
-        compiler.push(item, &mut resolve)?;
+    for item in candidate.items.iter() {
+        compiler.push(item?.as_ref(), &mut resolve)?;
     }
     Ok(compiler.finish()?)
 }
@@ -731,7 +733,7 @@ mod tests {
                 transcript: crate::durable::canonical::TranscriptCursor::new(100),
             },
             base_frontier: LedgerFrontier(100),
-            items,
+            items: items.try_into().unwrap(),
             prefix_coverage: None,
             summary_metadata: None,
             summary_generation: None,
@@ -744,6 +746,48 @@ mod tests {
             result_call: None,
         }
     }
+    #[test]
+    fn checkpoint_suffix_is_streamed_through_reopen_and_atomic_remapping() {
+        for count in [40, 1025, 8194] {
+            let mut stream = CheckpointItems::default();
+            for index in 0..count {
+                stream
+                    .push(canonical_item(&assistant(&index.to_string())))
+                    .unwrap();
+            }
+            let bytes = serde_json::to_vec(&stream).unwrap();
+            let mut reopened: CheckpointItems = serde_json::from_slice(&bytes).unwrap();
+            for items in [&stream, &reopened] {
+                assert_eq!(
+                    items
+                        .iter()
+                        .filter(|item| matches!(item, Ok(std::borrow::Cow::Borrowed(_))))
+                        .count(),
+                    8
+                );
+                assert_eq!(
+                    items.iter().last().unwrap().unwrap().as_ref(),
+                    &canonical_item(&assistant(&(count - 1).to_string()))
+                );
+            }
+            let mut seen = 0;
+            let result = reopened.remap(
+                |item| {
+                    seen += 1;
+                    if seen == count {
+                        return Err("late failure");
+                    }
+                    *item = canonical_item(&assistant("changed"));
+                    Ok(())
+                },
+                |_| "io failure",
+            );
+            assert_eq!(result, Err("late failure"));
+            assert_eq!(reopened, stream);
+            assert_eq!(serde_json::to_vec(&reopened).unwrap(), bytes);
+        }
+    }
+
     fn derived_item(message: &MessageBlock) -> CheckpointItem {
         CheckpointItem {
             message: CheckpointMessage::Derived(Box::new(DerivedModelMessage {
@@ -1022,16 +1066,18 @@ mod tests {
                 timestamp: None,
             });
             let mut borrowed = candidate(vec![canonical_item(&source), derived_item(&source)]);
-            let CheckpointMessage::Derived(body) = &mut borrowed.items[1].message else {
-                unreachable!()
-            };
-            body.sources = vec![CanonicalMessageRef::of(&conversation(), &unrelated)];
+            borrowed.items.edit_fixture(|items| {
+                let CheckpointMessage::Derived(body) = &mut items[1].message else {
+                    unreachable!()
+                };
+                body.sources = vec![CanonicalMessageRef::of(&conversation(), &unrelated)];
+            });
             assert!(
                 compile(&borrowed, &[source.clone(), unrelated])
                     .unwrap_err()
                     .contains("native reasoning")
             );
-            let CheckpointMessage::Derived(body) = &mut p.items[0].message else {
+            let CheckpointMessage::Derived(body) = &mut p.items.first_mut().unwrap().message else {
                 unreachable!()
             };
             let ProjectedMessage::Assistant { content } = &mut body.message else {
@@ -1087,7 +1133,8 @@ mod tests {
             checkpoint.checkpoint_id
         );
         assert_eq!(summary.checkpoint_sources[0].content_digest, digest);
-        let CheckpointMessage::Derived(body) = &mut checkpoint.items[0].message else {
+        let CheckpointMessage::Derived(body) = &mut checkpoint.items.first_mut().unwrap().message
+        else {
             unreachable!()
         };
         body.sources.last_mut().unwrap().content_digest.clear();
@@ -1132,7 +1179,8 @@ mod tests {
         let canonical = candidate(vec![derived_item(&user)]);
         assert!(compile(&canonical, std::slice::from_ref(&user)).is_ok());
         let mut parent_only = canonical;
-        let CheckpointMessage::Derived(body) = &mut parent_only.items[0].message else {
+        let CheckpointMessage::Derived(body) = &mut parent_only.items.first_mut().unwrap().message
+        else {
             unreachable!()
         };
         body.sources.clear();
@@ -1144,7 +1192,8 @@ mod tests {
         assert!(compile(&parent_only, &[]).is_ok());
         for foreign in [true, false] {
             let mut invalid = parent_only.clone();
-            let CheckpointMessage::Derived(body) = &mut invalid.items[0].message else {
+            let CheckpointMessage::Derived(body) = &mut invalid.items.first_mut().unwrap().message
+            else {
                 unreachable!()
             };
             if foreign {

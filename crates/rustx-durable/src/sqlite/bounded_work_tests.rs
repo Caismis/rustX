@@ -87,7 +87,9 @@ fn select_fixed_seed(store: &SqliteConversationStore) {
             )),
             call_sources: vec![],
             result_call: None,
-        }],
+        }]
+        .try_into()
+        .unwrap(),
         prefix_coverage: None,
         summary_metadata: None,
         summary_generation: None,

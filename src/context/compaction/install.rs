@@ -90,11 +90,14 @@ pub(crate) fn preview_generated(
     }
     let checkpoint_id =
         crate::runtime::identity::CheckpointId::new(uuid::Uuid::now_v7().to_string());
-    let mut items = vec![CheckpointItem {
-        message: CheckpointMessage::Derived(Box::new(generated.generated_summary().clone())),
-        call_sources: Vec::new(),
-        result_call: None,
-    }];
+    let mut items = crate::context::checkpoint::CheckpointItems::default();
+    items
+        .push(CheckpointItem {
+            message: CheckpointMessage::Derived(Box::new(generated.generated_summary().clone())),
+            call_sources: Vec::new(),
+            result_call: None,
+        })
+        .map_err(|e| CompactionExecutionError::Durable(e.to_string()))?;
     for occurrence in history.retained_items(retained_offset) {
         let mut item = occurrence.map_err(resource_failure)?;
         if let Some(call) = &mut item.result_call {
@@ -111,7 +114,9 @@ pub(crate) fn preview_generated(
             call.message.checkpoint_id = checkpoint_id.clone();
             call.message.item_index = index;
         }
-        items.push(item);
+        items
+            .push(item)
+            .map_err(|e| CompactionExecutionError::Durable(e.to_string()))?;
     }
     let candidate = CheckpointCandidate {
         checkpoint_id,

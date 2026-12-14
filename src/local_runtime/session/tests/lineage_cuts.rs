@@ -455,7 +455,9 @@ fn projection_activation_closure_survives_repeated_forks_and_source_deletion() {
             let fork = SqliteConversationStore::in_memory(child_id).unwrap();
             fork.initialize_lineage(&seed).unwrap();
             let head = fork.projection_head().unwrap().unwrap();
-            let CheckpointMessage::Derived(summary) = &head.candidate.items[0].message else {
+            let CheckpointMessage::Derived(summary) =
+                &head.candidate.items.first().unwrap().message
+            else {
                 panic!("inherited Derived Summary")
             };
             let ProjectedMessage::User { content, .. } = &summary.message else {
