@@ -78,6 +78,34 @@ pub struct HistoricalModelInput {
     pub checkpoint_fingerprint: Option<std::sync::Arc<str>>,
 }
 
+impl ProjectionCheckpoint {
+    fn matches_selected(
+        &self,
+        stored: &rustx_types::model::projected::DerivedModelMessage,
+        selected: &rustx_types::model::projected::DerivedModelMessage,
+    ) -> bool {
+        use rustx_types::model::projected::{ProjectedMessage, ProjectedUserKind};
+        if !matches!(
+            stored.message,
+            ProjectedMessage::User {
+                kind: ProjectedUserKind::CompactionContext,
+                ..
+            }
+        ) {
+            return stored == selected;
+        }
+        let [owner] = selected.checkpoint_sources.as_slice() else {
+            return false;
+        };
+        selected.sources.is_empty()
+            && selected.message == stored.message
+            && selected.transformations == stored.transformations
+            && owner.conversation_id == self.candidate.read_cut.conversation_id
+            && owner.checkpoint_id == self.candidate.checkpoint_id
+            && owner.content_digest == self.fingerprint
+    }
+}
+
 impl HistoricalModelInput {
     /// Materialize checkpoint items only for an explicit compaction. Ordinary
     /// requests already own these references in their immutable input manifest.
@@ -142,7 +170,7 @@ impl HistoricalModelInput {
                     source == reference
                 }
                 (CheckpointMessage::Derived(body), FrozenModelInput::Derived(value)) => {
-                    body == value
+                    checkpoint.is_some_and(|owner| owner.matches_selected(body, value))
                 }
                 _ => false,
             };

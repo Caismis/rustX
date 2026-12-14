@@ -238,6 +238,98 @@ fn summary_proof_authenticates_the_last_byte_beyond_the_old_encoding_limits() {
     );
     assert_eq!(reopened.messages.len(), 1);
     assert!(reopened.messages.visible_bytes(0..1).unwrap() > 16 * 1024 * 1024);
+    let owner = store.projection_head().unwrap().unwrap();
+    assert_eq!(
+        reopened.checkpoint_items(Some(&owner)).unwrap(),
+        owner.candidate.items
+    );
+    let mut forged = reopened;
+    let mut changed = forged.messages[0].clone();
+    let rustx_types::model::input::ModelInputMessage::Derived(summary) = &mut changed else {
+        unreachable!()
+    };
+    summary.checkpoint_sources[0].content_digest.clear();
+    forged.input_manifest = forged
+        .input_manifest
+        .replace(store.conversation_id(), 0, &changed);
+    assert!(forged.checkpoint_items(Some(&owner)).is_err());
+}
+
+#[test]
+fn large_summary_proof_survives_cold_selection_and_primary_request_replay() {
+    use crate::RequestStore;
+    use crate::compaction_coverage::VerifiedPrefixCoverage;
+    use crate::sqlite::bounded_work_tests::freeze_native_input;
+    use crate::sqlite::test_support::{progress_request_snapshot, user_message};
+    use rustx_types::runtime::cancellation::CancellationSignal;
+    use rustx_types::runtime::types::{TokenMeasurement, TokenMeasurementSource};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("large-proof.sqlite");
+    let scope = ConversationId::generate();
+    let open = || SqliteConversationStore::open(scope.clone(), &path).unwrap();
+    let store = open();
+    let count = 8192;
+    let messages: Vec<_> = (0..count)
+        .map(|n| user_message(&format!("{n:0900}"), "small"))
+        .collect();
+    store.initialize(&messages).unwrap();
+    drop(messages);
+    let record = record(&store, count);
+    let value = candidate(&store, &record);
+    let CheckpointMessage::Derived(summary) = &value.items[0].message else {
+        unreachable!()
+    };
+    let mut size = rustx_types::model::projected::DigestWriter::default();
+    serde_json::to_writer(&mut size, &summary.sources).unwrap();
+    assert!(size.finish().0 > 8 * 1024 * 1024);
+    let proof = VerifiedPrefixCoverage::seal(
+        record,
+        &store.projected_history().unwrap().messages,
+        None,
+        summary,
+        None,
+        false,
+    )
+    .unwrap();
+    let operation_id = CompactionOperationId::new("large-proof");
+    store
+        .commit_projection(ProjectionCommitInput {
+            grant: CancellationSignal::new()
+                .authorize_compaction_commit(operation_id.clone())
+                .unwrap(),
+            operation_id,
+            candidate: value,
+            prefix_proof: Some(proof),
+            owner: store.projection_owner(None).unwrap(),
+            tokens_before: TokenMeasurement {
+                input_tokens: 100,
+                source: TokenMeasurementSource::Estimated,
+            },
+            estimated_tokens_after: 10,
+            occupancy: None,
+            turn_id: None,
+            timestamp: chrono::Utc::now(),
+        })
+        .unwrap();
+    drop(store);
+    let store = open();
+    let mut snapshot =
+        progress_request_snapshot("proof", "1", 0, store.load_head().unwrap().revision, vec![]);
+    freeze_native_input(&store, &mut snapshot);
+    assert!(serde_json::to_vec(&snapshot.input).unwrap().len() < 1024);
+    store
+        .commit_model_turn_start(&[], &snapshot, chrono::Utc::now())
+        .unwrap();
+    drop(store);
+    let store = open();
+    let request = store
+        .reconstruct_model_request(&snapshot.request_id)
+        .unwrap();
+    assert_eq!(
+        request.messages,
+        store.projected_history().unwrap().messages
+    );
 }
 
 #[test]
