@@ -27,7 +27,7 @@ use crate::model::projected::{
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SummaryFragment {
     pub text: String,
-    pub ranges: Vec<AuxiliarySourceRange>,
+    pub ranges: std::sync::Arc<[AuxiliarySourceRange]>,
     /// Provenance for each range, in the same order.
     pub sources: Vec<SummarySource>,
 }
@@ -603,7 +603,7 @@ impl ChunkPlan {
             retired: Vec::new(),
             fragment: Some(SummaryFragment {
                 text,
-                ranges,
+                ranges: ranges.into(),
                 sources,
             }),
             previous: previous.map(|value| SummaryCarryover {
@@ -837,7 +837,7 @@ mod tests {
                     .unwrap();
                 assert!(fragment.text.len() + following.len_utf8() > 113);
             }
-            for range in &fragment.ranges {
+            for range in fragment.ranges.iter() {
                 let index = range.projection_index as usize;
                 assert_eq!(range.byte_start as usize, rendered[index].len());
                 let slice = &expected[index][range.byte_start as usize..range.byte_end as usize];
@@ -931,7 +931,8 @@ mod tests {
         altered.fragment.as_mut().unwrap().text.push('!');
         assert!(plan.accept(&altered).is_err());
         let mut skipped = request.clone();
-        skipped.fragment.as_mut().unwrap().ranges.remove(0);
+        let ranges = &mut skipped.fragment.as_mut().unwrap().ranges;
+        *ranges = ranges[1..].into();
         assert!(plan.accept(&skipped).is_err());
         plan.accept(&request).unwrap();
         assert!(plan.is_complete());
@@ -958,7 +959,8 @@ mod tests {
         assert!(plan.completed_coverage().is_err());
         let first = plan.next(None, None, None, 30, true, cost).unwrap();
         let mut wrong_range = first.clone();
-        wrong_range.fragment.as_mut().unwrap().ranges[0].byte_start += 1;
+        std::sync::Arc::make_mut(&mut wrong_range.fragment.as_mut().unwrap().ranges)[0]
+            .byte_start += 1;
         assert!(plan.accept(&wrong_range).is_err());
         let mut wrong_text = first.clone();
         wrong_text.fragment.as_mut().unwrap().text.push('x');

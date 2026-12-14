@@ -47,6 +47,7 @@ mod read;
 pub(super) mod retry;
 pub(super) mod rows;
 mod schema;
+mod sources;
 pub(super) mod title;
 mod validation;
 
@@ -88,13 +89,27 @@ impl crate::AuxiliaryStore for SqliteConversationStore {
         SqliteConversationStore::commit_auxiliary_call_start(self, start, timestamp)
     }
 
+    fn commit_auxiliary_call_start_with_sources(
+        &self,
+        start: &AuxiliaryCallStart,
+        ranges: std::sync::Arc<[rustx_types::model::auxiliary::AuxiliarySourceRange]>,
+        timestamp: DateTime<Utc>,
+    ) -> Result<AuxiliaryCallStartCommit, AuxiliaryWriteFailure> {
+        self.commit_auxiliary_call_start_bound(start, timestamp, None, ranges)
+    }
+
     fn commit_auxiliary_title_call_start(
         &self,
         start: &AuxiliaryCallStart,
         source: &crate::auxiliary::AuxiliaryTitleSourceBinding,
         timestamp: DateTime<Utc>,
     ) -> Result<AuxiliaryCallStartCommit, AuxiliaryWriteFailure> {
-        self.commit_auxiliary_call_start_bound(start, timestamp, Some(source))
+        self.commit_auxiliary_call_start_bound(
+            start,
+            timestamp,
+            Some(source),
+            std::sync::Arc::default(),
+        )
     }
 
     fn recover_auxiliary_title_source(

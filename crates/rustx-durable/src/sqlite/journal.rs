@@ -1293,7 +1293,7 @@ fn validate_compaction_progress(
     let RuntimeEvent::CompactionChunkAccepted {
         operation_id,
         accepted_fragments,
-        source_ranges,
+        source_manifest,
         generation,
     } = &envelope.event
     else {
@@ -1334,16 +1334,16 @@ fn validate_compaction_progress(
     let previous = previous
         .map(|text| decode::<RuntimeEventEnvelope>(&text, "compaction progress"))
         .transpose()?;
-    let (previous_count, previous_ranges, previous_generation) =
+    let (previous_count, previous_manifest, previous_generation) =
         match previous.as_ref().map(|item| &item.event) {
             Some(RuntimeEvent::CompactionChunkAccepted {
                 accepted_fragments,
-                source_ranges,
+                source_manifest,
                 generation,
                 ..
             }) => (
                 *accepted_fragments,
-                Some(source_ranges.as_slice()),
+                Some(source_manifest),
                 generation.as_ref(),
             ),
             None => (0, None, None),
@@ -1355,9 +1355,9 @@ fn validate_compaction_progress(
         };
     crate::auxiliary::validate_compaction_advance(
         previous_count,
-        previous_ranges.unwrap_or_default(),
+        previous_manifest,
         *accepted_fragments,
-        source_ranges,
+        source_manifest,
     )?;
     let reference = generation.as_ref().ok_or_else(|| {
         ConversationStoreError::InvalidReference(
@@ -1388,13 +1388,13 @@ fn validate_compaction_progress(
         &mut remaining_bytes,
     )?;
     let rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction {
-        source_ranges: expected,
+        source_manifest: expected,
         ..
     } = &call.input
     else {
         unreachable!()
     };
-    if expected != source_ranges {
+    if expected.as_ref() != Some(source_manifest) {
         return Err(ConversationStoreError::InvalidReference(
             "compaction progress ranges disagree with the Summary Call input".into(),
         ));
@@ -1428,7 +1428,7 @@ fn validate_compaction_progress(
             prior,
             &mut remaining_bytes,
         )?;
-        if !matches!(&call.input, rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction { source_ranges, .. } if source_ranges.is_empty())
+        if !matches!(&call.input, rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction { source_manifest, .. } if source_manifest.is_none())
         {
             return Err(ConversationStoreError::InvalidReference(
                 "intermediate Summary reduction contains unaccepted source ranges".into(),

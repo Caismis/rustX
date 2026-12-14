@@ -163,6 +163,7 @@ pub fn call_audit_at_tx(
         selected_message_ids: selected_message_ids.clone(),
     };
     validate_call_start_input(&start_projection)?;
+    super::sources::verify(connection, &start_projection)?;
     require_audit_fact(
         connection,
         call.started_sequence,

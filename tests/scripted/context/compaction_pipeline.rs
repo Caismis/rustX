@@ -573,7 +573,8 @@ fn summary_request(text: &str) -> SummaryRequest {
                 role: rustx::model::auxiliary::AuxiliarySourceRole::User,
                 byte_start: 0,
                 byte_end: u32::try_from(rendered.len()).unwrap(),
-            }],
+            }]
+            .into(),
             text: rendered,
         }),
         ..Default::default()

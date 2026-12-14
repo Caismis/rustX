@@ -355,6 +355,7 @@ async fn generate(
             session_id: session_id.clone(),
             conversation_id: source.conversation_id.clone(),
         })),
+        summary_ranges: Default::default(),
         title_source: Some(binding),
     });
     let completed = match submitted {

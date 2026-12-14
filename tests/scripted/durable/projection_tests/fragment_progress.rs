@@ -149,7 +149,8 @@ fn append_fragment(
             RuntimeEvent::CompactionChunkAccepted {
                 operation_id: operation.clone(),
                 accepted_fragments,
-                source_ranges: ranges.to_vec(),
+                source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(ranges)
+                    .unwrap(),
                 generation: Some(generation.clone()),
             },
         )
@@ -207,7 +208,7 @@ pub(crate) fn run(replay: Option<Replay>) {
             checkpoint.read_cut.clone(),
             prior.as_ref().map(preceding),
             prior,
-            ranges.clone(),
+            ranges.to_vec(),
             StructuredOutputStrategy::Prompt,
         );
         settle_summary_call(&store, call.clone(), physical);
@@ -240,7 +241,10 @@ pub(crate) fn run(replay: Option<Replay>) {
             let progress = replay.unwrap()(&store, count, &mut plan);
             assert_eq!(progress.operation_id, operation);
             assert_eq!(progress.accepted_fragments, evidence.accepted_fragments);
-            assert_eq!(progress.source_ranges, ranges);
+            assert_eq!(
+                progress.source_manifest,
+                crate::model::auxiliary::AuxiliarySourceManifest::new(&ranges)
+            );
             assert_eq!(progress.generation.as_ref(), Some(&generation));
             status(&operation, progress.accepted_fragments)
                 .validate()

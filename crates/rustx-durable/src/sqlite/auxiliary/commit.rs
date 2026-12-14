@@ -51,7 +51,7 @@ impl SqliteConversationStore {
         start: &AuxiliaryCallStart,
         timestamp: DateTime<Utc>,
     ) -> Result<AuxiliaryCallStartCommit, AuxiliaryWriteFailure> {
-        self.commit_auxiliary_call_start_bound(start, timestamp, None)
+        self.commit_auxiliary_call_start_bound(start, timestamp, None, std::sync::Arc::default())
     }
 
     #[allow(clippy::too_many_lines)] // Keep idempotent replay and the atomic fresh-start transaction together.
@@ -60,8 +60,10 @@ impl SqliteConversationStore {
         start: &AuxiliaryCallStart,
         timestamp: DateTime<Utc>,
         source: Option<&crate::auxiliary::AuxiliaryTitleSourceBinding>,
+        ranges: std::sync::Arc<[rustx_types::model::auxiliary::AuxiliarySourceRange]>,
     ) -> Result<AuxiliaryCallStartCommit, AuxiliaryWriteFailure> {
         validate_call_start_input(start).map_err(AuxiliaryWriteFailure::known)?;
+        super::sources::validate(start, &ranges).map_err(AuxiliaryWriteFailure::known)?;
         let store = self.clone();
         let start = start.clone();
         let source = source.cloned();
@@ -120,6 +122,7 @@ impl SqliteConversationStore {
                     start.call_id
                 )));
             }
+            super::sources::publish(transaction, &store.conversation_id, start, &ranges)?;
             let event = RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,

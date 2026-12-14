@@ -2625,10 +2625,10 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
             E::CompactionChunkAccepted {
                 operation_id,
                 accepted_fragments,
-                source_ranges,
+                source_manifest,
                 generation,
             } if operation_id == operation => {
-                Some((*accepted_fragments, source_ranges, generation))
+                Some((*accepted_fragments, source_manifest, generation))
             }
             _ => None,
         })
@@ -2737,13 +2737,18 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
         );
         let AuxiliaryInputEvidence::Compaction {
             cut,
-            source_ranges,
+            source_manifest: Some(source_manifest),
             previous_summary,
             output_strategy,
         } = &call.input
         else {
             panic!("summary Call has native compaction provenance")
         };
+        let mut source_ranges = Vec::new();
+        driver
+            .store
+            .visit_summary_sources(call_id, |page| source_ranges.extend_from_slice(page))
+            .unwrap();
         if let Some(captured) = &captured_cut {
             assert_eq!(
                 cut, captured,
@@ -2796,14 +2801,14 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
                 "the rejected Native request never advances the source cursor"
             );
             assert_ne!(
-                source_ranges, rejected,
+                &source_ranges, rejected,
                 "the complete Prompt request is replanned"
             );
         }
         assert_eq!(call.outcome, Some(AuxiliaryCallOutcome::Completed));
         let (ordinal, accepted_ranges, generation) = accepted[index - 1];
         assert_eq!(ordinal as usize, index);
-        assert_eq!(source_ranges, accepted_ranges);
+        assert_eq!(source_manifest, accepted_ranges);
         let generation = generation.as_ref().expect("accepted native generation");
         assert_eq!(&generation.call_id, *call_id);
         assert_ne!(source_ranges.as_slice(), []);

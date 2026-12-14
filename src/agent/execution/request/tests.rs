@@ -223,13 +223,21 @@ fn provenance_history() -> Vec<MessageBlock> {
 #[tokio::test]
 async fn native_summary_manifest_round_trip() {
     for count in [40, 100, 1025] {
-        native_summary_case(count).await;
+        native_summary_case(count, None).await;
     }
 }
 
-async fn native_summary_case(count: usize) {
-    use crate::durable::ProjectionStore;
+#[tokio::test]
+async fn native_summary_manifest_rollback() {
+    for event in ["auxiliary_call_started", "compaction_chunk_accepted"] {
+        native_summary_case(1025, Some(event)).await;
+    }
+}
+
+#[allow(clippy::too_many_lines)] // Keep both failure points on the identical native request path.
+async fn native_summary_case(count: usize, reject: Option<&str>) {
     use crate::context::{CompactionBudgets, ContextConfig, ContextEngine};
+    use crate::durable::SqliteConversationStore;
     use crate::message::types::ContentBlockIndex;
     use crate::scripted_suites::support::{
         attempt_model_with_window,
@@ -256,7 +264,7 @@ async fn native_summary_case(count: usize) {
     ));
     let engine = ContextEngine::new(
         ContextConfig {
-            context_window_tokens: 111,
+            context_window_tokens: 1001,
             reserve_tokens: 0,
             keep_recent_tokens: 0,
         },
@@ -270,16 +278,20 @@ async fn native_summary_case(count: usize) {
         CompactionBudgets::new(1, 1024, 1_000_000),
     );
     let mut request = request(&adapter);
-    request.model = attempt_model_with_window(adapter.clone(), "compaction-test", 111, 1);
-    request.conversation = ConversationState::from_messages(
-        provenance_history()
-            .into_iter()
-            .take(count)
-            .collect::<Vec<_>>(),
-    )
-    .unwrap();
+    request.model = attempt_model_with_window(adapter.clone(), "compaction-test", 1001, 1);
+    let history: Vec<_> = provenance_history().into_iter().take(count).collect();
+    request.conversation = ConversationState::from_messages(history.clone()).unwrap();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
-    let tools = tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
+    let id = request.conversation_id.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("conversation.sqlite");
+    let store = Arc::new(SqliteConversationStore::open(id.clone(), &path).unwrap());
+    if let Some(event) = reject {
+        store.lock().unwrap().execute_batch(&format!(
+            "CREATE TRIGGER fail_manifest AFTER INSERT ON entries WHEN NEW.event_kind='{event}' BEGIN SELECT RAISE(ABORT,'manifest publication failed'); END;"
+        )).unwrap();
+    }
+    let tools = tool_runtime_with_store(id.as_str(), Some(store));
     let lease = capability_lease(ToolRegistry::new(), &tools)
         .await
         .into_lease();
@@ -295,27 +307,133 @@ async fn native_summary_case(count: usize) {
     .unwrap()
     .run()
     .await;
-    assert!(
+    assert_eq!(
         matches!(result.outcome, AttemptOutcome::Completed { .. }),
-        "{count}: {:?}",
+        reject.is_none(),
+        "{count}: {reject:?} {:?}",
         result.outcome
     );
-    assert_eq!(model.requests().len(), 1);
-    assert_eq!(adapter.requests().len(), 1);
-    let store = crate::durable::SqliteConversationStore::open(
-        tools.conversation_id().clone(),
-        &tools.storage_root().join("conversation.sqlite"),
-    )
-    .unwrap();
-    assert!(store.projection_head().unwrap().is_some());
-    let snapshots = request_snapshot_history(&store);
-    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        model.requests().len(),
+        usize::from(reject != Some("auxiliary_call_started"))
+    );
+    assert_eq!(adapter.requests().len(), usize::from(reject.is_none()));
+    drop(result);
+    drop(tools);
+    let store = SqliteConversationStore::open_existing(id, &path).unwrap();
+    verify_native_manifest(&store, &history, reject, &adapter.requests());
+}
+
+fn verify_native_manifest(
+    store: &crate::durable::SqliteConversationStore,
+    history: &[MessageBlock],
+    reject: Option<&str>,
+    primary: &[crate::model::ModelRequest],
+) {
+    use crate::durable::ProjectionStore;
+    use crate::events::types::RuntimeEvent;
+    use crate::model::auxiliary::{
+        AuxiliaryCallOutcome, AuxiliaryInputEvidence, AuxiliarySourceManifest,
+        AuxiliarySourceRange, AuxiliarySourceRole,
+    };
+    let events = event_history(store);
+    let calls: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            RuntimeEvent::AuxiliaryCallStarted { call_id, .. } => Some(call_id),
+            _ => None,
+        })
+        .collect();
+    let progress: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            RuntimeEvent::CompactionChunkAccepted {
+                accepted_fragments,
+                source_manifest,
+                generation,
+                ..
+            } => Some((*accepted_fragments, source_manifest, generation)),
+            _ => None,
+        })
+        .collect();
+    let snapshots = request_snapshot_history(store);
+    let head = store.projection_head().unwrap();
+    assert_eq!(progress.len(), primary.len());
+    assert_eq!(snapshots.len(), primary.len());
+    assert_eq!(head.is_some(), reject.is_none());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, RuntimeEvent::CompactionCompleted { .. }))
+            .count(),
+        primary.len()
+    );
+    if reject == Some("auxiliary_call_started") {
+        assert!(calls.is_empty());
+        let pages: i64 = store
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM document_revisions WHERE kind='summary_sources'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(pages, 0);
+        return;
+    }
+    assert_eq!(calls.len(), 1);
+    let cut = store.auxiliary_audit_cut().unwrap();
+    let call = store.load_auxiliary_call(calls[0], cut).unwrap().unwrap();
+    assert_eq!(call.outcome, Some(AuxiliaryCallOutcome::Completed));
     assert_eq!(
         store
-            .reconstruct_model_request(&snapshots[0].request_id)
-            .unwrap(),
-        adapter.requests()[0]
+            .read_auxiliary_call_requests(calls[0], cut, None, 2)
+            .unwrap()
+            .len(),
+        1
     );
+    let expected: Vec<_> = history
+        .iter()
+        .enumerate()
+        .map(|(index, message)| {
+            let mut rendered = String::new();
+            crate::context::summarizer::append_summary_message(
+                &message.clone().into(),
+                &mut rendered,
+            );
+            AuxiliarySourceRange {
+                projection_index: u32::try_from(index).unwrap(),
+                role: AuxiliarySourceRole::User,
+                byte_start: 0,
+                byte_end: u32::try_from(rendered.len()).unwrap(),
+            }
+        })
+        .collect();
+    let mut replay = Vec::new();
+    store
+        .visit_summary_sources(calls[0], |page| replay.extend_from_slice(page))
+        .unwrap();
+    assert_eq!(replay.len(), expected.len());
+    assert_eq!(replay, expected);
+    let manifest = AuxiliarySourceManifest::new(&expected).unwrap();
+    assert!(
+        matches!(call.input, AuxiliaryInputEvidence::Compaction {source_manifest: Some(ref sealed), ..} if sealed == &manifest)
+    );
+    if let Some(head) = head {
+        let generation = head.candidate.summary_generation.as_ref().unwrap();
+        assert_eq!(&generation.call_id, calls[0]);
+        assert_eq!(
+            progress[0],
+            (1, &manifest, &head.candidate.summary_generation)
+        );
+        assert_eq!(
+            store
+                .reconstruct_model_request(&snapshots[0].request_id)
+                .unwrap(),
+            primary[0]
+        );
+    }
 }
 
 async fn assert_large_provenance_compacts(mandatory: bool) {

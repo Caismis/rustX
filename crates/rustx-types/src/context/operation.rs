@@ -81,6 +81,7 @@ pub struct RuntimeClientCompactionProgress {
     /// The native trigger fixed at operation admission.
     pub mode: crate::context::operation::CompactionMode,
     pub accepted_fragments: u32,
-    pub source_ranges: Vec<crate::model::auxiliary::AuxiliarySourceRange>,
+    /// Exact coverage of the latest accepted fragment, owned by its generation.
+    pub source_manifest: Option<crate::model::auxiliary::AuxiliarySourceManifest>,
     pub generation: Option<crate::context::checkpoint::SummaryGenerationRef>,
 }

@@ -775,7 +775,7 @@ async fn detached_fragment_covers_complete_utf8_source_ranges() {
     let fragment = request.fragment.as_ref().expect("detached fragment");
     assert_eq!(fragment.ranges.len(), history.len());
     let mut pieces = Vec::new();
-    for (index, (message, range)) in history.iter().zip(&fragment.ranges).enumerate() {
+    for (index, (message, range)) in history.iter().zip(fragment.ranges.iter()).enumerate() {
         let mut rendered = String::new();
         crate::context::summarizer::append_summary_message(message, &mut rendered);
         assert_eq!(range.projection_index as usize, index);

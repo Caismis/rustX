@@ -228,7 +228,7 @@ fn context_layout(
             if *mode != CompactionMode::Proactive =>
         {
             serde_json::json!({"compaction_progress": RuntimeClientCompactionProgress {
-                operation_id: operation_id.clone(), mode: *mode, accepted_fragments: 0, source_ranges: Vec::new(), generation: None,
+                operation_id: operation_id.clone(), mode: *mode, accepted_fragments: 0, source_manifest: None, generation: None,
             }})
         }
         RuntimeEvent::CompactionStarted { .. } => serde_json::json!({}),
@@ -238,7 +238,7 @@ fn context_layout(
         RuntimeEvent::CompactionChunkAccepted {
             operation_id,
             accepted_fragments,
-            source_ranges,
+            source_manifest,
             generation,
         } => {
             let mode = compaction_start_mode(connection, operation_id, event.sequence)?;
@@ -247,7 +247,7 @@ fn context_layout(
             } else {
                 serde_json::json!({"compaction_progress": RuntimeClientCompactionProgress {
                     operation_id: operation_id.clone(), mode, accepted_fragments: *accepted_fragments,
-                    source_ranges: source_ranges.clone(), generation: generation.clone(),
+                    source_manifest: Some(source_manifest.clone()), generation: generation.clone(),
                 }})
             }
         }

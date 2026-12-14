@@ -845,10 +845,15 @@ pub(crate) async fn generate_compaction(
                         event: crate::events::types::RuntimeEvent::CompactionChunkAccepted {
                             operation_id: attribution.operation_id.clone(),
                             accepted_fragments,
-                            source_ranges: request
+                            source_manifest: request
                                 .fragment
                                 .as_ref()
-                                .map_or_else(Vec::new, |fragment| fragment.ranges.clone()),
+                                .and_then(|fragment| {
+                                    crate::model::auxiliary::AuxiliarySourceManifest::new(
+                                        &fragment.ranges,
+                                    )
+                                })
+                                .expect("accepted fragment has source coverage"),
                             generation: accepted.generation.clone(),
                         },
                     })?;

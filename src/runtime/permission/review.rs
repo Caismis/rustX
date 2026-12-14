@@ -468,6 +468,7 @@ async fn review_with_auxiliary(
         timeout: reviewer.timeout,
         resource_revision: reviewer.resource_revision,
         dispatch_check: None,
+        summary_ranges: Default::default(),
         title_source: None,
     }) {
         Ok(join) => join,

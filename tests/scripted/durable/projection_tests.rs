@@ -1,3 +1,4 @@
+use crate::durable::AuxiliaryStore;
 use crate::durable::ConversationStoreError;
 use crate::durable::context_resources::ResourceLimits;
 use crate::durable::observation::EnvelopeNativeObservation;
@@ -147,7 +148,7 @@ fn start_fragment_call(
 ) -> (crate::runtime::identity::AuxiliaryCallId, RequestId) {
     let call_id = crate::runtime::identity::AuxiliaryCallId::generate();
     store
-        .commit_auxiliary_call_start(
+        .commit_auxiliary_call_start_with_sources(
             &AuxiliaryCallStart {
                 call_id: call_id.clone(),
                 purpose: AuxiliaryAttribution::new("summary").unwrap(),
@@ -158,7 +159,9 @@ fn start_fragment_call(
                 },
                 input: AuxiliaryInputEvidence::Compaction {
                     cut,
-                    source_ranges,
+                    source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(
+                        &source_ranges,
+                    ),
                     previous_summary,
                     output_strategy,
                 },
@@ -166,6 +169,7 @@ fn start_fragment_call(
                 invocation_fingerprint: auxiliary_fingerprint('b'),
                 selected_message_ids: Vec::new(),
             },
+            source_ranges.into(),
             chrono::Utc::now(),
         )
         .unwrap();
@@ -2780,7 +2784,7 @@ fn compaction_call_audits_use_each_calls_admission_frontier() {
         },
         input: AuxiliaryInputEvidence::Compaction {
             cut: cut.clone(),
-            source_ranges: ranges.clone(),
+            source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(&ranges),
             previous_summary: None,
             output_strategy: StructuredOutputStrategy::Prompt,
         },
@@ -2790,7 +2794,11 @@ fn compaction_call_audits_use_each_calls_admission_frontier() {
     };
     assert!(
         store
-            .commit_auxiliary_call_start(&third, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &third,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err(),
         "an older predecessor cannot bypass the latest Call"
     );
@@ -2804,7 +2812,11 @@ fn compaction_call_audits_use_each_calls_admission_frontier() {
     };
     assert!(
         store
-            .commit_auxiliary_call_start(&third, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &third,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err(),
         "an unsettled latest Call cannot authorize the next start"
     );
@@ -2822,7 +2834,11 @@ fn compaction_call_audits_use_each_calls_admission_frontier() {
     };
     assert!(
         store
-            .commit_auxiliary_call_start(&third, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &third,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err(),
         "a future predecessor cut cannot authorize a start"
     );
@@ -2831,7 +2847,7 @@ fn compaction_call_audits_use_each_calls_admission_frontier() {
         preceding_call: Some(preceding(&second_ref)),
     };
     store
-        .commit_auxiliary_call_start(&third, chrono::Utc::now())
+        .commit_auxiliary_call_start_with_sources(&third, ranges.clone().into(), chrono::Utc::now())
         .unwrap();
     let latest = store.auxiliary_audit_cut().unwrap();
     for (call, historic) in [(first, first_open), (second, second_open)] {
@@ -2881,6 +2897,12 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
         source.auxiliary_audit_cut().unwrap().journal,
     );
     let next = crate::runtime::identity::AuxiliaryCallId::generate();
+    let ranges = vec![AuxiliarySourceRange {
+        projection_index: 0,
+        role: AuxiliarySourceRole::User,
+        byte_start: 0,
+        byte_end: 1,
+    }];
     let start = AuxiliaryCallStart {
         call_id: next.clone(),
         purpose: AuxiliaryAttribution::new("summary").unwrap(),
@@ -2895,12 +2917,7 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
         },
         input: AuxiliaryInputEvidence::Compaction {
             cut: checkpoint.read_cut.clone(),
-            source_ranges: vec![AuxiliarySourceRange {
-                projection_index: 0,
-                role: AuxiliarySourceRole::User,
-                byte_start: 0,
-                byte_end: 1,
-            }],
+            source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(&ranges),
             previous_summary: Some(previous.clone()),
             output_strategy: crate::model::structured::StructuredOutputStrategy::Prompt,
         },
@@ -2915,7 +2932,11 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     };
     assert!(
         source
-            .commit_auxiliary_call_start(&foreign, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &foreign,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err()
     );
     let mut unconfirmed = start.clone();
@@ -2928,7 +2949,11 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     }
     assert!(
         source
-            .commit_auxiliary_call_start(&unconfirmed, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &unconfirmed,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err()
     );
     let mut future = start.clone();
@@ -2941,7 +2966,11 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     }
     assert!(
         source
-            .commit_auxiliary_call_start(&future, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &future,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err()
     );
     let mut cross = start.clone();
@@ -2954,7 +2983,11 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     }
     assert!(
         source
-            .commit_auxiliary_call_start(&cross, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &cross,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err()
     );
     let mut self_ref = start.clone();
@@ -2967,11 +3000,15 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     }
     assert!(
         source
-            .commit_auxiliary_call_start(&self_ref, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &self_ref,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err()
     );
     source
-        .commit_auxiliary_call_start(&start, chrono::Utc::now())
+        .commit_auxiliary_call_start_with_sources(&start, ranges.clone().into(), chrono::Utc::now())
         .unwrap();
     let request_id =
         RequestId::generate_auxiliary(&crate::runtime::identity::SystemUuidV7Generator).unwrap();
@@ -3062,7 +3099,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
     // Even a failed Call that never reached a physical start remains in the causal chain.
     let no_request = crate::runtime::identity::AuxiliaryCallId::generate();
     source
-        .commit_auxiliary_call_start(
+        .commit_auxiliary_call_start_with_sources(
             &AuxiliaryCallStart {
                 call_id: no_request.clone(),
                 purpose: AuxiliaryAttribution::new("summary").unwrap(),
@@ -3073,7 +3110,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
                 },
                 input: AuxiliaryInputEvidence::Compaction {
                     cut: checkpoint.read_cut.clone(),
-                    source_ranges: ranges.clone(),
+                    source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(&ranges),
                     previous_summary: None,
                     output_strategy: StructuredOutputStrategy::Native,
                 },
@@ -3081,6 +3118,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
                 invocation_fingerprint: auxiliary_fingerprint('b'),
                 selected_message_ids: vec![],
             },
+            ranges.clone().into(),
             chrono::Utc::now(),
         )
         .unwrap();
@@ -3139,7 +3177,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
         final_call,
         source.auxiliary_audit_cut().unwrap().journal,
     );
-    let event = |accepted_fragments, source_ranges, generation| RuntimeEventEnvelope {
+    let event = |accepted_fragments, source_ranges: Vec<_>, generation| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
         event_id: EventId::new(""),
@@ -3151,7 +3189,8 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
         event: RuntimeEvent::CompactionChunkAccepted {
             operation_id: operation.clone(),
             accepted_fragments,
-            source_ranges,
+            source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(&source_ranges)
+                .unwrap(),
             generation,
         },
     };

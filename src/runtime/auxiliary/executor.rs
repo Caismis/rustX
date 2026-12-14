@@ -143,6 +143,7 @@ pub(crate) struct FrozenCall {
     pub resource_revision: u64,
     pub dispatch_check: Option<Arc<dyn AuxiliaryDispatchCheck>>,
     pub title_source: Option<crate::durable::auxiliary::AuxiliaryTitleSourceBinding>,
+    pub summary_ranges: Arc<[crate::model::auxiliary::AuxiliarySourceRange]>,
 }
 
 /// A native consumer's final business eligibility fence; no model input or
