@@ -52,6 +52,12 @@ requests including continuation.
 | Provisional outcome | File moved aside | Commit the staged Store change without a new VM |
 | Canonical batch commit before acknowledgement | File moved aside | Use the committed next turn without another result or Store change |
 
+The last two rows install a real command gate and an observer. The marker
+file must contain exactly one pre-tool entry followed by exactly one
+post-tool entry. The candidate path reuses the recorded gate decision
+and commits the frozen observer with the tool batch. The canonical path
+reads the reserved observer from the committed batch.
+
 `script_dispatch_requires_admission_and_a_known_outcome` brackets native
 admission and child dispatch intent. No admission permits no resumption.
 A committed dispatch intent without a receipt cannot prove whether the

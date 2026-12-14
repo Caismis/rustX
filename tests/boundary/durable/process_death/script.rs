@@ -72,6 +72,15 @@ async fn script_receipts_survive_process_death() {
             "{gate}"
         );
         assert_eq!(emulator.requests().await.len(), 2, "{gate}");
+        if matches!(
+            gate,
+            "after:script_candidate" | "after:append_canonical_batch"
+        ) {
+            assert_eq!(
+                std::fs::read_to_string(lab.workspace().join("hook-count")).unwrap(),
+                "pre\npost\n"
+            );
+        }
         emulator.finish().await;
     }
 }
@@ -89,6 +98,32 @@ fn kill_script(emulator: &ProviderEmulator, gate: &str) -> Lab {
         &lab.root().join("rustx.toml"),
         &toml::to_string_pretty(&doc).unwrap(),
     );
+    if matches!(
+        gate,
+        "after:script_candidate" | "after:append_canonical_batch"
+    ) {
+        use std::io::Write as _;
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(lab.root().join("rustx.toml"))
+            .unwrap();
+        config.write_all(br#"
+[[hooks]]
+id = "admit"
+phase = "pre_tool_use"
+deadline_ms = 10000
+[hooks.handler]
+type = "command"
+argv = ["/bin/sh", "-c", """cat >/dev/null && echo pre >> hook-count && printf '%s' '{"version":1,"result":{"decision":"allow"}}'"""]
+[[hooks]]
+id = "observe"
+phase = "post_tool_use"
+deadline_ms = 10000
+[hooks.handler]
+type = "command"
+argv = ["/bin/sh", "-c", """cat >/dev/null && echo post >> hook-count && printf '%s' '{"version":1,"result":{"decision":"observe"}}'"""]
+"#).unwrap();
+    }
     let mut process = lab.spawn(child::SCRIPT_START, Some(gate));
     process.wait_reached(gate);
     process.sigkill();

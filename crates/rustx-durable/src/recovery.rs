@@ -411,6 +411,19 @@ impl RecoveryEvidence {
         {
             return Ok(None);
         }
+        // An outstanding dispatch claim cannot be transferred to a new
+        // tool hook owner. Only untouched or already settled observers rejoin.
+        let key = format!("{}:post", receipt.assistant);
+        if store.read_hook_occurrence(&key)?.is_some()
+            && store.read_hook_runs(&key)?.iter().any(|run| {
+                !matches!(
+                    run.state,
+                    crate::hooks::HookRunState::Pending | crate::hooks::HookRunState::Settled
+                )
+            })
+        {
+            return Ok(None);
+        }
         let next = Self::journal_fact(store, receipt.sequence)?;
         if next.attempt_id.as_ref() != Some(&receipt.attempt)
             || !matches!(next.event, RuntimeEvent::TurnStarted)
@@ -462,6 +475,7 @@ impl RecoveryEvidence {
         }
         let mut completed = BTreeMap::new();
         let mut turn = None;
+        let mut post = None;
         for (index, block) in assistant.content.iter().enumerate() {
             let AssistantContentBlock::ToolCall(call) = block else {
                 continue;
@@ -495,7 +509,9 @@ impl RecoveryEvidence {
                 serde_json::from_str(&body).map_err(|e| RecoveryError::Durable(e.to_string()))?;
             if admission.attempt != *attempt
                 || admission.principal != *principal
-                || admission.hooks
+                || post
+                    .replace(admission.post.clone())
+                    .is_some_and(|previous| previous != admission.post)
                 || admission.invocation.id.canonical_call_id() != Some(&call.id)
                 || admission.invocation.tool_id != call.tool_id
                 || turn
@@ -518,7 +534,7 @@ impl RecoveryEvidence {
             attempt_id: attempt.clone(),
             assistant: assistant.id.clone(),
             turn,
-            phase: RecoveredToolPhase::Open(std::sync::Arc::new(completed)),
+            phase: RecoveredToolPhase::Open(std::sync::Arc::new(completed), post.flatten()),
         }))
     }
 
@@ -958,8 +974,13 @@ pub struct RecoveredToolBatch {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RecoveredToolPhase {
-    Open(std::sync::Arc<BTreeMap<ToolCallId, ToolExecutionResult>>),
-    HandedOver { binding: String },
+    Open(
+        std::sync::Arc<BTreeMap<ToolCallId, ToolExecutionResult>>,
+        Option<Box<crate::hooks::HookOccurrence>>,
+    ),
+    HandedOver {
+        binding: String,
+    },
 }
 
 /// What the recovered runtime is permitted to continue.

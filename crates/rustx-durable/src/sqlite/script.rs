@@ -99,7 +99,7 @@ pub(super) fn retire(
         .map_err(|e| sql_error("read script admission", &e))?;
     let admission: Admission = super::decode(&body, KIND)?;
     documents::retire_document(tx, scope, KIND, &key)?;
-    Ok((!admission.hooks).then(|| Handover {
+    Ok(Some(Handover {
         attempt: admission.attempt,
         principal: admission.principal,
         assistant: owner.assistant_message_id.clone(),
@@ -174,7 +174,7 @@ mod tests {
             },
             approved: false,
             binding: "original".into(),
-            hooks: false,
+            post: None,
         };
         assert!(
             store

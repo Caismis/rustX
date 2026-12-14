@@ -852,7 +852,7 @@ impl RuntimeInner {
             };
             if matches!(
                 batch.phase,
-                crate::runtime::recovery::RecoveredToolPhase::Open(_)
+                crate::runtime::recovery::RecoveredToolPhase::Open(..)
             ) {
                 match super::ConversationRuntime::open_tool_turn(
                     self.store.as_ref(),

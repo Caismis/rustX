@@ -903,8 +903,8 @@ impl<'a> AgentExecution<'a> {
         use crate::runtime::recovery::RecoveredToolPhase;
         let owner = batch.assistant;
         let turn = batch.turn;
-        let completed = match batch.phase {
-            RecoveredToolPhase::Open(results) => results,
+        let (completed, post) = match batch.phase {
+            RecoveredToolPhase::Open(results, post) => (results, post),
             RecoveredToolPhase::HandedOver { binding } => {
                 self.turn = turn;
                 if self.script_binding().as_ref() != Ok(&binding) {
@@ -912,6 +912,17 @@ impl<'a> AgentExecution<'a> {
                         "script continuation environment changed",
                         &owner,
                     ));
+                }
+                let post = match self.store.read_hook_occurrence(&format!("{owner}:post")) {
+                    Ok(post) => post,
+                    Err(error) => {
+                        return Some(self.durable_failure_terminal("read post-tool plan", &error));
+                    }
+                };
+                if let Err(error) = self.run_post_hooks(post.as_ref()).await {
+                    return Some(
+                        self.durable_failure_terminal("settle post-tool observers", &error),
+                    );
                 }
                 self.next_turn_started = true;
                 return self.safe_boundary_drain(false).err();
@@ -952,16 +963,14 @@ impl<'a> AgentExecution<'a> {
         for slot in &mut slots {
             slot.resume(&completed);
         }
-        self.finish_tool_turn(
-            slots,
-            occurrences,
-            super::tools::FrozenToolHooks {
-                pre: None,
-                post: None,
-            },
-            false,
-        )
-        .await
+        let hooks = match self.recover_tool_hooks(&owner, post) {
+            Ok(hooks) => hooks,
+            Err(error) => {
+                return Some(self.durable_failure_terminal("restore tool hook receipts", &error));
+            }
+        };
+        self.finish_tool_turn(slots, occurrences, hooks, false)
+            .await
     }
 
     async fn finish_tool_turn(

@@ -54,5 +54,5 @@ pub struct Admission {
     pub invocation: rustx_types::tools::types::ToolInvocation,
     pub approved: bool,
     pub binding: String,
-    pub hooks: bool,
+    pub post: Option<Box<crate::hooks::HookOccurrence>>,
 }

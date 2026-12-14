@@ -1385,6 +1385,13 @@ receipt for the admitted Attempt. It can resume the next turn only while
 the receipt still matches the latest event sequence and the original
 execution binding. Later activity invalidates that proof.
 
+An admitted tool reuses the existing pre-tool fence and recorded Allow.
+Its admission preserves the frozen post-tool plan until the canonical
+transaction reserves the observer. After a lost acknowledgement, the
+observer can rejoin only if each rule is pending or settled. A dispatch
+claim with no settlement blocks continuation. Recovery never transfers
+that claim to a new handler.
+
 ### Identity, provider availability, and recovery
 
 Process-local interactions use `{AttemptId}-interaction-{ordinal}`. An
