@@ -147,7 +147,7 @@ pub struct DeferredContextProposal {
 /// it precedes the same owner's request-time fact. It never selects a lane, a
 /// provenance, or a semantic family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum ContributionPhase {
+pub enum ContributionPhase {
     /// Staged before this step by a settled tool-batch observation.
     Deferred,
     /// Produced by this step's own assembly invocation.
@@ -240,8 +240,27 @@ impl ContextProposal {
 /// Capability requirement, independent of domain identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContributionRequirement {
+    /// Acquisition and the full text budget must succeed for this contributor.
     Mandatory,
+    /// Acquisition failure or insufficient remaining bytes produces an omission.
     Optional,
+}
+
+/// A skipped optional contribution. Never retains proposal content or error details.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContributionOmission {
+    pub source: ContextContributorIdentity,
+    pub reason: ContributionOmissionReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContributionOmissionReason {
+    AcquisitionFailed,
+    BudgetExceeded {
+        phase: ContributionPhase,
+        /// Zero-based position in the deferred batch or contributor response.
+        sequence: usize,
+    },
 }
 
 /// The contributor API. Implementations receive only a finite immutable
@@ -302,6 +321,10 @@ pub struct AcceptedContext {
     pub post_tool_batch_anchor: Option<crate::durable::TranscriptCursor>,
     /// Canonical User context facts awaiting core `MessageId` allocation.
     pub user_messages: Vec<AcceptedUserContext>,
+    /// Acquisition failures in identity order, then budget exclusions in proposal order.
+    pub omissions: Vec<ContributionOmission>,
+    /// Additional omissions beyond `MAX_CONTRIBUTION_OMISSIONS`.
+    pub omission_overflow: usize,
     /// Request-time system sections awaiting effective-prompt rendering.
     pub system_sections: Vec<AcceptedSystemSection>,
     /// The identity/generation explanation of the accepted assembly.
@@ -517,6 +540,9 @@ pub const MAX_PROPOSALS_PER_CONTRIBUTOR: usize = 128;
 /// staged; assembly re-checks it because assembly never trusts its input.
 pub const MAX_DEFERRED_CONTEXT_PROPOSALS: usize = 128;
 
+/// Maximum omission records retained per assembly across all contributors.
+pub const MAX_CONTRIBUTION_OMISSIONS: usize = 128;
+
 const MAX_CONTEXT_TEXT_BYTES: usize = 1024 * 1024;
 
 /// Validates one transient User context proposal against the bounded content
@@ -534,7 +560,7 @@ const MAX_CONTEXT_TEXT_BYTES: usize = 1024 * 1024;
 pub fn validate_user_message_proposal(
     proposal: &UserMessageProposal,
 ) -> Result<(), ContextAssemblyError> {
-    text_content(&proposal.content).map(|_| ())
+    validated_text_bytes(&proposal.content).map(|_| ())
 }
 
 #[derive(Clone)]
@@ -814,13 +840,33 @@ impl ContextAssembly {
 
         let mut extensions = self.extensions.clone();
         extensions.sort_by(|left, right| left.identity.cmp(&right.identity));
+        let mut omissions = Vec::new();
+        let mut omission_overflow = 0;
+        let mut omit = |source: &ContextContributorIdentity, reason| {
+            if omissions.len() < MAX_CONTRIBUTION_OMISSIONS {
+                omissions.push(ContributionOmission {
+                    source: source.clone(),
+                    reason,
+                });
+            } else {
+                omission_overflow += 1;
+            }
+        };
+        let mut optional = std::collections::BTreeSet::new();
         for registered in extensions {
+            let requirement = registered.contributor.requirement();
+            if requirement == ContributionRequirement::Optional {
+                optional.insert(registered.identity.clone());
+            }
             let proposals = match registered.contributor.contribute(input).await {
                 Ok(proposals) => proposals,
                 Err(ContextAssemblyError::AcquisitionFailed(detail))
-                    if registered.contributor.requirement()
-                        == ContributionRequirement::Optional =>
+                    if requirement == ContributionRequirement::Optional =>
                 {
+                    omit(
+                        &registered.identity,
+                        ContributionOmissionReason::AcquisitionFailed,
+                    );
                     tracing::warn!(producer = ?registered.identity, %detail, "optional contribution acquisition failed");
                     continue;
                 }
@@ -859,37 +905,34 @@ impl ContextAssembly {
                 .then_with(|| left.phase.cmp(&right.phase))
                 .then_with(|| left.sequence.cmp(&right.sequence))
         });
-        // Admit complete proposals in semantic order. Never separate content
-        // from its typed presentation or reminder receipts.
+        // Reserve mandatory bytes before admitting whole optional proposals in semantic order.
         let mut remaining = MAX_CONTEXT_TEXT_BYTES;
-        let mut admitted = Vec::new();
-        for entry in entries {
-            let bytes = text_content(&entry.content)?
-                .iter()
-                .map(|block| match block {
-                    UserContentBlock::Text(text) => text.text.len(),
-                    _ => 0,
-                })
-                .sum::<usize>();
-            if bytes > remaining {
-                let optional = self
-                    .extensions
-                    .iter()
-                    .find(|registered| registered.identity == entry.identity)
-                    .is_some_and(|registered| {
-                        registered.contributor.requirement() == ContributionRequirement::Optional
-                    });
-                if optional {
-                    continue;
-                }
-                return Err(ContextAssemblyError::InvalidProposal(
-                    "mandatory context exceeds the total contribution budget".to_owned(),
-                ));
+        for entry in &entries {
+            if !optional.contains(&entry.identity) {
+                remaining = remaining.checked_sub(entry.text_bytes).ok_or_else(|| {
+                    ContextAssemblyError::InvalidProposal(
+                        "mandatory context exceeds the total contribution budget".to_owned(),
+                    )
+                })?;
             }
-            remaining -= bytes;
-            admitted.push(entry);
         }
-        let entries = admitted;
+        entries.retain(|entry| {
+            if !optional.contains(&entry.identity) {
+                return true;
+            }
+            if entry.text_bytes > remaining {
+                omit(
+                    &entry.identity,
+                    ContributionOmissionReason::BudgetExceeded {
+                        phase: entry.phase,
+                        sequence: entry.sequence,
+                    },
+                );
+                return false;
+            }
+            remaining -= entry.text_bytes;
+            true
+        });
         // Request-time system sections only: deferred post-tool proposals are
         // `UserMessageProposal` facts, so a section can never reach this path.
         // Sections sort by lane, native slots first, then certified-extension
@@ -943,6 +986,8 @@ impl ContextAssembly {
                 .into_iter()
                 .map(ContributionEntry::into_accepted)
                 .collect(),
+            omissions,
+            omission_overflow,
             system_sections: native_sections,
             generation: ContextGeneration {
                 id: 0,
@@ -1020,7 +1065,8 @@ fn contribution_entry(
             )
         }
     };
-    let content = text_content(&message.content)?;
+    let content = message.content;
+    let text_bytes = validated_text_bytes(&content)?;
     let check_id = crate::runtime::identity::MessageId::new("uncommitted-contribution");
     let check = ContributionStart {
         message_id: check_id.clone(),
@@ -1048,6 +1094,7 @@ fn contribution_entry(
         source,
         kind,
         content,
+        text_bytes,
         presentation,
         emissions,
         phase,
@@ -1064,6 +1111,7 @@ struct ContributionEntry {
     source: UserSource,
     kind: ContextKind,
     content: Vec<UserContentBlock>,
+    text_bytes: usize,
     phase: ContributionPhase,
     sequence: usize,
 }
@@ -1173,9 +1221,7 @@ fn validate_text(text: &str, label: &str) -> Result<(), ContextAssemblyError> {
     Ok(())
 }
 
-fn text_content(
-    content: &[UserContentBlock],
-) -> Result<Vec<UserContentBlock>, ContextAssemblyError> {
+fn validated_text_bytes(content: &[UserContentBlock]) -> Result<usize, ContextAssemblyError> {
     if content.is_empty() {
         return Err(ContextAssemblyError::InvalidProposal(
             "a User context proposal must contain content".to_owned(),
@@ -1195,7 +1241,7 @@ fn text_content(
             "a User context proposal must contain bounded text content".to_owned(),
         ));
     }
-    Ok(content.to_vec())
+    Ok(bytes)
 }
 
 /// Renders the exact provider-neutral Effective System Prompt from the
@@ -1347,6 +1393,97 @@ mod tests {
         ) -> BoxFuture<'a, Result<Vec<ContextProposal>, ContextAssemblyError>> {
             Box::pin(async { self.0.clone() })
         }
+    }
+
+    #[tokio::test]
+    async fn optional_omissions_reserve_mandatory_bytes_and_preserve_order() {
+        let required = "r".repeat(MAX_CONTEXT_TEXT_BYTES - 2);
+        for reverse in [false, true] {
+            let mut assembly = ContextAssembly::new();
+            let mut registrations = [("alpha", ["big", "é"]), ("beta", ["x", "y"])];
+            if reverse {
+                registrations.reverse();
+            }
+            for (key, values) in registrations {
+                let proposals = values.map(user).to_vec();
+                assembly
+                    .register_extension(key, None, Arc::new(OptionalProposals(Ok(proposals))))
+                    .unwrap();
+            }
+            let message = user_message(&required);
+            assembly
+                .register_extension(
+                    "zeta",
+                    None,
+                    Arc::new(move |_: &ContributorInputSnapshot| {
+                        Ok(vec![ContextProposal::UserMessage(message.clone())])
+                    }),
+                )
+                .unwrap();
+            let accepted = assembly
+                .assemble(&input(), &NativeContextInput::default(), &[])
+                .await
+                .unwrap();
+            assert_eq!(texts(&accepted), ["é", required.as_str()]);
+            assert_eq!(
+                accepted.omissions,
+                [("alpha", 0), ("beta", 0), ("beta", 1)].map(|(key, sequence)| {
+                    ContributionOmission {
+                        source: extension_identity(key),
+                        reason: ContributionOmissionReason::BudgetExceeded {
+                            phase: ContributionPhase::RequestTime,
+                            sequence,
+                        },
+                    }
+                })
+            );
+            assert_eq!(accepted.omission_overflow, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn optional_omissions_bound_acquisition_failures() {
+        let mut assembly = ContextAssembly::new();
+        for index in (0..=MAX_CONTRIBUTION_OMISSIONS).rev() {
+            assembly
+                .register_extension(
+                    format!("source-{index:04}"),
+                    None,
+                    Arc::new(OptionalProposals(Err(
+                        ContextAssemblyError::AcquisitionFailed("unavailable".into()),
+                    ))),
+                )
+                .unwrap();
+        }
+        let accepted = assembly
+            .assemble(&input(), &NativeContextInput::default(), &[])
+            .await
+            .unwrap();
+        assert!(accepted.user_messages.is_empty());
+        assert_eq!(accepted.omissions.len(), MAX_CONTRIBUTION_OMISSIONS);
+        assert_eq!(accepted.omission_overflow, 1);
+        for (index, omission) in accepted.omissions.iter().enumerate() {
+            assert_eq!(
+                omission.source,
+                extension_identity(&format!("source-{index:04}"))
+            );
+            assert_eq!(
+                omission.reason,
+                ContributionOmissionReason::AcquisitionFailed
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn optional_omissions_cannot_hide_mandatory_overflow() {
+        let assembly = assembly_with_extension("required", None, Some("x"));
+        let deferred = native_deferred(&"r".repeat(MAX_CONTEXT_TEXT_BYTES));
+        assert!(matches!(
+            assembly
+                .assemble(&input(), &NativeContextInput::default(), &[deferred])
+                .await,
+            Err(ContextAssemblyError::InvalidProposal(_))
+        ));
     }
 
     #[tokio::test]

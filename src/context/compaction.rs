@@ -627,11 +627,13 @@ pub(crate) async fn capture_compaction(
     // This is the same already-captured media projection the primary request
     // sees. It renders upload paths without reading the referenced files and
     // preserves every projected occurrence's index for coverage evidence.
-    let rendered = engine
-        .rendered_input(&projection.messages)
-        .map_err(|error| ContextError::new(ContextErrorKind::MalformedHistory, error))?;
-    let chunks =
-        super::chunks::ChunkPlan::new_captured(&history.messages, &rendered, retired_count, &cut)?;
+    let chunks = engine.summary_chunks(
+        &history.messages,
+        &projection.messages,
+        retired_count,
+        &cut,
+        cancellation,
+    )?;
     budget.admit_work(chunks.planned_bound())?;
     Ok(CapturedCompaction {
         source: CapturedSource {

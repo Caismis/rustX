@@ -52,13 +52,14 @@ impl ImageRequestBudget {
     /// a previously unread artifact, even for repeated identities.
     /// # Errors
     /// A missing or invalid candidate fails admission before transport.
-    pub fn select<'a, I>(
+    pub fn select<I>(
         mut self,
         messages: I,
         mut lookup: impl FnMut(&ArtifactId) -> Result<FrozenImage, String>,
     ) -> Result<ImageSelection, String>
     where
-        I: IntoIterator<Item = &'a ModelInputMessage>,
+        I: IntoIterator,
+        I::Item: std::ops::Deref<Target = ModelInputMessage>,
         I::IntoIter: DoubleEndedIterator,
     {
         if self == Self::TEXT_ONLY {
@@ -73,42 +74,40 @@ impl ImageRequestBudget {
             keep: 0,
             reason: Omission::Count,
         };
-        for id in messages
-            .into_iter()
-            .rev()
-            .flat_map(|message| image_ids(message).rev())
-        {
-            let reason = if self.max_images == 0 {
-                Omission::Count
-            } else if self.max_tokens < minimum_tokens {
-                Omission::Tokens
-            } else if self.max_pixels == 0 {
-                Omission::Pixels
-            } else if self.max_base64_bytes == 0 {
-                Omission::Bytes
-            } else {
-                let image = lookup(id)?;
-                let size = image.measurement()?;
-                let bytes = image.len().div_ceil(3) * 4;
-                let pixels = u64::from(size.width) * u64::from(size.height);
-                let tokens = size.input_tokens();
-                if bytes > self.max_base64_bytes {
-                    Omission::Bytes
-                } else if pixels > self.max_pixels {
-                    Omission::Pixels
-                } else if tokens > self.max_tokens {
+        for message in messages.into_iter().rev() {
+            for id in image_ids(&message).rev() {
+                let reason = if self.max_images == 0 {
+                    Omission::Count
+                } else if self.max_tokens < minimum_tokens {
                     Omission::Tokens
+                } else if self.max_pixels == 0 {
+                    Omission::Pixels
+                } else if self.max_base64_bytes == 0 {
+                    Omission::Bytes
                 } else {
-                    self.max_images -= 1;
-                    self.max_base64_bytes -= bytes;
-                    self.max_pixels -= pixels;
-                    self.max_tokens -= tokens;
-                    selected.keep += 1;
-                    continue;
-                }
-            };
-            selected.reason = reason;
-            break;
+                    let image = lookup(id)?;
+                    let size = image.measurement()?;
+                    let bytes = image.len().div_ceil(3) * 4;
+                    let pixels = u64::from(size.width) * u64::from(size.height);
+                    let tokens = size.input_tokens();
+                    if bytes > self.max_base64_bytes {
+                        Omission::Bytes
+                    } else if pixels > self.max_pixels {
+                        Omission::Pixels
+                    } else if tokens > self.max_tokens {
+                        Omission::Tokens
+                    } else {
+                        self.max_images -= 1;
+                        self.max_base64_bytes -= bytes;
+                        self.max_pixels -= pixels;
+                        self.max_tokens -= tokens;
+                        selected.keep += 1;
+                        continue;
+                    }
+                };
+                selected.reason = reason;
+                return Ok(selected);
+            }
         }
         Ok(selected)
     }
@@ -162,6 +161,15 @@ pub struct ImageSelection {
     pub(super) reason: Omission,
 }
 impl ImageSelection {
+    /// Restrict the newest suffix to a page with `newer` subsequent images.
+    #[must_use]
+    pub fn before(self, newer: usize) -> Self {
+        Self {
+            keep: self.keep.saturating_sub(newer),
+            ..self
+        }
+    }
+
     pub(super) const TEXT_ONLY: Self = Self {
         keep: 0,
         reason: Omission::Unsupported,

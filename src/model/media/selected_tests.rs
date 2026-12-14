@@ -182,6 +182,7 @@ fn selected_media_deltas_equal_legacy_upload_image_semantics_and_keep_exact_froz
     };
     for enabled in [false, true] {
         let snapshot = MediaSnapshot {
+            complete_over_budget: false,
             uploads: uploads.resolve(&original).unwrap(),
             images: [(
                 id.clone(),

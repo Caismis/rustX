@@ -47,11 +47,12 @@ pub use crate::message::types::{
 pub use assembly::{
     AcceptedContext, AcceptedSystemSection, AcceptedUserContext, CONTEXT_COMPATIBILITY_ABI_VERSION,
     ContextAssembly, ContextAssemblyError, ContextCompatibilityManifest, ContextContributor,
-    ContextGeneration, ContextProposal, ContextProposalKind, ContributorGeneration,
+    ContextGeneration, ContextProposal, ContextProposalKind, ContributionOmission,
+    ContributionOmissionReason, ContributionPhase, ContributionRequirement, ContributorGeneration,
     ContributorInputSnapshot, DeferredContextProducer, DeferredContextProposal,
-    MAX_DEFERRED_CONTEXT_PROPOSALS, MAX_PROPOSALS_PER_CONTRIBUTOR, NativeContextInput,
-    SystemSectionLane, UserContextLane, UserMessageProposal, render_effective_system_prompt,
-    validate_user_message_proposal,
+    MAX_CONTRIBUTION_OMISSIONS, MAX_DEFERRED_CONTEXT_PROPOSALS, MAX_PROPOSALS_PER_CONTRIBUTOR,
+    NativeContextInput, SystemSectionLane, UserContextLane, UserMessageProposal,
+    render_effective_system_prompt, validate_user_message_proposal,
 };
 pub use engine::{
     CompactionBudgets, CompactionCarryover, CompactionConstraints, ContextConfig, ContextEngine,

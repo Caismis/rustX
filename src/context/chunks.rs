@@ -224,9 +224,21 @@ impl ChunkPlan {
     }
 
     /// Render once, spilling the ordered bodies after one in-memory page.
+    #[cfg(test)]
     pub(crate) fn new(
         input: &SelectedModelInput,
         retired_count: usize,
+    ) -> Result<Self, ContextError> {
+        Self::render(input, retired_count, |_, _| Ok(()))
+    }
+
+    fn render(
+        input: &SelectedModelInput,
+        retired_count: usize,
+        mut render: impl FnMut(
+            usize,
+            &mut std::sync::Arc<crate::model::ModelInputMessage>,
+        ) -> Result<(), ContextError>,
     ) -> Result<Self, ContextError> {
         let limits = ResourceLimits::default();
         if retired_count > input.len() || u32::try_from(retired_count).is_err() {
@@ -242,10 +254,11 @@ impl ChunkPlan {
         let mut bodies = tempfile::spooled_tempfile(limits.page_bytes);
         let mut rendered_total = 0_u64;
         let mut progress_units = 0_usize;
-        for lease in input.try_shared_iter().take(retired_count) {
-            let body = lease.map_err(|_| {
+        for (index, lease) in input.try_shared_iter().take(retired_count).enumerate() {
+            let mut body = lease.map_err(|_| {
                 failure(ContextErrorKind::Internal, "cannot read frozen source body")
             })?;
+            render(index, &mut body)?;
             let message = body.as_ref();
             if matches!(message.view(), ModelMessageView::RequestOnly(_)) {
                 return Err(failure(
@@ -331,11 +344,25 @@ impl ChunkPlan {
 
     /// Bind the exact original source identity and cut to its frozen native
     /// media rendering before any fragment can be accepted.
+    #[cfg(test)]
     pub(crate) fn new_captured(
         original: &SelectedModelInput,
         rendered: &SelectedModelInput,
         retired_count: usize,
         cut: &super::resources::ResourceReadCut,
+    ) -> Result<Self, ContextError> {
+        Self::capture(original, rendered, retired_count, cut, |_, _| Ok(()))
+    }
+
+    pub(super) fn capture(
+        original: &SelectedModelInput,
+        rendered: &SelectedModelInput,
+        retired_count: usize,
+        cut: &super::resources::ResourceReadCut,
+        render: impl FnMut(
+            usize,
+            &mut std::sync::Arc<crate::model::ModelInputMessage>,
+        ) -> Result<(), ContextError>,
     ) -> Result<Self, ContextError> {
         if original.len() != rendered.len() {
             return Err(failure(
@@ -344,7 +371,7 @@ impl ChunkPlan {
             ));
         }
         let identity = super::coverage::capture_digest(cut, original, retired_count)?;
-        let mut plan = Self::new(rendered, retired_count)?;
+        let mut plan = Self::render(rendered, retired_count, render)?;
         plan.capture_digest = Some(identity);
         Ok(plan)
     }

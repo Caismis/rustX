@@ -19,11 +19,15 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Scoped to one logical generation (or idle compaction operation), never history.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MediaSnapshot {
+    complete_over_budget: bool,
     uploads: UploadProjection,
     images: super::images::ResolvedImages,
     budget: Option<ImageRequestBudget>,
     conversation: Option<ConversationId>,
 }
+
+const UPLOAD_PAGE: usize = 64;
+const UPLOAD_RENDER_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) fn check_cancelled(signal: &CancellationSignal) -> Result<(), String> {
     if signal.is_cancelled() {
@@ -41,10 +45,13 @@ fn image_ids<'a>(
         .cloned()
         .collect()
 }
+type UploadFiles =
+    BTreeMap<crate::message::content::UploadedFileRef, super::uploads::ResolvedUpload>;
+
 impl MediaSnapshot {
     /// Keep each newest suffix and its first non-fitting candidate so pure
     /// suffix pricing can reproduce the precise omission reason without I/O.
-    pub(crate) fn capture<'a, H, C>(
+    pub(crate) fn capture<H, C>(
         previous: Option<&Self>,
         historical: H,
         complete: C,
@@ -54,8 +61,10 @@ impl MediaSnapshot {
         signal: &CancellationSignal,
     ) -> Result<Self, String>
     where
-        H: Clone + IntoIterator<Item = &'a ModelInputMessage>,
-        C: Clone + IntoIterator<Item = &'a ModelInputMessage>,
+        H: Clone + IntoIterator,
+        C: Clone + IntoIterator,
+        H::Item: std::ops::Deref<Target = ModelInputMessage>,
+        C::Item: std::ops::Deref<Target = ModelInputMessage>,
         H::IntoIter: DoubleEndedIterator,
         C::IntoIter: DoubleEndedIterator,
     {
@@ -67,13 +76,26 @@ impl MediaSnapshot {
         let mut snapshot = previous.cloned().unwrap_or_default();
         snapshot.budget = budget;
         snapshot.conversation = conversation;
-        snapshot.capture_uploads(historical.clone(), complete.clone(), owner, signal)?;
-        check_cancelled(signal)?;
-        snapshot.validate_render_budget(historical.clone())?;
-        snapshot.uploads.validate(historical.clone())?;
-        check_cancelled(signal)?;
-        snapshot.validate_render_budget(complete.clone())?;
-        snapshot.uploads.validate(complete.clone())?;
+        let mut available = std::mem::take(&mut snapshot.uploads.files)
+            .into_iter()
+            .map(|file| (file.file.clone(), file))
+            .collect();
+        let mut selected = BTreeMap::new();
+        Self::capture_suffix(
+            historical.clone(),
+            &mut available,
+            &mut selected,
+            owner,
+            signal,
+        )?;
+        snapshot.complete_over_budget = Self::capture_suffix(
+            complete.clone(),
+            &mut available,
+            &mut selected,
+            owner,
+            signal,
+        )?;
+        snapshot.uploads.files = selected.into_values().collect();
         check_cancelled(signal)?;
         if let Some(budget) = budget {
             let mut required = BTreeSet::new();
@@ -106,15 +128,75 @@ impl MediaSnapshot {
         Ok(snapshot)
     }
 
-    fn capture_uploads<'a>(
-        &mut self,
-        historical: impl Clone + IntoIterator<Item = &'a ModelInputMessage>,
-        complete: impl Clone + IntoIterator<Item = &'a ModelInputMessage>,
+    pub(crate) fn requires_compaction(&self) -> bool {
+        self.complete_over_budget
+    }
+
+    fn capture_suffix<I>(
+        messages: I,
+        available: &mut UploadFiles,
+        selected: &mut UploadFiles,
         owner: Option<&dyn UploadProjectionResolver>,
         signal: &CancellationSignal,
+    ) -> Result<bool, String>
+    where
+        I: IntoIterator,
+        I::Item: std::ops::Deref<Target = ModelInputMessage>,
+        I::IntoIter: DoubleEndedIterator,
+    {
+        let mut remaining = UPLOAD_RENDER_BYTES;
+        let mut newest = messages.into_iter().rev();
+        loop {
+            let mut batch = Vec::new();
+            let mut page = Self::default();
+            for message in newest.by_ref() {
+                check_cancelled(signal)?;
+                let ModelMessageView::User(content) = message.view() else {
+                    continue;
+                };
+                if !content
+                    .iter()
+                    .any(|b| matches!(b, UserContentBlock::UploadedFile(_)))
+                {
+                    continue;
+                }
+                batch.push(message);
+                if batch.len() == UPLOAD_PAGE {
+                    break;
+                }
+            }
+            if batch.is_empty() {
+                break;
+            }
+            let view = batch.iter().map(|message| &**message);
+            page.capture_uploads(view.clone(), owner, signal, |reference| {
+                available
+                    .remove(reference)
+                    .or_else(|| selected.get(reference).cloned())
+            })?;
+            let fits = page.charge_render(view, &mut remaining)?;
+            for file in page.uploads.files {
+                selected.insert(file.file.clone(), file);
+            }
+            if !fits {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn capture_uploads<'a>(
+        &mut self,
+        messages: impl Clone + IntoIterator<Item = &'a ModelInputMessage>,
+        owner: Option<&dyn UploadProjectionResolver>,
+        signal: &CancellationSignal,
+        mut frozen: impl FnMut(
+            &crate::message::content::UploadedFileRef,
+        ) -> Option<super::uploads::ResolvedUpload>,
     ) -> Result<(), String> {
+        self.uploads.files.clear();
         let mut needed = BTreeSet::new();
-        for message in historical.clone().into_iter().chain(complete.clone()) {
+        for message in messages.clone() {
             check_cancelled(signal)?;
             if let ModelMessageView::User(content) = message.view() {
                 for block in content {
@@ -124,26 +206,20 @@ impl MediaSnapshot {
                 }
             }
         }
-        self.uploads
-            .files
-            .retain(|file| needed.contains(&file.file));
-        let existing: BTreeSet<_> = self
-            .uploads
-            .files
-            .iter()
-            .map(|file| file.file.clone())
-            .collect();
-        let missing: BTreeSet<_> = needed
-            .into_iter()
-            .filter(|file| !existing.contains(*file))
-            .cloned()
-            .collect();
+        let mut missing = BTreeSet::new();
+        for reference in needed {
+            if let Some(file) = frozen(reference) {
+                self.uploads.files.push(file);
+            } else {
+                missing.insert(reference.clone());
+            }
+        }
         if !missing.is_empty() {
             let owner = owner.ok_or("unresolved Session upload")?;
             // Pass only newly needed real references to the same Session owner.
             let mut input = Vec::new();
             let mut submitted = BTreeSet::new();
-            for message in historical.into_iter().chain(complete) {
+            for message in messages {
                 check_cancelled(signal)?;
                 if !matches!(message.view(), ModelMessageView::User(content)
                     if content.iter().any(|block| matches!(block, UserContentBlock::UploadedFile(file) if missing.contains(file))))
@@ -189,14 +265,6 @@ impl MediaSnapshot {
                 return Err("unresolved Session upload".into());
             }
         }
-        let bytes = self.uploads.files.iter().try_fold(0usize, |total, file| {
-            total
-                .checked_add(file.path.as_ref().map_or(0, String::len))?
-                .checked_add(file.file.name.len())
-        });
-        if bytes.is_none_or(|bytes| bytes > 16 * 1024 * 1024) {
-            return Err("media upload paths exceed byte budget".into());
-        }
         Ok(())
     }
 
@@ -204,7 +272,97 @@ impl MediaSnapshot {
         &self,
         messages: impl IntoIterator<Item = &'a ModelInputMessage>,
     ) -> Result<(), String> {
-        let mut budget = 16usize * 1024 * 1024;
+        let mut remaining = UPLOAD_RENDER_BYTES;
+        if !self.charge_render(messages, &mut remaining)? {
+            return Err("upload rendering exceeds byte budget".into());
+        }
+        Ok(())
+    }
+
+    /// Render retired sources one at a time, preserving the image frontier of
+    /// the entire projection. Only upload references in this page need I/O.
+    pub(crate) fn summary_renderer<'a>(
+        &'a self,
+        input: &'a super::SelectedModelInput,
+        retired: usize,
+        owner: Option<&'a dyn UploadProjectionResolver>,
+        signal: &'a CancellationSignal,
+    ) -> Result<
+        impl FnMut(usize, &mut std::sync::Arc<ModelInputMessage>) -> Result<(), String> + 'a,
+        String,
+    > {
+        let mut newer = 0;
+        let selection = if let Some(budget) = self.budget {
+            for rank in input.media_ranks() {
+                check_cancelled(signal)?;
+                let body = input.try_shared(rank).map_err(|e| e.to_string())?;
+                newer += super::images::image_ids(&body).count();
+            }
+            Some(
+                budget.select(input.media_ranks().map(|rank| input.shared(rank)), |id| {
+                    self.images
+                        .get(id)
+                        .cloned()
+                        .ok_or_else(|| "image is outside frozen media resources".to_owned())
+                })?,
+            )
+        } else {
+            None
+        };
+        let mut page = Self::default();
+        let mut end = 0;
+        Ok(
+            move |index: usize, body: &mut std::sync::Arc<ModelInputMessage>| {
+                check_cancelled(signal)?;
+                if matches!(body.view(), ModelMessageView::User(c) if c.iter().any(|b| matches!(b, UserContentBlock::UploadedFile(_))))
+                {
+                    if index >= end {
+                        end = retired.min(index + UPLOAD_PAGE);
+                        let window = input.range(index..end);
+                        let batch = window
+                            .media_ranks()
+                            .map(|i| window.try_shared(i))
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(|e| e.to_string())?;
+                        page.capture_uploads(
+                            batch.iter().map(AsRef::as_ref),
+                            owner,
+                            signal,
+                            |reference| {
+                                let i = self
+                                    .uploads
+                                    .files
+                                    .binary_search_by(|file| file.file.cmp(reference))
+                                    .ok()?;
+                                Some(self.uploads.files[i].clone())
+                            },
+                        )?;
+                    }
+                    page.validate_render_budget(std::iter::once(body.as_ref()))?;
+                    page.uploads
+                        .apply(std::slice::from_mut(std::sync::Arc::make_mut(body)))?;
+                }
+                if let Some(selection) = selection {
+                    let count = super::images::image_ids(body).count();
+                    newer -= count;
+                    if count != 0 {
+                        super::images::project_with_changes(
+                            std::slice::from_mut(std::sync::Arc::make_mut(body)),
+                            selection.before(newer),
+                            |_, _| {},
+                        );
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+
+    fn charge_render<I>(&self, messages: I, budget: &mut usize) -> Result<bool, String>
+    where
+        I: IntoIterator,
+        I::Item: std::ops::Deref<Target = ModelInputMessage>,
+    {
         let files: BTreeMap<_, _> = self
             .uploads
             .files
@@ -233,13 +391,14 @@ impl MediaSnapshot {
                         UserContentBlock::Text(text) => text.text.len(),
                         _ => 0,
                     };
-                    budget = budget
-                        .checked_sub(bytes)
-                        .ok_or("upload rendering exceeds byte budget")?;
+                    let Some(left) = budget.checked_sub(bytes) else {
+                        return Ok(false);
+                    };
+                    *budget = left;
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Capture only actual media-bearing occurrences from the same immutable input.
@@ -253,12 +412,12 @@ impl MediaSnapshot {
         signal: &CancellationSignal,
     ) -> Result<Self, String> {
         check_cancelled(signal)?;
-        let historical_ranks = historical.media_indices();
-        let complete_ranks = complete.media_indices();
         Self::capture(
             previous,
-            historical_ranks.iter().map(|index| &historical[*index]),
-            complete_ranks.iter().map(|index| &complete[*index]),
+            historical
+                .media_ranks()
+                .map(|index| historical.shared(index)),
+            complete.media_ranks().map(|index| complete.shared(index)),
             artifacts,
             budget,
             owner,
@@ -273,6 +432,13 @@ impl MediaSnapshot {
     ) -> Result<Vec<usize>, String> {
         if manifest.is_some_and(|manifest| manifest.len() != messages.len()) {
             return Err("media input manifest length changed".into());
+        }
+        let mut remaining = UPLOAD_RENDER_BYTES;
+        if !self.charge_render(
+            messages.media_ranks().rev().map(|i| messages.shared(i)),
+            &mut remaining,
+        )? {
+            return Err("upload rendering exceeds byte budget".into());
         }
         let ranks = messages.media_indices();
         if ranks.is_empty() {
@@ -355,7 +521,9 @@ impl MediaSnapshot {
         if ranks.is_none() && manifest.is_some_and(|manifest| manifest.len() != messages.len()) {
             return Err("media input manifest length changed".into());
         }
-        self.validate_render_budget(messages.iter())?;
+        if ranks.is_none() {
+            self.validate_render_budget(messages.iter())?;
+        }
         let mut changed = BTreeSet::new();
         let mut originals = BTreeMap::new();
         let mut failure = None;
@@ -644,6 +812,148 @@ mod tests {
         })
     }
     #[test]
+    fn large_upload_history_only_admits_the_selected_suffix() {
+        let owner = Uploads {
+            calls: Arc::new(AtomicUsize::new(0)),
+            signal: None,
+            path: format!("/{}", "&".repeat(4095)),
+        };
+        let history: crate::model::SelectedModelInput = (0..4097)
+            .map(|n| {
+                user(
+                    n,
+                    vec![UserContentBlock::UploadedFile(UploadedFileRef {
+                        batch_id: format!("batch-{n}"),
+                        name: "file.txt".into(),
+                    })],
+                )
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let signal = CancellationSignal::new();
+        let frozen = MediaSnapshot::capture_selected(
+            None,
+            &history,
+            &history,
+            None,
+            None,
+            Some(&owner),
+            &signal,
+        )
+        .unwrap();
+        assert!(frozen.requires_compaction());
+        assert!(frozen.uploads.files.len() < history.len());
+        let mut full = history.clone();
+        assert!(
+            frozen
+                .materialize_selected_with_changes(&mut full, None)
+                .is_err()
+        );
+        let mut suffix = history.range(4095..4097);
+        frozen
+            .materialize_selected_with_changes(&mut suffix, None)
+            .unwrap();
+        for message in suffix.iter() {
+            assert!(
+                matches!(message.view(), ModelMessageView::User([UserContentBlock::Text(text)]) if text.text.contains(&"&amp;".repeat(4095)))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn upload_history_compacts_and_reopens_with_only_live_media() {
+        use crate::context::{CompactionBudgets, CompactionConstraints, ContextRuntime};
+        use crate::scripted_suites::support::context::{FakeContextSummarizer, FakeSummaryStep};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.sqlite");
+        let id = ConversationId::generate();
+        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+        let history = (0..257)
+            .map(|n| {
+                let blocks = (0..16)
+                    .map(|i| {
+                        UserContentBlock::UploadedFile(UploadedFileRef {
+                            batch_id: format!("batch-{n}-{i}"),
+                            name: "small.txt".into(),
+                        })
+                    })
+                    .collect();
+                user(n, blocks).as_canonical().unwrap().clone()
+            })
+            .collect::<Vec<_>>();
+        store.initialize(&history).unwrap();
+        let mut state = crate::conversation::ConversationState::from_messages(history).unwrap();
+        let engine = || {
+            ContextEngine::new(
+                ContextConfig {
+                    context_window_tokens: 10_000,
+                    reserve_tokens: 0,
+                    keep_recent_tokens: 0,
+                },
+                Arc::new(DefaultTokenEstimator),
+            )
+            .unwrap()
+        };
+        let mut initial = engine();
+        initial.set_upload_resolver(Arc::new(Uploads {
+            calls: Arc::default(),
+            signal: None,
+            path: format!("/{}", "a".repeat(4095)),
+        }));
+        let context = ContextRuntime::with_scripted_summarizer(
+            initial,
+            Arc::new(FakeContextSummarizer::new(
+                (0..100)
+                    .map(|_| FakeSummaryStep::Return("short summary".into()))
+                    .collect(),
+            )),
+            None,
+            CompactionBudgets::new(1, 1, 1_000_000),
+        );
+        let signal = CancellationSignal::new();
+        crate::context::compaction::execute_compaction(
+            &mut state,
+            &context,
+            &id,
+            &store,
+            &[],
+            None,
+            "",
+            &CompactionConstraints::default(),
+            &signal,
+            crate::context::compaction::CompactionAttribution::default(),
+        )
+        .await
+        .unwrap();
+        store
+            .append_canonical(user(300, vec![reference()]).as_canonical().unwrap())
+            .unwrap();
+        drop(store);
+        let reopened = SqliteConversationStore::open(id, &path).unwrap();
+        let history = reopened.projected_history().unwrap();
+        assert_eq!(history.messages.len(), 2);
+        let mut next = engine();
+        let calls = Arc::new(AtomicUsize::new(0));
+        next.set_upload_resolver(Arc::new(Uploads {
+            calls: calls.clone(),
+            signal: None,
+            path: "/live/file.txt".into(),
+        }));
+        let mut request = history.messages;
+        next.prepare_media(&request, &request, &signal)
+            .await
+            .unwrap();
+        let (_, changed) = next
+            .materialize_selected_media(&mut request, &history.input_manifest)
+            .unwrap();
+        assert_eq!(changed, [1]);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(
+            matches!(request[1].view(), ModelMessageView::User([UserContentBlock::Text(text)]) if text.text.contains("/live/file.txt"))
+        );
+    }
+
+    #[test]
     fn distinct_uploads_cross_1024_and_reuse_the_frozen_projection() {
         let owner = Uploads {
             calls: Arc::new(AtomicUsize::new(0)),
@@ -671,7 +981,10 @@ mod tests {
             MediaSnapshot::capture(Some(&first), suffix, suffix, None, None, None, &signal)
                 .unwrap();
         assert_eq!(second.uploads.files.len(), 25);
-        assert_eq!(owner.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            owner.calls.load(Ordering::SeqCst),
+            1025usize.div_ceil(UPLOAD_PAGE)
+        );
     }
     #[tokio::test]
     #[allow(
@@ -732,6 +1045,23 @@ mod tests {
             let captured = take_work();
             assert_eq!(captured.reads, if enabled { 17 } else { 0 });
             assert_eq!(captured.resolutions, 1);
+            let selected = crate::model::SelectedModelInput::from(complete.clone());
+            let signal = CancellationSignal::new();
+            let mut render = snapshot
+                .summary_renderer(&selected, history.len(), None, &signal)
+                .unwrap();
+            let mut full = complete.clone();
+            snapshot.materialize(&mut full).unwrap();
+            for (index, expected) in full.iter().take(history.len()).enumerate() {
+                let mut source = selected.shared(index);
+                render(index, &mut source).unwrap();
+                assert_eq!(
+                    serde_json::to_value(source.view()).unwrap(),
+                    serde_json::to_value(expected.view()).unwrap()
+                );
+            }
+            signal.cancel();
+            assert!(render(0, &mut selected.shared(0)).is_err());
             let frozen_calls = calls.load(Ordering::SeqCst);
             let mut previous = u64::MAX;
             for boundary in 0..=history.len() {
@@ -925,7 +1255,7 @@ mod tests {
         assert!(!arbitrary.supports_monotone_compaction(&input));
     }
     #[test]
-    fn missing_corrupt_unresolved_relative_and_expanding_media_fail_before_materialization() {
+    fn missing_corrupt_unresolved_and_relative_media_fail_before_materialization() {
         let root = tempfile::tempdir().unwrap();
         let artifacts = ArtifactStore::new(ConversationId::generate(), root.path()).unwrap();
         let missing = vec![user(1, vec![image(ArtifactId::new("artifact_999"))])];
@@ -970,11 +1300,7 @@ mod tests {
             )
             .is_err()
         );
-        for path in [
-            "relative".into(),
-            "/invalid\0path".into(),
-            format!("/{}", "a".repeat(1_000_000)),
-        ] {
+        for path in ["relative".into(), "/invalid\0path".into()] {
             let owner = Uploads {
                 calls: Arc::default(),
                 signal: None,

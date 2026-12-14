@@ -1118,6 +1118,26 @@ impl SelectedModelInput {
         self.try_shared_iter()
             .map(|value| value.expect("read selected history body"))
     }
+    /// Visit media occurrences in either direction without collecting historical ranks.
+    pub fn media_ranks(&self) -> impl DoubleEndedIterator<Item = usize> + Clone + '_ {
+        let root = self.0.root.as_deref();
+        (0..root.map_or(0, |node| node_metrics(node).media)).map(move |mut rank| {
+            let mut node = root.expect("nonempty media index");
+            let mut base = 0;
+            while let InputNodeKind::Branch { left, right } = &node.kind {
+                let count = node_metrics(left).media;
+                if rank < count {
+                    node = left;
+                } else {
+                    rank -= count;
+                    base += left.count;
+                    node = right;
+                }
+            }
+            base
+        })
+    }
+
     /// Original ranks that contain media, skipping immutable media-free subtrees.
     #[must_use]
     pub fn media_indices(&self) -> Vec<usize> {

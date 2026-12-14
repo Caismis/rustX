@@ -306,6 +306,36 @@ impl ContextEngine {
             .map_err(|e| ContextError::new(ContextErrorKind::Cancelled, e))
     }
 
+    pub(crate) fn media_requires_compaction(&self) -> bool {
+        self.media
+            .as_ref()
+            .is_some_and(|media| media.requires_compaction())
+    }
+
+    pub(super) fn summary_chunks(
+        &self,
+        original: &crate::model::SelectedModelInput,
+        input: &crate::model::SelectedModelInput,
+        retired: usize,
+        cut: &super::resources::ResourceReadCut,
+        signal: &crate::runtime::CancellationSignal,
+    ) -> Result<super::chunks::ChunkPlan, ContextError> {
+        let error = |message: String| {
+            if signal.is_cancelled() {
+                ContextError::new(ContextErrorKind::Cancelled, message)
+            } else {
+                malformed(&message)
+            }
+        };
+        let media = self.media_for(input).map_err(error)?;
+        let mut render = media
+            .summary_renderer(input, retired, self.uploads.as_deref(), signal)
+            .map_err(error)?;
+        super::chunks::ChunkPlan::capture(original, input, retired, cut, |index, body| {
+            render(index, body).map_err(error)
+        })
+    }
+
     fn media_for(
         &self,
         messages: &crate::model::SelectedModelInput,
