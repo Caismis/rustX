@@ -1365,31 +1365,13 @@ assumptions are gone. No Settings/XState/native ownership or transaction semanti
 change. Held-write fixtures count User RPC writes and Workspace Product Host
 writes at their actual boundaries before releasing either response.
 
-Screenshot evidence follows the unchanged contract: a stable capture, compared
-exactly, with only same-implementation rasterizer noise excepted. Moving the
-Settings panel and its confirmations under the Base UI portal changes how
-Chromium composites the backdrop-filtered mask and the r24 panel shadow. Twenty
-Settings references (the desktop pages, workspace, conflict, loading,
-read-error, Advanced, the 390px pages and section menu, the deletion
-confirmation, and the shell Settings references) change only in the panel's
-edge/shadow coverage and in the blurred page behind the mask (maximum channel
-delta 6); the dialog content and geometry are unchanged. Each reference rendered
-one byte-identical output in nine repeated same-HEAD captures in the pinned
-container. That is deterministic implementation output, so the references were
-reviewed and regenerated through `RUSTX_SCREENSHOT_UPDATE`. The noise manifest
-gains no entry. The earlier provider-detail mobile corner entry (bimodal before
-this change) was removed, because the current implementation renders that corner
-one way in every capture.
-
-**Page vocabulary.** `SettingsContent.module.css` scopes one hierarchy to the
-Settings section (`.page`): page title and description, group headings,
-16 px-radius setting-row cards (≥ 56 px, 12 × 16 px padding) whose action row
-closes the card and sticks to the pane bottom while the card holds a draft,
-14 px-radius resource rows with the identity and its actions on one line and
-secondary badges below, and a designed pending state for a target with no
-projection. Toned badges, errors and alerts keep full-contrast text and carry
-state as border/marker color, so the words carry the meaning. A resource detail
-pins its back control to the top of the pane.
+**Page layout.** `SettingsPageShell` keeps the title, scope and actions above
+scrollable content. The page footer stays reachable while the user edits a
+structured draft. If a malformed file prevents structured editing, the repair
+form owns its Save action. A confirmed override removal submits immediately.
+After the authoritative read, the section shows inherited values read-only.
+[DESIGN.md](../DESIGN.md) defines the visual roles. [CONFORMANCE.md](CONFORMANCE.md)
+describes the screenshot checks.
 
 **Session configuration banner.** `SessionConfiguration` renders the same
 predicates as before as compact lines — unavailable, preparing, ready, blocked,
