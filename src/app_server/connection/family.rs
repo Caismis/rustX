@@ -110,6 +110,7 @@ impl Family<'_> {
             | Method::WorkflowScheduledCancel { .. }
             | Method::WorkflowScheduledReconcile { .. }
             | Method::ScheduleList { .. }
+            | Method::SchedulePromptPage { .. }
             | Method::ScheduleCatalog { .. }
             | Method::ScheduleGet { .. }
             | Method::ScheduleCommand { .. } => Family::Scheduler,

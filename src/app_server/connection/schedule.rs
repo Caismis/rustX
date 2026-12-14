@@ -49,6 +49,23 @@ impl AppServerConnection {
         request_owner: ServerOperation,
     ) -> Result<MethodResult, RpcError> {
         match method {
+            Method::SchedulePromptPage {
+                id,
+                revision,
+                ordinal,
+            } => {
+                use base64::Engine as _;
+                let page = self
+                    .host
+                    .manager()
+                    .schedule_prompt_page(id, revision, ordinal)
+                    .await
+                    .map_err(manager_error)?;
+                Ok(MethodResult::SchedulePromptPage {
+                    data_base64: page
+                        .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)),
+                })
+            }
             Method::ScheduleCatalog {
                 session_id,
                 after,

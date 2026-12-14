@@ -44,6 +44,16 @@ impl SessionRuntimeManager {
         })
     }
 
+    pub(crate) async fn schedule_prompt_page(
+        &self,
+        id: crate::scheduler::ScheduleId,
+        revision: u64,
+        ordinal: u32,
+    ) -> Result<Option<Vec<u8>>, RuntimeManagerError> {
+        self.product_schedule(move |store| store.prompt_page(&id, revision, ordinal))
+            .await
+    }
+
     pub(crate) fn schedule_catalog_changes(&self) -> tokio::sync::watch::Receiver<()> {
         self.schedule_catalog_changed.subscribe()
     }

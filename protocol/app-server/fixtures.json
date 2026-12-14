@@ -5237,6 +5237,16 @@
   },
   {
     "jsonrpc": "2.0",
+    "id": "schedule-prompt-page",
+    "method": "schedule/promptPage",
+    "params": {
+      "id": "schedule-1",
+      "revision": "9007199254740993",
+      "ordinal": 0
+    }
+  },
+  {
+    "jsonrpc": "2.0",
     "id": "schedule-list",
     "method": "schedule/list",
     "params": {
@@ -5292,6 +5302,14 @@
           "active": false
         }
       }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "schedule-prompt-page",
+    "result": {
+      "type": "schedule_prompt_page",
+      "data_base64": "YWJj"
     }
   },
   {

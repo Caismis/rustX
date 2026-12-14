@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Harness rule layout adapted to native task mutations; see PROVENANCE.md. */
-import { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { ScheduleValue } from '../../../../protocol/app-server/v91';
 import { useLocale } from '../../locale/react';
 import { Button } from '@/components/ui/button';
@@ -12,9 +12,37 @@ import { TaskFields } from './TimingEditor';
 import { taskManagerCss } from './taskManagerCss';
 import { schedCss } from './schedCss';
 
-export function TaskRule({ record, model, connected, scope }: {
+interface RuleProps {
   record: ScheduleValue; model: SchedulerModel; connected: boolean; scope?: TaskScope;
-}) {
+}
+
+export function TaskRule(props: RuleProps) {
+  const { record, model } = props;
+  if (!record.prompt_ref) return <RuleEditor {...props}/>;
+  const key = JSON.stringify([model.client.getSnapshot().generation, record.id, record.revision, record.prompt_ref.blake3]);
+  return <FrozenRule key={key} {...props}/>;
+}
+
+function FrozenRule(props: RuleProps) {
+  const { model, record } = props, t = useTaskCopy();
+  const [prompt, setPrompt] = useState<string | null>();
+  useEffect(() => {
+    if (prompt !== undefined) return;
+    let active = true;
+    void model.prompt(record, () => active).then(text => {
+      if (active) setPrompt(text);
+    }, () => { if (active) setPrompt(null); });
+    return () => { active = false; };
+  }, [model, record, prompt]);
+  if (prompt === undefined) return <p role="status">{t('list.loading')}</p>;
+  if (prompt === null) return <div role="alert" className={taskManagerCss.notice}>
+    {t('list.error')}
+    <Button variant="outline" size="sm" onClick={() => { void model.refresh(); setPrompt(undefined); }}>{t('action.retry')}</Button>
+  </div>;
+  return <RuleEditor {...props} record={{ ...record, prompt }}/>;
+}
+
+function RuleEditor({ record, model, connected, scope }: RuleProps) {
   const t = useTaskCopy(), locale = useLocale().active;
   const editor = model.editor(record);
   const subscribe = useCallback((notify: () => void) => {

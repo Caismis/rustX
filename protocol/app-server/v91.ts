@@ -544,6 +544,14 @@ export type Request1 =
       };
     }
   | {
+      method: 'schedule/promptPage';
+      params: {
+        id: ScheduleId;
+        revision: string;
+        ordinal: number;
+      };
+    }
+  | {
       method: 'schedule/list';
       params: {
         session_id: SessionId;
@@ -3118,6 +3126,10 @@ export type MethodResult =
   | {
       recovery?: ScheduledWorkflowRecovery | null;
       type: 'scheduled_workflow_recovery';
+    }
+  | {
+      data_base64?: string | null;
+      type: 'schedule_prompt_page';
     }
   | {
       page: ScheduleCatalogPage;

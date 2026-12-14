@@ -12,11 +12,12 @@ export interface TaskDraft {
   workflowId: string;
   repin?: boolean;
 }
-function saved(value: ScheduleValue) {
+function saved(value: ScheduleValue, prompt = value.prompt) {
+  if (value.prompt_ref && prompt == null) throw Error('Unresolved schedule prompt');
   const unsafeArguments = hasUnrepresentableProperty(value, 'workflow_arguments');
   const values: TaskDraft = {
     title: value.title, rrule: value.rrule, kind: value.workflow_id ? 'workflow' : 'prompt',
-    workflowId: value.workflow_id ?? '', content: unsafeArguments ? '' : value.prompt ?? JSON.stringify(value.workflow_arguments === undefined ? {} : value.workflow_arguments, null, 2),
+    workflowId: value.workflow_id ?? '', content: unsafeArguments ? '' : prompt ?? JSON.stringify(value.workflow_arguments === undefined ? {} : value.workflow_arguments, null, 2),
   };
   return { revision: value.revision, values, unsafeArguments };
 }
@@ -114,7 +115,7 @@ export class TaskEditor {
   applied(receipt: ScheduleValue, draft: TaskDraft) {
     this.submitted = undefined;
     if (BigInt(receipt.revision) < BigInt(this.state.baseline.revision)) { this.publish({ saving: false, error: undefined }); return; }
-    const baseline = saved(receipt);
+    const baseline = saved(receipt, receipt.prompt_ref ? draft.content : receipt.prompt);
     const incoming = this.state.incoming && BigInt(this.state.incoming.revision) > BigInt(receipt.revision) ? this.state.incoming : undefined;
     this.publish({ baseline, draft: !this.dirty || same(this.state.draft, draft) ? baseline.values : this.state.draft, incoming, saving: false, error: undefined, detail: undefined });
   }

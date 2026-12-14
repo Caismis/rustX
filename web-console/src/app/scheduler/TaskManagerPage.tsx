@@ -40,7 +40,7 @@ function useNarrowViewport() {
 }
 
 export function TaskManagerPage({ client, sessionId, openSession }: { client: AppServerClient; sessionId?: string; openSession: (id: string) => void }) {
-  const { model, records, connected, loading, issue } = useTaskCatalog(client, true), t = useTaskCopy(), locale = useLocale().active;
+  const { model, records, connected, loading: catalogLoading, issue: catalogIssue } = useTaskCatalog(client, true), t = useTaskCopy(), locale = useLocale().active;
   const [filter, setFilter] = useState<Filter>('active'), [query, setQuery] = useState('');
   const [selected, setSelected] = useState<{ ref: TaskRef; title: string }>();
   const invokerRef = useRef<HTMLButtonElement | null>(null);
@@ -56,8 +56,23 @@ export function TaskManagerPage({ client, sessionId, openSession }: { client: Ap
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 30_000); return () => window.clearInterval(timer); }, []);
   useEffect(() => { document.title = t('title') + ' — rustX'; return () => { document.title = 'rustX'; }; }, [locale]);
   const search = query.trim().toLocaleLowerCase();
+  const remote = !!search && connected && records.some(row => row.prompt_ref);
+  const [matches, setMatches] = useState<{ search: string; records: typeof records; revisions?: Map<string, string> }>();
+  useEffect(() => {
+    if (!remote) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void model.catalog(() => active, search).then(page => {
+        if (active && page) setMatches({ search, records, revisions: new Map([...page].map(([id, row]) => [id, row.revision])) });
+      }, () => { if (active) setMatches({ search, records }); });
+    }, 200);
+    return () => { clearTimeout(timer); active = false; };
+  }, [model, records, remote, search]);
+  const result = remote && matches?.search === search && matches.records === records ? matches : undefined;
+  const loading = catalogLoading || (remote && !result);
+  const issue = catalogIssue || (result && !result.revisions);
   const rows = records.filter(row => (filter === 'all' || row.status === filter)
-    && (!search || [row.title, row.id, row.rrule, row.prompt, row.workflow_id, JSON.stringify(row.workflow_arguments), row.target.kind === 'new' ? '' : row.target.sessionId]
+    && (!search || (row.prompt_ref && result?.revisions?.get(row.id) === row.revision) || [row.title, row.id, row.rrule, row.prompt, row.workflow_id, JSON.stringify(row.workflow_arguments), row.target.kind === 'new' ? '' : row.target.sessionId]
       .some(value => value?.toLocaleLowerCase().includes(search))))
     .sort((a, b) => Number(b.status === 'active') - Number(a.status === 'active') || (a.scheduledAt ?? '9999').localeCompare(b.scheduledAt ?? '9999') || a.id.localeCompare(b.id));
   const scroll = useRef<HTMLDivElement>(null);
@@ -113,8 +128,8 @@ export function TaskManagerPage({ client, sessionId, openSession }: { client: Ap
       </div>
       {!connected && <p className={taskManagerCss.notice} role="status">{t('connection.disconnected')}</p>}
       {issue && <div className={taskManagerCss.notice} role="alert"><p className="m-0 flex-1">{t('list.partial')}</p><Button variant="outline" size="sm" disabled={!connected || loading} onClick={() => void model.refresh()}>{t('list.retry')}</Button></div>}
-      {loading && !records.length && <p role="status" className={schedCss.loading}>{t('list.loading')}</p>}
-      {!loading && rows.length === 0 && <div className={taskManagerCss.empty}>
+      {loading && !rows.length && <p role="status" className={schedCss.loading}>{t('list.loading')}</p>}
+      {!loading && !issue && rows.length === 0 && <div className={taskManagerCss.empty}>
         <span className={taskManagerCss.emptyGlyph}><ClockIcon className="size-5" aria-hidden="true" /></span>
         <h2 className={taskManagerCss.emptyTitle}>{t(search ? 'list.noMatches' : filter === 'paused' ? 'list.paused-empty' : filter === 'ended' ? 'list.ended-empty' : 'list.empty')}</h2>
         {!search && <Button variant="outline" size="sm" className={taskManagerCss.emptyAction} onClick={newTask}>{t('empty.action')}</Button>}

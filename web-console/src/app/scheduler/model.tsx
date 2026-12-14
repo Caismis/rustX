@@ -1,3 +1,5 @@
+import { blake3 } from '@noble/hashes/blake3.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { useMemo, useSyncExternalStore } from 'react';
 import { randomUuid } from '../../../../protocol/app-server/random';
 import type { ScheduleValue, ScheduleMutation, ScheduleCommand, ScheduleCommandResult } from '../../../../protocol/app-server/v91';
@@ -158,16 +160,41 @@ export class SchedulerModel {
     this.flights.set(key, entry);
     return promise;
   }
-  refresh = () => this.flight('catalog', async current => {
+  async prompt(record: ScheduleValue, active: () => boolean) {
+    const { id, revision, prompt_ref: ref } = record;
+    if (!ref) throw Error('Missing prompt reference');
+    const connected = this.capture();
+    const current = () => connected() && active();
+    const digest = blake3.create();
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    let remaining = BigInt(ref.bytes), text = '';
+    for (let ordinal = 0; remaining > 0n; ordinal++) {
+      const { data_base64 } = await this.client.request({ method: 'schedule/promptPage', params: { id, revision, ordinal } }, 'schedule_prompt_page', undefined, current);
+      if (!current() || !data_base64) throw Error('Prompt revision unavailable');
+      const bytes = Uint8Array.from(atob(data_base64), c => c.charCodeAt(0));
+      if (bytes.length !== Math.min(65536, Number(remaining))) throw Error('Invalid prompt page length');
+      digest.update(bytes);
+      text += decoder.decode(bytes, { stream: true });
+      remaining -= BigInt(bytes.length);
+    }
+    if (bytesToHex(digest.digest()) !== ref.blake3) throw Error('Invalid prompt digest');
+    return text + decoder.decode();
+  }
+  async catalog(current: () => boolean, query?: string) {
     const fresh = new Map<string, ScheduleValue>();
     let after: { offset: string } | undefined;
     do {
-      const { page } = await this.client.request({ method: 'schedule/catalog', params: { after, limit: 100 } }, 'schedule_catalog', undefined, current);
+      const { page } = await this.client.request({ method: 'schedule/catalog', params: { after, limit: 100, query } }, 'schedule_catalog', undefined, current);
       if (!current()) return;
       for (const row of page.entries) fresh.set(row.id, row);
       if (page.next && BigInt(page.next.offset) <= BigInt(after?.offset ?? '0')) throw Error('Invalid task catalog page');
       after = page.next ?? undefined;
     } while (after);
+    return fresh;
+  }
+  refresh = () => this.flight('catalog', async current => {
+    const fresh = await this.catalog(current);
+    if (!fresh || !current()) return;
     this.records = fresh;
     this.failures.delete('catalog');
   });

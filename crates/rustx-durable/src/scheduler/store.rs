@@ -540,6 +540,26 @@ impl SchedulerStore {
             .map_err(|_| Invalid("Scheduler store unavailable".into()))
     }
 
+    pub fn prompt_page(
+        &self,
+        id: &ScheduleId,
+        revision: u64,
+        ordinal: u32,
+    ) -> Result<Option<Vec<u8>>> {
+        let mut connection = self.lock()?;
+        let tx = connection.transaction()?;
+        let Some(definition) = read(&tx, id)? else {
+            return Ok(None);
+        };
+        let StoredPayload::FrozenPrompt { reference } = definition.payload else {
+            return Ok(None);
+        };
+        if definition.revision != revision {
+            return Ok(None);
+        }
+        reference.prompt_page(&tx, ordinal).map(Some)
+    }
+
     pub fn get(&self, id: &ScheduleId) -> Result<Option<ScheduleValue>> {
         read(&*self.lock()?, id)?
             .as_ref()

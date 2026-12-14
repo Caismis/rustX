@@ -149,6 +149,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'workflow/scheduled/reconcile': { effect: 'side_effecting' },
   'schedule/list': { effect: 'read' },
   'schedule/catalog': { effect: 'read' },
+  'schedule/promptPage': { effect: 'read' },
   'schedule/get': { effect: 'read' },
   'schedule/command': { effect: 'side_effecting' },
   'goal/control': { effect: 'side_effecting', readWhen: request => request.method === 'goal/control' && request.params.control.action === 'show' },

@@ -1,5 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { blake3 } from '@noble/hashes/blake3.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
+import { TaskManagerPage } from '../src/app/scheduler/TaskManagerPage';
 import { TaskDetail, TaskDeleteDialog } from '../src/app/scheduler/TaskDetail';
 import { App } from '../src/app/App';
 import { SessionTasks, TaskNavigationProvider } from '../src/app/scheduler/SessionTasks';
@@ -15,6 +18,80 @@ const servers: Server[] = [];
 afterEach(() => { cleanup(); for (const server of servers.splice(0)) server.client.dispose(); localStorage.clear(); localeController.setLocale('en'); vi.restoreAllMocks(); });
 async function fixture(values = [task()]) { const f = schedulerFixture(values); servers.push(f.server); await f.server.connect(); return f; }
 function detail(server: Server, value = task()) { return render(<TaskDetail client={server.client} task={taskRef(value)}/>); }
+function frozen(text: string) {
+  const bytes = new TextEncoder().encode(text), value = task();
+  delete value.prompt;
+  value.prompt_ref = { bytes: String(bytes.length), blake3: bytesToHex(blake3(bytes)) };
+  return value;
+}
+function promptPages(server: Server, text: string) {
+  const bytes = new TextEncoder().encode(text);
+  server.handlers.set('schedule/promptPage', request => {
+    if (request.method !== 'schedule/promptPage') throw Error('prompt');
+    const offset = request.params.ordinal * 65536;
+    return { type: 'schedule_prompt_page', data_base64: btoa(String.fromCharCode(...bytes.slice(offset, offset + 65536))) };
+  });
+}
+it('loads the exact frozen instruction before allowing edits', async () => {
+  const text = 'a'.repeat(16385), value = frozen(text);
+  const f = await fixture([value]); promptPages(f.server, text); detail(f.server, value);
+  const field = await screen.findByLabelText('Task instruction') as HTMLTextAreaElement;
+  expect(field.value.length).toBe(text.length);
+  expect(field.value).toBe(text);
+  expect((await f.server.waitFor('schedule/promptPage', 1)).params).toEqual({ id: value.id, revision: value.revision, ordinal: 0 });
+  fireEvent.change(screen.getByLabelText('Automation task name'), { target: { value: 'New title' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
+  const request = await f.server.waitFor('schedule/command', 1);
+  if (request.method !== 'schedule/command') throw Error('command');
+  expect(request.params.command.mutation).not.toHaveProperty('prompt');
+  await waitFor(() => expect((screen.getByLabelText('Task instruction') as HTMLTextAreaElement).value.length).toBe(text.length));
+  expect(schedulerModel(f.server.client).getSnapshot().records[0].prompt).toBeUndefined();
+});
+it('decodes split UTF-8 and requires review before rebasing a dirty prompt', async () => {
+  const text = 'a'.repeat(65535) + '😃', value = frozen(text);
+  const f = await fixture([value]); promptPages(f.server, text); detail(f.server, value);
+  const field = await screen.findByLabelText('Task instruction') as HTMLTextAreaElement;
+  expect(field.value.endsWith('😃')).toBe(true);
+  fireEvent.change(field, { target: { value: 'Pending' } });
+  const next = text + 'new';
+  f.rows.set(value.id, { ...frozen(next), revision: '9007199254740994' }); promptPages(f.server, next);
+  await act(async () => f.notify());
+  await screen.findByRole('button', { name: 'Keep my edits' });
+  expect((screen.getByLabelText('Task instruction') as HTMLTextAreaElement).value).toBe('Pending');
+  expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(true);
+});
+it('ignores a delayed prompt page after a newer revision becomes editable', async () => {
+  const text = 'x'.repeat(17000), value = frozen(text), f = await fixture([value]);
+  promptPages(f.server, text); f.server.held.add('schedule/promptPage'); detail(f.server, value);
+  const pending = await f.server.waitFor('schedule/promptPage', 1);
+  expect(screen.queryByLabelText('Task instruction')).toBeNull();
+  const newer = { ...task(), revision: '9007199254740994', prompt: 'Latest' };
+  f.rows.set(value.id, newer); await act(async () => f.notify());
+  const field = await screen.findByLabelText('Task instruction');
+  fireEvent.change(field, { target: { value: 'My change' } });
+  await act(async () => f.server.reply(pending));
+  expect((screen.getByLabelText('Task instruction') as HTMLTextAreaElement).value).toBe('My change');
+  fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
+  expect((await f.server.waitFor('schedule/command', 1)).params).toMatchObject({ command: { mutation: { revision: newer.revision, prompt: 'My change' } } });
+});
+it.each([null, 'corrupt'])('blocks edits when a prompt page is unavailable or damaged (%s)', async mode => {
+  const value = frozen('x'.repeat(17000)), f = await fixture([value]);
+  f.server.handlers.set('schedule/promptPage', () => ({ type: 'schedule_prompt_page', data_base64: mode && btoa('y'.repeat(17000)) }));
+  detail(f.server, value); await screen.findByRole('alert');
+  expect(screen.queryByLabelText('Task instruction')).toBeNull();
+  expect(screen.queryByLabelText('Automation task name')).toBeNull();
+});
+it('searches frozen instructions through the catalog without fetching prompt pages', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(500);
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(700);
+  const value = frozen('x'.repeat(17000) + 'needle'), f = await fixture([value]);
+  render(<TaskManagerPage client={f.server.client} openSession={() => {}}/>);
+  await screen.findByText(value.title);
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Needle' } });
+  expect((await f.server.waitFor('schedule/catalog', 2)).params).toMatchObject({ query: 'needle' });
+  await screen.findByText(value.title);
+  expect(f.server.requests.some(row => row.request.method === 'schedule/promptPage')).toBe(false);
+});
 const scope = { session_id: 'A', node_id: nodeA };
 const rule = 'DTSTART:20280102T090000Z\nRRULE:FREQ=HOURLY;INTERVAL=2';
 it('follows native catalog cursors across conversations without attaching or opening a tree', async () => {

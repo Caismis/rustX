@@ -157,6 +157,15 @@ fn frozen_prompt_survives_edit_reopen_and_delivery() {
     let store = SchedulerStore::open(&path).unwrap();
     assert_eq!(store.get(&first.id).unwrap().unwrap(), updated);
     assert_eq!(
+        store.prompt_page(&first.id, first.revision, 0).unwrap(),
+        None
+    );
+    let page = |ordinal| store.prompt_page(&updated.id, updated.revision, ordinal);
+    let head = page(0).unwrap().unwrap();
+    assert_eq!(head.len(), 64 * 1024);
+    assert_eq!([head, page(1).unwrap().unwrap()].concat(), text.as_bytes());
+    assert!(page(2).is_err());
+    assert_eq!(
         store.list(None, 0, 1, None, Some("😃énd")).unwrap().items,
         std::slice::from_ref(&updated)
     );

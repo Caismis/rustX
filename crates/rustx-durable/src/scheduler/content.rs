@@ -38,6 +38,19 @@ impl ScheduleContentRef {
         Ok(reference)
     }
 
+    pub(super) fn prompt_page(&self, tx: &Connection, ordinal: u32) -> Result<Vec<u8>> {
+        let offset = u64::from(ordinal) * PAGE as u64;
+        if offset >= self.bytes {
+            return Err(SchedulerStoreError::Invalid("Invalid prompt page".into()));
+        }
+        let expected = (self.bytes - offset).min(PAGE as u64);
+        Ok(tx.query_row(
+            "SELECT body FROM scheduler_pages WHERE owner='prompt' AND digest=?1 AND ordinal=?2 AND length(body)=?3",
+            params![self.blake3, ordinal, expected],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(super) fn read(&self, tx: &Connection, owner: &str) -> Result<Vec<u8>> {
         let mut select = tx.prepare_cached("SELECT ordinal,body FROM scheduler_pages WHERE owner=?1 AND digest=?2 ORDER BY ordinal")?;
         let mut rows = select.query(params![owner, self.blake3])?;

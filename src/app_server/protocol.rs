@@ -603,6 +603,13 @@ pub enum Method {
         limit: u32,
         query: Option<String>,
     },
+    /// Read one zero-based 64 KiB page of a frozen prompt at this exact revision.
+    #[serde(rename = "schedule/promptPage")]
+    SchedulePromptPage {
+        id: crate::scheduler::ScheduleId,
+        revision: u64,
+        ordinal: u32,
+    },
     #[serde(rename = "schedule/list")]
     ScheduleList {
         session_id: SessionId,
@@ -1455,6 +1462,7 @@ impl Method {
             | Self::ThreadLoadedList { .. }
             | Self::InboundSubmissionLookup { .. }
             | Self::WorkflowScheduledRecovery { .. }
+            | Self::SchedulePromptPage { .. }
             | Self::ScheduleCatalog { .. }
             | Self::ScheduleList { .. }
             | Self::ScheduleGet { .. }
@@ -1958,6 +1966,9 @@ pub enum MethodResult {
     },
     ScheduledWorkflowRecovery { recovery:Option<crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowRecovery> },
 
+    /// Raw UTF-8 bytes can split a character across pages. A missing page value
+    /// means the schedule no longer has a frozen prompt at the requested revision.
+    SchedulePromptPage { data_base64: Option<String> },
     ScheduleCatalog { page: crate::local_runtime::session_runtime_manager::ScheduleCatalogPage },
     Schedules {
         schedules: Vec<crate::scheduler::ScheduleValue>,

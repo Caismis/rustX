@@ -193,7 +193,7 @@ async fn scheduler_catalog_filters_native_instructions_and_notifies_unattached_r
                     command: command(
                         &format!("catalog-{index}"),
                         &format!("Task {index}"),
-                        "检查 native SEARCH phrase".into(),
+                        "x".repeat(65535) + "检查 native SEARCH phrase",
                     ),
                 },
             )
@@ -237,6 +237,34 @@ async fn scheduler_catalog_filters_native_instructions_and_notifies_unattached_r
             }
         }
         assert_eq!(entries.len(), 2);
+        let entry = &entries[0];
+        assert!(entry.prompt.is_none() && entry.prompt_ref.is_some());
+        for (revision, expected) in [
+            (
+                entry.revision,
+                Some(&"检查 native SEARCH phrase".as_bytes()[1..]),
+            ),
+            (entry.revision + 1, None),
+        ] {
+            use base64::Engine as _;
+            let MethodResult::SchedulePromptPage { data_base64 } = call(
+                &reader,
+                8912,
+                Method::SchedulePromptPage {
+                    id: entry.id.clone(),
+                    revision,
+                    ordinal: 1,
+                },
+            )
+            .await
+            else {
+                panic!("prompt page")
+            };
+            assert_eq!(
+                data_base64,
+                expected.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+            );
+        }
         assert_ne!(
             entries[0].target.session_id(),
             entries[1].target.session_id()

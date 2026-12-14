@@ -1595,6 +1595,14 @@ fn schedule_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
             },
         ),
         (
+            "schedule-prompt-page",
+            Method::SchedulePromptPage {
+                id: id.clone(),
+                revision: EXACT,
+                ordinal: 0,
+            },
+        ),
+        (
             "schedule-list",
             Method::ScheduleList {
                 session_id: session_id.clone(),
@@ -1659,6 +1667,12 @@ fn schedule_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
         })));
     }
     for (name, result) in [
+        (
+            "schedule-prompt-page",
+            MethodResult::SchedulePromptPage {
+                data_base64: Some("YWJj".into()),
+            },
+        ),
         (
             "schedule-catalog",
             MethodResult::ScheduleCatalog {
