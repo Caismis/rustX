@@ -1,6 +1,6 @@
 # Native Settings and auxiliary presentation (#347)
 
-DeepSeek Harness supplies presentation. Rust owns CFG3 parsing, semantic validation,
+[DESIGN.md](../DESIGN.md) governs presentation. Rust owns CFG3 parsing, semantic validation,
 overlays, identity, provenance, CAS, serialization, publication and execution.
 The browser separates User/Workspace source authoring from Session selection and
 adoption. No Session is an authority for source reads, writes or rescans.
@@ -889,14 +889,10 @@ revision settles it — with no replay and no second write.
 
 `presentation/settings/SettingsRoot` presents a normal full-content-area page.
 It owns generic section tabs, the narrow section menu and responsive focus
-handoff (see *Presentation (#393)*). Vertical tabs remain React Aria `Tabs` with
-Harness classes. The page has no mask, focus trap, close control or Escape close;
-transient operation confirmations retain the shared Base UI `DialogSurface`.
-`SettingsContent.module.css` adapts the pinned Harness Models editor and Plugin
-field/inventory vocabulary: outlined identity cards, filled editing modules,
-compact field rows, disclosures, diagnostics and narrow layouts. `Switch` is the
-pinned controlled Harness primitive. `SettingsContent.tsx` contains small
-rustX-authored presentation seats, with no protocol imports or persistence.
+handoff (see *Presentation (#393)*). The page has no mask, focus trap, close control or Escape close.
+Transient operation confirmations retain the shared Base UI `DialogSurface`.
+Settings composes identity cards, editing groups, field rows, disclosures, and diagnostics
+with shared controls. Presentation has no protocol imports or persistence.
 
 `app/settings/Settings` renders one Settings presentation and owns no
 asynchronous configuration semantics at all: it attaches to the Settings
@@ -1342,7 +1338,7 @@ setup treats every anchor as rendered; Chromium proves the contract.
 focus destination.** `DialogSurface` wraps Base UI 1.8.0 Dialog/AlertDialog for
 transient Settings confirmations. Base UI owns layering,
 containment, Escape, outside dismissal, initial focus and the public `finalFocus`
-lifecycle. rustX retains Harness DOM styling, tokens, icons and vocabulary.
+lifecycle. The shared theme supplies colors, controls, and icons.
 Portaled menus and selects share the containing dialog portal as siblings of
 the popup, keeping their own focus scopes and restoration owners. Their existing
 interaction engines, Floating UI geometry, anchor liveness and focus owners are
@@ -1438,10 +1434,9 @@ flight and its trigger is disabled, and that Cancel and Escape return focus to
 the trigger;
 `agent.spec.ts` proves the ModelSelect submenus inside a 390px viewport.
 
-## Harness Models cards and shared composer ownership (#402)
+## Models cards and shared composer ownership (#402)
 
-The Models landing page uses pinned Harness provider-card geometry and React Aria
-GridList actions. It emphasizes provider identity and authored/inherited facts.
+The Models landing page uses provider cards and accessible list actions. It emphasizes provider identity and authored/inherited facts.
 Endpoint, credential and complete typed model configuration remain in the existing
 Provider/Model details; defaults and additional model authoring use disclosures.
 No status implies endpoint health or reachability. Built-in/custom provider
