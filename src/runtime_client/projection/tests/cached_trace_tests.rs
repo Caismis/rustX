@@ -384,6 +384,55 @@ mod scale {
             ),
             "retiring the published cache retires its cut pin"
         );
+        assert_durable_detail_survives_eviction_and_mutation(&store, &cached, &issued);
+    }
+
+    fn assert_durable_detail_survives_eviction_and_mutation(
+        store: &dyn ConversationStore,
+        cached: &crate::observation::trace::TracePage,
+        issued: &crate::observation::cut::CheckpointReadCut,
+    ) {
+        let pending = store
+            .accept_inbound(crate::durable::InboundDraft {
+                message_id: Some(MessageId::new("post-eviction-pending")),
+                source: UserSource::Human,
+                kind: InboundKind::Message,
+                content: vec![UserContentBlock::Text(TextBlock {
+                    text: "advance mutation revision".into(),
+                })],
+                timestamp: chrono::DateTime::from_timestamp(1_700_000_005, 0).unwrap(),
+                correlation: None,
+            })
+            .unwrap();
+        store
+            .remove_pending(&crate::durable::PendingInboundRef {
+                sequence: pending.sequence,
+                revision: 0,
+            })
+            .unwrap();
+        assert!(
+            store.observation_read_cut().unwrap().read.mutation_revision
+                > issued.source_cut.as_ref().unwrap().read.mutation_revision
+        );
+        let row = cached
+            .records
+            .iter()
+            .find(|record| record.kind == crate::observation::trace::TraceKind::Tool)
+            .expect("cached tool row");
+        assert!(issued.revision > 0);
+        let live_detail =
+            crate::runtime_client::trace_observation::history_detail(store, issued, &row.id)
+                .unwrap();
+        assert_eq!(&live_detail.read_cut, issued);
+        assert_eq!(live_detail.total, 1);
+
+        let cold_cut = crate::runtime_client::trace_observation::history_cut(store).unwrap();
+        assert_eq!(cold_cut.revision, 0);
+        let cold_detail =
+            crate::runtime_client::trace_observation::history_detail(store, &cold_cut, &row.id)
+                .unwrap();
+        assert_eq!(cold_detail.read_cut, cold_cut);
+        assert_eq!(cold_detail.total, 1);
     }
 }
 

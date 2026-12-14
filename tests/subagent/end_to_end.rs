@@ -2276,6 +2276,398 @@ impl LiveInspector {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)]
+async fn child_durable_trace_reads_survive_live_to_exit_with_live_cut() {
+    let gate = crate::common::HeaderGate::new();
+    let gate_for_server = Arc::clone(&gate);
+    let server = crate::common::FixtureServer::start_with_body(move |_attempt, _head, body| {
+        hard_parent_death_route(body, &gate_for_server)
+    })
+    .await;
+    let root = tempfile::tempdir().expect("temp root");
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).expect("workspace");
+    let models = models_json(&server.url("/v1"));
+    let mut parent = launch_parent(
+        root.path(),
+        &workspace,
+        &models,
+        SESSION_TOML,
+        "subagent-secret",
+        None,
+        false,
+    )
+    .await;
+    parent.attach().await;
+    parent
+        .start_turn("please delegate hard parent death gate")
+        .await;
+
+    tokio::time::timeout(LIVENESS, gate.wait_entered())
+        .await
+        .expect("child reaches gated provider request");
+
+    let live_agent = tokio::time::timeout(LIVENESS, async {
+        loop {
+            let snapshot = parent.snapshot().await;
+            if let Some(agent) = snapshot.agents.into_iter().find(|agent| {
+                agent.activation_state == rustx::runtime::subagent::SubagentState::Running
+                    && matches!(
+                        agent.observation.activity,
+                        rustx::runtime::subagent::SubagentActivity::Model { .. }
+                    )
+            }) {
+                break agent;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("running child with live model request");
+
+    let Ok(MethodResult::Trace {
+        page: live_trace, ..
+    }) = parent
+        .call(Method::AgentTrace {
+            target: parent.target(),
+            agent_id: live_agent.agent_id.clone(),
+            before: None,
+            limit: 32,
+            records: Vec::new(),
+        })
+        .await
+    else {
+        panic!("live child trace");
+    };
+    let live_cut = live_trace
+        .read_cut
+        .clone()
+        .expect("live child trace cut");
+    assert!(
+        live_cut.revision > 0,
+        "live child trace must issue revision > 0 cut"
+    );
+    assert_eq!(
+        live_cut.activation_id.as_ref(),
+        Some(&live_agent.activation_id)
+    );
+    let request_record = live_trace
+        .records
+        .iter()
+        .find(|record| record.kind == rustx::observation::trace::TraceKind::Request)
+        .expect("child request record")
+        .clone();
+    let request_seq = request_record
+        .id
+        .strip_prefix("trace:")
+        .expect("trace sequence")
+        .to_owned();
+    let prompt_domain = format!("trace.records.{request_seq}.detail.request.effective_system_prompt");
+    let tools_domain = format!("trace.records.{request_seq}.detail.request.tools");
+    let messages_domain = format!("trace.records.{request_seq}.detail.request.messages");
+
+    let child_workflow_instance = rustx::runtime::workflow::WorkflowNodeInstance {
+        block: rustx::runtime::workflow::WorkflowBlockInstance {
+            run: rustx::runtime::workflow::WorkflowRunId {
+                conversation_id: live_agent.child_conversation_id.clone(),
+                invocation: 1,
+                origin: rustx::runtime::workflow::WorkflowRunOrigin::Tool {
+                    attempt_id: rustx::runtime::identity::AttemptId::new("absent-workflow"),
+                },
+            },
+            definition: rustx::runtime::workflow::WorkflowDefinitionPath {
+                workflow_id: rustx::runtime::workflow::WorkflowId::parse("absent").unwrap(),
+                blocks: Vec::new(),
+            },
+            invocations: vec![0],
+        },
+        node: "start".into(),
+        visit: 1,
+    };
+
+    let Ok(MethodResult::DomainPage {
+        page: live_detail,
+    }) = parent
+        .call(Method::AgentTraceDetail {
+            target: parent.target(),
+            agent_id: live_agent.agent_id.clone(),
+            record_id: request_record.id.clone(),
+        })
+        .await
+    else {
+        panic!("live AgentTraceDetail");
+    };
+    assert_eq!(
+        live_detail.read_cut.activation_id.as_ref(),
+        Some(&live_agent.activation_id)
+    );
+    assert_eq!(live_detail.total, 1);
+
+    let mut content_ref = live_detail
+        .items
+        .iter()
+        .flat_map(|item| &item.content)
+        .map(|binding| binding.content_ref.as_ref())
+        .find(|reference| {
+            !matches!(
+                reference.source,
+                rustx::observation::content::ContentSource::LivePublicationPrefix { .. }
+            )
+        })
+        .cloned();
+
+    for domain in [&prompt_domain, &tools_domain, &messages_domain] {
+        let Ok(MethodResult::CheckpointPage { page }) = parent
+            .call(Method::ConversationCheckpointPage {
+                target: parent.target(),
+                agent_id: Some(live_agent.agent_id.clone()),
+                cut: live_cut.clone(),
+                domain: domain.clone(),
+                offset: 0,
+                limit: 32,
+            })
+            .await
+        else {
+            panic!("live ConversationCheckpointPage for {domain}");
+        };
+        assert_eq!(page.read_cut, live_cut);
+        if content_ref.is_none() {
+            content_ref = page
+                .items
+                .iter()
+                .flat_map(|item| &item.content)
+                .map(|binding| binding.content_ref.as_ref())
+                .find(|reference| {
+                    !matches!(
+                        reference.source,
+                        rustx::observation::content::ContentSource::LivePublicationPrefix { .. }
+                    )
+                })
+                .cloned();
+        }
+    }
+    let Ok(MethodResult::CheckpointValueChunk { chunk: live_chunk }) = parent
+        .call(Method::ConversationCheckpointValueRead {
+            target: parent.target(),
+            agent_id: Some(live_agent.agent_id.clone()),
+            cut: live_cut.clone(),
+            domain: prompt_domain.clone(),
+            item_offset: 0,
+            path: Vec::new(),
+            offset: 0,
+            max_bytes: 4096,
+        })
+        .await
+    else {
+        panic!("live ConversationCheckpointValueRead");
+    };
+    assert_eq!(live_chunk.cut, live_cut);
+    assert!(live_chunk.readable_end > 0);
+
+    let wf_live = parent
+        .call(Method::ConversationWorkflowTraceNode {
+            target: parent.target(),
+            agent_id: Some(live_agent.agent_id.clone()),
+            cut: live_cut.clone(),
+            instance: child_workflow_instance.clone(),
+        })
+        .await;
+    assert!(
+        matches!(wf_live, Ok(MethodResult::WorkflowTraceNode { node: None })),
+        "live ConversationWorkflowTraceNode: {wf_live:?}"
+    );
+
+    let content_ref = if let Some(reference) = content_ref {
+        reference
+    } else {
+        let Ok(MethodResult::CheckpointPage { page: blocks }) = parent
+            .call(Method::ConversationCheckpointPage {
+                target: parent.target(),
+                agent_id: Some(live_agent.agent_id.clone()),
+                cut: live_cut.clone(),
+                domain: "messages.ledger:1.blocks".into(),
+                offset: 0,
+                limit: 32,
+            })
+            .await
+        else {
+            panic!("live child message blocks page");
+        };
+        assert_eq!(blocks.read_cut, live_cut);
+        blocks
+            .items
+            .iter()
+            .flat_map(|item| &item.content)
+            .map(|binding| binding.content_ref.as_ref())
+            .find(|reference| {
+                !matches!(
+                    reference.source,
+                    rustx::observation::content::ContentSource::LivePublicationPrefix { .. }
+                )
+            })
+            .cloned()
+            .unwrap_or_else(|| rustx::observation::content::ContentRef {
+                conversation_id: live_agent.child_conversation_id.clone(),
+                source: rustx::observation::content::ContentSource::CanonicalMessageBlock {
+                    component: rustx::observation::content::CanonicalContentComponent::Payload,
+                    locator:
+                        rustx::observation::content::CanonicalContentLocator::ByLedgerPosition {
+                            position: 1,
+                        },
+                    block_index: rustx::message::types::ContentBlockIndex::new(0),
+                },
+                representation: rustx::observation::content::ContentRepresentation::Utf8Text,
+                content_revision: 1,
+                readable_end: 1,
+            })
+    };
+
+    let Ok(MethodResult::ContentChunk { chunk: live_content }) = parent
+        .call(Method::ConversationContentRead {
+            target: parent.target(),
+            agent_id: Some(live_agent.agent_id.clone()),
+            content_ref: content_ref.clone(),
+            offset: 0,
+            max_bytes: 4096,
+        })
+        .await
+    else {
+        panic!("live ConversationContentRead");
+    };
+    assert_eq!(live_content.content_ref, content_ref);
+    assert_ne!(live_content.data_base64, "");
+
+    gate.release();
+    tokio::time::timeout(LIVENESS, async {
+        loop {
+            let snapshot = parent.snapshot().await;
+            if snapshot.agents.iter().any(|agent| {
+                agent.agent_id == live_agent.agent_id
+                    && agent.activation_state == rustx::runtime::subagent::SubagentState::Succeeded
+                    && agent.state == rustx::runtime::subagent::AgentState::Inactive
+            }) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("child settles and exits to Inactive");
+
+    let Ok(MethodResult::DomainPage {
+        page: post_exit_detail,
+    }) = parent
+        .call(Method::AgentTraceDetail {
+            target: parent.target(),
+            agent_id: live_agent.agent_id.clone(),
+            record_id: request_record.id.clone(),
+        })
+        .await
+    else {
+        panic!("post-exit AgentTraceDetail");
+    };
+    assert_eq!(
+        post_exit_detail.read_cut.activation_id.as_ref(),
+        Some(&live_agent.activation_id)
+    );
+    assert_eq!(post_exit_detail.total, 1);
+
+    for domain in ["trace.records".to_owned(), prompt_domain.clone(), tools_domain, messages_domain]
+    {
+        let Ok(MethodResult::CheckpointPage { page }) = parent
+            .call(Method::ConversationCheckpointPage {
+                target: parent.target(),
+                agent_id: Some(live_agent.agent_id.clone()),
+                cut: live_cut.clone(),
+                domain: domain.clone(),
+                offset: 0,
+                limit: 32,
+            })
+            .await
+        else {
+            panic!("post-exit ConversationCheckpointPage with live cut for {domain}");
+        };
+        assert_eq!(page.read_cut, live_cut);
+    }
+
+    let Ok(MethodResult::CheckpointValueChunk {
+        chunk: post_exit_chunk,
+    }) = parent
+        .call(Method::ConversationCheckpointValueRead {
+            target: parent.target(),
+            agent_id: Some(live_agent.agent_id.clone()),
+            cut: live_cut.clone(),
+            domain: prompt_domain.clone(),
+            item_offset: 0,
+            path: Vec::new(),
+            offset: 0,
+            max_bytes: 4096,
+        })
+        .await
+    else {
+        panic!("post-exit ConversationCheckpointValueRead with live cut");
+    };
+    assert_eq!(post_exit_chunk.cut, live_cut);
+    assert_eq!(post_exit_chunk.bytes_base64, live_chunk.bytes_base64);
+
+    let Ok(MethodResult::WorkflowTraceNode { node: None }) = parent
+        .call(Method::ConversationWorkflowTraceNode {
+            target: parent.target(),
+            agent_id: Some(live_agent.agent_id.clone()),
+            cut: live_cut.clone(),
+            instance: child_workflow_instance,
+        })
+        .await
+    else {
+        panic!("post-exit ConversationWorkflowTraceNode with live cut");
+    };
+
+    let Ok(MethodResult::ContentChunk {
+        chunk: post_exit_content,
+    }) = parent
+        .call(Method::ConversationContentRead {
+            target: parent.target(),
+            agent_id: Some(live_agent.agent_id.clone()),
+            content_ref: content_ref.clone(),
+            offset: 0,
+            max_bytes: 4096,
+        })
+        .await
+    else {
+        panic!("post-exit ConversationContentRead");
+    };
+    assert_eq!(post_exit_content.content_ref, content_ref);
+    assert_eq!(post_exit_content.data_base64, live_content.data_base64);
+
+    let mut future_mutation = live_cut.clone();
+    future_mutation
+        .source_cut
+        .as_mut()
+        .unwrap()
+        .read
+        .mutation_revision += 100;
+    let rejected = parent
+        .call(Method::ConversationCheckpointPage {
+            target: parent.target(),
+            agent_id: Some(live_agent.agent_id.clone()),
+            cut: future_mutation,
+            domain: prompt_domain,
+            offset: 0,
+            limit: 32,
+        })
+        .await;
+    assert!(
+        matches!(
+            rejected,
+            Err(ref failure) if failure.error.data == Some(ErrorData::ReadCutExpired)
+        ),
+        "future mutation_revision on child cut must fail with ReadCutExpired: {rejected:?}"
+    );
+
+    parent.shutdown().await;
+}
+
 #[path = "continuation.rs"]
 mod continuation;
 

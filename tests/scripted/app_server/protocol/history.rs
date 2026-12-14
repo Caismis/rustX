@@ -1697,3 +1697,1110 @@ async fn a_tree_nodes_advertised_history_cut_survives_its_next_turn() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn durable_trace_reads_survive_cache_replacement_and_mutation_advance() {
+    bounded(async {
+        use base64::Engine as _;
+        let f = Fixture::with_session_count(None, 1).await;
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let target = attach(&connection, &f, 0).await;
+        let session_id = f.sessions[0].id.clone();
+        let original_text = format!("{} DurableTrajectoryNeedle", "αβγ\n".repeat(6_000));
+        call(
+            &connection,
+            6100,
+            Method::TurnStart {
+                input_id: uuid::Uuid::new_v4().to_string(),
+                target: target.clone(),
+                content: vec![crate::app_server::protocol::UserInputBlock::Text(
+                    crate::message::TextBlock {
+                        text: original_text.clone(),
+                    },
+                )],
+            },
+        )
+        .await;
+        f.gates[0].wait_entered().await;
+        f.gates[0].release();
+        let id = f.id(0).await;
+        let runtime = f.manager.load(&session_id, None).await.unwrap().inspect_runtime().unwrap();
+        let mut wait_turns = 0;
+        loop {
+            let MethodResult::Trace { page: live_trace, .. } = call(
+                &connection,
+                6101 + wait_turns,
+                Method::Trace {
+                    target: target.clone(),
+                    before: None,
+                    limit: 32,
+                    records: Vec::new(),
+                },
+            )
+            .await
+            else {
+                panic!("live trace");
+            };
+            if live_trace.records.iter().any(|r| {
+                r.kind == crate::observation::trace::TraceKind::Request
+                    && r.state == crate::observation::trace::TraceState::Completed
+            }) {
+                break;
+            }
+            wait_turns += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let MethodResult::Trace {
+            page: live_trace, ..
+        } = call(
+            &connection,
+            6200,
+            Method::Trace {
+                target: target.clone(),
+                before: None,
+                limit: 32,
+                records: Vec::new(),
+            },
+        )
+        .await
+        else {
+            panic!("live trace page");
+        };
+        let live_cut = live_trace
+            .read_cut
+            .clone()
+            .expect("live trace must carry a CheckpointReadCut");
+        assert!(live_cut.revision > 0, "live trace cut has nonzero revision");
+        let request_record = live_trace
+            .records
+            .iter()
+            .find(|record| record.kind == crate::observation::trace::TraceKind::Request)
+            .expect("turn 1 request record")
+            .clone();
+        let request_seq = request_record
+            .id
+            .strip_prefix("trace:")
+            .expect("trace sequence")
+            .to_owned();
+
+        let MethodResult::SessionTraceHistoryDetail {
+            page: cold_detail, ..
+        } = call(
+            &connection,
+            6201,
+            Method::SessionTraceHistoryDetail {
+                session_id: session_id.clone(),
+                node_id: None,
+                record_id: request_record.id.clone(),
+            },
+        )
+        .await
+        else {
+            panic!("cold detail");
+        };
+        let cold_cut = cold_detail.read_cut.clone();
+        assert_eq!(cold_cut.revision, 0);
+
+        let messages_domain = format!("{}.request.messages", cold_detail.domain);
+        let MethodResult::CheckpointPage { page: msg_page } = call(
+            &connection,
+            6202,
+            Method::SessionTracePage {
+                session_id: session_id.clone(),
+                node_id: None,
+                cut: cold_cut.clone(),
+                domain: messages_domain.clone(),
+                offset: 0,
+                limit: 32,
+            },
+        )
+        .await
+        else {
+            panic!("turn 1 messages page");
+        };
+        let user_content_ref = msg_page
+            .items
+            .iter()
+            .flat_map(|item| &item.content)
+            .map(|binding| binding.content_ref.as_ref())
+            .find(|reference| {
+                reference.representation
+                    == crate::observation::content::ContentRepresentation::Utf8Text
+                    && reference.readable_end == original_text.len() as u64
+            })
+            .expect("turn 1 canonical user message ContentRef")
+            .clone();
+
+        call(
+            &connection,
+            6203,
+            Method::TurnStart {
+                input_id: uuid::Uuid::new_v4().to_string(),
+                target: target.clone(),
+                content: vec![crate::app_server::protocol::UserInputBlock::Text(
+                    crate::message::TextBlock {
+                        text: "second turn replacing trace cache".into(),
+                    },
+                )],
+            },
+        )
+        .await;
+        f.gates[0].wait_entered().await;
+        f.gates[0].release();
+        let mut poll = 0;
+        loop {
+            let MethodResult::Trace { page: later, .. } = call(
+                &connection,
+                6210 + poll,
+                Method::Trace {
+                    target: target.clone(),
+                    before: None,
+                    limit: 32,
+                    records: Vec::new(),
+                },
+            )
+            .await
+            else {
+                panic!("later trace");
+            };
+            if later
+                .records
+                .iter()
+                .filter(|r| {
+                    r.kind == crate::observation::trace::TraceKind::Request
+                        && r.state == crate::observation::trace::TraceState::Completed
+                })
+                .count()
+                >= 2
+            {
+                assert!(
+                    later
+                        .read_cut
+                        .as_ref()
+                        .unwrap()
+                        .source_cut
+                        .as_ref()
+                        .unwrap()
+                        .read
+                        .mutation_revision
+                        > live_cut.source_cut.as_ref().unwrap().read.mutation_revision
+                );
+                break;
+            }
+            poll += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        drop(runtime);
+        let _ = id;
+
+        for (label, held_cut) in [("cold", cold_cut), ("live", live_cut)] {
+            let MethodResult::SessionTraceHistoryDetail {
+                page: refreshed_detail,
+                ..
+            } = call(
+                &connection,
+                6300,
+                Method::SessionTraceHistoryDetail {
+                    session_id: session_id.clone(),
+                    node_id: None,
+                    record_id: request_record.id.clone(),
+                },
+            )
+            .await
+            else {
+                panic!("{label}: SessionTraceHistoryDetail");
+            };
+            assert_eq!(refreshed_detail.items, cold_detail.items);
+
+            for sub_domain in [
+                format!("trace.records.{request_seq}.detail.request.effective_system_prompt"),
+                format!("trace.records.{request_seq}.detail.request.tools"),
+                format!("trace.records.{request_seq}.context"),
+                messages_domain.clone(),
+            ] {
+                let MethodResult::CheckpointPage { page } = call(
+                    &connection,
+                    6301,
+                    Method::SessionTracePage {
+                        session_id: session_id.clone(),
+                        node_id: None,
+                        cut: held_cut.clone(),
+                        domain: sub_domain.clone(),
+                        offset: 0,
+                        limit: 32,
+                    },
+                )
+                .await
+                else {
+                    panic!("{label}: SessionTracePage for {sub_domain}");
+                };
+                assert_eq!(
+                    page.read_cut, held_cut,
+                    "{label}: SessionTracePage must preserve caller cut for {sub_domain}"
+                );
+            }
+
+            let MethodResult::CheckpointValueChunk { chunk: prompt_chunk } = call(
+                &connection,
+                6302,
+                Method::SessionTraceValueRead {
+                    session_id: session_id.clone(),
+                    node_id: None,
+                    cut: held_cut.clone(),
+                    domain: format!(
+                        "trace.records.{request_seq}.detail.request.effective_system_prompt"
+                    ),
+                    item_offset: 0,
+                    path: Vec::new(),
+                    offset: 0,
+                    max_bytes: 4096,
+                },
+            )
+            .await
+            else {
+                panic!("{label}: SessionTraceValueRead effective_system_prompt");
+            };
+            assert_eq!(prompt_chunk.cut, held_cut);
+            assert!(prompt_chunk.readable_end > 0);
+
+            let mut decoded = Vec::new();
+            let mut offset = 0;
+            loop {
+                let MethodResult::ContentChunk { chunk } = call(
+                    &connection,
+                    6303,
+                    Method::SessionTraceContentRead {
+                        session_id: session_id.clone(),
+                        node_id: None,
+                        cut: held_cut.clone(),
+                        content_ref: user_content_ref.clone(),
+                        offset,
+                        max_bytes: 8192,
+                    },
+                )
+                .await
+                else {
+                    panic!("{label}: SessionTraceContentRead");
+                };
+                decoded.extend(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(chunk.data_base64)
+                        .unwrap(),
+                );
+                match chunk.next_offset {
+                    Some(next) => offset = next,
+                    None => break,
+                }
+            }
+            assert_eq!(String::from_utf8(decoded).unwrap(), original_text);
+        }
+
+        connection.close();
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded_states() {
+    bounded(async {
+        use base64::Engine as _;
+        let f = Fixture::with_session_count(None, 1).await;
+        let session = f.sessions[0].clone();
+        let session_id = session.id.clone();
+        let id = f.id(0).await;
+        let original_text = format!("{} AllStatesNeedle", "xyz\n".repeat(6_000));
+
+        let initial_conn = AppServerConnection::new(f.host.clone());
+        initialize(&initial_conn).await;
+        let initial_target = attach(&initial_conn, &f, 0).await;
+        call(
+            &initial_conn,
+            6400,
+            Method::TurnStart {
+                input_id: uuid::Uuid::new_v4().to_string(),
+                target: initial_target.clone(),
+                content: vec![crate::app_server::protocol::UserInputBlock::Text(
+                    crate::message::TextBlock {
+                        text: original_text.clone(),
+                    },
+                )],
+            },
+        )
+        .await;
+        f.gates[0].wait_entered().await;
+        f.gates[0].release();
+        let mut poll = 0;
+        let (request_id, live_cut) = loop {
+            let MethodResult::Trace { page, .. } = call(
+                &initial_conn,
+                6401 + poll,
+                Method::Trace {
+                    target: initial_target.clone(),
+                    before: None,
+                    limit: 32,
+                    records: Vec::new(),
+                },
+            )
+            .await
+            else {
+                panic!("live trace");
+            };
+            if let Some(record) = page.records.iter().find(|r| {
+                r.kind == crate::observation::trace::TraceKind::Request
+                    && r.state == crate::observation::trace::TraceState::Completed
+            }) {
+                break (record.id.clone(), page.read_cut.unwrap());
+            }
+            poll += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert!(live_cut.revision > 0);
+        let MethodResult::SessionTraceHistoryDetail {
+            page: initial_detail,
+            ..
+        } = call(
+            &initial_conn,
+            6450,
+            Method::SessionTraceHistoryDetail {
+                session_id: session_id.clone(),
+                node_id: None,
+                record_id: request_id.clone(),
+            },
+        )
+        .await
+        else {
+            panic!("initial detail");
+        };
+        let cold_cut = initial_detail.read_cut.clone();
+        let messages_domain = format!("{}.request.messages", initial_detail.domain);
+        let MethodResult::CheckpointPage { page: msg_page } = call(
+            &initial_conn,
+            6451,
+            Method::SessionTracePage {
+                session_id: session_id.clone(),
+                node_id: None,
+                cut: cold_cut.clone(),
+                domain: messages_domain.clone(),
+                offset: 0,
+                limit: 32,
+            },
+        )
+        .await
+        else {
+            panic!("messages page");
+        };
+        let content_ref = msg_page
+            .items
+            .iter()
+            .flat_map(|item| &item.content)
+            .map(|binding| binding.content_ref.as_ref())
+            .find(|reference| {
+                reference.representation
+                    == crate::observation::content::ContentRepresentation::Utf8Text
+                    && reference.readable_end == original_text.len() as u64
+            })
+            .expect("canonical content ref")
+            .clone();
+        initial_conn.close();
+        f.manager.unload(&id).await.unwrap();
+
+        let connection = std::sync::Arc::new(AppServerConnection::new(f.host.clone()));
+        initialize(&connection).await;
+        let probe = f.manager.probe(&id);
+        let compositions_before_cold = probe
+            .compositions
+            .load(std::sync::atomic::Ordering::SeqCst);
+
+        let verify_all_reads = |state_label: &'static str,
+                                conn: std::sync::Arc<AppServerConnection>,
+                                cut: crate::observation::cut::CheckpointReadCut| {
+            let session_id = session_id.clone();
+            let request_id = request_id.clone();
+            let detail_domain = initial_detail.domain.clone();
+            let messages_domain = messages_domain.clone();
+            let content_ref = content_ref.clone();
+            let original_text = original_text.clone();
+            async move {
+                let MethodResult::SessionTraceHistoryDetail { page, .. } = call(
+                    &conn,
+                    6500,
+                    Method::SessionTraceHistoryDetail {
+                        session_id: session_id.clone(),
+                        node_id: None,
+                        record_id: request_id,
+                    },
+                )
+                .await
+                else {
+                    panic!("{state_label}: SessionTraceHistoryDetail");
+                };
+                assert_eq!(page.total, 1);
+
+                let MethodResult::CheckpointPage { page: msgs } = call(
+                    &conn,
+                    6501,
+                    Method::SessionTracePage {
+                        session_id: session_id.clone(),
+                        node_id: None,
+                        cut: cut.clone(),
+                        domain: messages_domain,
+                        offset: 0,
+                        limit: 32,
+                    },
+                )
+                .await
+                else {
+                    panic!("{state_label}: SessionTracePage");
+                };
+                assert_eq!(msgs.read_cut, cut);
+
+                let MethodResult::CheckpointValueChunk { chunk } = call(
+                    &conn,
+                    6502,
+                    Method::SessionTraceValueRead {
+                        session_id: session_id.clone(),
+                        node_id: None,
+                        cut: cut.clone(),
+                        domain: detail_domain,
+                        item_offset: 0,
+                        path: Vec::new(),
+                        offset: 0,
+                        max_bytes: 1024,
+                    },
+                )
+                .await
+                else {
+                    panic!("{state_label}: SessionTraceValueRead");
+                };
+                assert_eq!(chunk.cut, cut);
+                assert!(chunk.readable_end > 0);
+
+                let MethodResult::ContentChunk { chunk: content } = call(
+                    &conn,
+                    6503,
+                    Method::SessionTraceContentRead {
+                        session_id,
+                        node_id: None,
+                        cut,
+                        content_ref,
+                        offset: 0,
+                        max_bytes: 64,
+                    },
+                )
+                .await
+                else {
+                    panic!("{state_label}: SessionTraceContentRead");
+                };
+                let prefix = base64::engine::general_purpose::STANDARD
+                    .decode(content.data_base64)
+                    .unwrap();
+                assert_eq!(prefix, &original_text.as_bytes()[..64]);
+            }
+        };
+
+        verify_all_reads("unloaded/cold", connection.clone(), cold_cut.clone()).await;
+        verify_all_reads("unloaded/live", connection.clone(), live_cut.clone()).await;
+        assert_eq!(
+            probe
+                .compositions
+                .load(std::sync::atomic::Ordering::SeqCst),
+            compositions_before_cold,
+            "durable Trace reads must never activate a closed session"
+        );
+        assert_eq!(connection.attachment_counts(), (0, 0));
+
+        probe.before_compose.arm();
+        let worker = connection.clone();
+        let loading_session = session.clone();
+        let attaching = tokio::spawn(async move { attach_session(&worker, &loading_session).await });
+        probe.before_compose.entered().await;
+        verify_all_reads("loading/cold", connection.clone(), cold_cut.clone()).await;
+        verify_all_reads("loading/live", connection.clone(), live_cut.clone()).await;
+        assert!(!attaching.is_finished());
+
+        probe.before_compose.release();
+        let _target = attaching.await.unwrap();
+        verify_all_reads("loaded/cold", connection.clone(), cold_cut.clone()).await;
+        verify_all_reads("loaded/live", connection.clone(), live_cut.clone()).await;
+
+        connection.close();
+        f.manager.unload(&id).await.unwrap();
+        let reloaded = std::sync::Arc::new(AppServerConnection::new(f.host.clone()));
+        initialize(&reloaded).await;
+        let _reloaded_target = attach_session(&reloaded, &session).await;
+        verify_all_reads("reloaded/cold", reloaded.clone(), cold_cut).await;
+        verify_all_reads("reloaded/live", reloaded.clone(), live_cut).await;
+
+        reloaded.close();
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn durable_trace_security_and_integrity_bounds() {
+    bounded(async {
+        let f = Fixture::with_session_count(None, 2).await;
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let session_id = f.sessions[0].id.clone();
+        let target = attach(&connection, &f, 0).await;
+        call(
+            &connection,
+            6600,
+            Method::TurnStart {
+                input_id: uuid::Uuid::new_v4().to_string(),
+                target,
+                content: vec![crate::app_server::protocol::UserInputBlock::Text(
+                    crate::message::TextBlock {
+                        text: "bounds check".into(),
+                    },
+                )],
+            },
+        )
+        .await;
+        f.gates[0].wait_entered().await;
+        let MethodResult::SessionTraceHistory { page: history, .. } = call(
+            &connection,
+            6601,
+            Method::SessionTraceHistory {
+                session_id: session_id.clone(),
+                node_id: None,
+                before: None,
+                limit: 32,
+            },
+        )
+        .await
+        else {
+            panic!("trace history");
+        };
+        let record = history
+            .records
+            .iter()
+            .find(|r| r.kind == crate::observation::trace::TraceKind::Request)
+            .expect("request record");
+        let MethodResult::SessionTraceHistoryDetail { page: detail, .. } = call(
+            &connection,
+            6602,
+            Method::SessionTraceHistoryDetail {
+                session_id: session_id.clone(),
+                node_id: None,
+                record_id: record.id.clone(),
+            },
+        )
+        .await
+        else {
+            panic!("detail");
+        };
+        let valid_cut = detail.read_cut.clone();
+        let detail_domain = detail.domain.clone();
+
+        let page_with = |cut: crate::observation::cut::CheckpointReadCut| Method::SessionTracePage {
+            session_id: session_id.clone(),
+            node_id: None,
+            cut,
+            domain: detail_domain.clone(),
+            offset: 0,
+            limit: 32,
+        };
+
+        let mut foreign = valid_cut.clone();
+        foreign.conversation_id = f.sessions[1].active_conversation_id.clone();
+        assert_eq!(
+            rejected(&connection, page_with(foreign)).await,
+            ErrorData::ReadCutExpired
+        );
+
+        let mut future_journal = valid_cut.clone();
+        future_journal.through += 100;
+        future_journal.source_cut.as_mut().unwrap().read.journal += 100;
+        assert_eq!(
+            rejected(&connection, page_with(future_journal)).await,
+            ErrorData::ReadCutExpired
+        );
+
+        let mut future_ledger = valid_cut.clone();
+        future_ledger.source_cut.as_mut().unwrap().ledger_through += 10;
+        future_ledger
+            .source_cut
+            .as_mut()
+            .unwrap()
+            .read
+            .ledger_through += 10;
+        assert_eq!(
+            rejected(&connection, page_with(future_ledger)).await,
+            ErrorData::ReadCutExpired
+        );
+
+        let mut future_mutation = valid_cut.clone();
+        future_mutation
+            .source_cut
+            .as_mut()
+            .unwrap()
+            .read
+            .mutation_revision += 1;
+        assert_eq!(
+            rejected(&connection, page_with(future_mutation)).await,
+            ErrorData::ReadCutExpired
+        );
+
+        let mut wrong_activation = valid_cut.clone();
+        wrong_activation.activation_id = Some(crate::runtime::identity::SubagentId::new(
+            "sub_01900000-0000-7000-8000-000000000001",
+        ));
+        assert_eq!(
+            rejected(&connection, page_with(wrong_activation)).await,
+            ErrorData::ReadCutExpired
+        );
+
+        let mut tampered_inherited = valid_cut.clone();
+        tampered_inherited
+            .source_cut
+            .as_mut()
+            .unwrap()
+            .inherited_through = crate::durable::TranscriptCursor::new(99);
+        assert_eq!(
+            rejected(&connection, page_with(tampered_inherited)).await,
+            ErrorData::ReadCutExpired
+        );
+
+        let mut tampered_provenance = valid_cut.clone();
+        tampered_provenance
+            .source_cut
+            .as_mut()
+            .unwrap()
+            .ledger_through += 1;
+        assert_eq!(
+            rejected(&connection, page_with(tampered_provenance)).await,
+            ErrorData::ReadCutExpired
+        );
+
+        let missing_session = crate::local_runtime::session::SessionId::new(
+            "ses_00000000-0000-7000-8000-000000006689",
+        );
+        assert!(matches!(
+            rejected(
+                &connection,
+                Method::SessionTraceHistoryDetail {
+                    session_id: missing_session.clone(),
+                    node_id: None,
+                    record_id: record.id.clone(),
+                }
+            )
+            .await,
+            ErrorData::UnknownSession { session_id } if session_id == missing_session
+        ));
+
+        let missing_node = crate::local_runtime::session::SessionNodeId::new(
+            "node_00000000-0000-7000-8000-000000006689",
+        );
+        assert!(matches!(
+            rejected(
+                &connection,
+                Method::SessionTraceHistoryDetail {
+                    session_id: session_id.clone(),
+                    node_id: Some(missing_node.clone()),
+                    record_id: record.id.clone(),
+                }
+            )
+            .await,
+            ErrorData::UnknownNode { node_id, .. } if node_id == missing_node
+        ));
+
+        let missing_content = crate::observation::content::ContentRef {
+            conversation_id: valid_cut.conversation_id.clone(),
+            representation: crate::observation::content::ContentRepresentation::Utf8Text,
+            content_revision: 1,
+            readable_end: 10,
+            source: crate::observation::content::ContentSource::CanonicalMessageBlock {
+                component: crate::observation::content::CanonicalContentComponent::Payload,
+                locator: CanonicalContentLocator::ByMessageId {
+                    message_id: crate::runtime::identity::MessageId::new("absent-message-id"),
+                },
+                block_index: crate::message::types::ContentBlockIndex::new(0),
+            },
+        };
+        assert_eq!(
+            rejected(
+                &connection,
+                Method::SessionTraceContentRead {
+                    session_id: session_id.clone(),
+                    node_id: None,
+                    cut: valid_cut.clone(),
+                    content_ref: missing_content,
+                    offset: 0,
+                    max_bytes: 64,
+                }
+            )
+            .await,
+            ErrorData::ContentSourceUnavailable
+        );
+
+        let future_config_content = crate::observation::content::ContentRef::configuration_instructions(
+            valid_cut.conversation_id.clone(),
+            valid_cut.through + 50,
+            10,
+        );
+        assert_eq!(
+            rejected(
+                &connection,
+                Method::SessionTraceContentRead {
+                    session_id,
+                    node_id: None,
+                    cut: valid_cut,
+                    content_ref: future_config_content,
+                    offset: 0,
+                    max_bytes: 64,
+                }
+            )
+            .await,
+            ErrorData::ContentSourceUnavailable
+        );
+
+        f.gates[0].release();
+        connection.close();
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forked_lineage_ancestor_and_local_suffix_remain_readable_after_turns_on_both() {
+    bounded(async {
+        use crate::durable::SqliteConversationStore;
+        use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
+        use crate::local_runtime::session::LineageSide;
+        use crate::message::TextBlock;
+        use crate::message::types::{
+            AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock,
+            UserContentBlock, UserSource,
+        };
+        use crate::runtime::identity::{AttemptId, ConversationId, EventId, MessageId};
+        use crate::model::finish::ModelFinishReason;
+
+        let f = Fixture::with_session_count(None, 1).await;
+        let source = &f.sessions[0];
+        let controller = f.manager.session_controller();
+        let source_access = controller.acquire_session(&source.id, None).await.unwrap();
+        let source_store = SqliteConversationStore::open(
+            source.active_conversation_id.clone(),
+            &source_access.database_path,
+        )
+        .unwrap();
+
+        let commit_turn = |store: &SqliteConversationStore,
+                           conversation_id: &ConversationId,
+                           user_id: &str,
+                           assistant_id: &str,
+                           attempt: &str| {
+            let make_event = |kind| RuntimeEventEnvelope {
+                tool_occurrence: None,
+                observation: None,
+                event_id: EventId::new(format!(
+                    "fork-lineage-{attempt}-{}",
+                    store.presentation_frontier().unwrap() + 1
+                )),
+                sequence: 0,
+                conversation_id: conversation_id.clone(),
+                attempt_id: Some(AttemptId::new(attempt)),
+                turn_id: None,
+                timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+                event: kind,
+            };
+            let accepted = store
+                .accept_inbound(crate::durable::InboundDraft {
+                    message_id: Some(MessageId::new(user_id)),
+                    source: UserSource::Human,
+                    kind: InboundKind::Message,
+                    content: vec![UserContentBlock::Text(TextBlock {
+                        text: format!("prompt for {attempt}"),
+                    })],
+                    timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+                    correlation: None,
+                })
+                .unwrap();
+            store
+                .append_event(make_event(RuntimeEvent::AttemptStarted {
+                    attempt_id: AttemptId::new(attempt),
+                }))
+                .unwrap();
+            store
+                .adopt_pending_batch(accepted.sequence, Some(AttemptId::new(attempt)))
+                .unwrap();
+            crate::runtime_client::response::tests::request(store, attempt, 0, None);
+            store
+                .append_canonical_with_event(
+                    &MessageBlock::Assistant(AssistantMessageBlock {
+                        aborted: false,
+                        id: MessageId::new(assistant_id),
+                        content: vec![AssistantContentBlock::Text(TextBlock {
+                            text: format!("reply for {attempt}"),
+                        })],
+                    }),
+                    make_event(RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
+                        message_id: MessageId::new(assistant_id),
+                    }),
+                )
+                .unwrap();
+            store
+                .append_event(make_event(RuntimeEvent::AttemptCompleted {
+                    attempt_id: AttemptId::new(attempt),
+                    finish_reason: ModelFinishReason::Stop,
+                }))
+                .unwrap();
+        };
+
+        commit_turn(
+            &source_store,
+            &source.active_conversation_id,
+            "fork-user-a",
+            "fork-assistant-a",
+            "turn-a",
+        );
+        let fork_revision = source_store
+            .message_append_revision(&MessageId::new("fork-assistant-a"))
+            .unwrap()
+            .unwrap();
+        drop(source_access);
+
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let MethodResult::SessionTransition { session: forked, .. } = call(
+            &connection,
+            6700,
+            Method::SessionFork {
+                session_id: source.id.clone(),
+                node_id: Some(source.active_node.clone()),
+                surface_revision: fork_revision,
+                boundary: CanonicalContentLocator::ByMessageId {
+                    message_id: MessageId::new("fork-assistant-a"),
+                },
+                side: LineageSide::After,
+            },
+        )
+        .await
+        else {
+            panic!("session fork");
+        };
+
+        let fork_access = controller
+            .acquire_session(&forked.id, Some(&forked.active_node))
+            .await
+            .unwrap();
+        let fork_store = SqliteConversationStore::open_bound_existing(
+            forked.active_conversation_id.clone(),
+            &fork_access.database_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .unwrap();
+
+        commit_turn(
+            &fork_store,
+            &forked.active_conversation_id,
+            "fork-user-b",
+            "fork-assistant-b",
+            "turn-b",
+        );
+        commit_turn(
+            &source_store,
+            &source.active_conversation_id,
+            "fork-user-c",
+            "fork-assistant-c",
+            "turn-c",
+        );
+
+        let MethodResult::SessionTraceHistory {
+            page: local_page, ..
+        } = call(
+            &connection,
+            6701,
+            Method::SessionTraceHistory {
+                session_id: forked.id.clone(),
+                node_id: Some(forked.active_node.clone()),
+                before: None,
+                limit: 32,
+            },
+        )
+        .await
+        else {
+            panic!("fork trace history");
+        };
+        let local_request = local_page
+            .records
+            .iter()
+            .find(|r| {
+                r.kind == crate::observation::trace::TraceKind::Request
+                    && !local_page.record_cuts.contains_key(&r.id)
+            })
+            .expect("local fork suffix request")
+            .clone();
+        let ancestor_cursor = local_page
+            .next_cursor
+            .clone()
+            .expect("fork trace must paginate into ancestor lineage segment");
+        let MethodResult::SessionTraceHistory {
+            page: ancestor_page,
+            ..
+        } = call(
+            &connection,
+            6702,
+            Method::SessionTraceHistory {
+                session_id: forked.id.clone(),
+                node_id: Some(forked.active_node.clone()),
+                before: Some(ancestor_cursor),
+                limit: 32,
+            },
+        )
+        .await
+        else {
+            panic!("ancestor lineage page");
+        };
+        let ancestor_request = ancestor_page
+            .records
+            .iter()
+            .find(|r| {
+                r.kind == crate::observation::trace::TraceKind::Request
+                    && ancestor_page.record_cuts.contains_key(&r.id)
+            })
+            .expect("inherited ancestor request")
+            .clone();
+
+        let MethodResult::SessionTraceHistoryDetail {
+            page: ancestor_detail_before,
+            ..
+        } = call(
+            &connection,
+            6702,
+            Method::SessionTraceHistoryDetail {
+                session_id: forked.id.clone(),
+                node_id: Some(forked.active_node.clone()),
+                record_id: ancestor_request.id.clone(),
+            },
+        )
+        .await
+        else {
+            panic!("ancestor detail");
+        };
+        let MethodResult::SessionTraceHistoryDetail {
+            page: local_detail_before,
+            ..
+        } = call(
+            &connection,
+            6703,
+            Method::SessionTraceHistoryDetail {
+                session_id: forked.id.clone(),
+                node_id: Some(forked.active_node.clone()),
+                record_id: local_request.id.clone(),
+            },
+        )
+        .await
+        else {
+            panic!("local detail");
+        };
+
+        commit_turn(
+            &source_store,
+            &source.active_conversation_id,
+            "fork-user-d",
+            "fork-assistant-d",
+            "turn-d",
+        );
+        commit_turn(
+            &fork_store,
+            &forked.active_conversation_id,
+            "fork-user-e",
+            "fork-assistant-e",
+            "turn-e",
+        );
+
+        for (label, before, record_id) in [
+            ("ancestor", &ancestor_detail_before, &ancestor_request.id),
+            ("local", &local_detail_before, &local_request.id),
+        ] {
+            let MethodResult::SessionTraceHistoryDetail { page: fresh, .. } = call(
+                &connection,
+                6710,
+                Method::SessionTraceHistoryDetail {
+                    session_id: forked.id.clone(),
+                    node_id: Some(forked.active_node.clone()),
+                    record_id: record_id.clone(),
+                },
+            )
+            .await
+            else {
+                panic!("{label}: fresh detail after turns on both");
+            };
+            assert_eq!(fresh.items, before.items);
+
+            let MethodResult::CheckpointPage { page: held_page } = call(
+                &connection,
+                6711,
+                Method::SessionTracePage {
+                    session_id: forked.id.clone(),
+                    node_id: Some(forked.active_node.clone()),
+                    cut: before.read_cut.clone(),
+                    domain: before.domain.clone(),
+                    offset: 0,
+                    limit: 32,
+                },
+            )
+            .await
+            else {
+                panic!("{label}: held cut page after turns on both");
+            };
+            assert_eq!(held_page.read_cut, before.read_cut);
+            assert_eq!(held_page.items, before.items);
+
+            let MethodResult::CheckpointValueChunk { chunk } = call(
+                &connection,
+                6712,
+                Method::SessionTraceValueRead {
+                    session_id: forked.id.clone(),
+                    node_id: Some(forked.active_node.clone()),
+                    cut: before.read_cut.clone(),
+                    domain: before.domain.clone(),
+                    item_offset: 0,
+                    path: Vec::new(),
+                    offset: 0,
+                    max_bytes: 1024,
+                },
+            )
+            .await
+            else {
+                panic!("{label}: held cut value read after turns on both");
+            };
+            assert_eq!(chunk.cut, before.read_cut);
+            assert!(chunk.readable_end > 0);
+        }
+
+        let mut forged_past_boundary = ancestor_detail_before.read_cut.clone();
+        let source_head = source_store.observation_read_cut().unwrap();
+        forged_past_boundary.through = source_head.read.journal;
+        forged_past_boundary.source_cut = Some(source_head);
+        assert_eq!(
+            rejected(
+                &connection,
+                Method::SessionTracePage {
+                    session_id: forked.id.clone(),
+                    node_id: Some(forked.active_node.clone()),
+                    cut: forged_past_boundary,
+                    domain: ancestor_detail_before.domain.clone(),
+                    offset: 0,
+                    limit: 32,
+                }
+            )
+            .await,
+            ErrorData::ReadCutExpired
+        );
+
+        drop(fork_store);
+        drop(fork_access);
+        drop(source_store);
+        connection.close();
+        f.close().await;
+    })
+    .await;
+}
