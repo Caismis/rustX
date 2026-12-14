@@ -81,6 +81,60 @@ class CapacityLedger(unittest.TestCase):
         for tag in verification | {'CAD01'}:
             self.assertIn(tag, self.record)
 
+    def test_candidate_anchors(self):
+        files = {}
+
+        def line_at(path, number):
+            if path not in files:
+                source = (ROOT / path).resolve()
+                self.assertTrue(source.is_relative_to(ROOT))
+                files[path] = source.read_text(encoding='utf-8').splitlines()
+            self.assertIn(int(number), range(1, len(files[path]) + 1))
+            return files[path][int(number) - 1]
+
+        for row in self.rows:
+            with self.subTest(id=row['ID']):
+                for side, key in [('Owner', 'Owner entry path'), ('Consumer', 'Consumer path')]:
+                    symbol = row[f'{side} symbol']
+                    self.assertNotEqual(symbol, '—')
+                    line = line_at(row[key], row[f'{side} line'])
+                    self.assertRegex(line, rf'(?<!\w){re.escape(symbol)}(?!\w)')
+                anchors = row['Test anchors'].split(' | ')
+                results = row['Observed'].split(' | ')
+                self.assertEqual(len(anchors), len(set(anchors)))
+                self.assertEqual(len(anchors), len(results))
+                self.assertLessEqual(set(results), {'lib16', 'http16', 'failed16', 'tree', 'source'})
+                for anchor, result in zip(anchors, results):
+                    location, name = anchor.split('#', 1)
+                    path, number = location.rsplit(':', 1)
+                    line = line_at(path, number)
+                    self.assertTrue(name.strip())
+                    if path.endswith('.rs'):
+                        self.assertRegex(line, rf'\bfn {re.escape(name)}\(')
+                    else:
+                        self.assertRegex(line, r'\b(?:it|test)\(')
+                        self.assertIn(name, line)
+                        self.assertEqual(result, 'source')
+                    if result == 'tree':
+                        self.assertIn('tree', row['Evidence record'].split(','))
+                    if result in {'http16', 'failed16'}:
+                        self.assertTrue(path.startswith('tests/conformance/'))
+                if row['State'] == 'deferred':
+                    expected = 'assembly unavailable'
+                elif row['State'] == 'documented':
+                    expected = 'direct IDs only'
+                elif 'failed16' in results:
+                    expected = 'HTTP replay failed'
+                elif set(results) == {'source'}:
+                    expected = 'no candidate result'
+                elif 'source' in results:
+                    expected = 'partial results'
+                else:
+                    expected = 'final run required'
+                self.assertEqual(row['Disposition'], expected)
+                if row['State'].endswith('-and-verified'):
+                    self.assertFalse({'source', 'failed16'}.intersection(results))
+
     def test_evidence_resolves(self):
         traces = re.findall(r'^\| (F\d+) \| (.+?) \| (.+?) \|$', self.record, re.MULTILINE)
         self.assertCountEqual([trace[0] for trace in traces], set(FINDINGS) - {'CAD01'})

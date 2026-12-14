@@ -2,7 +2,21 @@
 
 The [register](capacity-baseline.tsv) lists 199 historical limits from `b0ede1f45` plus R1–R4. Columns through `Boundaries to verify` preserve that inventory. The units, scope, failure cases and recovery paths there define what to recheck. Historical line numbers and sizes can differ from the current implementation.
 
-For #666, read `Decision` as the intended contract. `Owner entry path` and `Consumer path` locate the first pair of implementation files at `b0bb9d34d`. Follow `Findings` into the [verification record](capacity-verification.md) for additional owners, downstream consumers and the missing acceptance checks. `Owner symbol` narrows source-only reviews where the finding has no separate trace. `Evidence record` identifies the exact subset exercised. A source location alone leaves every boundary in that row open.
+The #666 source review uses `3b7ed19e5`. Read `Decision` for the current unit, scope and recovery contract alongside the historical boundary cases. Use the owner and consumer paths, symbols and one-based lines for the current trace. For composite entries follow **all** `Findings` into the [verification record](capacity-verification.md) for the other branches. `Evidence record` still refers to that document’s physical measurements and contract decisions. `source-only` there means no separate measurement record.
+
+### V01 candidate evidence
+
+`Test anchors` gives one `path:line#test` per declaration. `Observed` follows the same order. A passing anchor establishes only the assertions in that test. For example, K08’s sparse copy checks lengths and tails. It cannot establish whole-file equality, peak memory or completion through the Skill dialog.
+
+| Observed | Evidence and limits |
+| --- | --- |
+| `lib16` | Individual pass in the root library section of `666all16` (5,563 passed, 47 ignored). The earlier `666all13` at `3b7ed19e5` passed 5,559 and failed four. All four passed in the later working tree. |
+| `http16` | Ordered multi-source replay passed in `666http16` and `666all16`. The latter conformance binary passed 58, failed two and ignored four. |
+| `failed16` | Repeated compaction failed the projection check for both Summary texts in both runs. Keep K01 and CL30 open. The conformance benchmark also reported different ordered wire input. |
+| `tree` | The separate ignored-test run in the `tree` record passed once. |
+| `source` | Test declaration located. No pass attributed to this candidate. |
+
+The later working tree has no immutable revision in these logs. `Disposition` separates the 109 rows with passing anchors awaiting final verification, 19 with partial results, 69 without a matched result and two with failed HTTP replay. CL17 documents direct IDs only. CAD01 blocks three assembly rows. For every open row, check the remaining cases in `Boundaries to verify` against the current decision and each linked finding. Refresh moved anchors and rerun at the integrated revision before promotion.
 
 `pending-fix` means a required F finding remains open, including any overlapping verification work. `pending-verification` lacks complete boundary or recovery results. `documented` records the direct-ID contract decision. Only U11–U13 are `deferred`. Promote a row to `implemented-and-verified` or `retained-and-verified` only with the tested revision, command, positive test count and results for every constituent limit, including the final consumer and recovery. Recheck after integration, including #664. Run `python3 -m unittest discover -s test-support -p 'test_capacity_ledger.py' -v` to check the inventory and evidence links.
 
