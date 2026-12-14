@@ -1,5 +1,7 @@
 # Tool contract acceptance
 
+[Worker replay measurements](tool-acceptance-code-mode-worker.md) isolate QuickJS and IPC costs.
+
 The [tool reference](tool-reference.md) lists inputs, results and the pinned implementations. The [model schemas](../tests/fixtures/tool-schemas.json) capture the same catalog at registration. The scenario IDs below follow [issue 659](https://github.com/Caismis/rustX/issues/659) and its [Agent appendix](https://github.com/Caismis/rustX/issues/659#issuecomment-7667346667).
 
 ## How to run the checks
@@ -10,7 +12,34 @@ Use the [native test preparation and lane instructions](../tests/README.md) befo
 
 These samples describe a Linux x86-64 test build with debug assertions, 32 logical CPUs available, one test thread, a loopback Chat Completions fixture and a local Execution Client over a Unix socket. They give no release-build latency guarantee. The [measurement test](../tests/process/app_server/installed_code_mode/measure.rs) captures the requests at `RUSTX_BENCH_OUTPUT`. Run `uv run --script test-support/measure_tool_contracts.py "$RUSTX_BENCH_OUTPUT"` to count tokens with tiktoken 0.12.0 and `o200k_base`.
 
-### First request
+### Code Mode replay sample
+
+The same harness ran with local debug binaries staged in the installed layout
+on Linux x86-64 with 32 available CPUs, while other builds were running.
+The following comparison uses the earlier measurements below as a historical
+baseline. Each configuration has one fresh request. Token counts use compact
+JSON and the same workspace normalization. The provider parameter and tool
+token counts stayed unchanged.
+
+| Exposure | Earlier normalized prompt | With result guidance | Difference |
+| --- | ---: | ---: | ---: |
+| Direct | 5733 | 7003 | +1270 |
+| Deferred | 2900 | 3262 | +362 |
+| Only | 657 | 835 | +178 |
+| Deferred without MCP | 2820 | 3142 | +322 |
+
+The current no-MCP run had four samples per path. Values are median and range
+in milliseconds. Startup and scheduling noise contribute to both intervals.
+The worker-only comparison linked above uses paired runs.
+
+| Path | Provider gap (ms) | Whole turn (ms) |
+| --- | ---: | ---: |
+| Direct read | 79.8 (66.2 to 101.0) | 482.3 (289.3 to 984.9) |
+| Script arithmetic | 268.6 (259.6 to 286.5) | 496.9 (432.8 to 1245.1) |
+| Script with one read | 304.7 (289.2 to 319.0) | 553.0 (463.9 to 619.8) |
+| Script with four reads | 439.5 (408.8 to 578.3) | 664.3 (656.2 to 1719.5) |
+
+### Earlier first request
 
 Each row uses one fresh Server. Counts cover compact JSON without provider framing. The normalized prompt replaces the random fixture path with `<WORKSPACE>`. Parameter schemas are part of the tool declarations. The first three rows expose the same directory to the script.
 
@@ -29,7 +58,7 @@ Only declared `codemode`.
 
 In all three MCP runs the Resources peer accepted one connection and one discovery request before the first script. It received no tool list request. Global discovery opened no connections. Targeted discovery took the selected peer from zero connections to one, with one discovery and one tool list. The idle peer stayed at zero. Neither lookup changed the next provider tool list. The no-MCP run used the deferred names.
 
-### Calls without MCP
+### Earlier calls without MCP
 
 Four turns per path ran in rotating order in one Session. The provider gap spans the first request through the continuation request. It includes response handling, execution and result publication. The whole turn also includes admission and final settlement. Each cell reports a median and the observed range in milliseconds. These timings include process startup for scripts and do not isolate JavaScript execution.
 

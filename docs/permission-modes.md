@@ -88,8 +88,11 @@ retries reuse that decision. Changing the input requires a new call. A child
 reason has no effect. Every child still checks the selected route, resource
 Deny, business arguments, Client binding, domain grants, and revisions. An
 explicit resource Ask requires actual outer human approval. If missing, the
-child fails without a nested prompt. Earlier effects may have committed, so
-rustX never replays the script automatically.
+child fails without a nested prompt. Earlier effects may have committed. When a
+parked or interrupted invocation resumes, rustX reconstructs JavaScript state
+using recorded answers and the original approval for that occurrence only.
+A changed binding or an uncertain external effect prevents further dispatch.
+Submitting the script again creates a new occurrence and can repeat effects.
 
 Later Turns, Agent Activations, independent Workflow Runs, and scheduled
 occurrences obtain their own permissions. A transferred Bash command continues

@@ -10,6 +10,23 @@ their full before/after commit matrix. Local TUI child death is exercised in
 `tui/test/integration.test.ts` and remains a process failure/uncertain response,
 never a fabricated runtime outcome.
 
+### Code Mode questionnaire
+
+The installed test `parked_question_recovers_twice_without_repeating_a_write`
+moves the first write's file away before killing the server. It reconnects
+twice to the original conversation and checks the same questionnaire, one
+provider request before the answer, one output prefix, the original time and
+random value, and absence of a second write. On Linux it also waits for the
+worker process to disappear at each park. This cut exercises a pending
+questionnaire after the park commit. It does not cover death during dispatch
+or final handover.
+
+The direct-call test `direct_question_rejoins_a_completed_write_sibling`
+waits for the sibling completion in the Journal before moving its file and
+killing the server. It checks both result slots in the next model request,
+the original interaction identity and an empty pending head after settlement.
+
+
 Both process roots, Sessions and cross-user catalog checks are prepared before
 either turn starts. The other user's provider gate is held through the killed
 process's observed disconnect and the unchanged live attempt check, then

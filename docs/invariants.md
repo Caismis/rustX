@@ -6673,6 +6673,16 @@ runtime supervision/quiescence contract.
   crash/restart/recovery cycle never turns historical external-start
   evidence into a later claim that no external work started;
 
+- **resumable tool batches** preserve prior external-start evidence. Only the
+  Root owner can resume an admitted open batch after a completed provider
+  request. The same occurrence must match the captured principal, invocation,
+  tool selection and Turn. Each journal append checks the previous revision.
+  A delivery precedes its VM reply and a checked issued frontier precedes
+  dispatch. Recovery reuses a recorded answer or reattaches a native wait.
+  Missing evidence for a possibly executed effect blocks new dispatch.
+  Parking commits only while all outstanding dependencies are pending.
+  Canonical handover retires the replay journal with the batch.
+
 - **the recovery-prefix invariant**: every successfully committed prefix of
   recovery reconciliation is itself a valid, truth-preserving input to a
   subsequent recovery. Reconciliation commits publication settlement,

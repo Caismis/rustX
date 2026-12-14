@@ -104,6 +104,7 @@ enum Scenario {
     Hosted,
     Files,
     Question,
+    DirectQuestion,
     Resource,
     AgentResource { exact: bool },
     Goal,
@@ -121,9 +122,9 @@ struct Run {
     replies: Arc<Mutex<VecDeque<FixtureReply>>>,
     workspace: PathBuf,
     mode: ApprovalMode,
-    _diagnostics: AbortOnDropHandle<()>,
+    diagnostics: AbortOnDropHandle<()>,
     _resource: Option<AbortOnDropHandle<()>>,
-    _bin: tempfile::TempDir,
+    bin: tempfile::TempDir,
     fixture: Fixture,
 }
 
@@ -188,6 +189,11 @@ impl Run {
         }
         match scenario {
             Scenario::Files | Scenario::Agent | Scenario::Hosted => {}
+            Scenario::DirectQuestion => {
+                tools["codemode"] = json!("on");
+                tools["builtin"]["ask_user_question"] = json!("direct");
+                tools["builtin"]["write"] = json!("direct");
+            }
             Scenario::Question => tools["builtin"]["ask_user_question"] = json!("code_mode"),
             Scenario::ReviewTimeout => {
                 config.as_table_mut().unwrap().insert(
@@ -323,9 +329,9 @@ url = "http://{address}/mcp"
             replies,
             workspace,
             mode,
-            _diagnostics: diagnostics,
+            diagnostics,
             _resource: resource,
-            _bin: bin,
+            bin,
             fixture,
         }
     }

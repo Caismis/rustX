@@ -2699,6 +2699,31 @@ authority for that occurrence. A child cannot initiate a second mode review.
 Only the outer model call and result enter canonical history. Typed effect
 records preserve child identity and order.
 
+The conversation store owns a revision stream per outer occurrence. Admission
+records the principal, approved invocation and a digest of the model and tool
+selection. The next revision fixes the source, initial Store, VM fingerprint,
+seed, clock and deadline. The host compares each replayed request, output and
+idle or terminal checkpoint with the next recorded fact. It writes delivery
+order and virtual time before replying to QuickJS. A logical child sequence
+counts issued requests, including discovery. Output frames have their own
+cursor.
+
+A parked script keeps the native futures alive. A transaction checks each
+pending wait and appends the park revision before the bridge reaps the VM.
+A native receipt makes progress possible again. The replacement VM reconstructs
+local state from the beginning, consuming historical deliveries without invoking
+their tools. A possibly dispatched child without a reply or native wait blocks
+continuation. Success stages a Store delta. Canonical batch handover retires
+the occurrence journal in the transaction that publishes the tool messages.
+
+Root recovery can resume the original tool turn when the provider request
+completed, its assistant is still open and each pending call has matching
+admission evidence. This path excludes configured hooks and unresolved
+publication. A direct wait also needs its native wait owner. Other interrupted
+batches use ordinary repair. A resumed turn retains its Attempt ID and ordinal
+and reaches the next model request through the usual batch settlement.
+
+
 Worker reservation is independent of ordinary child execution capacity. A
 failed reservation returns `CapacityUnavailable` before startup. The host closes
 admission, cancels outstanding owned calls, and joins those calls and the

@@ -57,6 +57,8 @@ PROCESS_CASES = (
     "code_mode_permissions::contracts::hosted_callbacks_distinguish_siblings_and_enforce_resource_denial",
     "code_mode_permissions::contracts::invalid_children_reject_and_bash_failures_keep_typed_job_results",
     "code_mode_permissions::contracts::output_limit_preserves_partial_output_and_the_transferred_job",
+    "code_mode_permissions::contracts::direct_question_rejoins_a_completed_write_sibling",
+    "code_mode_permissions::contracts::parked_question_recovers_twice_without_repeating_a_write",
     "code_mode_permissions::contracts::stalled_promise_retains_partial_output_and_a_pending_question_can_resume",
     "standalone_server_reads_cold_sessions_without_workspace_or_helpers",
     "app_server_concurrent_sessions_finish_across_external_disconnect",
