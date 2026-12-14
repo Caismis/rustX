@@ -1,5 +1,102 @@
 # Capacity contract verification record
 
+## #666 evidence at `b0bb9d34d`
+
+**V01 remains open.** The [register](capacity-baseline.tsv) maps all 203 IDs. The 26 required findings affect 55 distinct rows. Another 144 await verification, one records a contract decision and three have a permitted CAD deferral. No row has complete candidate evidence. The references below identify source locations at this base. The last column describes the missing proof. All F items remain required, including UI paths awaiting central integration of #664.
+
+| Finding | Affected owners and consumers | Open acceptance check |
+|---|---|---|
+| F01 | `src/runtime/auxiliary/summary.rs:260` → `crates/rustx-durable/src/sqlite/auxiliary/validation.rs:119` → `src/context/compaction.rs:839` → `crates/rustx-durable/src/sqlite/journal.rs:1301` | One fitting call for 40/100/1025 sources, journal commit, reopen and next primary request. |
+| F02 | `crates/rustx-types/src/model/selected_input.rs:1708` → `crates/rustx-durable/src/model/snapshot.rs:144` → `crates/rustx-types/src/model/projected.rs:144` | Short text with over 8 MiB provenance through selection, persistence and replay. |
+| F03 | `src/context/chunks.rs:256` → `src/context/chunks.rs:691` → `crates/rustx-durable/src/sqlite/compaction_resources.rs:138` | Render and slice over 1 MiB of text, omitted reasoning and legal structured summaries without losing coverage. |
+| F04 | `src/model/media.rs:192` → `src/model/media.rs:203` → `src/context/compaction.rs:558` | Select many small attachments before decoding and restore only the selected media. |
+| F05 | `crates/rustx-durable/src/sqlite/projection.rs:807` → `crates/rustx-durable/src/sqlite/lineage.rs:250` → `crates/rustx-durable/src/sqlite/forks.rs:235` | Exercise one checkpoint and cumulative ancestry over 16 MiB separately through cold fork. |
+| F06 | `crates/rustx-durable/src/sqlite/projection/pages.rs:255` → `crates/rustx-durable/src/sqlite/projection.rs:543` → `src/context/compaction.rs:558` | Measure hot and cold peak temporary bytes with fixed pages and growing histories. |
+| F07 | `src/context/assembly.rs:864` → `src/context/assembly.rs:939` | Exhaust assembly with required and optional contributions and publish each omission. |
+| F08 | `src/app_server/protocol.rs:698` → `src/tools/host.rs:66` → `src/app_server/transport/mod.rs:775` | Register past count and frame limits and cold-read all declarations through App Server. |
+| F09 | `src/local_runtime/session_inputs.rs:125` → `src/app_server/protocol.rs:1308` → `src/local_runtime/session_runtime_manager/session_inputs.rs:119` | Create and replace large SessionResources externally, reopen and reject stale publication. |
+| F10 | `src/app_server/host_upload.rs:222` → `src/app_server/host_upload.rs:258` → `src/app_server/host_upload.rs:663` | Stream many empty descriptors through begin/chunk/end and verify abort cleanup. |
+| F11 | `src/tools/mcp/tasks.rs:227` → `src/tools/mcp/tasks.rs:299` → `src/tools/mcp/task_driver.rs:102` → `src/tools/mcp/task_driver.rs:509` | Check 1024/1025 UTF-8 bytes on creation, Working and Completed without cancelling polling. |
+| F12 | `crates/rustx-durable/src/workflow/scheduled.rs:80` → `src/runtime/workflow/scheduled.rs:178` → `src/runtime/workflow/scheduled.rs:413` → `crates/rustx-durable/src/sqlite/scheduled_workflow.rs:176` | Run a valid graph past descriptor capacity manually and on schedule after reopen. |
+| F13 | `crates/rustx-durable/src/scheduler.rs:207` → `crates/rustx-durable/src/sqlite/schedule.rs:54` → `crates/rustx-durable/src/sqlite/schedule.rs:330` | Edit long scheduled text, reopen and execute the exact frozen revision. |
+| F14 | `src/tools/mcp/runtime/tool_catalog.rs:33` → `src/tools/mcp/catalog_store/pages.rs:57` → `src/plugins/refresh.rs:89` → `src/local_runtime/resource_directory.rs:36` → `crates/rustx-types/src/skills/discovery.rs:21` | Hold the window fixed while measuring discovery, refresh history and local traversal. |
+| F15 | `src/local_runtime/skill_management/operations.rs:33` → `src/local_runtime/skill_management/operations.rs:168` → `src/local_runtime/skill_management/operations.rs:607` → `src/local_runtime/skill_management/operations.rs:833` | Manage 4097 entries, deep paths and large files through Skill UI/RPC with partial failure reporting. |
+| F16 | `src/tools/native/write/input.rs:10` → `src/tools/native/support.rs:146` → `crates/execution-client/src/mutation.rs:962` | Write referenced content via native and shared calls with bounded staging and atomic publication. |
+| F17 | `src/runtime/subagent/input.rs:26` → `src/runtime/subagent/input.rs:35` → `src/runtime/subagent/input.rs:106` → `src/runtime/subagent/registry/preparation.rs:305` | Delegate large references and verify child reads and cancellation cleanup. |
+| F18 | `src/local_runtime/session/artifacts.rs:112` → `src/local_runtime/session/lineage.rs:181` → `src/local_runtime/session/creation.rs:531` → `crates/rustx-durable/src/subagent_facts.rs:133` → `src/tools/capture.rs:139` | Fork long child reports and Bash captures, remove parent access and verify exact bytes. |
+| F19 | `src/runtime/subagent/registry/ownership_commit.rs:282` → `src/runtime/subagent/registry/settlement.rs:808` → `src/runtime/subagent/registry/drain.rs:27` | Hold settlement after terminal publication at max_active=1 and retry only after physical release. |
+| F20 | `crates/execution-client/src/browse.rs:88` → `web-console/src/workspaces/WorkspaceFolderDialog.tsx:68` → `web-console/src/workspaces/WorkspaceFolderDialog.tsx:193` | Select a matching directory beyond 1000 in Add Workspace. |
+| F21 | `web-console/src/client/preview-content.ts:27` → `web-console/src/client/preview-content.ts:274` | Navigate forward and back beyond the prefix, evict pages and invalidate on version change. |
+| F22 | `crates/rustx-durable/src/sqlite/content.rs:328` → `crates/rustx-durable/src/sqlite/content.rs:430` → `web-console/src/client/trace-content.ts:11` → `web-console/src/client/content-text.ts:4` → `web-console/src/client/transcript.ts:174` | Measure bytes read and retained for small ranges of growing artifacts through Trace and transcript. |
+| F23 | `src/runtime_client/host/read.rs:642` → `src/runtime_client/projection/checkpoint_seed.rs:892` → `web-console/src/app/agent/AgentTranscript.tsx:369` | Reach live block and foreground call 33 before commit and after reconnect. |
+| F24 | `src/runtime_client/projection/fold.rs:698` → `web-console/src/app/agent/Subagents.tsx:147` → `web-console/src/app/agent/SubagentCatalog.tsx:85` | Select Agent 33 in mixed live and terminal navigation and survive page changes. |
+| F25 | `web-console/src/app/workflows/ui/editor/Canvas.tsx:364` → `web-console/src/app/workflows/ui/editor/Canvas.tsx:451` | Reach match 65 with keyboard navigation and verify total and selection. |
+| F26 | `tui/src/ui/components/questionnaire.ts:721` → `tui/test/questionnaire.test.ts:354` | Paste 4097 Unicode scalars, preserve the draft, reject submission and allow correction. |
+
+**V02 remains open.** The compaction runtime and durable store share F01–F06. Planner batches and the 268 single-byte fragments below bypass the single-call question. Count requests and compare exact covered occurrences through commit, cold reopen and the next primary request. Splitting a fitting request to accommodate a header fails this check.
+
+**V03 remains open.** `src/runtime/auxiliary/execution.rs:223` calls `auxiliary_limit` in `crates/rustx-types/src/model/adapter/response_budget.rs:11`. It reserves six bytes per generated byte for escaping plus 256 bytes per output token for framing, clamped to 2–64 MiB per response. The bounded stream reports `FileTooLarge` on overflow before parsing. The native runtime must account separately for preprocessing, request components, repeated shortening, installation and the final primary request. The historical Pi run below omitted those steps. No native live-provider measurement ran here. Provider-specific deterministic errors and attribution still need tests.
+
+### V04 physical costs and evidence
+
+**Partial.** Each key below applies only to the named behavior in the register. `source-only` leaves the entire row's boundary matrix unrun. Record saturation, release, retry and recovery independently for each resource. Missing prerequisites fail required checks.
+
+| Evidence record | Cost and owner | Evidence and outstanding checks |
+|---|---|---|
+| process | Live children, pipes and capture files occupy slots until release. | `crates/execution-client/src/process.rs` covers `four_concurrent_slots_refuse_a_fifth_until_released` and `sequential_released_operations_do_not_exhaust_capacity`. Verify Save and capture retention separately. |
+| lease | Active package versions pin disk and execution authority. | `crates/execution-client/src/skill_transfer.rs` covers `plugin_scale_257th_authority_waits_for_the_final_process_lease` and `eviction_waits_for_the_last_catalog_lease`. `crates/execution-protocol/src/skills.rs` passed `bounded_entry_batch_fits_one_frame_at_all_aggregate_limits` and `entry_batch_preflight_rejects_count_path_and_encoded_overflow`. Identity batching still needs full transfer evidence. |
+| tree | Streaming limits temporary copy buffers. Destination disk grows with the copy. | Ran `copy_300_mib_streams_past_individual_and_cumulative_limits` with `--ignored` in `crates/execution-client/src/tree/capacity_tests.rs` (1 passed). A sparse source plus a second file staged 314572803 bytes. Both lengths and three-byte tails matched. Peak RSS, whole-file hashes and F15 remain unmeasured. |
+| python | Captures hold source bytes. Stage ownership prevents competing builds. Idle environments can be evicted. | All three `managed_python::catalog::tests` in `crates/execution-client/src/managed_python/catalog.rs` passed, including changed-generation rejection and terminal release. `same_store_joins_one_owner_and_waiter_drop_cannot_release_its_stage` passed in `crates/execution-client/src/managed_python/store_tests.rs`. Source-byte saturation remains open. |
+| sources | Source preparation occupies workers and queued time. The process shares 32 ordinary POST, 128 SSE POST and 32 SSE GET body slots. Handoff releases decoder memory while streams remain active. | Unrun `submission_deadline_bounds_eight_sources_including_unstarted_queue` in `src/capabilities/coordinator/startup/http_tests.rs` and `independent_http_clients_share_decode_slots_and_release_on_sse_handoff` in `src/tools/mcp/streamable_http.rs`. Repeat admission after cancellation. |
+| catalog | `src/tools/mcp/catalog_store.rs:22–26` limits the cache to 32 entries, 16 MiB and 30 minutes. Active page readers may outlive eviction. | Unrun `byte_budget_replaces_and_evicts_without_flushing_on_an_oversized_snapshot` and `oversized_management_snapshot_keeps_the_same_pages_until_revocation` in `src/tools/mcp/catalog_store.rs`. Measure discovery separately under F14. |
+| object | `crates/execution-protocol/src/lib.rs` separates the 32 MiB document source from the 64 MiB logical content budget. Archive entries consume additional memory. | `bounded_reader_accepts_exactly_the_limit` and `bounded_reader_rejects_one_byte_over_the_limit` in `crates/document-reader/src/lib.rs` cover input only. `bounded_reader_rejects_past_the_document_bound` and `decode_rejects_an_oversized_source_before_parsing` also passed. Expanded parser exhaustion and post-error reuse remain open. |
+| frame | Reject declared lengths before allocating a receive buffer. Execution frames allow 1 MiB, raw chunks 64 KiB and directory pages 128 entries. | `oversize_prefix_rejects_before_allocating_or_reading` in `crates/execution-protocol/src/transport.rs` covers the prefix. `writer_never_allocates_past_the_bound` also passed. Reconnect and page continuation remain open. |
+| deadline | An abandoned Save pins staging storage until cleanup. | `expired_chunk_seal_and_publish_are_deadline_gated_before_any_state_change` in `crates/execution-protocol/src/save.rs` covers expiry. `abort_reports_the_storage_cleanup_outcome_and_is_terminal` passed separately. Verify retry after expiry and physical disconnect. |
+| upload | Per-host and global slots limit simultaneous scratch files and outstanding callbacks. | `src/app_server/callbacks/upload.rs` handles `begin_upload` and `expire`. Saturate both scopes, cancel, expire and reacquire each slot. Unrun. |
+| image | `crates/rustx-types/src/model/images/source.rs` limits source bytes, decoded pixels and request PNG separately. | See the isolated measurement below. Browser residency, model readability and concurrent release remain open. |
+
+### Focused checks at the base
+
+Local Linux test profile with `CARGO_PROFILE_TEST_DEBUG=0`. The `rustx-document-reader` and `rustx-execution-protocol` library harnesses passed all 9 and 61 tests respectively. The `rustx-execution-client` binary harness passed five ordinary `tree::capacity_tests` and the separately selected large copy above. These checks cover the lower-level copy owner. Skill management still needs F15.
+
+Four `skill_transfer::tests` passed for recovery across batches, lane loss, cleanup failure and revoked eviction. Use the filters `a_new_batch_keeps_previous_skill_leases_and_starts_with_fresh_bytes`, `lane_loss_discards_only_the_stage_and_keeps_published_leases`, `ending_sync_releases_the_lock_when_stage_cleanup_fails` and `revoked_after_eviction_planning_preserves_published_version`. `plug641_mcp_launch_checks_leases_while_transfer_is_locked` in `crates/execution-client/src/skills.rs` also passed.
+
+### Real photographs through `prepare_image`
+
+The native converter rejected the original progressive JPEGs for Confetti and Blue. At six bytes per pixel after rounding both sides up to multiples of 32, their coefficient estimates were 74649600 and 61968384 bytes. Both exceed the 32 MiB decoder budget in `crates/rustx-types/src/model/images/source.rs:134–141`. These are real admission failures below the 16 MiB source limit. Keep them separate from the successful baseline JPEG measurements.
+
+The inputs came from `/usr/share/backgrounds/linuxmint-wallpapers/`. Mountains used the original JPEG. For Confetti and Blue, Pillow 10.2.0 saved a second JPEG at the original dimensions with `quality=95, subsampling=0, progressive=False`. The two converted inputs were 2949627 and 1831606 bytes respectively.
+
+| File and photographer | Input pixels | Request PNG pixels and bytes | RGB PSNR | Peak RSS in KiB, median (range) |
+|---|---|---|---|---|
+| `jleung_confetti.jpg`, Jason Leung | 4290×2860 | 508×339, 206343 | 26.11 dB | 25092 (24880–25972) |
+| `theftiba_blue.jpg`, Toa Heftiba | 3936×2624 | 465×310, 157277 | 39.67 dB | 21176 (21004–32332) |
+| `sayantan_mountains.jpg`, Sayantan Chaudhuri | 2560×1600 | 455×284, 150882 | 33.47 dB | 52320 (51672–52528) |
+
+Built with `CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p rustx-types`. Each fresh Linux process read one JPEG, called `rustx_types::model::images::prepare_image(bytes, Some("jpg".as_ref()))`, checked `original` against a second read and wrote `image.as_bytes()`. All 15 conversions succeeded. SHA-256 of the PNG was stable across five runs per input. GNU time `%M` includes the entire process, including the second read. Confetti and Blue alternated. Mountains ran separately. Concurrent compilation makes timing comparisons unreliable.
+
+For quality, decode the admitted JPEG as RGB in Pillow, resize it with Lanczos to the output dimensions and compute `10 log10(255² / mean squared channel error)` against the decoded PNG. This measures agreement at the smaller size. It cannot establish preservation of fine detail lost during reduction, provider readability, complete native request residency or parallel peak memory. The decoded raster alone does not bound process RSS.
+
+### V05 residual contracts
+
+**selection (CL17).** Retain a bounded direct-ID audit field for historical lookups. `src/runtime/auxiliary/external.rs:623–668` passes no IDs for BTW and one for classification. `src/runtime/auxiliary/summary.rs:301` passes none. `AUXILIARY_INPUT_MESSAGE_REF_LIMIT_MAX` in `crates/rustx-types/src/model/auxiliary.rs` sets the count. `validate_call_start_input` in `crates/rustx-durable/src/sqlite/auxiliary/validation.rs:70–121` bounds unique direct references at 32 per call, separately from the encoded header. A 33rd reference exceeds the resource bound. Duplicates violate identity. Compaction needs independent occurrence coverage under F01. No native 33-ID caller was established. `auxiliary_bounds_are_checked_before_any_durable_allocation` in `crates/rustx-durable/src/sqlite/auxiliary/tests/ownership.rs` checks that neither 33 references nor 32 oversized IDs advance the audit cut. The 33-ID fixture uses `Temporary`, which also forbids nonempty selection, so that rejection alone cannot isolate the count guard. Acceptance of exactly 32 valid short references still needs proof.
+
+**policy (K43 and Workflow rows).** Trusted embedding owns customization through `WorkflowProgram::compile_with_policy` and `compile_document_with_policy` in `src/runtime/workflow/compiler.rs`. Native `load_sources` in `src/local_runtime/workflow_resources.rs:21–36` selects `WorkflowPolicy::default()`. Session overlays inherit the catalog policy at line 163. This contract offers no running Server override. `crates/rustx-types/src/runtime/workflow.rs:221–290` separates defaults for compilation (256 nodes, depth 8, 65536 activation proof nodes) from one run (4096 steps, 256 Agent runs, 256 Model calls, 1 MiB rendered prompt budget and shared parallelism 10). Ordinary values allow 1 MiB each at depth 32 with 4 MiB live locals.
+
+Unrun `compiler_capacity_and_run_policy_follow_discovery_and_session_overlays` in that file and `owner_can_raise_graph_capacity_without_raising_run_costs` in `src/runtime/workflow/tests/graph.rs` distinguish compiler capacity from execution cost. Scheduled dependency transport remains open under F12.
+
+### CAD01 assembly (U11–U13) — deferred
+
+Keep the 200 MiB source policy and leave the 512 MiB candidate disabled. No representative large STEP assembly with known geometry and cost evidence was available. The historical 9206-byte fixture cannot establish readiness near 300 MB.
+
+- U11 needs a paged assembly manifest with totals and unloaded markers, on-demand visibility and isolation, instance accounting and release of off-screen scene resources.
+- U12 needs explicit degraded LOD and preview states, preserved full geometry, texture accounting, cancellation, worker and GPU release and matching WASM limits.
+- U13 needs automatic native routing for eligible STEP files, source identity checks through conversion and cleanup on timeout. Measure source hash, stage times, first frame, peak RSS, JS and GPU memory on real assemblies and at both policy boundaries before reconsidering admission.
+
+## Historical results before #666
+
+The remaining sections describe earlier runs. Their candidate labels and pass counts apply only to those runs.
+
 ## Summary quality samples
 
 Using the same GPT-6.3 Astra route, Pi ran with tools and sessions disabled and loaded the summary prompt, field descriptions, and shortening instructions separately from `b0ede1f45` and the candidate branch. Each version used four independent calls per sample. After each of the first three rounds, the accepted structured result was rendered as Markdown and passed to the next round. The fourth round only shortened the summary. Each call validated the sets of top-level JSON fields and `progress` fields. Input token counts include Pi's invocation wrapper. Elapsed time is the sum of wall-clock times for all four calls. There were no retries or format fallbacks. Pi reported zero reasoning tokens, which tells us nothing about the model's internal cost.
