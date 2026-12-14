@@ -15,7 +15,15 @@ use rustx_types::observation::content::{
 use rustx_types::runtime::identity::ArtifactId;
 use rustx_types::tools::types::ToolResultContent;
 use std::collections::BTreeMap;
-use std::io::Read as _;
+pub(super) mod pages;
+
+fn record_read(_bytes: usize) {
+    #[cfg(any(test, feature = "test-hooks"))]
+    LAST_READ_WORK.with(|work| {
+        let (pages, bytes) = work.get();
+        work.set((pages + 1, bytes + _bytes));
+    });
+}
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! { static SOURCE_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) }; }
@@ -366,9 +374,7 @@ fn read_bytes_at_position(
         return Err(ConversationStoreError::InvalidContentRange);
     }
     let end = (offset + u64::from(max_bytes)).min(value.len());
-    #[cfg(any(test, feature = "test-hooks"))]
-    LAST_READ_WORK.with(|work| work.set((1, usize::try_from(value.len()).unwrap_or(usize::MAX))));
-    Ok((value.range(offset, end)?, end))
+    Ok((value.range(connection, offset, end)?, end))
 }
 
 pub(crate) fn canonical_json(
@@ -417,6 +423,10 @@ fn byte_range(bytes: &[u8], start: u64, end: u64) -> Result<&[u8], ConversationS
 }
 
 enum Value {
+    Pages {
+        id: i64,
+        len: u64,
+    },
     Bytes(Vec<u8>),
     TodoEffects {
         result: std::sync::Arc<rustx_types::tools::types::ToolExecutionResult>,
@@ -429,45 +439,27 @@ impl Value {
     fn len(&self) -> u64 {
         match self {
             Self::Bytes(bytes) => bytes.len() as u64,
-            Self::TodoEffects { len, .. } => *len,
+            Self::Pages { len, .. } | Self::TodoEffects { len, .. } => *len,
             Self::Artifact(reader) => reader.len,
         }
     }
 
-    fn range(self, offset: u64, end: u64) -> Result<Vec<u8>, ConversationStoreError> {
+    fn range(
+        self,
+        connection: &Connection,
+        offset: u64,
+        end: u64,
+    ) -> Result<Vec<u8>, ConversationStoreError> {
         match self {
+            Self::Pages { id, len } => pages::read(connection, id, len, offset, end),
             Self::Bytes(bytes) => Ok(byte_range(&bytes, offset, end)?.to_vec()),
             Self::TodoEffects { result, .. } => {
                 let bytes = canonical_json(&result.todo_effects)?;
                 Ok(byte_range(&bytes, offset, end)?.to_vec())
             }
-            Self::Artifact(mut reader) => {
-                let mut result = Vec::with_capacity(range_index(end - offset)?);
-                let mut buffer = vec![0; 65_536];
-                let mut verification = reader.verification();
-                let mut start = 0;
-                while start < reader.len {
-                    let count = range_index((reader.len - start).min(buffer.len() as u64))?;
-                    let chunk = &mut buffer[..count];
-                    reader.read_exact(chunk).map_err(|_| invalid())?;
-                    reader
-                        .verify_chunk(&mut verification, start, chunk)
-                        .map_err(|_| invalid())?;
-                    let next = start + count as u64;
-                    if offset < next && end > start {
-                        result.extend_from_slice(byte_range(
-                            chunk,
-                            offset.saturating_sub(start),
-                            end.min(next) - start,
-                        )?);
-                    }
-                    start = next;
-                }
-                reader
-                    .finish_verification(verification)
-                    .map_err(|_| invalid())?;
-                Ok(result)
-            }
+            Self::Artifact(reader) => reader
+                .read_range(offset, range_index(end - offset)?.max(1))
+                .map_err(|_| invalid()),
         }
     }
 }
@@ -483,6 +475,7 @@ pub(crate) fn message_at(
             |row| row.get(0),
         )
         .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    record_read(json.len());
     super::decode(&json, "canonical message")
 }
 
@@ -531,6 +524,22 @@ fn todo_effects_value(message: MessageBlock) -> Result<Option<Value>, Conversati
     }))
 }
 
+fn block_metadata(
+    message: &MessageBlock,
+    index: usize,
+) -> Result<Option<Vec<u8>>, ConversationStoreError> {
+    if let MessageBlock::Assistant(message) = message {
+        return message
+            .content
+            .get(index)
+            .map(|block| canonical_json(&AssistantMetadata(block)))
+            .transpose();
+    }
+    super::observation::canonical_blocks::shape(message, index)
+        .map(|(kind, _, _)| canonical_json(&serde_json::json!({"type":kind})))
+        .transpose()
+}
+
 fn representation_value(
     connection: &Connection,
     conversation: &ConversationId,
@@ -548,12 +557,29 @@ fn representation_value(
             ..
         } => {
             let position = position.expect("resolved canonical source");
-            let index = block_index.get() as usize;
             if (*component, rep) == (Payload, Rep::RawJsonUtf8) {
-                return Ok(raw_at(connection, position)?
-                    .remove(&block_index.get())
-                    .map(|raw| Value::Bytes(raw.into_bytes())));
+                // Small records retain the ledger's exact raw JSON and validation.
+                // octet_length on a stored column reads only the SQLite record header.
+                let inline: Option<String> = connection.query_row_cached(
+                    "SELECT CASE WHEN octet_length(record)<=?2 THEN raw_tool_arguments END FROM ledger_entries WHERE message_ordinal=?1",
+                    params![position,CONTENT_READ_MAX_BYTES], |row| row.get(0),
+                ).map_err(|error| super::sqlite_error(&error,error.to_string()))?;
+                if let Some(json) = inline {
+                    record_read(json.len());
+                    let mut raw: BTreeMap<u32, String> =
+                        super::decode(&json, "canonical raw arguments")?;
+                    return Ok(raw
+                        .remove(&block_index.get())
+                        .map(|text| Value::Bytes(text.into_bytes())));
+                }
+                return pages::lookup(connection, &pages::raw_key(position, block_index.get()));
             }
+            if let Some(value) =
+                pages::canonical(connection, position, block_index.get(), *component, rep)?
+            {
+                return Ok(value);
+            }
+            let index = block_index.get() as usize;
             let message = message_at(connection, position)?;
             match (component, rep) {
                 (Metadata, Rep::CanonicalJsonV1) => message_metadata(
@@ -562,47 +588,14 @@ fn representation_value(
                     &super::observation::message_locator(message.id(), position),
                 )?,
                 (TodoEffects, Rep::CanonicalJsonV1) => return todo_effects_value(message),
-                (BlockMetadata, Rep::CanonicalJsonV1) => match &message {
-                    MessageBlock::Assistant(message) => {
-                        let Some(block) = message.content.get(index) else {
-                            return Ok(None);
-                        };
-                        canonical_json(&AssistantMetadata(block))?
-                    }
-                    MessageBlock::User(message) => {
-                        let Some(block) = message.content.get(index) else {
-                            return Ok(None);
-                        };
-                        let kind = match block {
-                            UserContentBlock::Text(_) => "text",
-                            UserContentBlock::Image(_) => "image",
-                            UserContentBlock::File(_) => "file",
-                            UserContentBlock::UploadedFile(_) => "uploaded_file",
-                        };
-                        canonical_json(&serde_json::json!({"type":kind}))?
-                    }
-                    MessageBlock::Tool(message) => {
-                        let Some(block) = message.result.content.get(index) else {
-                            return Ok(None);
-                        };
-                        let kind = match block {
-                            ToolResultContent::Text(_) => "text",
-                            ToolResultContent::Json { .. } => "json",
-                            ToolResultContent::Image(_) => "image",
-                            ToolResultContent::File(_) => "file",
-                        };
-                        canonical_json(&serde_json::json!({"type":kind}))?
-                    }
-                },
+                (BlockMetadata, Rep::CanonicalJsonV1) => {
+                    return Ok(block_metadata(&message, index)?.map(Value::Bytes));
+                }
                 (Payload, Rep::BinaryBytes) => {
                     let Some(id) = artifact_id(&message, index) else {
                         return Ok(None);
                     };
-                    return Ok(artifact_root(connection)
-                        .and_then(|root| {
-                            crate::artifacts::ArtifactStore::open_archive_reader(&root, id).ok()
-                        })
-                        .map(Value::Artifact));
+                    return Ok(artifact(connection, id));
                 }
                 (Payload, _) => {
                     return payload(&message, index, rep).map(|bytes| bytes.map(Value::Bytes));
@@ -617,19 +610,20 @@ fn representation_value(
                 return Ok(None);
             }
             let field = if matches!(source, Source::ConfigurationInstructions { .. }) {
-                "$.instructions"
+                "instructions"
             } else {
-                "$.catalog"
+                "catalog"
             };
-            let text: Option<String> = connection.query_row_cached(
-                "SELECT json_extract(content,?2) FROM addressed_revisions WHERE scope=rustx_conversation_row() AND kind='configuration_change' AND key=?1 AND seq=1",
-                params![journal_sequence.to_string(), field], |row| row.get(0),
-            ).optional().map_err(|error| super::sqlite_error(&error, error.to_string()))?;
-            let Some(text) = text else { return Ok(None) };
-            text.into_bytes()
+            return pages::lookup(connection, &format!("config/{journal_sequence}/{field}"));
         }
     };
     Ok(Some(Value::Bytes(bytes)))
+}
+
+fn artifact(connection: &Connection, id: &ArtifactId) -> Option<Value> {
+    crate::artifacts::ArtifactStore::open_archive_reader(&artifact_root(connection)?, id)
+        .ok()
+        .map(Value::Artifact)
 }
 
 fn artifact_root(connection: &Connection) -> Option<std::path::PathBuf> {
@@ -731,6 +725,7 @@ fn raw_at(
             |row| row.get(0),
         )
         .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    record_read(json.len());
     super::decode(&json, "canonical raw arguments")
 }
 
@@ -811,7 +806,17 @@ pub fn store_raw_arguments(
         "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json_set(raw_tool_arguments,?2,?3)) WHERE conversation_id=rustx_conversation_row() AND message_id=?1",
         params![item.message_id.as_str(), format!("$.\"{}\"", item.block_index.get()), raw],
     ).map_err(|error| super::sqlite_error(&error, error.to_string()))?;
-    Ok(())
+    let position = canonical_position(
+        connection,
+        &CanonicalContentLocator::ByMessageId {
+            message_id: item.message_id.clone(),
+        },
+    )?;
+    pages::store(
+        connection,
+        &pages::raw_key(position, item.block_index.get()),
+        &item.bytes,
+    )
 }
 
 pub fn validate_source_cut(

@@ -501,17 +501,13 @@ impl JournalStore for SqliteConversationStore {
                     "configuration change did not receive a transcript cursor".to_owned(),
                 )
             })?;
-            crate::records::documents::create_document_base(
-                transaction,
-                owner.conversation_id.as_str(),
-                "configuration_change",
-                &persisted.event.sequence.to_string(),
-                Some(persisted.event.sequence),
-                &encode(
-                    &(serde_json::json!({"instructions": instructions, "catalog": catalog})),
-                    "configuration change",
-                )?,
-            )?;
+            for (field, text) in [("instructions", instructions), ("catalog", catalog)] {
+                super::content::pages::store(
+                    transaction,
+                    &format!("config/{}/{field}", persisted.event.sequence),
+                    text.as_bytes(),
+                )?;
+            }
 
             Ok((persisted.event, transcript_cursor))
         })
@@ -884,6 +880,15 @@ pub(super) fn persist_event_tx_with_requests(
             ));
         }
         let request = super::observation_trace::producing_request(transaction, &event)?;
+        if let Some(arguments) = commit.raw_arguments {
+            for (&block, raw) in arguments {
+                super::content::pages::store(
+                    transaction,
+                    &super::content::pages::raw_key(commit.message.ordinal, block),
+                    raw.as_bytes(),
+                )?;
+            }
+        }
         Some(commit.message.record(
             request.as_deref(),
             commit.raw_arguments,

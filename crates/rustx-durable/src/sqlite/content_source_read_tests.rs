@@ -76,6 +76,81 @@ fn canonical_content_descriptor_and_read_resolve_the_source_once() {
     }
 }
 
+#[test]
+fn canonical_tail_reads_stay_bounded_after_reopen() {
+    for copies in [32_768, 524_288] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("range.sqlite");
+        let id = ConversationId::generate();
+        let text = "水\0\"\\".repeat(copies);
+        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+        store
+            .initialize(&[crate::sqlite::test_support::user_message("large", &text)])
+            .unwrap();
+        drop(store);
+        let store = SqliteConversationStore::open_existing(id, &path).unwrap();
+        let source = Source::CanonicalMessageBlock {
+            locator: CanonicalContentLocator::ByLedgerPosition { position: 1 },
+            block_index: ContentBlockIndex::new(0),
+            component: CanonicalContentComponent::Payload,
+        };
+        let mut reference = store
+            .content_descriptor(&source, Rep::Utf8Text)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reference.readable_end, text.len() as u64);
+        for offset in [65_535, text.len() - 17, text.len()] {
+            let page = store.content_read(&reference, offset as u64, 17).unwrap();
+            assert_eq!(
+                base64::engine::general_purpose::STANDARD
+                    .decode(page.data_base64)
+                    .unwrap(),
+                &text.as_bytes()[offset..page.end_offset as usize]
+            );
+            assert!(last_read_work().1 <= 2 * 65_536);
+        }
+        assert_eq!(read_all(&store, &reference), text.as_bytes());
+        let changed = rusqlite::Connection::open(&path).unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.digest','invalid') WHERE kind='content_range' AND seq=2", []).unwrap();
+        assert_eq!(changed, 1);
+        store.content_read(&reference, 0, 1).unwrap();
+        assert!(store.content_read(&reference, 65_535, 2).is_err());
+        reference.content_revision += 1;
+        assert!(store.content_read(&reference, 0, 17).is_err());
+    }
+}
+
+#[test]
+fn large_raw_tool_arguments_preserve_whitespace_across_pages() {
+    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let (message, _) = crate::sqlite::test_support::derived_enrichment_proposal();
+    let message_id = message.id().clone();
+    store.initialize(&[message]).unwrap();
+    let block_index = rustx_types::message::types::ContentBlockIndex::new(0);
+    let raw = format!("{{{}\"original\":true}}", " ".repeat(131_072));
+    store_raw_arguments(
+        &store.lock().unwrap(),
+        &crate::CanonicalRawToolArguments {
+            message_id: message_id.clone(),
+            block_index,
+            bytes: raw.as_bytes().to_vec(),
+        },
+    )
+    .unwrap();
+    let reference = store
+        .content_descriptor(
+            &Source::CanonicalMessageBlock {
+                locator: CanonicalContentLocator::ByMessageId { message_id },
+                block_index,
+                component: CanonicalContentComponent::Payload,
+            },
+            Rep::RawJsonUtf8,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(read_all(&store, &reference), raw.as_bytes());
+    assert_eq!(last_read_work(), (1, raw.len() - 131_072));
+}
+
 fn todo_messages(id: &str, status: ToolExecutionStatus, body: &str) -> [MessageBlock; 2] {
     use rustx_types::message::types::{ToolCallOccurrenceRef, ToolMessageBlock};
     let (mut owner, _) = crate::sqlite::test_support::derived_enrichment_proposal();

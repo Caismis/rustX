@@ -269,6 +269,7 @@ pub(in crate::sqlite::canonical) fn copy(
         ).map_err(|error| storage(format!("record copied open tools: {error}")))?;
     }
     for (index, (message, cursor)) in descriptors.into_iter().enumerate() {
+        crate::sqlite::content::pages::index_message(transaction, index as u64 + 1, message)?;
         let _ = optional_display_layout(transaction, || {
             observation::index::index_message_capture(
                 transaction,

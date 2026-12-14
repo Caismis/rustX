@@ -692,6 +692,7 @@ pub(super) fn append_message_entry<T>(
     let ordinal = nonnegative(ordinal, "header ledger position")?;
     let transcript_cursor =
         transcript_visible_message(message).then(|| TranscriptCursor::new(position));
+    crate::sqlite::content::pages::index_message(transaction, ordinal, message)?;
     let inserted = insert(&PendingMessage {
         message,
         ordinal,
