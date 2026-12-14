@@ -285,21 +285,25 @@ def skill_read_turn() -> Scenario:
     )
 
 
-def script_recovery() -> Scenario:
+def script_recovery(name: str = "script_recovery") -> Scenario:
     code = """await tools.write({path:'effect',content:'written'});
 store('receipt', 1);
 return 'script-' + 'recovered';"""
-    return Scenario(
-        "script_recovery",
-        Step(
-            Expect(protocol=OPENAI_CHAT_COMPLETIONS, tools_include=("codemode",)),
-            Stream(
-                ToolCall("script", "codemode", json.dumps({"code": code})),
-                Finish("tool_calls"),
-            ),
+    request = Step(
+        Expect(protocol=OPENAI_CHAT_COMPLETIONS, tools_include=("codemode",)),
+        Stream(
+            ToolCall("script", "codemode", json.dumps({"code": code})),
+            Finish("tool_calls"),
         ),
+    )
+    if name == "script_unadmitted":
+        return Scenario(name, request)
+    marker = "script-recovered" if name == "script_recovery" else "script"
+    return Scenario(
+        name,
+        request,
         Step(
-            Expect(protocol=OPENAI_CHAT_COMPLETIONS, body_contains=("script-recovered",)),
+            Expect(protocol=OPENAI_CHAT_COMPLETIONS, body_contains=(marker,)),
             Stream(Text("Recovered."), Finish("stop")),
         ),
     )
@@ -1013,6 +1017,8 @@ SCENARIOS = {
     "tool_call_continuation": tool_call_continuation,
     "skill_read_turn": skill_read_turn,
     "script_recovery": script_recovery,
+    "script_unadmitted": lambda: script_recovery("script_unadmitted"),
+    "script_uncertain": lambda: script_recovery("script_uncertain"),
     "workflow_output": workflow_output,
     "workflow_tool": workflow_tool,
     "workflow_model_text": lambda: workflow_model("text"),

@@ -131,6 +131,7 @@ pub(crate) const LIVE_RESOURCE_EDIT: &str = "live_resource_edit";
 /// A reload attempted while an attempt owns the session.
 /// A reload attempted while a **compaction** owns the session.
 /// A reload attempted while a pending **interaction** owns the session.
+pub(crate) const SCRIPT_REOPEN: &str = "script_reopen";
 pub(crate) const SCRIPT_START: &str = "script_start";
 pub(crate) const SCRIPT_RESUME: &str = "script_resume";
 pub(crate) const WORKFLOW_RUN_START: &str = "workflow_run_start";
@@ -568,7 +569,10 @@ impl Child {
                 .then(|| rustx_process_supervisor::invocation::companion_binary("rustx")),
             ..LocalRuntimeDependencies::default()
         };
-        let registry = if matches!(scenario.as_str(), SCRIPT_START | SCRIPT_RESUME) {
+        let registry = if matches!(
+            scenario.as_str(),
+            SCRIPT_START | SCRIPT_RESUME | SCRIPT_REOPEN
+        ) {
             crate::model::invocation::ModelBindingRegistry::new(
                 launch
                     .models
@@ -1983,12 +1987,14 @@ async fn scenario_body(root: &Path, scenario: &str) {
             }
             park_owning((child, supervisor)).await;
         }
-        SCRIPT_START | SCRIPT_RESUME => {
+        SCRIPT_START | SCRIPT_RESUME | SCRIPT_REOPEN => {
             let child = Child::require(root, Vec::new(), false, true).await;
             if scenario == SCRIPT_START {
                 child.submit("run script");
             }
-            child.log.wait_settled(1).await;
+            if scenario != SCRIPT_REOPEN {
+                child.log.wait_settled(1).await;
+            }
             note("settled");
             park_owning(child).await;
         }

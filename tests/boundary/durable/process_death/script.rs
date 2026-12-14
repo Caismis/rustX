@@ -15,25 +15,12 @@ async fn script_receipts_survive_process_death() {
         ("after:script_ready", true),
         ("after:script_delivery", true),
         ("after:script_candidate", true),
+        ("after:append_canonical_batch", true),
     ] {
         let Some(emulator) = ProviderEmulator::start("script_recovery").await else {
             return;
         };
-        let lab = Lab::new();
-        let mut doc: toml::Value = toml::from_str(&runtime_json(false, false)).unwrap();
-        doc["providers"]["fixture"]["base_url"] = emulator.openai_base_url().into();
-        doc["agent"]["tools"] = toml::Value::try_from(
-            serde_json::json!({"codemode":"only","builtin":{"write":"code_mode"}}),
-        )
-        .unwrap();
-        doc["agent"]["agents"] = toml::Value::Array(vec![]);
-        crate::launch_fixture::write_document(
-            &lab.root().join("rustx.toml"),
-            &toml::to_string_pretty(&doc).unwrap(),
-        );
-        let mut process = lab.spawn(child::SCRIPT_START, Some(gate));
-        process.wait_reached(gate);
-        process.sigkill();
+        let lab = kill_script(&emulator, gate);
         let effect = lab.workspace().join("effect");
         assert_eq!(effect.exists(), written, "{gate}");
         if written {
@@ -85,6 +72,58 @@ async fn script_receipts_survive_process_death() {
             "{gate}"
         );
         assert_eq!(emulator.requests().await.len(), 2, "{gate}");
+        emulator.finish().await;
+    }
+}
+
+fn kill_script(emulator: &ProviderEmulator, gate: &str) -> Lab {
+    let lab = Lab::new();
+    let mut doc: toml::Value = toml::from_str(&runtime_json(false, false)).unwrap();
+    doc["providers"]["fixture"]["base_url"] = emulator.openai_base_url().into();
+    doc["agent"]["tools"] = toml::Value::try_from(
+        serde_json::json!({"codemode":"only","builtin":{"write":"code_mode"}}),
+    )
+    .unwrap();
+    doc["agent"]["agents"] = toml::Value::Array(vec![]);
+    crate::launch_fixture::write_document(
+        &lab.root().join("rustx.toml"),
+        &toml::to_string_pretty(&doc).unwrap(),
+    );
+    let mut process = lab.spawn(child::SCRIPT_START, Some(gate));
+    process.wait_reached(gate);
+    process.sigkill();
+    lab
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn script_dispatch_requires_admission_and_a_known_outcome() {
+    for (gate, reopen, requests) in [
+        ("before:script_admission", child::SCRIPT_REOPEN, 1),
+        ("after:script_dispatch_intent", child::SCRIPT_RESUME, 2),
+    ] {
+        let scenario = if reopen == child::SCRIPT_REOPEN {
+            "script_unadmitted"
+        } else {
+            "script_uncertain"
+        };
+        let Some(emulator) = ProviderEmulator::start(scenario).await else {
+            return;
+        };
+        let lab = kill_script(&emulator, gate);
+        let mut resumed = lab.spawn(reopen, None);
+        resumed.wait_note("settled");
+        resumed.sigkill();
+        let durable = lab.durable();
+        assert!(!lab.workspace().join("effect").exists(), "{gate}");
+        assert_eq!(durable.store().code_mode_store().unwrap().position, None);
+        assert_eq!(
+            durable.count_events(|e| matches!(e, RuntimeEvent::AttemptStarted { .. })),
+            1
+        );
+        assert_eq!(emulator.requests().await.len(), requests, "{gate}");
+        if reopen == child::SCRIPT_RESUME {
+            assert!(durable.canonical().iter().any(|b| matches!(b, MessageBlock::Tool(tool) if matches!(tool.result.status, crate::tools::types::ToolExecutionStatus::OutcomeUnknown { .. }))));
+        }
         emulator.finish().await;
     }
 }

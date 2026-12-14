@@ -35,6 +35,28 @@ provider and repeats the kill for targeted and untargeted waits. Each
 recovered observation must identify the interrupted child. These tests use
 the same Linux worker-exit check as the questionnaire test.
 
+### Script execution and commit boundaries
+
+The Linux boundary suite `script_receipts_survive_process_death` uses the
+external HTTP provider emulator and the real QuickJS worker. The child stops
+at an instrumented commit and the parent kills its process group. Every
+successful row requires a single Attempt, one outer start and completion,
+one canonical tool result, Store value `receipt = 1` and exactly two provider
+requests including continuation.
+
+| Kill after | Before death | Recovery check |
+| --- | --- | --- |
+| Admission or first logical issuance | No file | The original invocation writes once |
+| Ready receipt | File moved aside | Kill again after delivery commit, then verify the file stays absent |
+| Delivery commit before IPC | File moved aside | Consume the recorded result without another Write |
+| Provisional outcome | File moved aside | Commit the staged Store change without a new VM |
+| Canonical batch commit before acknowledgement | File moved aside | Use the committed next turn without another result or Store change |
+
+`script_dispatch_requires_admission_and_a_known_outcome` brackets native
+admission and child dispatch intent. No admission permits no resumption.
+A committed dispatch intent without a receipt cannot prove whether the
+effect occurred. Recovery leaves the file absent and Store unchanged.
+
 ### Cross-user recovery
 
 Both process roots, Sessions and cross-user catalog checks are prepared before
