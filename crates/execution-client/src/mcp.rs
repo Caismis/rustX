@@ -917,7 +917,8 @@ async fn read_json_line<R: tokio::io::AsyncRead + Unpin>(
             line_buf.clear();
             continue;
         }
-        let valid_json = serde_json::from_slice::<serde::de::IgnoredAny>(line).is_ok();
+        let json = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
+        let valid_json = serde_json::from_slice::<serde::de::IgnoredAny>(json).is_ok();
         if !valid_json {
             line_buf.clear();
             continue;
@@ -1205,13 +1206,14 @@ mod identity_tests {
 
     #[tokio::test]
     async fn bounded_line_reader_skips_noise_and_rejects_oversized_records() {
-        let input = b"not json noise\n\n{\"jsonrpc\":\"2.0\",\"id\":1}\r\n";
+        let input =
+            b"not json noise\n\xEF\xBB\xBF\n\n\xEF\xBB\xBF{\"jsonrpc\":\"2.0\",\"id\":1}\r\n";
         let mut reader = BufReader::new(&input[..]);
         let mut line_buf = Vec::new();
         let LineFrame::Record(record) = read_json_line(&mut reader, &mut line_buf, 64).await else {
             panic!("expected valid JSON record");
         };
-        assert_eq!(record, br#"{"jsonrpc":"2.0","id":1}"#);
+        assert_eq!(record, b"\xEF\xBB\xBF{\"jsonrpc\":\"2.0\",\"id\":1}");
         assert!(matches!(
             read_json_line(&mut reader, &mut line_buf, 64).await,
             LineFrame::Eof
