@@ -617,7 +617,7 @@
       ],
       "excluded_dependencies": [],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "local_sha256": "8377e8deb5b00520e899215eb0924dad08fa51ea5b64be3b1b5fa815d5d3f6c3",
+      "local_sha256": "29ac11c1d54d88097c0131b6da8e8caf919ce59314ace046d608ce3a65fe3634",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-subagent/src/client/SubagentHeaderLineage.tsx",
@@ -670,7 +670,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "1c22dffd14a9d3db652156841ae82857fa05aa9501bb6123ed2fae7f8bc30a84"
+      "local_sha256": "14162add12cbe2e7761b4ade76f3f828e9ef1a5e1a7bd3d4f1f88122d28bc7ec"
     },
     {
       "commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
@@ -3245,7 +3245,7 @@
           "treatment": "Task count, stop confirmation, duration and output disclosure wording follows the Harness job menu."
         }
       ],
-      "local_sha256": "be0e321a7850ae992cbab8df4cccbdf5197d8c4eaa4157db85a0656b93deda31"
+      "local_sha256": "de5db068900dd0b20a725678034425f820177c4cf8b5be2f92793baae08f2d5e"
     },
     {
       "upstream": "packages/client/ui-workspace/src/client/locales.ts",
