@@ -14,6 +14,11 @@
 mod integrity_tests;
 pub mod seal;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static RANGE_BODY_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 use nix::fcntl::{Flock, FlockArg};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -543,6 +548,8 @@ impl ArtifactReadHandle {
             let count =
                 usize::try_from((self.len - start).min(chunk)).map_err(std::io::Error::other)?;
             self.file.read_exact_at(&mut buffer[..count], start)?;
+            #[cfg(test)]
+            RANGE_BODY_BYTES.with(|total| total.set(total.get() + count));
             self.seal
                 .verify_range_chunk(&self.reservation, start, &buffer[..count])?;
             let from =

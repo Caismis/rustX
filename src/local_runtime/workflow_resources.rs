@@ -62,7 +62,16 @@ pub(super) fn load_sources_with_policy(
                 continue;
             }
         };
-        for path in paths {
+        for path in paths.iter() {
+            let path = match path {
+                Ok(path) => path,
+                Err(e) => {
+                    locations.clear();
+                    diagnostics
+                        .push(RuntimeResourceLoadError::new(e.to_string()).at(&root, "resources"));
+                    break;
+                }
+            };
             let id = path
                 .file_stem()
                 .and_then(|name| name.to_str())

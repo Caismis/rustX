@@ -747,14 +747,15 @@ mod tests {
         let input = ModelInputMessage::Canonical(original.clone());
         let derived = ModelInputMessage::Derived(crate::model::projected::DerivedModelMessage {
             message: crate::model::projected::ProjectedMessage::from(&original),
-            sources: vec![
+            sources: std::iter::repeat_n(
                 crate::model::projected::CanonicalMessageRef::of(
                     &crate::runtime::identity::ConversationId::generate(),
-                    &original
-                );
-                1024
-            ],
-            checkpoint_sources: Vec::new(),
+                    &original,
+                ),
+                1024,
+            )
+            .collect(),
+            checkpoint_sources: [].into(),
             transformations: vec![crate::model::projected::SemanticTransformation::Summary],
         });
         assert_eq!(

@@ -149,19 +149,21 @@ fn warmed_turn_write_work_is_fixed() {
     // ordinary turn writes. These turns add no rows to the new indexes and
     // retain the same WAL frame counts. The sparse checkpoint identity index
     // and the Code Mode store index likewise check each entry without adding rows.
+    // Inline reads probe the range index once and skip indexed body checks.
+    // The stored message shape adds VM work without additional WAL frames.
     let expected = [
         TurnWork {
-            calls: 244,
+            calls: 247,
             prepares: 37,
-            steps: 11_794,
+            steps: 11_823,
             commits: 7,
             wal_frames: 141,
             event_index_entries: 31,
         },
         TurnWork {
-            calls: 617,
+            calls: 646,
             prepares: 71,
-            steps: 27_055,
+            steps: 27_543,
             commits: 13,
             wal_frames: 319,
             event_index_entries: 63,

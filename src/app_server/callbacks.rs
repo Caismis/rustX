@@ -883,13 +883,14 @@ mod tests {
         let begin = HostUploadMethod::Begin(HostUploadBeginParams {
             candidate: candidate.clone(),
             success: true,
-            items: vec![],
+            count: 0,
+            total: "0".to_owned().try_into().unwrap(),
         });
         let end = |digest: [u8; 32]| {
             HostUploadMethod::End(HostUploadEndParams {
                 candidate: candidate.clone(),
                 success: true,
-                items: vec![],
+                count: 0,
                 total: "0".to_owned().try_into().unwrap(),
                 digest: format!("{:x}", sha2::digest::Output::<sha2::Sha256>::from(digest))
                     .try_into()
@@ -978,8 +979,9 @@ mod tests {
         texts: &[String],
     ) {
         use crate::app_server::host_upload::{
-            HostUploadBeginParams, HostUploadChunkParams, HostUploadEndParams, HostUploadItem,
-            HostUploadMethod, MAX_CHUNK_BYTES, canonical_digest,
+            HostUploadBeginParams, HostUploadChunkParams, HostUploadDescriptorsParams,
+            HostUploadEndParams, HostUploadItem, HostUploadMethod, MAX_CHUNK_BYTES,
+            MAX_DESCRIPTORS, canonical_digest,
         };
         use base64::Engine as _;
         use sha2::{Digest as _, Sha256};
@@ -995,11 +997,26 @@ mod tests {
         let begin = HostUploadMethod::Begin(HostUploadBeginParams {
             candidate: candidate.clone(),
             success: true,
-            items: items.clone(),
+            count: items.len().try_into().unwrap(),
+            total: numeric(texts.iter().map(String::len).sum()),
         });
+        assert!(serde_json::to_vec(&begin).unwrap().len() < 1024 * 1024);
         assert_eq!(callbacks.upload(client, begin), Ok(false));
         let mut sequence = 0;
         for (index, text) in texts.iter().enumerate() {
+            if index % MAX_DESCRIPTORS == 0 {
+                let page = HostUploadMethod::Descriptors(HostUploadDescriptorsParams {
+                    candidate: candidate.clone(),
+                    offset: index.try_into().unwrap(),
+                    items: items[index..items.len().min(index + MAX_DESCRIPTORS)].to_vec(),
+                });
+                let encoded = serde_json::to_vec(&page).unwrap();
+                assert!(encoded.len() < 1024 * 1024);
+                assert_eq!(
+                    callbacks.upload(client, serde_json::from_slice(&encoded).unwrap()),
+                    Ok(false)
+                );
+            }
             for (chunk_index, chunk) in text.as_bytes().chunks(MAX_CHUNK_BYTES).enumerate() {
                 sequence += 1;
                 let message = HostUploadMethod::Chunk(HostUploadChunkParams {
@@ -1023,12 +1040,13 @@ mod tests {
         let end = HostUploadMethod::End(HostUploadEndParams {
             candidate,
             success: true,
-            items,
+            count: items.len().try_into().unwrap(),
             total: numeric(texts.iter().map(String::len).sum()),
             digest: format!("{:x}", sha2::digest::Output::<Sha256>::from(digest))
                 .try_into()
                 .unwrap(),
         });
+        assert!(serde_json::to_vec(&end).unwrap().len() < 1024 * 1024);
         assert_eq!(callbacks.upload(client, end), Ok(false));
     }
 
@@ -1039,7 +1057,7 @@ mod tests {
         use crate::runtime::{
             CancellationSignal, ExecutionCancellation, types::CancellationReason,
         };
-        for large in [false, true] {
+        for (count, large) in [(PREVIEW_ITEMS + 3, false), (40_000, true), (40_000, false)] {
             let callbacks = Arc::new(Callbacks::default());
             let thread = ConversationId::generate();
             let directory = tempfile::tempdir().unwrap();
@@ -1051,12 +1069,14 @@ mod tests {
                 .request(thread.clone(), method(thread), None)
                 .unwrap();
             let candidate = upload_candidate(&callbacks, &host.id, &ticket.id);
-            let mut texts = vec![String::new(); PREVIEW_ITEMS + 3];
-            texts[1] = format!(
-                "{}🦀\n\"\\",
-                "a".repeat(if large { MAX_CHUNK_BYTES - 1 } else { 1 })
-            );
-            texts[PREVIEW_ITEMS + 1] = "last".into();
+            let mut texts = vec![String::new(); count];
+            if large || count < 40_000 {
+                texts[1] = format!(
+                    "{}🦀\n\"\\",
+                    "a".repeat(if large { MAX_CHUNK_BYTES - 1 } else { 1 })
+                );
+                texts[count - 2] = "last".into();
+            }
             let expected = HostToolResponse {
                 success: true,
                 content_items: texts
@@ -1083,11 +1103,16 @@ mod tests {
                 assert!(
                     matches!(result.content.as_slice(), [crate::tools::ToolResultContent::Text(block)] if block.text.len() <= crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES)
                 );
-                let bytes = artifacts
-                    .read_bounded(&result.artifacts[0].artifact_id)
-                    .unwrap();
+                let original = crate::tools::ArtifactStore::open_archive_reader(
+                    artifacts.root(),
+                    &result.artifacts[0].artifact_id,
+                )
+                .unwrap();
                 assert_eq!(
-                    serde_json::from_slice::<HostToolResponse>(&bytes).unwrap(),
+                    serde_json::from_reader::<_, HostToolResponse>(std::io::BufReader::new(
+                        original
+                    ))
+                    .unwrap(),
                     expected
                 );
             }
@@ -1113,11 +1138,19 @@ mod tests {
             let begin = HostUploadMethod::Begin(HostUploadBeginParams {
                 candidate: candidate.clone(),
                 success: true,
-                items: vec![HostUploadItem {
-                    type_tag: 1,
-                    length: numeric(12),
-                }],
+                count: 1,
+                total: numeric(12),
             });
+            let page = HostUploadMethod::Descriptors(
+                crate::app_server::host_upload::HostUploadDescriptorsParams {
+                    candidate: candidate.clone(),
+                    offset: 0,
+                    items: vec![HostUploadItem {
+                        type_tag: 1,
+                        length: numeric(12),
+                    }],
+                },
+            );
             let chunk = |offset: usize| {
                 HostUploadMethod::Chunk(HostUploadChunkParams {
                     candidate: candidate.clone(),
@@ -1132,6 +1165,7 @@ mod tests {
                 })
             };
             assert_eq!(callbacks.upload(&host.id, begin.clone()), Ok(false));
+            assert_eq!(callbacks.upload(&host.id, page), Ok(false));
             assert_eq!(callbacks.upload(&host.id, chunk(0)), Ok(false));
             if idle {
                 tokio::time::advance(Duration::from_secs(9)).await;
@@ -1159,7 +1193,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn upload_begin_cannot_renew_the_original_invocation_deadline() {
         use crate::app_server::host_upload::{
-            HostUploadBeginParams, HostUploadItem, HostUploadMethod, HostUploadRefusal,
+            HostUploadBeginParams, HostUploadMethod, HostUploadRefusal,
         };
         use crate::runtime::{
             CancellationSignal, ExecutionCancellation, types::CancellationReason,
@@ -1186,10 +1220,8 @@ mod tests {
         let begin = HostUploadMethod::Begin(HostUploadBeginParams {
             candidate: upload_candidate(&callbacks, &host.id, &ticket.id),
             success: true,
-            items: vec![HostUploadItem {
-                type_tag: 1,
-                length: "1".to_owned().try_into().unwrap(),
-            }],
+            count: 1,
+            total: "1".to_owned().try_into().unwrap(),
         });
         assert_eq!(callbacks.upload(&host.id, begin.clone()), Ok(false));
         tokio::time::advance(Duration::from_secs(1)).await;
@@ -1210,7 +1242,8 @@ mod tests {
     #[tokio::test]
     async fn saturated_host_can_abort_one_candidate_and_another_host_can_still_claim() {
         use crate::app_server::host_upload::{
-            HostUploadAbortParams, HostUploadBeginParams, HostUploadMethod, HostUploadRefusal,
+            HostUploadAbortParams, HostUploadBeginParams, HostUploadDescriptorsParams,
+            HostUploadItem, HostUploadMethod, HostUploadRefusal, MAX_DESCRIPTORS,
         };
         let callbacks = Arc::new(Callbacks::default());
         let thread = ConversationId::generate();
@@ -1229,11 +1262,24 @@ mod tests {
             HostUploadMethod::Begin(HostUploadBeginParams {
                 candidate: upload_candidate(&callbacks, client, id),
                 success: true,
-                items: vec![],
+                count: 40_000,
+                total: "0".to_owned().try_into().unwrap(),
             })
         };
         let first = begin(&a.id, &tickets[0].id);
         assert_eq!(callbacks.upload(&a.id, first.clone()), Ok(false));
+        let page = HostUploadMethod::Descriptors(HostUploadDescriptorsParams {
+            candidate: first.candidate().clone(),
+            offset: 0,
+            items: vec![
+                HostUploadItem {
+                    type_tag: 1,
+                    length: "0".to_owned().try_into().unwrap(),
+                };
+                MAX_DESCRIPTORS
+            ],
+        });
+        assert_eq!(callbacks.upload(&a.id, page.clone()), Ok(false));
         for ticket in &tickets[1..4] {
             assert_eq!(callbacks.upload(&a.id, begin(&a.id, &ticket.id)), Ok(false));
         }
@@ -1255,6 +1301,7 @@ mod tests {
             ),
             Ok(false)
         );
+        assert_eq!(callbacks.upload(&a.id, page), Err(HostUploadRefusal::Late));
         assert_eq!(callbacks.upload(&a.id, first), Err(HostUploadRefusal::Late));
         assert_eq!(callbacks.upload(&a.id, overflow), Ok(false));
         assert!(callbacks.respond(&b.id, reply(tickets[4].id.clone(), serde_json::json!({}))));

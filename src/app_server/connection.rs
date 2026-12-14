@@ -1,5 +1,5 @@
 //! One connection negotiates once and routes independent Session attachments.
-//! Only the attachment map is connection-owned; all semantic work is delegated.
+//! Attachments and unpublished Hosted declarations belong to this connection.
 //!
 //! This owner admits every request — decoding, association, host admission,
 //! attachment reservation and registration — and accepts its final reply.
@@ -11,9 +11,11 @@ mod catalog;
 mod configuration;
 mod environment;
 mod family;
+mod hosted;
 pub(super) use environment::error as environment_error;
 mod history;
 mod notifications;
+mod resource_upload;
 mod runtime;
 mod schedule;
 mod submission;
@@ -155,6 +157,7 @@ pub(super) struct Route {
 pub struct AppServerConnection {
     /// Exact launch path the stdio owner may register through `thread/start`.
     pub(super) session_workspace: Option<std::path::PathBuf>,
+    hosted: Arc<Mutex<Option<hosted::Staging>>>,
     callbacks: Arc<super::callbacks::Client>,
     thread_status_events: Arc<
         tokio::sync::Mutex<
@@ -193,6 +196,7 @@ pub struct AppServerConnection {
     /// This connection's in-flight delivery requests, by exact request id.
     deliveries: Arc<super::delivery_access::Operations>,
     associations: Arc<super::admission::Associations>,
+    resource_upload: Arc<Mutex<resource_upload::Slot>>,
     workflow_documents: Arc<super::workflow_documents::WorkflowDocuments>,
     pub(super) service_events: Arc<super::service_events::Events>,
     commands: Arc<super::command::Commands>,
@@ -355,6 +359,7 @@ impl AppServerConnection {
         let schedule_changes = Arc::new(Mutex::new(host.manager().schedule_catalog_changes()));
         Self {
             session_workspace: None,
+            hosted: Arc::default(),
             callbacks: host.callbacks().connect(),
             thread_status_events: Arc::new(tokio::sync::Mutex::new(
                 host.manager().status_notifications(),
@@ -364,6 +369,7 @@ impl AppServerConnection {
             schedule_changes,
             ownership_invalidations_delivered: Arc::new(Mutex::new(delivered)),
             sessions,
+            resource_upload: Arc::default(),
             workflow_documents: Arc::new(
                 super::workflow_documents::WorkflowDocuments::for_manager(host.manager().clone()),
             ),
@@ -523,6 +529,8 @@ impl AppServerConnection {
             route.capacity.release();
         }
         self.close_environment();
+        self.hosted.lock().expect("Hosted staging lock").take();
+        *self.resource_upload.lock().expect("resource upload") = resource_upload::Slot::Closed;
         self.workflow_documents.clear();
         self.associations.close();
         self.changed.notify_one();
@@ -1071,6 +1079,7 @@ impl AppServerConnection {
                 | Method::WorkflowCheckReportRead { .. }
                 | Method::WorkflowCheckReportRelease { .. }
                 | Method::SettingsRead { .. }
+                | Method::ResourceUpload(_)
                 | Method::SessionInputsWrite { .. }
                 | Method::SettingsValueRead { .. }
                 | Method::SessionApplicationValueRead { .. }

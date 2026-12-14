@@ -236,16 +236,23 @@ async fn oversized_suffix_during_idle_install_preserves_session_admission() {
     message.content = text_content(
         &"x".repeat(crate::context::resources::ResourceLimits::default().record_bytes + 1),
     );
-    store
-        .append_canonical(&MessageBlock::User(message))
-        .unwrap();
+    let suffix = MessageBlock::User(message);
+    store.append_canonical(&suffix).unwrap();
     runtime.inner.install_ready_async_when_idle().await;
-    assert!(store.projection_head().unwrap().is_none());
+    assert!(store.projection_head().unwrap().is_some());
+    let history = store.projected_history().unwrap();
+    let last = history
+        .messages
+        .try_shared(history.messages.len() - 1)
+        .unwrap();
+    assert!(
+        matches!(last.as_ref(), crate::model::ModelInputMessage::Canonical(body) if body == &suffix)
+    );
     assert!(!runtime.inner.durability_gate.is_failed());
     assert!(runtime.inner.lifecycle.is_running());
     let state = work.state.lock().unwrap();
     assert_eq!(state.published.as_ref(), Some(&state.status));
-    assert!(state.status.diagnostic.is_some());
+    assert_eq!(state.status.phase, CompactionOperationPhase::Committed);
 }
 
 fn journal_statuses(

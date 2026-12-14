@@ -612,8 +612,8 @@ fn default_estimator_accepts_identity_free_typed_input() {
     let original = message(1);
     let derived = ModelInputMessage::Derived(rustx::model::projected::DerivedModelMessage {
         message: rustx::model::projected::ProjectedMessage::from(&original),
-        sources: vec![],
-        checkpoint_sources: vec![],
+        sources: [].into(),
+        checkpoint_sources: [].into(),
         transformations: vec![rustx::model::projected::SemanticTransformation::Summary],
     });
     assert!(estimator.estimate_input(&[derived], "", &[]) > 0);
@@ -626,11 +626,12 @@ async fn derived_source_mention_cannot_replace_core_fresh_inbound() {
         rustx::runtime::inbound::FreshInboundTurn::new(vec![original.id().clone()]).unwrap();
     let derived = ModelInputMessage::Derived(rustx::model::projected::DerivedModelMessage {
         message: rustx::model::projected::ProjectedMessage::from(&original),
-        sources: vec![rustx::model::projected::CanonicalMessageRef::of(
+        sources: [rustx::model::projected::CanonicalMessageRef::of(
             &rustx::runtime::identity::ConversationId::generate(),
             &original,
-        )],
-        checkpoint_sources: vec![],
+        )]
+        .into(),
+        checkpoint_sources: [].into(),
         transformations: vec![rustx::model::projected::SemanticTransformation::Summary],
     });
     let error = plan(
@@ -775,7 +776,7 @@ async fn detached_fragment_covers_complete_utf8_source_ranges() {
     let fragment = request.fragment.as_ref().expect("detached fragment");
     assert_eq!(fragment.ranges.len(), history.len());
     let mut pieces = Vec::new();
-    for (index, (message, range)) in history.iter().zip(&fragment.ranges).enumerate() {
+    for (index, (message, range)) in history.iter().zip(fragment.ranges.iter()).enumerate() {
         let mut rendered = String::new();
         crate::context::summarizer::append_summary_message(message, &mut rendered);
         assert_eq!(range.projection_index as usize, index);

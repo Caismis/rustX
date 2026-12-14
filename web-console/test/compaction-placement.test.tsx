@@ -60,6 +60,26 @@ it('splits process steps at an automatic checkpoint rather than collecting later
   before(checkpoint, ui.getByText('After compression'));
 });
 
+it('returns to the immediately preceding summaries when byte-limited replies end early', async () => {
+  const server = new Server(); await server.attached('A');
+  try {
+    const heads = Array.from({ length: 32 }, (_, i) => marker(String(i + 1), String(i + 1)).head);
+    server.snapshots.set('A', { ...snapshot(), context: { compaction_count: 32, compaction_in_progress: false, projection_head: heads[31] } });
+    await server.client.refresh('A');
+    server.handlers.set('session/projections', request => {
+      if (request.method !== 'session/projections') throw Error('method');
+      const start = Number(request.params.after), end = Math.min(start + Math.min(3, request.params.limit!), heads.length);
+      return { type: 'projections', page: { records: heads.slice(start, end), next_activation: end < heads.length ? String(end) : null } };
+    });
+    const ui = renderHook(() => useCompactionHistory(server.client, 'A', true));
+    await waitFor(() => expect(ui.result.current.earlier).toBeDefined());
+    await act(async () => ui.result.current.earlier!());
+    await waitFor(() => expect(ui.result.current.markers.map(item => item.head.activation_id)).toEqual([...heads.slice(0, 16), heads[31]!].map(head => head.activation_id)));
+    await act(async () => ui.result.current.later!());
+    await waitFor(() => expect(ui.result.current.markers.map(item => item.head.activation_id)).toEqual(heads.slice(16).map(head => head.activation_id)));
+  } finally { server.client.disconnect(); }
+});
+
 it('reads one bounded native checkpoint page, navigates explicitly, and rejects replaced attachment reads', async () => {
   const server = new Server(); await server.attached('A');
   try {

@@ -2175,9 +2175,10 @@ pub(crate) async fn cancelled_preparation_hands_off_to_binding_revocation() {
         let cancellation = detached_cancellation(signal.clone());
         async move {
             scope
-                .prepare_write(
+                .prepare_write_reader(
                     std::path::Path::new("unpublished"),
-                    b"data".to_vec(),
+                    b"data".as_slice(),
+                    4,
                     &cancellation,
                 )
                 .await
@@ -2263,7 +2264,7 @@ pub(crate) async fn unknown_mutation_cancel_hands_off_to_binding_revocation() {
     let cancellation = detached_cancellation(signal.clone());
     let relative = Path::new("already-published");
     let prepared = scope
-        .prepare_write(relative, b"committed once".to_vec(), &cancellation)
+        .prepare_write_reader(relative, b"committed once".as_slice(), 14, &cancellation)
         .await
         .unwrap();
     let gate = endpoint.hold_cancel_mutation_fence_for_test(prepared.ticket);
@@ -2377,9 +2378,10 @@ pub(crate) async fn child_relay_joins_the_physical_binding_revocation() {
     let (scope, reaped) = child_relay(&fixture, endpoint.workspace(), "write").await;
     let cancellation = detached_cancellation(crate::runtime::CancellationSignal::new());
     let _ticket = scope
-        .prepare_write(
+        .prepare_write_reader(
             std::path::Path::new("child-unpublished"),
-            b"data".to_vec(),
+            b"data".as_slice(),
+            4,
             &cancellation,
         )
         .await
@@ -2664,9 +2666,10 @@ async fn withhold_delegated_reply(fault: WithheldDelegatedReply) {
         let scope = scope.clone();
         async move {
             let prepared = scope
-                .prepare_write(
+                .prepare_write_reader(
                     std::path::Path::new("child-owned"),
-                    b"published once".to_vec(),
+                    b"published once".as_slice(),
+                    14,
                     &cancellation,
                 )
                 .await?;

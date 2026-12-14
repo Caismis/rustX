@@ -248,7 +248,9 @@ fn compacted_source_and_its_fork(
         .read_lineage_cut(compacted)
         .unwrap()
         .projections
+        .iter()
         .last()
+        .unwrap()
         .unwrap()
         .activation
         .clone();
@@ -266,7 +268,8 @@ fn compacted_source_and_its_fork(
         .unwrap()
         .projections;
     assert_eq!(copied_facts.len(), source_facts.len());
-    for (source, copied) in source_facts.iter().zip(&copied_facts) {
+    for (source, copied) in source_facts.iter().zip(copied_facts.iter()) {
+        let (source, copied) = (source.unwrap(), copied.unwrap());
         assert_eq!(copied.activation.origin, source.activation.origin);
         assert!(copied.activation.destination_installation.is_some());
         assert_eq!(

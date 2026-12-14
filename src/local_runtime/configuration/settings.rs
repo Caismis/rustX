@@ -628,7 +628,9 @@ fn agent_views(root: &Path, scope: SourceScope) -> Result<Vec<AgentSourceView>, 
     let mut result = Vec::new();
     for path in super::super::resource_directory::files(root, &root.join("agents"), "toml")
         .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?
+        .iter()
     {
+        let path = path.map_err(SettingsError::Io)?;
         let bytes = read(&path)?;
         result.extend(agent_view(path, scope, bytes.as_deref()));
     }
@@ -647,7 +649,9 @@ pub(in crate::local_runtime) fn bound_agent_views(
     for path in catalog
         .files(&endpoint.workspace().join(".agents/agents"))
         .map_err(map)?
+        .iter()
     {
+        let path = path.map_err(SettingsError::Io)?;
         let bytes = catalog
             .read(&path, rustx_bounded_file::MAX_RESOURCE_BYTES)
             .ok();

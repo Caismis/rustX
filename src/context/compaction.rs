@@ -8,8 +8,8 @@
 
 use crate::context::checkpoint::{CheckpointCandidate, CheckpointItem, CheckpointMessage};
 use crate::model::projected::{
-    CanonicalMessageRef, CheckpointSourceRef, DerivedModelMessage, ProjectedMessage,
-    SemanticTransformation,
+    CanonicalMessageRef, CheckpointSourceRef, DerivedModelMessage, FrozenModelInput,
+    ProjectedMessage, SemanticTransformation,
 };
 use chrono::Utc;
 
@@ -145,72 +145,65 @@ impl FrozenConstraints {
     }
 }
 
-/// Provenance of the retired prefix, shared by admission and construction.
+/// The sorted source lists required by the final Summary.
+#[derive(Default)]
 struct SummaryProvenance {
-    sources: std::collections::BTreeMap<crate::runtime::identity::MessageId, CanonicalMessageRef>,
-    checkpoint_sources:
-        std::collections::BTreeMap<crate::runtime::identity::CheckpointId, CheckpointSourceRef>,
+    sources: crate::model::projected::SourceRefs<CanonicalMessageRef>,
+    checkpoint_sources: crate::model::projected::SourceRefs<CheckpointSourceRef>,
     includes_previous_summary: bool,
 }
 
 impl SummaryProvenance {
     fn collect(
-        messages: &crate::model::selected_input::SelectedModelInput,
+        messages: &crate::model::selected_input::SelectedInputManifest,
         retired_count: usize,
         conversation_id: &ConversationId,
-        previous: Option<&crate::durable::projection::ProjectionCheckpoint>,
+        previous: Option<(&crate::runtime::identity::CheckpointId, &str)>,
     ) -> Result<Self, CompactionExecutionError> {
-        let mut result = Self {
-            sources: std::collections::BTreeMap::new(),
-            checkpoint_sources: std::collections::BTreeMap::new(),
-            includes_previous_summary: false,
-        };
-        for message in messages.try_shared_iter().take(retired_count) {
-            let message =
-                message.map_err(|error| CompactionExecutionError::Durable(error.to_string()))?;
-            match message.as_ref() {
-                crate::model::ModelInputMessage::Canonical(original) => {
-                    let source = CanonicalMessageRef::of(conversation_id, original);
-                    result.sources.insert(source.message_id.clone(), source);
+        let mut result = Self::default();
+        let failure = |e: std::io::Error| CompactionExecutionError::Durable(e.to_string());
+        let index = rustx_durable::compaction_coverage::SummarySources::new().map_err(failure)?;
+        for message in messages.iter().take(retired_count) {
+            match message {
+                FrozenModelInput::Original(source) => {
+                    index.original(source).map_err(failure)?;
                 }
-                crate::model::ModelInputMessage::Derived(derived) => {
+                FrozenModelInput::Derived(derived) => {
                     if derived
                         .transformations
                         .contains(&SemanticTransformation::Summary)
                     {
                         result.includes_previous_summary = true;
                     } else {
-                        for source in &derived.sources {
-                            result
-                                .sources
-                                .insert(source.message_id.clone(), source.clone());
+                        for source in derived.sources.try_iter() {
+                            let source = &source.map_err(failure)?;
+                            index.original(source).map_err(failure)?;
                         }
-                        for source in &derived.checkpoint_sources {
-                            result
-                                .checkpoint_sources
-                                .insert(source.checkpoint_id.clone(), source.clone());
+                        for source in derived.checkpoint_sources.try_iter() {
+                            let source = &source.map_err(failure)?;
+                            index.parent(source).map_err(failure)?;
                         }
                     }
                 }
-                crate::model::ModelInputMessage::RequestOnly(_) => {
+                FrozenModelInput::RequestOnly(_) => {
                     return Err(CompactionExecutionError::Durable(
                         "core-owned input entered historical compaction".into(),
                     ));
                 }
             }
         }
-        if let Some(previous) = previous
-            && result.includes_previous_summary
-        {
-            let source = CheckpointSourceRef {
+        let owner = previous
+            .filter(|_| result.includes_previous_summary)
+            .map(|(id, digest)| CheckpointSourceRef {
                 conversation_id: conversation_id.clone(),
-                checkpoint_id: previous.candidate.checkpoint_id.clone(),
-                content_digest: previous.fingerprint.clone(),
-            };
-            result
-                .checkpoint_sources
-                .insert(source.checkpoint_id.clone(), source);
+                checkpoint_id: id.clone(),
+                content_digest: digest.to_owned(),
+            });
+        if let Some(source) = &owner {
+            index.parent(source).map_err(failure)?;
         }
+        result.sources = index.originals().map_err(failure)?;
+        result.checkpoint_sources = index.parents().map_err(failure)?;
         Ok(result)
     }
 }
@@ -219,10 +212,7 @@ impl SummaryProvenance {
 struct CapturedSource {
     history: crate::durable::projection::HistoricalModelInput,
     cut: super::resources::ResourceReadCut,
-    historical_items: Vec<CheckpointItem>,
-    previous: Option<crate::durable::projection::ProjectionCheckpoint>,
     retired_count: usize,
-    provenance: SummaryProvenance,
     attribution: CompactionAttribution,
     engine: super::engine::ContextEngine,
     projection: super::projection::ContextProjection,
@@ -256,8 +246,8 @@ impl CapturedCompaction {
 
     pub(crate) fn source_checkpoint(
         &self,
-    ) -> Option<&crate::durable::projection::ProjectionCheckpoint> {
-        self.source.previous.as_ref()
+    ) -> Option<&crate::durable::projection::CheckpointEvidence> {
+        self.source.history.evidence.as_deref()
     }
 
     pub(crate) fn retired_count(&self) -> usize {
@@ -293,8 +283,8 @@ impl GeneratedCompaction {
 
     pub(crate) fn source_checkpoint(
         &self,
-    ) -> Option<&crate::durable::projection::ProjectionCheckpoint> {
-        self.source.previous.as_ref()
+    ) -> Option<&crate::durable::projection::CheckpointEvidence> {
+        self.source.history.evidence.as_deref()
     }
 
     pub(crate) fn completed_coverage(&self) -> &super::chunks::CompletedSourceCoverage {
@@ -308,7 +298,13 @@ impl GeneratedCompaction {
     }
 
     pub(crate) fn generated_summary(&self) -> &DerivedModelMessage {
-        match &self.captured_candidate.items[0].message {
+        match &self
+            .captured_candidate
+            .items
+            .first()
+            .expect("generated summary")
+            .message
+        {
             CheckpointMessage::Derived(summary) => summary,
             CheckpointMessage::Original(_) => unreachable!("generated Summary is Derived"),
         }
@@ -531,6 +527,8 @@ pub(crate) async fn capture_compaction(
     attribution: CompactionAttribution,
     operation: &dyn super::summarizer::SummaryOperation,
 ) -> Result<CapturedCompaction, CompactionExecutionError> {
+    #[cfg(test)]
+    let capture_started = std::time::Instant::now();
     let budget = operation.budget();
     if budget.operation_id() != &attribution.operation_id {
         return Err(ContextError::new(
@@ -542,22 +540,15 @@ pub(crate) async fn capture_compaction(
     budget.check(cancellation)?;
     let prepared = operation.prepare()?;
     let (history, cut) = store.auxiliary_history().map_err(resource_failure)?;
-    let previous = store
-        .projection_at_journal_cut(cut.journal.0)
-        .map_err(resource_failure)?;
     if &cut.conversation_id != conversation_id
         || history.cut.ledger != cut.ledger
         || history.cut.activation != cut.projection_activation
-        || previous.as_ref().map(|p| &p.candidate.checkpoint_id)
-            != history.cut.checkpoint_id.as_ref()
+        || history.evidence.as_ref().map(|p| &p.checkpoint_id) != history.cut.checkpoint_id.as_ref()
     {
         return Err(CompactionExecutionError::Durable(
             "compaction capture is not a consistent complete historical boundary".into(),
         ));
     }
-    let historical_items = history
-        .checkpoint_items(previous.as_ref())
-        .map_err(resource_failure)?;
     let complete = super::engine::assemble_context_input(
         &history.messages,
         constraints.staged_request_context,
@@ -616,31 +607,28 @@ pub(crate) async fn capture_compaction(
             Err(error) => return Err(error.into()),
         }
     };
-    // Compute the exact Summary provenance once, before any Summary call.
-    // The same values are used to build the eventual candidate.
-    let provenance = SummaryProvenance::collect(
-        &projection.messages,
-        retired_count,
-        conversation_id,
-        previous.as_ref(),
-    )?;
     // This is the same already-captured media projection the primary request
     // sees. It renders upload paths without reading the referenced files and
     // preserves every projected occurrence's index for coverage evidence.
-    let rendered = engine
-        .rendered_input(&projection.messages)
-        .map_err(|error| ContextError::new(ContextErrorKind::MalformedHistory, error))?;
-    let chunks =
-        super::chunks::ChunkPlan::new_captured(&history.messages, &rendered, retired_count, &cut)?;
+    let chunks = engine.summary_chunks(
+        &history.messages,
+        &projection.messages,
+        retired_count,
+        &cut,
+        cancellation,
+    )?;
     budget.admit_work(chunks.planned_bound())?;
+    #[cfg(test)]
+    eprintln!(
+        "compaction {:?} capture and planning {:?}",
+        attribution.operation_id,
+        capture_started.elapsed()
+    );
     Ok(CapturedCompaction {
         source: CapturedSource {
             history,
             cut,
-            historical_items,
-            previous,
             retired_count,
-            provenance,
             attribution,
             engine,
             projection,
@@ -694,7 +682,7 @@ pub(crate) async fn generate_compaction(
     )
     .map_err(resource_failure)?;
     let history = &source.history;
-    let previous = &source.previous;
+    let previous = &history.evidence;
     let retired_count = source.retired_count;
     let attribution = &source.attribution;
     let conversation_id = &source.cut.conversation_id;
@@ -705,7 +693,7 @@ pub(crate) async fn generate_compaction(
     let constraints = source.constraints.view(next_carryover);
     let mut active_constraints = source.constraints.view(next_carryover);
     let mut budgets = source.budgets;
-    let monotone = engine.supports_monotone_compaction(&projection.messages);
+    let monotone = engine.supports_monotone_summary(&projection.messages);
     let mut summary: Option<super::summarizer::SummaryGeneration> = None;
     let mut reductions = 0u8;
     let mut accepted_fragments = 0u32;
@@ -835,10 +823,15 @@ pub(crate) async fn generate_compaction(
                         event: crate::events::types::RuntimeEvent::CompactionChunkAccepted {
                             operation_id: attribution.operation_id.clone(),
                             accepted_fragments,
-                            source_ranges: request
+                            source_manifest: request
                                 .fragment
                                 .as_ref()
-                                .map_or_else(Vec::new, |fragment| fragment.ranges.clone()),
+                                .and_then(|fragment| {
+                                    crate::model::auxiliary::AuxiliarySourceManifest::new(
+                                        &fragment.ranges,
+                                    )
+                                })
+                                .expect("accepted fragment has source coverage"),
                             generation: accepted.generation.clone(),
                         },
                     })?;
@@ -917,13 +910,21 @@ pub(crate) async fn generate_compaction(
         sources,
         checkpoint_sources,
         includes_previous_summary,
-    } = &source.provenance;
+    } = SummaryProvenance::collect(
+        &history.input_manifest,
+        retired_count,
+        conversation_id,
+        previous
+            .as_ref()
+            .map(|p| (&p.checkpoint_id, p.fingerprint.as_str())),
+    )?;
     let mut metadata = previous
         .as_ref()
-        .filter(|_| *includes_previous_summary)
-        .and_then(|p| p.candidate.summary_metadata.clone())
+        .filter(|_| includes_previous_summary)
+        .and_then(|p| p.summary_metadata.clone())
         .unwrap_or_else(crate::message::types::CompactionSummaryMetadata::empty);
-    for reference in sources.values() {
+    for reference in sources.try_iter() {
+        let reference = &reference.map_err(|e| CompactionExecutionError::Durable(e.to_string()))?;
         budget.check(cancellation)?;
         let dependency = resources
             .dependency(reference, true)
@@ -947,63 +948,78 @@ pub(crate) async fn generate_compaction(
             );
         }
     }
-    let source_values: Vec<_> = sources.values().cloned().collect();
-    let checkpoint_values: Vec<_> = checkpoint_sources.values().cloned().collect();
     let history_before = engine.estimate_model_input(&projection.messages, "", &[]);
-    let (candidate, after_projection, after) = loop {
-        let derived = DerivedModelMessage {
-            message: ProjectedMessage::User {
-                content: vec![crate::message::types::UserContentBlock::Text(
-                    crate::message::content::TextBlock {
-                        text: crate::context::compaction_metadata::render_summary_text(
-                            &summary.text,
-                            &metadata,
-                        ),
-                    },
-                )],
-                source: crate::message::types::UserSource::Runtime,
-                kind: crate::model::projected::ProjectedUserKind::CompactionContext,
-                timestamp: None,
-            },
-            sources: source_values.clone(),
-            checkpoint_sources: checkpoint_values.clone(),
-            transformations: vec![SemanticTransformation::Summary],
-        };
-        let checkpoint_id =
-            crate::runtime::identity::CheckpointId::new(uuid::Uuid::now_v7().to_string());
-        let mut items = vec![CheckpointItem {
+    let derived = DerivedModelMessage {
+        message: ProjectedMessage::User {
+            content: Vec::new(),
+            source: crate::message::types::UserSource::Runtime,
+            kind: crate::model::projected::ProjectedUserKind::CompactionContext,
+            timestamp: None,
+        },
+        sources,
+        checkpoint_sources,
+        transformations: vec![SemanticTransformation::Summary],
+    };
+    let checkpoint_id =
+        crate::runtime::identity::CheckpointId::new(uuid::Uuid::now_v7().to_string());
+    let mut items = crate::context::checkpoint::CheckpointItems::default();
+    items
+        .push(CheckpointItem {
             message: CheckpointMessage::Derived(Box::new(derived)),
             call_sources: Vec::new(),
             result_call: None,
-        }];
-        for mut item in source.historical_items.iter().skip(retired_count).cloned() {
-            if let Some(call) = &mut item.result_call {
-                call.message.checkpoint_id = checkpoint_id.clone();
-                call.message.item_index = call
-                    .message
-                    .item_index
-                    .checked_sub(u32::try_from(retired_count).map_err(|_| {
-                        CompactionExecutionError::Durable("checkpoint occurrence overflow".into())
-                    })?)
-                    .and_then(|n| n.checked_add(1))
-                    .ok_or_else(|| {
-                        CompactionExecutionError::Durable(
-                            "retained result crosses retired call".into(),
-                        )
-                    })?;
-            }
-            items.push(item);
+        })
+        .map_err(|e| CompactionExecutionError::Durable(e.to_string()))?;
+    for occurrence in history.retained_items(retired_count) {
+        let mut item = occurrence.map_err(resource_failure)?;
+        if let Some(call) = &mut item.result_call {
+            call.message.checkpoint_id = checkpoint_id.clone();
+            call.message.item_index = call
+                .message
+                .item_index
+                .checked_sub(u32::try_from(retired_count).map_err(|_| {
+                    CompactionExecutionError::Durable("checkpoint occurrence overflow".into())
+                })?)
+                .and_then(|n| n.checked_add(1))
+                .ok_or_else(|| {
+                    CompactionExecutionError::Durable("retained result crosses retired call".into())
+                })?;
         }
-        let candidate = CheckpointCandidate {
-            checkpoint_id,
-            expected_head: history.cut.checkpoint_id.clone(),
-            read_cut: resources.cut().clone(),
-            base_frontier: history.cut.ledger,
-            prefix_coverage: None,
-            items,
-            summary_metadata: Some(metadata.clone()),
-            summary_generation: summary.generation.clone(),
+        items
+            .push(item)
+            .map_err(|e| CompactionExecutionError::Durable(e.to_string()))?;
+    }
+    let mut candidate = CheckpointCandidate {
+        checkpoint_id,
+        expected_head: history.cut.checkpoint_id.clone(),
+        read_cut: resources.cut().clone(),
+        base_frontier: history.cut.ledger,
+        prefix_coverage: None,
+        items,
+        summary_metadata: Some(metadata.clone()),
+        summary_generation: None,
+    };
+    let (after_projection, after) = loop {
+        let CheckpointMessage::Derived(derived) = &mut candidate
+            .items
+            .first_mut()
+            .expect("generated summary")
+            .message
+        else {
+            unreachable!("generated Summary is Derived")
         };
+        let ProjectedMessage::User { content, .. } = &mut derived.message else {
+            unreachable!("generated Summary is user context")
+        };
+        *content = vec![crate::message::types::UserContentBlock::Text(
+            crate::message::content::TextBlock {
+                text: crate::context::compaction_metadata::render_summary_text(
+                    &summary.text,
+                    &metadata,
+                ),
+            },
+        )];
+        candidate.summary_generation = summary.generation.clone();
         let compiled =
             crate::context::checkpoint::compile_checkpoint(&candidate, |source, body_required| {
                 resources
@@ -1051,7 +1067,7 @@ pub(crate) async fn generate_compaction(
         }
         let history_after = engine.estimate_model_input(&after_projection.messages, "", &[]);
         if after <= limit && history_after < history_before {
-            break (candidate, after_projection, after);
+            break (after_projection, after);
         }
         if reductions >= 3 {
             if after > limit {
@@ -1119,6 +1135,8 @@ pub(crate) fn commit_compaction(
     input: crate::durable::projection::ProjectionCommitInput,
     carryover_level: Option<crate::model::CarryoverDetailLevel>,
 ) -> Result<ExecutedCompaction, CompactionExecutionError> {
+    #[cfg(test)]
+    let install_started = std::time::Instant::now();
     let fingerprint = input.candidate.fingerprint();
     let owner_for_install = input.owner.clone();
     let operation_id = input.operation_id.clone();
@@ -1175,6 +1193,11 @@ pub(crate) fn commit_compaction(
     match installed {
         Ok(current) => {
             *conversation = current;
+            #[cfg(test)]
+            eprintln!(
+                "compaction {operation_id:?} durable commit and hot installation {:?}",
+                install_started.elapsed()
+            );
             Ok(completed)
         }
         Err(error) => Err(CompactionExecutionError::Committed {

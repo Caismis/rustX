@@ -409,8 +409,8 @@ pub(crate) fn minimum_summary() -> ModelInputMessage {
             kind: crate::model::projected::ProjectedUserKind::CompactionContext,
             timestamp: None,
         },
-        sources: Vec::new(),
-        checkpoint_sources: Vec::new(),
+        sources: [].into(),
+        checkpoint_sources: [].into(),
         transformations: vec![crate::model::projected::SemanticTransformation::Summary],
     })
 }

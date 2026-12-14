@@ -692,7 +692,7 @@ async fn forged_fallback_cannot_use_another_compaction_scope() {
     };
     fixture.frozen.start.input = AuxiliaryInputEvidence::Compaction {
         cut,
-        source_ranges: Vec::new(),
+        source_manifest: None,
         previous_summary: None,
         output_strategy: strategy,
     };

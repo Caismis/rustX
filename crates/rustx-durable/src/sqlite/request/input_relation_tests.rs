@@ -168,7 +168,8 @@ fn long_idle_releases_predecessor_evidence_until_the_next_start() {
 
 fn compaction_candidate(store: &SqliteConversationStore, retired: usize) -> CheckpointCandidate {
     let mut candidate = checkpoint_fixture(store, "used-summary", retired, "compressed input");
-    let CheckpointMessage::Derived(summary) = &mut candidate.items[0].message else {
+    let CheckpointMessage::Derived(summary) = &mut candidate.items.first_mut().unwrap().message
+    else {
         panic!("expected summary")
     };
     let ProjectedMessage::User { kind, .. } = &mut summary.message else {

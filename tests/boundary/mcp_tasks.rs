@@ -154,7 +154,7 @@ struct FixtureOptions {
     legacy: bool,
     wrong_ack: Option<&'static str>,
     completing_gate: Option<String>,
-    oversized_seed: bool,
+    status_message: Option<String>,
 }
 
 /// The per-test model-facing tool-name prefix, derived from the test's path.
@@ -190,8 +190,8 @@ impl Harness {
         if options.legacy {
             environment.insert(PROTOCOL_VERSIONS_ENV.to_owned(), "2025-06-18".to_owned());
         }
-        if options.oversized_seed {
-            environment.insert("RUSTX_TASK_OVERSIZED_SEED".to_owned(), "1".to_owned());
+        if let Some(message) = options.status_message {
+            environment.insert("RUSTX_TASK_STATUS_MESSAGE".to_owned(), message);
         }
         if let Some(method) = options.wrong_ack {
             environment.insert("RUSTX_TASK_WRONG_ACK".to_owned(), method.to_owned());
@@ -1833,34 +1833,30 @@ async fn correlated_completion_after_frontier_outranks_cancellation() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn invalid_creation_metadata_still_cancels_the_trusted_task() {
+async fn long_task_status_preserves_polling_and_the_complete_result() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
         return;
     }
-    let harness = Harness::connect(
-        "boundary_suites::mcp_tasks::invalid_creation_metadata_still_cancels_the_trusted_task",
-        FixtureOptions {
-            oversized_seed: true,
-            ..FixtureOptions::default()
-        },
-    )
-    .await;
-    let progress = RecordingProgress::default();
-    let settled = harness
-        .invoke(TASK_SIMPLE_TOOL, "oversized-seed", &progress, true)
+    for message in ["é".repeat(512), format!("{}界", "é".repeat(511))] {
+        let harness = Harness::connect(
+            "boundary_suites::mcp_tasks::long_task_status_preserves_polling_and_the_complete_result",
+            FixtureOptions {
+                status_message: Some(message),
+                ..FixtureOptions::default()
+            },
+        )
         .await;
-    let detail = unknown(&settled);
-    assert!(detail.contains("status message"));
-    assert!(detail.contains("does not prove the remote task stopped"));
-    assert_eq!(harness.observed_method(CANCEL_TASK).len(), 1);
-    assert_eq!(
-        harness.observed_method(GET_TASK),
-        [] as [crate::tools::mcp::fixture::tasks::TaskObservation; 0]
-    );
-    assert_eq!(
-        harness.observed_method(UPDATE_TASK),
-        [] as [crate::tools::mcp::fixture::tasks::TaskObservation; 0]
-    );
-    assert!(harness.runtime.unusable_reason().is_none());
-    harness.shutdown().await;
+        let progress = RecordingProgress::default();
+        let settled = harness
+            .invoke(TASK_SIMPLE_TOOL, "long-status", &progress, true)
+            .await;
+        assert!(matches!(settled.status, ToolExecutionStatus::Success));
+        assert_eq!(text(&settled), "task simple done after 3 polls");
+        assert_eq!(harness.observed_method("tools/call").len(), 1);
+        assert_eq!(harness.observed_method(GET_TASK).len(), 3);
+        assert_eq!(harness.observed_method(CANCEL_TASK).len(), 0);
+        assert_eq!(harness.observed_method(UPDATE_TASK).len(), 0);
+        assert!(harness.runtime.unusable_reason().is_none());
+        harness.shutdown().await;
+    }
 }

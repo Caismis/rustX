@@ -11,6 +11,7 @@ use crate::model::finish::ModelFinishReason;
 use crate::runtime::identity::{ArtifactId, AttemptId, EventId};
 use crate::tools::ArtifactStore;
 
+mod continuations;
 mod integrity_tests;
 
 fn complete_turn(store: &SqliteConversationStore, conversation: &ConversationId, index: u32) {
@@ -226,10 +227,7 @@ fn source_with_files(
 fn summary_checkpoint_overlap_does_not_inherit_auxiliary_execution() {
     let (_directory, catalog, _config) = open_catalog();
     let (store, cut) = source(&catalog, false);
-    assert_ne!(
-        cut.projections,
-        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
-    );
+    assert!(!cut.projections.is_empty());
     let (summary_call, summary_request) = super::archive_tests::start_auxiliary(
         &store,
         crate::model::auxiliary::AuxiliaryAttribution::new("summary").unwrap(),
@@ -488,7 +486,12 @@ fn verify_copy(copy: &PreparedLineage, expected: &LineageSeed, artifact: bool, c
         );
         assert_eq!(inherited.surface_history, expected.surface_history());
         assert_eq!(inherited.projections.len(), expected.projections().len());
-        for (actual, expected) in inherited.projections.iter().zip(expected.projections()) {
+        for (actual, expected) in inherited
+            .projections
+            .iter()
+            .zip(expected.projections().iter())
+        {
+            let (actual, expected) = (actual.unwrap(), expected.unwrap());
             assert_eq!(actual.activation.activation, expected.activation.activation);
             assert_eq!(actual.activation.ledger, expected.activation.ledger);
             assert_eq!(actual.activation.origin, expected.activation.origin);
@@ -558,7 +561,11 @@ fn verify_copy(copy: &PreparedLineage, expected: &LineageSeed, artifact: bool, c
             crate::context::occupancy::inherit(
                 expected.turns(),
                 expected.canonical(),
-                expected.projections()
+                &expected
+                    .projections()
+                    .iter()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap()
             ),
             "Artifact remapping must preserve the selected inherited occupancy"
         );
@@ -728,7 +735,7 @@ fn artifact_fork_preserves_only_selected_native_prefix_after_restart() {
             expected
                 .projections()
                 .iter()
-                .map(|checkpoint| checkpoint.candidate.base_frontier.0)
+                .map(|checkpoint| checkpoint.unwrap().candidate.base_frontier.0)
                 .collect::<Vec<_>>(),
         ));
         catalog

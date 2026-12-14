@@ -197,9 +197,10 @@ pub struct CanonicalRawToolArguments {
 /// raw Tool argument bytes; compaction never manufactures canonical messages.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineageSeed {
+    child_reports: crate::reading::ChildReports,
     code_mode_history: CodeModeStoreHistory,
     raw_tool_arguments: Vec<CanonicalRawToolArguments>,
-    projections: Vec<crate::projection::ProjectionCheckpoint>,
+    projections: crate::projection::LineageProjections,
     canonical: Vec<MessageBlock>,
     surface_history: Vec<SurfaceOp>,
     surface: Vec<MessageId>,
@@ -209,6 +210,30 @@ pub struct LineageSeed {
 }
 
 impl LineageSeed {
+    /// Retain archived child results by ordinal, which survives ID remapping.
+    pub fn with_child_reports(
+        mut self,
+        reports: &crate::reading::ChildReports,
+    ) -> Result<Self, ConversationStoreError> {
+        for (&ordinal, report) in reports.range(..=self.canonical.len()) {
+            if report.archive.is_none()
+                || !matches!(ordinal.checked_sub(1).and_then(|i| self.canonical.get(i)),
+                Some(MessageBlock::User(user)) if matches!(user.source, rustx_types::message::types::UserSource::Agent { .. }))
+            {
+                return Err(ConversationStoreError::InvalidReference(
+                    "missing archived child publication".into(),
+                ));
+            }
+            self.child_reports.insert(ordinal, report.clone());
+        }
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn child_reports(&self) -> &crate::reading::ChildReports {
+        &self.child_reports
+    }
+
     /// Retain private snapshots only for successful scripts in this prefix.
     ///
     /// # Errors
@@ -300,8 +325,9 @@ impl LineageSeed {
             })
             .collect();
         Self {
+            child_reports: crate::reading::ChildReports::new(),
             code_mode_history: CodeModeStoreHistory::default(),
-            projections: Vec::new(),
+            projections: crate::projection::LineageProjections::default(),
             canonical,
             surface_history,
             surface,
@@ -395,8 +421,9 @@ impl LineageSeed {
             )));
         }
         Ok(Self {
+            child_reports: crate::reading::ChildReports::new(),
             code_mode_history: CodeModeStoreHistory::default(),
-            projections: Vec::new(),
+            projections: crate::projection::LineageProjections::default(),
             canonical,
             surface_history,
             surface,
@@ -441,10 +468,11 @@ impl LineageSeed {
     /// Rejects incompatible source boundaries, scopes, ordering or checkpoint integrity.
     pub fn with_projections(
         mut self,
-        projections: Vec<crate::projection::ProjectionCheckpoint>,
+        projections: crate::projection::LineageProjections,
     ) -> Result<Self, ConversationStoreError> {
         let mut previous = rustx_types::context::checkpoint::ProjectionActivationId(0);
-        for checkpoint in &projections {
+        for checkpoint in projections.iter() {
+            let checkpoint = checkpoint?;
             checkpoint.candidate.validate_budget()?;
             if checkpoint.fingerprint != checkpoint.candidate.fingerprint()
                 || checkpoint.activation.activation <= previous
@@ -460,7 +488,7 @@ impl LineageSeed {
         Ok(self)
     }
     #[must_use]
-    pub fn projections(&self) -> &[crate::projection::ProjectionCheckpoint] {
+    pub fn projections(&self) -> &crate::projection::LineageProjections {
         &self.projections
     }
 

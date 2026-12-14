@@ -1,6 +1,6 @@
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { standaloneTraceCut, inlineTraceDetail, retainedTraceDetailPage, bindTraceDetailReader, isComposedTraceId, TRACE_PAGE_SIZE, TRACE_REFRESH_SIZE, beginTraceDetail, completeTraceDetail, fillTraceGap, prependTrace, refreshTrace, replaceTrace, selectTrace, traceInterestBatches, type TraceCache, type TraceFieldReader } from './trace';
-import type { AttachmentTarget, CheckpointReadCut, MethodResult, RuntimeClientToolOccurrence, TraceRecord, TraceToolLocator } from '../../../protocol/app-server/v91';
+import type { AttachmentTarget, CheckpointReadCut, MethodResult, ProjectionPage, RuntimeClientToolOccurrence, TraceRecord, TraceToolLocator } from '../../../protocol/app-server/v91';
 import { traceWindowReady } from './history-policy';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { ClientView, ConnectionRequest, OperationAdmission, SessionView } from './contracts';
@@ -638,7 +638,19 @@ export class TraceReads {
   async projections(id: string, after = '0') {
     const observation = this.port.observe(id);
     if (!observation) throw new Error('Session is not attached.');
-    return (await this.port.request({ method: 'session/projections', params: { target: observation.target, after, limit: 16 } }, 'projections', undefined, () => observation.current())).page;
+    const records: ProjectionPage['records'] = [];
+    let cursor = after;
+    for (;;) {
+      const limit = 16 - records.length;
+      const { page } = await this.port.request({ method: 'session/projections', params: { target: observation.target, after: cursor, limit } }, 'projections', undefined, () => observation.current());
+      const next = page.next_activation;
+      if (!observation.current() || page.records.length > limit || (next != null && (next !== page.records.at(-1)?.activation_id || BigInt(next) <= BigInt(cursor)))) {
+        throw Error('Projection history page did not advance.');
+      }
+      records.push(...page.records);
+      if (next == null || records.length === 16) return { records, next_activation: next };
+      cursor = next;
+    }
   }
   /** Retired observation work keeps no Trace read or authority. */
   retire(id: string) { this.traceReads.delete(id); this.traceAuthorities.delete(id); this.previewLoads.delete(id); this.traceHeadRecoveries.delete(id); this.lineageLoads.delete(id); }

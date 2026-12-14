@@ -17,7 +17,7 @@ use crate::tools::workspace::Workspace;
 mod inventory;
 mod pages;
 pub(crate) use inventory::inventory_continuation;
-pub(crate) use pages::{ToolWindow, continuation, first, retained};
+pub(crate) use pages::{ManagementCatalog, ToolWindow, continuation, first, retained};
 
 const CAPACITY: usize = 32;
 const BYTE_BUDGET: usize = 16 * 1024 * 1024;
@@ -172,9 +172,9 @@ pub(crate) struct McpCatalogSnapshot {
     encoded_bytes: usize,
 }
 
+static NEXT_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 impl McpCatalogSnapshot {
     pub(crate) fn new(discovery: Arc<McpDiscoveryOutcome>) -> Arc<Self> {
-        static NEXT_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let tool_bytes: Vec<_> = discovery
             .tools
             .iter()
@@ -492,11 +492,64 @@ mod tests {
         assert!(store.get(key(1), Instant::now()).is_some());
     }
 
+    #[test]
+    fn full_catalog_spill_keeps_every_name_searchable_and_stops_on_cancellation() {
+        let capabilities = super::super::McpNegotiatedCapabilities {
+            tools: true,
+            resources: false,
+        };
+        let declaration = |i: usize| super::super::CanonicalMcpTool {
+            name: format!("tool{i:05}"),
+            description: "x".repeat(16 * 1024),
+            title: None,
+            icons: Vec::new(),
+            input_schema: serde_json::json!({"type":"object","properties":{"key":{"const":i}}}),
+            output_schema: None,
+        };
+        let mut index = super::super::tool_index::ToolIndex::new().unwrap();
+        for i in (0..1025).rev() {
+            index.insert(&declaration(i)).unwrap();
+        }
+        let catalog = ManagementCatalog::build(
+            &index,
+            McpServerDisplay::default(),
+            capabilities,
+            None,
+            || false,
+        )
+        .unwrap();
+        assert!(matches!(catalog, ManagementCatalog::Disk(_)));
+        for i in 0..1025 {
+            assert!(catalog.validates(&declaration(i)).unwrap());
+        }
+        let mut changed = declaration(512);
+        changed.input_schema = serde_json::json!({"type":"string"});
+        assert!(!catalog.validates(&changed).unwrap());
+        assert!(!catalog.validates(&declaration(1025)).unwrap());
+        let mut index = super::super::tool_index::ToolIndex::new().unwrap();
+        for i in 0..8 {
+            index.insert(&declaration(i)).unwrap();
+        }
+        let reads = std::cell::Cell::new(0);
+        let result = ManagementCatalog::spill(
+            &index,
+            McpServerDisplay::default(),
+            capabilities,
+            None,
+            || {
+                reads.set(reads.get() + 1);
+                reads.get() == 3
+            },
+        );
+        assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::Interrupted));
+        assert_eq!(reads.get(), 3);
+    }
+
     #[tokio::test]
     async fn oversized_management_snapshot_keeps_the_same_pages_until_revocation() {
         let key = key(189);
         let publication = CatalogPublication::capture(key).unwrap();
-        let tools = (0..5).map(|i| super::super::CanonicalMcpTool {
+        let tools:Vec<_> = (0..5).map(|i| super::super::CanonicalMcpTool {
             name: format!("tool{i}"),
             description: "界".repeat(9000),
             title: None,
@@ -504,30 +557,33 @@ mod tests {
             input_schema: serde_json::json!({"type":"object", "properties": {"x": {"const": i}}}),
             output_schema: Some(serde_json::json!({"type":"object"})),
         }).collect();
-        let mut snapshot = McpCatalogSnapshot::new(Arc::new(McpDiscoveryOutcome {
-            instructions: None,
-            capabilities: super::super::McpNegotiatedCapabilities {
+        let mut index = super::super::tool_index::ToolIndex::new().unwrap();
+        for tool in &tools {
+            index.insert(tool).unwrap();
+        }
+        let snapshot = ManagementCatalog::spill(
+            &index,
+            McpServerDisplay::default(),
+            super::super::McpNegotiatedCapabilities {
                 tools: true,
                 resources: false,
             },
-            server: McpServerDisplay::default(),
-            tools,
-        }));
-        Arc::get_mut(&mut snapshot).unwrap().encoded_bytes = BYTE_BUDGET + 1;
+            None,
+            || false,
+        )
+        .unwrap();
         publication
             .begin()
             .unwrap()
-            .publish_management(snapshot.clone(), || false)
-            .await
-            .unwrap();
+            .publish_management(snapshot.clone(), || false);
         assert!(get(key).is_none());
         let window = first(key).await.unwrap().unwrap();
-        assert_eq!(window.version, snapshot.version);
-        assert_eq!(window.tools, snapshot.discovery.tools[..2]);
+        assert_eq!(window.version, snapshot.version());
+        assert_eq!(window.tools, tools[..2]);
         let middle = continuation(key, window.version, 2).await.unwrap().unwrap();
-        assert_eq!(middle.tools, snapshot.discovery.tools[2..4]);
+        assert_eq!(middle.tools, tools[2..4]);
         let end = continuation(key, window.version, 4).await.unwrap().unwrap();
-        assert_eq!(end.tools, snapshot.discovery.tools[4..]);
+        assert_eq!(end.tools, tools[4..]);
         for (version, offset) in [
             (window.version, 0),
             (window.version, 5),
@@ -537,9 +593,7 @@ mod tests {
         }
         let late = publication.begin().unwrap();
         publication.invalidate();
-        late.publish_management(snapshot.clone(), || false)
-            .await
-            .unwrap();
+        late.publish_management(snapshot.clone(), || false);
         assert!(
             continuation(key, window.version, 2)
                 .await
@@ -549,9 +603,7 @@ mod tests {
         publication
             .begin()
             .unwrap()
-            .publish_management(snapshot, || true)
-            .await
-            .unwrap();
+            .publish_management(snapshot, || true);
         assert!(first(key).await.unwrap().is_none());
     }
 

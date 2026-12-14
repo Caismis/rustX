@@ -12,6 +12,11 @@ use serde_json::{Value, json};
 
 use crate::model::structured::{ResponseSchema, STRUCTURED_OUTPUT_BYTES_MAX};
 
+/// Escaping `&` costs at most five bytes per input byte. JSON punctuation
+/// covers list prefixes and indentation. Reserve 1 KiB for static headings
+/// and empty sections. The complete next request must still fit its model.
+pub(crate) const RENDERED_SUMMARY_BYTES_MAX: usize = 5 * STRUCTURED_OUTPUT_BYTES_MAX + 1024;
+
 /// The one schema used for both provider-native and prompted output.
 pub(crate) fn response_schema() -> ResponseSchema {
     static SCHEMA: OnceLock<ResponseSchema> = OnceLock::new();
@@ -124,6 +129,9 @@ pub(crate) fn render(value: Value) -> Result<String, &'static str> {
         "## Critical Context",
         &summary.critical_context,
     );
+    if result.len() > RENDERED_SUMMARY_BYTES_MAX {
+        return Err("rendered summary exceeds its Markdown byte limit");
+    }
     Ok(result)
 }
 
@@ -250,6 +258,48 @@ mod tests {
         assert!(render(parsed).unwrap().len() > 64 * 1024);
         value["goal"] = json!("x".repeat(STRUCTURED_OUTPUT_BYTES_MAX));
         assert!(schema.validate_output(&value.to_string()).is_err());
+    }
+
+    #[test]
+    fn expanded_markdown_is_priced_as_carryover_in_the_complete_request() {
+        use crate::context::chunks::ChunkPlan;
+        use crate::context::summarizer::SummaryGeneration;
+        let mut value = example();
+        value["goal"] = json!("&".repeat(STRUCTURED_OUTPUT_BYTES_MAX - 512));
+        let checked = response_schema()
+            .validate_output(&value.to_string())
+            .unwrap();
+        let text = render(checked).unwrap();
+        assert!(text.len() > STRUCTURED_OUTPUT_BYTES_MAX);
+        assert!(text.len() <= super::RENDERED_SUMMARY_BYTES_MAX);
+        let previous = SummaryGeneration {
+            text,
+            generation: None,
+        };
+        let messages = crate::model::SelectedModelInput::from(vec![
+            crate::context::planning::minimum_summary(),
+        ]);
+        let plan = ChunkPlan::new(&messages, 1).unwrap();
+        let price = |request: &crate::context::summarizer::SummaryRequest| {
+            Ok(serde_json::to_vec(&request.model_input().messages)
+                .unwrap()
+                .len() as u64)
+        };
+        let request = plan
+            .next(Some(&previous), None, None, u64::MAX, true, price)
+            .unwrap();
+        assert_eq!(request.previous.as_ref().unwrap().text, previous.text);
+        assert!(
+            plan.next(
+                Some(&previous),
+                None,
+                None,
+                STRUCTURED_OUTPUT_BYTES_MAX as u64,
+                true,
+                price
+            )
+            .is_err()
+        );
     }
 
     #[test]

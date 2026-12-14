@@ -44,6 +44,7 @@ enum NodeKind {
     Report,
     Tool,
     Agent,
+    LargeModelGraph,
     Model,
 }
 
@@ -106,7 +107,7 @@ fn program(input: &Inputs<'_>) -> WorkflowProgram {
     let empty: Value = serde_json::from_str(EMPTY).unwrap();
     let work = match input.kind {
         NodeKind::PureReturn | NodeKind::Report => unreachable!("pure definition returned above"),
-        NodeKind::Model => {
+        NodeKind::Model | NodeKind::LargeModelGraph => {
             json!({"type":"model", "model":{"mode":"session"}, "messages":[{"role":"system","content":[{"type":"literal","value":"Review the task"}]},{"role":"user","content":[{"type":"literal","value":"Go."}]}],
             "output":{"type":"text"}})
         }
@@ -125,6 +126,31 @@ fn program(input: &Inputs<'_>) -> WorkflowProgram {
             "input":{"type":"object","properties":{"task":{"type":"string"}},"required":["task"],"additionalProperties":false},
             "nodes": {"workflow_start":{"type":"start"},"work":work,"done":{"type":"return","outputs":[]}},"edges": [{"from":"workflow_start","to":"work"},{"from":"work","to":"done"}],}
     })).unwrap();
+    if matches!(input.kind, NodeKind::LargeModelGraph) {
+        let mut nodes = json!({"workflow_start":{"type":"start"},
+            "gate":{"type":"branch","cases":[{"id":"skip","condition":{"type":"boolean","value":{"type":"literal","value":true}}}]},
+            "done":{"type":"return","outputs":[{"variable":"answer","value_selector":["args","task"]}]}});
+        let mut edges = vec![
+            json!({"from":"workflow_start","to":"gate"}),
+            json!({"from":"gate","to":"done","port":"skip"}),
+        ];
+        let mut previous = "gate".to_owned();
+        for index in 0..240 {
+            let name = format!("work{index:060}");
+            nodes[&name] = work.clone();
+            let mut edge = json!({"from":previous,"to":name});
+            if index == 0 {
+                edge["port"] = json!("false");
+            }
+            edges.push(edge);
+            previous = name;
+        }
+        edges.push(json!({"from":previous,"to":"done"}));
+        definition.block = serde_json::from_value(
+            json!({"input":definition.block.input,"nodes":nodes,"edges":edges}),
+        )
+        .unwrap();
+    }
     if input.nested {
         let body = json!({"nodes": {"inner_start":{"type":"start"},"work":work},
             "edges": [{"from":"inner_start","to":"work"}]});
@@ -561,7 +587,7 @@ fn scheduled_workflow_binding_policy_and_persistence_bounds_are_enforced() {
     oversized.dependencies = vec![oversized.dependencies[0].clone(); 4000];
     assert_eq!(
         current.reconstruct(&oversized, &args()).unwrap_err(),
-        Error::ContractTooLarge
+        Error::ContractChanged
     );
     assert_eq!(
         current
@@ -767,6 +793,7 @@ fn scheduled_workflow_sibling_loops_keep_distinct_static_dependency_paths() {
 }
 
 mod durable;
+mod manual;
 #[cfg(unix)]
 mod uncertain;
 

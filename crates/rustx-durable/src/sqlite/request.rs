@@ -83,10 +83,6 @@ impl RequestStore for SqliteConversationStore {
         admission: Option<StagedModelAdmission<'_>>,
     ) -> Result<Option<ModelStartCommit>, ConversationStoreError> {
         validate_snapshot_identity(snapshot)?;
-        snapshot
-            .input
-            .validate_budget()
-            .map_err(ConversationStoreError::InvalidReference)?;
         // The one input validation rule shared by the fresh commit and the
         // idempotent retry (Issue #12, M9b): the exact ordered
         // request-scoped context the caller supplies must equal the frozen

@@ -96,8 +96,8 @@ pub(super) fn capture(
     let hooks = root.join("hooks");
     match super::files(root, &hooks, "toml") {
         Ok(files) => {
-            include(&mut hash, &files)?;
-            for file in files {
+            for file in files.iter() {
+                let file = file.map_err(|error| error.to_string())?;
                 include_source(
                     &mut hash,
                     root,

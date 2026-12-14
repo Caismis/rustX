@@ -1,11 +1,10 @@
 //! One private scan per transport and epoch. Only a terminal scan can supply
 //! declarations. Remote cursors never leave this owner or become UI cursors.
-use super::{
-    CanonicalMcpTool, McpDiscoveryOutcome, McpError, McpServerRuntime, protocol_violation_error,
-};
+use super::{CanonicalMcpTool, McpError, McpServerRuntime, protocol_violation_error};
 use crate::credentials::SourceCredentials;
 use crate::runtime::ExecutionCancellation;
 use crate::tools::deadline::{DEFAULT_TOOL_HARD_DEADLINE, ToolCancellationCause, ToolDeadlineKind};
+use crate::tools::mcp::{catalog_store::ManagementCatalog, tool_index::ToolIndex};
 use crate::tools::mcp::{
     dispatch,
     invocation::McpProtocolContext,
@@ -16,7 +15,6 @@ use rmcp::model::{
     ClientRequest, ListToolsRequest, ListToolsResult, PaginatedRequestParams, ServerResult,
 };
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -29,10 +27,8 @@ const PROBE_BYTES: usize = 1024 * 1024;
 
 // Mutable continuation belongs exclusively to the scanning future. In
 // particular, a yield inside a large peer page keeps its unconsumed tail.
-#[derive(Default)]
 struct CatalogPages {
-    tools: BTreeMap<String, CanonicalMcpTool>,
-    seen: BTreeSet<[u8; 32]>,
+    tools: ToolIndex,
     cursor: Option<String>,
     terminal: bool,
     pending: std::vec::IntoIter<rmcp::model::Tool>,
@@ -63,6 +59,15 @@ enum Step {
 }
 
 impl CatalogPages {
+    fn new() -> Result<Self, McpError> {
+        Ok(Self {
+            tools: ToolIndex::new()?,
+            cursor: None,
+            terminal: false,
+            pending: std::vec::IntoIter::default(),
+            bytes: 0,
+        })
+    }
     fn accept(&mut self, page: ListToolsResult) -> Result<(), McpError> {
         debug_assert_eq!(self.pending.len(), 0);
         if let Some(next) = &page.next_cursor {
@@ -71,7 +76,7 @@ impl CatalogPages {
                     "MCP tool catalog cursor exceeds 4096 bytes".into(),
                 ));
             }
-            if !self.seen.insert(Sha256::digest(next.as_bytes()).into()) {
+            if !self.tools.remember(&Sha256::digest(next.as_bytes()))? {
                 return Err(McpError::Discovery(
                     "MCP tool catalog repeated a cursor".into(),
                 ));
@@ -95,9 +100,9 @@ impl CatalogPages {
                 return Ok(Step::Complete);
             }
             if probe
-                && (self.tools.len() >= PROBE_TOOLS
+                && (self.tools.total >= PROBE_TOOLS
                     || self.bytes >= PROBE_BYTES
-                    || (self.pending.len() == 0 && self.seen.len() >= SLICE_PAGES))
+                    || (self.pending.len() == 0 && self.tools.cursors >= SLICE_PAGES))
             {
                 return Ok(Step::ProbeLimit);
             }
@@ -118,17 +123,12 @@ impl CatalogPages {
                 &mut canonical.icons,
                 credentials,
             );
-            if self.tools.contains_key(&canonical.name)
-                || crate::tools::schema::validate_canonical_schema(&canonical.input_schema).is_err()
-            {
+            if crate::tools::schema::validate_canonical_schema(&canonical.input_schema).is_err() {
                 return Err(McpError::Discovery(
                     "invalid or duplicate MCP catalog declarations".into(),
                 ));
             }
-            self.bytes += serde_json::to_vec(&canonical)
-                .map_err(|_| McpError::Discovery("cannot encode MCP tool declaration".into()))?
-                .len();
-            self.tools.insert(canonical.name.clone(), canonical);
+            self.bytes += self.tools.insert(&canonical)?;
         }
     }
 }
@@ -146,28 +146,49 @@ impl McpServerRuntime {
     /// # Panics
     /// Panics if a full discovery scan incorrectly stops at the probe limit.
     pub async fn list_tools(&self) -> Result<Vec<CanonicalMcpTool>, McpError> {
-        self.list_tools_admitted(false)
-            .await
-            .map(|tools| tools.expect("full discovery has no probe limit"))
+        let catalog = self
+            .management_catalog(false)
+            .await?
+            .expect("full discovery has no probe limit");
+        let discovery = catalog.discovery()?;
+        drop(catalog);
+        Ok(std::sync::Arc::unwrap_or_clone(discovery).tools)
+    }
+
+    async fn finish_catalog(
+        &self,
+        index: ToolIndex,
+        cancellation: Option<&ExecutionCancellation>,
+    ) -> Result<Option<ManagementCatalog>, McpError> {
+        let server = self.server_display.clone();
+        let instructions = self.instructions.clone();
+        let capabilities = self.capabilities;
+        // Drop the receiver on cancellation so a blocking writer stops on its next row.
+        let (sender, _receiver) = tokio::sync::oneshot::channel::<()>();
+        let build = tokio::task::spawn_blocking(move || {
+            ManagementCatalog::build(&index, server, capabilities, instructions, || {
+                sender.is_closed()
+            })
+        });
+        let stopped = async {
+            if let Some(cancel) = cancellation {
+                cancel.cancelled().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = stopped => Err(McpError::Discovery("MCP catalog validation cancelled".into())),
+            result = build => result.map_err(|_|McpError::Discovery("cannot publish catalog".into()))?.map(Some),
+        }
     }
 
     /// A short connectivity probe cannot publish its prefix as a catalog.
-    pub(crate) async fn probe_tools(&self) -> Result<Option<McpDiscoveryOutcome>, McpError> {
-        Ok(self
-            .list_tools_admitted(true)
-            .await?
-            .map(|tools| McpDiscoveryOutcome {
-                instructions: self.instructions.clone(),
-                capabilities: self.capabilities,
-                server: self.server_display.clone(),
-                tools,
-            }))
-    }
-
-    async fn list_tools_admitted(
+    pub(crate) async fn management_catalog(
         &self,
         probe: bool,
-    ) -> Result<Option<Vec<CanonicalMcpTool>>, McpError> {
+    ) -> Result<Option<ManagementCatalog>, McpError> {
         let deadline = Instant::now() + DEFAULT_TOOL_HARD_DEADLINE;
         let epoch = self.change_epoch();
         let _gate = tokio::time::timeout_at(deadline, self.call_gate.read())
@@ -196,7 +217,7 @@ impl McpServerRuntime {
         &self,
         context: &dyn McpProtocolContext,
         generation: u64,
-    ) -> Result<Vec<CanonicalMcpTool>, McpError> {
+    ) -> Result<ManagementCatalog, McpError> {
         let parent = context.cancellation();
         let deadline = parent
             .hard_deadline()
@@ -227,7 +248,7 @@ impl McpServerRuntime {
         deadline: Instant,
         probe: bool,
         invocation: Option<(&ExecutionCancellation, u64)>,
-    ) -> Result<Option<Vec<CanonicalMcpTool>>, McpError> {
+    ) -> Result<Option<ManagementCatalog>, McpError> {
         let check = || {
             if Instant::now() >= deadline {
                 return Err(expired());
@@ -249,17 +270,21 @@ impl McpServerRuntime {
         };
         check()?;
         if !self.capabilities.tools {
-            return Ok(Some(Vec::new()));
+            return self
+                .finish_catalog(ToolIndex::new()?, invocation.map(|(cancel, _)| cancel))
+                .await;
         }
-        let mut catalog = CatalogPages::default();
+        let mut catalog = CatalogPages::new()?;
         let mut slice = Slice::new(&catalog);
         loop {
             check()?;
             match catalog.step(&slice, probe, &self.credentials)? {
                 Step::Complete => {
-                    let tools = catalog.tools.into_values().collect();
+                    let catalog = self
+                        .finish_catalog(catalog.tools, invocation.map(|(cancel, _)| cancel))
+                        .await?;
                     check()?;
-                    return Ok(Some(tools));
+                    return Ok(catalog);
                 }
                 Step::ProbeLimit => return Ok(None),
                 Step::Incomplete => {
@@ -380,7 +405,7 @@ mod tests {
             "outputSchema": {"type": "object", "properties": {"count": {"const": 10}}},
         });
         let page = serde_json::from_value(json!({"tools": [declaration]})).unwrap();
-        let mut catalog = CatalogPages::default();
+        let mut catalog = CatalogPages::new().unwrap();
         catalog.accept(page).unwrap();
         assert!(matches!(
             catalog
@@ -388,8 +413,8 @@ mod tests {
                 .unwrap(),
             Step::Complete
         ));
-        assert_eq!(catalog.tools.len(), 1);
-        let tool = catalog.tools.values().next().unwrap();
+        assert_eq!(catalog.tools.total, 1);
+        let tool = &catalog.tools.declarations(|| false).unwrap()[0];
         assert_eq!(tool.name, declaration["name"]);
         assert_eq!(tool.description, declaration["description"]);
         assert_eq!(tool.input_schema, declaration["inputSchema"]);
@@ -402,7 +427,7 @@ mod tests {
 
     #[test]
     fn empty_pages_cannot_cycle_or_reuse_a_cursor_across_slices() {
-        let mut catalog = CatalogPages::default();
+        let mut catalog = CatalogPages::new().unwrap();
         let credentials = SourceCredentials::default();
         let mut slice = Slice::new(&catalog);
         for index in 0..80 {
@@ -440,8 +465,40 @@ mod tests {
     }
 
     #[test]
+    fn sorted_declarations_outgrow_the_fixed_page_cache() {
+        for total in [256, 4096] {
+            let mut index = ToolIndex::new().unwrap();
+            for n in (0..total).rev() {
+                index
+                    .insert(&CanonicalMcpTool {
+                        name: format!("t{n:04}"),
+                        description: "a".repeat(2048),
+                        title: None,
+                        icons: vec![],
+                        input_schema: json!({"type":"object"}),
+                        output_schema: None,
+                    })
+                    .unwrap();
+            }
+            let (cache, disk) = index.storage_bytes();
+            assert_eq!(cache, 256 * 1024);
+            assert!(disk >= total * 2048);
+            let mut n = 0;
+            index
+                .visit(|data| {
+                    let tool: CanonicalMcpTool = serde_json::from_slice(data)?;
+                    assert_eq!(tool.name, format!("t{n:04}"));
+                    n += 1;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(n, total);
+        }
+    }
+
+    #[test]
     fn large_terminal_page_resumes_in_place_and_never_restarts_listing() {
-        let mut catalog = CatalogPages::default();
+        let mut catalog = CatalogPages::new().unwrap();
         let credentials = SourceCredentials::default();
         let tools: Vec<_> = (0..1025)
             .map(|i| {
@@ -466,6 +523,6 @@ mod tests {
             }
         }
         assert!(slices > 16);
-        assert_eq!(catalog.tools.len(), 1025);
+        assert_eq!(catalog.tools.total, 1025);
     }
 }

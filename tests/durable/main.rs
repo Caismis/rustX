@@ -103,7 +103,7 @@ fn checkpoint(
                 expected_head: history.cut.checkpoint_id,
                 read_cut: store.compaction_resource_cut().unwrap(),
                 base_frontier: history.cut.ledger,
-                items,
+                items: items.try_into().unwrap(),
                 summary_metadata: None,
                 summary_generation: None,
             },

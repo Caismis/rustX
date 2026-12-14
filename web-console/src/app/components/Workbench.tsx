@@ -160,6 +160,7 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
         const tab = Object.values(dock.getSnapshot().state.tabs).find(t => t.contentId === `file:${result.path}`)!;
         const view = viewFor(tab.id), viewers = viewersForPath(result.path);
         view.mode = viewers.includes('code') ? 'code' : viewers.includes('text') ? 'text' : viewers[0];
+        view.document = { ...view.document, textLoadedLines: undefined };
         view.line = line; view.focusRevision = (view.focusRevision ?? 0) + 1;
         // Remount just this view so a repeated line reference is a fresh navigation.
         setFileFocus(n => n + 1);

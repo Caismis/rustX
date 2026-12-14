@@ -205,7 +205,7 @@ async fn reasoning_output_growth(output_cap: Option<u32>) {
             store
                 .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
                 .unwrap(),
-            [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+            [] as [crate::durable::projection::ProjectionRecord; 0]
         );
         let events = store.read_events(None, 128).unwrap().events;
         assert!(!events.iter().any(|event| matches!(
@@ -270,8 +270,11 @@ async fn reasoning_output_growth(output_cap: Option<u32>) {
         .iter()
         .filter_map(|event| match &event.event {
             rustx::events::types::RuntimeEvent::CompactionChunkAccepted {
-                source_ranges, ..
-            } => Some(source_ranges),
+                source_manifest, ..
+            } => {
+                assert_eq!(source_manifest.first, source_manifest.last);
+                Some([&source_manifest.first])
+            }
             _ => None,
         })
         .flatten()
@@ -703,8 +706,11 @@ async fn reduction_recovers_reasoning_length(path: ReductionPath, learn_before_r
         .iter()
         .filter_map(|event| match &event.event {
             rustx::events::types::RuntimeEvent::CompactionChunkAccepted {
-                source_ranges, ..
-            } => Some(source_ranges),
+                source_manifest, ..
+            } => {
+                assert_eq!(source_manifest.first, source_manifest.last);
+                Some([&source_manifest.first])
+            }
             _ => None,
         })
         .flatten()

@@ -33,6 +33,7 @@ struct Execution {
     ordinal: u32,
     dispatch_check: Option<Arc<dyn super::executor::AuxiliaryDispatchCheck>>,
     title_source: Option<crate::durable::auxiliary::AuxiliaryTitleSourceBinding>,
+    summary_ranges: Arc<[crate::model::auxiliary::AuxiliarySourceRange]>,
     invocation: ResolvedModelInvocation,
     timeout: ModelTimeoutPolicy,
     generation_safety: crate::model::GenerationSafetyPolicy,
@@ -82,6 +83,7 @@ pub(super) fn execute(
         resource_revision,
         dispatch_check,
         title_source,
+        summary_ranges,
     } = frozen;
     let mut generation_safety = invocation.generation_safety_policy();
     if let Some(consumer) = record.consumer() {
@@ -99,6 +101,7 @@ pub(super) fn execute(
         ordinal: 0,
         dispatch_check,
         title_source,
+        summary_ranges,
         invocation,
         timeout,
         generation_safety,
@@ -275,7 +278,13 @@ impl Execution {
             }
         })?);
         let intent = self.title_source.as_ref().map_or_else(
-            || RequiredWrite::CallStart(self.start.clone(), self.resources.clock.now()),
+            || {
+                RequiredWrite::CallStart(
+                    self.start.clone(),
+                    self.summary_ranges.clone(),
+                    self.resources.clock.now(),
+                )
+            },
             |source| {
                 RequiredWrite::TitleCallStart(
                     self.start.clone(),

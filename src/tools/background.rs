@@ -6904,6 +6904,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn background_live_output_is_readable_while_running_and_reused_at_settlement() {
         use crate::tools::types::ToolResultContent;
+        use sha2::Digest as _;
 
         let mut fixture = registry("conv_0907d190-8db0-7774-9bd6-d370a8da311c");
         fixture
@@ -6956,17 +6957,32 @@ mod tests {
             )
         };
         let mut write = tool_context();
-        let args = serde_json::json!({"path": "input.txt", "content": "line-A\n"});
+        let artifacts = &fixture.registry.resources().artifacts;
+        let id = artifacts.put_bounded(b"line-A\n").unwrap();
+        let args = serde_json::json!({"path": "input.txt", "content": {
+            "artifact_id": id, "bytes": 7, "sha256": format!("{:x}", sha2::Sha256::digest(b"line-A\n"))
+        }});
         write.bound_mutation = crate::tools::native::support::bind_invocation_mutation_target(
             &crate::tools::types::ToolOrigin::Builtin,
             "write",
             &args,
             &workspace,
             &tool_output,
+            artifacts,
             &cancellation,
         )
         .await
         .expect("Client write preflight");
+        assert_eq!(
+            write
+                .bound_mutation
+                .as_ref()
+                .unwrap()
+                .review
+                .as_ref()
+                .unwrap()["content"],
+            "line-A\n"
+        );
         let result = crate::tools::native::WriteTool
             .start(
                 ToolInvocation {

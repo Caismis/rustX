@@ -11,6 +11,7 @@ import { isUserBubble } from './InboundMessage';
 import { AgentConversationContext } from './subagent-context';
 import { toolCard } from '../../bindings/tools';
 import { useConversationPreferences } from '../conversation-preferences';
+import { LiveContinuation } from './LiveContinuation';
 import { useTranslation } from '../../locale/react';
 import { cloneElement, useContext, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { modelRecovery, retryMessageId, stoppedDraft, stoppedTurn } from '../../bindings/model-retry';
@@ -29,6 +30,8 @@ import { agentStatusPlacement, isContextInjection, statusesAt } from '../../bind
 import { TranscriptContinuation } from './TranscriptContinuation';
 import { AgentStatusAnnotation } from './AgentStatus';
 import { Message, Content } from './Message';
+import { Button } from '@/components/ui/button';
+import { OriginalViewer } from './OriginalViewer';
 import { messageContinuation, useMessageBlocks } from './message-blocks';
 import { AssistantMessage, UserMessage, MessageFile } from '../../presentation/agent/Message';
 import type { Submission } from '../../client/contracts';
@@ -743,11 +746,13 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
           return <div className={chatCss.flow} hidden={hidden} key={statusIdentity(status)}>{header && disclosure(owner!)}<div hidden={bodyHidden}><AgentStatusAnnotation status={status}/></div></div>;
         })}</>}/>{runPanels}</div>;
     }))}
+    <BlockPages pages={blockPages.pages}/>
     {blockPages.errors.map(error => <p role="alert" key={error}>{error} <button type="button" onClick={blockPages.retry}>{tx('agent:message.retry-content')}</button></p>)}
     {!!currentContext.length && <details><summary>{tx('agent:agent-transcript.current-context')}</summary>{currentContext.map(message => <Message key={message.id} message={message} />)}</details>}
     {runningAttempt && requestFeedback?.attempts.get(attemptOwnerKey({conversation_id:snapshot.conversation_id,...runningAttempt}))}
     {workflowPanels(runs.filter(run => run.id.origin.type === 'scheduled'))}
     {!!workflows?.omitted_runs && <p>{tx('common:workflow.omitted-runs', { count: workflows.omitted_runs })}</p>}
+    {snapshot.attempt && <LiveContinuation/>}
     {contextActivity}
     {retrying && <RunningStatus/>}
     {runningAttempt && (pause ? <PausedStatus label={pause}/> : <RunningStatus key={attemptOwnerKey({conversation_id:snapshot.conversation_id,...runningAttempt})} startTime={startTime !== undefined && Number.isFinite(startTime) ? startTime : undefined}/>)}
@@ -760,6 +765,14 @@ function StoppedActions({ id, blocks, time }: { id?: string | null; blocks: read
     {text.length > 0 && <CopyMessage messageId={id} text={text.join('')} includeRefusals/>}
     <MessageTime time={time}/>
   </div>;
+}
+
+function BlockPages({ pages }: Pick<ReturnType<typeof useMessageBlocks>, 'pages'>) {
+  return pages.map(page => <div key={page.key}>
+    {page.originals.map((source, index) => <OriginalViewer key={index} source={source} owned={page.owned}/>)}
+    {page.restart && <Button variant="ghost" onClick={page.restart}>↤</Button>}
+    {page.next && <Button variant="ghost" onClick={page.next}>→</Button>}
+  </div>);
 }
 
 function DescriptorContent({ descriptor, stopped, editor, actions }: { descriptor: RuntimeClientMessageDescriptor; stopped: boolean; editor?: ReactNode; actions?: ReactNode }) {
@@ -775,8 +788,8 @@ function DescriptorContent({ descriptor, stopped, editor, actions }: { descripto
   if (native.errors.length) return <p role="alert">{native.errors.join("\n")} <button type="button" onClick={native.retry}>{tx('agent:message.retry-content')}</button></p>;
   if (blocks) {
     const attachments = blocks.flatMap((block,index) => ['uploaded_file','image','file'].includes(block.type) ? [index] : []);
-    return descriptor.role === 'user' ? <UserMessage label={tx('agent:message.your-message')} actions={actions} attachments={attachments.length ? <Content blocks={blocks} include={attachments} messageAttachments/> : undefined}>{editor ?? <Content blocks={blocks} include={blocks.map((_,index)=>index).filter(index=>!attachments.includes(index))}/>}</UserMessage>
-      : <AssistantMessage label={assistantLabel} stopped={stoppedLabel} actions={stopped && <StoppedActions id={descriptor.identity} blocks={blocks} time={descriptor.turn_process?.ended_at}/>}><Content messageId={descriptor.identity ?? undefined} blocks={blocks} include={aborted ? undefined : blocks.flatMap((block,index)=>block.type==='tool_call'?[]:[index])} aborted={aborted} markdown/></AssistantMessage>;
+    return <>{descriptor.role === 'user' ? <UserMessage label={tx('agent:message.your-message')} actions={actions} attachments={attachments.length ? <Content blocks={blocks} include={attachments} messageAttachments/> : undefined}>{editor ?? <Content blocks={blocks} include={blocks.map((_,index)=>index).filter(index=>!attachments.includes(index))}/>}</UserMessage>
+      : <AssistantMessage label={assistantLabel} stopped={stoppedLabel} actions={stopped && <StoppedActions id={descriptor.identity} blocks={blocks} time={descriptor.turn_process?.ended_at}/>}><Content messageId={descriptor.identity ?? undefined} blocks={blocks} include={aborted ? undefined : blocks.flatMap((block,index)=>block.type==='tool_call'?[]:[index])} aborted={aborted} markdown/></AssistantMessage>}<BlockPages pages={native.pages}/></>;
   }
   const content = <SourceContent explicit bindings={bindings} owned={source?.owned ?? (() => false)} read={source ? read : undefined} presentationOwner={presentation?.owner}>{text => descriptor.role === 'assistant' ? <><AssistantMarkdown text={text}/>{stopped && <StoppedActions blocks={[{ type: 'text', text }]} time={descriptor.turn_process?.ended_at}/>}</> : <MarkdownText text={text}/>}</SourceContent>;
   return descriptor.role === 'user' ? <UserMessage label={tx('agent:message.your-message')} actions={actions}>{editor ?? content}</UserMessage>

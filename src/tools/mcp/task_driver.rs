@@ -69,7 +69,7 @@ impl McpServerRuntime {
     /// second local deadline.
     pub(super) async fn drive_remote_task(
         &self,
-        created: &rmcp::model::CreateTaskResult,
+        created: rmcp::model::CreateTaskResult,
         identity: Option<&McpCallIdentity<'_>>,
         context: &dyn McpProtocolContext,
         generation: u64,
@@ -88,7 +88,7 @@ impl McpServerRuntime {
                 generation,
             ));
         }
-        let mut task = match tasks::RemoteTask::create(created) {
+        let mut task = match tasks::RemoteTask::create(&self.credentials, &created) {
             Ok(task) => task,
             Err(violation) => {
                 return McpCallOutcome::Terminal(self.task_outcome_unknown(
@@ -99,18 +99,7 @@ impl McpServerRuntime {
                 ));
             }
         };
-        if let Err(violation) = tasks::RemoteTask::validate_creation(created) {
-            return McpCallOutcome::Terminal(
-                self.abandon_active_task(
-                    task.task_id(),
-                    &violation.diagnostic,
-                    context,
-                    started,
-                    generation,
-                )
-                .await,
-            );
-        }
+        drop(created);
         // All nonterminal exits converge here: addressable abandonment owes
         // at most one cooperative cancellation; unreachable peers cannot carry it.
         let failure = loop {
@@ -574,14 +563,14 @@ impl McpServerRuntime {
     /// unusable task id cannot be cancelled cooperatively at all.
     pub(super) async fn abandon_remote_task(
         &self,
-        created: &rmcp::model::CreateTaskResult,
+        created: rmcp::model::CreateTaskResult,
         context: &dyn McpProtocolContext,
         started: Instant,
         generation: u64,
     ) -> ToolExecutionResult {
         let detail = "the rustX execution was cancelled and the MCP server answered the same \
                       round by creating a task, which rustX will not drive";
-        match tasks::RemoteTask::create(created) {
+        match tasks::RemoteTask::create(&self.credentials, &created) {
             Ok(task) => {
                 self.abandon_active_task(task.task_id(), detail, context, started, generation)
                     .await

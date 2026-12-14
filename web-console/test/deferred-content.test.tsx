@@ -1,7 +1,10 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SourceContent } from '../src/app/agent/SourceContent';
-import { Server } from './fixture';
+import { streamOriginal } from '../../protocol/app-server/stream-original';
+import { readTraceValue } from '../src/client/trace-content';
+import { PagedOriginal } from '../src/client/content-text';
+import { Server, checkpoint, snapshot } from './fixture';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { Message } from '../src/app/agent/Message';
 import type { ContentBinding, ContentChunk, ContentRef } from '../../protocol/app-server/v91';
@@ -10,6 +13,72 @@ afterEach(()=>{cleanup();vi.restoreAllMocks();});
 const reference=(id:string,bytes:number):ContentRef=>({conversation_id:'conversation-A',source:{type:'live_publication_prefix',component:'payload',stream_id:'stream-A',message_id:id,attempt_id:'attempt-A',turn_id:'turn-A',publication_request_id:'request-A',block_index:0},representation:'utf8_text',content_revision:1,readable_end:bytes});
 const binding=(ref:ContentRef):ContentBinding=>({path:['messages','0','content','0','text'],content_ref:ref,deferred:true});
 const chunk=(ref:ContentRef,bytes:Uint8Array,offset=0):ContentChunk=>({content_ref:ref,offset,end_offset:offset+bytes.length,readable_end:ref.readable_end,data_base64:btoa(Array.from(bytes,b=>String.fromCharCode(b)).join('')),next_offset:offset+bytes.length<ref.readable_end?offset+bytes.length:null,complete:offset+bytes.length===ref.readable_end});
+it('reads large content on demand and replaces the previous text across a split character', async () => {
+ const bytes = new TextEncoder().encode('x'.repeat(65535) + '€tail');
+ const ref = reference('large', bytes.length), offsets: number[] = [];
+ const ui = render(<SourceContent bindings={[binding(ref)]} owned={() => true} read={async (_, offset) => {
+   offsets.push(offset);
+   return chunk(ref, bytes.slice(offset, offset + 65536), offset);
+ }}/>);
+ await waitFor(() => expect(ui.container.querySelector('pre')?.textContent?.length).toBe(65535));
+ expect(offsets).toEqual([0]);
+ await act(async () => ui.getByRole('button', { name: '→' }).click());
+ expect(ui.container.querySelector('pre')?.textContent).toBe('€tail');
+ await act(async () => ui.getByRole('button', { name: '←' }).click());
+ expect(ui.container.querySelector('pre')?.textContent?.length).toBe(65535);
+});
+it.each([4, 192])('opens a %i-page Trace original with one read and streams exact bytes under backpressure', async pages => {
+ const cut = checkpoint(snapshot()).read_cut, field = {domain:'messages',item_offset:0,path:['text']};
+ let written = 0, reads = 0;
+ const reader = {value: async (_cut: typeof cut, _field: unknown, offset: number) => {
+   expect(offset).toBe(written);
+   reads++;
+   const next = offset + 65536;
+   return {cut,...field,offset,representation:'utf8_text' as const,readable_end:pages * 65536,
+     next_offset: next === pages * 65536 ? null : next,bytes_base64:btoa(String.fromCharCode(32 + offset / 65536).repeat(65536))};
+ }};
+ const source = await readTraceValue(reader,cut,field,()=>true).catch(error => error);
+ expect(source).toBeInstanceOf(PagedOriginal);
+ expect(reads).toBe(1);
+ const close = vi.fn(), abort = vi.fn();
+ await streamOriginal(source.read, {write: async bytes => {
+   await Promise.resolve();
+   expect(bytes.every(byte => byte === 32 + written / 65536)).toBe(true);
+   written += bytes.length;
+ },close,abort},()=>true);
+ expect(written).toBe(pages * 65536);
+ expect(reads).toBe(pages);
+ expect(close).toHaveBeenCalledOnce();
+ expect(abort).not.toHaveBeenCalled();
+}, 15000);
+
+it('writes the complete original through the browser file picker from a later page', async () => {
+ const bytes = new TextEncoder().encode('a'.repeat(65535) + '€tail');
+ const ref = reference('download', bytes.length);
+ const written: number[] = [], close = vi.fn(), abort = vi.fn();
+ const write = async (part: Uint8Array) => { written.push(...part); };
+ vi.stubGlobal('showSaveFilePicker', async () => ({ createWritable: async () => ({write,close,abort}) }));
+ try {
+   const ui = render(<SourceContent bindings={[binding(ref)]} owned={() => true} read={async (_, offset) =>
+     chunk(ref,bytes.slice(offset,offset+65536),offset)}/>);
+   const next = await ui.findByRole('button', {name:'→'});
+   await act(async () => next.click());
+   await act(async () => ui.getByRole('button', {name:'Download'}).click());
+   expect(close).toHaveBeenCalledOnce();
+   expect(abort).not.toHaveBeenCalled();
+   expect(new TextDecoder().decode(Uint8Array.from(written))).toBe('a'.repeat(65535) + '€tail');
+ } finally { vi.unstubAllGlobals(); }
+});
+
+it('aborts a replaced export before requesting another range',async()=>{
+ let active = true;
+ const read = vi.fn(async()=>({bytes:new Uint8Array([42]),next:1})), close = vi.fn(), abort = vi.fn();
+ await expect(streamOriginal(read,{write:async()=>{active=false;},close,abort},()=>active)).rejects.toThrow(/replaced/);
+ expect(read).toHaveBeenCalledOnce();
+ expect(abort).toHaveBeenCalledOnce();
+ expect(close).not.toHaveBeenCalled();
+});
+
 it('reads deferred content silently and still reports a failed read', async () => {
  const ref = reference('quiet', 3);
  let reject!: (reason: Error) => void;

@@ -5,7 +5,7 @@ import { WorkspaceHostError, type ClientDirectory, type ProductHostWorkspaces } 
 
 const scope = { authorityId: 'host', endpoint: 'ws://localhost/' };
 const home = '/client';
-const listing = (path: string): ClientDirectory => ({ path, home, breadcrumbs: path === '/' ? ['/'] : ['/', path], truncated: false, entries: [], hidden_count: 0 });
+const listing = (path: string): ClientDirectory => ({ path, home, breadcrumbs: path === '/' ? ['/'] : ['/', path], entries: [], hidden_count: 0 });
 const error = (kind: string, uncertain = false) => new WorkspaceHostError('Native diagnostic', kind, uncertain);
 
 function mount(list = vi.fn<NonNullable<ProductHostWorkspaces['listClientDirectory']>>(async (_scope, path) => listing(path))) {
@@ -23,10 +23,49 @@ const click = (name: string) => fireEvent.click(screen.getByRole('button', { nam
 const pathInput = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Absolute path' });
 function navigate(path: string) { fireEvent.change(pathInput(), { target: { value: path } }); click('Go'); }
 
+it('pages through 1001 matches and registers the last folder', async () => {
+  const names = Array.from({ length: 1001 }, (_, index) => `project-${index}`);
+  const list = vi.fn<NonNullable<ProductHostWorkspaces['listClientDirectory']>>(async (_scope, path, filter, _signal, cursor) => {
+    if (path !== home || filter !== 'project') return listing(path);
+    const page = cursor === 'next' ? names.slice(1000) : names.slice(0, 1000);
+    return { ...listing(path), next_cursor: cursor ? undefined : 'next',
+      entries: page.map(name => ({ name, hidden: false, symlink: false })) };
+  });
+  const { host } = mount(list);
+  fireEvent.change(await screen.findByRole('searchbox'), { target: { value: 'project' } });
+  fireEvent.submit(screen.getByRole('searchbox').closest('form')!);
+  await screen.findByText('project-999');
+  expect(screen.getByRole('list', { name: home }).children).toHaveLength(1000);
+  fireEvent.click(screen.getByText('Next page'));
+  fireEvent.click(await screen.findByText('project-1000'));
+  await screen.findByRole('list', { name: '/client/project-1000' });
+  click('Add folder');
+  expect(host.registerClientWorkspace).toHaveBeenCalledWith(scope, '/client/project-1000', undefined, expect.any(AbortSignal));
+}, 20000);
+
 afterEach(cleanup);
 
-it('reports every hidden match and explains a truncated hidden-only listing', async () => {
-  mount(vi.fn(async () => ({ ...listing(home), truncated: true, hidden_count: 1200,
+it('restarts a changed listing and aborts pending continuation on close', async () => {
+  const list = vi.fn<NonNullable<ProductHostWorkspaces['listClientDirectory']>>(async (_scope, path) => ({ ...listing(path), next_cursor: 'more' }));
+  const { close } = mount(list);
+  await screen.findByText('Next page');
+  list.mockRejectedValueOnce(error('changed'));
+  click('Next page');
+  expect((await screen.findByRole('alert')).textContent).toContain('This folder changed');
+  click('First page');
+  await screen.findByText('Next page');
+  expect(list.mock.lastCall?.[4]).toBeUndefined();
+  list.mockImplementationOnce(() => new Promise(() => {}));
+  click('Next page');
+  const signal = list.mock.lastCall?.[3];
+  expect(list.mock.lastCall?.[4]).toBe('more');
+  click('Close dialog');
+  expect(signal?.aborted).toBe(true);
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it('reports every hidden match on a hidden-only page', async () => {
+  mount(vi.fn(async () => ({ ...listing(home), next_cursor: 'more', hidden_count: 1200,
     entries: [{ name: '.hidden', hidden: true, symlink: false }] })));
   await screen.findByText('Only hidden folders match');
   fireEvent.click(screen.getByRole('checkbox', { name: 'Show hidden (1200)' }));

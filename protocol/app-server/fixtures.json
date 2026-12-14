@@ -1892,8 +1892,36 @@
                     "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "content": {
-                    "type": "string",
-                    "description": "The complete new UTF-8 content of the file."
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "artifact_id": {
+                            "type": "string",
+                            "description": "Identifies a durable artifact produced or referenced by the runtime.\n\nAn artifact is identified by an opaque runtime-owned id, never by a\nlocal filesystem path: paths are executor concerns and are not a\nuniversal durable artifact identity."
+                          },
+                          "bytes": {
+                            "type": "integer",
+                            "format": "uint64",
+                            "minimum": 0
+                          },
+                          "sha256": {
+                            "type": "string",
+                            "description": "Lowercase SHA-256 of the complete UTF-8 bytes."
+                          }
+                        },
+                        "required": [
+                          "artifact_id",
+                          "bytes",
+                          "sha256"
+                        ]
+                      }
+                    ],
+                    "description": "Complete UTF-8 text or a sealed text artifact from this conversation."
                   }
                 },
                 "required": [
@@ -2273,8 +2301,36 @@
                     "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "content": {
-                    "type": "string",
-                    "description": "The complete new UTF-8 content of the file."
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "artifact_id": {
+                            "type": "string",
+                            "description": "Identifies a durable artifact produced or referenced by the runtime.\n\nAn artifact is identified by an opaque runtime-owned id, never by a\nlocal filesystem path: paths are executor concerns and are not a\nuniversal durable artifact identity."
+                          },
+                          "bytes": {
+                            "type": "integer",
+                            "format": "uint64",
+                            "minimum": 0
+                          },
+                          "sha256": {
+                            "type": "string",
+                            "description": "Lowercase SHA-256 of the complete UTF-8 bytes."
+                          }
+                        },
+                        "required": [
+                          "artifact_id",
+                          "bytes",
+                          "sha256"
+                        ]
+                      }
+                    ],
+                    "description": "Complete UTF-8 text or a sealed text artifact from this conversation."
                   }
                 },
                 "required": [
@@ -2654,8 +2710,36 @@
                     "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "content": {
-                    "type": "string",
-                    "description": "The complete new UTF-8 content of the file."
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "artifact_id": {
+                            "type": "string",
+                            "description": "Identifies a durable artifact produced or referenced by the runtime.\n\nAn artifact is identified by an opaque runtime-owned id, never by a\nlocal filesystem path: paths are executor concerns and are not a\nuniversal durable artifact identity."
+                          },
+                          "bytes": {
+                            "type": "integer",
+                            "format": "uint64",
+                            "minimum": 0
+                          },
+                          "sha256": {
+                            "type": "string",
+                            "description": "Lowercase SHA-256 of the complete UTF-8 bytes."
+                          }
+                        },
+                        "required": [
+                          "artifact_id",
+                          "bytes",
+                          "sha256"
+                        ]
+                      }
+                    ],
+                    "description": "Complete UTF-8 text or a sealed text artifact from this conversation."
                   }
                 },
                 "required": [
@@ -3035,8 +3119,36 @@
                     "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "content": {
-                    "type": "string",
-                    "description": "The complete new UTF-8 content of the file."
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "artifact_id": {
+                            "type": "string",
+                            "description": "Identifies a durable artifact produced or referenced by the runtime.\n\nAn artifact is identified by an opaque runtime-owned id, never by a\nlocal filesystem path: paths are executor concerns and are not a\nuniversal durable artifact identity."
+                          },
+                          "bytes": {
+                            "type": "integer",
+                            "format": "uint64",
+                            "minimum": 0
+                          },
+                          "sha256": {
+                            "type": "string",
+                            "description": "Lowercase SHA-256 of the complete UTF-8 bytes."
+                          }
+                        },
+                        "required": [
+                          "artifact_id",
+                          "bytes",
+                          "sha256"
+                        ]
+                      }
+                    ],
+                    "description": "Complete UTF-8 text or a sealed text artifact from this conversation."
                   }
                 },
                 "required": [
@@ -3416,8 +3528,36 @@
                     "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "content": {
-                    "type": "string",
-                    "description": "The complete new UTF-8 content of the file."
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "artifact_id": {
+                            "type": "string",
+                            "description": "Identifies a durable artifact produced or referenced by the runtime.\n\nAn artifact is identified by an opaque runtime-owned id, never by a\nlocal filesystem path: paths are executor concerns and are not a\nuniversal durable artifact identity."
+                          },
+                          "bytes": {
+                            "type": "integer",
+                            "format": "uint64",
+                            "minimum": 0
+                          },
+                          "sha256": {
+                            "type": "string",
+                            "description": "Lowercase SHA-256 of the complete UTF-8 bytes."
+                          }
+                        },
+                        "required": [
+                          "artifact_id",
+                          "bytes",
+                          "sha256"
+                        ]
+                      }
+                    ],
+                    "description": "Complete UTF-8 text or a sealed text artifact from this conversation."
                   }
                 },
                 "required": [
@@ -3797,8 +3937,36 @@
                     "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "content": {
-                    "type": "string",
-                    "description": "The complete new UTF-8 content of the file."
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "artifact_id": {
+                            "type": "string",
+                            "description": "Identifies a durable artifact produced or referenced by the runtime.\n\nAn artifact is identified by an opaque runtime-owned id, never by a\nlocal filesystem path: paths are executor concerns and are not a\nuniversal durable artifact identity."
+                          },
+                          "bytes": {
+                            "type": "integer",
+                            "format": "uint64",
+                            "minimum": 0
+                          },
+                          "sha256": {
+                            "type": "string",
+                            "description": "Lowercase SHA-256 of the complete UTF-8 bytes."
+                          }
+                        },
+                        "required": [
+                          "artifact_id",
+                          "bytes",
+                          "sha256"
+                        ]
+                      }
+                    ],
+                    "description": "Complete UTF-8 text or a sealed text artifact from this conversation."
                   }
                 },
                 "required": [
@@ -4178,8 +4346,36 @@
                     "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
                   },
                   "content": {
-                    "type": "string",
-                    "description": "The complete new UTF-8 content of the file."
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "artifact_id": {
+                            "type": "string",
+                            "description": "Identifies a durable artifact produced or referenced by the runtime.\n\nAn artifact is identified by an opaque runtime-owned id, never by a\nlocal filesystem path: paths are executor concerns and are not a\nuniversal durable artifact identity."
+                          },
+                          "bytes": {
+                            "type": "integer",
+                            "format": "uint64",
+                            "minimum": 0
+                          },
+                          "sha256": {
+                            "type": "string",
+                            "description": "Lowercase SHA-256 of the complete UTF-8 bytes."
+                          }
+                        },
+                        "required": [
+                          "artifact_id",
+                          "bytes",
+                          "sha256"
+                        ]
+                      }
+                    ],
+                    "description": "Complete UTF-8 text or a sealed text artifact from this conversation."
                   }
                 },
                 "required": [
@@ -5041,6 +5237,16 @@
   },
   {
     "jsonrpc": "2.0",
+    "id": "schedule-prompt-page",
+    "method": "schedule/promptPage",
+    "params": {
+      "id": "schedule-1",
+      "revision": "9007199254740993",
+      "ordinal": 0
+    }
+  },
+  {
+    "jsonrpc": "2.0",
     "id": "schedule-list",
     "method": "schedule/list",
     "params": {
@@ -5096,6 +5302,14 @@
           "active": false
         }
       }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "schedule-prompt-page",
+    "result": {
+      "type": "schedule_prompt_page",
+      "data_base64": "YWJj"
     }
   },
   {

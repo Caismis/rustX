@@ -225,20 +225,27 @@ pub fn validate_compaction_ranges(
 /// Rejects skipped, repeated or overflowing ordinals and discontinuous coverage.
 pub fn validate_compaction_advance(
     previous_count: u32,
-    previous_ranges: &[rustx_types::model::auxiliary::AuxiliarySourceRange],
+    previous: Option<&rustx_types::model::auxiliary::AuxiliarySourceManifest>,
     accepted_fragments: u32,
-    source_ranges: &[rustx_types::model::auxiliary::AuxiliarySourceRange],
+    manifest: &rustx_types::model::auxiliary::AuxiliarySourceManifest,
 ) -> Result<(), ConversationStoreError> {
-    validate_compaction_ranges(source_ranges)?;
-    if (previous_count == 0) != previous_ranges.is_empty()
+    let first = &manifest.first;
+    let last = &manifest.last;
+    validate_compaction_ranges(std::slice::from_ref(first))?;
+    validate_compaction_ranges(std::slice::from_ref(last))?;
+    if first != last && (last.projection_index <= first.projection_index || last.byte_start != 0) {
+        return Err(ConversationStoreError::InvalidReference(
+            "invalid compaction manifest endpoints".into(),
+        ));
+    }
+    if (previous_count == 0) != previous.is_none()
         || previous_count.checked_add(1) != Some(accepted_fragments)
     {
         return Err(ConversationStoreError::InvalidReference(
             "compaction accepted-fragment count must advance exactly once".into(),
         ));
     }
-    let first = &source_ranges[0];
-    let contiguous = match previous_ranges.last() {
+    let contiguous = match previous.map(|manifest| &manifest.last) {
         None => first.projection_index == 0 && first.byte_start == 0,
         Some(last) if first.projection_index == last.projection_index => {
             last.byte_end > last.byte_start
@@ -274,15 +281,24 @@ mod compaction_range_tests {
 
     #[test]
     fn compaction_ordinals_end_at_u32_max_without_wrapping_or_repeating() {
-        let prior = [range(0, 0, 1)];
-        let next = [range(0, 1, 2)];
-        assert!(validate_compaction_advance(u32::MAX - 1, &prior, u32::MAX, &next).is_ok());
+        use rustx_types::model::auxiliary::AuxiliarySourceManifest;
+        let prior = AuxiliarySourceManifest::new(&[range(0, 0, 1)]);
+        let next = AuxiliarySourceManifest::new(&[range(0, 1, 2)]).unwrap();
+        assert!(validate_compaction_advance(u32::MAX - 1, prior.as_ref(), u32::MAX, &next).is_ok());
         for invalid in [0, 1, u32::MAX] {
-            assert!(validate_compaction_advance(u32::MAX, &prior, invalid, &next).is_err());
+            assert!(validate_compaction_advance(u32::MAX, prior.as_ref(), invalid, &next).is_err());
         }
-        assert!(validate_compaction_advance(256, &prior, 257, &next).is_ok());
+        assert!(validate_compaction_advance(256, prior.as_ref(), 257, &next).is_ok());
         for invalid in [range(0, 0, 2), range(0, 2, 3), range(2, 0, 1)] {
-            assert!(validate_compaction_advance(256, &prior, 257, &[invalid]).is_err());
+            assert!(
+                validate_compaction_advance(
+                    256,
+                    prior.as_ref(),
+                    257,
+                    &AuxiliarySourceManifest::new(&[invalid]).unwrap()
+                )
+                .is_err()
+            );
         }
     }
 

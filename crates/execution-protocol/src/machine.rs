@@ -122,6 +122,8 @@ pub enum MachineRequest {
         path: PathBuf,
         /// Case-insensitive literal substring to match against directory names.
         filter: Option<String>,
+        /// Opaque continuation for this absolute path and filter.
+        cursor: Option<String>,
     },
     /// A non-recursive directory creation on the Client's filesystem.
     CreateDirectory {
@@ -188,7 +190,7 @@ pub struct BrowseEntry {
     pub symlink: bool,
 }
 
-/// The sorted prefix of a filtered directory listing.
+/// One sorted page of a filtered directory listing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseDirectory {
@@ -202,14 +204,18 @@ pub struct BrowseDirectory {
     pub entries: Vec<BrowseEntry>,
     /// All hidden directories matching the filter, including omitted entries.
     pub hidden_count: usize,
-    /// More entries matched than fit in the response.
-    pub truncated: bool,
+    /// Resume after the last returned name, absent on the final page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 /// Stable error codes for ordinary directory operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[serde(rename_all = "kebab-case")]
 pub enum DirectoryError {
+    /// The listing changed during or between page reads.
+    #[error("directory changed, restart browsing")]
+    Changed,
     /// The path or name is invalid.
     #[error("invalid directory path or name")]
     Invalid,

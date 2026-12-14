@@ -191,7 +191,7 @@ impl PluginIndex {
                 &budget,
                 rustx_bounded_file::MAX_RESOURCE_BYTES,
             )?;
-            let mut state = PluginRefreshState::load(head.as_deref(), parent, access, &budget)?;
+            let state = PluginRefreshState::load(head.as_deref(), parent, access, &budget)?;
             let mut authority = None;
             access.visit_installations(&collection.path, &budget, |binding, kind| {
                 if authority.is_none() {
@@ -209,7 +209,7 @@ impl PluginIndex {
                         authority: authority.clone().expect("observed authority"),
                         binding: binding.clone(),
                     },
-                    state.take(&binding),
+                    state.history(&binding)?,
                     incarnation.map(|id| (id, load_components)),
                     &mut catalog.watch_paths,
                 );
@@ -318,9 +318,12 @@ impl PluginIndex {
         let reference = PluginRef {
             source,
             name: manifest.name.clone(),
-            refresh: refreshes
-                .revision(&manifest.name, &release)
-                .map(str::to_owned),
+            refresh: match refreshes.lookup(&manifest.name, &release) {
+                Ok(value) => value,
+                Err(error) => {
+                    return unavailable(refresh_error(&error));
+                }
+            },
             release,
         };
         let Some((incarnation, load_components)) = incarnation else {
@@ -406,6 +409,15 @@ impl PluginIndex {
         });
         descriptor
     }
+}
+
+fn refresh_error(error: &io::Error) -> PluginDiagnostic {
+    PluginDiagnostic::new(
+        PluginBoundary::PackagePath,
+        io_code(error),
+        "",
+        "Cannot read plugin refresh history",
+    )
 }
 
 fn import_diagnostics(

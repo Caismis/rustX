@@ -393,7 +393,7 @@ impl Transfer {
     ) -> io::Result<Reply> {
         let agents = workspace.child(OsStr::new(".agents"))?;
         let collection = agents.child(OsStr::new("plugins"))?;
-        retire_package(
+        let (retired, name) = retire_package(
             &collection,
             OsStr::new(binding),
             &agents,
@@ -402,6 +402,8 @@ impl Transfer {
             None,
             arbitration,
         )?;
+        let _ = remove_tree(&retired, OsStr::new(&name), &mut (MAX_PACKAGE_ENTRIES + 1));
+        let _ = remove_intent(&retired, &name);
         Ok(Reply::PluginInstallationChanged)
     }
 
@@ -972,7 +974,7 @@ pub(super) fn ensure_directory(
     Ok((parent.child(name)?, created))
 }
 
-/// Create only the missing suffix of the Client-selected physical collection.
+/// Move the matching package out of view. The caller owns cleanup and the intent.
 pub(super) fn retire_package(
     collection: &PackageDirectory,
     leaf: &OsStr,
@@ -981,7 +983,7 @@ pub(super) fn retire_package(
     expected: &str,
     instruction_revision: Option<&str>,
     arbitration: &Arbitration,
-) -> io::Result<()> {
+) -> io::Result<(PackageDirectory, String)> {
     arbitration.check_grant()?;
     let retired = ensure_owned(agents, OsStr::new(retirement))?;
     let name = reserve_work(&retired, ".stage-")?;
@@ -992,27 +994,44 @@ pub(super) fn retire_package(
         if !stamp.is_directory || stamp.revision != expected {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
+        let mut readonly = None;
         if let Some(expected) = instruction_revision {
             let package = collection.child(leaf)?;
             let instructions = package.entry_metadata(Path::new("SKILL.md"))?;
-            if !instructions.is_file || instructions.revision != expected {
+            if !instructions.is_file
+                || instructions.revision != expected
+                || package.entry_metadata(Path::new(""))?.revision != stamp.revision
+            {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
+            // Moving a directory to another parent updates its `..` link on Linux.
+            if stamp.mode & 0o200 == 0 {
+                rustix::fs::fchmod(
+                    package.descriptor(),
+                    Mode::from_raw_mode(stamp.mode | 0o200),
+                )?;
+                readonly = Some(package);
+            }
         }
-        rustix::fs::renameat_with(
+        if let Err(error) = rustix::fs::renameat_with(
             collection.descriptor(),
             leaf,
             retired.descriptor(),
             name.as_str(),
             rustix::fs::RenameFlags::NOREPLACE,
-        )?;
+        ) {
+            if let Some(package) = readonly {
+                rustix::fs::fchmod(package.descriptor(), Mode::from_raw_mode(stamp.mode))?;
+            }
+            return Err(error.into());
+        }
         Ok(())
     });
-    if result.is_ok() {
-        let _ = remove_tree(&retired, OsStr::new(&name), &mut (MAX_PACKAGE_ENTRIES + 1));
+    if let Err(error) = result {
+        remove_intent(&retired, &name)?;
+        return Err(error);
     }
-    let _ = remove_intent(&retired, &name);
-    result
+    Ok((retired, name))
 }
 
 fn ensure_selected_collection(path: &Path) -> io::Result<PackageDirectory> {
@@ -1513,7 +1532,7 @@ fn reserve_work(owner: &PackageDirectory, prefix: &str) -> io::Result<String> {
     Ok(name)
 }
 
-fn remove_intent(owner: &PackageDirectory, name: &str) -> io::Result<()> {
+pub(super) fn remove_intent(owner: &PackageDirectory, name: &str) -> io::Result<()> {
     owner.verify()?;
     rustix::fs::unlinkat(
         owner.descriptor(),

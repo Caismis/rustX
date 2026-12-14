@@ -253,11 +253,13 @@ async fn native_coverage_becomes_opaque_on_fork() {
             LineageSide::Before,
         )
         .unwrap();
-        assert_ne!(seed.projections(), []);
+        assert!(!seed.projections().is_empty());
         assert!(
-            seed.projections()
-                .iter()
-                .all(|checkpoint| checkpoint.candidate.prefix_coverage.is_none())
+            seed.projections().iter().all(|checkpoint| checkpoint
+                .unwrap()
+                .candidate
+                .prefix_coverage
+                .is_none())
         );
         let destination = SqliteConversationStore::in_memory(destination_id.clone()).unwrap();
         destination.initialize_lineage(&seed).unwrap();
@@ -289,11 +291,18 @@ async fn native_coverage_becomes_opaque_on_fork() {
 
         // Even a self-consistent imported seed cannot claim native coverage
         // without going through this destination's own sealed generation.
-        let mut forged = seed.projections().to_vec();
+        let mut forged = seed
+            .projections()
+            .iter()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
         forged.last_mut().unwrap().candidate.prefix_coverage = Some(new_coverage);
         let checkpoint = forged.last_mut().unwrap();
         checkpoint.fingerprint = checkpoint.candidate.fingerprint();
-        let forged_seed = seed.clone().with_projections(forged).unwrap();
+        let forged_seed = seed
+            .clone()
+            .with_projections(forged.try_into().unwrap())
+            .unwrap();
         let rejected = SqliteConversationStore::in_memory(destination_id).unwrap();
         assert!(matches!(
             rejected.initialize_lineage(&forged_seed),
@@ -446,7 +455,9 @@ fn projection_activation_closure_survives_repeated_forks_and_source_deletion() {
             let fork = SqliteConversationStore::in_memory(child_id).unwrap();
             fork.initialize_lineage(&seed).unwrap();
             let head = fork.projection_head().unwrap().unwrap();
-            let CheckpointMessage::Derived(summary) = &head.candidate.items[0].message else {
+            let CheckpointMessage::Derived(summary) =
+                &head.candidate.items.first().unwrap().message
+            else {
                 panic!("inherited Derived Summary")
             };
             let ProjectedMessage::User { content, .. } = &summary.message else {

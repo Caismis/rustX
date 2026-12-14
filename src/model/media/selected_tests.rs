@@ -120,8 +120,8 @@ fn selected_media_noop_does_not_copy_or_rehash_unchanged_canonical_and_derived_b
     let original = input[0].as_canonical().unwrap();
     input[0] = ModelInputMessage::Derived(DerivedModelMessage {
         message: ProjectedMessage::from(original),
-        sources: vec![CanonicalMessageRef::of(&scope, original)],
-        checkpoint_sources: Vec::new(),
+        sources: [CanonicalMessageRef::of(&scope, original)].into(),
+        checkpoint_sources: [].into(),
         transformations: vec![SemanticTransformation::Summary],
     });
     let selected = SelectedInputManifest::from_messages(&scope, &input);
@@ -162,8 +162,8 @@ fn mixed_input(scope: &ConversationId, image_id: &ArtifactId) -> Vec<ModelInputM
     let source = input[2].as_canonical().unwrap();
     input[2] = ModelInputMessage::Derived(DerivedModelMessage {
         message: ProjectedMessage::from(source),
-        sources: vec![CanonicalMessageRef::of(scope, source)],
-        checkpoint_sources: Vec::new(),
+        sources: [CanonicalMessageRef::of(scope, source)].into(),
+        checkpoint_sources: [].into(),
         transformations: vec![SemanticTransformation::Summary],
     });
     input.extend((3..20).map(|index| user(index, vec![image(image_id.clone())])));
@@ -182,6 +182,7 @@ fn selected_media_deltas_equal_legacy_upload_image_semantics_and_keep_exact_froz
     };
     for enabled in [false, true] {
         let snapshot = MediaSnapshot {
+            complete_over_budget: false,
             uploads: uploads.resolve(&original).unwrap(),
             images: [(
                 id.clone(),
@@ -265,8 +266,8 @@ fn selected_media_preserves_inherited_original_scope_and_rejects_a_different_sel
     else {
         panic!("original source")
     };
-    assert_eq!(derived.sources, vec![source.clone()]);
-    assert_eq!(derived.sources[0].conversation_id, inherited);
+    assert_eq!(derived.sources.single(), Some(source));
+    assert_eq!(derived.sources.single().unwrap().conversation_id, inherited);
     let wrong = SelectedInputManifest::from_messages(&inherited, &[user(99, Vec::new())]);
     assert!(
         snapshot

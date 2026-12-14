@@ -1,7 +1,7 @@
 use super::*;
 use rustx_execution_protocol::ReadError;
 use std::fs;
-use std::os::unix::fs::{FileExt as _, symlink};
+use std::os::unix::fs::{FileExt as _, PermissionsExt as _, symlink};
 use std::path::PathBuf;
 
 fn fixture() -> (tempfile::TempDir, PackageDirectory) {
@@ -35,6 +35,205 @@ fn success(reply: &ClientReply) -> TreeProgress {
         panic!("unexpected tree receipt {reply:?}")
     };
     *progress
+}
+
+const STAGE: &str = ".agents/skills/.rustx-skill-01234567-89ab-4def-8123-456789abcdef";
+
+fn chunk(path: &Path, offset: u64, data: &[u8]) -> TreeMutation {
+    TreeMutation::WriteUploadChunk {
+        path: path.to_owned(),
+        offset: offset.into(),
+        data_base64: STANDARD.encode(data),
+    }
+}
+
+#[test]
+fn skill_chunks_and_modes_publish_empty_and_nested_files_without_overwrite() {
+    let (temp, root) = fixture();
+    let stage = Path::new(STAGE);
+    let scripts = stage.join("scripts");
+    fs::create_dir_all(temp.path().join(&scripts)).unwrap();
+    let empty = stage.join("empty");
+    let file = scripts.join("run");
+    success(&run(&root, &chunk(&empty, 0, b"")));
+    success(&run(&root, &chunk(&file, 0, b"abc")));
+    for request in [
+        chunk(&empty, 0, b"x"),
+        chunk(&file, 0, b"x"),
+        chunk(&file, 2, b"x"),
+    ] {
+        assert_eq!(
+            run(&root, &request),
+            ClientReply::Error {
+                kind: ReadError::Conflict
+            }
+        );
+    }
+    success(&run(&root, &chunk(&file, 3, b"def")));
+    for (path, mode) in [(file, 0o4750), (scripts, 0o555)] {
+        assert_eq!(
+            success(&run(&root, &TreeMutation::SetSkillMode { path, mode }))
+                .changes
+                .get(),
+            1
+        );
+    }
+    let destination = Path::new(".agents/skills/demo");
+    success(&run(
+        &root,
+        &TreeMutation::PublishDirectory {
+            source: stage.to_owned(),
+            identity: root.entry_metadata(stage).unwrap().identity,
+            destination: destination.to_owned(),
+            root_mode: 0o755,
+        },
+    ));
+    let package = temp.path().join(destination);
+    assert_eq!(fs::read(package.join("scripts/run")).unwrap(), b"abcdef");
+    assert_eq!(fs::read(package.join("empty")).unwrap(), [] as [u8; 0]);
+    for (entry, mode) in [("", 0o755), ("scripts", 0o555), ("scripts/run", 0o750)] {
+        assert_eq!(
+            fs::metadata(package.join(entry)).unwrap().mode() & 0o7777,
+            mode
+        );
+    }
+}
+
+#[test]
+fn abort_and_publish_refuse_a_replaced_skill_stage() {
+    let (temp, root) = fixture();
+    let stage = temp.path().join(STAGE);
+    fs::create_dir_all(&stage).unwrap();
+    let identity = root.entry_metadata(Path::new(STAGE)).unwrap().identity;
+    fs::rename(&stage, temp.path().join("away")).unwrap();
+    fs::create_dir(&stage).unwrap();
+    fs::write(stage.join("neighbor"), b"keep").unwrap();
+    for request in [
+        TreeMutation::PublishDirectory {
+            source: STAGE.into(),
+            destination: ".agents/skills/demo".into(),
+            identity: identity.clone(),
+            root_mode: 0o700,
+        },
+        TreeMutation::DiscardSkillStage {
+            path: STAGE.into(),
+            identity,
+        },
+    ] {
+        assert_eq!(
+            run(&root, &request),
+            ClientReply::Error {
+                kind: ReadError::Conflict
+            }
+        );
+        assert_eq!(fs::read(stage.join("neighbor")).unwrap(), b"keep");
+    }
+}
+
+#[test]
+fn skill_writes_and_modes_reject_non_stage_paths_and_links() {
+    let (temp, root) = fixture();
+    let stage = temp.path().join(STAGE);
+    fs::create_dir_all(&stage).unwrap();
+    let outside = temp.path().join("outside");
+    fs::write(&outside, b"keep").unwrap();
+    let original = fs::metadata(&outside).unwrap().mode();
+    symlink(&outside, stage.join("link")).unwrap();
+    symlink(temp.path(), stage.join("dir")).unwrap();
+    fs::hard_link(&outside, stage.join("hard")).unwrap();
+    for path in [
+        STAGE,
+        ".agents/skills/demo/file",
+        ".agents/skills/.rustx-skill-invalid/file",
+        "outside",
+    ] {
+        for request in [
+            chunk(Path::new(path), 0, b"new"),
+            TreeMutation::SetSkillMode {
+                path: path.into(),
+                mode: 0o700,
+            },
+        ] {
+            assert_eq!(
+                run(&root, &request),
+                ClientReply::Error {
+                    kind: ReadError::Invalid
+                }
+            );
+        }
+    }
+    for name in ["link", "dir/outside", "hard", "../demo"] {
+        let path = Path::new(STAGE).join(name);
+        for request in [
+            chunk(&path, 4, b"x"),
+            TreeMutation::SetSkillMode { path, mode: 0o700 },
+        ] {
+            assert!(matches!(run(&root, &request), ClientReply::Error { .. }));
+        }
+    }
+    assert_eq!(fs::read(&outside).unwrap(), b"keep");
+    assert_eq!(fs::metadata(outside).unwrap().mode(), original);
+}
+
+fn retirement(root: &PackageDirectory) -> TreeMutation {
+    let path = PathBuf::from(".agents/skills/demo");
+    TreeMutation::RetireSkill {
+        directory_revision: root.entry_metadata(&path).unwrap().revision,
+        instruction_revision: root
+            .entry_metadata(&path.join("SKILL.md"))
+            .unwrap()
+            .revision,
+        path,
+    }
+}
+
+#[test]
+fn retire_skill_cleans_large_read_only_trees_and_preserves_neighbors() {
+    let (temp, root) = fixture();
+    let package = temp.path().join(".agents/skills/demo");
+    let deep = package.join(std::iter::repeat_n("d", 130).collect::<PathBuf>());
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(package.join("SKILL.md"), b"demo").unwrap();
+    let neighbor = package.with_file_name("keep");
+    fs::write(&neighbor, b"keep").unwrap();
+    symlink(&neighbor, deep.join("link")).unwrap();
+    for i in 0..=rustx_execution_protocol::skills::MAX_PACKAGE_ENTRIES {
+        File::create(package.join(i.to_string())).unwrap();
+    }
+    for dir in [&deep, &package] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    success(&run(&root, &retirement(&root)));
+    assert!(!package.exists());
+    assert_eq!(fs::read(neighbor).unwrap(), b"keep");
+    let retired = temp.path().join(".agents/.rustx-skill-retired");
+    assert!(
+        fs::read_dir(retired)
+            .unwrap()
+            .all(|entry| entry.unwrap().file_name() == ".rustx-owned")
+    );
+}
+
+#[test]
+fn retire_skill_distinguishes_stale_instructions_from_failure_after_rename() {
+    let (temp, root) = fixture();
+    let package = temp.path().join(".agents/skills/demo");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("SKILL.md"), b"old").unwrap();
+    let stale = retirement(&root);
+    fs::write(package.join("SKILL.md"), b"updated").unwrap();
+    assert_eq!(
+        run(&root, &stale),
+        ClientReply::Error {
+            kind: ReadError::Conflict
+        }
+    );
+    assert_eq!(fs::read(package.join("SKILL.md")).unwrap(), b"updated");
+    FAIL_DIRECTORY_SYNC.set(true);
+    assert!(
+        matches!(run(&root, &retirement(&root)), ClientReply::TreeOutcomeUnknown { progress, kind: ReadError::Unavailable } if progress.changes.get() > 0)
+    );
+    assert!(!package.exists());
 }
 
 #[test]

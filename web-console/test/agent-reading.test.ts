@@ -75,7 +75,7 @@ it('rejects foreign child cuts and invalid target locations, allowing an explici
   await reader.refreshTurns(); expect(await reader.navigate(1)).toEqual(turn(1));
   expect(reader.getSnapshot().navigationError).toBeUndefined();
 });
-it('reads native pages at the child cut and retains accumulated history', async () => {
+it('reads native pages at the child cut and bounds accumulated history', async () => {
   await setup(); await reader.navigate(1);
   server.handlers.set('agent/transcript', request => {
     if (request.method !== 'agent/transcript') throw Error('method');
@@ -90,12 +90,9 @@ it('reads native pages at the child cut and retains accumulated history', async 
   expect(reader.getSnapshot().history?.page.entries?.map(entry => entry.cursor)).toEqual(['0', '1', '2']);
   reader.returnToLatest();
   for (let n = 132; n < 800; n++) reader.observe({ ...live(n), transcript: { entries: [entry(n - 1), entry(n)], next_cursor: String(n - 1) } });
-  // returnToLatest replaced the windowed rows with the live head; the sliding
-  // head then accumulated live rows at their durable positions 130..799.
   const retained = reader.getSnapshot().history!.page.entries!;
-  expect(retained.slice(0, 3).map(entry => Number(entry.cursor))).toEqual([130, 131, 132]);
-  expect(retained.at(-1)!.cursor).toBe('799');
-  expect(retained.length).toBe(670);
+  expect(retained.length).toBeLessThanOrEqual(512);
+  expect(retained.map(row => Number(row.cursor))).toEqual(Array.from({ length: retained.length }, (_, i) => 800 - retained.length + i));
   const loaded = reader.getSnapshot().history!.page.entries;
   reader.returnToLatest();
   expect(reader.getSnapshot().history!.page.entries).toBe(loaded);

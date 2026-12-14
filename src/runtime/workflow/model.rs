@@ -430,6 +430,7 @@ impl WorkflowRuntime {
                 timeout: context.agent.execution_policy().model_timeout,
                 resource_revision: context.agent.resources().revision().get(),
                 dispatch_check: None,
+                summary_ranges: std::sync::Arc::default(),
                 title_source: None,
             })
             .map_err(|error| context_failure(node, &error, cancellation))?

@@ -332,7 +332,7 @@ async fn durable_session_operations_never_compose_a_runtime() {
             100,
             Method::SessionCreate {
                 input_references: None,
-                dynamic_tools: Vec::new(),
+                dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
                 submission: false,
                 settings,
             },
@@ -1249,6 +1249,84 @@ async fn t08_t13_t15_editor_and_origin_history_use_finite_native_ledger_identity
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn projection_detail_resumes_after_the_last_delivered_activation() {
+    bounded(async {
+        use crate::context::checkpoint::ProjectionActivationId;
+
+        use crate::durable::SqliteConversationStore;
+        use crate::message::types::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
+        use crate::runtime::identity::MessageId;
+        let f = Fixture::with_session_count(None, 1).await;
+        let source = &f.sessions[0];
+        let controller = f.manager.session_controller();
+        let access = controller.acquire_session(&source.id, None).await.unwrap();
+        let store = SqliteConversationStore::open(
+            source.active_conversation_id.clone(),
+            &access.database_path,
+        )
+        .unwrap();
+        store
+            .append_canonical(&MessageBlock::User(UserMessageBlock {
+                id: MessageId::new("canonical-source"),
+                content: input("immutable execution content"),
+                source: UserSource::Human,
+                kind: InboundKind::Message,
+                timestamp: None,
+            }))
+            .unwrap();
+        let text = "\u{0001}".repeat(16 * 1024);
+        for i in 1..=4 {
+            let value = crate::scripted_suites::support::context::checkpoint_fixture(
+                &store,
+                &format!("P{i}"),
+                1,
+                &text,
+            );
+            store
+                .commit_projection(
+                    crate::scripted_suites::support::context::checkpoint_commit_fixture(
+                        &store, value, None,
+                    ),
+                )
+                .unwrap();
+        }
+        drop(store);
+        drop(access);
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let target = attach(&connection, &f, 0).await;
+        let mut after = ProjectionActivationId(0);
+        for i in 1..=4 {
+            let MethodResult::Projections { page } = call(
+                &connection,
+                30 + i64::try_from(i).unwrap(),
+                Method::Projections {
+                    target: target.clone(),
+                    after,
+                    limit: 64,
+                },
+            )
+            .await
+            else {
+                panic!("native timeline")
+            };
+            assert_eq!(page.records.len(), 1);
+            assert_eq!(page.records[0].activation_id.0, i);
+            assert!(
+                serde_json::to_vec(&page).unwrap().len()
+                    <= crate::observation::trace::bounds::TRACE_PAGE_BYTES
+            );
+            assert_eq!(
+                page.next_activation,
+                (i < 4).then_some(ProjectionActivationId(i))
+            );
+            after = ProjectionActivationId(i);
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn projection_history_and_activation_fork_cross_native_app_server_boundary() {
     bounded(async {
         use crate::context::checkpoint::ProjectionActivationId;
@@ -1274,10 +1352,8 @@ async fn projection_history_and_activation_fork_cross_native_app_server_boundary
                 timestamp: None,
             }))
             .unwrap();
-        for (id, body) in [
-            ("P1", "first projected summary"),
-            ("P2", "second projected summary"),
-        ] {
+        let first = format!("{} first projected summary", "界".repeat(300));
+        for (id, body) in [("P1", first.as_str()), ("P2", "second projected summary")] {
             store
                 .commit_projection(
                     crate::scripted_suites::support::context::checkpoint_commit_fixture(
@@ -1322,10 +1398,7 @@ async fn projection_history_and_activation_fork_cross_native_app_server_boundary
                 .iter()
                 .all(|p| p.destination_installation.is_none())
         );
-        for (index, expected) in [
-            (0, "first projected summary"),
-            (1, "second projected summary"),
-        ] {
+        for (index, expected) in [(0, first.as_str()), (1, "second projected summary")] {
             assert!(
                 page.records[index]
                     .summary_preview

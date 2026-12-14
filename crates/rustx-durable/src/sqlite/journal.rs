@@ -501,17 +501,13 @@ impl JournalStore for SqliteConversationStore {
                     "configuration change did not receive a transcript cursor".to_owned(),
                 )
             })?;
-            crate::records::documents::create_document_base(
-                transaction,
-                owner.conversation_id.as_str(),
-                "configuration_change",
-                &persisted.event.sequence.to_string(),
-                Some(persisted.event.sequence),
-                &encode(
-                    &(serde_json::json!({"instructions": instructions, "catalog": catalog})),
-                    "configuration change",
-                )?,
-            )?;
+            for (field, text) in [("instructions", instructions), ("catalog", catalog)] {
+                super::content::pages::store(
+                    transaction,
+                    &format!("config/{}/{field}", persisted.event.sequence),
+                    text.as_bytes(),
+                )?;
+            }
 
             Ok((persisted.event, transcript_cursor))
         })
@@ -766,8 +762,8 @@ pub struct ValidatedRequestStart<'a, 'connection> {
     pub(super) tail: Option<&'a JournalTail>,
 }
 
+#[cfg(feature = "test-hooks")]
 impl<'a, 'connection> ValidatedRequestStart<'a, 'connection> {
-    #[cfg(feature = "test-hooks")]
     pub fn new(transaction: &'a Transaction<'connection>, snapshot: &'a RequestSnapshot) -> Self {
         Self {
             transaction,
@@ -884,6 +880,15 @@ pub(super) fn persist_event_tx_with_requests(
             ));
         }
         let request = super::observation_trace::producing_request(transaction, &event)?;
+        if let Some(arguments) = commit.raw_arguments {
+            for (&block, raw) in arguments {
+                super::content::pages::store(
+                    transaction,
+                    &super::content::pages::raw_key(commit.message.ordinal, block),
+                    raw.as_bytes(),
+                )?;
+            }
+        }
         Some(commit.message.record(
             request.as_deref(),
             commit.raw_arguments,
@@ -1288,7 +1293,7 @@ fn validate_compaction_progress(
     let RuntimeEvent::CompactionChunkAccepted {
         operation_id,
         accepted_fragments,
-        source_ranges,
+        source_manifest,
         generation,
     } = &envelope.event
     else {
@@ -1329,16 +1334,16 @@ fn validate_compaction_progress(
     let previous = previous
         .map(|text| decode::<RuntimeEventEnvelope>(&text, "compaction progress"))
         .transpose()?;
-    let (previous_count, previous_ranges, previous_generation) =
+    let (previous_count, previous_manifest, previous_generation) =
         match previous.as_ref().map(|item| &item.event) {
             Some(RuntimeEvent::CompactionChunkAccepted {
                 accepted_fragments,
-                source_ranges,
+                source_manifest,
                 generation,
                 ..
             }) => (
                 *accepted_fragments,
-                Some(source_ranges.as_slice()),
+                Some(source_manifest),
                 generation.as_ref(),
             ),
             None => (0, None, None),
@@ -1350,9 +1355,9 @@ fn validate_compaction_progress(
         };
     crate::auxiliary::validate_compaction_advance(
         previous_count,
-        previous_ranges.unwrap_or_default(),
+        previous_manifest,
         *accepted_fragments,
-        source_ranges,
+        source_manifest,
     )?;
     let reference = generation.as_ref().ok_or_else(|| {
         ConversationStoreError::InvalidReference(
@@ -1383,13 +1388,13 @@ fn validate_compaction_progress(
         &mut remaining_bytes,
     )?;
     let rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction {
-        source_ranges: expected,
+        source_manifest: expected,
         ..
     } = &call.input
     else {
         unreachable!()
     };
-    if expected != source_ranges {
+    if expected.as_ref() != Some(source_manifest) {
         return Err(ConversationStoreError::InvalidReference(
             "compaction progress ranges disagree with the Summary Call input".into(),
         ));
@@ -1423,7 +1428,7 @@ fn validate_compaction_progress(
             prior,
             &mut remaining_bytes,
         )?;
-        if !matches!(&call.input, rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction { source_ranges, .. } if source_ranges.is_empty())
+        if !matches!(&call.input, rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction { source_manifest, .. } if source_manifest.is_none())
         {
             return Err(ConversationStoreError::InvalidReference(
                 "intermediate Summary reduction contains unaccepted source ranges".into(),

@@ -105,7 +105,7 @@ fn entry(
     message: &MessageBlock,
     ordinal: usize,
     adopted: Option<usize>,
-    store: Option<&str>,
+    seed: &LineageSeed,
     last_activity: &mut Option<(i64, u32)>,
     rank: &mut u64,
 ) -> Result<Entry, ConversationStoreError> {
@@ -140,7 +140,11 @@ fn entry(
                 inherited_adoption: adopted,
                 message,
                 tool_result: None,
-                code_mode_store: store
+                child_report: seed.child_reports().get(&ordinal),
+                code_mode_store: seed
+                    .code_mode_history()
+                    .0
+                    .get(&ordinal)
                     .map(|json| crate::sqlite::decode(json, "copied Code Mode snapshot"))
                     .transpose()?
                     .as_ref(),
@@ -227,12 +231,11 @@ pub(in crate::sqlite::canonical) fn copy(
             .filter(|batch| batch.contains(&ordinal))
             .and_then(|batch| (*batch.start() < ordinal).then_some(*batch.start()));
         batches.next_if(|batch| *batch.end() == ordinal);
-        let store = seed.code_mode_history().0.get(&ordinal).map(AsRef::as_ref);
         let entry = entry(
             message,
             ordinal,
             adopted,
-            store,
+            seed,
             &mut last_activity,
             &mut rank,
         )?;
@@ -269,6 +272,7 @@ pub(in crate::sqlite::canonical) fn copy(
         ).map_err(|error| storage(format!("record copied open tools: {error}")))?;
     }
     for (index, (message, cursor)) in descriptors.into_iter().enumerate() {
+        crate::sqlite::content::pages::index_message(transaction, index as u64 + 1, message)?;
         let _ = optional_display_layout(transaction, || {
             observation::index::index_message_capture(
                 transaction,

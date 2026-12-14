@@ -1,6 +1,29 @@
 # Capacity limit audit baseline
 
-The [register](capacity-baseline.tsv) lists 199 historical limits from `b0ede1f45` plus R1–R4, for 203 unique IDs. The owner, consumer, measurement, and failure behavior columns retain the source locations from that commit so readers can reproduce the old behavior. The penultimate column describes the acceptance tests. The last column records the revised contract and the rationale for retaining limits. See the [verification record](capacity-verification.md) for actual results. Untested boundaries still need verification. Class A covers total business volume, B covers display or transport windows, C covers active resources or execution budgets, D covers protocol, authorization, or correctness constraints, E covers product fields, and F covers reclaimable caches. Assess each part of a composite entry separately. Each work package must verify the actual costs and release conditions for any budgets it retains.
+The [register](capacity-baseline.tsv) lists 199 historical limits from `b0ede1f45` plus R1–R4. Columns through `Boundaries to verify` preserve that inventory. The units, scope, failure cases and recovery paths there define what to recheck. Historical line numbers and sizes can differ from the current implementation.
+
+The #666 source review covers `5b199c92d` on `d17db1336`. Read `Decision` for the current unit, scope and recovery contract alongside the historical boundary cases. Use the owner and consumer paths, symbols and one-based lines for the current trace. For composite entries follow **all** `Findings` into the [verification record](capacity-verification.md) for the other branches. `Evidence record` still refers to that document’s physical measurements and contract decisions. `contract` links a deterministic check without a separate physical measurement.
+
+### V01 candidate evidence
+
+`Test anchors` gives one `path:line#test` per declaration. `Observed` follows the same order. A passing anchor establishes only the assertions in that test. For example, K08’s sparse copy checks lengths and tails. It cannot establish whole-file equality, peak memory or completion through the Skill dialog.
+
+| Observed | Evidence and limits |
+| --- | --- |
+| `runtime` | The prepared all-target run with the emulator required at `d30291d75` passed 6,378 tests and ignored 96, including 5,567 library passes. |
+| `compaction` | The same run passed 60 conformance tests and ignored four. Both the repeated Summary probe and the independent request oracle passed. |
+| `integrated` | The full library run also passed these focused checkpoint, delegation and recovery regressions. |
+| `crates` | Workspace libraries other than the root and the two separately staged process packages passed 1352 tests and ignored one. |
+| `client` | Staged Execution Client library and binary passed 67 and 312 tests respectively, with four ignored in the binary. |
+| `bootstrap` | Execution Client bootstrap passed 73 tests and ignored three. Its WebSocket target passed 17. |
+| `tree` | The separate ignored-test run in the `tree` record passed once. |
+| `tui` | Matched by test title in the TUI run with the provider emulator required. 1440 passed and one skipped. |
+| `web` | Matched by source path and title in the Vitest JSON report. The 34 referenced unit-test files passed 848 tests. The complete Web suite passed 5658 tests and skipped six. |
+| `browser` | The pinned Playwright run of `history-refresh`, `session-export` and `workflow-run-canvas` at `5b199c92d` passed all 15 tests. |
+
+`implemented-and-verified` means a changed contract passed its listed checks. `retained-and-verified` means the retained contract passed its listed checks. These results do not certify unmeasured workload costs or every hypothetical case in the historical plan. `documented` identifies the direct-ID contract. Only U11–U13 are `deferred`. The PR's FULL job separately checks the merge candidate.
+
+Class A covers total business volume, B covers display or transport windows, C covers active resources or execution budgets, D covers protocol, authorization, or correctness constraints, E covers product fields, and F covers reclaimable caches. Assess each part of a composite entry separately. Each work package must verify the actual costs and release conditions for any budgets it retains.
 
 ## Checkpoints added after #656
 

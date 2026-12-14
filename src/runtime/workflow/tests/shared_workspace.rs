@@ -101,6 +101,72 @@ fn workflow_stdout_definition(command: &str) -> WorkflowDefinition {
 }
 
 #[tokio::test]
+async fn shared_write_publishes_only_verified_artifact_bytes() {
+    use crate::tools::invocation::{FixedLeafArguments, NativeInvocationScope, invoke_fixed_leaf};
+    use crate::tools::types::ToolInvocationId;
+    use sha2::{Digest, Sha256};
+    use std::io::Write as _;
+
+    let plane = workflow_test_plane(1);
+    let (context, _execution) = bash_context(&plane, None);
+    let store = context.native.runtime.artifacts();
+    let artifact = store.create_artifact().unwrap();
+    let mut writer = store.open_writer(&artifact).unwrap();
+    let mut hash = Sha256::new();
+    let page = "🦀".repeat(16384);
+    for _ in 0..257 {
+        writer.write_all(page.as_bytes()).unwrap();
+        hash.update(page.as_bytes());
+    }
+    writer.finish().unwrap();
+    let digest = format!("{:x}", hash.finalize());
+    let (definition, _) = crate::tools::native::definitions(
+        crate::tools::NativeToolPolicies::default(),
+        &crate::runtime::subagent::AgentCatalog::empty(),
+    )
+    .into_iter()
+    .find(|(tool, _)| tool.name == "write")
+    .unwrap();
+    let registrations = [ToolRegistration::plain(
+        definition.clone(),
+        Arc::new(crate::tools::native::WriteTool),
+    )];
+    let env = ToolEnvironment::new();
+    let (_, cancellation) = workflow_cancellation();
+    let scope = NativeInvocationScope::new(&context.native, &registrations, &env, &cancellation);
+    let target = plane.dir.path().join("workspace/large.txt");
+    for (attempt, sha) in [("bad", "0".repeat(64)), ("good", digest.clone())] {
+        let args = FixedLeafArguments::Native(json!({"path":"large.txt", "content":{
+            "artifact_id":artifact, "bytes":257*page.len(), "sha256":sha
+        }}));
+        let result = invoke_fixed_leaf(
+            &scope,
+            ToolInvocationId::Agent {
+                call_id: ToolCallId::new(attempt),
+            },
+            &definition,
+            &args,
+            None,
+            |_| Ok(()),
+        )
+        .await
+        .unwrap();
+        if attempt == "bad" {
+            assert!(matches!(
+                result.result.status,
+                ToolExecutionStatus::Failed { .. }
+            ));
+            assert!(!target.exists());
+        } else {
+            assert_eq!(result.result.status, ToolExecutionStatus::Success);
+            let mut actual = Sha256::new();
+            std::io::copy(&mut std::fs::File::open(&target).unwrap(), &mut actual).unwrap();
+            assert_eq!(format!("{:x}", actual.finalize()), digest);
+        }
+    }
+}
+
+#[tokio::test]
 async fn workflow_stdout_crosses_preview_and_value_bounds_and_survives_client_teardown() {
     use crate::tools::output::{read_stdout, stdout::BashStdout};
     use sha2::{Digest as _, Sha256};

@@ -1441,6 +1441,8 @@ impl LocalExecutionEndpoint {
             let workspace = self.workspace();
             match &mut mutation {
                 TreeMutation::CreateDirectory { path, .. }
+                | TreeMutation::DiscardSkillStage { path, .. }
+                | TreeMutation::SetSkillMode { path, .. }
                 | TreeMutation::WriteUploadChunk { path, .. }
                 | TreeMutation::Remove { path, .. }
                 | TreeMutation::RemoveFile { path, .. }
@@ -1784,7 +1786,8 @@ impl LocalExecutionEndpoint {
         &self,
         path: &Path,
         expectation: &rustx_execution_protocol::WriteExpectation,
-        bytes: &[u8],
+        reader: impl std::io::Read,
+        len: u64,
         deadline: Instant,
         data: OwnedSemaphorePermit,
         _writer: OwnedSemaphorePermit,
@@ -1793,7 +1796,15 @@ impl LocalExecutionEndpoint {
     ) -> io::Result<rustx_execution_server::PreparedMutation> {
         self.with_connection(Some(data), true, |connection| {
             let relative = client_file_path(self.workspace(), path, false)?;
-            connection.prepare_write(&relative, expectation, bytes, Some(deadline), &admit, &sent)
+            connection.prepare_write_reader(
+                &relative,
+                expectation,
+                reader,
+                len,
+                Some(deadline),
+                &admit,
+                &sent,
+            )
         })
     }
 
@@ -3371,11 +3382,9 @@ impl SessionExecutionScope {
 
     /// The prepare half of one Agent write through the Session's
     /// admitted Client: `path` is the already-interpreted absolute
-    /// target the lexical gate resolves once; `bytes` is the model's
-    /// complete planned payload — over the wire chunk bound it arrives
-    /// as `BeginWrite`/`WriteChunk` exchanges on the same dispatch. The
-    /// Client retains the target and the bounded payload in memory;
-    /// nothing is staged or published before the commit grant.
+    /// target the lexical gate resolves once. `reader` must yield exactly
+    /// `len` bytes. Larger payloads stream through `BeginWrite`/`WriteChunk`
+    /// on the same dispatch. Nothing is published before the commit grant.
     ///
     /// `expectation` is `Current` for the model write — the
     /// pre-authorization retain, never a permission to publish.
@@ -3385,10 +3394,11 @@ impl SessionExecutionScope {
     /// The [`dispatch_data`](Self::dispatch_data) kinds plus the
     /// connection's own: typed confinement/refusal errors and a retired
     /// `InvalidData` for a contradictory peer.
-    pub(crate) async fn prepare_write(
+    pub(crate) async fn prepare_write_reader(
         &self,
         path: &Path,
-        bytes: Vec<u8>,
+        reader: impl std::io::Read + Send + 'static,
+        len: u64,
         cancellation: &ExecutionCancellation,
     ) -> io::Result<rustx_execution_server::PreparedMutation> {
         let worker_path = path.to_path_buf();
@@ -3405,7 +3415,8 @@ impl SessionExecutionScope {
                     .prepare_write_admitted(
                         &worker_path,
                         &rustx_execution_protocol::WriteExpectation::Current,
-                        &bytes,
+                        reader,
+                        len,
                         deadline,
                         data,
                         writer,
@@ -3424,7 +3435,7 @@ impl SessionExecutionScope {
     }
 
     /// The prepare half of one Agent edit — the
-    /// [`prepare_write`](Self::prepare_write) contract for a
+    /// [`prepare_write_reader`](Self::prepare_write_reader) contract for a
     /// `PrepareEdit` carrying the model's typed replacements. The
     /// `RefusedEdit`-downcastable refusal preserves the typed
     /// [`rustx_execution_protocol::EditRefusal`] the tool renders into
@@ -7205,7 +7216,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let owner = scope.clone();
         let preparation = tokio::spawn(async move {
             owner
-                .prepare_write(Path::new("cancelled"), b"one".to_vec(), &cancellation)
+                .prepare_write_reader(Path::new("cancelled"), b"one".as_slice(), 3, &cancellation)
                 .await
         });
         prepared.await.unwrap();
@@ -7232,7 +7243,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             "note\n"
         );
         let prepared = scope
-            .prepare_write(Path::new("success"), b"two".to_vec(), &cancellation)
+            .prepare_write_reader(Path::new("success"), b"two".as_slice(), 3, &cancellation)
             .await
             .unwrap();
         let written = scope

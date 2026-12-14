@@ -89,7 +89,7 @@ struct FrozenParent {
 
 pub(super) struct History {
     pub adopted_batches: Vec<std::ops::RangeInclusive<usize>>,
-    pub projections: Vec<crate::projection::ProjectionCheckpoint>,
+    pub projections: crate::projection::LineageProjections,
     pub completed_responses: Vec<crate::response::CompletedResponseProvenance>,
     pub turns: Vec<TurnReadingProvenance>,
     pub occupancy: Option<rustx_types::context::occupancy::ContextOccupancy>,
@@ -142,7 +142,7 @@ fn remember(database: Database, parent: FrozenParent, history: History) -> Arc<H
 }
 
 impl FrozenParent {
-    fn history(&self, cut: &LineageReadCut) -> History {
+    fn history(&self, cut: &LineageReadCut) -> Result<History, ConversationStoreError> {
         let end = usize::try_from(self.ledger).unwrap_or(usize::MAX);
         let canonical = &cut.canonical[..cut.canonical.len().min(end)];
         let retained: BTreeSet<_> = canonical.iter().map(super::MessageBlock::id).collect();
@@ -157,15 +157,15 @@ impl FrozenParent {
             .filter(|batch| *batch.end() as u64 <= self.ledger)
             .cloned()
             .collect();
-        let projections: Vec<_> = cut
-            .projections
-            .iter()
-            .filter(|item| {
-                item.activation.activation.0 <= self.projection
-                    && item.activation.ledger.0 <= self.ledger
-            })
-            .cloned()
-            .collect();
+        let mut projections = crate::projection::LineageProjections::default();
+        for item in cut.projections.iter() {
+            let item = item?;
+            if item.activation.activation.0 <= self.projection
+                && item.activation.ledger.0 <= self.ledger
+            {
+                projections.push(&item)?;
+            }
+        }
         let completed_responses = cut
             .completed_responses
             .iter()
@@ -173,13 +173,13 @@ impl FrozenParent {
             .cloned()
             .collect();
         let occupancy = crate::context_resources::inherit(&turns, canonical, &projections);
-        History {
+        Ok(History {
             adopted_batches,
             projections,
             completed_responses,
             turns,
             occupancy,
-        }
+        })
     }
 }
 
@@ -194,8 +194,9 @@ pub(super) fn remember_parent(path: &Path, cut: &LineageReadCut, ledger: u64, pr
             journal: cut.read_cut.journal,
             projection,
         };
-        let history = parent.history(cut);
-        remember(database, parent, history);
+        if let Ok(history) = parent.history(cut) {
+            remember(database, parent, history);
+        }
     }
 }
 
@@ -242,7 +243,7 @@ pub(super) fn history(
             parent.journal,
         )
     })?;
-    let history = parent.history(&cut);
+    let history = parent.history(&cut)?;
     Ok(Some(remember(database, parent, history)))
 }
 

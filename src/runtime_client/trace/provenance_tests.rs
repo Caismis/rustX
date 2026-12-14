@@ -113,15 +113,16 @@ fn derived_provenance_admits_exact_byte_bounded_prefixes_without_copying_giant_a
             kind: ProjectedUserKind::CompactionContext,
             timestamp: None,
         },
-        sources: vec![first.clone(), huge.clone(), first.clone()],
-        checkpoint_sources: vec![
+        sources: [first.clone(), huge.clone(), first.clone()].into(),
+        checkpoint_sources: [
             checkpoint.clone(),
             CheckpointSourceRef {
                 checkpoint_id: CheckpointId::new("giant-checkpoint".repeat(7000)),
                 ..checkpoint.clone()
             },
             checkpoint.clone(),
-        ],
+        ]
+        .into(),
         transformations: vec![SemanticTransformation::Summary; 1000],
     };
     let view = crate::observation::trace::request::request_message(
@@ -146,11 +147,19 @@ fn derived_provenance_admits_exact_byte_bounded_prefixes_without_copying_giant_a
     assert_eq!(checkpoint_sources, [checkpoint]);
     assert_eq!(transformations, vec![SemanticTransformation::Summary; 16]);
     assert_eq!(
-        derived.sources[1], huge,
+        derived.sources.iter().nth(1).unwrap(),
+        huge,
         "native source evidence is unchanged"
     );
     assert_eq!(
-        derived.checkpoint_sources[1].checkpoint_id.as_str().len(),
+        derived
+            .checkpoint_sources
+            .iter()
+            .nth(1)
+            .unwrap()
+            .checkpoint_id
+            .as_str()
+            .len(),
         "giant-checkpoint".len() * 7000
     );
 }

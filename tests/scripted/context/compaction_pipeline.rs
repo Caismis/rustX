@@ -373,7 +373,7 @@ async fn final_fit_reprices_a_longer_but_cheaper_reduction() {
     assert_eq!(summarizer.requests().len(), 2);
     let checkpoint = store.projection_head().unwrap().unwrap();
     let rustx::context::checkpoint::CheckpointMessage::Derived(summary) =
-        &checkpoint.candidate.items[0].message
+        &checkpoint.candidate.items.first().unwrap().message
     else {
         panic!("derived Summary")
     };
@@ -573,7 +573,8 @@ fn summary_request(text: &str) -> SummaryRequest {
                 role: rustx::model::auxiliary::AuxiliarySourceRole::User,
                 byte_start: 0,
                 byte_end: u32::try_from(rendered.len()).unwrap(),
-            }],
+            }]
+            .into(),
             text: rendered,
         }),
         ..Default::default()
@@ -967,6 +968,76 @@ async fn run_pipeline(
     result
 }
 
+#[tokio::test]
+async fn oversized_source_round_trips_through_sqlite_compaction() {
+    use rustx::message::types::{AssistantContentBlock, AssistantMessageBlock, ReasoningBlock};
+    let text = "界🦀".repeat(180_000);
+    let history = vec![
+        user_message("large", &text),
+        MessageBlock::Assistant(AssistantMessageBlock {
+            id: MessageId::new("answer"),
+            aborted: false,
+            content: vec![
+                AssistantContentBlock::Reasoning(ReasoningBlock {
+                    origin: None,
+                    text: Some("hidden".repeat(200_000)),
+                    provider_state: None,
+                }),
+                AssistantContentBlock::Text(TextBlock {
+                    text: "visible".into(),
+                }),
+            ],
+        }),
+    ];
+    let summarizer = Arc::new(FakeContextSummarizer::new(
+        (0..8)
+            .map(|_| FakeSummaryStep::Return("retained".into()))
+            .collect(),
+    ));
+    let context = ContextRuntime::with_scripted_summarizer(
+        ContextEngine::new(
+            ContextConfig {
+                context_window_tokens: 1_000_000,
+                reserve_tokens: 0,
+                keep_recent_tokens: 0,
+            },
+            Arc::new(rustx::context::DefaultTokenEstimator),
+        )
+        .unwrap(),
+        summarizer.clone(),
+        None,
+        CompactionBudgets::new(1, 1, 180_000),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("large.sqlite");
+    let store = SqliteConversationStore::open(conversation(), &path).unwrap();
+    run_pipeline(&history, &store, &context, &CancellationSignal::new())
+        .await
+        .unwrap();
+    let requests = summarizer.requests();
+    assert!(requests.len() > 1);
+    let mut rendered = [String::new(), String::new()];
+    for request in requests {
+        let fragment = request.fragment.unwrap();
+        let mut remaining = fragment.text.as_str();
+        for range in fragment.ranges.iter() {
+            let body = &mut rendered[range.projection_index as usize];
+            assert_eq!(body.len(), range.byte_start as usize);
+            let (part, rest) = remaining.split_at((range.byte_end - range.byte_start) as usize);
+            body.push_str(part);
+            remaining = rest.strip_prefix("\n\n").unwrap_or(rest);
+        }
+        assert_eq!(remaining, "");
+    }
+    assert_eq!(rendered[0], format!("[User]: {text}"));
+    assert_eq!(rendered[1], "[Assistant]: visible");
+    let receipt = store.projection_head().unwrap().unwrap();
+    drop(store);
+    let reopened = SqliteConversationStore::open(conversation(), &path).unwrap();
+    assert_eq!(reopened.projection_head().unwrap().unwrap(), receipt);
+    assert_eq!(reopened.load_canonical().unwrap(), history);
+}
+
 /// A soft recent target must not select a prefix that cannot shrink history.
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // Verify exact coverage and one durable checkpoint together.
@@ -1223,7 +1294,7 @@ fn assert_no_transition(store: &dyn ConversationStore, history: &[MessageBlock])
         store
             .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
             .unwrap(),
-        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+        [] as [crate::durable::projection::ProjectionRecord; 0]
     );
 }
 

@@ -326,7 +326,7 @@ impl CanonicalStore for SqliteConversationStore {
         } else {
             LineageSeed::history(messages.to_vec())
         };
-        let mut inherited = Vec::new();
+        let mut inherited = crate::projection::LineageProjections::default();
         let mut after = rustx_types::context::checkpoint::ProjectionActivationId(0);
         loop {
             let page = self.projection_timeline(after, 64)?;
@@ -334,10 +334,15 @@ impl CanonicalStore for SqliteConversationStore {
                 break;
             }
             after = page.last().unwrap().activation.activation;
-            inherited.extend(
-                page.into_iter()
-                    .filter(|p| p.activation.destination_installation.is_some()),
-            );
+            for record in page {
+                if record.activation.destination_installation.is_none() {
+                    break;
+                }
+                let checkpoint = self.read_transaction(|tx| {
+                    projection::activated(tx, record.activation.activation.0)
+                })?;
+                inherited.push(&checkpoint)?;
+            }
         }
         let seed = seed.with_projections(inherited)?;
         self.initialize_lineage(
@@ -353,7 +358,8 @@ impl CanonicalStore for SqliteConversationStore {
                 .with_completed_responses(seed.completed_responses().to_vec())?
                 .with_turns(seed.turns().to_vec())?
                 .with_adopted_batches(seed.adopted_batches().to_vec())?
-                .with_projections(seed.projections().to_vec())?
+                .with_projections(seed.projections().clone())?
+                .with_child_reports(seed.child_reports())?
                 .with_code_mode_history(seed.code_mode_history())?
                 .with_raw_tool_arguments(seed.raw_tool_arguments().to_vec())?;
         let seed = &validated;
@@ -386,6 +392,7 @@ impl CanonicalStore for SqliteConversationStore {
                     || bootstrap.history_digest != history_digest
                     || provenance::responses(transaction)? != seed.completed_responses()
                     || provenance::turns(transaction)? != seed.turns()
+                    || super::lineage::child_reports(transaction, count)? != *seed.child_reports()
                     || super::lineage::inherited_adopted_batches(transaction)?
                         != seed.adopted_batches()
                 {

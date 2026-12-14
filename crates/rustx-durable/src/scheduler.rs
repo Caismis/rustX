@@ -5,6 +5,8 @@ use rustx_types::runtime::identity::{ConversationId, MessageId, SessionId};
 use rustx_types::runtime::workflow::WorkflowId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub(crate) mod content;
+pub use content::ScheduleContentRef;
 mod store;
 pub use store::{SchedulerStore, SchedulerStoreError};
 
@@ -209,6 +211,8 @@ pub struct ScheduleValue {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_ref: Option<ScheduleContentRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workflow_id: Option<WorkflowId>,
     #[serde(
         default,
@@ -277,12 +281,12 @@ impl ScheduleTriggerId {
 
 /// Immutable across edits, deletion, lost admission receipts and process restarts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScheduleClaim {
+pub struct ScheduleClaim<P = SchedulePayload> {
     pub trigger: ScheduleTriggerId,
     pub target_session_id: SessionId,
     pub target: ScheduleTarget,
     pub context: ScheduleContext,
-    pub payload: SchedulePayload,
+    pub payload: P,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

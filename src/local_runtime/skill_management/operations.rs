@@ -15,23 +15,24 @@ use crate::skills::{
     SkillPackage, SkillSource,
     package::{SKILL_MARKDOWN_FILE, validate_skill_name},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, RenameFlags, renameat_with};
+use rustx_confined_fs::TreeNames;
 use rustx_execution_protocol::{
     EntryKind, EntryStamp, TreeMutation, transport::PAGE_REQUEST_TIMEOUT,
 };
+use sha2::{Digest, Sha256};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata, Permissions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 #[cfg(test)]
 mod tests;
 
-const MAX_ENTRIES: usize = 4096;
-const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const OWNED_DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
@@ -148,20 +149,15 @@ impl<'a> BoundOperation<'a> {
 }
 
 #[derive(PartialEq, Eq)]
-struct Entry {
-    path: PathBuf,
-    directory: bool,
-    stamp: (u64, u64, u64, u32, i64, i64, i64, i64),
+struct Tree {
+    root_mode: u32,
+    fingerprint: [u8; 32],
 }
 
-struct Tree {
-    device: u64,
-    /// Package-root mode captured with the scan. It is not an entry.
-    root_mode: u32,
-    entries: Vec<Entry>,
-    bytes_left: u64,
-    entries_left: usize,
-    copying: bool,
+enum Visit {
+    Enter,
+    File,
+    Leave,
 }
 
 impl Tree {
@@ -170,71 +166,75 @@ impl Tree {
         signal: &CancellationSignal,
         copying: bool,
     ) -> io::Result<Self> {
-        let root = directory_metadata(directory)?;
-        let mut tree = Self {
-            device: root.dev(),
-            root_mode: root.mode(),
-            entries: Vec::new(),
-            bytes_left: MAX_BYTES,
-            entries_left: MAX_ENTRIES,
-            copying,
-        };
-        tree.walk(directory, Path::new(""), 0, signal)?;
-        directory.verify()?;
-        Ok(tree)
+        Self::walk(directory, signal, copying, |_, _, _| Ok(()))
     }
 
     fn walk(
-        &mut self,
         directory: &PackageDirectory,
-        prefix: &Path,
-        depth: usize,
         signal: &CancellationSignal,
-    ) -> io::Result<()> {
-        package_io::check_cancelled(signal)?;
-        if depth > 64 {
-            return Err(io::Error::other(
-                "Skill package exceeds 64 directory levels",
-            ));
-        }
-        for name in directory.names(MAX_ENTRIES)? {
-            if is_writer_artifact(name.as_os_str()) {
-                continue;
-            }
-            self.entries_left = self
-                .entries_left
-                .checked_sub(1)
-                .ok_or_else(|| io::Error::other("Skill package exceeds 4096 entries"))?;
-            let path = prefix.join(&name);
-            let child = directory.child(name.as_os_str()).ok();
-            let meta = if let Some(child) = &child {
-                directory_metadata(child)?
-            } else if self.copying {
-                directory.file(&name)?.metadata()?
-            } else {
-                // Retirement unlinks these entries without following them.
+        copying: bool,
+        mut visit: impl FnMut(&Path, Visit, &Metadata) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let root = directory_metadata(directory)?;
+        let mut hash = Sha256::new();
+        let mut path = PathBuf::new();
+        let mut stack = vec![(
+            directory.child(OsStr::new("."))?,
+            TreeNames::default(),
+            root.clone(),
+        )];
+        while let Some((parent, names, before)) = stack.last_mut() {
+            let Some(name) = names.next(parent.descriptor(), false, || {
+                package_io::check_cancelled(signal)
+            })?
+            else {
+                parent.verify()?;
+                if stamp(&directory_metadata(parent)?) != stamp(before) {
+                    return Err(io::Error::other("Skill directory changed during traversal"));
+                }
+                if !path.as_os_str().is_empty() {
+                    visit(&path, Visit::Leave, before)?;
+                    path.pop();
+                }
+                stack.pop();
                 continue;
             };
-            if meta.dev() != self.device {
+            if is_writer_artifact(&name) {
+                continue;
+            }
+            let listed = rustix::fs::statat(parent.descriptor(), &name, AtFlags::SYMLINK_NOFOLLOW)?;
+            let child = FileType::from_raw_mode(listed.st_mode)
+                .is_dir()
+                .then(|| parent.child(&name))
+                .transpose()?;
+            let meta = if let Some(child) = &child {
+                directory_metadata(child)?
+            } else if copying {
+                parent.file(Path::new(&name))?.metadata()?
+            } else {
+                continue;
+            };
+            if meta.dev() != root.dev() {
                 return Err(io::Error::other(
                     "Skill package crosses a filesystem boundary",
                 ));
             }
-            self.entries.push(Entry {
-                path: path.clone(),
-                directory: child.is_some(),
-                stamp: stamp(&meta),
-            });
+            path.push(name);
+            hash.update(path.as_os_str().as_encoded_bytes());
+            hash.update([0]);
+            hash.update(digest(&stamp(&meta)).map_err(io::Error::other)?);
             if let Some(child) = child {
-                self.walk(&child, &path, depth + 1, signal)?;
+                visit(&path, Visit::Enter, &meta)?;
+                stack.push((child, TreeNames::default(), meta));
             } else {
-                self.bytes_left = self
-                    .bytes_left
-                    .checked_sub(meta.len())
-                    .ok_or_else(|| io::Error::other("Skill package exceeds 256 MiB"))?;
+                visit(&path, Visit::File, &meta)?;
+                path.pop();
             }
         }
-        Ok(())
+        Ok(Self {
+            root_mode: root.mode(),
+            fingerprint: hash.finalize().into(),
+        })
     }
 
     fn copy_to(
@@ -242,62 +242,29 @@ impl Tree {
         source: &PackageDirectory,
         destination: &Path,
         signal: &CancellationSignal,
-        mut on_content: impl FnMut(),
+        on_content: impl FnOnce(),
     ) -> io::Result<()> {
-        // The destination is the already-created stage directory. Creating it
-        // again would nest the package and force a cross-parent publish rename.
-        let mut signaled = false;
-        for entry in &self.entries {
-            let path = destination.join(&entry.path);
-            if entry.directory {
-                fs::create_dir(path)?;
-            } else {
-                if !signaled {
-                    signaled = true;
-                    on_content();
-                }
-                let mut output = File::options().write(true).create_new(true).open(&path)?;
-                let mut remaining = entry.stamp.2;
-                let observed = package_io::stream(source, &entry.path, signal, |chunk| {
-                    remaining = remaining
-                        .checked_sub(chunk.len() as u64)
-                        .ok_or_else(|| io::Error::other("Skill package changed during transfer"))?;
-                    output.write_all(chunk)
-                })?;
-                if stamp(&observed.metadata) != entry.stamp {
-                    return Err(io::Error::other("Skill package changed during transfer"));
-                }
-                output.set_permissions(Permissions::from_mode(observed.metadata.mode() & 0o777))?;
-                output.sync_all()?;
+        on_content();
+        let copied = Self::walk(source, signal, true, |relative, event, meta| {
+            let path = destination.join(relative);
+            match event {
+                Visit::Enter => return fs::create_dir(path),
+                Visit::Leave => return Ok(()),
+                Visit::File => {}
             }
-        }
-        if !signaled {
-            on_content();
+            let mut output = File::options().write(true).create_new(true).open(path)?;
+            let observed =
+                package_io::stream(source, relative, signal, |chunk| output.write_all(chunk))?;
+            if stamp(&observed.metadata) != stamp(meta) {
+                return Err(io::Error::other("Skill file changed during transfer"));
+            }
+            output.set_permissions(Permissions::from_mode(meta.mode() & 0o777))?;
+            output.sync_all()
+        })?;
+        if copied != *self {
+            return Err(io::Error::other("Skill package changed during transfer"));
         }
         Ok(())
-    }
-
-    /// Restore recorded subdirectory modes only after every child has been
-    /// written. Setting a private parent first would block the copy that
-    /// still needs it. The stage root stays writable (`0700`): renaming a
-    /// non-writable directory fails with EACCES on XNU (seen on the macOS-15
-    /// runners), so `root_mode` is applied to the published directory only
-    /// after the same-parent publish rename.
-    fn restore_directory_modes(&self, destination: &Path) -> io::Result<()> {
-        for entry in self.entries.iter().rev().filter(|entry| entry.directory) {
-            fs::set_permissions(
-                destination.join(&entry.path),
-                Permissions::from_mode(entry.stamp.3 & 0o777),
-            )?;
-        }
-        fs::set_permissions(destination, Permissions::from_mode(0o700))
-    }
-
-    fn sync_directories(&self, destination: &Path) -> io::Result<()> {
-        for entry in self.entries.iter().rev().filter(|entry| entry.directory) {
-            File::open(destination.join(&entry.path))?.sync_all()?;
-        }
-        File::open(destination)?.sync_all()
     }
 }
 
@@ -557,46 +524,41 @@ fn remove_owned_tree(path: &Path, identity: (u64, u64)) -> io::Result<()> {
 }
 
 fn clear_owned_directory(fd: &OwnedFd) -> io::Result<()> {
-    let identity = rustix::fs::fstat(fd)?;
+    let root = rustix::fs::fstat(fd)?;
     rustix::fs::fchmod(fd, Mode::from_raw_mode(0o700))?;
-    let after = rustix::fs::fstat(fd)?;
-    if (after.st_dev, after.st_ino) != (identity.st_dev, identity.st_ino) {
-        return Err(io::Error::other(
-            "skill directory identity changed during cleanup",
-        ));
-    }
-    let mut names = Vec::new();
-    for entry in rustix::fs::Dir::read_from(fd)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let bytes = name.to_bytes();
-        if bytes == b"." || bytes == b".." {
-            continue;
+    let mut stack = vec![(fd.try_clone()?, OsString::new(), TreeNames::default())];
+    while let Some((parent, _, names)) = stack.last_mut() {
+        if let Some(name) = names.next(parent, true, || Ok(()))? {
+            let listed = rustix::fs::statat(&*parent, &name, AtFlags::SYMLINK_NOFOLLOW)?;
+            if !FileType::from_raw_mode(listed.st_mode).is_dir() {
+                rustix::fs::unlinkat(&*parent, &name, AtFlags::empty())?;
+                continue;
+            }
+            let child = rustix::fs::openat(&*parent, &name, OWNED_DIRECTORY, Mode::empty())?;
+            let opened = rustix::fs::fstat(&child)?;
+            if opened.st_dev != root.st_dev
+                || (opened.st_dev, opened.st_ino) != (listed.st_dev, listed.st_ino)
+            {
+                return Err(io::Error::other(
+                    "refusing to follow a replaced skill entry",
+                ));
+            }
+            rustix::fs::fchmod(&child, Mode::from_raw_mode(0o700))?;
+            stack.push((child, name, TreeNames::default()));
+        } else {
+            let (child, name, _) = stack.pop().expect("active directory");
+            let Some((parent, _, _)) = stack.last() else {
+                break;
+            };
+            let opened = rustix::fs::fstat(&child)?;
+            let listed = rustix::fs::statat(parent, &name, AtFlags::SYMLINK_NOFOLLOW)?;
+            if (listed.st_dev, listed.st_ino) != (opened.st_dev, opened.st_ino) {
+                return Err(io::Error::other(
+                    "refusing to remove a replaced skill entry",
+                ));
+            }
+            rustix::fs::unlinkat(parent, &name, AtFlags::REMOVEDIR)?;
         }
-        names.push(OsStr::from_bytes(bytes).to_os_string());
-    }
-    for name in names {
-        let listed = rustix::fs::statat(fd, &name, AtFlags::SYMLINK_NOFOLLOW)?;
-        let kind = FileType::from_raw_mode(listed.st_mode);
-        if !kind.is_dir() || kind.is_symlink() {
-            rustix::fs::unlinkat(fd, &name, AtFlags::empty())?;
-            continue;
-        }
-        let child = rustix::fs::openat(fd, &name, OWNED_DIRECTORY, Mode::empty())?;
-        let opened = rustix::fs::fstat(&child)?;
-        if (opened.st_dev, opened.st_ino) != (listed.st_dev, listed.st_ino) {
-            return Err(io::Error::other(
-                "refusing to follow a replaced skill entry",
-            ));
-        }
-        clear_owned_directory(&child)?;
-        let again = rustix::fs::statat(fd, &name, AtFlags::SYMLINK_NOFOLLOW)?;
-        if (again.st_dev, again.st_ino) != (opened.st_dev, opened.st_ino) {
-            return Err(io::Error::other(
-                "refusing to remove a replaced skill entry",
-            ));
-        }
-        rustix::fs::unlinkat(fd, &name, AtFlags::REMOVEDIR)?;
     }
     Ok(())
 }
@@ -604,48 +566,136 @@ fn clear_owned_directory(fd: &OwnedFd) -> io::Result<()> {
 fn bound_tree(
     endpoint: &LocalExecutionEndpoint,
     root: &Path,
-) -> io::Result<Vec<(PathBuf, EntryStamp)>> {
-    let deadline = std::time::Instant::now() + PAGE_REQUEST_TIMEOUT;
-    endpoint.read_workspace_source(root, deadline, |client, root| {
-        let mut folders = vec![PathBuf::new()];
-        let mut entries = Vec::new();
-        let mut bytes = 0_u64;
-        while let Some(folder) = folders.pop() {
-            let mut offset = 0;
-            let mut revision = None;
-            loop {
-                let page = client.directory_page_until(
-                    &root.join(&folder),
-                    offset,
-                    u32::try_from(rustx_execution_protocol::MAX_DIRECTORY_PAGE_ENTRIES)
-                        .expect("directory page limit"),
-                    revision.as_deref(),
-                    deadline,
-                )?;
-                revision = Some(page.revision);
-                for entry in page.entries {
-                    let path = folder.join(entry.name);
-                    if entries.len() >= MAX_ENTRIES || path.components().count() > 32 {
-                        return Err(io::ErrorKind::FileTooLarge.into());
-                    }
-                    match entry.metadata.kind {
-                        EntryKind::Directory => folders.push(path.clone()),
-                        EntryKind::RegularFile => {
-                            bytes = bytes.saturating_add(entry.metadata.stamp.size.get());
-                            if bytes > MAX_BYTES {
-                                return Err(io::ErrorKind::FileTooLarge.into());
-                            }
-                        }
-                        _ => return Err(io::ErrorKind::InvalidData.into()),
-                    }
-                    entries.push((path, entry.metadata));
+    signal: &CancellationSignal,
+    mut visit: impl FnMut(&Path, Visit, &EntryStamp) -> io::Result<()>,
+) -> io::Result<[u8; 32]> {
+    struct Frame {
+        directory: Option<EntryStamp>,
+        entries: std::vec::IntoIter<rustx_execution_protocol::PageEntry>,
+        offset: Option<u32>,
+        revision: Option<String>,
+    }
+    let frame = |directory| Frame {
+        directory,
+        entries: Vec::new().into_iter(),
+        offset: Some(0),
+        revision: None,
+    };
+    let mut stack = vec![frame(None)];
+    let mut path = PathBuf::new();
+    let mut hash = Sha256::new();
+    while let Some(current) = stack.last_mut() {
+        package_io::check_cancelled(signal)?;
+        if let Some(entry) = current.entries.next() {
+            path.push(entry.name);
+            hash.update(digest(&(&path, &entry.metadata)).map_err(io::Error::other)?);
+            match entry.metadata.kind {
+                EntryKind::Directory => {
+                    visit(&path, Visit::Enter, &entry.metadata)?;
+                    stack.push(frame(Some(entry.metadata)));
                 }
-                let Some(next) = page.next_offset else { break };
-                offset = next;
+                EntryKind::RegularFile => {
+                    visit(&path, Visit::File, &entry.metadata)?;
+                    path.pop();
+                }
+                _ => return Err(io::ErrorKind::InvalidData.into()),
             }
+        } else if let Some(offset) = current.offset {
+            let deadline = Instant::now() + PAGE_REQUEST_TIMEOUT;
+            let page = endpoint.read_workspace_source(
+                &root.join(&path),
+                deadline,
+                |client, relative| {
+                    client.directory_page_until(
+                        relative,
+                        offset,
+                        u32::try_from(rustx_execution_protocol::MAX_DIRECTORY_PAGE_ENTRIES)
+                            .expect("directory page limit"),
+                        current.revision.as_deref(),
+                        deadline,
+                    )
+                },
+            )?;
+            current.revision = Some(page.revision);
+            current.entries = page.entries.into_iter();
+            current.offset = page.next_offset;
+        } else {
+            if let Some(directory) = &current.directory {
+                visit(&path, Visit::Leave, directory)?;
+                path.pop();
+            }
+            stack.pop();
         }
-        Ok(entries)
-    })
+    }
+    Ok(hash.finalize().into())
+}
+
+fn upload_file(
+    endpoint: &LocalExecutionEndpoint,
+    source: &Path,
+    path: &Path,
+    signal: &CancellationSignal,
+) -> io::Result<()> {
+    let mut file = File::open(source)?;
+    let mut buffer = vec![0; rustx_execution_protocol::MAX_RAW_CHUNK_BYTES];
+    let mut offset = 0_u64;
+    loop {
+        package_io::check_cancelled(signal)?;
+        let count = file.read(&mut buffer)?;
+        if count == 0 && offset != 0 {
+            break;
+        }
+        mutate_bound_skill(
+            endpoint,
+            TreeMutation::WriteUploadChunk {
+                path: path.to_owned(),
+                offset: offset.into(),
+                data_base64: STANDARD.encode(&buffer[..count]),
+            },
+        )?;
+        if count == 0 {
+            break;
+        }
+        offset += count as u64;
+    }
+    Ok(())
+}
+
+fn download_file(
+    endpoint: &LocalExecutionEndpoint,
+    source: &Path,
+    destination: &Path,
+    entry: &EntryStamp,
+    signal: &CancellationSignal,
+) -> io::Result<()> {
+    let mut file = File::options()
+        .create_new(true)
+        .write(true)
+        .open(destination)?;
+    let mut offset = 0;
+    loop {
+        package_io::check_cancelled(signal)?;
+        let deadline = Instant::now() + PAGE_REQUEST_TIMEOUT;
+        let chunk = endpoint.read_workspace_source(source, deadline, |client, path| {
+            client.read_range_admitted(
+                path,
+                offset,
+                u32::try_from(rustx_execution_protocol::MAX_RAW_CHUNK_BYTES).expect("range bound"),
+                Some(&entry.stamp.revision),
+                deadline,
+                || package_io::check_cancelled(signal),
+                || (),
+            )
+        })?;
+        if chunk.metadata != entry.stamp {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        file.write_all(&chunk.bytes)?;
+        let Some(next) = chunk.next_offset else { break };
+        offset = next;
+    }
+    file.set_permissions(Permissions::from_mode(entry.mode & 0o777))?;
+    file.sync_all()
 }
 
 fn mutate_bound_skill(endpoint: &LocalExecutionEndpoint, mutation: TreeMutation) -> io::Result<()> {
@@ -816,56 +866,86 @@ impl UserConfigManager {
                 .map_err(SettingsError::Io)?;
             }
             let stage = project_collection.join(format!(".rustx-skill-{}", uuid::Uuid::new_v4()));
+            if client_identity.is_none() {
+                mutate_bound_skill(
+                    endpoint,
+                    TreeMutation::CreateDirectory {
+                        path: project_collection.clone(),
+                        recursive: true,
+                    },
+                )
+                .map_err(source_io)?;
+            }
             mutate_bound_skill(
                 endpoint,
                 TreeMutation::CreateDirectory {
                     path: stage.clone(),
-                    recursive: true,
+                    recursive: false,
                 },
             )
             .map_err(source_io)?;
+            let deadline = Instant::now() + PAGE_REQUEST_TIMEOUT;
+            let identity = endpoint
+                .read_workspace_source(&stage, deadline, |client, path| {
+                    client
+                        .entry_metadata_until(path, deadline)
+                        .map(|entry| entry.stamp.identity)
+                })
+                .map_err(|_| SettingsError::Committed)?;
+            let mut published = false;
             let transfer = (|| {
-                for entry in &snapshot.entries {
-                    let path = stage.join(&entry.path);
-                    if entry.directory {
+                let uploaded = Tree::walk(
+                    &source_dir,
+                    &self.resource_io,
+                    true,
+                    |relative, event, meta| {
+                        let path = stage.join(relative);
+                        match event {
+                            Visit::Enter => {
+                                return mutate_bound_skill(
+                                    endpoint,
+                                    TreeMutation::CreateDirectory {
+                                        path,
+                                        recursive: false,
+                                    },
+                                );
+                            }
+                            Visit::File => upload_file(
+                                endpoint,
+                                &local.path().join(relative),
+                                &path,
+                                &self.resource_io,
+                            )?,
+                            Visit::Leave => {}
+                        }
+                        #[cfg(test)]
+                        if self.test_hooks.fault("cancel_skill_upload") {
+                            self.resource_io.cancel();
+                        }
+                        package_io::check_cancelled(&self.resource_io)?;
                         mutate_bound_skill(
                             endpoint,
-                            TreeMutation::CreateDirectory {
+                            TreeMutation::SetSkillMode {
                                 path,
-                                recursive: false,
+                                mode: meta.mode() & 0o777,
                             },
                         )
-                        .map_err(source_io)?;
-                    } else {
-                        let bytes = rustx_bounded_file::read_with_limit_io(
-                            &local.path().join(&entry.path),
-                            rustx_execution_protocol::MAX_WRITE_BYTES as u64,
-                        )
-                        .map_err(SettingsError::Io)?;
-                        endpoint
-                            .write_workspace_document(&path, &bytes, None)
-                            .map_err(source_io)?;
-                    }
-                }
+                    },
+                )
+                .map_err(source_io)?;
                 self.skill_for_operation(&user, &user_collection, source_name, expected)?;
                 let latest =
                     Tree::scan(&source_dir, &self.resource_io, true).map_err(SettingsError::Io)?;
-                if snapshot.entries != latest.entries || snapshot.root_mode != latest.root_mode {
+                if snapshot != uploaded || snapshot != latest {
                     return Err(SettingsError::Invalid);
                 }
-                let modes = snapshot
-                    .entries
-                    .iter()
-                    .rev()
-                    .map(|entry| (entry.path.clone(), entry.stamp.3 & 0o777))
-                    .collect();
                 mutate_bound_skill(
                     endpoint,
                     TreeMutation::PublishDirectory {
                         source: stage.clone(),
+                        identity: identity.clone(),
                         destination: project_collection.join(destination_name),
                         root_mode: snapshot.root_mode & 0o777,
-                        modes,
                     },
                 )
                 .map_err(|error| {
@@ -875,6 +955,7 @@ impl UserConfigManager {
                         source_io(error)
                     }
                 })?;
+                published = true;
                 let installed_catalog = read_project().map_err(|_| SettingsError::Committed)?;
                 let installed = installed_catalog
                     .packages
@@ -887,10 +968,9 @@ impl UserConfigManager {
                     .and_then(|operation| operation.revision(installed).ok())
                     .ok_or(SettingsError::Committed)?;
                 if moving {
-                    if snapshot.entries
+                    if snapshot
                         != Tree::scan(&source_dir, &self.resource_io, true)
                             .map_err(|_| SettingsError::Committed)?
-                            .entries
                     {
                         return Err(SettingsError::Committed);
                     }
@@ -898,15 +978,15 @@ impl UserConfigManager {
                 }
                 Ok(revision)
             })();
-            if transfer.is_err() {
-                let _ = mutate_bound_skill(
+            if !published {
+                mutate_bound_skill(
                     endpoint,
-                    TreeMutation::Remove {
+                    TreeMutation::DiscardSkillStage {
                         path: stage,
-                        recursive: true,
-                        force: true,
+                        identity,
                     },
-                );
+                )
+                .map_err(|_| SettingsError::Committed)?;
             }
             return transfer;
         }
@@ -926,28 +1006,32 @@ impl UserConfigManager {
                 actual,
             });
         }
-        let entries = bound_tree(endpoint, source.root).map_err(source_io)?;
         let mut stage = OwnedStage::create(&user_collection).map_err(SettingsError::Io)?;
-        for (relative, entry) in &entries {
-            let destination = stage.path().join(relative);
-            if entry.kind == EntryKind::Directory {
-                fs::create_dir(destination).map_err(SettingsError::Io)?;
-            } else {
-                let deadline = std::time::Instant::now() + PAGE_REQUEST_TIMEOUT;
-                let (bytes, stamp) = endpoint
-                    .read_workspace_source(&source.root.join(relative), deadline, |client, path| {
-                        client.read_bounded_file(path, entry.stamp.size.get(), deadline, || Ok(()))
-                    })
-                    .map_err(source_io)?;
-                if entry.stamp != stamp {
-                    return Err(SettingsError::Invalid);
+        let entries = bound_tree(
+            endpoint,
+            source.root,
+            &self.resource_io,
+            |relative, event, entry| {
+                let destination = stage.path().join(relative);
+                match event {
+                    Visit::Enter => fs::create_dir(destination),
+                    Visit::File => download_file(
+                        endpoint,
+                        &source.root.join(relative),
+                        &destination,
+                        entry,
+                        &self.resource_io,
+                    ),
+                    Visit::Leave => {
+                        let file = File::open(destination)?;
+                        file.set_permissions(Permissions::from_mode(entry.mode & 0o777))?;
+                        file.sync_all()
+                    }
                 }
-                let mut file = File::create(destination).map_err(SettingsError::Io)?;
-                file.write_all(&bytes)
-                    .and_then(|()| file.sync_all())
-                    .map_err(SettingsError::Io)?;
-            }
-        }
+            },
+        )
+        .map_err(source_io)?;
+        let revalidate = || bound_tree(endpoint, source.root, &self.resource_io, |_, _, _| Ok(()));
         if rewrite {
             crate::skills::frontmatter::rewrite(
                 &stage.path().join(SKILL_MARKDOWN_FILE),
@@ -957,18 +1041,12 @@ impl UserConfigManager {
             )
             .map_err(SettingsError::Io)?;
         }
-        for (relative, entry) in entries.iter().rev() {
-            let file = File::open(stage.path().join(relative)).map_err(SettingsError::Io)?;
-            file.set_permissions(Permissions::from_mode(entry.mode))
-                .and_then(|()| file.sync_all())
-                .map_err(SettingsError::Io)?;
-        }
         let stage_directory = File::open(stage.path()).map_err(SettingsError::Io)?;
         stage_directory
             .set_permissions(Permissions::from_mode(source.directory.mode))
             .and_then(|()| stage_directory.sync_all())
             .map_err(SettingsError::Io)?;
-        if bound_tree(endpoint, source.root).map_err(source_io)? != entries {
+        if revalidate().map_err(source_io)? != entries {
             return Err(SettingsError::Invalid);
         }
         publish(
@@ -984,7 +1062,7 @@ impl UserConfigManager {
             .and_then(|skill| operation_revision(&skill, &user_collection))
             .ok_or(SettingsError::Committed)?;
         if moving {
-            if bound_tree(endpoint, source.root).map_err(|_| SettingsError::Committed)? != entries {
+            if revalidate().map_err(|_| SettingsError::Committed)? != entries {
                 return Err(SettingsError::Committed);
             }
             source
@@ -1184,10 +1262,25 @@ impl UserConfigManager {
                 error,
             ));
         }
-        // Directory modes are restored only after the staged tree is complete.
-        tree.restore_directory_modes(stage.path())
-            .map_err(SettingsError::Io)?;
-        tree.sync_directories(stage.path())
+        let restored = Tree::walk(
+            &package_dir,
+            &self.resource_io,
+            true,
+            |relative, event, meta| {
+                if matches!(event, Visit::Leave) {
+                    let directory = File::open(stage.path().join(relative))?;
+                    directory.set_permissions(Permissions::from_mode(meta.mode() & 0o777))?;
+                    directory.sync_all()?;
+                }
+                Ok(())
+            },
+        )
+        .map_err(SettingsError::Io)?;
+        if restored != tree {
+            return Err(SettingsError::Invalid);
+        }
+        File::open(stage.path())
+            .and_then(|file| file.sync_all())
             .map_err(SettingsError::Io)?;
         Ok(PreparedSkillTransfer {
             source_target: source_target.clone(),
@@ -1257,13 +1350,13 @@ impl UserConfigManager {
         )?;
         let latest = Tree::scan(&package_dir, &self.resource_io, true)
             .map_err(|_| SettingsError::Invalid)?;
-        if latest.entries != tree.entries || latest.root_mode != tree.root_mode || !source.holds() {
+        if latest != tree || !source.holds() {
             return Err(SettingsError::Invalid);
         }
         let installed = destination_collection.join(&destination_name);
         let installed_directory = publish(&mut stage, &destination, &installed)?;
         // The stage root stayed writable through the publish rename (see
-        // `restore_directory_modes`); the published package now takes the
+        // `prepare_skill_transfer`); the published package now takes the
         // recorded root mode. Chmod through the descriptor so a local writer
         // cannot redirect the call by replacing `installed` after publish.
         rustix::fs::fchmod(
@@ -1296,7 +1389,7 @@ impl UserConfigManager {
                 .map_err(|_| SettingsError::Committed)?;
             let final_source = Tree::scan(&package_dir, &self.resource_io, true)
                 .map_err(|_| SettingsError::Committed)?;
-            if final_source.entries != tree.entries || final_source.root_mode != tree.root_mode {
+            if final_source != tree {
                 return Err(SettingsError::Committed);
             }
             retire(root, &package_dir).map_err(|_| SettingsError::Committed)?;
@@ -1358,11 +1451,7 @@ impl UserConfigManager {
         let changed = PackageDirectory::open(root)
             .and_then(|directory| Tree::scan(&directory, &self.resource_io, true));
         match changed {
-            Ok(latest)
-                if latest.entries != snapshot.entries || latest.root_mode != snapshot.root_mode =>
-            {
-                SettingsError::Invalid
-            }
+            Ok(latest) if latest != *snapshot => SettingsError::Invalid,
             Ok(_) => SettingsError::Io(std::io::Error::other(
                 "post-operation tree still equals its snapshot",
             )),

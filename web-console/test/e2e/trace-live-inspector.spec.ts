@@ -53,7 +53,11 @@ for (const theme of ['dark', 'light'] as const) for (const width of [1440, 390])
   const options = inspector.getByRole('tab', { name: zh ? '选项' : 'Options', exact: true });
   await options.click(); await expect(inspector.getByRole('tree')).toContainText('ORIGINAL_MODEL');
   await options.focus();
-  await inspector.getByRole('tabpanel').evaluate(el => { el.scrollTop = 80; });
+  const position = await inspector.getByRole('tabpanel').evaluate(el => {
+    el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) / 2);
+    return el.scrollTop;
+  });
+  expect(position).toBeGreaterThan(0);
   await page.evaluate(() => {
     const panel = document.querySelector('[role=tabpanel]')!, tree = panel.querySelector('[role=tree]')!;
     const proof = { panel, tree, lost: 0, loading: 0 };
@@ -71,7 +75,7 @@ for (const theme of ['dark', 'light'] as const) for (const width of [1440, 390])
   await expect.poll(() => page.evaluate(() => window.traceLiveFixture.summaries())).toBe(2);
   expect(await page.evaluate(() => window.traceLiveFixture.reads())).toBe(1);
   await expect(options).toBeFocused();
-  expect(await inspector.getByRole('tabpanel').evaluate(el => el.scrollTop)).toBe(80);
+  expect(await inspector.getByRole('tabpanel').evaluate(el => el.scrollTop)).toBe(position);
   await page.evaluate(() => window.traceLiveFixture.change());
   await expect.poll(() => page.evaluate(() => window.traceLiveFixture.reads())).toBe(2);
   await page.evaluate(() => window.traceLiveFixture.run(20));
@@ -84,7 +88,7 @@ for (const theme of ['dark', 'light'] as const) for (const width of [1440, 390])
   await page.evaluate(() => window.traceLiveFixture.releaseContent());
   await expect(inspector.getByRole('tree')).toContainText('UPDATED_MODEL');
   await expect(options).toBeFocused();
-  expect(await inspector.getByRole('tabpanel').evaluate(el => el.scrollTop)).toBe(80);
+  expect(await inspector.getByRole('tabpanel').evaluate(el => el.scrollTop)).toBe(position);
   expect(await page.evaluate(() => { const proof = (window as any).traceProof; return { lost: proof.lost, loading: proof.loading, same: document.querySelector('[role=tabpanel]') === proof.panel && proof.panel.querySelector('[role=tree]') === proof.tree }; })).toEqual({ lost: 0, loading: 0, same: true });
   expect(await page.evaluate(() => window.traceLiveFixture.reads())).toBe(2);
   await page.screenshot({ path: `/tmp/rustx-trace-live-after-${theme}-${width}.png` });

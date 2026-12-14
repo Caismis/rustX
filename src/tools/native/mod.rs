@@ -56,6 +56,7 @@ mod input;
 mod mutation;
 mod present;
 mod read;
+pub(crate) use read::TOOL_ID as READ_TOOL_ID;
 #[cfg(test)]
 pub(crate) use read::read_hooks;
 mod registration;

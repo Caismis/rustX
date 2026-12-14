@@ -47,7 +47,7 @@ it('shows background work only while it is active', () => {
 
 it('keeps background and foreground identities distinct in their own status rows', () => {
   const state = stateOf({ context: { ...base, compaction_in_progress: true,
-    compaction_progress: { operation_id: 'foreground', mode: 'overflow', accepted_fragments: 1, source_ranges: [], generation: null },
+    compaction_progress: { operation_id: 'foreground', mode: 'overflow', accepted_fragments: 1, source_manifest: null, generation: null },
     compaction_operations: [operation('retrying')] } });
   assert.match(workingStatus(state)!, /Context limit reached/);
   assert.equal(backgroundCompactionStatus(state), 'Retrying context summary…');

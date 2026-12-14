@@ -177,7 +177,7 @@ pub enum AuxiliaryInputEvidence {
     /// with an earlier accepted auxiliary summary. Neither is temporary input.
     Compaction {
         cut: ResourceReadCut,
-        source_ranges: Vec<AuxiliarySourceRange>,
+        source_manifest: Option<AuxiliarySourceManifest>,
         previous_summary: Option<SummaryGenerationRef>,
         /// Strategy frozen for this actual structured Summary request.
         output_strategy: crate::model::structured::StructuredOutputStrategy,
@@ -205,6 +205,35 @@ pub struct AuxiliarySourceRange {
     pub role: AuxiliarySourceRole,
     pub byte_start: u32,
     pub byte_end: u32,
+}
+
+/// The enclosing Summary Call owns the ordered pages. The endpoints also
+/// identify the exact number of consecutive projection occurrences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AuxiliarySourceManifest {
+    pub first: AuxiliarySourceRange,
+    pub last: AuxiliarySourceRange,
+    pub digest: AuxiliaryFingerprint,
+}
+
+impl AuxiliarySourceManifest {
+    /// Even maximal u32 offsets and the longest role fit in an 8 KiB page.
+    pub const PAGE_SIZE: usize = 64;
+    /// Seal the ordered, compact JSON pages of a non-reduction fragment.
+    #[must_use]
+    pub fn new(ranges: &[AuxiliarySourceRange]) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for page in ranges.chunks(Self::PAGE_SIZE) {
+            serde_json::to_writer(&mut hash, page).expect("infallible source range hash");
+        }
+        Some(Self {
+            first: ranges.first()?.clone(),
+            last: ranges.last()?.clone(),
+            digest: AuxiliaryFingerprint(format!("{:x}", hash.finalize())),
+        })
+    }
 }
 
 /// Exact lowercase SHA-256 fingerprint of frozen semantic execution metadata.

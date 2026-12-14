@@ -17,6 +17,24 @@ impl AppServerConnection {
         request_owner: ServerOperation,
     ) -> Result<MethodResult, RpcError> {
         match method {
+            Method::ThreadToolsStage {
+                previous,
+                count,
+                definitions,
+            } => self.stage_tools(previous.as_ref(), count, &definitions),
+            Method::ThreadToolsAbort { catalog } => self.abort_tools(&catalog),
+            Method::ThreadToolsRead {
+                thread_id,
+                catalog,
+                offset,
+            } => {
+                let thread = self
+                    .sessions
+                    .thread(&thread_id)
+                    .await
+                    .map_err(session_error)?;
+                super::hosted::page(thread.dynamic_tools, catalog, offset)
+            }
             Method::ThreadRead { thread_id } => {
                 let metadata = self
                     .sessions
@@ -246,10 +264,8 @@ impl AppServerConnection {
                         })?
                         .path;
                 }
-                let settings = manager
-                    .resolve_session_input_references(settings, input_references)
-                    .await
-                    .map_err(super::super::rpc_error::session_input_error)?;
+                let settings = self.initial_settings(settings, input_references).await?;
+                let dynamic_tools = self.resolve_tools(dynamic_tools).await?;
                 let result = manager
                     .create_thread(settings, dynamic_tools)
                     .await

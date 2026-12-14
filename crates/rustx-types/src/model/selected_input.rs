@@ -132,7 +132,6 @@ pub struct InputNode {
     pub frozen_count: usize,
     metrics: OnceLock<InputMetrics>,
     pub digest: OnceLock<[u8; 32]>,
-    pub budget: OnceLock<Result<usize, ()>>,
 }
 #[derive(Debug, Clone)]
 pub enum InputNodeKind {
@@ -160,7 +159,6 @@ impl Clone for InputNode {
             frozen_count: self.frozen_count,
             metrics: OnceLock::new(),
             digest: OnceLock::new(),
-            budget: OnceLock::new(),
         }
     }
 }
@@ -434,7 +432,6 @@ impl InputNode {
             frozen_count: 0,
             metrics: OnceLock::new(),
             digest: OnceLock::new(),
-            budget: OnceLock::new(),
         })
     }
     fn leaf(value: FrozenModelInput, actual: Option<Arc<ModelInputMessage>>) -> Arc<Self> {
@@ -454,7 +451,6 @@ impl InputNode {
             frozen_count: 1,
             metrics: OnceLock::new(),
             digest: OnceLock::new(),
-            budget: OnceLock::new(),
         })
     }
     fn branch(left: Arc<Self>, right: Arc<Self>) -> Arc<Self> {
@@ -472,7 +468,6 @@ impl InputNode {
             actual: None,
             stored: None,
             digest: OnceLock::new(),
-            budget: OnceLock::new(),
         })
     }
     /// Reverse of Okasaki's skew-binary cons: at most one carry, hence at
@@ -616,7 +611,6 @@ impl InputNode {
     fn get_mut(node: &mut Arc<Self>, index: usize) -> &mut FrozenModelInput {
         let node = Arc::make_mut(node);
         node.digest.take();
-        node.budget.take();
         node.metrics.take();
         node.actual = None;
         node.stored = None;
@@ -653,7 +647,6 @@ pub struct SelectedInputManifest {
     pub root: Option<Arc<InputNode>>,
     semantic: Option<Sha256>,
     history: HistoryStorage,
-    invalid_budget: bool,
     pub origin: Option<Arc<SelectionOrigin>>,
     pub edits: imbl::Vector<SelectionEdit>,
 }
@@ -676,7 +669,6 @@ impl SelectedInputManifest {
             root: None,
             semantic: Some(Sha256::new()),
             history: HistoryStorage::default(),
-            invalid_budget: false,
             origin: None,
             edits: imbl::Vector::new(),
         };
@@ -694,10 +686,6 @@ impl SelectedInputManifest {
     #[must_use]
     pub fn append_shared(&self, scope: &ConversationId, message: Arc<ModelInputMessage>) -> Self {
         let mut selected = self.clone();
-        if !admit_change(self, &message, None) {
-            selected.invalid_budget = true;
-            return selected;
-        }
         selected.semantic.clone_from(&self.semantic);
         if let Some(sha) = &mut selected.semantic {
             crate::model::types::append_semantic_message(sha, &message);
@@ -714,7 +702,6 @@ impl SelectedInputManifest {
         value: Arc<ModelInputMessage>,
     ) -> std::io::Result<()> {
         let ModelInputMessage::Canonical(message) = value.as_ref() else {
-            // A checkpoint can cover more Derived bytes than one frozen request.
             if let Some(sha) = &mut self.semantic {
                 crate::model::types::append_semantic_message(sha, &value);
             }
@@ -742,7 +729,7 @@ impl SelectedInputManifest {
         Ok(())
     }
     /// Encoded canonical bytes admitted to the resident history working set.
-    /// This excludes the manifest, Derived budget and caller-owned leases.
+    /// This excludes the manifest and caller-owned leases.
     #[must_use]
     pub fn resident_history_bytes(&self) -> usize {
         self.history.resident_bytes
@@ -772,10 +759,6 @@ impl SelectedInputManifest {
         message: &ModelInputMessage,
     ) -> Self {
         let mut selected = self.clone();
-        if !admit_change(self, message, Some(index)) {
-            selected.invalid_budget = true;
-            return selected;
-        }
         assert!(index < self.len(), "native input replacement bounds");
         let leaf = InputNode::leaf(freeze(scope, message), Some(Arc::new(message.clone())));
         selected.root = Some(InputNode::replace(self.root.as_ref().unwrap(), index, leaf));
@@ -802,10 +785,6 @@ impl SelectedInputManifest {
             return self.append(scope, message);
         }
         let mut selected = self.clone();
-        if !admit_change(self, message, None) {
-            selected.invalid_budget = true;
-            return selected;
-        }
         selected.root = Some(InputNode::insert(
             self.root.as_ref().unwrap(),
             index,
@@ -977,6 +956,7 @@ fn actual_leaf(node: &InputNode, index: usize) -> &InputNode {
 /// touches the appended suffix.
 #[derive(Default)]
 struct ContinuationIndex {
+    derived: imbl::Vector<usize>,
     prefix: crate::model::adapter::correlation::Prefix,
     positions: imbl::HashMap<crate::runtime::identity::MessageId, imbl::Vector<usize>>,
 }
@@ -1055,23 +1035,17 @@ impl SelectedModelInput {
                     .or_default()
                     .push_back(index);
             }
-            if let ModelInputMessage::Derived(derived) = message {
-                // Sources are evidence, not identity: one occurrence may cite
-                // the same source repeatedly. Register each (id, position)
-                // pair once; two distinct occurrences still read as ambiguous.
-                for source in &derived.sources {
-                    let entry = cache
-                        .positions
-                        .entry(source.message_id.clone())
-                        .or_default();
-                    if entry.back() != Some(&index) {
-                        entry.push_back(index);
-                    }
-                }
+            if let ModelInputMessage::Derived(derived) = message
+                && !derived.sources.is_empty()
+            {
+                // One candidate per occurrence. Its proof can span many pages.
+                cache.derived.push_back(index);
             }
         }
         cache.prefix = crate::model::adapter::correlation::Prefix::capture(self);
-        cache.positions.get(id).cloned().unwrap_or_default()
+        let mut candidates = cache.positions.get(id).cloned().unwrap_or_default();
+        candidates.append(cache.derived.clone());
+        candidates
     }
 
     /// SHA-256 of the semantic encoding of the first `count` items.
@@ -1139,6 +1113,26 @@ impl SelectedModelInput {
         self.try_shared_iter()
             .map(|value| value.expect("read selected history body"))
     }
+    /// Visit media occurrences in either direction without collecting historical ranks.
+    pub fn media_ranks(&self) -> impl DoubleEndedIterator<Item = usize> + Clone + '_ {
+        let root = self.0.root.as_deref();
+        (0..root.map_or(0, |node| node_metrics(node).media)).map(move |mut rank| {
+            let mut node = root.expect("nonempty media index");
+            let mut base = 0;
+            while let InputNodeKind::Branch { left, right } = &node.kind {
+                let count = node_metrics(left).media;
+                if rank < count {
+                    node = left;
+                } else {
+                    rank -= count;
+                    base += left.count;
+                    node = right;
+                }
+            }
+            base
+        })
+    }
+
     /// Original ranks that contain media, skipping immutable media-free subtrees.
     #[must_use]
     pub fn media_indices(&self) -> Vec<usize> {
@@ -1210,7 +1204,6 @@ impl SelectedModelInput {
             root: self.0.root.as_ref().map(|node| bind(node, scope)),
             history: self.0.history.clone(),
             semantic: None,
-            invalid_budget: false,
             origin: None,
             edits: imbl::Vector::new(),
         }
@@ -1390,7 +1383,6 @@ impl SelectedModelInput {
                     .and_then(|node| select_range(node, range.start, range.end)),
                 history: self.0.history.clone(),
                 semantic: None,
-                invalid_budget: false,
                 origin: None,
                 edits: imbl::Vector::new(),
             },
@@ -1495,7 +1487,6 @@ fn actual_mut(node: &mut Arc<InputNode>, index: usize) -> &mut ModelInputMessage
     let node = Arc::make_mut(node);
     node.metrics.take();
     node.digest.take();
-    node.budget.take();
     if matches!(node.kind, InputNodeKind::Leaf(_)) {
         if node.stored.is_some() {
             node.restore_mut();
@@ -1625,7 +1616,6 @@ impl<'a> Iterator for ModelManifestIterMut<'a> {
             let node = self.pending.pop()?;
             node.metrics.take();
             node.digest.take();
-            node.budget.take();
             node.frozen_count = 0;
             if node.stored.is_some() {
                 node.restore_mut();
@@ -1702,81 +1692,6 @@ impl<'a> IntoIterator for &'a SelectedModelInput {
     type IntoIter = ModelManifestIter<'a>;
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
-    }
-}
-
-struct BudgetCounter(usize);
-impl std::io::Write for BudgetCounter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_add(bytes.len())
-            .filter(|n| *n <= 8 * 1024 * 1024)
-            .ok_or_else(|| std::io::Error::other("frozen Derived input byte bound"))?;
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-fn derived_budget(value: &super::projected::DerivedModelMessage) -> Result<usize, ()> {
-    let mut bytes = BudgetCounter(0);
-    serde_json::to_writer(&mut bytes, value).map_err(|_| ())?;
-    Ok(bytes.0)
-}
-fn admit_change(
-    selected: &SelectedInputManifest,
-    message: &ModelInputMessage,
-    replaced: Option<usize>,
-) -> bool {
-    let added = match message {
-        ModelInputMessage::Derived(value) => match derived_budget(value) {
-            Ok(n) => n,
-            Err(()) => return false,
-        },
-        _ => 0,
-    };
-    let prior = match selected.root.as_ref().map(|n| node_budget(n)).transpose() {
-        Ok(n) => n.unwrap_or(0),
-        Err(()) => return false,
-    };
-    let removed = match replaced.and_then(|i| selected.get(i)) {
-        Some(FrozenModelInput::Derived(value)) => match derived_budget(value) {
-            Ok(n) => n,
-            Err(()) => return false,
-        },
-        _ => 0,
-    };
-    prior
-        .checked_sub(removed)
-        .and_then(|n| n.checked_add(added))
-        .is_some_and(|n| n <= 8 * 1024 * 1024)
-}
-fn node_budget(node: &InputNode) -> Result<usize, ()> {
-    *node.budget.get_or_init(|| match &node.kind {
-        InputNodeKind::Leaf(value) => match value.as_deref().ok_or(())? {
-            FrozenModelInput::Derived(value) => derived_budget(value),
-            FrozenModelInput::Original(_) | FrozenModelInput::RequestOnly(_) => Ok(0),
-        },
-        InputNodeKind::Branch { left, right } => {
-            let a = node_budget(left)?;
-            let b = node_budget(right)?;
-            a.checked_add(b)
-                .filter(|bytes| *bytes <= 8 * 1024 * 1024)
-                .ok_or(())
-        }
-    })
-}
-impl SelectedInputManifest {
-    pub fn validate_budget(&self) -> Result<(), String> {
-        if self.invalid_budget {
-            return Err("frozen input exceeds Derived byte budget".into());
-        }
-        if let Some(root) = &self.root {
-            node_budget(root)
-                .map_err(|()| "frozen input exceeds Derived byte budget".to_owned())?;
-        }
-        Ok(())
     }
 }
 

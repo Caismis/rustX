@@ -16,7 +16,11 @@ export function turnPageCount(page: ObservedTurnPage): number {
   return Number(total);
 }
 export const HISTORY_PAGE_MAX_BYTES = 8 * 1024 * 1024;
-/** Loaded reading history. Native requests, rather than the retained history, are bounded. */
+/** A resident window includes its descriptors, native bindings and recovery state. */
+function exceedsHistoryBudget(page: RuntimeClientTranscriptPage) {
+  return (page.entries?.length ?? 0) + (page.deferred_entries?.length ?? 0) > 512
+    || JSON.stringify(page).length > HISTORY_PAGE_MAX_BYTES;
+}
 export interface TranscriptCache {
   page: RuntimeClientTranscriptPage;
   epoch: number;
@@ -102,6 +106,10 @@ export function replaceTranscript(page: RuntimeClientTranscriptPage, previous?: 
   return { page, epoch: (previous?.epoch ?? 0) + 1, generation: (previous?.generation ?? 0) + 1 };
 }
 export function refreshTranscript(previous: TranscriptCache | undefined, page: RuntimeClientTranscriptPage): TranscriptCache {
+  const next = mergeLiveTranscript(previous, page);
+  return next.window || !exceedsHistoryBudget(next.page) ? next : replaceTranscript(page, previous);
+}
+function mergeLiveTranscript(previous: TranscriptCache | undefined, page: RuntimeClientTranscriptPage): TranscriptCache {
   if (!previous) return replaceTranscript(page);
   if (previous.window) return previous;
   const fresh = pageRows(page);
@@ -153,7 +161,7 @@ export function repairTranscript(cache: TranscriptCache, window: ConversationWin
 export const turnKey = attemptOwnerKey;
 export const turnAnchor = (id: Parameters<typeof attemptOwnerKey>[0]) => `turn:${turnKey(id)}`;
 interface TranscriptGap { after: bigint; before: bigint }
-export interface OlderTranscriptPage { before: string; page: RuntimeClientTranscriptPage }
+export interface OlderTranscriptPage { before: string; page: RuntimeClientTranscriptPage; window?: ConversationWindow }
 const olderCursor = (cache: TranscriptCache): string | null => cache.older === undefined ? cache.page.next_cursor ?? null : cache.older;
 const gapCursor = (gaps: TranscriptGap[] | undefined): string | null => gaps?.length ? String(gaps[0].before) : null;
 
@@ -172,7 +180,9 @@ export const transcriptCoverageComplete = (cache: TranscriptCache): boolean => !
 export const transcriptCoverageTarget = (cache: TranscriptCache): string | null => gapCursor(cache.gaps) ?? olderCursor(cache);
 
 export function prependTranscript(cache: TranscriptCache, page: RuntimeClientTranscriptPage): TranscriptCache {
-  return { ...cache, loading: false, error: undefined, page: { ...mergePages(page, cache.page), next_cursor: page.next_cursor } };
+  const merged = { ...mergePages(page, cache.page), next_cursor: page.next_cursor };
+  if (exceedsHistoryBudget(merged)) return replaceTranscript(page, cache);
+  return { ...cache, loading: false, error: undefined, page: merged };
 }
 
 /** Merge an older page chain into the cache live at commit time so the head
@@ -182,7 +192,7 @@ export function acceptOlderTranscriptPage(latest: TranscriptCache, fetchedPages:
   let merged = latest.page;
   let older = olderCursor(latest);
   let gaps = latest.gaps ?? [];
-  for (const { before, page } of fetchedPages) {
+  for (const { before, page, window } of fetchedPages) {
     const upper = BigInt(before);
     const next = page.next_cursor ?? null;
     if (gaps.length) {
@@ -192,6 +202,8 @@ export function acceptOlderTranscriptPage(latest: TranscriptCache, fetchedPages:
     }
     if (older !== null && upper >= BigInt(older) && (next === null || BigInt(next) < BigInt(older))) older = next;
     merged = mergePages(page, merged);
+    // Keep native cursors in both directions and discard all side references together.
+    if (window && exceedsHistoryBudget(merged)) return installTranscriptWindow(window, latest);
   }
   return { ...latest, gaps, older, loading: false, initialLoading: false, error: undefined,
     page: { ...merged, next_cursor: older ?? gapCursor(gaps) } };
@@ -212,6 +224,7 @@ export function extendTranscriptWindow(window: ConversationWindow, previous: Tra
   const existing = { ...previous.page, entries: (previous.page.entries ?? []).filter(entry => BigInt(entry.cursor) <= BigInt(window.cut.transcript)),
     deferred_entries: (previous.page.deferred_entries ?? []).filter(item => BigInt(item.offset) <= BigInt(window.cut.transcript)) };
   const page = { ...mergePages(existing, window.page), next_cursor: older ? window.page.next_cursor : previous.page.next_cursor };
+  if (exceedsHistoryBudget(page)) return installTranscriptWindow(window, previous);
   return { ...previous, page, loading: false, error: undefined, window: { ...window, page,
     newer_cursor: older ? previous.window?.newer_cursor ?? null : window.newer_cursor,
   } };

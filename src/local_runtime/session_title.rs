@@ -355,6 +355,7 @@ async fn generate(
             session_id: session_id.clone(),
             conversation_id: source.conversation_id.clone(),
         })),
+        summary_ranges: std::sync::Arc::default(),
         title_source: Some(binding),
     });
     let completed = match submitted {
@@ -523,8 +524,8 @@ fn title_request(text: &str, invocation: &crate::model::ResolvedModelInvocation)
                 kind: ProjectedUserKind::Message,
                 timestamp: None,
             },
-            sources: Vec::new(),
-            checkpoint_sources: Vec::new(),
+            sources: [].into(),
+            checkpoint_sources: [].into(),
             transformations: Vec::new(),
         })].into(),
         tools: Vec::new(),

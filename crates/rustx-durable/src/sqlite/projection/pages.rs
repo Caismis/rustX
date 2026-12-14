@@ -2,6 +2,7 @@
 //! revisions are consecutive chunks of the exact candidate fingerprint stream.
 //! No page is published independently of its activation transaction.
 
+mod compile;
 use std::io::{self, Read, Write};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -28,14 +29,14 @@ const CONTROL_BYTES: usize = 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Header {
+pub(super) struct Header {
     checkpoint_id: CheckpointId,
-    expected_head: Option<CheckpointId>,
-    read_cut: ResourceReadCut,
-    base_frontier: LedgerFrontier,
+    pub(super) expected_head: Option<CheckpointId>,
+    pub(super) read_cut: ResourceReadCut,
+    pub(super) base_frontier: LedgerFrontier,
     items: usize,
-    bytes: usize,
-    pages: usize,
+    pub(super) bytes: usize,
+    pub(super) pages: usize,
 }
 
 #[derive(Serialize)]
@@ -146,10 +147,10 @@ impl Write for PageWriter<'_, '_> {
 
 pub(super) struct Stored {
     document_id: i64,
-    header: Header,
+    pub(super) header: Header,
     pub(super) fingerprint: String,
     pub(super) occupancy: Option<ContextOccupancy>,
-    published: bool,
+    pub(super) published: bool,
 }
 
 pub(super) fn open(
@@ -257,6 +258,13 @@ impl Stored {
         &self,
         connection: &Connection,
     ) -> Result<T, ConversationStoreError> {
+        self.read_with(connection, |reader| serde_json::from_reader(reader))
+    }
+    fn read_with<T>(
+        &self,
+        connection: &Connection,
+        decode: impl FnOnce(io::BufReader<&mut PageReader<'_>>) -> serde_json::Result<T>,
+    ) -> Result<T, ConversationStoreError> {
         let mut reader = PageReader {
             connection,
             stored: self,
@@ -264,7 +272,7 @@ impl Stored {
             loaded: 0,
             hash: Sha256::new(),
         };
-        let value = serde_json::from_reader(io::BufReader::new(&mut reader))
+        let value = decode(io::BufReader::new(&mut reader))
             .map_err(|error| invalid(format!("invalid checkpoint pages: {error}")))?;
         if !self.published
             || reader.loaded != self.header.bytes
@@ -336,7 +344,7 @@ impl Stored {
 #[derive(Deserialize)]
 pub(super) struct Inspection<const N: usize> {
     checkpoint_id: CheckpointId,
-    expected_head: Option<CheckpointId>,
+    pub(super) expected_head: Option<CheckpointId>,
     pub(super) read_cut: ResourceReadCut,
     pub(super) base_frontier: LedgerFrontier,
     pub(super) items: Prefix<N>,

@@ -3,6 +3,8 @@
 //! A checkpoint decides all eligible history through its base Ledger frontier.
 //! Its occurrence coordinates are separate from physical canonical Tool calls,
 //! actual-request coordinates and provider wire correlation strings.
+mod items;
+pub use items::CheckpointItems;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -76,11 +78,39 @@ pub struct ProjectedCallSource {
     pub canonical_block: ContentBlockIndex,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CheckpointMessage {
     Original(CanonicalMessageRef),
     Derived(Box<DerivedModelMessage>),
+}
+
+// Checkpoint writers emit the discriminator first. Serde's internally tagged
+// decoder otherwise buffers the entire proof before entering DerivedModelMessage.
+impl<'de> Deserialize<'de> for CheckpointMessage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{self, value::MapAccessDeserializer};
+        struct Message;
+        impl<'de> de::Visitor<'de> for Message {
+            type Value = CheckpointMessage;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("tagged checkpoint message")
+            }
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                if map.next_key::<String>()?.as_deref() != Some("type") {
+                    return Err(de::Error::missing_field("type"));
+                }
+                let tag = map.next_value::<String>()?;
+                let fields = MapAccessDeserializer::new(map);
+                match tag.as_str() {
+                    "original" => Deserialize::deserialize(fields).map(CheckpointMessage::Original),
+                    "derived" => Deserialize::deserialize(fields).map(CheckpointMessage::Derived),
+                    _ => Err(de::Error::unknown_variant(&tag, &["original", "derived"])),
+                }
+            }
+        }
+        d.deserialize_map(Message)
+    }
 }
 
 /// Tool associations are algorithm-authored coordinates validated against typed source facts.
@@ -116,7 +146,7 @@ pub struct CheckpointCandidate {
     pub expected_head: Option<CheckpointId>,
     pub read_cut: ResourceReadCut,
     pub base_frontier: LedgerFrontier,
-    pub items: Vec<CheckpointItem>,
+    pub items: CheckpointItems,
     /// Authenticated continuous-prefix coverage, only for native Summary projections.
     pub prefix_coverage: Option<super::coverage::PrefixCoverage>,
     /// Trusted cumulative file facts, validated from canonical sources and earlier checkpoints.
@@ -224,11 +254,57 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
     candidate: &CheckpointCandidate,
     mut resolve: impl FnMut(&CanonicalMessageRef, bool) -> Result<CanonicalDependency, E>,
 ) -> Result<CompiledCheckpoint, E> {
-    candidate.validate_budget()?;
-    let scope = &candidate.read_cut.conversation_id;
-    let mut messages = SelectedInputManifest::from_messages(scope, std::iter::empty()).messages();
-    let mut call_owners = BTreeMap::new();
-    for (index, item) in candidate.items.iter().enumerate() {
+    let mut compiler = CheckpointCompiler::new(candidate, None)?;
+    for item in candidate.items.iter() {
+        compiler.push(item?.as_ref(), &mut resolve)?;
+    }
+    Ok(compiler.finish()?)
+}
+
+/// Compiles each occurrence into the selected manifest, retaining only explicit
+/// tool coordinates for the cross-message checks at the end of the stream.
+pub struct CheckpointCompiler<'a> {
+    candidate: &'a CheckpointCandidate,
+    fingerprint: std::cell::OnceCell<String>,
+    messages: SelectedModelInput,
+    call_owners: BTreeMap<(usize, CheckpointBlockIndex), ToolId>,
+    call_sources: BTreeMap<usize, Vec<ProjectedCallSource>>,
+    results: BTreeMap<usize, CheckpointCallCoordinate>,
+}
+
+impl<'a> CheckpointCompiler<'a> {
+    /// # Errors
+    /// Rejects a malformed checkpoint cut or coverage proof.
+    pub fn new(
+        candidate: &'a CheckpointCandidate,
+        fingerprint: Option<String>,
+    ) -> Result<Self, CheckpointError> {
+        candidate.validate_budget()?;
+        Ok(Self {
+            candidate,
+            fingerprint: fingerprint
+                .map_or_else(std::cell::OnceCell::new, std::cell::OnceCell::from),
+            messages: SelectedInputManifest::from_messages(
+                &candidate.read_cut.conversation_id,
+                std::iter::empty(),
+            )
+            .messages(),
+            call_owners: BTreeMap::new(),
+            call_sources: BTreeMap::new(),
+            results: BTreeMap::new(),
+        })
+    }
+
+    /// # Errors
+    /// Rejects unresolved or inconsistent canonical dependencies.
+    pub fn push<E: From<CheckpointError>>(
+        &mut self,
+        item: &CheckpointItem,
+        mut resolve: impl FnMut(&CanonicalMessageRef, bool) -> Result<CanonicalDependency, E>,
+    ) -> Result<(), E> {
+        let candidate = self.candidate;
+        let index = self.messages.len();
+        let scope = &candidate.read_cut.conversation_id;
         let message = match &item.message {
             CheckpointMessage::Original(reference) => {
                 ModelInputMessage::Canonical(original(candidate, reference, &mut resolve)?)
@@ -240,32 +316,21 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
                     )
                     .into());
                 }
-                if derived.checkpoint_sources.iter().any(|source| {
-                    source.conversation_id != candidate.read_cut.conversation_id
+                for source in derived.checkpoint_sources.try_iter() {
+                    let source = source.map_err(|e| CheckpointError::Invalid(e.to_string()))?;
+                    if source.conversation_id != candidate.read_cut.conversation_id
                         || source.checkpoint_id == candidate.checkpoint_id
-                }) {
-                    return Err(CheckpointError::from(
-                        "foreign or self-referential checkpoint provenance",
-                    )
-                    .into());
+                    {
+                        return Err(CheckpointError::from(
+                            "foreign or self-referential checkpoint provenance",
+                        )
+                        .into());
+                    }
                 }
-                if let ProjectedMessage::User {
-                    kind: crate::model::projected::ProjectedUserKind::CompactionContext,
-                    source,
-                    ..
-                } = &derived.message
-                    && (*source != crate::message::types::UserSource::Runtime
-                        || !derived
-                            .transformations
-                            .contains(&crate::model::projected::SemanticTransformation::Summary))
-                {
-                    return Err(CheckpointError::from(
-                        "compaction context requires Runtime origin and Summary provenance",
-                    )
-                    .into());
-                }
+                let summary = is_compaction_summary(derived)?;
                 let mut replay = NativeReplay::new(&derived.message);
-                for source in &derived.sources {
+                for source in derived.sources.try_iter() {
+                    let source = &source.map_err(|e| CheckpointError::Invalid(e.to_string()))?;
                     if let Some(replay) = &mut replay {
                         replay.observe(&original(candidate, source, &mut resolve)?);
                     } else {
@@ -277,7 +342,25 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
                 if let Some(replay) = replay {
                     replay.validate()?;
                 }
-                ModelInputMessage::Derived(derived.as_ref().clone())
+                let selected = if summary {
+                    DerivedModelMessage {
+                        message: derived.message.clone(),
+                        transformations: derived.transformations.clone(),
+                        sources: [].into(),
+                        checkpoint_sources: [crate::model::projected::CheckpointSourceRef {
+                            conversation_id: scope.clone(),
+                            checkpoint_id: candidate.checkpoint_id.clone(),
+                            content_digest: self
+                                .fingerprint
+                                .get_or_init(|| candidate.fingerprint())
+                                .clone(),
+                        }]
+                        .into(),
+                    }
+                } else {
+                    derived.as_ref().clone()
+                };
+                ModelInputMessage::Derived(selected)
             }
         };
         for source in &item.call_sources {
@@ -294,16 +377,58 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
                 )
                 .into());
             };
-            call_owners.insert((index, source.block), native.tool_id.clone());
+            self.call_owners
+                .insert((index, source.block), native.tool_id.clone());
         }
-        messages
+        if !item.call_sources.is_empty() {
+            self.call_sources.insert(index, item.call_sources.clone());
+        }
+        if let Some(target) = &item.result_call {
+            self.results.insert(index, target.clone());
+        }
+        self.messages
             .0
             .append_history(scope, std::sync::Arc::new(message))
             .map_err(|_| CheckpointError::Capacity("cannot store compiled checkpoint body"))?;
+        Ok(())
     }
-    let calls = collect_calls(candidate, &messages, &call_owners).map_err(CheckpointError::from)?;
-    let tools = pair_results(candidate, &messages, &calls).map_err(CheckpointError::from)?;
-    Ok(CompiledCheckpoint { messages, tools })
+
+    /// # Errors
+    /// Rejects ambiguous calls, orphan results and incomplete batches.
+    pub fn finish(self) -> Result<CompiledCheckpoint, CheckpointError> {
+        let calls = collect_calls(
+            self.candidate,
+            &self.messages,
+            &self.call_owners,
+            &self.call_sources,
+        )?;
+        let tools = pair_results(self.candidate, &self.messages, &calls, &self.results)?;
+        Ok(CompiledCheckpoint {
+            messages: self.messages,
+            tools,
+        })
+    }
+}
+
+fn is_compaction_summary(derived: &DerivedModelMessage) -> Result<bool, CheckpointError> {
+    let ProjectedMessage::User {
+        kind: crate::model::projected::ProjectedUserKind::CompactionContext,
+        source,
+        ..
+    } = &derived.message
+    else {
+        return Ok(false);
+    };
+    if *source != crate::message::types::UserSource::Runtime
+        || !derived
+            .transformations
+            .contains(&crate::model::projected::SemanticTransformation::Summary)
+    {
+        return Err(CheckpointError::from(
+            "compaction context requires Runtime origin and Summary provenance",
+        ));
+    }
+    Ok(true)
 }
 
 fn original<E: From<CheckpointError>>(
@@ -354,6 +479,7 @@ fn collect_calls(
     candidate: &CheckpointCandidate,
     messages: &SelectedModelInput,
     call_owners: &BTreeMap<(usize, CheckpointBlockIndex), ToolId>,
+    sources: &BTreeMap<usize, Vec<ProjectedCallSource>>,
 ) -> Result<BTreeMap<CheckpointCallCoordinate, Call>, String> {
     let mut calls = BTreeMap::new();
     if !messages.has_tool_relationships() && call_owners.is_empty() {
@@ -362,9 +488,9 @@ fn collect_calls(
     for (index, message) in messages.try_shared_iter().enumerate() {
         let message = message.map_err(|e| e.to_string())?;
         let message = message.as_ref();
-        let item = &candidate.items[index];
+        let call_sources = sources.get(&index).map_or(&[][..], Vec::as_slice);
         let ModelMessageView::Assistant(content) = message.view() else {
-            if !item.call_sources.is_empty() {
+            if !call_sources.is_empty() {
                 return Err("call source belongs to a non-Assistant item".into());
             }
             continue;
@@ -382,7 +508,7 @@ fn collect_calls(
                 CheckpointBlockIndex(u32::try_from(block).map_err(|_| "projected block overflow")?);
             let source = match message {
                 ModelInputMessage::Canonical(MessageBlock::Assistant(assistant)) => {
-                    if !item.call_sources.is_empty() {
+                    if !call_sources.is_empty() {
                         return Err("Original call has rewritten block coordinates".into());
                     }
                     ToolCallOccurrenceRef::new(
@@ -391,8 +517,7 @@ fn collect_calls(
                     )
                 }
                 ModelInputMessage::Derived(derived) => {
-                    let sources = item
-                        .call_sources
+                    let sources = call_sources
                         .iter()
                         .filter(|source| source.block == block)
                         .collect::<Vec<_>>();
@@ -400,7 +525,11 @@ fn collect_calls(
                         return Err("Derived call needs one explicit canonical block source".into());
                     }
                     let source = sources[0];
-                    if !derived.sources.contains(&source.assistant) {
+                    if !derived
+                        .sources
+                        .contains(&source.assistant)
+                        .map_err(|e| e.to_string())?
+                    {
                         return Err("Derived call source is absent from scoped provenance".into());
                     }
                     if call_owners.get(&(index, block)) != Some(&call.tool_id) {
@@ -426,7 +555,7 @@ fn collect_calls(
                 },
             );
         }
-        if !item.call_sources.is_empty() && used_sources.len() != item.call_sources.len() {
+        if !call_sources.is_empty() && used_sources.len() != call_sources.len() {
             return Err("unused or duplicate Derived call source".into());
         }
     }
@@ -437,22 +566,18 @@ fn pair_results(
     candidate: &CheckpointCandidate,
     messages: &SelectedModelInput,
     calls: &BTreeMap<CheckpointCallCoordinate, Call>,
+    results: &BTreeMap<usize, CheckpointCallCoordinate>,
 ) -> Result<Vec<CompiledToolAssociation>, String> {
     let mut paired = BTreeSet::new();
     let mut tools = Vec::new();
     let mut pending = BTreeSet::new();
-    if !messages.has_tool_relationships()
-        && candidate
-            .items
-            .iter()
-            .all(|item| item.result_call.is_none())
-    {
+    if !messages.has_tool_relationships() && results.is_empty() {
         return Ok(tools);
     }
     for (index, message) in messages.try_shared_iter().enumerate() {
         let message = message.map_err(|e| e.to_string())?;
         let message = message.as_ref();
-        let item = &candidate.items[index];
+        let result_call = results.get(&index);
         let here = occurrence(candidate, index)?;
         if let ModelMessageView::Tool(wire_id, _) = message.view() {
             let tool_id = match message {
@@ -463,7 +588,7 @@ fn pair_results(
                 }) => tool_id,
                 _ => unreachable!("Tool view has typed Tool body"),
             };
-            let coordinate = if let Some(target) = &item.result_call {
+            let coordinate = if let Some(target) = result_call {
                 target.clone()
             } else {
                 let ModelInputMessage::Canonical(MessageBlock::Tool(tool)) = message else {
@@ -507,7 +632,7 @@ fn pair_results(
                 wire_id: call.wire_id.clone(),
             });
         } else {
-            if item.result_call.is_some() {
+            if result_call.is_some() {
                 return Err("result coordinate belongs to a non-Tool item".into());
             }
             if !pending.is_empty() {
@@ -644,7 +769,7 @@ mod tests {
                 transcript: crate::durable::canonical::TranscriptCursor::new(100),
             },
             base_frontier: LedgerFrontier(100),
-            items,
+            items: items.try_into().unwrap(),
             prefix_coverage: None,
             summary_metadata: None,
             summary_generation: None,
@@ -657,12 +782,54 @@ mod tests {
             result_call: None,
         }
     }
+    #[test]
+    fn checkpoint_suffix_is_streamed_through_reopen_and_atomic_remapping() {
+        for count in [40, 1025, 8194] {
+            let mut stream = CheckpointItems::default();
+            for index in 0..count {
+                stream
+                    .push(canonical_item(&assistant(&index.to_string())))
+                    .unwrap();
+            }
+            let bytes = serde_json::to_vec(&stream).unwrap();
+            let mut reopened: CheckpointItems = serde_json::from_slice(&bytes).unwrap();
+            for items in [&stream, &reopened] {
+                assert_eq!(
+                    items
+                        .iter()
+                        .filter(|item| matches!(item, Ok(std::borrow::Cow::Borrowed(_))))
+                        .count(),
+                    8
+                );
+                assert_eq!(
+                    items.iter().last().unwrap().unwrap().as_ref(),
+                    &canonical_item(&assistant(&(count - 1).to_string()))
+                );
+            }
+            let mut seen = 0;
+            let result = reopened.remap(
+                |item| {
+                    seen += 1;
+                    if seen == count {
+                        return Err("late failure");
+                    }
+                    *item = canonical_item(&assistant("changed"));
+                    Ok(())
+                },
+                |_| "io failure",
+            );
+            assert_eq!(result, Err("late failure"));
+            assert_eq!(reopened, stream);
+            assert_eq!(serde_json::to_vec(&reopened).unwrap(), bytes);
+        }
+    }
+
     fn derived_item(message: &MessageBlock) -> CheckpointItem {
         CheckpointItem {
             message: CheckpointMessage::Derived(Box::new(DerivedModelMessage {
                 message: ProjectedMessage::from(message),
-                sources: vec![CanonicalMessageRef::of(&conversation(), message)],
-                checkpoint_sources: Vec::new(),
+                sources: [CanonicalMessageRef::of(&conversation(), message)].into(),
+                checkpoint_sources: [].into(),
                 transformations: vec![SemanticTransformation::Summary],
             })),
             call_sources: Vec::new(),
@@ -935,16 +1102,18 @@ mod tests {
                 timestamp: None,
             });
             let mut borrowed = candidate(vec![canonical_item(&source), derived_item(&source)]);
-            let CheckpointMessage::Derived(body) = &mut borrowed.items[1].message else {
-                unreachable!()
-            };
-            body.sources = vec![CanonicalMessageRef::of(&conversation(), &unrelated)];
+            borrowed.items.edit_fixture(|items| {
+                let CheckpointMessage::Derived(body) = &mut items[1].message else {
+                    unreachable!()
+                };
+                body.sources = vec![CanonicalMessageRef::of(&conversation(), &unrelated)].into();
+            });
             assert!(
                 compile(&borrowed, &[source.clone(), unrelated])
                     .unwrap_err()
                     .contains("native reasoning")
             );
-            let CheckpointMessage::Derived(body) = &mut p.items[0].message else {
+            let CheckpointMessage::Derived(body) = &mut p.items.first_mut().unwrap().message else {
                 unreachable!()
             };
             let ProjectedMessage::Assistant { content } = &mut body.message else {
@@ -962,6 +1131,67 @@ mod tests {
         }
     }
     #[test]
+    fn summary_freezes_the_verified_checkpoint_instead_of_copying_its_proof() {
+        let user = MessageBlock::User(UserMessageBlock {
+            id: MessageId::new("source"),
+            content: vec![],
+            source: UserSource::Human,
+            kind: InboundKind::Message,
+            timestamp: None,
+        });
+        let mut item = derived_item(&user);
+        let CheckpointMessage::Derived(body) = &mut item.message else {
+            unreachable!()
+        };
+        body.message = ProjectedMessage::User {
+            source: UserSource::Runtime,
+            kind: crate::model::projected::ProjectedUserKind::CompactionContext,
+            content: vec![UserContentBlock::Text(TextBlock {
+                text: "short".into(),
+            })],
+            timestamp: None,
+        };
+        let original = body.sources.single().unwrap().clone();
+        body.sources = std::iter::repeat_n(original, 50_000).collect();
+        let mut checkpoint = candidate(vec![item]);
+        let (bytes, digest) = checkpoint.encoded_identity();
+        assert!(bytes > 8 * 1024 * 1024);
+        let compiled = compile(&checkpoint, std::slice::from_ref(&user)).unwrap();
+        let manifest = compiled.messages.into_manifest();
+        assert!(serde_json::to_vec(&manifest).unwrap().len() < 1024);
+        let Some(crate::model::projected::FrozenModelInput::Derived(summary)) = manifest.get(0)
+        else {
+            unreachable!()
+        };
+        assert!(summary.sources.is_empty());
+        assert_eq!(summary.checkpoint_sources.len(), 1);
+        assert_eq!(
+            summary.checkpoint_sources.single().unwrap().checkpoint_id,
+            checkpoint.checkpoint_id
+        );
+        assert_eq!(
+            summary.checkpoint_sources.single().unwrap().content_digest,
+            digest
+        );
+        let CheckpointMessage::Derived(body) = &mut checkpoint.items.first_mut().unwrap().message
+        else {
+            unreachable!()
+        };
+        body.sources = body
+            .sources
+            .iter()
+            .enumerate()
+            .map(|(i, mut source)| {
+                if i == 49_999 {
+                    source.content_digest.clear();
+                }
+                source
+            })
+            .collect();
+        assert!(compile(&checkpoint, &[user]).is_err());
+    }
+
+    #[test]
     fn historical_derived_requires_a_real_source_even_with_summary_label() {
         let user = MessageBlock::User(UserMessageBlock {
             id: MessageId::new("u"),
@@ -976,7 +1206,7 @@ mod tests {
                 let CheckpointMessage::Derived(body) = &mut item.message else {
                     unreachable!()
                 };
-                body.sources.clear();
+                body.sources.fixture_mut().clear();
                 if !label {
                     body.transformations.clear();
                 }
@@ -999,25 +1229,31 @@ mod tests {
         let canonical = candidate(vec![derived_item(&user)]);
         assert!(compile(&canonical, std::slice::from_ref(&user)).is_ok());
         let mut parent_only = canonical;
-        let CheckpointMessage::Derived(body) = &mut parent_only.items[0].message else {
+        let CheckpointMessage::Derived(body) = &mut parent_only.items.first_mut().unwrap().message
+        else {
             unreachable!()
         };
-        body.sources.clear();
-        body.checkpoint_sources.push(CheckpointSourceRef {
-            conversation_id: conversation(),
-            checkpoint_id: CheckpointId::new("parent"),
-            content_digest: "checked by durable owner".into(),
-        });
+        body.sources.fixture_mut().clear();
+        body.checkpoint_sources
+            .fixture_mut()
+            .push(CheckpointSourceRef {
+                conversation_id: conversation(),
+                checkpoint_id: CheckpointId::new("parent"),
+                content_digest: "checked by durable owner".into(),
+            });
         assert!(compile(&parent_only, &[]).is_ok());
         for foreign in [true, false] {
             let mut invalid = parent_only.clone();
-            let CheckpointMessage::Derived(body) = &mut invalid.items[0].message else {
+            let CheckpointMessage::Derived(body) = &mut invalid.items.first_mut().unwrap().message
+            else {
                 unreachable!()
             };
             if foreign {
-                body.checkpoint_sources[0].conversation_id = ConversationId::generate();
+                body.checkpoint_sources.fixture_mut()[0].conversation_id =
+                    ConversationId::generate();
             } else {
-                body.checkpoint_sources[0].checkpoint_id = invalid.checkpoint_id.clone();
+                body.checkpoint_sources.fixture_mut()[0].checkpoint_id =
+                    invalid.checkpoint_id.clone();
             }
             assert!(
                 compile(&invalid, &[])

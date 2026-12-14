@@ -39,6 +39,71 @@ pub(super) fn registration(policy: ToolInvocationPolicy) -> NativeToolRegistrati
     NativeToolRegistration::new(definition(policy), std::sync::Arc::new(WriteTool))
 }
 
+pub(super) struct StagedWrite {
+    pub reader: Box<dyn std::io::Read + Send>,
+    pub len: u64,
+    pub review: Option<String>,
+}
+
+pub(super) async fn stage(
+    content: crate::tools::text_input::TextInput<&str>,
+    artifacts: &crate::tools::ArtifactStore,
+    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+) -> std::io::Result<StagedWrite> {
+    use crate::runtime::permission::review::LARGE_ARGUMENTS_BUDGET;
+    use crate::tools::text_input::TextInput;
+    use std::io::{Cursor, Read, Seek};
+    use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+    match content {
+        TextInput::Inline(text) => {
+            let len = text.len() as u64;
+            if text.len() <= LARGE_ARGUMENTS_BUDGET {
+                return Ok(StagedWrite {
+                    reader: Box::new(Cursor::new(text.to_owned())),
+                    len,
+                    review: None,
+                });
+            }
+            let mut file = tokio::fs::File::from_std(tempfile::tempfile()?);
+            for chunk in text.as_bytes().chunks(LARGE_ARGUMENTS_BUDGET) {
+                if cancellation.is_cancelled() {
+                    return Err(std::io::Error::other("write cancelled"));
+                }
+                file.write_all(chunk).await?;
+            }
+            file.rewind().await?;
+            Ok(StagedWrite {
+                reader: Box::new(file.into_std().await),
+                len,
+                review: None,
+            })
+        }
+        TextInput::Reference(source) => {
+            let store = artifacts.clone();
+            let cancellation = cancellation.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut file = tempfile::tempfile()?;
+                source.copy_verified(&store, &mut file, || cancellation.is_cancelled())?;
+                let review = if source.bytes <= LARGE_ARGUMENTS_BUDGET as u64 {
+                    file.rewind()?;
+                    let mut text = String::new();
+                    file.read_to_string(&mut text)?;
+                    Some(text)
+                } else {
+                    None
+                };
+                file.rewind()?;
+                Ok(StagedWrite {
+                    reader: Box::new(file),
+                    len: source.bytes,
+                    review,
+                })
+            })
+            .await?
+        }
+    }
+}
+
 /// The native Write executor.
 pub struct WriteTool;
 

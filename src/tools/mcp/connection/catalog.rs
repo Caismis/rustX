@@ -1,7 +1,7 @@
 //! Live catalog validation belongs to one stable, conversation-owned connection.
 
 use super::{McpConnection, McpConnectionGeneration};
-use crate::tools::mcp::catalog_store::{CatalogPublication, McpCatalogSnapshot};
+use crate::tools::mcp::catalog_store::{CatalogPublication, ManagementCatalog};
 use crate::tools::mcp::{CanonicalMcpTool, McpDiscoveryOutcome, McpError};
 use std::sync::{Arc, Mutex};
 
@@ -23,7 +23,7 @@ pub(super) struct ConnectionCatalog {
 struct CatalogOutcome {
     generation: u64,
     epoch: u64,
-    tools: Result<Arc<McpDiscoveryOutcome>, String>,
+    tools: Result<ManagementCatalog, String>,
 }
 
 /// One full catalog and the exact transport authority that produced it.
@@ -31,7 +31,7 @@ struct CatalogOutcome {
 pub(super) struct DiscoveredCatalog {
     transport: Arc<McpConnectionGeneration>,
     epoch: u64,
-    tools: Arc<McpDiscoveryOutcome>,
+    tools: ManagementCatalog,
 }
 
 impl McpConnection {
@@ -48,7 +48,10 @@ impl McpConnection {
         let outcome = completed.as_ref()?;
         let current_epoch = self.catalog_epoch();
         match &outcome.tools {
-            Ok(tools) if current_epoch == outcome.epoch => Some((outcome.epoch, Ok(tools.clone()))),
+            Ok(tools) if current_epoch == outcome.epoch => Some((
+                outcome.epoch,
+                tools.discovery().map_err(|error| error.to_string()),
+            )),
             Ok(_) => Some((
                 current_epoch,
                 Err("MCP tool catalog changed after discovery".into()),
@@ -65,7 +68,7 @@ impl McpConnection {
     pub(crate) async fn discover_catalog(&self) -> Result<Vec<CanonicalMcpTool>, McpError> {
         self.discover_catalog_owned(None)
             .await
-            .map(|catalog| catalog.tools.tools.clone())
+            .and_then(|catalog| Ok(catalog.tools.discovery()?.tools.clone()))
     }
 
     pub(crate) async fn discover_programmatic(
@@ -74,7 +77,7 @@ impl McpConnection {
     ) -> Result<Arc<McpDiscoveryOutcome>, McpError> {
         self.discover_owned(Some(cancellation), true)
             .await
-            .map(|catalog| catalog.tools)
+            .and_then(|catalog| catalog.tools.discovery())
     }
 
     /// Initial preparation already owns an acquired transport. Discovery may
@@ -94,7 +97,7 @@ impl McpConnection {
         let _discovery = self.catalog.discovery.lock().await;
         self.discover_transport_catalog(transport, None, false)
             .await
-            .map(|catalog| catalog.tools)
+            .and_then(|catalog| catalog.tools.discovery())
     }
 
     #[cfg(all(test, feature = "mcp-fixture"))]
@@ -216,7 +219,7 @@ impl McpConnection {
                     "MCP tool catalog changed during discovery".into(),
                 ));
             }
-            Ok(Arc::new(tools))
+            Ok(tools)
         });
         // A caller deadline can fire just before the lifecycle signals its
         // cancellation. Neither event is a terminal failure of the peer.
@@ -230,7 +233,7 @@ impl McpConnection {
             })
         };
         if let (Some(ticket), Ok(catalog)) = (observation, &result) {
-            ticket.publish(McpCatalogSnapshot::new(catalog.clone()), stopped);
+            ticket.publish_management(catalog.clone(), stopped);
         }
         if !stopped() {
             *self.catalog.completed.lock().expect("MCP catalog lock") = Some(CatalogOutcome {
@@ -255,8 +258,15 @@ impl McpConnection {
         &self,
         transport: &McpConnectionGeneration,
         context: Option<&dyn crate::tools::mcp::invocation::McpProtocolContext>,
-    ) -> Result<McpDiscoveryOutcome, McpError> {
-        let tools = match (context, &self.reconnect) {
+    ) -> Result<ManagementCatalog, McpError> {
+        let discover = || async {
+            transport
+                .runtime()
+                .management_catalog(false)
+                .await
+                .map(|catalog| catalog.expect("full scan"))
+        };
+        match (context, &self.reconnect) {
             (Some(context), _) => {
                 transport
                     .runtime()
@@ -266,16 +276,10 @@ impl McpConnection {
             (None, Some(authority)) => tokio::select! {
                 biased;
                 () = authority.cancellation.cancelled() => Err(McpError::Discovery("MCP discovery cancelled".into())),
-                result = transport.runtime().list_tools() => result,
+                result = discover() => result,
             },
-            (None, None) => transport.runtime().list_tools().await,
-        }?;
-        Ok(McpDiscoveryOutcome {
-            instructions: transport.runtime().instructions.clone(),
-            capabilities: transport.runtime().negotiated_capabilities(),
-            server: transport.runtime().server_display.clone(),
-            tools,
-        })
+            (None, None) => discover().await,
+        }
     }
 
     /// Checks the capability negotiated by the live transport. A Resource
@@ -321,15 +325,7 @@ impl McpConnection {
                 "MCP transport became unavailable after catalog discovery: {reason}"
             )));
         }
-        let validated = transport.runtime().change_epoch() == epoch
-            && tools
-                .tools
-                .binary_search_by(|tool| tool.name.cmp(&expected.name))
-                .is_ok_and(|index| {
-                    let tool = &tools.tools[index];
-                    tool.input_schema == expected.input_schema
-                        && tool.output_schema == expected.output_schema
-                });
+        let validated = transport.runtime().change_epoch() == epoch && tools.validates(expected)?;
         if !validated {
             // The newly discovered catalog remains valid for native publication.
             // A mismatch revokes this frozen invocation, not the live observation.

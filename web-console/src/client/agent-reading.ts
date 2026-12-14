@@ -188,16 +188,23 @@ export class AgentReading {
         const window = result.window;
         if (window.cut.conversation_id !== this.conversationId || 'cut' in pageAt && pageAt.cut && !sameReadCut(window.cut, pageAt.cut)) throw new Error('Invalid native child history cut.');
         if (pageAt.type === 'older' && window.page.next_cursor != null && BigInt(window.page.next_cursor) >= BigInt(pageAt.before)) throw new Error('Invalid native child history page.');
-        added.push(...window.page.entries ?? []);
+        const previous = next;
         if (pageAt.type === 'older' && !history.window) {
           validateTranscriptPage(window.page);
-          const fetched = { before: pageAt.before, page: window.page };
+          const fetched = { before: pageAt.before, page: window.page, window };
           fetchedPages.push(fetched);
           next = acceptOlderTranscriptPage(next, [fetched]);
         } else {
           next = extendTranscriptWindow(window, next, at.type === 'older');
         }
-        if (pageAt.type !== 'older') break;
+        // Publish the pages already read before sliding past them on the next click.
+        if (next.epoch !== history.epoch && added.length) {
+          if (fetchedPages.length) fetchedPages.pop();
+          next = previous;
+          break;
+        }
+        added.push(...window.page.entries ?? []);
+        if (pageAt.type !== 'older' || next.epoch !== history.epoch || fetchedPages.length >= 16) break;
         if (transcriptWindowReady(initial ? next.page.entries ?? [] : added) && (!initial || transcriptCoverageComplete(next))) break;
         const target = initial ? transcriptCoverageTarget(next) : next.page.next_cursor;
         if (target == null || target === pageAt.before) break;

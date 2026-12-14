@@ -647,7 +647,7 @@ async fn admit_replacement_session(peer: &mut Peer, runtime: &Path, workspace: &
             },
             input_references: None,
             submission: false,
-            dynamic_tools: Vec::new(),
+            dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
         })
         .await
     else {
@@ -760,7 +760,13 @@ async fn upload_result(
     let mut host_request_bytes = upload(
         peer,
         "begin",
-        json!({"candidate": candidate, "success": true, "items": items}),
+        json!({"candidate": candidate, "success": true, "count": 1, "total": body.len().to_string()}),
+    )
+    .await;
+    host_request_bytes += upload(
+        peer,
+        "descriptors",
+        json!({"candidate": candidate, "offset": 0, "items": items}),
     )
     .await;
     let mut offset = 0;
@@ -790,14 +796,14 @@ async fn upload_result(
         peer,
         "end",
         json!({
-            "candidate": candidate, "success": true, "items": items,
+            "candidate": candidate, "success": true, "count": 1,
             "total": offset.to_string(), "digest": format!("{digest:x}"),
         }),
     )
     .await;
     (
         body.len(),
-        body.len().div_ceil(MAX_CHUNK_BYTES) + 2,
+        body.len().div_ceil(MAX_CHUNK_BYTES) + 3,
         host_request_bytes,
     )
 }
@@ -825,7 +831,7 @@ async fn create_host_session(
     } = peer
         .rpc(Method::SessionCreate {
             input_references: None,
-            dynamic_tools: dynamic_tools.to_vec(),
+            dynamic_tools: dynamic_tools.to_vec().into(),
             submission: false,
             settings: SessionPersistentState {
                 session_config: None,

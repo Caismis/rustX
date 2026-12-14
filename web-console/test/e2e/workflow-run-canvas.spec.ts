@@ -2,6 +2,37 @@ import { expect, test, type Locator } from '@playwright/test';
 
 const origin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;
 
+test('canvas search pages through 65 matches and locates the keyboard selection', async ({ page }) => {
+  await page.goto(`${origin}/test/fixtures/workflow-run-canvas.html?authoring=1&search=1`);
+  const canvas = page.locator('#author-editor').getByRole('region', { name: 'Workflow canvas' });
+  await canvas.press('Control+f');
+  const dialog = canvas.getByRole('dialog', { name: 'Find a node…' });
+  const input = dialog.getByRole('textbox');
+  await input.fill('MATCH_');
+  const count = dialog.getByRole('status');
+  await expect(count).toHaveText('1–64 of 65');
+  const next = dialog.getByRole('button', { name: 'Next page' });
+  await next.press('Enter');
+  await expect(count).toHaveText('65–65 of 65');
+  await expect(next).toBeDisabled();
+  await input.fill('match_01');
+  await expect(count).toHaveText('1–1 of 1');
+  await input.fill('match_');
+  await next.press('Enter');
+  await dialog.getByRole('button', { name: 'Previous page' }).press('Enter');
+  await expect(count).toHaveText('1–64 of 65');
+  await next.press('Enter');
+  await expect(dialog.getByRole('button', { name: /match_65/ })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeHidden();
+  await expect(canvas.locator('.react-flow__node.selected').filter({ hasText: 'match_65' })).toBeInViewport();
+  await canvas.press('Delete');
+  await canvas.press('Control+f');
+  await input.fill('match_');
+  await expect(count).toHaveText('1–64 of 64');
+  await expect(next).toBeDisabled();
+});
+
 async function zoomInAndSettle(dialog: Locator) {
   const canvas = dialog.getByRole('region', { name: 'Workflow canvas', exact: true });
   await expect(canvas).toHaveAttribute('aria-busy', 'false');

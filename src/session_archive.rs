@@ -323,7 +323,7 @@ impl SessionArchiveCut {
                 )
                 .map_err(error)?;
                 conversation.each(authority, through, cancel, |record| {
-                    serde_json::to_writer(&mut zip, &record.value()).map_err(error)?;
+                    serde_json::to_writer(&mut zip, &record.value()?).map_err(error)?;
                     zip.write_all(b"\n")
                 })?;
             }
@@ -441,13 +441,13 @@ impl Record {
             }
         })
     }
-    fn value(&self) -> Value {
-        match self {
+    fn value(&self) -> io::Result<Value> {
+        Ok(match self {
             Self::Messages(v) => projection::message(v),
             Self::Surface(v) => json!(v),
             Self::Requests(v) => projection::request(v),
-            Self::Projection(v) => projection::checkpoint(v),
-        }
+            Self::Projection(v) => projection::checkpoint(v)?,
+        })
     }
 }
 fn collect_record_artifacts(
@@ -473,7 +473,8 @@ fn collect_record_artifacts(
         }
         Record::Messages(MessageBlock::Tool(t)) => collect_tool(&t.result, refs)?,
         Record::Projection(checkpoint) => {
-            for item in &checkpoint.candidate.items {
+            for item in checkpoint.candidate.items.iter() {
+                let item = item.map_err(error)?;
                 if let crate::context::checkpoint::CheckpointMessage::Derived(derived) =
                     &item.message
                 {
@@ -685,7 +686,7 @@ mod tests {
             &serde_json::to_string(&message).unwrap(),
         )
         .unwrap();
-        let encoded = record.value().to_string();
+        let encoded = record.value().unwrap().to_string();
         assert!(encoded.contains("authored Authorization: Bearer sk-literal"));
         assert!(!encoded.contains("PROVIDER_PRIVATE_SECRET"));
     }

@@ -24,7 +24,10 @@ export interface PreviewContentSnapshot {
   page?: PreviewTextPage; error?: unknown; failedOffset?: number; loadedLines: number;
 }
 type Intent = { kind: 'read'; offset: number } | { kind: 'validate' };
-const TEXT_PREFIX_BYTES = 64 * 1024 * 1024;
+function windowStart(line: number) {
+  const size = FILE_PREVIEW_LIMITS.pageLines;
+  return Math.floor((Math.max(1, line) - 1) / size) * size + 1;
+}
 const INACTIVE_BYTES = 64 * 1024 * 1024;
 export class PreviewContentOwner {
   private state: PreviewContentSnapshot = { revision: 0, loading: false, loadedLines: 0 };
@@ -114,15 +117,18 @@ export class PreviewContentOwner {
       // picture on observation-channel/native-registration handshakes.
       this.reset(mode, mode !== 'geometry' && !this.observation && !!this.reader.observe); return;
     }
-    if (mode === 'pages' && Number.isSafeInteger(wantedLines)) this.wantedLines = Math.max(this.wantedLines, wantedLines);
+    if (mode === 'pages' && Number.isSafeInteger(wantedLines) && wantedLines > 0) this.wantedLines = wantedLines;
     if (this.state.error !== undefined || this.pending || this.active && !this.controller?.signal.aborted) return;
     if (this.state.text !== undefined || this.state.data !== undefined || this.state.source !== undefined) this.pending = this.missingPage();
-    else this.pending = { kind: 'read', offset: 1 };
+    else this.pending = { kind: 'read', offset: windowStart(this.wantedLines) };
     if (this.pending) { this.publish({ loading: true }); this.drain(); }
   }
   private missingPage(): Intent | undefined {
     const { mode, page, loadedLines, error } = this.state;
-    if (mode === 'pages' && page && !page.eof && error === undefined && loadedLines < this.wantedLines) return { kind: 'read', offset: loadedLines + 1 };
+    if (mode !== 'pages' || !page || error !== undefined) return;
+    const start = windowStart(this.wantedLines);
+    if (this.wantedLines && (this.wantedLines < page.offset || start > loadedLines && !page.eof)) return { kind: 'read', offset: start };
+    if (!page.eof && loadedLines < this.wantedLines) return { kind: 'read', offset: loadedLines + 1 };
   }
   refresh() {
     if (!this.visible || !this.reader.current() || this.closed || !this.state.mode) return;
@@ -131,15 +137,15 @@ export class PreviewContentOwner {
   private reset(mode: PreviewLoadMode, validate = false) {
     this.geometryConsumed = false; this.streamComplete = false;
     this.epoch++; this.controller?.abort(); this.saved = undefined; this.resume = undefined;
-    this.pending = validate ? { kind: 'validate' } : { kind: 'read', offset: 1 };
+    this.pending = validate ? { kind: 'validate' } : { kind: 'read', offset: windowStart(this.wantedLines) };
     this.state = { revision: this.state.revision + 1, mode, loading: true, loadedLines: 0 };
     this.notify(); this.drain();
   }
   /** Hints revoke publication immediately. Equal-version hints can reuse the
-   * already loaded prefix after an authorized probe, without a content reread. */
+   * already loaded window after an authorized probe, without a content reread. */
   invalidate = () => {
     if (this.closed) return;
-    if (this.activeIntent?.kind === 'read' && this.activeIntent.offset > 1 && this.state.text !== undefined) this.resume ??= this.activeIntent;
+    if (this.activeIntent?.kind === 'read' && this.state.text !== undefined) this.resume ??= this.activeIntent;
     this.epoch++; this.controller?.abort();
     if (!this.visible) {
       // Version hints do not revoke a completed geometry copy. Reactivation
@@ -154,6 +160,12 @@ export class PreviewContentOwner {
     this.state = { ...this.state, loading: true };
     this.pending = { kind: 'validate' }; this.notify(); this.drain();
   };
+  previous() {
+    const start = this.state.page?.offset;
+    if (!start || start === 1 || !this.visible || !this.reader.current() || this.state.loading) return;
+    this.pending = { kind: 'read', offset: windowStart(start - 1) };
+    this.publish({ loading: true, error: undefined, failedOffset: undefined }); this.drain();
+  }
   more() {
     if (!this.visible || !this.reader.current() || this.state.mode !== 'pages' || !this.state.page || this.state.page.eof || this.state.loading) return;
     this.pending = { kind: 'read', offset: this.state.page.offset + this.state.page.lines };
@@ -161,7 +173,7 @@ export class PreviewContentOwner {
   }
   retry() {
     if (!this.reader.current() || this.state.loading) return;
-    if (this.state.failedOffset && this.state.failedOffset > 1 && this.state.text !== undefined) {
+    if (this.state.failedOffset && this.state.text !== undefined) {
       this.pending = { kind: 'read', offset: this.state.failedOffset };
       this.publish({ loading: true, error: undefined, failedOffset: undefined }); this.drain();
     } else this.refresh();
@@ -201,7 +213,7 @@ export class PreviewContentOwner {
           } else {
             this.resume = undefined;
             this.state = { revision: this.state.revision + 1, mode, loading: true, loadedLines: 0 };
-            this.pending = { kind: 'read', offset: 1 }; this.notify();
+            this.pending = { kind: 'read', offset: windowStart(this.wantedLines) }; this.notify();
           }
           return;
         }
@@ -273,13 +285,25 @@ export class PreviewContentOwner {
         } else {
           const page = await this.reader.page(intent.offset, controller.signal);
           if (!this.current(epoch)) return;
-          if (intent.offset > 1 && this.state.version !== undefined && page.version !== this.state.version) { this.refresh(); return; }
-          const text = intent.offset === 1 ? page.text : `${this.state.text ?? ''}${page.lines ? '\n' : ''}${page.text}`;
-          if (text.length * 2 > TEXT_PREFIX_BYTES) throw new Error('parser_limit');
+          if (this.state.version !== undefined && page.version !== this.state.version) { this.refresh(); return; }
+          this.activeIntent = undefined;
+          if (page.offset > 1 && !page.lines && !this.state.page) {
+            this.wantedLines = 0;
+            this.pending = { kind: 'read', offset: 1 };
+            return;
+          }
+          const prior = this.state.page;
           const loadedLines = page.offset + page.lines - 1;
-          if (page.eof) this.wantedLines = loadedLines;
-          this.publish({ text, version: page.version, page, loadedLines, loading: false });
-          if (!page.eof && loadedLines < this.wantedLines) { this.pending = { kind: 'read', offset: loadedLines + 1 }; this.publish({ loading: true }); }
+          // Coalesce short reads only within one window. Check before joining so
+          // even the temporary strings are bounded by two page payloads.
+          const window = prior && page.offset === this.state.loadedLines + 1
+            && prior.lines + page.lines <= FILE_PREVIEW_LIMITS.pageLines
+            && prior.text.length + 1 + page.text.length <= FILE_PREVIEW_LIMITS.pageBytes
+            ? { ...page, offset: prior.offset, lines: prior.lines + page.lines, text: page.lines ? `${prior.text}\n${page.text}` : prior.text }
+            : page;
+          if (page.eof || prior && page.offset <= prior.offset || loadedLines >= this.wantedLines) this.wantedLines = loadedLines;
+          if (!page.eof && loadedLines < this.wantedLines) this.pending = { kind: 'read', offset: loadedLines + 1 };
+          this.publish({ text: window.text, version: page.version, page: window, loadedLines, loading: !!this.pending });
         }
       } catch (error) {
         if (this.current(epoch)) {

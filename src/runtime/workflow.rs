@@ -1007,6 +1007,7 @@ impl WorkflowRuntime {
                 node: node_id.to_string(),
                 detail: bound_workflow_diagnostic(error.to_string()),
             })?;
+        let arguments = admission::agent_entry_authorize_arguments(&agent.profile, &task);
         let spec = crate::runtime::subagent::SubagentStartSpec {
             authority: crate::runtime::subagent::DurableAgentAuthority {
                 title: node_id.node.clone().into(),
@@ -1055,10 +1056,6 @@ impl WorkflowRuntime {
             node: Box::new(node_id.clone()),
             retry: 0,
         };
-        let arguments = admission::agent_entry_authorize_arguments(
-            &agent.profile,
-            spec.admission.task.as_str(),
-        );
         let workspace_root = services.runtime.workspace().root();
         let view = crate::agent::PreToolView {
             script_capabilities: None,

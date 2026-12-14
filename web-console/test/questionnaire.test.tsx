@@ -22,6 +22,43 @@ function flow(questions: QuestionSpecification[]) {
 }
 const primary = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
 
+it('returns to the first overlong field and keeps later answers', () => {
+  const result = flow([{ header: 'ID', question: 'ID?', answer: { type: 'text', max_length: 2 } }, choice('Next', ['A', 'B'])]);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '😀尾x' } });
+  fireEvent.click(primary('Next question'));
+  fireEvent.click(screen.getByRole('radio', { name: 'B' }));
+  fireEvent.click(primary('Submit'));
+  expect(result.submitted).toBeUndefined();
+  expect(screen.getByRole('status').textContent).toContain('2 Unicode scalars');
+  const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+  expect(field.value).toBe('😀尾x');
+  fireEvent.change(field, { target: { value: '😀尾' } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  fireEvent.click(primary('Submit'));
+  expect(result.submitted?.answers).toEqual([
+    { question_index: 0, answer: { type: 'text', value: { value: '😀尾' } } },
+    { question_index: 1, answer: { type: 'option', value: { option_index: 1 } } },
+  ]);
+});
+
+for (const question of [choice('Single', ['A', 'B']), choice('Multi', ['A', 'B'], true),
+  { header: 'Notes', question: 'Notes?', answer: { type: 'text' } } as const]) {
+  it(`keeps an oversized ${question.header} draft editable until corrected`, () => {
+    const result = flow([question]);
+    const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+    const valid = '😀'.repeat(4094) + 'e\u0301';
+    fireEvent.change(field, { target: { value: valid + '尾' } });
+    fireEvent.click(primary('Submit'));
+    expect(result.submitted).toBeUndefined();
+    expect(screen.getByRole('status').textContent).toContain('4096 Unicode scalars');
+    expect(field.value).toBe(valid + '尾');
+    fireEvent.change(field, { target: { value: valid } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(result.submitted?.answers[0]?.answer).toEqual(question.answer.type === 'text'
+      ? { type: 'text', value: { value: valid } } : { type: 'custom', value: { answer: valid } });
+  });
+}
+
 it('seeds all marked multi-choice indices and Enter submits the draft rather than the focused option', () => {
   const result = flow([choice('Checks', ['First（推荐）', 'Unmarked', 'Third (Recommended)'], true)]);
   const unmarked = screen.getByRole('checkbox', { name: 'Unmarked' });

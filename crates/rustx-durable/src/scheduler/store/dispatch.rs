@@ -3,7 +3,7 @@
 use super::{
     AdmissionReceipt, DateTime, Definition, Invalid, LastDelivery, OptionalExtension, RRule,
     Result, ScheduleClaim, ScheduleFailure, ScheduleTriggerId, SchedulerStore, SchedulerStoreError,
-    SessionId, TransactionBehavior, Utc, params, read,
+    SessionId, StoredPayload, TransactionBehavior, Utc, params, read,
 };
 
 use crate::scheduler::{
@@ -124,6 +124,7 @@ impl SchedulerStore {
                 serde_json::to_string(&claim)?
             ],
         )?;
+        let claim = claim.resolve(&tx)?;
         definition.last_claimed = Some(occurrence_utc);
         definition.next = next;
         definition.active = next.is_some();
@@ -150,7 +151,8 @@ impl SchedulerStore {
         rows.map(|row| {
             let (claim, receipt) = row?;
             Ok((
-                serde_json::from_str(&claim)?,
+                serde_json::from_str::<ScheduleClaim<StoredPayload>>(&claim)?
+                    .resolve(&connection)?,
                 receipt.as_deref().map(serde_json::from_str).transpose()?,
             ))
         })
@@ -168,9 +170,10 @@ impl SchedulerStore {
                 |row| row.get(0),
             )
             .optional()?;
-        let claim: ScheduleClaim = serde_json::from_str(
+        let claim = serde_json::from_str::<ScheduleClaim<StoredPayload>>(
             &saved.ok_or_else(|| Invalid("Unknown schedule admission".into()))?,
-        )?;
+        )?
+        .resolve(&tx)?;
         let valid_target = match (&claim.payload, &receipt.target) {
             (
                 SchedulePayload::Prompt { .. },

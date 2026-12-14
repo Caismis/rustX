@@ -1319,7 +1319,11 @@ call and its own `UploadId` to address a candidate. Scope is specific to the
 receiving connection and subscription. Resubscription produces a new scope
 and invalidates the old one.
 
-`Begin` reserves receiver state. `Chunk` validates and appends bounded
+`Begin` fixes `success`, `count` and the decimal string `total` of raw bytes.
+Send `item/tool/result/descriptors` with the same `candidate`, a zero-based
+item `offset` and 1 to 1,024 `items`. Send all body chunks for that page before
+the next page. Empty items have no chunks. Pages must be consecutive. A gap
+or a repeated page leaves the cursor unchanged. `Chunk` validates and appends bounded
 metadata, a digest and text preview. Identical replay of the last accepted
 chunk returns `duplicate: true` and leaves both counters and deadlines
 unchanged. `Abort` discards that receiver state. Each request gets a
@@ -1340,7 +1344,7 @@ up to eight recipient slots, including retired candidates. A new UploadId
 cannot reopen a slot under the same subscription. Admission stops at the
 first capacity limit. The receiver deadline is the earlier of 60 seconds
 from Begin and the invocation's fixed hard deadline. The idle budget is
-10 seconds from the last accepted new chunk. A frame for an expired
+10 seconds from the last accepted new page or chunk. A frame for an expired
 candidate retires it. New Begin admission reaps expired candidates before
 checking active capacity. Detach, cancellation and callback resolution
 release their receiver state. The native invocation continues to own its own
@@ -1361,8 +1365,9 @@ its result. The native cancellation signal can cut both timelines earlier.
 Only the winner requests publication. A confirmed reply exposes the stored
 Client path. An unconfirmed save reports an unavailable continuation.
 For results beyond the preview window, the receiver spools accepted bytes
-once per candidate, keeping up to 64 KiB in memory before using a temporary
-file. Only the verified winner can publish the original Session artifact.
+and item lengths separately. Each stream keeps up to 64 KiB in memory before
+using a temporary file. Only the verified winner can publish the original
+Session artifact.
 
 ### Canonical byte layout and metadata
 
@@ -1385,11 +1390,9 @@ zero-length item carries a header and no bytes. A preview shows up to 1,024
 individual items. Larger responses use a combined preview and preserve every
 item in the original. Uploads accept at most 64 KiB raw per chunk and 16 MiB
 raw per result. The 1 MiB fully encoded message limit applies to every frame,
-including the descriptor arrays at `Begin` and `End`. Immutable result
-metadata — content-item count, per-item type and declared length — is
-fixed at `Begin`, verified again at `End`, and bounded. Chunk bytes
-append to the incremental digest; re-derived metadata never mutates the
-envelope.
+including each descriptor page. `End` repeats `success`, `count` and `total`
+and supplies the result `digest`. The verifier hashes every accepted header
+and body in item order, independent of page boundaries.
 
 ## Production routing and settlement
 

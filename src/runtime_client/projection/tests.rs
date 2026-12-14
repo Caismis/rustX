@@ -3018,11 +3018,17 @@ fn client_replays_257_durable_fragments_and_continues_to_complete_coverage() {
                     }
                     RuntimeEvent::CompactionChunkAccepted {
                         accepted_fragments,
-                        ref source_ranges,
+                        ref source_manifest,
                         ..
                     } => {
                         let request = fragment_progress::next_byte(plan, None);
-                        assert_eq!(&request.fragment.as_ref().unwrap().ranges, source_ranges);
+                        assert_eq!(
+                            crate::model::auxiliary::AuxiliarySourceManifest::new(
+                                &request.fragment.as_ref().unwrap().ranges
+                            )
+                            .as_ref(),
+                            Some(source_manifest)
+                        );
                         plan.accept(&request).unwrap();
                         seen += 1;
                         assert_eq!(accepted_fragments, seen);
@@ -3063,7 +3069,10 @@ fn accepted_compaction_fragments_advance_only_matching_live_progress() {
     let chunk = |operation_id, accepted_fragments| RuntimeEvent::CompactionChunkAccepted {
         operation_id,
         accepted_fragments,
-        source_ranges: vec![range.clone()],
+        source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(
+            std::slice::from_ref(&range),
+        )
+        .unwrap(),
         generation: None,
     };
     apply_event(
@@ -6737,12 +6746,15 @@ fn background_completion_preserves_unrelated_foreground_progress() {
         &RuntimeEvent::CompactionChunkAccepted {
             operation_id: foreground.clone(),
             accepted_fragments: 1,
-            source_ranges: vec![crate::model::auxiliary::AuxiliarySourceRange {
-                projection_index: 0,
-                role: crate::model::auxiliary::AuxiliarySourceRole::User,
-                byte_start: 0,
-                byte_end: 1,
-            }],
+            source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(&[
+                crate::model::auxiliary::AuxiliarySourceRange {
+                    projection_index: 0,
+                    role: crate::model::auxiliary::AuxiliarySourceRole::User,
+                    byte_start: 0,
+                    byte_end: 1,
+                },
+            ])
+            .unwrap(),
             generation: None,
         },
     );

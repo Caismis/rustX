@@ -139,7 +139,8 @@ pub(super) fn visit_active(
     let mut base = 0;
     if let Some(checkpoint) = checkpoint {
         base = seq_to_i64(checkpoint.candidate.base_frontier.0)?;
-        for item in &checkpoint.candidate.items {
+        for item in checkpoint.candidate.items.iter() {
+            let item = item?;
             if let CheckpointMessage::Original(reference) = &item.message {
                 if !ledger_message_exists(connection, &reference.message_id)? {
                     return Err(ConversationStoreError::InvalidReference(
@@ -161,8 +162,11 @@ pub(in crate::sqlite) fn active_owner(
     let (ledger, checkpoint) = head_frontier(connection)?;
     let mut base = 0;
     if let Some(checkpoint) = checkpoint {
-        if checkpoint.candidate.items.iter().any(|item| matches!(&item.message, CheckpointMessage::Original(reference) if &reference.message_id == owner)) {
-            return ledger_message_exists(connection, owner);
+        for item in checkpoint.candidate.items.iter() {
+            if matches!(&item?.message, CheckpointMessage::Original(reference) if &reference.message_id == owner)
+            {
+                return ledger_message_exists(connection, owner);
+            }
         }
         base = seq_to_i64(checkpoint.candidate.base_frontier.0)?;
     }
@@ -450,20 +454,12 @@ pub fn canonical_surface_tool_id(
         .map_or(0, |checkpoint| checkpoint.candidate.base_frontier.0);
     // A checkpoint's Original order precedes the appended suffix. Only probe
     // its explicitly selected identities; never materialize the suffix.
-    let originals = checkpoint
-        .iter()
-        .flat_map(|checkpoint| &checkpoint.candidate.items)
-        .filter_map(|item| {
-            if let rustx_types::context::checkpoint::CheckpointMessage::Original(reference) =
-                &item.message
-            {
-                Some(&reference.message_id)
-            } else {
-                None
-            }
-        });
-    for message_id in originals {
-        if let Some(tool) = canonical_message_tool_id(transaction, message_id, call_id)? {
+    for item in checkpoint.iter().flat_map(|c| c.candidate.items.iter()) {
+        if let rustx_types::context::checkpoint::CheckpointMessage::Original(reference) =
+            &item?.message
+            && let Some(tool) =
+                canonical_message_tool_id(transaction, &reference.message_id, call_id)?
+        {
             return Ok(Some(tool));
         }
     }
@@ -567,6 +563,8 @@ struct MessageRecord<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_result: Option<&'a super::tools::ExecutionResultReference>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    child_report: Option<&'a rustx_types::runtime::subagent::ChildReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     code_mode_store: Option<&'a std::collections::BTreeMap<String, serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     producing_request_id: Option<&'a str>,
@@ -609,6 +607,7 @@ impl PendingMessage<'_> {
                 inherited_adoption,
                 message: self.message,
                 tool_result: self.tool_result.as_ref(),
+                child_report: None,
                 code_mode_store: code_mode_store.map(|snapshot| &snapshot.values),
                 producing_request_id,
                 raw_tool_arguments: raw_tool_arguments.filter(|arguments| !arguments.is_empty()),
@@ -692,6 +691,7 @@ pub(super) fn append_message_entry<T>(
     let ordinal = nonnegative(ordinal, "header ledger position")?;
     let transcript_cursor =
         transcript_visible_message(message).then(|| TranscriptCursor::new(position));
+    crate::sqlite::content::pages::index_message(transaction, ordinal, message)?;
     let inserted = insert(&PendingMessage {
         message,
         ordinal,

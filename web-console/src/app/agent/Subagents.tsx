@@ -4,6 +4,7 @@ import type { AttachmentTarget, CheckpointPage, RuntimeClientAgent, AgentStatist
 import type { AppServerClient } from '../../client/app-server';
 import { useClientSelector } from '../../client/selectors';
 import { useTranslation } from '../../locale/react';
+import { useAgentCatalog } from './useAgentCatalog';
 import { SubagentMenu } from './SubagentCatalog';
 import { SubagentObservationNotice } from './SubagentObservationNotice';
 import { AgentCard } from '../components/ActivityCards';
@@ -39,6 +40,8 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
   const intent = useClientSelector(client, state => sessionId ? state.views[sessionId]?.attachmentIntent : undefined);
   const admission = useClientSelector(client, state => sessionId ? state.views[sessionId]?.attachmentObservation : undefined);
   const owner = JSON.stringify([generation, sessionId, target, admission]);
+  const catalogRequest = useMemo<{ current?: AbortController }>(() => ({}), [owner]);
+  const catalog = useAgentCatalog(client, sessionId, owner, agents, catalogRequest);
   const inventoryRef = useRef(agents);
   const scope = useMemo<MeterScope>(() => ({
     target,
@@ -69,6 +72,7 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
   const residents = selection?.owner === owner ? selection.opened : NO_AGENTS;
   const residentLeases = useRef(selection); residentLeases.current=selection;
   const inventory = [...agents, ...residents.filter(value => !agents.some(agent => agent.agent_id === value.agent_id))];
+  const navigationAgents = catalog ? [...new Map([...catalog.agents, ...inventory].map(agent => [agent.agent_id, agent])).values()] : inventory;
   const observedAgents = observations?.owner === owner ? [...observations.leases.values()] : NO_AGENTS;
   const meterInventory = [...new Map([...observedAgents, ...inventory].map(agent => [agent.agent_id, agent])).values()];
   inventoryRef.current = meterInventory;
@@ -79,7 +83,7 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
     const oneShot = new Set(previous?.owner === owner ? previous.oneShot : []);
     if (inspection && id) oneShot.add(id);
     if (!id) return { owner, opened, leases, oneShot };
-    const agent = source ?? agents.find(value => value.agent_id === id) ?? opened.find(value => value.agent_id === id);
+    const agent = source ?? navigationAgents.find(value => value.agent_id === id) ?? opened.find(value => value.agent_id === id);
     if (!agent) return previous;
     if (opened.some(value => value.agent_id === id)) return { owner, id, opened, leases, oneShot };
     if (opened.length === 8) return { owner, id: previous?.id, opened, leases, oneShot, full: true };
@@ -120,7 +124,10 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
   },[client,owner,target,scope,agentRevision,workflowRevision,agents,residents,headerWork]);
   const attached = useClientSelector(client, state => sessionId ? state.views[sessionId]?.attachment : undefined);
   const deleting = useClientSelector(client, state => sessionId ? state.views[sessionId]?.deleting : undefined);
-  useLayoutEffect(() => () => client.agentMeters.retire(scope), [client, scope]);
+  useLayoutEffect(() => () => {
+    catalogRequest.current?.abort();
+    client.agentMeters.retire(scope);
+  }, [client, scope, catalogRequest]);
   useLayoutEffect(() => { client.agentMeters.update(scope, id); }, [client, scope, agents, residents, observations, attached, intent, deleting, id]);
   const readings = useSyncExternalStore(client.agentMeters.subscribe, client.agentMeters.getSnapshot);
   const metrics: Record<string, AgentStatistics> = {}, metricErrors: Record<string, string> = {};
@@ -131,12 +138,12 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
       if (reading.error) metricErrors[agent.agent_id] = reading.error;
     } else if (readings.blocked) metricErrors[agent.agent_id] = tx('agent:usage.reads-unresolved');
   }
-  return <Context value={{ client, sessionId, onMode, agents: inventory, workflows, workflowChildren: workflowCatalog, metrics, metricErrors, observeWorkflow, full: selection?.owner === owner && selection.full, headerError: headerError?.owner===owner&&selection?.leases?.get(headerError.id)===headerError.lease?headerError.message:undefined, oneShot: selection?.owner === owner ? selection.oneShot : undefined, openWorkflow: target && scope.current() ? openWorkflow : undefined,
+  return <Context value={{ owner, client, sessionId, onMode, catalog, agents: navigationAgents, workflows, workflowChildren: workflowCatalog, metrics, metricErrors, observeWorkflow, full: selection?.owner === owner && selection.full, headerError: headerError?.owner===owner&&selection?.leases?.get(headerError.id)===headerError.lease?headerError.message:undefined, oneShot: selection?.owner === owner ? selection.oneShot : undefined, openWorkflow: target && scope.current() ? openWorkflow : undefined,
     openWorkflowAside: openAside && target && scope.current() ? child => {
       openAside(WORKFLOW_ASIDE + JSON.stringify([child.agentId, child.activationId]), child.title);
     } : undefined,
     close, selected: inventory.find(agent => agent.agent_id === id), openAside: openAside ? (id: string) => {
-      const agent = inventory.find(agent => agent.agent_id === id);
+      const agent = navigationAgents.find(agent => agent.agent_id === id);
       if (agent && !(selection?.owner === owner && selection.oneShot?.has(id))) openAside(agent.agent_id, agent.title);
     } : undefined, opened: residents.map(value => agents.find(agent => agent.agent_id === value.agent_id) ?? value), open }}>{children}</Context>;
 }
@@ -144,7 +151,7 @@ export function SubagentHeader({ title }: { title: string }) {
   const tx = useTranslation(), scope = useSubagents();
   if (!scope) return <span id="session-title">{title}</span>;
   const { selected, open } = scope;
-  const agents = scope.agents.filter(agent => !scope.oneShot?.has(agent.agent_id));
+  const agents = (selected ? scope.agents : scope.catalog?.agents ?? scope.agents).filter(agent => !scope.oneShot?.has(agent.agent_id));
   const workflowEntries = scope.workflowChildren ?? [];
   const workflowSelection = selected && workflowEntries.find(child => child.agentId === selected.agent_id && child.activationId === selected.activation_id);
   const workflowSiblings = workflowSelection ? workflowEntries.filter(child => child.runKey === workflowSelection.runKey) : [];
@@ -154,7 +161,7 @@ export function SubagentHeader({ title }: { title: string }) {
   while (parent && !ancestors.includes(parent)) { ancestors.unshift(parent); parent = agents.find(agent => agent.agent_id === parent!.parent_agent_id); }
   const siblings = selected ? agents.filter(agent => agent.parent_agent_id === selected.parent_agent_id) : agents.filter(agent => !agents.some(parent => parent.agent_id === agent.parent_agent_id));
   const children = selected ? agents.filter(agent => agent.parent_agent_id === selected.agent_id) : [];
-  const count = siblings.length + workflowEntries.length;
+  const count = (scope.catalog?.total ?? siblings.length) + workflowEntries.length;
   const countLabel = limited && count === 0 ? tx('common:subagents.records') : tx(limited ? 'common:subagents.count-at-least' : 'common:subagents.count', { count });
   return <div className="flex flex-1 items-center gap-[10px] min-w-0">
     {selected ? <><button className="overflow-hidden text-ellipsis whitespace-nowrap max-w-[min(360px,40%)] max-[640px]:max-w-[35%] inline-flex items-center min-w-0 min-h-[28px] px-[2px] py-[3px] border-0 bg-transparent text-muted-foreground cursor-pointer text-[14px] hover:text-foreground" onClick={() => open()}>{title}</button><span className="text-muted-foreground">/</span>
@@ -162,7 +169,7 @@ export function SubagentHeader({ title }: { title: string }) {
       <SubagentMenu agents={scope.oneShot?.has(selected.agent_id) ? [] : siblings} workflowChildren={workflowSiblings} selected={selected.agent_id} label={selected.title} openChild={open}/>
       {!!children.length && <SubagentMenu agents={children} label={tx('common:subagents.count', { count: children.length })} openChild={open}/>}</>
       : <><span id="session-title" aria-label={tx(scope.sessionId ? 'agent:conversation-header.session-title' : 'agent:conversation-header.product-title')} className="overflow-hidden text-ellipsis whitespace-nowrap max-w-[360px] max-[640px]:max-w-[150px]">{title}</span>
-        {(count > 0 || limited) && <SubagentMenu agents={siblings} workflowChildren={workflowEntries} limited={limited} label={countLabel} openChild={open}/>}</>}
+        {(count > 0 || limited) && <SubagentMenu catalog={scope.catalog} agents={siblings} workflowChildren={workflowEntries} limited={limited} label={countLabel} openChild={open}/>}</>}
   </div>;
 }
 /** Eight resident Child views retain drafts until explicitly closed. */
@@ -182,13 +189,20 @@ export function SubagentAside({ id, visible }: { id: string; visible: boolean })
     const [agentId, activation] = JSON.parse(id.slice(WORKFLOW_ASIDE.length)) as [string, string];
     return <WorkflowSubagentAside key={id} client={scope.client} sessionId={scope.sessionId} id={agentId} activation={activation} visible={visible}/>;
   }
-  const agent = scope.agents.find(agent => agent.agent_id === id);
+  return <CatalogAside key={JSON.stringify([scope.owner, id])} id={id} visible={visible}/>;
+}
+
+function CatalogAside({ id, visible }: { id: string; visible: boolean }) {
+  const scope = useSubagents()!, tx = useTranslation();
+  const current = scope.agents.find(agent => agent.agent_id === id);
+  const [retained, setRetained] = useState(current);
+  if (current && current !== retained) setRetained(current);
+  const agent = current ?? retained;
   return agent ? <SubagentAsideView agent={agent} visible={visible} oneShot={scope.oneShot?.has(id)}/> : <p role="status">{tx('common:activity.unavailable')}</p>;
 }
 
 function WorkflowSubagentAside({ client, sessionId, id, activation, visible }: { client: AppServerClient; sessionId?: string; id: string; activation: string; visible: boolean }) {
   const tx = useTranslation();
-  const observe = useSubagents()?.observeWorkflow;
   const admission = useClientSelector(client, state => sessionId ? state.views[sessionId]?.attachmentObservation : undefined);
   const revision = useClientSelector(client, state => sessionId ? state.views[sessionId]?.snapshot?.workflows.revision : undefined);
   const [read, setRead] = useState<{ owner: NonNullable<typeof admission>; agent?: RuntimeClientAgent; error?: unknown }>();
@@ -205,10 +219,6 @@ function WorkflowSubagentAside({ client, sessionId, id, activation, visible }: {
     return () => controller.abort();
   }, [client, sessionId, admission, revision, id, activation, visible, retry]);
   const current = read?.owner === admission ? read : undefined;
-  const agent = current?.agent;
-  useLayoutEffect(() => {
-    if (visible && agent) return observe?.(agent);
-  }, [observe, visible, agent]);
   if (current?.agent) return <SubagentAsideView agent={current.agent} visible={visible} oneShot/>;
   if (current) return <SubagentObservationNotice error={current.error} loading={false} disabled={!visible} retry={() => { setRead(undefined); setRetry(value => value + 1); }}/>;
   return <p role="status">{tx(admission ? 'common:activity.loading' : 'common:activity.unavailable')}</p>;
@@ -217,6 +227,9 @@ function WorkflowSubagentAside({ client, sessionId, id, activation, visible }: {
 function SubagentAsideView({ agent, visible, oneShot }: { agent: RuntimeClientAgent; visible: boolean; oneShot?: boolean }) {
   const scope = useSubagents()!, tx = useTranslation();
   const [mode, setMode] = useState<'chat' | 'trajectory'>('chat');
+  useLayoutEffect(() => {
+    if (visible) return scope.observeWorkflow?.(agent);
+  }, [scope.observeWorkflow, visible, agent]);
   return <section className={`conversation-panel ${conversationCss.body} ${conversationCss.embeddedBody}`} data-content-phase="active">
     <div className={conversationCss.tabs} role="tablist" aria-label={tx('agent:conversation-header.conversation-view')}>{(['chat', 'trajectory'] as const).map(value => <button type="button" key={value} role="tab" aria-selected={value === mode} className={`${conversationCss.tab} ${value === mode ? conversationCss.tabActive : ''}`} onClick={() => setMode(value)}>{tx(value === 'chat' ? 'agent:conversation-header.chat' : 'agent:conversation-header.trajectory')}</button>)}</div>
     <div className={`${conversationCss.scrollBody} relative h-full min-h-0`} data-conversation-scroll><AgentCard oneShot={oneShot} onMode={setMode} mode={mode} embedded visible={visible} agent={agent} metrics={scope.metrics[agent.agent_id]} metricsError={scope.metricErrors[agent.agent_id]} client={scope.client} sessionId={scope.sessionId}/></div>

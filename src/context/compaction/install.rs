@@ -57,28 +57,24 @@ pub(crate) fn preview_generated(
     let proof = super::super::coverage::seal(generated, false)?;
     let coverage = proof.record().clone();
     let (history, cut) = store.auxiliary_history().map_err(resource_failure)?;
-    let head = store
-        .projection_at_journal_cut(cut.journal.0)
-        .map_err(resource_failure)?;
+    let head = history.evidence.as_deref();
     if history.cut.ledger != cut.ledger
         || history.cut.activation != cut.projection_activation
-        || head.as_ref().map(|value| &value.candidate.checkpoint_id)
-            != history.cut.checkpoint_id.as_ref()
+        || head.map(|value| &value.checkpoint_id) != history.cut.checkpoint_id.as_ref()
     {
         return Err(CompactionExecutionError::Durable(
             "current installation cut is inconsistent".into(),
         ));
     }
-    let head_source = head.as_ref().map(|value| CheckpointSourceRef {
+    let head_source = head.map(|value| CheckpointSourceRef {
         conversation_id: cut.conversation_id.clone(),
-        checkpoint_id: value.candidate.checkpoint_id.clone(),
+        checkpoint_id: value.checkpoint_id.clone(),
         content_digest: value.fingerprint.clone(),
     });
     let head_view = head_source.as_ref().map(|source| {
         (
             source,
-            head.as_ref()
-                .and_then(|value| value.candidate.prefix_coverage.as_ref()),
+            head.and_then(|value| value.prefix_coverage.as_ref()),
         )
     });
     match coverage.compare_to_head(head_view) {
@@ -89,20 +85,21 @@ pub(crate) fn preview_generated(
     let Some(retained_offset) = coverage.retained_offset(head_view) else {
         return Ok(ActivationPreview::Incomparable);
     };
-    let historical_items = history
-        .checkpoint_items(head.as_ref())
-        .map_err(resource_failure)?;
-    if retained_offset > historical_items.len() {
+    if retained_offset > history.messages.len() {
         return Ok(ActivationPreview::Incomparable);
     }
     let checkpoint_id =
         crate::runtime::identity::CheckpointId::new(uuid::Uuid::now_v7().to_string());
-    let mut items = vec![CheckpointItem {
-        message: CheckpointMessage::Derived(Box::new(generated.generated_summary().clone())),
-        call_sources: Vec::new(),
-        result_call: None,
-    }];
-    for mut item in historical_items.into_iter().skip(retained_offset) {
+    let mut items = crate::context::checkpoint::CheckpointItems::default();
+    items
+        .push(CheckpointItem {
+            message: CheckpointMessage::Derived(Box::new(generated.generated_summary().clone())),
+            call_sources: Vec::new(),
+            result_call: None,
+        })
+        .map_err(|e| CompactionExecutionError::Durable(e.to_string()))?;
+    for occurrence in history.retained_items(retained_offset) {
+        let mut item = occurrence.map_err(resource_failure)?;
         if let Some(call) = &mut item.result_call {
             let Some(index) = call
                 .message
@@ -117,7 +114,9 @@ pub(crate) fn preview_generated(
             call.message.checkpoint_id = checkpoint_id.clone();
             call.message.item_index = index;
         }
-        items.push(item);
+        items
+            .push(item)
+            .map_err(|e| CompactionExecutionError::Durable(e.to_string()))?;
     }
     let candidate = CheckpointCandidate {
         checkpoint_id,

@@ -22,6 +22,7 @@ import { applySceneConnection } from './connections';
 import { readViewport, writeViewport } from './view-store';
 import { CanvasActions, WorkflowNode } from './WorkflowNode';
 import { NoteActions } from './note/NoteNode';
+import { Button } from '@/components/ui/button';
 import { NODE_WIDTH, projectScene, type SceneEdge, type SceneNode } from './scene';
 import { WorkflowEdge } from './WorkflowEdge';
 import { viewId, type Duplicate, type Selection } from './selection';
@@ -35,6 +36,7 @@ export interface Problems { readonly nodes: ReadonlyMap<string, 'error' | 'warni
 type Edit = (apply: (document: WorkflowDocument) => WorkflowDocument, coalesce?: string, array?: ArrayEdit) => void;
 const nodeTypes = { workflow: WorkflowNode }, edgeTypes = { workflow: WorkflowEdge };
 const GAP = 96;
+const SEARCH_PAGE_SIZE = 64;
 export function keyboardOwned(target: EventTarget | null): boolean {
   return !!(target as Element | null)?.closest?.('input, textarea, select, [contenteditable="true"], .cm-editor, [role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]');
 }
@@ -66,7 +68,7 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [focusedId, setFocusedId] = useState<string>();
   const [palette, setPalette] = useState<Addition>(), [menu, setMenu] = useState<{ id: string; at: Point; changing?: boolean }>();
-  const [search, setSearch] = useState<string>(), [message, setMessage] = useState<string>();
+  const [search, setSearch] = useState<{ query: string; page?: number }>(), [message, setMessage] = useState<string>();
   const [organizing, setOrganizing] = useState(false), session = useRef(new LayoutSession());
   const [frameSize, setFrameSize] = useState('');
   useEffect(() => {
@@ -361,7 +363,13 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
     return () => cancelAnimationFrame(frame);
   }, [locateId, initialized, flow, viewEpoch, locateFrame, minimap, focusNonce]);
   useEffect(() => { if (viewEpoch) setSelected(new Set()); }, [viewEpoch]);
-  const found = search === undefined ? [] : projectScene(document).nodes.filter(node => `${node.data.title} ${node.data.local} ${keyOfBlock(node.data.path)}`.toLowerCase().includes(search.toLowerCase())).slice(0, 64);
+  const query = search?.query.toLowerCase();
+  const matches = useMemo(() => query === undefined ? [] : scene.nodes.filter(node =>
+    `${node.data.title} ${node.data.local} ${keyOfBlock(node.data.path)}`.toLowerCase().includes(query)), [scene, query]);
+  const lastPage = Math.max(0, Math.ceil(matches.length / SEARCH_PAGE_SIZE) - 1);
+  const page = Math.min(search?.page ?? 0, lastPage);
+  const offset = page * SEARCH_PAGE_SIZE;
+  const found = matches.slice(offset, offset + SEARCH_PAGE_SIZE);
   return <div ref={container} className={editorCss.canvas} aria-label={tx('workflows:canvas.label')} role="region" aria-busy={moving} tabIndex={0}
     onFocusCapture={event => { const target = event.target as HTMLElement; if (target.matches('.react-flow__node')) setFocusedId(target.dataset.id); }}
     onBlurCapture={event => { if ((event.target as Element).matches('.react-flow__node')) setFocusedId(undefined); }}
@@ -377,7 +385,7 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
         event.preventDefault(); setPalette(undefined); setMenu(undefined); setSearch(undefined); onSelect(undefined); container.current?.focus();
       }
       else if (mod && key === 'd') { event.preventDefault(); if (effectiveEditable) duplicate(); }
-      else if (mod && key === 'f') { event.preventDefault(); setSearch(''); }
+      else if (mod && key === 'f') { event.preventDefault(); setSearch({ query: '' }); }
       else if (mod && key === 'a') { event.preventDefault(); setSelected(new Set(scene.nodes.filter(node => sameBlockPath(node.data.path, scope) && ['node', 'note'].includes(node.data.view)).map(node => node.id))); }
       else if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); remove(); }
       else if (!mod && key === 'n' && effectiveEditable) { event.preventDefault(); addBelow(); }
@@ -449,8 +457,13 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
         </div>;
       })()}
       {search !== undefined && <div className={editorCss.nodeSearch} role="dialog" aria-label={tx('workflows:canvas.find')} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setSearch(undefined); container.current?.focus(); } }}>
-        <TextInput unstyled autoFocus className={editorCss.input} aria-label={tx('workflows:canvas.find')} placeholder={tx('workflows:canvas.find')} value={search} onChange={event => setSearch(event.target.value)} />
-        {found.map(node => <button type="button" key={node.id} onClick={() => { choose(node); setSearch(undefined); }}>{node.data.view === 'start' ? node.data.title || tx(node.data.path.length ? 'workflows:canvas.nested-start' : 'workflows:canvas.start-title') : node.data.title}<small>{keyOfBlock(node.data.path)}</small></button>)}
+        <TextInput unstyled autoFocus className={editorCss.input} aria-label={tx('workflows:canvas.find')} placeholder={tx('workflows:canvas.find')} value={search.query} onChange={event => setSearch({ query: event.target.value })} />
+        <div className="flex flex-wrap items-center justify-between gap-1 p-1 text-xs">
+          <span role="status">{tx('workflows:canvas.match-range', { p0: String(matches.length ? offset + 1 : 0), p1: String(offset + found.length), p2: String(matches.length) })}</span>
+          <Button size="sm" variant="ghost" disabled={page === 0} onClick={() => setSearch({ ...search, page: page - 1 })}>{tx('workflows:canvas.previous-page')}</Button>
+          <Button size="sm" variant="ghost" disabled={page === lastPage} onClick={() => setSearch({ ...search, page: page + 1 })}>{tx('workflows:canvas.next-page')}</Button>
+        </div>
+        {found.map((node, index) => <button type="button" key={node.id} autoFocus={index === 0 && search.page !== undefined} onClick={() => { choose(node); setSearch(undefined); container.current?.focus({ preventScroll: true }); }}>{node.data.view === 'start' ? node.data.title || tx(node.data.path.length ? 'workflows:canvas.nested-start' : 'workflows:canvas.start-title') : node.data.title}<small>{keyOfBlock(node.data.path)}</small></button>)}
         {!found.length && <p className={editorCss.noteCls}>{tx('workflows:palette.none')}</p>}
       </div>}
     </NoteActions.Provider></CanvasActions.Provider>

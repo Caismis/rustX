@@ -105,7 +105,7 @@ fn binary_content_reference_rejects_same_length_external_modification_after_reop
 }
 
 #[test]
-fn binary_range_checks_the_whole_seal_before_returning_nonintersecting_bytes() {
+fn binary_range_checks_only_intersecting_sealed_blocks() {
     let fixture = BinaryFixture::new(3 * 65_536 + 17);
     let read = |offset, max| fixture.store.content_read(&fixture.reference, offset, max);
     for offset in [0, 1, 65_535, fixture.bytes.len() - 1, fixture.bytes.len()] {
@@ -119,8 +119,33 @@ fn binary_range_checks_the_whole_seal_before_returning_nonintersecting_bytes() {
         );
     }
     fixture.overwrite(2 * 65_536, b"external bytes");
-    assert!(read(0, 16).is_err());
-    assert!(read(fixture.reference.readable_end, 16).is_err());
+    read(0, 16).unwrap();
+    read(fixture.reference.readable_end, 16).unwrap();
+    assert!(read(2 * 65_536 - 1, 2).is_err());
+}
+
+#[test]
+fn binary_export_reads_each_aligned_body_block_once() {
+    use crate::artifacts::RANGE_BODY_BYTES;
+    let fixture = BinaryFixture::new(8 * 1024 * 1024);
+    RANGE_BODY_BYTES.set(0);
+    let mut offset = 0;
+    for page in fixture.bytes.chunks(65_536) {
+        let chunk = fixture
+            .store
+            .content_read(&fixture.reference, offset, CONTENT_READ_MAX_BYTES)
+            .unwrap();
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(chunk.data_base64)
+                .unwrap(),
+            page
+        );
+        offset = chunk.end_offset;
+        assert_eq!(RANGE_BODY_BYTES.get() as u64, offset);
+        assert_eq!(chunk.complete, offset == fixture.reference.readable_end);
+    }
+    assert_eq!(offset, fixture.reference.readable_end);
 }
 
 #[test]

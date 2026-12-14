@@ -3,14 +3,11 @@
 use super::{
     Authority, checked_atomic_write, conflict, invalid, open, parent, sync_cleanup_parent,
 };
-use rustix::fs::{AtFlags, Dir, Mode, RenameFlags};
+use rustix::fs::{AtFlags, Mode, RenameFlags};
 use rustx_confined_fs::{FileMetadata, PackageDirectory};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
-
-const BATCH: usize = 64;
 
 fn stamp(directory: &PackageDirectory, leaf: &OsStr) -> io::Result<FileMetadata> {
     directory.verify()?;
@@ -33,8 +30,7 @@ struct Frame {
     leaf: OsString,
     revision: FileMetadata,
     destination: Option<PackageDirectory>,
-    cursor: Option<Dir>,
-    batch: Vec<OsString>,
+    names: rustx_confined_fs::TreeNames,
 }
 
 impl Frame {
@@ -51,39 +47,22 @@ impl Frame {
             leaf: leaf.to_owned(),
             revision,
             destination,
-            cursor: None,
-            batch: Vec::new(),
+            names: rustx_confined_fs::TreeNames::default(),
         })
     }
 
     fn next(&mut self, authority: &Authority<'_>) -> io::Result<Option<OsString>> {
-        authority.check()?;
-        if self.batch.is_empty() {
-            // Deletion changes the directory stream. Always reopen it after a
-            // drained batch so a shifted directory offset cannot skip a child.
-            if self.destination.is_none() || self.cursor.is_none() {
-                self.cursor = Some(Dir::read_from(self.source.descriptor())?);
-            }
-            for entry in self.cursor.as_mut().expect("open directory stream") {
-                authority.check()?;
-                let entry = entry?;
-                let name = entry.file_name().to_bytes();
-                if name == b"." || name == b".." {
-                    continue;
-                }
-                self.batch.push(OsStr::from_bytes(name).to_owned());
-                if self.batch.len() == BATCH {
-                    break;
-                }
-            }
-            self.batch.sort_unstable_by(|a, b| b.cmp(a));
-        }
+        let name = self
+            .names
+            .next(self.source.descriptor(), self.destination.is_none(), || {
+                authority.check()
+            })?;
         verify(&self.source, OsStr::new("."), &self.revision)?;
-        Ok(self.batch.pop())
+        Ok(name)
     }
 
-    fn after_unlink(&mut self) -> io::Result<()> {
-        // The unlink changed this directory's own revision. Its retained
+    fn refresh_revision(&mut self) -> io::Result<()> {
+        // Our mutation changed this directory's own revision. Its retained
         // descriptor chain still has to prove the original path identity.
         self.revision = stamp(&self.source, OsStr::new("."))?;
         Ok(())
@@ -113,13 +92,20 @@ fn unlink(
     sync_cleanup_parent(parent)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Removal<'a> {
+    Entry,
+    UploadDirectory,
+    SkillDirectory(&'a str),
+}
+
 pub(super) fn remove(
     parent: &PackageDirectory,
     leaf: &OsStr,
     recursive: bool,
     force: bool,
     authority: &Authority<'_>,
-    require_directory: bool,
+    removal: Removal<'_>,
 ) -> io::Result<()> {
     let before = match stamp(parent, leaf) {
         Err(error) if force && error.kind() == io::ErrorKind::NotFound => {
@@ -127,28 +113,45 @@ pub(super) fn remove(
         }
         result => result?,
     };
-    if require_directory && !before.is_directory {
-        return Err(invalid("upload cleanup requires a directory"));
+    if let Removal::SkillDirectory(identity) = removal
+        && before.identity != identity
+    {
+        return Err(conflict());
+    }
+    if removal != Removal::Entry && !before.is_directory {
+        return Err(invalid("cleanup requires a directory"));
     }
     if !before.is_directory || !recursive {
         return unlink(parent, leaf, &before, authority);
     }
-    let mut stack = vec![Frame::enter(parent, leaf, before, None)?];
+    let enter = |parent: &PackageDirectory, leaf: &OsStr, revision: FileMetadata| {
+        let mut frame = Frame::enter(parent, leaf, revision, None)?;
+        if matches!(removal, Removal::SkillDirectory(_)) && frame.revision.mode & 0o700 != 0o700 {
+            authority.commit(|| {
+                verify(&frame.source, OsStr::new("."), &frame.revision)?;
+                rustix::fs::fchmod(frame.source.descriptor(), Mode::from_raw_mode(0o700))?;
+                Ok(())
+            })?;
+            frame.refresh_revision()?;
+        }
+        Ok::<_, io::Error>(frame)
+    };
+    let mut stack = vec![enter(parent, leaf, before)?];
     while let Some(frame) = stack.last_mut() {
         if let Some(name) = frame.next(authority)? {
             let metadata = stamp(&frame.source, &name)?;
             if metadata.is_directory {
-                let child = Frame::enter(&frame.source, &name, metadata, None)?;
+                let child = enter(&frame.source, &name, metadata)?;
                 stack.push(child);
             } else {
                 unlink(&frame.source, &name, &metadata, authority)?;
-                frame.after_unlink()?;
+                frame.refresh_revision()?;
             }
         } else {
             let done = stack.pop().expect("active directory");
             if let Some(ancestor) = stack.last_mut() {
                 unlink(&ancestor.source, &done.leaf, &done.revision, authority)?;
-                ancestor.after_unlink()?;
+                ancestor.refresh_revision()?;
             } else {
                 unlink(parent, &done.leaf, &done.revision, authority)?;
             }

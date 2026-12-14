@@ -1,5 +1,6 @@
 // A committed compaction owns its head before asynchronous domain refinement.
 use super::*;
+use crate::durable::AuxiliaryStore;
 use crate::durable::{JournalStore, ObservationStore, ProjectionStore};
 use crate::runtime_client::types::RequestId;
 
@@ -62,7 +63,7 @@ fn cold_read_restores_full_bounded_progress_without_trace_or_completion() {
     let call_id = crate::runtime::identity::AuxiliaryCallId::generate();
     let request_id = crate::runtime::identity::RequestId::new("auxiliary:cold-progress");
     store
-        .commit_auxiliary_call_start(
+        .commit_auxiliary_call_start_with_sources(
             &AuxiliaryCallStart {
                 call_id: call_id.clone(),
                 purpose: AuxiliaryAttribution::new("summary").unwrap(),
@@ -73,7 +74,7 @@ fn cold_read_restores_full_bounded_progress_without_trace_or_completion() {
                 },
                 input: AuxiliaryInputEvidence::Compaction {
                     cut: store.compaction_resource_cut().unwrap(),
-                    source_ranges: ranges.clone(),
+                    source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(&ranges),
                     previous_summary: None,
                     output_strategy: crate::model::structured::StructuredOutputStrategy::Prompt,
                 },
@@ -81,6 +82,7 @@ fn cold_read_restores_full_bounded_progress_without_trace_or_completion() {
                 invocation_fingerprint: AuxiliaryFingerprint::new("b".repeat(64)).unwrap(),
                 selected_message_ids: vec![],
             },
+            ranges.clone().into(),
             chrono::Utc::now(),
         )
         .unwrap();
@@ -140,7 +142,7 @@ fn cold_read_restores_full_bounded_progress_without_trace_or_completion() {
     let event = RuntimeEvent::CompactionChunkAccepted {
         operation_id: operation_id.clone(),
         accepted_fragments: 1,
-        source_ranges: ranges.clone(),
+        source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(&ranges).unwrap(),
         generation: Some(generation),
     };
     assert!(!crate::runtime::observation::trace_fact_requires_publication(&event));
@@ -173,7 +175,10 @@ fn cold_read_restores_full_bounded_progress_without_trace_or_completion() {
         serde_json::from_slice::<String>(&field.bytes).unwrap(),
         "overflow"
     );
-    assert_eq!(progress.source_ranges, ranges);
+    assert_eq!(
+        progress.source_manifest,
+        crate::model::auxiliary::AuxiliarySourceManifest::new(&ranges)
+    );
     assert_eq!(cold.context.compaction_count, 0);
     append(RuntimeEvent::CompactionCancelled { operation_id });
     let cut = store.observation_read_cut().unwrap();

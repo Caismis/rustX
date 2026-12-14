@@ -15,6 +15,7 @@ mod control;
 pub(crate) mod delivery;
 pub(crate) mod environment;
 mod history;
+mod hosted;
 mod model_catalog;
 mod projection;
 mod schedule;

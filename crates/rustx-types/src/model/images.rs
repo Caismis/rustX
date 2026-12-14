@@ -442,7 +442,7 @@ pub fn resolve_and_project(
     mut read: impl FnMut(&ArtifactId) -> Result<Vec<u8>, String>,
 ) -> Result<ResolvedImages, String> {
     let mut images = ResolvedImages::new();
-    let selection = budget.select(messages.iter(), |id| {
+    let selection = budget.select(messages.iter().map(Ok), |id| {
         if let Some(image) = images.get(id) {
             return Ok(image.clone());
         }

@@ -6,9 +6,9 @@ import { AgentConversationContext } from '../src/app/agent/subagent-context';
 import { Message } from '../src/app/agent/Message';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { RuntimeFacts } from './runtime-facts';
-import { SubagentScope, SubagentHeader, SubagentSurface } from '../src/app/agent/Subagents';
+import { SubagentAside, SubagentScope, SubagentHeader, SubagentSurface } from '../src/app/agent/Subagents';
 import { cellKind } from '../src/app/trajectory/TrajectoryCell';
-import { Server, snapshot } from './fixture';
+import { Server, snapshot, checkpoint, domainReceipt, childConversation } from './fixture';
 import type { RuntimeClientAgent, MessageBlock } from '../../protocol/app-server/v91';
 const servers: Server[] = [];
 afterEach(() => { cleanup(); for (const server of servers.splice(0)) server.client.disconnect(); });
@@ -41,6 +41,50 @@ it('agents move out of the message footer and open through the header without lo
   fireEvent.click(ui.getByRole('button', { name: 'Parent' }));
   expect((ui.getByRole('textbox', { name: 'Root draft' }) as HTMLInputElement).value).toBe('keep me');
 });
+it('opens an unseen terminal agent beyond the active window and rediscovers it after reconnect', async () => {
+  const server = new Server(); servers.push(server);
+  const head = server.snapshots.get('A')!;
+  head.agents = Array.from({ length: 32 }, (_, index) => ({ ...agent, agent_id: `worker-${index}`, title: `Worker ${index}`, state: 'active', activation_state: 'running' }));
+  const cut = checkpoint(head);
+  cut.read_cut.collection_cuts.agents = { generation: '1', total: 33 };
+  cut.collections.push({ domain: 'agents', revision: '1', loaded: '32', total: '33', next_offset: '32' });
+  server.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: cut }));
+  const page = domainReceipt('agents', [agent], { total: 33 }).page;
+  page.read_cut = cut.read_cut;
+  page.items[0]!.identity = agent.agent_id;
+  page.items[0]!.offset = '32';
+  server.handlers.set('conversation/checkpointPage', request => {
+    if (request.method !== 'conversation/checkpointPage' || request.params.domain !== 'agents' || request.params.offset !== 32) throw Error('Unexpected continuation');
+    return { type: 'checkpoint_page', page };
+  });
+  server.handlers.set('agent/status', () => domainReceipt('agents.child', [agent]));
+  server.handlers.set('agent/statistics', () => ({ type: 'agent_statistics', metrics: agentMetrics }));
+  server.handlers.set('agent/observe', () => childConversation({ entries: [] }, agent.agent_id, agent.activation_id, agent.child_conversation_id));
+  await server.attached('A');
+  const ui = render(<SubagentScope client={server.client} sessionId="A"><SubagentHeader title="Parent"/><SubagentSurface>Parent chat</SubagentSurface></SubagentScope>);
+  for (const reconnect of [false, true]) {
+    if (reconnect) await act(async () => { server.client.disconnect(); await server.attached('A'); });
+    fireEvent.click(await ui.findByRole('button', { name: 'Subagents' }));
+    expect(ui.queryByText('Research')).toBeNull();
+    expect(ui.getByText('1–32 of 33 subagents')).toBeTruthy();
+    fireEvent.click(ui.getByRole('button', { name: 'Read next page' }));
+    await ui.findByRole('treeitem', { name: /Research/ });
+    expect(ui.queryByRole('treeitem', { name: /Worker 0/ })).toBeNull();
+    expect(ui.getByText('33–33 of 33 subagents')).toBeTruthy();
+    expect(ui.queryByRole('button', { name: 'Read next page' })).toBeNull();
+    const tree = (aside: boolean) => <SubagentScope client={server.client} sessionId="A"><SubagentHeader title="Parent"/><SubagentSurface>Parent chat</SubagentSurface>{aside && <SubagentAside id={agent.agent_id} visible/>}</SubagentScope>;
+    ui.rerender(tree(true));
+    expect(await ui.findByLabelText('Agent Research')).toBeTruthy();
+    fireEvent.click(ui.getByRole('button', { name: 'Previous page' }));
+    expect(ui.getByText('Worker 0')).toBeTruthy();
+    expect(ui.getByLabelText('Agent Research')).toBeTruthy();
+    ui.rerender(tree(false));
+    fireEvent.click(ui.getByRole('button', { name: 'Read next page' }));
+    fireEvent.click(await ui.findByRole('treeitem', { name: /Research/ }));
+    expect(await ui.findByLabelText('Agent Research')).toBeTruthy();
+  }
+}, 25000);
+
 it('trajectory classifies native agent inbound records as context', () => {
   expect(cellKind({ type: 'RecordRow', record: { kind: 'context', agent_id: 'child' } } as Parameters<typeof cellKind>[0])).toBe('context');
 });

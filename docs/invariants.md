@@ -27,6 +27,13 @@
 - Saved intent, stale inventory and a successful write receipt are distinct
   from proof of adoption by the current Session and Client.
 
+## Capacity, ownership and settlement (#666)
+
+- A Summary call and its ordered source manifest commit together. Missing pages, incompatible identities and changed digests invalidate the proof. Replay must preserve source order across storage pages. Optional contributor failures leave omission evidence and cannot suppress mandatory input.
+- A Hosted result can compete for completion only after the declared items and bodies verify in order. Abort releases the staged candidate. A stale resource or schedule revision cannot replace the current selection.
+- A diagnostic preview can end before the original. Its size cannot terminate an MCP task, discard a questionnaire draft or make the next item unreachable. Changing the content owner retires outstanding reads. A successful fork owns the complete referenced content after source removal.
+- Admission and drain use the same unresolved-child set. A terminal event is published once. A child with unproven physical settlement still occupies a slot, including after interruption or failed cleanup.
+
 ## Bound Session resources
 
 - The Workspace definition wins a same-name MCP or valid Skill override.
@@ -7940,6 +7947,11 @@ durable commit validates the immutable closure before any content/head/activatio
 completion or receipt insert. Parent-only provenance remains valid and prior matching
 receipts retain their existing recovery ordering. Request-only synthetic input is
 outside this historical rule.
+
+The compiler checks every summary dependency before it substitutes a scoped
+checkpoint reference in the selected input. Selection and request freezing have
+no cumulative 8 MiB quota on serialized Derived messages. Model input policy,
+image budgets and physical storage limits still apply.
 
 Default Summary planning renders history once. Exact monotone whole-request prices
 from `DefaultTokenEstimator` support complete binary interval selection without

@@ -10,6 +10,7 @@
 //! It never enters `AgentExecution` and never commits a canonical message.
 
 use std::fmt::Write as _;
+use std::io::{self, Write};
 use std::sync::{Arc, OnceLock};
 
 use futures_util::future::BoxFuture;
@@ -169,25 +170,88 @@ pub(crate) fn append_summary_message(
     message: &crate::model::ModelInputMessage,
     transcript: &mut String,
 ) {
+    let mut bytes = std::mem::take(transcript).into_bytes();
+    let separated = !bytes.is_empty();
+    write_summary_message(message, &mut bytes, separated).expect("in-memory transcript");
+    *transcript = String::from_utf8(bytes).expect("UTF-8 summary rendering");
+}
+
+pub(super) fn write_summary_message(
+    message: &crate::model::ModelInputMessage,
+    out: &mut impl Write,
+    mut separated: bool,
+) -> io::Result<()> {
     use crate::model::projected::ModelMessageView;
     #[cfg(test)]
     SUMMARY_RENDERED_MESSAGES.with(|count| count.set(count.get() + 1));
-    let mut parts = Vec::new();
+    let mut start = |out: &mut dyn Write| -> io::Result<()> {
+        if separated {
+            out.write_all(b"\n\n")?;
+        }
+        separated = true;
+        Ok(())
+    };
     match message.view() {
         ModelMessageView::User(content) => {
-            let label = fragment_source_label(&super::chunks::source_identity(message));
-            render_user(content, &label, &mut parts);
+            let mut first = true;
+            for block in content {
+                if first {
+                    if matches!(block, UserContentBlock::Text(text) if text.text.is_empty()) {
+                        continue;
+                    }
+                    start(out)?;
+                    let label = fragment_source_label(&super::chunks::source_identity(message));
+                    write!(out, "[{label}]: ")?;
+                    first = false;
+                } else {
+                    writeln!(out)?;
+                }
+                match block {
+                    UserContentBlock::Text(text) => out.write_all(text.text.as_bytes())?,
+                    UserContentBlock::UploadedFile(file) => {
+                        write!(out, "[uploaded file {} · {}]", file.name, file.batch_id)?;
+                    }
+                    UserContentBlock::Image(_) => out.write_all(b"[image]")?,
+                    UserContentBlock::File(file) => write!(
+                        out,
+                        "[file {}]",
+                        file.name.as_deref().unwrap_or("attachment")
+                    )?,
+                }
+            }
         }
-        ModelMessageView::Assistant(content) => render_assistant(content, &mut parts),
-        ModelMessageView::Tool(call, result) => render_tool(call, result, &mut parts),
-        ModelMessageView::RequestOnly(context) => parts.push(context.render()),
-    }
-    for part in parts {
-        if !transcript.is_empty() {
-            transcript.push_str("\n\n");
+        ModelMessageView::Assistant(content) => {
+            for block in content {
+                match block {
+                    AssistantContentBlock::Text(text) if text.text.is_empty() => continue,
+                    AssistantContentBlock::Reasoning(_) => continue,
+                    _ => start(out)?,
+                }
+                match block {
+                    AssistantContentBlock::Text(text) => write!(out, "[Assistant]: {}", text.text)?,
+                    AssistantContentBlock::ToolCall(call) => {
+                        write!(out, "[Tool call {}]: {}(", call.id, call.name)?;
+                        serde_json::to_writer(&mut *out, &call.arguments)?;
+                        out.write_all(b")")?;
+                    }
+                    AssistantContentBlock::Refusal(refusal) => {
+                        write!(out, "[Assistant refusal]: {}", refusal.text)?;
+                    }
+                    AssistantContentBlock::Image(_) => out.write_all(b"[Assistant image]")?,
+                    AssistantContentBlock::Reasoning(_) => unreachable!(),
+                }
+            }
         }
-        transcript.push_str(&part);
+        ModelMessageView::Tool(call, result) => {
+            start(out)?;
+            render_tool(call, result, out)?;
+        }
+        ModelMessageView::RequestOnly(context) => {
+            start(out)?;
+            out.write_all(context.render().as_bytes())?;
+        }
     }
+    Ok(())
 }
 
 /// The same complete instruction/wrapper used by the real summary invocation.
@@ -207,8 +271,8 @@ pub(crate) fn summary_model_input(transcript: &str) -> SummaryModelInput {
                     kind: crate::model::projected::ProjectedUserKind::Message,
                     timestamp: None,
                 },
-                sources: Vec::new(),
-                checkpoint_sources: Vec::new(),
+                sources: [].into(),
+                checkpoint_sources: [].into(),
                 transformations: vec![crate::model::projected::SemanticTransformation::Summary],
             },
         )],
@@ -227,60 +291,6 @@ thread_local! { static SUMMARY_COPIED_BYTES: std::cell::Cell<u64> = const { std:
 #[cfg(test)]
 pub(crate) fn take_summary_copied_bytes() -> u64 {
     SUMMARY_COPIED_BYTES.with(|total| total.replace(0))
-}
-
-fn render_user(content: &[UserContentBlock], label: &str, parts: &mut Vec<String>) {
-    let mut rendered = String::new();
-    for block in content {
-        if !rendered.is_empty() {
-            rendered.push('\n');
-        }
-        match block {
-            UserContentBlock::Text(text) => rendered.push_str(&text.text),
-            UserContentBlock::UploadedFile(file) => {
-                let _ = write!(
-                    rendered,
-                    "[uploaded file {} · {}]",
-                    file.name, file.batch_id
-                );
-            }
-            UserContentBlock::Image(_) => rendered.push_str("[image]"),
-            UserContentBlock::File(file) => {
-                let _ = write!(
-                    rendered,
-                    "[file {}]",
-                    file.name.as_deref().unwrap_or("attachment")
-                );
-            }
-        }
-    }
-    if rendered.is_empty() {
-        return;
-    }
-    parts.push(format!("[{label}]: {rendered}"));
-}
-
-fn render_assistant(content: &[AssistantContentBlock], parts: &mut Vec<String>) {
-    for block in content {
-        match block {
-            AssistantContentBlock::Text(text) if !text.text.is_empty() => {
-                parts.push(format!("[Assistant]: {}", text.text));
-            }
-            AssistantContentBlock::ToolCall(call) => {
-                let arguments = serde_json::to_string(&call.arguments)
-                    .unwrap_or_else(|_| "[unserializable]".to_owned());
-                parts.push(format!(
-                    "[Tool call {}]: {}({})",
-                    call.id, call.name, arguments
-                ));
-            }
-            AssistantContentBlock::Refusal(refusal) => {
-                parts.push(format!("[Assistant refusal]: {}", refusal.text));
-            }
-            AssistantContentBlock::Image(_) => parts.push("[Assistant image]".into()),
-            AssistantContentBlock::Text(_) | AssistantContentBlock::Reasoning(_) => {}
-        }
-    }
 }
 
 fn omitted_body(text: &str) -> std::ops::Range<usize> {
@@ -303,8 +313,8 @@ fn omitted_body(text: &str) -> std::ops::Range<usize> {
 fn render_tool(
     call: &crate::runtime::identity::ToolCallId,
     result: &crate::tools::types::ToolExecutionResult,
-    parts: &mut Vec<String>,
-) {
+    rendered: &mut impl Write,
+) -> io::Result<()> {
     use crate::tools::types::ToolMedia;
     let status = match &result.status {
         ToolExecutionStatus::Success => "success",
@@ -317,55 +327,52 @@ fn render_tool(
     let projection = result.text_projection();
     let text = &projection.body;
     let omitted = omitted_body(text);
-    let mut rendered = format!("[Tool result {call} ({status})]: ");
+    write!(rendered, "[Tool result {call} ({status})]: ")?;
     let mut offset = 0;
-    let mut append_until = |rendered: &mut String, end: usize| {
+    let mut append_until = |rendered: &mut dyn Write, end: usize| -> io::Result<()> {
         if offset < omitted.start {
-            rendered.push_str(&text[offset..end.min(omitted.start)]);
+            rendered.write_all(&text.as_bytes()[offset..end.min(omitted.start)])?;
         }
         if offset <= omitted.start && end > omitted.start {
-            let _ = write!(
+            write!(
                 rendered,
                 "\n[summary preview: omitted {} UTF-8 bytes between head and tail]\n",
                 omitted.len()
-            );
+            )?;
         }
         if end > omitted.end {
-            rendered.push_str(&text[offset.max(omitted.end)..end]);
+            rendered.write_all(&text.as_bytes()[offset.max(omitted.end)..end])?;
         }
         offset = end;
+        Ok(())
     };
     for (position, block) in projection.media {
-        append_until(&mut rendered, position);
+        append_until(rendered, position)?;
         match block {
-            ToolMedia::Image(_) => rendered.push_str("\n[image]"),
-            ToolMedia::File(file) => {
-                let _ = write!(
-                    rendered,
-                    "\n[file {}]",
-                    file.name.as_deref().unwrap_or("attachment")
-                );
-            }
+            ToolMedia::Image(_) => rendered.write_all(b"\n[image]")?,
+            ToolMedia::File(file) => write!(
+                rendered,
+                "\n[file {}]",
+                file.name.as_deref().unwrap_or("attachment")
+            )?,
         }
         if position == 0 && !text.starts_with('\n') && !text.is_empty() {
-            rendered.push('\n');
+            writeln!(rendered)?;
         }
     }
-    append_until(&mut rendered, text.len());
+    append_until(rendered, text.len())?;
     if let Some(code) = result.exit_code {
-        let _ = write!(rendered, "\n[exit code {code}]");
+        write!(rendered, "\n[exit code {code}]")?;
     }
     if let Some(truncation) = &result.truncation {
-        let _ = write!(
-            rendered,
-            "\n[tool output {}]",
-            serde_json::to_string(truncation).expect("typed truncation")
-        );
+        write!(rendered, "\n[tool output ")?;
+        serde_json::to_writer(&mut *rendered, truncation)?;
+        rendered.write_all(b"]")?;
     }
     for feedback in projection.feedback {
-        let _ = write!(rendered, "\n{feedback}");
+        write!(rendered, "\n{feedback}")?;
     }
-    parts.push(rendered);
+    Ok(())
 }
 
 /// The summary service.
@@ -676,10 +683,7 @@ mod tests {
         let crate::model::input::ModelInputMessage::Derived(wrapper) = &first.messages[0] else {
             panic!("summary service input must not fabricate a canonical identity");
         };
-        assert_eq!(
-            wrapper.sources,
-            [] as [crate::model::projected::CanonicalMessageRef; 0]
-        );
+        assert!(wrapper.sources.is_empty());
         let crate::model::projected::ProjectedMessage::User { content, .. } = &wrapper.message
         else {
             panic!("summary service input must use the User role");
@@ -848,8 +852,8 @@ mod tests {
                 managed_output: Some(Box::new(output)),
             };
             let mut rendered = Vec::new();
-            super::render_tool(&ToolCallId::new("read"), &result, &mut rendered);
-            let text = &rendered[0];
+            super::render_tool(&ToolCallId::new("read"), &result, &mut rendered).unwrap();
+            let text = std::str::from_utf8(&rendered).unwrap();
             assert!(text.contains(&format!(
                 "{}\n[summary preview: omitted 15 UTF-8 bytes between head and tail]\n{}\n[image]\n🙂z\n42\n[file build.log]",
                 "中".repeat(1000), "中".repeat(993)
@@ -871,9 +875,14 @@ mod tests {
                 text: "before".into(),
             });
             assert!(short.model_facing_projection().contains_non_text_content());
-            super::render_tool(&ToolCallId::new("read"), &short, &mut rendered);
+            rendered.clear();
+            super::render_tool(&ToolCallId::new("read"), &short, &mut rendered).unwrap();
             assert_media_after_truncated_body(short);
-            assert!(rendered[1].contains("before\n[image]\n🙂z\n42\n[file build.log]"));
+            assert!(
+                std::str::from_utf8(&rendered)
+                    .unwrap()
+                    .contains("before\n[image]\n🙂z\n42\n[file build.log]")
+            );
         }
     }
 
@@ -1007,8 +1016,8 @@ mod tests {
                         ),
                     ],
                 },
-                sources: vec![],
-                checkpoint_sources: vec![],
+                sources: [].into(),
+                checkpoint_sources: [].into(),
                 transformations: vec![],
             },
         );

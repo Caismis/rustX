@@ -999,7 +999,7 @@ async fn issue422_creation_binding_precedes_multi_client_visibility() {
                     1,
                     Method::SessionCreate {
                         input_references: None,
-                        dynamic_tools: Vec::new(),
+                        dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
                         submission: submitted,
                         settings: SessionPersistentState {
                             cwd,
@@ -2146,6 +2146,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
             ..SessionResources::default()
         };
         let request = |expected_revision, session_config, session_resources| Method::SessionInputsWrite {
+            resource_upload: None,
             plugin_edit: None,
             session_id: id.clone(),
             expected_revision,
@@ -2214,10 +2215,11 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
                     cwd: workspace.clone(), model: None, session_config: None, session_resources: None,
                 },
                 input_references: Some(SessionInputReferences {
+                    resource_upload: None,
                     session_config: Some(source.clone()), session_resources: Some(source.clone()),
                 }),
                 submission: false,
-                dynamic_tools: Vec::new(),
+                dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
             },
         ).await else { panic!("created from exact saved Session inputs"); };
         let (reused_revision, snapshot) = fixture.manager.sessions.read_settings(&reused.id).await.unwrap();
@@ -2228,6 +2230,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         ).await else { panic!("cleared both fields"); };
         assert_eq!(cleared, second + 1);
         let stale_ref = rejected(37, Method::SessionInputsWrite {
+            resource_upload: None,
             plugin_edit: None,
             session_id: reused.id.clone(), expected_revision: reused_revision,
             session_config: Some(SessionInputChange::Reference(source)),
@@ -2855,6 +2858,7 @@ async fn session_input_commit_publishes_its_bound_skill_dependencies() {
             &connection,
             1,
             Method::SessionInputsWrite {
+                resource_upload: None,
                 plugin_edit: None,
                 session_id: id.clone(),
                 expected_revision: revision,
@@ -2938,6 +2942,7 @@ async fn bound_session_settings_settle_across_catalog_faults_and_drain() {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::Integer(wire_id),
             call: Method::SessionInputsWrite {
+                resource_upload: None,
                 plugin_edit: None,
                 session_id: id.clone(),
                 expected_revision: revision,
@@ -3133,6 +3138,7 @@ async fn bound_skill_capture_fences_older_settings(already_published: bool) {
                     jsonrpc: JsonRpcVersion::V2,
                     id: RequestId::Integer(1),
                     call: Method::SessionInputsWrite {
+                        resource_upload: None,
                         plugin_edit: None,
                         session_id: session,
                         expected_revision: revision,
@@ -4408,6 +4414,7 @@ async fn failed_python_recheck_fences_older_session_settings() {
                         jsonrpc: JsonRpcVersion::V2,
                         id: RequestId::Integer(1),
                         call: Method::SessionInputsWrite {
+                            resource_upload: None,
                             plugin_edit: None,
                             session_id,
                             expected_revision: revision,
@@ -4531,6 +4538,7 @@ async fn unchanged_client_observations_do_not_conflict_with_session_settings() {
                         &connection,
                         deadline,
                         Method::SessionInputsWrite {
+                            resource_upload: None,
                             plugin_edit: None,
                             session_id,
                             expected_revision: revision,
@@ -4651,6 +4659,7 @@ async fn session_input_commit_fences_a_parked_python_fallback() {
             &connection,
             1,
             Method::SessionInputsWrite {
+                resource_upload: None,
                 plugin_edit: None,
                 session_id: id.clone(),
                 expected_revision: revision,

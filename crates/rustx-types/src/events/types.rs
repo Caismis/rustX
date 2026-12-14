@@ -651,7 +651,7 @@ pub enum RuntimeEvent {
     CompactionChunkAccepted {
         operation_id: crate::runtime::identity::CompactionOperationId,
         accepted_fragments: u32,
-        source_ranges: Vec<crate::model::auxiliary::AuxiliarySourceRange>,
+        source_manifest: crate::model::auxiliary::AuxiliarySourceManifest,
         generation: Option<crate::context::checkpoint::SummaryGenerationRef>,
     },
     /// A real compaction command found no eligible history; no checkpoint committed.

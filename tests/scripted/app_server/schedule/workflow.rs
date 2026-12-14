@@ -666,8 +666,7 @@ async fn scheduled_native_effect(kind: ScheduledEffectKind) {
                     let content = &message["content"];
                     content.as_str().or_else(|| content.as_array()?.iter().find_map(|item| item["text"].as_str()))
                 }).expect("scheduled child received task text");
-            assert_eq!(sha2::Sha256::digest(actual.as_bytes()), sha2::Sha256::digest(expected.as_bytes()));
-            assert_eq!(actual, expected);
+            assert_eq!(actual, expected, "the reviewer has no Read tool");
         }
         f.close().await;
         if let Some(execution)=execution.as_mut() {assert!(execution.wait().await.unwrap().success());}

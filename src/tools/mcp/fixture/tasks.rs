@@ -589,10 +589,16 @@ impl rmcp::service::Service<rmcp::RoleServer> for TaskReviewPeer {
             _ => "",
         };
         let mut result = self.0.handle_request(request, context).await?;
-        if std::env::var_os("RUSTX_TASK_OVERSIZED_SEED").is_some()
-            && let ServerResult::CreateTaskResult(created) = &mut result
-        {
-            created.task.status_message = Some("m".repeat(1025));
+        if let Ok(message) = std::env::var("RUSTX_TASK_STATUS_MESSAGE") {
+            match &mut result {
+                ServerResult::CreateTaskResult(created) => {
+                    created.task.status_message = Some(message);
+                }
+                ServerResult::GetTaskResult(snapshot) => {
+                    snapshot.task.task.status_message = Some(message);
+                }
+                _ => {}
+            }
         }
         if std::env::var("RUSTX_TASK_WRONG_ACK").is_ok_and(|wrong| wrong == method) {
             return Ok(ServerResult::CallToolResult(CallToolResult::success(

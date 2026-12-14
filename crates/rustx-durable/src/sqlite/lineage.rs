@@ -134,20 +134,23 @@ fn read_at_cut(
         &adopted_batches,
         projection_len,
     ) as u64);
-    let mut projections: Vec<_> = inherited
-        .as_ref()
-        .into_iter()
-        .flat_map(|parent| &parent.projections)
-        .filter(|item| item.activation.ledger <= ledger)
-        .cloned()
-        .collect();
-    projections.extend(selected_projections(
+    let mut projections = crate::projection::LineageProjections::default();
+    if let Some(parent) = inherited {
+        for checkpoint in parent.projections.iter() {
+            let checkpoint = checkpoint?;
+            if checkpoint.activation.ledger <= ledger {
+                projections.push(&checkpoint)?;
+            }
+        }
+    }
+    selected_projections(
         connection,
         conversation,
         ledger,
         read_cut.journal,
         activation,
-    )?);
+        &mut projections,
+    )?;
     let source_journal_through = if ledger.0 == read_cut.ledger_through {
         read_cut.journal
     } else {
@@ -158,6 +161,7 @@ fn read_at_cut(
         source_journal_through,
         projections,
         raw_tool_arguments,
+        child_reports: child_reports(connection, ledger.0)?,
         code_mode_history: code_mode_history(connection, ledger.0)?,
         read_cut,
         conversation_id: conversation.clone(),
@@ -168,6 +172,32 @@ fn read_at_cut(
         completed_responses,
         turns,
     })
+}
+
+// Native publications own a Journal fact. Independent forks carry just the
+// typed report on the copied Ledger entry, never a replayed child lifecycle.
+pub(super) fn child_reports(
+    connection: &Connection,
+    through: u64,
+) -> Result<crate::reading::ChildReports, ConversationStoreError> {
+    let mut statement = connection.prepare_cached(
+        "SELECT m.message_ordinal, coalesce(m.record->'$.child_report', e.event_json->'$.event.report')
+         FROM ledger_entries m LEFT JOIN entries e
+           ON e.conversation_id=m.conversation_id AND e.event_kind='subagent_terminal_published'
+           AND e.event_message_id=m.message_id AND e.wire_sequence IS NOT NULL
+         WHERE m.message_ordinal<=?1 AND (m.record->'$.child_report' IS NOT NULL
+           OR json_type(e.event_json,'$.event.report.archive')='object')"
+    ).map_err(|error| storage(error.to_string()))?;
+    let rows = statement
+        .query_map([through], |row| {
+            Ok((row.get::<_, usize>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| storage(error.to_string()))?;
+    rows.map(|row| {
+        let (ordinal, json) = row.map_err(|error| storage(error.to_string()))?;
+        Ok((ordinal, decode(&json, "archived child report")?))
+    })
+    .collect()
 }
 
 fn code_mode_history(
@@ -259,7 +289,8 @@ fn selected_projections(
     ledger: rustx_types::context::resources::LedgerFrontier,
     journal: u64,
     activation: Option<rustx_types::context::checkpoint::ProjectionActivationId>,
-) -> Result<Vec<crate::projection::ProjectionCheckpoint>, ConversationStoreError> {
+    projections: &mut crate::projection::LineageProjections,
+) -> Result<(), ConversationStoreError> {
     let through = activation.unwrap_or(rustx_types::context::checkpoint::ProjectionActivationId(
         i64::MAX as u64,
     ));
@@ -271,10 +302,7 @@ fn selected_projections(
             rustx_types::context::resources::JournalFrontier(journal),
         )?;
     }
-    let mut projections = Vec::new();
     let mut after = rustx_types::context::checkpoint::ProjectionActivationId(0);
-    let mut remaining_projection_bytes =
-        crate::context_resources::ResourceLimits::default().total_bytes;
     loop {
         let page = crate::sqlite::projection::timeline_page(
             connection,
@@ -285,13 +313,15 @@ fn selected_projections(
                 rustx_types::context::resources::JournalFrontier(journal),
                 through,
             )),
-            remaining_projection_bytes,
+            crate::context_resources::ResourceLimits::default().total_bytes,
         )?;
         if page.is_empty() {
             break;
         }
         after = page.last().unwrap().activation.activation;
-        for checkpoint in &page {
+        for record in page {
+            let checkpoint =
+                super::projection::activated(connection, record.activation.activation.0)?;
             crate::sqlite::projection::validate_current_dependencies(
                 connection,
                 conversation,
@@ -302,21 +332,15 @@ fn selected_projections(
                     "checkpoint base exceeds activation boundary".into(),
                 ));
             }
-            remaining_projection_bytes -= crate::context_resources::bounded_encoded_len(
-                checkpoint,
-                remaining_projection_bytes,
-            )?;
+            projections.push(&checkpoint)?;
         }
-        projections.extend(page);
     }
-    if activation
-        .is_some_and(|a| a.0 > 0 && !projections.iter().any(|p| p.activation.activation == a))
-    {
+    if activation.is_some_and(|a| a.0 > 0 && after != a) {
         return Err(ConversationStoreError::InvalidReference(
             "missing selected historical checkpoint".into(),
         ));
     }
-    Ok(projections)
+    Ok(())
 }
 
 #[allow(clippy::too_many_lines)] // One native response evidence fold under the same SQLite snapshot.

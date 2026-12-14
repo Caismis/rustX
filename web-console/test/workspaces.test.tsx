@@ -1,6 +1,5 @@
 import { SessionPins } from '../src/workspaces/session-pins';
-import {summaryFor} from '../../protocol/app-server/testing';
-import { threadFor } from '../../protocol/app-server/testing.ts';
+import { emptyHostCatalog, summaryFor, threadFor } from '../../protocol/app-server/testing.ts';
 import { RpcFailure } from '../src/client/errors';
 import {applicationReceipt} from './fixture';
 import { settingsReceipt } from './fixture';
@@ -40,7 +39,7 @@ function hostFixture(picker = true) {
     renameWorkspace: vi.fn(async (_scope, id, displayName) => { rows = rows.map(row => row.id === id ? { ...row, displayName } : row); }),
     selectWorkspace: async () => {}, reorderWorkspace: vi.fn(async () => {}), removeWorkspace: vi.fn(async (_scope, id) => { rows = rows.filter(row => row.id !== id); }),
     workspaceBrowseInfo: vi.fn(async () => ({ environment_id: 'client', home: '/workspace/C', cwd: '/workspace', roots: ['/'], capabilities: ['browse-directories'] })),
-    listClientDirectory: vi.fn(async (_scope, path) => ({ path, home: '/workspace/C', breadcrumbs: ['/', '/workspace', path], entries: [], hidden_count: 0, truncated: false })),
+    listClientDirectory: vi.fn(async (_scope, path) => ({ path, home: '/workspace/C', breadcrumbs: ['/', '/workspace', path], entries: [], hidden_count: 0 })),
     registerClientWorkspace: vi.fn(async () => {
       rows = [...rows, { id: 'wC', displayName: 'Workspace C', location: 'wC', displayPath: '/workspace/C' }];
       return 'wC';
@@ -1073,7 +1072,7 @@ it('sidebar rows retain confirmed status across transient resync contention and 
       if (request.method === 'thread/read' && request.params.threadId === 'conversation-A') {
         throw new RpcFailure({ code: -32000, message: 'Native activity observation unavailable', data: { kind: 'observation_unavailable', diagnostic: 'metadata busy' } });
       }
-      return { type: 'thread', thread: { id: 'conversation-B', sessionId: 'B', nodeId: 'node-B', name: null, archived: false, dynamicTools: [], status: { type: 'idle' }, statusRevision: '2', runtimeIncarnation: null } };
+      return { type: 'thread', thread: { id: 'conversation-B', sessionId: 'B', nodeId: 'node-B', name: null, archived: false, dynamicTools: emptyHostCatalog, status: { type: 'idle' }, statusRevision: '2', runtimeIncarnation: null } };
     });
     vi.useFakeTimers();
     try {

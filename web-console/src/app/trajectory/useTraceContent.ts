@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
+import { useReadSnapshot } from '../useReadSnapshot';
 import type { CheckpointPage, TraceArtifact, TraceContentBlock, TraceInspectionHead, TraceInspectionMessage, TraceToolDefinition, TraceToolResult, TraceToolSource, TraceText, UserSource } from '../../../../protocol/app-server/v91';
+import { PagedOriginal } from '../../client/content-text';
 import { traceFields } from '../../../../protocol/app-server/trace-identity';
-import { readBinding, readRequestField, readTraceBlocks, readTraceMessages, readTraceSource, traceProgram } from '../../client/trace-content';
+import { CollectionView, type CollectionPosition, readBinding, readRequestField, readTraceBlocks, readTraceMessages, readTraceSource, traceProgram } from '../../client/trace-content';
 import { traceReaderScope, type TraceFieldReader } from '../../client/trace';
 import type { InspectableDisplayItem, TrajectoryFacet } from './layout';
 
@@ -19,25 +21,27 @@ const optionFields = ['model', 'protocol', 'profile', 'max_output_tokens', 'cont
 /** Transport adapters feed the same semantic views used by the Harness-aligned UI. */
 export function useTraceContent(page: CheckpointPage | undefined, reader: TraceFieldReader | undefined, inspection: TraceInspectionHead | undefined, item: InspectableDisplayItem, facet: TrajectoryFacet, previousDomain?: string) {
   const section = inspection?.content.type === 'tool' ? 'tool' : inspection?.content.type === 'messages' ? facet === 'source' ? 'source' : 'message' : item.record.kind === 'request' && (facet === 'overview' || facet === 'options') ? 'options' : facet;
-  const identity = JSON.stringify([page, item.type, item.type === 'ContextRow' ? item.context.locator : undefined, section, previousDomain]);
+  const selection = JSON.stringify([page, item.type, item.type === 'ContextRow' ? item.context.locator : undefined, section, previousDomain]);
   const owner = JSON.stringify([page?.read_cut.conversation_id, page?.read_cut.activation_id,
     reader && traceReaderScope(reader),
     item.owner_record_id, item.type, item.type === 'ContextRow' ? item.context.locator : undefined, section, previousDomain]);
-  const latest = useRef({ identity, reader }); latest.current = { identity, reader };
-  const [state, setState] = useState<{ identity: string; owner: string; reader: typeof reader; content?: Content; error?: string }>();
-  const loaded = state?.identity === identity && state.reader === reader ? state : undefined;
-  // A new cut for the same selected content is read behind the resident view.
-  // Facet/record/source changes and missing native headers never borrow a body.
-  const displayed = loaded ?? (page && state?.owner === owner ? state : undefined);
-  useEffect(() => {
+  const [cursor, move] = useState<{ selection: string; positions: CollectionPosition[] }>();
+  const positions = cursor?.selection === selection ? cursor.positions : [];
+  const identity = selection + JSON.stringify(positions);
+  const latest = useRef({ identity, reader, generation: 0 });
+  const generation = latest.current.generation + Number(latest.current.reader !== reader);
+  latest.current = { identity, reader, generation };
+  // A new cut or reader for the same selection refreshes behind the resident view.
+  const displayed = useReadSnapshot<{ identity: string; reader: typeof reader; view?: CollectionView; content?: Content; original?: PagedOriginal; error?: string }>((signal, publish, previous) => {
     if (!page || !reader) return;
-    let mounted = true;
-    const current = () => mounted && latest.current.identity === identity && latest.current.reader === reader;
+    const current = () => !signal.aborted && latest.current.identity === identity && latest.current.reader === reader;
+    const view = new CollectionView(positions);
+    const fieldValue = (domain: string) => readRequestField(reader, page.read_cut, domain, current, view);
     void (async (): Promise<Content> => {
       const cut = page.read_cut;
       if (inspection?.content.type === 'messages') {
         if (facet === 'source') return { source: inspection.content.page.items[0]?.source ?? undefined };
-        return readTraceMessages(reader, cut, inspection.content.page, current);
+        return readTraceMessages(reader, cut, inspection.content.page, current, view);
       }
       if (inspection?.content.type === 'tool') {
         const record = inspection.record, fields = traceFields(record), tool: ToolContent = {};
@@ -51,7 +55,7 @@ export function useTraceContent(page: CheckpointPage | undefined, reader: TraceF
           tool.source = traceProgram(typeof toolId === 'string' ? toolId : undefined, tool.arguments.value);
         }
         if (inspection.content.definition.type === 'available') tool.definition = await readTraceSource(reader, cut, inspection.content.definition.field, current) as TraceToolDefinition;
-        const blocks = await readTraceBlocks(reader, cut, record.collections, current);
+        const blocks = await readTraceBlocks(reader, cut, record.collections, current, undefined, undefined, view);
         const resultField = fields.find(field => field.field === 'result');
         const metadata = resultField ? object(await readTraceSource(reader, cut, resultField, current)) : undefined;
         if (blocks !== undefined || metadata) {
@@ -68,7 +72,7 @@ export function useTraceContent(page: CheckpointPage | undefined, reader: TraceF
         const domain = `messages.ledger:${locator.position}.blocks`;
         const first = await reader.page(cut, domain, 0, current);
         // The selected native locator fixes its blocks extent before the bounded reads.
-        const blocks = await readTraceBlocks(reader, cut, [{ domain, total: first.total, revision: '1', loaded: '0' }], current, first, locator);
+        const blocks = await readTraceBlocks(reader, cut, [{ domain, total: first.total, revision: '1', loaded: '0' }], current, first, locator, view);
         return { blocks, attachments: item.context.attachments };
       }
       if (item.record.kind === 'configuration' && item.record.configuration_instructions) {
@@ -80,7 +84,7 @@ export function useTraceContent(page: CheckpointPage | undefined, reader: TraceF
       const request: RequestContent = {}, domain = `${page.domain}.request`;
       if (facet === 'overview' || facet === 'options') {
         const values: Record<string, unknown> = {};
-        for (const field of optionFields) values[field] = await readRequestField(reader, cut, `${domain}.${field}`, current);
+        for (const field of optionFields) values[field] = await fieldValue(`${domain}.${field}`);
         const metadata = item.record.request;
         request.options = { model: values.model, protocol: values.protocol, ...(values.profile ? { profile: values.profile } : {}), maxTokens: values.max_output_tokens, contextWindowTokens: values.context_window_tokens,
           ...(metadata?.provider_id == null ? {} : { provider: metadata.provider_id }),
@@ -96,21 +100,28 @@ export function useTraceContent(page: CheckpointPage | undefined, reader: TraceF
         request.previous_system_prompt = prompt(await readRequestField(reader, cut, previousPrompt, current));
       }
       if (facet === 'tools' || facet === 'diff' && item.record.request?.tool_catalog === 'changed') {
-        const tools = await readRequestField(reader, cut, `${domain}.tools`, current);
+        const tools = await fieldValue(`${domain}.tools`);
         if (!Array.isArray(tools)) throw Error('Original Tool catalog is unavailable.');
         request.tools = tools as TraceToolDefinition[];
         if (preceding) {
           const previousToolsDomain = previousRequestDomain ? `${previousRequestDomain}.tools` : `${domain}.previous_tools`;
-          const previousTools = await readRequestField(reader, cut, previousToolsDomain, current);
+          const previousTools = await fieldValue(previousToolsDomain);
           if (!Array.isArray(previousTools)) throw Error('Original preceding Tool catalog is unavailable.');
           request.previous_tools = previousTools as TraceToolDefinition[];
         }
       }
       return { request };
-    })().then(content => { if (current()) setState({ identity, owner, reader, content }); })
-      .catch(error => { if (current()) setState(previous => ({ identity, owner, reader,
-        content: previous?.owner === owner ? previous.content : undefined, error: String(error).slice(0, 512) })); });
-    return () => { mounted = false; };
-  }, [identity, reader]);
-  return displayed;
+    })().then(content => { if (current()) publish({ identity, reader, content, view }); })
+      .catch(error => {
+        if (!current()) return;
+        if (error instanceof PagedOriginal) publish({ identity, reader, original: error, view });
+        else publish({ identity, reader, content: previous?.content, error: String(error).slice(0, 512) });
+      });
+  }, [owner, !!page], !!page && !!reader, `${generation}:${identity}`);
+  const loaded = displayed?.identity === identity && displayed.reader === reader ? displayed : undefined;
+  return displayed && { ...displayed, pages: displayed.view?.pages ?? [], refreshing: !loaded, navigate(position: CollectionPosition) {
+    if (!loaded) return;
+    const pages = loaded.view?.pages ?? [];
+    move({ selection, positions: [...pages.slice(0, pages.findIndex(row => row.domain === position.domain)), position] });
+  } };
 }

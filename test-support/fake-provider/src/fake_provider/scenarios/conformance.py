@@ -618,6 +618,31 @@ def _compaction(name: str, summary_model: str, summary_protocol: str = OPENAI_CH
     )
 
 
+def multi_source_summary() -> Scenario:
+    return Scenario(
+        "multi_source_summary",
+        Step(
+            Expect(
+                protocol=OPENAI_CHAT_COMPLETIONS,
+                model=SUMMARY_MODEL,
+                no_direct_tools=True,
+                body_contains=(SUMMARY_INSTRUCTION, "source-0000"),
+                body_excludes=("retained-tail",),
+            ),
+            Stream(Text(summary_json("ordered history saved")), Finish("stop")),
+        ),
+        Step(
+            Expect(
+                protocol=OPENAI_CHAT_COMPLETIONS,
+                model=CHAT_MODEL,
+                body_contains=("ordered history saved", "retained-tail", TURN_TWO),
+                body_excludes=("source-0000",),
+            ),
+            Stream(Text("continued"), Finish("stop")),
+        ),
+    )
+
+
 def compaction_session_summary() -> Scenario:
     return _compaction("compaction_session_summary", CHAT_MODEL)
 
@@ -1034,6 +1059,7 @@ SCENARIOS = {
     "gated_stream_cancellation": gated_stream_cancellation,
     "restart_after_request_start": restart_after_request_start,
     "compaction_session_summary": compaction_session_summary,
+    "multi_source_summary": multi_source_summary,
     "compaction_explicit_summary": compaction_explicit_summary,
     "compaction_cross_provider_summary": compaction_cross_provider_summary,
     "compaction_anthropic_format_rejection": compaction_anthropic_format_rejection,

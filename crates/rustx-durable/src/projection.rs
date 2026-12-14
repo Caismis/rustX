@@ -1,5 +1,7 @@
 //! Immutable checkpoint content, activation lineage and idempotent local receipts.
+mod lineage;
 use chrono::{DateTime, Utc};
+pub use lineage::LineageProjections;
 use rustx_types::context::checkpoint::{
     CheckpointCandidate, CheckpointItem, CheckpointMessage, ProjectionActivation,
 };
@@ -26,9 +28,18 @@ pub struct ProjectionCheckpoint {
     pub occupancy: Option<ContextOccupancy>,
 }
 
+/// A body continuation is pinned to the original activation and candidate digest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectionRecord {
+    pub activation: ProjectionActivation,
+    pub fingerprint: String,
+    pub bytes: usize,
+    pub pages: usize,
+}
+
 /// One bounded historical page selected under a single native read snapshot.
 pub struct ProjectionTimelinePage {
-    pub records: Vec<ProjectionCheckpoint>,
+    pub records: Vec<ProjectionRecord>,
     pub next_activation: Option<rustx_types::context::checkpoint::ProjectionActivationId>,
 }
 
@@ -68,9 +79,27 @@ pub struct ProjectionCommitInput {
     pub timestamp: DateTime<Utc>,
 }
 
+/// Checkpoint evidence and explicit tool coordinates. The frozen manifest owns
+/// the messages, including the provenance of every Derived occurrence.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckpointEvidence {
+    pub checkpoint_id: rustx_types::runtime::identity::CheckpointId,
+    pub fingerprint: String,
+    pub prefix_coverage: Option<rustx_types::context::coverage::PrefixCoverage>,
+    pub summary_metadata: Option<rustx_types::message::types::CompactionSummaryMetadata>,
+    pub(crate) coordinates: std::collections::BTreeMap<
+        usize,
+        (
+            Vec<rustx_types::context::checkpoint::ProjectedCallSource>,
+            Option<rustx_types::context::checkpoint::CheckpointCallCoordinate>,
+        ),
+    >,
+}
+
 /// Frozen pre-start history. Request-start Context is intentionally outside this cut.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoricalModelInput {
+    pub evidence: Option<std::sync::Arc<CheckpointEvidence>>,
     pub tool_associations: crate::model::occurrence::ToolAssociationHistory,
     pub cut: RequestHistoryCut,
     pub messages: rustx_types::model::selected_input::SelectedModelInput,
@@ -78,7 +107,72 @@ pub struct HistoricalModelInput {
     pub checkpoint_fingerprint: Option<std::sync::Arc<str>>,
 }
 
+impl ProjectionCheckpoint {
+    fn matches_selected(
+        &self,
+        stored: &rustx_types::model::projected::DerivedModelMessage,
+        selected: &rustx_types::model::projected::DerivedModelMessage,
+    ) -> bool {
+        use rustx_types::model::projected::{ProjectedMessage, ProjectedUserKind};
+        if !matches!(
+            stored.message,
+            ProjectedMessage::User {
+                kind: ProjectedUserKind::CompactionContext,
+                ..
+            }
+        ) {
+            return stored == selected;
+        }
+        let Some(owner) = selected.checkpoint_sources.single() else {
+            return false;
+        };
+        selected.sources.is_empty()
+            && selected.message == stored.message
+            && selected.transformations == stored.transformations
+            && owner.conversation_id == self.candidate.read_cut.conversation_id
+            && owner.checkpoint_id == self.candidate.checkpoint_id
+            && owner.content_digest == self.fingerprint
+    }
+}
+
 impl HistoricalModelInput {
+    /// # Errors
+    /// Rejects request-only content in historical input.
+    pub fn retained_items(
+        &self,
+        offset: usize,
+    ) -> impl Iterator<Item = Result<CheckpointItem, crate::ConversationStoreError>> + '_ {
+        use rustx_types::model::projected::FrozenModelInput;
+        self.input_manifest
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .map(|(index, frozen)| {
+                let message = match frozen {
+                    FrozenModelInput::Original(source) => {
+                        CheckpointMessage::Original(source.clone())
+                    }
+                    FrozenModelInput::Derived(body) => CheckpointMessage::Derived(body.clone()),
+                    FrozenModelInput::RequestOnly(_) => {
+                        return Err(crate::ConversationStoreError::InvalidReference(
+                            "request-only item in historical selection".into(),
+                        ));
+                    }
+                };
+                let (call_sources, result_call) = self
+                    .evidence
+                    .as_ref()
+                    .and_then(|e| e.coordinates.get(&index))
+                    .cloned()
+                    .unwrap_or_default();
+                Ok(CheckpointItem {
+                    message,
+                    call_sources,
+                    result_call,
+                })
+            })
+    }
+
     /// Materialize checkpoint items only for an explicit compaction. Ordinary
     /// requests already own these references in their immutable input manifest.
     ///
@@ -97,6 +191,8 @@ impl HistoricalModelInput {
 
     /// Visit a frozen projection in occurrence order without copying the checkpoint
     /// or constructing an additional manifest of all Tail references.
+    /// # Errors
+    /// Rejects a checkpoint or occurrence outside the frozen selection.
     pub(crate) fn checkpoint_occurrences<'a>(
         &'a self,
         checkpoint: Option<&'a ProjectionCheckpoint>,
@@ -127,8 +223,13 @@ impl HistoricalModelInput {
                 "compaction checkpoint content differs from the captured history".into(),
             ));
         }
-        let items = checkpoint.map_or(&[][..], |p| p.candidate.items.as_slice());
-        if items.len() > self.input_manifest.len()
+        let count = checkpoint.map_or(0, |p| p.candidate.items.len());
+        let items = || {
+            checkpoint
+                .into_iter()
+                .flat_map(|p| p.candidate.items.iter())
+        };
+        if count > self.input_manifest.len()
             || self.input_manifest.len() != self.messages.len()
             || offset > self.input_manifest.len()
         {
@@ -136,13 +237,14 @@ impl HistoricalModelInput {
                 "compaction items exceed the selected input".into(),
             ));
         }
-        for (item, frozen) in items.iter().zip(self.input_manifest.iter()) {
+        for (item, frozen) in items().zip(self.input_manifest.iter()) {
+            let item = item?;
             let same = match (&item.message, frozen) {
                 (CheckpointMessage::Original(source), FrozenModelInput::Original(reference)) => {
                     source == reference
                 }
                 (CheckpointMessage::Derived(body), FrozenModelInput::Derived(value)) => {
-                    body == value
+                    checkpoint.is_some_and(|owner| owner.matches_selected(body, value))
                 }
                 _ => false,
             };
@@ -155,7 +257,7 @@ impl HistoricalModelInput {
         let tail = self
             .input_manifest
             .iter()
-            .skip(items.len().max(offset))
+            .skip(count.max(offset))
             .map(|frozen| {
                 let FrozenModelInput::Original(reference) = frozen else {
                     return Err(crate::ConversationStoreError::InvalidReference(
@@ -168,10 +270,9 @@ impl HistoricalModelInput {
                     result_call: None,
                 }))
             });
-        Ok(items
-            .iter()
+        Ok(items()
             .skip(offset)
-            .map(|item| Ok(Cow::Borrowed(item)))
+            .map(|item| item.map_err(Into::into))
             .chain(tail))
     }
 }

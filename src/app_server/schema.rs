@@ -5,8 +5,8 @@ pub fn protocol_schema() -> serde_json::Value {
     super::wire::protocol_schema()
 }
 use super::protocol::{
-    APP_SERVER_PROTOCOL_VERSION, AttachmentTarget, ClientIdentity, Failure, InitializeParams,
-    JsonRpcVersion, Method, MethodResult, Notification, NotificationMethod,
+    APP_SERVER_PROTOCOL_VERSION, AttachmentTarget, ClientIdentity, DynamicTools, Failure,
+    InitializeParams, JsonRpcVersion, Method, MethodResult, Notification, NotificationMethod,
     PresentationCapabilities, ProtocolMessage, Request, RequestId, Response, RpcError,
     ServerCapabilities, Success,
 };
@@ -120,7 +120,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         ProtocolMessage::Request(Box::new(Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("create-with-initial-model".into()),
-            call: Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: false,
+            call: Method::SessionCreate { input_references: None, dynamic_tools: DynamicTools::default(), submission: false,
                 settings: crate::local_runtime::session::SessionPersistentState {
                     session_config: None,
                     session_resources: None,
@@ -134,7 +134,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         ProtocolMessage::Request(Box::new(Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("create-with-native-default".into()),
-            call: Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: false,
+            call: Method::SessionCreate { input_references: None, dynamic_tools: DynamicTools::default(), submission: false,
                 settings: crate::local_runtime::session::SessionPersistentState {
                     session_config: None,
                     session_resources: None,
@@ -147,6 +147,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("edit-session-inputs".into()),
             call: Method::SessionInputsWrite {
+                resource_upload: None,
                 plugin_edit: None,
                 session_id: target.session_id.clone(),
                 expected_revision: 2,
@@ -166,7 +167,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             id: RequestId::String("first-submission-create".into()),
             call: Method::SessionCreate {
                 input_references: None,
-                dynamic_tools: Vec::new(),
+                dynamic_tools: DynamicTools::default(),
                 settings: crate::local_runtime::session::SessionPersistentState { session_config: None, session_resources: None, cwd: "/workspace".into(), model: None },
                 submission: true,
             },
@@ -1564,6 +1565,7 @@ fn schedule_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
         kind: ScheduleKind::Rrule,
         rrule: "DTSTART:20261024T100000Z\nRRULE:FREQ=DAILY".into(),
         prompt: Some("Read this reminder separately".into()),
+        prompt_ref: None,
         workflow_id: None,
         workflow_arguments: None,
         pinned_workflow_version: None,
@@ -1590,6 +1592,14 @@ fn schedule_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
                 ),
                 limit: 100,
                 query: Some("reminder".into()),
+            },
+        ),
+        (
+            "schedule-prompt-page",
+            Method::SchedulePromptPage {
+                id: id.clone(),
+                revision: EXACT,
+                ordinal: 0,
             },
         ),
         (
@@ -1657,6 +1667,12 @@ fn schedule_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
         })));
     }
     for (name, result) in [
+        (
+            "schedule-prompt-page",
+            MethodResult::SchedulePromptPage {
+                data_base64: Some("YWJj".into()),
+            },
+        ),
         (
             "schedule-catalog",
             MethodResult::ScheduleCatalog {
@@ -1880,6 +1896,7 @@ fn environment_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
             force: true,
         }),
         Method::SessionInputsWrite {
+            resource_upload: None,
             session_id: crate::local_runtime::session::SessionId::new(
                 "ses_00000000-0000-7000-8000-000000000001",
             ),

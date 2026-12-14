@@ -278,6 +278,7 @@ fn fixture_in_process(
             timeout: ModelTimeoutPolicy::default(),
             resource_revision: 7,
             dispatch_check: None,
+            summary_ranges: std::sync::Arc::default(),
             title_source: None,
         },
         adapter,
@@ -1410,7 +1411,8 @@ fn historical_summary_input(
                     role: crate::model::auxiliary::AuxiliarySourceRole::User,
                     byte_start: 0,
                     byte_end,
-                }],
+                }]
+                .into(),
             }),
             ..Default::default()
         },

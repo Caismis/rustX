@@ -177,8 +177,8 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
   };
   workspaceBrowseInfo: NonNullable<ProductHostWorkspaces['workspaceBrowseInfo']> = (scope, signal) =>
     this.call('browse-info', { scope }, signal);
-  listClientDirectory: NonNullable<ProductHostWorkspaces['listClientDirectory']> = (scope, path, filter, signal) =>
-    this.call('list-directory', { scope, path, filter }, signal);
+  listClientDirectory: NonNullable<ProductHostWorkspaces['listClientDirectory']> = (scope, path, filter, signal, cursor) =>
+    this.call('list-directory', { scope, path, filter, cursor }, signal);
   createClientDirectory: NonNullable<ProductHostWorkspaces['createClientDirectory']> = (scope, parent, name, signal) =>
     this.workspaceMutation('create-directory', { scope, parent, name }, signal);
   registerClientWorkspace: NonNullable<ProductHostWorkspaces['registerClientWorkspace']> = (scope, path, displayName, signal) =>

@@ -609,7 +609,7 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<Vec<crate::observation::ResponseIdentityField>, ConversationStoreError> {
         let connection = self.lock()?;
         observation::validate(&connection, &self.conversation_id, cut)?;
-        response_identity_fields(&connection, cut, source)
+        Ok(response_identity_fields(&connection, cut, source))
     }
     fn response_identity_read(
         &self,
@@ -1507,10 +1507,9 @@ impl ObservationStore for SqliteConversationStore {
         activation: rustx_types::context::checkpoint::ProjectionActivationId,
     ) -> Result<crate::observation::head::RuntimeClientProjectionHeadView, ConversationStoreError>
     {
-        // One bounded SELECT validated in memory: no transaction whose
-        // rollback would retire the committed append certificate.
+        // Both reads are sealed to the immutable activation. Avoid retiring the append certificate.
         let connection = self.lock()?;
-        observation_projection::read_id(&connection, activation.0)
+        observation_projection::read_id(&connection, activation.0, true)
     }
     fn live_block_header_page(
         &self,
@@ -1710,7 +1709,7 @@ pub fn response_identity_fields(
     connection: &Connection,
     cut: &crate::observation::ObservationReadCut,
     source: &crate::observation::ResponseIdentitySource,
-) -> Result<Vec<crate::observation::ResponseIdentityField>, ConversationStoreError> {
+) -> Vec<crate::observation::ResponseIdentityField> {
     let mut fields = Vec::new();
     for path in [
         vec!["closing_message_id".into()],
@@ -1724,5 +1723,5 @@ pub fn response_identity_fields(
             });
         }
     }
-    Ok(fields)
+    fields
 }

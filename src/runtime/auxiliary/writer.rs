@@ -25,7 +25,11 @@ use super::capacity::CallPermit;
 /// The exact auxiliary operation retained before handing work to a thread.
 #[derive(Debug, Clone)]
 pub enum RequiredWrite {
-    CallStart(Arc<AuxiliaryCallStart>, DateTime<Utc>),
+    CallStart(
+        Arc<AuxiliaryCallStart>,
+        Arc<[crate::model::auxiliary::AuxiliarySourceRange]>,
+        DateTime<Utc>,
+    ),
     TitleCallStart(
         Arc<AuxiliaryCallStart>,
         crate::durable::auxiliary::AuxiliaryTitleSourceBinding,
@@ -59,8 +63,8 @@ impl RequiredWrite {
             Self::TitleCallStart(start, source, timestamp) => start_store
                 .commit_auxiliary_title_call_start(start, source, *timestamp)
                 .map(|receipt| RequiredReceipt::CallStart(Box::new(receipt))),
-            Self::CallStart(start, timestamp) => start_store
-                .commit_auxiliary_call_start(start, *timestamp)
+            Self::CallStart(start, ranges, timestamp) => start_store
+                .commit_auxiliary_call_start_with_sources(start, ranges.clone(), *timestamp)
                 .map(|receipt| RequiredReceipt::CallStart(Box::new(receipt))),
             Self::RequestStart(start, timestamp) => start_store
                 .commit_auxiliary_request_start(start, *timestamp)
@@ -86,7 +90,7 @@ impl RequiredWrite {
         store: &dyn ConversationStore,
     ) -> Result<AuxiliaryCommitConfirmation<RequiredReceipt>, ConversationStoreError> {
         Ok(match self {
-            Self::CallStart(start, _) | Self::TitleCallStart(start, _, _) => {
+            Self::CallStart(start, _, _) | Self::TitleCallStart(start, _, _) => {
                 map_confirmation(store.confirm_auxiliary_call_start(start)?, |receipt| {
                     RequiredReceipt::CallStart(Box::new(receipt))
                 })
@@ -564,7 +568,11 @@ mod tests {
             AuxiliaryWriter::start(store.clone(), capacity.reserve_general().unwrap()).unwrap();
         let start = call_start();
         let receipt = client
-            .execute(RequiredWrite::CallStart(start.clone(), Utc::now()))
+            .execute(RequiredWrite::CallStart(
+                start.clone(),
+                Arc::default(),
+                Utc::now(),
+            ))
             .await
             .unwrap();
         assert!(matches!(
@@ -611,7 +619,11 @@ mod tests {
         client.state.lock().unwrap().after_commit = Some((entered, held));
         let waiter = tokio::spawn(async move {
             client
-                .execute(RequiredWrite::CallStart(submitted, Utc::now()))
+                .execute(RequiredWrite::CallStart(
+                    submitted,
+                    Arc::default(),
+                    Utc::now(),
+                ))
                 .await
         });
         committed.await.unwrap();
@@ -668,7 +680,11 @@ mod tests {
             }
             let waiter = tokio::spawn(async move {
                 client
-                    .execute(RequiredWrite::CallStart(submitted, Utc::now()))
+                    .execute(RequiredWrite::CallStart(
+                        submitted,
+                        Arc::default(),
+                        Utc::now(),
+                    ))
                     .await
             });
             committed.await.unwrap();
@@ -705,7 +721,7 @@ mod tests {
                 .as_ref()
                 .expect("exact operation survives confirmation failure");
             assert!(
-                matches!(intent.as_ref(), RequiredWrite::CallStart(actual, _) if actual.as_ref() == start.as_ref())
+                matches!(intent.as_ref(), RequiredWrite::CallStart(actual, _, _) if actual.as_ref() == start.as_ref())
             );
             let evidence = joined.evidence.as_ref().unwrap();
             if confirmation_panics {

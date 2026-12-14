@@ -148,6 +148,7 @@ fn conversation_row(
         })
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn has_table(connection: &Connection, table: &str) -> Result<bool, ConversationStoreError> {
     connection
         .query_row(
@@ -642,10 +643,7 @@ impl SqliteConversationStore {
         )?;
         let observed_through = parent.read_cut.through;
         let observed_journal = parent.read_cut.journal;
-        let observed_projection = parent
-            .projections
-            .last()
-            .map_or(0, |checkpoint| checkpoint.activation.activation.0);
+        let observed_projection = parent.projections.last_activation;
         let conversation = conversation.clone();
         source.write_batch(move |tx| {
             let parent_through = if retained == 0 {

@@ -225,9 +225,12 @@ impl SqliteConversationStore {
                 .filter(|checkpoint| {
                     checkpoint.activation.activation.0 <= u64::try_from(through).unwrap_or(0)
                 })
-                .map(|checkpoint| {
+                .map(|record| {
+                    let activation = record.activation.activation.0;
+                    let checkpoint = crate::sqlite::projection::activated(&connection, activation)
+                        .map_err(error)?;
                     Ok((
-                        i64::try_from(checkpoint.activation.activation.0).map_err(error)?,
+                        i64::try_from(activation).map_err(error)?,
                         serde_json::to_string(&checkpoint).map_err(error)?,
                     ))
                 })

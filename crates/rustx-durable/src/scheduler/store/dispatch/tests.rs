@@ -119,6 +119,91 @@ fn invalid_input_and_retried_sibling_creates_leave_two_human_request_receipts() 
 }
 
 #[test]
+fn frozen_prompt_survives_edit_reopen_and_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scheduler.sqlite3");
+    let source = context();
+    let run = |command: &ScheduleCommand| {
+        applied(
+            SchedulerStore::open(&path)
+                .unwrap()
+                .command(
+                    &source,
+                    command,
+                    &Minute(0),
+                    &ScheduleCommandAuthority::RuntimeControl,
+                    None,
+                    None,
+                )
+                .unwrap(),
+        )
+    };
+    let mut command = create("create", SessionTarget::ThisSession);
+    let ScheduleMutation::Create(input) = &mut command.mutation else {
+        unreachable!()
+    };
+    input.prompt = Some("a".repeat(16385));
+    let first = run(&command);
+    assert!(first.prompt.is_none());
+    let file = dir.path().join("task.txt");
+    std::fs::write(&file, "😃".repeat(20000)).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap() + "Énd";
+    let updated = run(&edit("update", &first, json!({"prompt":text})));
+    std::fs::write(&file, "replacement").unwrap();
+    let reference = updated.prompt_ref.as_ref().unwrap();
+    assert_eq!(reference.bytes, text.len() as u64);
+    assert_eq!(reference.blake3, blake3::hash(text.as_bytes()).to_string());
+    assert_eq!(run(&command), first);
+    let store = SchedulerStore::open(&path).unwrap();
+    assert_eq!(store.get(&first.id).unwrap().unwrap(), updated);
+    assert_eq!(
+        store.prompt_page(&first.id, first.revision, 0).unwrap(),
+        None
+    );
+    let page = |ordinal| store.prompt_page(&updated.id, updated.revision, ordinal);
+    let head = page(0).unwrap().unwrap();
+    assert_eq!(head.len(), 64 * 1024);
+    assert_eq!([head, page(1).unwrap().unwrap()].concat(), text.as_bytes());
+    assert!(page(2).is_err());
+    assert_eq!(
+        store.list(None, 0, 1, None, Some("😃énd")).unwrap().items,
+        std::slice::from_ref(&updated)
+    );
+    let claim = store.claim_due(Minute(1).now(), || false).unwrap().unwrap();
+    drop(store);
+    let store = SchedulerStore::open(&path).unwrap();
+    assert_eq!(
+        store.dispatches("", 1).unwrap(),
+        vec![(claim.clone(), None)]
+    );
+    let target = SqliteConversationStore::open(
+        source.binding.conversation_id.clone(),
+        &dir.path().join("target.sqlite3"),
+    )
+    .unwrap();
+    let ScheduleAdmission::Admitted { inbound, .. } = target
+        .admit_scheduled_target(&source.binding, &claim, &Minute(1))
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(
+        matches!(inbound.message.content.as_slice(), [rustx_types::message::types::UserContentBlock::Text(block)] if block.text == text)
+    );
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE scheduler_pages SET body=zeroblob(length(body)) WHERE digest=?1 AND ordinal=1",
+            [&reference.blake3],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.dispatches("", 1),
+        Err(SchedulerStoreError::CorruptContent)
+    ));
+}
+
+#[test]
 fn edits_require_revision_and_cannot_cross_product_roots() {
     let dir = tempfile::tempdir().unwrap();
     let owner = SchedulerStore::open(&dir.path().join("owner.sqlite3")).unwrap();

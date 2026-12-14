@@ -44,8 +44,8 @@ fn earlier_summary() -> ModelInputMessage {
             kind: ProjectedUserKind::CompactionContext,
             timestamp: None,
         },
-        sources: vec![],
-        checkpoint_sources: vec![],
+        sources: [].into(),
+        checkpoint_sources: [].into(),
         transformations: vec![SemanticTransformation::Summary],
     })
 }

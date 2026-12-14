@@ -429,13 +429,6 @@ fn validate_pin(contract: &PinnedScheduledWorkflow) -> Result<(), Error> {
     if contract.compiler_contract != SCHEDULED_WORKFLOW_COMPILER_CONTRACT {
         return Err(Error::UnsupportedCompilerContract);
     }
-    if serde_json::to_vec(contract)
-        .map_err(|_| Error::ContractTooLarge)?
-        .len()
-        > MAX_SCHEDULED_WORKFLOW_CONTRACT_BYTES
-    {
-        return Err(Error::ContractTooLarge);
-    }
     Ok(())
 }
 

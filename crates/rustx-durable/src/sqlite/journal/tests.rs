@@ -150,10 +150,11 @@ fn compaction_progress_requires_open_owner_strict_sequence_and_bounded_ranges() 
         byte_start: 0,
         byte_end: 1,
     };
-    let chunk = |count, ranges| RuntimeEvent::CompactionChunkAccepted {
+    let chunk = |count, ranges: Vec<_>| RuntimeEvent::CompactionChunkAccepted {
         operation_id: operation.clone(),
         accepted_fragments: count,
-        source_ranges: ranges,
+        source_manifest: rustx_types::model::auxiliary::AuxiliarySourceManifest::new(&ranges)
+            .unwrap(),
         generation: None,
     };
     assert!(
@@ -187,21 +188,8 @@ fn compaction_progress_requires_open_owner_strict_sequence_and_bounded_ranges() 
             ))
             .is_err()
     );
-    assert!(
-        store
-            .append_event(envelope(&conversation, "empty", None, chunk(1, vec![])))
-            .is_err()
-    );
-    assert!(
-        store
-            .append_event(envelope(
-                &conversation,
-                "too-many",
-                None,
-                chunk(1, vec![range.clone(); 33])
-            ))
-            .is_err()
-    );
+    assert!(rustx_types::model::auxiliary::AuxiliarySourceManifest::new(&[]).is_none());
+    assert!(crate::auxiliary::validate_compaction_ranges(&vec![range.clone(); 33]).is_err());
     assert!(
         store
             .append_event(envelope(

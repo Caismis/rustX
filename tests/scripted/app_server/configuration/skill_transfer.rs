@@ -8,6 +8,176 @@ use crate::local_runtime::configuration::settings::{
 use crate::runtime::resources::SourceScope;
 use std::sync::{Arc, Mutex};
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn skill_management_round_trips_large_packages() {
+    use std::fs;
+    use std::io::{Seek, SeekFrom, Write};
+    let fixture = Fixture::with_session_count(None, 1).await;
+    fixture.gates[0].release();
+    fixture.gates[1].release();
+    let loaded = fixture.load(0).await.unwrap().unwrap();
+    let manager = &fixture.manager;
+    let user = SourceTarget::User;
+    let workspace = SourceTarget::Workspace {
+        directory: fixture.workspaces[0].clone(),
+    };
+    let skills = manager
+        .source_settings(&user)
+        .await
+        .unwrap()
+        .user_resource_root
+        .join("skills");
+    let original = skills.join("large");
+    let deep = "d/".repeat(70);
+    fs::create_dir_all(original.join(&deep)).unwrap();
+    fs::write(
+        original.join("SKILL.md"),
+        "---\nname: large\ndescription: Large package\n---\nInstructions\n",
+    )
+    .unwrap();
+    fs::write(skills.join("unrelated"), "keep").unwrap();
+    for index in 0..4097 {
+        fs::write(original.join(index.to_string()), []).unwrap();
+    }
+    fs::write(original.join(&deep).join("note"), b"deep").unwrap();
+    let mut payload = fs::File::create(original.join("payload")).unwrap();
+    payload.seek(SeekFrom::Start(256 << 20)).unwrap();
+    payload.write_all(b"end").unwrap();
+    drop(payload);
+    let mut revision = manager
+        .configuration
+        .skill_operation_revision(&user, "large")
+        .unwrap();
+    for (from, name, destination, root) in [
+        (
+            SourceScope::User,
+            "large",
+            "outbound",
+            fixture.workspaces[0].join(".agents/skills"),
+        ),
+        (
+            SourceScope::Workspace,
+            "outbound",
+            "returned",
+            skills.clone(),
+        ),
+    ] {
+        revision = manager
+            .write_source_settings(
+                &workspace,
+                revision,
+                SourceMutation::ResourceTransfer {
+                    from,
+                    operation: TransferOperation::Move,
+                    resource: ResourceTransfer::Skill {
+                        source: name.into(),
+                        destination: destination.into(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+            .revision;
+        let installed = root.join(destination);
+        assert_eq!(fs::read_dir(&installed).unwrap().count(), 4100);
+        assert_eq!(
+            fs::read(installed.join(&deep).join("note")).unwrap(),
+            b"deep"
+        );
+        let file = fs::File::open(installed.join("payload")).unwrap();
+        let mut tail = [0; 3];
+        std::os::unix::fs::FileExt::read_exact_at(&file, &mut tail, 256 << 20).unwrap();
+        assert_eq!(&tail, b"end");
+    }
+    assert!(!original.exists());
+    manager
+        .write_source_settings(
+            &user,
+            revision,
+            SourceMutation::SkillDelete {
+                name: "returned".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(skills.join("unrelated")).unwrap(),
+        "keep"
+    );
+    assert!(!skills.join("returned").exists());
+    for root in [skills, fixture.workspaces[0].join(".agents/skills")] {
+        assert!(fs::read_dir(root).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".rustx-skill-")
+        }));
+    }
+    drop(loaded);
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelled_skill_upload_removes_only_its_unpublished_stage() {
+    use crate::local_runtime::configuration::settings::SettingsError;
+    use crate::local_runtime::session_runtime_manager::SourceSettingsError;
+    use std::fs;
+    let fixture = Fixture::with_session_count(None, 1).await;
+    fixture.gates[0].release();
+    fixture.gates[1].release();
+    let loaded = fixture.load(0).await.unwrap().unwrap();
+    let manager = &fixture.manager;
+    let source = manager
+        .source_settings(&SourceTarget::User)
+        .await
+        .unwrap()
+        .user_resource_root
+        .join("skills/original");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: original\ndescription: Original skill\n---\nInstructions\n",
+    )
+    .unwrap();
+    let revision = manager
+        .configuration
+        .skill_operation_revision(&SourceTarget::User, "original")
+        .unwrap();
+    let collection = fixture.workspaces[0].join(".agents/skills");
+    fs::create_dir_all(&collection).unwrap();
+    fs::write(collection.join("neighbor"), "keep").unwrap();
+    manager
+        .configuration
+        .test_hooks
+        .fail_once("cancel_skill_upload");
+    let result = manager
+        .write_source_settings(
+            &SourceTarget::Workspace {
+                directory: fixture.workspaces[0].clone(),
+            },
+            revision,
+            SourceMutation::ResourceTransfer {
+                from: SourceScope::User,
+                operation: TransferOperation::Move,
+                resource: ResourceTransfer::Skill {
+                    source: "original".into(),
+                    destination: "original".into(),
+                },
+            },
+        )
+        .await;
+    assert!(
+        matches!(&result, Err(SourceSettingsError::Source(SettingsError::Io(error))) if error.kind() == std::io::ErrorKind::Interrupted),
+        "{result:?}"
+    );
+    assert!(source.join("SKILL.md").is_file());
+    assert_eq!(fs::read(collection.join("neighbor")).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(collection).unwrap().count(), 1);
+    drop(loaded);
+    fixture.close().await;
+}
+
 fn same_effective(before: &EffectiveConfiguration, during: &EffectiveConfiguration) -> bool {
     before.adopted_binding == during.adopted_binding
         && before.generation == during.generation

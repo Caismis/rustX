@@ -7,6 +7,7 @@ import {traceRequestAccepts,sameTraceStep,traceOccurrenceKey,traceFieldKey} from
 import type { TraceDisplayBlock } from '../../client/trace-content';
 import { completeTools } from '../../client/request-system';
 import { useTraceContent, type ToolContent } from './useTraceContent';
+import { OriginalViewer } from '../agent/OriginalViewer';
 import { TraceFields } from './TraceFields';
 import { RequestInput } from './RequestInput';
 import { CompactionInspection } from './CompactionInspection';
@@ -953,7 +954,13 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
     <div id="trajectory-detail-panel" className={panelClass} role="tabpanel" aria-labelledby={`trajectory-detail-${active}`}>
       {detailError && !pending && <DetailPending error={detailError}/>}
       {adoptedVersions.length > 0 && <ul className={trajectoryCss.adoptedVersions}>{adoptedVersions}</ul>}
-      {body()}
+      {native?.view?.originals.map((source, index) => <OriginalViewer key={index} source={source} owned={() => !stale}/>)}
+      {native?.pages.map(({domain, offset, total, next}) => <div key={domain}>
+        {offset > 0 && <Button variant="ghost" disabled={native.refreshing} onClick={() => native.navigate({domain, total, offset: 0})}>↤</Button>}
+        {domain} · {offset} / {total}
+        {next !== undefined && <Button variant="ghost" disabled={native.refreshing} onClick={() => native.navigate({domain, total, offset: next})}>{tx('trajectory:input.more')}</Button>}
+      </div>)}
+      {native?.original ? <OriginalViewer source={native.original} owned={() => !stale}/> : body()}
     </div>
   </>;
 }

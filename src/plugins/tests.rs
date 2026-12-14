@@ -502,8 +502,17 @@ fn plugin_scale_observe_watch_decode_and_advance_cross_pages() {
             let reference = initial.installations[&binding].reference.as_ref().unwrap();
             let revision = force_local_plugin_refresh(&agents, reference, None).unwrap();
             let bytes = fs::read(&state_path).unwrap();
-            let mut state = PluginRefreshState::decode(&bytes).unwrap();
-            assert_eq!(state.take(&binding).latest(), Some(revision.as_str()));
+            let state = PluginRefreshState::load(
+                Some(&bytes),
+                &agents,
+                super::reader::CollectionAccess::Local,
+                &super::reader::ReadBudget::new(&crate::runtime::CancellationSignal::new()),
+            )
+            .unwrap();
+            assert_eq!(
+                state.history(&binding).unwrap().latest(),
+                Some(revision.as_str())
+            );
             assert_eq!(
                 force_local_plugin_refresh(&agents, reference, None)
                     .unwrap_err()
@@ -579,8 +588,10 @@ fn plugin_scale_first_release_keeps_its_refreshed_key_after_65_releases() {
     let catalog = observe();
     let history = &catalog.installations[&key("cad")].refreshes;
     assert_eq!(
-        history.revision("cad", &PluginRelease::Version("1".into())),
-        first.as_deref()
+        history
+            .lookup("cad", &PluginRelease::Version("1".into()))
+            .unwrap(),
+        first
     );
     write_manifest(&path, Some("1"));
     let restored = PluginIndex::default().observe_binding(&source, Some("restarted"), &signal);

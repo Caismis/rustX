@@ -659,6 +659,7 @@ fn desired(sources: &KnownSources) -> BTreeMap<PathBuf, RecursiveMode> {
 }
 
 fn watch_plan(sources: &KnownSources) -> WatchPlan {
+    use crate::skills::discovery::{Discovery, Native, visit_from};
     let KnownSources {
         user,
         workspaces,
@@ -693,36 +694,38 @@ fn watch_plan(sources: &KnownSources) -> WatchPlan {
                 .or_insert(RecursiveMode::NonRecursive);
         }
         let signal = crate::runtime::CancellationSignal::new();
-        let scanned = crate::skills::discovery::collect(root, &signal);
-        let packages: std::collections::BTreeSet<_> = scanned
-            .files
-            .iter()
-            .filter(|path| path.ends_with(crate::skills::package::SKILL_MARKDOWN_FILE))
-            .filter_map(|path| path.parent())
-            .collect();
-        for directory in scanned.directories {
-            if let Ok(path) = std::fs::canonicalize(&directory) {
-                plan.skill_directories
-                    .entry(path.clone())
-                    .or_default()
-                    .push((target.clone(), packages.contains(directory.as_path())));
-                if path != directory {
-                    plan.linked_directories
-                        .push((target.clone(), path.clone(), directory));
+        let _ = visit_from(root, &signal, &Native, &mut |event| {
+            match event {
+                Discovery::File(_) => {}
+                Discovery::Directory(directory, package) => {
+                    if let Ok(path) = std::fs::canonicalize(directory) {
+                        plan.skill_directories
+                            .entry(path.clone())
+                            .or_default()
+                            .push((target.clone(), package));
+                        if path != directory {
+                            plan.linked_directories.push((
+                                target.clone(),
+                                path.clone(),
+                                directory.to_owned(),
+                            ));
+                        }
+                        watches.entry(path).or_insert(RecursiveMode::NonRecursive);
+                    }
                 }
-                watches.entry(path).or_insert(RecursiveMode::NonRecursive);
-            }
-        }
-        for link in scanned.links {
-            for entry in resolution(root, &link) {
-                if let Some(parent) = entry.parent().filter(|parent| parent.is_dir()) {
-                    watches
-                        .entry(parent.to_path_buf())
-                        .or_insert(RecursiveMode::NonRecursive);
-                    plan.linked_inputs.push((target.clone(), entry));
+                Discovery::Link(link) => {
+                    for entry in resolution(root, link) {
+                        if let Some(parent) = entry.parent().filter(|parent| parent.is_dir()) {
+                            watches
+                                .entry(parent.to_path_buf())
+                                .or_insert(RecursiveMode::NonRecursive);
+                            plan.linked_inputs.push((target.clone(), entry));
+                        }
+                    }
                 }
             }
-        }
+            Ok(())
+        });
     }
     extend_plugin_watches(watches, &mut plan.plugin_inputs, user, workspaces);
     // One physical directory takes one watch: the platform shares a single

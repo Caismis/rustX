@@ -545,9 +545,7 @@ fn retained_count(
         let retained = match snapshot.input.get(mid)? {
             FrozenModelInput::Original(source) => position(&source.message_id)? <= through,
             FrozenModelInput::Derived(value) => {
-                let [source] = value.sources.as_slice() else {
-                    return None;
-                };
+                let source = value.sources.single()?;
                 position(&source.message_id)? <= through
             }
             FrozenModelInput::RequestOnly(_) => false,

@@ -199,7 +199,7 @@ export function workspaceHandler(host?: ProductHostWorkspaces) {
             const captured = scope(), signal = abort.signal;
             switch (request.url.slice('/product-host/'.length)) {
               case 'browse-info': value = await host.workspaceBrowseInfo?.(captured, signal); break;
-              case 'list-directory': value = await host.listClientDirectory?.(captured, string('path'), body.filter === undefined ? undefined : string('filter'), signal); break;
+              case 'list-directory': value = await host.listClientDirectory?.(captured, string('path'), body.filter === undefined ? undefined : string('filter'), signal, body.cursor === undefined ? undefined : string('cursor')); break;
               case 'create-directory': value = await host.createClientDirectory?.(captured, string('parent'), string('name'), signal); break;
               case 'register-workspace': value = await host.registerClientWorkspace?.(captured, string('path'), body.displayName === undefined ? undefined : string('displayName'), signal); break;
             }

@@ -27,8 +27,12 @@ it.each(['live','history','child','descriptor'] as const)('%s Chat reads the tex
  });
  const current={...base,messages:mode==='descriptor'?[]:[message],message_descriptors:mode==='history'?[]:[descriptor],transcript:page};
  const ui=render(<JournalSourceProvider source={mode==='history'?{client:server.client,sessionId:'A',historyCut:native,cut:()=>undefined,owned:()=>true}:{client:server.client,target:server.target('A'),agentId:mode==='child'?'worker':undefined,cut:()=>cut,owned:()=>true}} messages={current.messages} transcript={page} history={page}><AgentTranscript snapshot={current} history={mode==='history'?{epoch:1,page}:undefined}/></JournalSourceProvider>);
+ if(mode==='descriptor') {
+   const {fireEvent}=await import('@testing-library/react');
+   fireEvent.click(await ui.findByText('→'));
+ }
  await ui.findByText('The actual instruction after all attachments');
- expect(ui.getAllByText(/file-\d+\.txt/)).toHaveLength(32);
+ expect(ui.queryAllByText(/file-\d+\.txt/)).toHaveLength(mode==='descriptor'?0:32);
  expect(ui.queryByRole('alert')).toBeNull();
  const reads=server.requests.filter(row=>row.request.method===method);
  expect(reads.map(row=>('offset' in row.request.params?row.request.params.offset:undefined))).toEqual(mode==='descriptor'?[0,32]:[32]);
@@ -47,8 +51,15 @@ it.each(['live','history'] as const)('%s assistant blocks after the header conti
  });
  const page={source_cut:history,entries:[{cursor:'17',item:{type:'message' as const,message}}],collections:descriptor.collections};
  const ui=render(<JournalSourceProvider source={mode==='history'?{client:server.client,sessionId:'A',historyCut:history,cut:()=>undefined,owned:()=>true}:{client:server.client,target:server.target('A'),cut:()=>cut,owned:()=>true}} messages={[message]} transcript={page}><AgentTranscript snapshot={{...base,messages:[message],message_descriptors:mode==='history'?[]:[descriptor],transcript:page}} history={mode==='history'?{epoch:1,page}:undefined}/></JournalSourceProvider>);
+ await ui.findByText('Original paragraph 63');
+ const {fireEvent}=await import('@testing-library/react');
+ expect(ui.queryByText('Original paragraph 64')).toBeNull();
+ fireEvent.click(ui.getByText('→'));
+ await ui.findByText('Original paragraph 95');
+ expect(ui.queryByText('Original paragraph 63')).toBeNull();
+ fireEvent.click(ui.getByText('→'));
  await ui.findByText('Original paragraph 97');
- const content=ui.container.textContent!;for(let n=32;n<97;n++)expect(content.indexOf(`Original paragraph ${n}`)).toBeLessThan(content.indexOf(`Original paragraph ${n+1}`));
+ expect(ui.queryByText('Original paragraph 95')).toBeNull();
  expect(server.requests.filter(row=>row.request.method===method).map(row=>row.request.params)).toMatchObject([{offset:32},{offset:64},{offset:96}]);
 });
 

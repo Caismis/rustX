@@ -183,8 +183,7 @@ async fn stream_large_result(
     let parts = ["start-of-host-output", "", body, ""];
     let items = json!(parts.map(|part| json!({"typeTag": 1, "length": part.len().to_string()})));
     let total = parts.iter().map(|part| part.len()).sum::<usize>();
-    let begin =
-        |candidate: &Value| json!({"candidate": candidate, "success": true, "items": items});
+    let begin = |candidate: &Value| json!({"candidate": candidate, "success": true, "count":parts.len(), "total":total.to_string()});
     assert_accepted(upload_request(first, "begin", begin(&a)).await, false);
     assert_refused(
         upload_request(second, "begin", begin(&a)).await,
@@ -192,6 +191,10 @@ async fn stream_large_result(
     );
     assert_accepted(upload_request(second, "begin", begin(&b)).await, false);
     assert_accepted(upload_request(second, "begin", begin(&b)).await, true);
+    for (peer, candidate) in [(&mut *first, &a), (&mut *second, &b)] {
+        let page = json!({"candidate": candidate, "offset": 0, "items": items});
+        assert_accepted(upload_request(peer, "descriptors", page).await, false);
+    }
     let mut loser_bytes = None;
     let chunk_params =
         |candidate: &Value, item_index, sequence: u64, offset: usize, chunk: &[u8]| {
@@ -278,7 +281,7 @@ async fn stream_large_result(
         ))
     );
     let end = json!({
-        "candidate": b, "success": true, "items": items,
+        "candidate": b, "success": true, "count": parts.len(),
         "total": total.to_string(), "digest": digest,
     });
     let mut incomplete_end = end.clone();
@@ -466,7 +469,7 @@ async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit
             let mut machine = save_backpressure::PairedRelay::start(&manager, &scratch, winner.ends_with("_disk_full")).await;
             let MethodResult::SessionTransition { thread, session, .. } = machine.admit(async {
                 manager.seed_workspaces(std::slice::from_ref(&workspace)).await.unwrap();
-                first.rpc(Method::SessionCreate {input_references: None,dynamic_tools:definitions.clone(),submission:false,settings:SessionPersistentState {session_config: None,session_resources: None,cwd:workspace.clone(),model:None}}).await
+                first.rpc(Method::SessionCreate {input_references: None,dynamic_tools:definitions.clone().into(),submission:false,settings:SessionPersistentState {session_config: None,session_resources: None,cwd:workspace.clone(),model:None}}).await
             }).await else { panic!("Thread start") };
             sessions.rename_session(&session.id,"Host conformance").await.unwrap();
             let context = manager.execution_endpoint(&session.id).unwrap();
@@ -499,7 +502,8 @@ async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit
                 save_receipts = (!refuse).then_some(receipts);
                 child
             };
-            assert_eq!(thread.dynamic_tools,definitions);
+            let MethodResult::ThreadToolsPage {definitions:registered,..}=first.rpc(Method::ThreadToolsRead {thread_id:thread.id.clone(),catalog:thread.dynamic_tools.clone(),offset:0}).await else {panic!("Hosted declarations")};
+            assert_eq!(registered,definitions);
             let a=first.follow(thread.id.clone()).await; let b=second.follow(thread.id.clone()).await; let c=generic.follow(thread.id.clone()).await;
             assert_eq!(a.runtime_incarnation,b.runtime_incarnation); assert_eq!(b.runtime_incarnation,c.runtime_incarnation);
             let input_id=uuid::Uuid::new_v4().to_string();
@@ -649,7 +653,7 @@ async fn shared_start_steer_sparse_queue_stale_controls_and_disconnect_use_one_n
         } = first
             .rpc(Method::SessionCreate {
                 input_references: None,
-                dynamic_tools: Vec::new(),
+                dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
                 submission: false,
                 settings: SessionPersistentState {
                     session_config: None,

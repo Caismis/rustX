@@ -256,6 +256,10 @@ impl PreparedSummary for Prepared {
                 &request.invocation,
                 self.resource_revision,
             )?;
+            let ranges = cut
+                .as_ref()
+                .and(input.fragment.as_ref())
+                .map_or_else(Arc::default, |f| f.ranges.clone());
             let input_evidence = cut
                 .as_ref()
                 .map_or(AuxiliaryInputEvidence::Temporary, |cut| {
@@ -267,10 +271,9 @@ impl PreparedSummary for Prepared {
                             .strategy
                             .clone(),
                         cut: cut.clone(),
-                        source_ranges: input
-                            .fragment
-                            .as_ref()
-                            .map_or_else(Vec::new, |f| f.ranges.clone()),
+                        source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(
+                            &ranges,
+                        ),
                         previous_summary: input
                             .previous
                             .as_ref()
@@ -311,6 +314,7 @@ impl PreparedSummary for Prepared {
                     resource_revision: self.resource_revision,
                     dispatch_check: dispatch_check(&self.budget.authority())?,
                     title_source: None,
+                    summary_ranges: ranges,
                 })?
                 .await
                 .map_err(|_| {

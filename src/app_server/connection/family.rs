@@ -110,6 +110,7 @@ impl Family<'_> {
             | Method::WorkflowScheduledCancel { .. }
             | Method::WorkflowScheduledReconcile { .. }
             | Method::ScheduleList { .. }
+            | Method::SchedulePromptPage { .. }
             | Method::ScheduleCatalog { .. }
             | Method::ScheduleGet { .. }
             | Method::ScheduleCommand { .. } => Family::Scheduler,
@@ -135,7 +136,10 @@ impl Family<'_> {
             | Method::SessionRetryInitialization { .. }
             | Method::SessionDetach { .. }
             | Method::SessionAttachmentStatus { .. } => Family::Attachment,
-            Method::ThreadRead { .. }
+            Method::ThreadToolsRead { .. }
+            | Method::ThreadToolsStage { .. }
+            | Method::ThreadToolsAbort { .. }
+            | Method::ThreadRead { .. }
             | Method::ThreadList { .. }
             | Method::ThreadLoadedList { .. }
             | Method::ThreadName { .. }
@@ -202,6 +206,7 @@ impl Family<'_> {
             | Method::WorkflowCheck { .. }
             | Method::WorkflowAnalyze { .. }
             | Method::SettingsRead { .. }
+            | Method::ResourceUpload(_)
             | Method::SessionInputsWrite { .. }
             | Method::SettingsValueRead { .. }
             | Method::ConfigurationReconcile { .. }

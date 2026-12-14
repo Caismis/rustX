@@ -312,7 +312,10 @@ impl ModelRequest {
             let message = &self.messages[index];
             let scoped = match message {
                 ModelInputMessage::Canonical(message) => source.assistant.matches(message),
-                ModelInputMessage::Derived(message) => message.sources.contains(&source.assistant),
+                ModelInputMessage::Derived(message) => message
+                    .sources
+                    .contains(&source.assistant)
+                    .map_err(|e| e.to_string())?,
                 ModelInputMessage::RequestOnly(_) => false,
             };
             if scoped
@@ -774,16 +777,17 @@ mod continuation_work_tests {
                 message: ProjectedMessage::Assistant {
                     content: accepted.content.clone(),
                 },
-                sources: vec![
+                sources: std::iter::repeat_n(
                     request
                         .continuation_source
                         .as_ref()
                         .unwrap()
                         .assistant
-                        .clone();
-                    count
-                ],
-                checkpoint_sources: vec![],
+                        .clone(),
+                    count,
+                )
+                .collect(),
+                checkpoint_sources: [].into(),
                 transformations: vec![SemanticTransformation::Summary],
             })
         };

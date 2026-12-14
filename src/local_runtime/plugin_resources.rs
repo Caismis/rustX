@@ -414,22 +414,21 @@ fn resolve_candidate(
             "The selected source authority or version no longer matches the installation",
         );
     }
-    let (reference, cache_key) = stale_pin.map_or_else(
-        || (reference.clone(), cache_key.clone()),
-        |pin| {
-            let reference = PluginRef {
-                source: pin.source.clone(),
-                name: pin.name.clone(),
-                release: pin.release.clone(),
-                refresh: installation
-                    .refreshes
-                    .revision(&pin.name, &pin.release)
-                    .map(str::to_owned),
-            };
-            let cache_key = PluginCacheKey::for_binding(&reference, "");
-            (reference, cache_key)
-        },
-    );
+    let (reference, cache_key) = if let Some(pin) = stale_pin {
+        let Ok(refresh) = installation.refreshes.lookup(&pin.name, &pin.release) else {
+            return unavailable("Cannot read plugin refresh history");
+        };
+        let reference = PluginRef {
+            source: pin.source.clone(),
+            name: pin.name.clone(),
+            release: pin.release.clone(),
+            refresh,
+        };
+        let cache_key = PluginCacheKey::for_binding(&reference, "");
+        (reference, cache_key)
+    } else {
+        (reference.clone(), cache_key.clone())
+    };
     // Session chooses bytes. The applicable host policy still belongs to the same installation.
     let policy = policy.or_else(|| {
         shadowed.iter().rev().find_map(|lower| {

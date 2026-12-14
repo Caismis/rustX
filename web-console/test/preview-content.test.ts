@@ -83,6 +83,42 @@ function fixture(observe = false, immutable = !observe) {
   const page = (at: number, text: string, version = 'v1', eof = true) => pages[at].result.resolve({ text, version, offset: pages[at].offset, lines: text ? 1 : 0, eof });
   return { owner, pages, probes, documents, page, waitCall, hint: () => changed(), lost: () => watched.resolve(), revoke: () => { authorized = false; owner.dispose(); }, get active() { return active; }, get maximum() { return maximum; } };
 }
+it('reads past 64 MiB of UTF-16 text and revisits evicted ranges', async () => {
+  const f = fixture(); f.owner.activate(); f.owner.ensure('pages');
+  let peak = 0;
+  const offsets = [...Array.from({ length: 18 }, (_, index) => index * 5000 + 1), 80001, 85001];
+  for (const [index, offset] of offsets.entries()) {
+    if (index === 18) f.owner.previous();
+    else if (index) f.owner.more();
+    await f.waitCall(() => f.pages.length === index + 1);
+    expect(f.pages[index].offset).toBe(offset);
+    const text = Array(5000).fill(String(offset).padEnd(400, 'x')).join('\n');
+    f.pages[index].result.resolve({ offset, text, lines: 5000, eof: offset === 85001, version: 'v1' });
+    await until(f.owner, () => !f.owner.getSnapshot().loading);
+    expect(f.owner.getSnapshot().error).toBeUndefined();
+    expect(f.owner.getSnapshot().text?.endsWith(text)).toBe(true);
+    peak = Math.max(peak, f.owner.retainedBytes);
+  }
+  expect(peak).toBeLessThanOrEqual(4 * 1024 * 1024);
+  f.owner.dispose();
+});
+it('fences a cancelled backward read and drops the stale window on version change', async () => {
+  const f = fixture(); f.owner.activate(); f.owner.ensure('pages', 85001);
+  expect(f.pages[0].offset).toBe(85001);
+  f.page(0, 'tail'); await until(f.owner, () => !f.owner.getSnapshot().loading);
+  f.owner.previous(); await f.waitCall(() => f.pages.length === 2);
+  f.owner.deactivate(); expect(f.pages[1].signal.aborted).toBe(true);
+  f.owner.activate(); f.owner.previous(); f.page(1, 'cancelled');
+  await f.waitCall(() => f.pages.length === 3);
+  expect(f.owner.getSnapshot().text).toBe('tail');
+  f.page(2, 'different version', 'v2'); await f.waitCall(() => f.pages.length === 4);
+  expect(f.owner.retainedBytes).toBe(0);
+  f.page(3, '', 'v2'); await f.waitCall(() => f.pages.length === 5);
+  expect(f.pages[4].offset).toBe(1);
+  f.page(4, 'shortened', 'v2'); await until(f.owner, () => !f.owner.getSnapshot().loading);
+  expect(f.owner.getSnapshot().text).toBe('shortened');
+  expect(f.maximum).toBe(1); f.owner.dispose();
+});
 it('refresh fences a pending page, coalesces intents, and holds physical ownership through late failure', async () => {
   const f = fixture(); f.owner.activate(); f.owner.ensure('pages');
   f.page(0, 'prefix', 'v1', false); await until(f.owner, () => !f.owner.getSnapshot().loading);

@@ -298,7 +298,7 @@ impl ProjectionStore for SqliteConversationStore {
         &self,
         after: rustx_types::context::checkpoint::ProjectionActivationId,
         limit: usize,
-    ) -> Result<Vec<crate::projection::ProjectionCheckpoint>, ConversationStoreError> {
+    ) -> Result<Vec<crate::projection::ProjectionRecord>, ConversationStoreError> {
         self.read_transaction(|transaction| projection::timeline(transaction, after, limit))
     }
     fn projection_timeline_at_journal_cut(

@@ -597,21 +597,23 @@ fn a_seeded_lineage_retains_projection_dependencies_after_source_deletion() {
     copied.activation.destination_installation = Some(
         rustx::runtime::identity::LineageInstallationId::new("installation:copied"),
     );
-    for item in &mut copied.candidate.items {
-        match &mut item.message {
-            rustx::context::checkpoint::CheckpointMessage::Original(reference) => {
-                reference.conversation_id = destination_id.clone();
-            }
-            rustx::context::checkpoint::CheckpointMessage::Derived(derived) => {
-                for reference in &mut derived.sources {
+    copied.candidate.items.edit_fixture(|items| {
+        for item in items {
+            match &mut item.message {
+                rustx::context::checkpoint::CheckpointMessage::Original(reference) => {
                     reference.conversation_id = destination_id.clone();
+                }
+                rustx::context::checkpoint::CheckpointMessage::Derived(derived) => {
+                    for reference in derived.sources.fixture_mut() {
+                        reference.conversation_id = destination_id.clone();
+                    }
                 }
             }
         }
-    }
+    });
     copied.fingerprint = copied.candidate.fingerprint();
     let seed = LineageSeed::history(canonical.clone())
-        .with_projections(vec![copied.clone()])
+        .with_projections(vec![copied.clone()].try_into().unwrap())
         .unwrap();
     let destination_path = directory.path().join("destination.sqlite");
     let destination =

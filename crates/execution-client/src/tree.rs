@@ -4,12 +4,14 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use progress::{Authority, with_mutation};
 use rustix::fs::{AtFlags, Mode, OFlags};
 use rustx_confined_fs::{Expectation, FileMetadata, PackageDirectory, WriteTarget};
+use rustx_execution_protocol::skills::valid_skill_stage_name;
 use rustx_execution_protocol::{ClientReply, MAX_RAW_CHUNK_BYTES, TreeMutation, TreeProgress};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path};
+use walk::Removal;
 
 #[cfg(test)]
 mod capacity_tests;
@@ -46,7 +48,14 @@ pub(super) fn remove_session_uploads(
             }
             result => result?,
         };
-        walk::remove(&directory, OsStr::new(session), true, true, authority, true)
+        walk::remove(
+            &directory,
+            OsStr::new(session),
+            true,
+            true,
+            authority,
+            Removal::UploadDirectory,
+        )
     })
 }
 
@@ -60,6 +69,28 @@ pub(super) fn sync_cleanup_parent(directory: &PackageDirectory) -> io::Result<()
     rustix::fs::fsync(directory.descriptor()).map_err(Into::into)
 }
 
+fn create_directories(
+    root: &PackageDirectory,
+    path: &Path,
+    authority: &Authority<'_>,
+) -> io::Result<()> {
+    leaf_path(path)?;
+    let mut current = root.child(OsStr::new("."))?;
+    for part in path.components() {
+        authority.check()?;
+        let Component::Normal(name) = part else {
+            return Err(invalid("directory path requires normal components"));
+        };
+        match mkdir(&current, name, authority) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        current = current.child(name)?;
+    }
+    rustix::fs::fsync(current.descriptor()).map_err(Into::into)
+}
+
 fn execute(
     root: &PackageDirectory,
     authority: &Authority<'_>,
@@ -69,23 +100,7 @@ fn execute(
         TreeMutation::CreateDirectory {
             path,
             recursive: true,
-        } => {
-            leaf_path(path)?;
-            let mut current = root.child(OsStr::new("."))?;
-            for part in path.components() {
-                authority.check()?;
-                let Component::Normal(name) = part else {
-                    return Err(invalid("directory path requires normal components"));
-                };
-                match mkdir(&current, name, authority) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                    Err(error) => return Err(error),
-                }
-                current = current.child(name)?;
-            }
-            rustix::fs::fsync(current.descriptor()).map_err(Into::into)
-        }
+        } => create_directories(root, path, authority),
         TreeMutation::CreateDirectory {
             path,
             recursive: false,
@@ -107,7 +122,28 @@ fn execute(
                 Err(error) if *force && error.kind() == io::ErrorKind::NotFound => return Ok(()),
                 result => result?,
             };
-            walk::remove(&directory, &leaf, *recursive, *force, authority, false)
+            walk::remove(
+                &directory,
+                &leaf,
+                *recursive,
+                *force,
+                authority,
+                Removal::Entry,
+            )
+        }
+        TreeMutation::DiscardSkillStage { path, identity } => {
+            if !skill_stage(path) {
+                return Err(invalid("invalid Skill stage"));
+            }
+            let (directory, leaf) = parent(root, path, authority)?;
+            walk::remove(
+                &directory,
+                &leaf,
+                true,
+                true,
+                authority,
+                Removal::SkillDirectory(identity),
+            )
         }
         TreeMutation::RemoveFile {
             path,
@@ -124,12 +160,13 @@ fn execute(
             instruction_revision,
             authority,
         ),
+        TreeMutation::SetSkillMode { path, mode } => set_skill_mode(root, path, *mode, authority),
         TreeMutation::PublishDirectory {
             source,
             destination,
+            identity,
             root_mode,
-            modes,
-        } => publish_directory(root, source, destination, *root_mode, modes, authority),
+        } => publish_directory(root, source, identity, destination, *root_mode, authority),
         TreeMutation::Move {
             source,
             destination,
@@ -156,30 +193,65 @@ fn execute(
     }
 }
 
+fn skill_stage(path: &Path) -> bool {
+    path.to_str()
+        .and_then(|path| path.strip_prefix(".agents/skills/"))
+        .is_some_and(valid_skill_stage_name)
+}
+
+fn skill_stage_entry(path: &Path) -> bool {
+    let Some(relative) = path
+        .to_str()
+        .and_then(|path| path.strip_prefix(".agents/skills/"))
+    else {
+        return false;
+    };
+    relative.split_once('/').is_some_and(|(stage, entry)| {
+        valid_skill_stage_name(stage) && entry.split('/').all(|part| !part.is_empty())
+    })
+}
+
+fn set_skill_mode(
+    root: &PackageDirectory,
+    path: &Path,
+    mode: u32,
+    authority: &Authority<'_>,
+) -> io::Result<()> {
+    if !skill_stage_entry(path) {
+        return Err(invalid("expected a staged Skill entry"));
+    }
+    let (directory, leaf) = parent(root, path, authority)?;
+    let file = open(&directory, &leaf)?;
+    let metadata = file.metadata()?;
+    if !(metadata.is_dir() || metadata.is_file() && metadata.nlink() == 1) {
+        return Err(invalid("invalid stage entry"));
+    }
+    authority.commit(|| {
+        if directory.entry_metadata(Path::new(&leaf))? != FileMetadata::of(&file)? {
+            return Err(conflict());
+        }
+        rustix::fs::fchmod(&file, Mode::from_raw_mode(mode & 0o777))?;
+        Ok(())
+    })?;
+    file.sync_all()
+}
+
 fn publish_directory(
     root: &PackageDirectory,
     source: &Path,
+    identity: &str,
     destination: &Path,
     root_mode: u32,
-    modes: &[(std::path::PathBuf, u32)],
     authority: &Authority<'_>,
 ) -> io::Result<()> {
-    if source.parent() != destination.parent() {
+    if !skill_stage(source) || source.parent() != destination.parent() {
         return Err(invalid("invalid directory publication"));
     }
     let (directory, source_leaf) = parent(root, source, authority)?;
     let destination_leaf = leaf_path(destination)?;
     let staged = directory.child(&source_leaf)?;
-    for (path, mode) in modes {
-        authority.check()?;
-        let (parent, leaf) = parent(&staged, path, authority)?;
-        let file = open(&parent, &leaf)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() && !metadata.is_dir() {
-            return Err(invalid("invalid stage entry"));
-        }
-        rustix::fs::fchmod(&file, Mode::from_raw_mode(mode & 0o777))?;
-        file.sync_all()?;
+    if staged.entry_metadata(Path::new(""))?.identity != identity {
+        return Err(conflict());
     }
     authority.commit(|| {
         staged.verify()?;
@@ -232,7 +304,8 @@ fn retire_skill(
     }
     let (collection, leaf) = parent(root, path, authority)?;
     let agents = root.child(OsStr::new(".agents"))?;
-    super::skill_transfer::retire_package(
+    let identity = collection.entry_metadata(Path::new(&leaf))?.identity;
+    let (retired, name) = super::skill_transfer::retire_package(
         &collection,
         &leaf,
         &agents,
@@ -240,7 +313,19 @@ fn retire_skill(
         directory_revision,
         Some(instruction_revision),
         authority.arbitration,
-    )
+    )?;
+    authority.changed();
+    sync_cleanup_parent(&collection)?;
+    walk::remove(
+        &retired,
+        OsStr::new(&name),
+        true,
+        false,
+        authority,
+        Removal::SkillDirectory(&identity),
+    )?;
+    authority.commit(|| super::skill_transfer::remove_intent(&retired, &name))?;
+    sync_cleanup_parent(&retired)
 }
 
 fn leaf_path(relative: &Path) -> io::Result<&OsStr> {
@@ -290,9 +375,8 @@ fn write_upload_chunk(
     encoded: &str,
     authority: &Authority<'_>,
 ) -> io::Result<()> {
-    if !path.starts_with(".agents/uploads")
-        || path.components().count() != 5
-        || encoded.len() > MAX_RAW_CHUNK_BYTES.div_ceil(3) * 4
+    let upload = path.starts_with(".agents/uploads") && path.components().count() == 5;
+    if (!upload && !skill_stage_entry(path)) || encoded.len() > MAX_RAW_CHUNK_BYTES.div_ceil(3) * 4
     {
         return Err(invalid("invalid upload chunk"));
     }

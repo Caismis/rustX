@@ -8,7 +8,8 @@ use futures_util::StreamExt;
 use reqwest::{Response, StatusCode};
 
 use crate::model::adapter::gateway_headers::{GatewaySessionId, apply_gateway_headers};
-use crate::model::adapter::sse::{self, SseFrame};
+use crate::model::adapter::response_budget::ResponseBudgetExceeded;
+use crate::model::adapter::sse::{self, SseError, SseFrame};
 
 pub(super) enum OpenAiSseFrame {
     Json(serde_json::Value),
@@ -73,7 +74,9 @@ impl OpenAiTransport {
         };
         if !response.status().is_success() {
             return Err(OpenAIError::Boxed(Box::new(
-                HttpFailure::from_response(response).await,
+                HttpFailure::from_response(response)
+                    .await
+                    .map_err(|error| OpenAIError::Boxed(Box::new(error)))?,
             )));
         }
         let events = sse::decode(response.bytes_stream());
@@ -97,6 +100,11 @@ impl OpenAiTransport {
                             .map(OpenAiSseFrame::Json)
                             .map_err(|error| OpenAIError::JSONDeserialize(error, data)),
                         Ok(SseFrame::Event { data: None, .. }) => continue,
+                        Err(SseError::Transport(ref error))
+                            if let Some(limit) = ResponseBudgetExceeded::from_body_error(error) =>
+                        {
+                            Err(OpenAIError::Boxed(Box::new(limit)))
+                        }
                         Err(error) => Err(OpenAIError::StreamError(Box::new(
                             StreamError::EventStream(error.to_string()),
                         ))),
@@ -141,20 +149,20 @@ impl std::fmt::Display for HttpFailure {
 impl std::error::Error for HttpFailure {}
 
 impl HttpFailure {
-    async fn from_response(response: Response) -> Self {
+    async fn from_response(response: Response) -> Result<Self, ResponseBudgetExceeded> {
         let status = response.status();
         let retry_after_ms = parse_retry_after(response.headers());
-        let body = response.bytes().await.map_or_default(|b| b.to_vec());
+        let body = crate::model::adapter::error_body(response).await?;
         let (message, provider_code, provider_type, provider_param) =
             parse_error_body(&body, status);
-        Self {
+        Ok(Self {
             status,
             retry_after_ms,
             message,
             provider_code,
             provider_type,
             provider_param,
-        }
+        })
     }
 }
 

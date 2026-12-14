@@ -111,8 +111,8 @@ pub fn valid(
         let mut messages = [crate::model::input::ModelInputMessage::Derived(
             super::projected::DerivedModelMessage {
                 message: rendered.clone(),
-                sources: vec![],
-                checkpoint_sources: vec![],
+                sources: [].into(),
+                checkpoint_sources: [].into(),
                 transformations: vec![],
             },
         )];

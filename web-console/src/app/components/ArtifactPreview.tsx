@@ -46,16 +46,18 @@ export function ArtifactPreview({ artifact, resources, viewState, onViewStateCha
       return () => resources.release(url);
     } catch { setImage({ error: tx('artifacts:document.malformed') }); }
   }, [resources, content.data, mode, artifact.mimeType]);
+  const markdown = mode === 'markdown' && (!content.page || content.page.offset === 1 && content.page.eof);
   const initialLoading = content.loading && content.text === undefined && content.data === undefined && content.source === undefined;
   const retry = () => owner.retry();
   const decodeError = () => setImage(value => ({ ...value, error: tx('artifacts:copy.image-could-not-be-decoded') }));
   const failure = content.error === undefined ? undefined : documentFailure(content.error);
   const error = failure === undefined ? image.error : tx(`artifacts:document.${failure}`);
-  return <Preview name={artifact.name} path={artifact.source.kind === 'session_file' ? artifact.source.file.path : artifact.name} image={false} markdown={mode === 'markdown'}
+  return <Preview name={artifact.name} path={artifact.source.kind === 'session_file' ? artifact.source.file.path : artifact.name} image={false} markdown={markdown}
     viewers={<ViewerMenu choices={choices} mode={mode} select={viewer => saveViewState({ viewer })}/>}
-    renderText={mode === 'code' ? text => <CodeBlock code={text} lang={typedMarkdown ? 'markdown' : mime === 'text/html' ? 'html' : languageForPath(artifact.name)} lineNumbers copyLabel={tx('common:search-block.copy')} copiedLabel={tx('common:search-block.copied')}/> : mode === 'markdown' ? text => <MarkdownBody text={text} streaming={content.page !== undefined && !content.page.eof}/> : undefined}
+    renderText={mode === 'code' ? text => <CodeBlock code={text} lang={typedMarkdown ? 'markdown' : mime === 'text/html' ? 'html' : languageForPath(artifact.name)} lineNumbers firstLine={content.page?.offset} copyLabel={tx('common:search-block.copy')} copiedLabel={tx('common:search-block.copied')}/> : markdown ? text => <MarkdownBody text={text} streaming={content.page !== undefined && !content.page.eof}/> : undefined}
     text={paged ? content.text : undefined} error={error} retryable={!['source_missing','source_unavailable','authorization_revoked','obsolete'].includes(failure ?? '') && !(failure === 'too_large' && content.text === undefined)} loading={initialLoading} loadingLabel={mode === 'geometry' ? <GeometryLoading stage="reading"/> : undefined}
     notice={mode !== 'geometry' && !owner.automaticRefresh ? tx('artifacts:document.manual-refresh') : undefined}
+    firstLine={content.page?.offset} onPrevious={() => owner.previous()}
     hasMore={paged && content.page !== undefined && !content.page.eof} moreLoading={content.loading} onLoadMore={() => owner.more()}
     viewState={viewState} onViewStateChange={saveViewState} onDownload={() => { if (resources.current()) onDownload(); }}
     refresh={() => owner.refresh()} retry={retry}>

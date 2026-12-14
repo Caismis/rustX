@@ -548,7 +548,9 @@ fn occupancy_compaction_lookup_work_is_bounded_across_history_growth() {
                 )),
                 call_sources: Vec::new(),
                 result_call: None,
-            }],
+            }]
+            .try_into()
+            .unwrap(),
             summary_metadata: None,
             summary_generation: None,
         };

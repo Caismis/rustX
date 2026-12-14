@@ -367,25 +367,27 @@ describe("QuestionnaireOverlay", () => {
       assert.equal(answer?.type, "custom");
       if (answer?.type === "custom") assert.equal([...answer.value.answer].length, 4096);
     }
-
-    let overflow: QuestionnaireResponse | undefined;
-    const overflowView = singleOverlay(singleQuestionnaire(), (response) => {
-      overflow = response;
-    });
-    focusCustom(overflowView, 2);
-    overflowView.handleInput(`\u001b[200~${"x".repeat(4097)}\u001b[201~`);
-    submitSingle(overflowView);
-
-    assert.equal(overflow?.type, "submitted");
-    if (overflow?.type === "submitted") {
-      const answer = overflow.value.answers[0]?.answer;
-      assert.equal(answer?.type, "custom");
-      if (answer?.type === "custom") {
-        assert.equal(answer.value.answer, "x".repeat(4096));
-        assert.notDeepEqual(overflow.value.answers, []);
-      }
-    }
   });
+
+  for (const type of ["text", "custom"] as const) {
+    it(`preserves an oversized ${type} draft through rejection and correction`, () => {
+      const responses: QuestionnaireResponse[] = [];
+      const spec = type === "custom" ? singleQuestionnaire() : singleQuestionnaire({
+        header: "Notes", question: "Notes?", answer: { type: "text" },
+      });
+      const view = singleOverlay(spec, response => responses.push(response));
+      if (type === "custom") focusCustom(view, 2);
+      const valid = "😀".repeat(4094) + "e\u0301";
+      view.handleInput(`\u001b[200~${valid}尾\u001b[201~`);
+      submitSingle(view);
+      assert.equal(responses.length, 0);
+      assert.match(plainText(view.render(90).join("\n")), /4096 Unicode scalars/);
+      view.handleInput(BACKSPACE);
+      submitSingle(view);
+      const answer = type === "custom" ? { type, value: { answer: valid } } : { type, value: { value: valid } };
+      assert.deepEqual(responses, [{ type: "submitted", value: { answers: [{ question_index: 0, answer }] } }]);
+    });
+  }
 
   it("keeps maximum questionnaire content bounded and keeps the focused row visible", () => {
     const labels = ["A", "B", "C", "D"].map((prefix) => `${prefix}${"l".repeat(59)}`);

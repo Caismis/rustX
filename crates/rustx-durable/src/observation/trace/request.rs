@@ -15,22 +15,24 @@ pub const fn protocol_label(protocol: ModelProtocol) -> &'static str {
         ModelProtocol::AnthropicMessages => "anthropic_messages",
     }
 }
-fn provenance_prefix<T: Clone + serde::Serialize + schemars::JsonSchema>(
-    references: &[T],
+fn provenance_prefix<
+    T: Clone + serde::Serialize + schemars::JsonSchema + serde::de::DeserializeOwned,
+>(
+    references: &rustx_types::model::projected::SourceRefs<T>,
     remaining: &mut usize,
 ) -> Vec<T> {
     references
-        .iter()
+        .try_iter()
         .take(64)
+        .map_while(Result::ok)
         .take_while(|reference| {
-            let Some(bytes) = crate::observation::bounded::bounded_bytes(*reference, *remaining)
+            let Some(bytes) = crate::observation::bounded::bounded_bytes(reference, *remaining)
             else {
                 return false;
             };
             *remaining -= bytes.len();
             true
         })
-        .cloned()
         .collect()
 }
 pub fn bind_original_provenance(

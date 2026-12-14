@@ -5,6 +5,7 @@
  * and requesters are described. No terminal state lives here.
  */
 import type { AnswerSpecification, FiniteNumberWire, InteractionRequester, OptionSpecification, QuestionSpecification } from "../../protocol/app-server.ts";
+import { exceededAnswerLimit } from "../../../../protocol/app-server/questionnaire.ts";
 import { finiteNumberDecimal, finiteNumberFromWire, readScalarAnswer, type ScalarAnswerRejection } from "../../../../protocol/app-server/number.ts";
 
 const NATIVE_POPUP_TITLE = "Ask user · questionnaire";
@@ -75,15 +76,13 @@ export function scalarValidationError(
   answer: AnswerSpecification,
   draft: string,
 ): string | undefined {
+  const limit = exceededAnswerLimit(answer, draft);
+  if (limit !== undefined) return `Use at most ${limit} Unicode scalars or reference a file.`;
   const value = draft.trim();
   switch (answer.type) {
     case "text": {
-      const length = [...draft].length;
-      if (answer.min_length != null && length < answer.min_length) {
+      if (answer.min_length != null && [...draft].length < answer.min_length) {
         return `Enter at least ${answer.min_length} characters.`;
-      }
-      if (answer.max_length != null && length > answer.max_length) {
-        return `Enter at most ${answer.max_length} characters.`;
       }
       if (answer.format === "date" && !isCalendarDate(draft)) {
         return "Enter a date as YYYY-MM-DD.";

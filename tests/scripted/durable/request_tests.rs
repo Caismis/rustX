@@ -242,8 +242,8 @@ fn immutable_projection_activations_survive_compactions_growth_and_restart() {
         )
         .unwrap();
     assert_eq!(timeline.len(), 2);
-    assert_eq!(timeline[0], receipt1.checkpoint);
-    assert_eq!(timeline[1], receipt2.checkpoint);
+    assert_eq!(timeline[0].activation, receipt1.checkpoint.activation);
+    assert_eq!(timeline[1].activation, receipt2.checkpoint.activation);
     let active = reopened.projected_history().unwrap();
     assert_eq!(
         active
@@ -285,7 +285,7 @@ fn every_checkpoint_transaction_stage_fault_exposes_only_the_old_complete_state(
                     64
                 )
                 .unwrap(),
-            [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+            [] as [crate::durable::projection::ProjectionRecord; 0]
         );
         assert!(
             store
@@ -383,11 +383,12 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
                         message: if derived {
                             CheckpointMessage::Derived(Box::new(DerivedModelMessage {
                                 message: ProjectedMessage::from(message),
-                                sources: vec![CanonicalMessageRef::of(
+                                sources: [CanonicalMessageRef::of(
                                     store.conversation_id(),
                                     message,
-                                )],
-                                checkpoint_sources: vec![],
+                                )]
+                                .into(),
+                                checkpoint_sources: [].into(),
                                 transformations: vec![SemanticTransformation::Summary],
                             }))
                         } else {
@@ -417,7 +418,9 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
                         }),
                     }
                 })
-                .collect();
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
             store
                 .commit_projection(
                     crate::durable::sqlite::test_support::checkpoint_commit_fixture(

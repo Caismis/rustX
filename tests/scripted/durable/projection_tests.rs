@@ -1,3 +1,4 @@
+use crate::durable::AuxiliaryStore;
 use crate::durable::ConversationStoreError;
 use crate::durable::context_resources::ResourceLimits;
 use crate::durable::observation::EnvelopeNativeObservation;
@@ -147,7 +148,7 @@ fn start_fragment_call(
 ) -> (crate::runtime::identity::AuxiliaryCallId, RequestId) {
     let call_id = crate::runtime::identity::AuxiliaryCallId::generate();
     store
-        .commit_auxiliary_call_start(
+        .commit_auxiliary_call_start_with_sources(
             &AuxiliaryCallStart {
                 call_id: call_id.clone(),
                 purpose: AuxiliaryAttribution::new("summary").unwrap(),
@@ -158,7 +159,9 @@ fn start_fragment_call(
                 },
                 input: AuxiliaryInputEvidence::Compaction {
                     cut,
-                    source_ranges,
+                    source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(
+                        &source_ranges,
+                    ),
                     previous_summary,
                     output_strategy,
                 },
@@ -166,6 +169,7 @@ fn start_fragment_call(
                 invocation_fingerprint: auxiliary_fingerprint('b'),
                 selected_message_ids: Vec::new(),
             },
+            source_ranges.into(),
             chrono::Utc::now(),
         )
         .unwrap();
@@ -385,8 +389,8 @@ fn summary(text: &str) -> CheckpointItem {
                 kind: rustx_types::model::projected::ProjectedUserKind::Message,
                 timestamp: None,
             },
-            sources: Vec::new(),
-            checkpoint_sources: Vec::new(),
+            sources: [].into(),
+            checkpoint_sources: [].into(),
             transformations: vec![SemanticTransformation::Summary],
         })),
         call_sources: Vec::new(),
@@ -416,6 +420,7 @@ fn candidate(
             && body.checkpoint_sources.is_empty()
         {
             body.sources
+                .fixture_mut()
                 .push(CanonicalMessageRef::of(store.conversation_id(), &source));
         }
     }
@@ -429,7 +434,7 @@ fn candidate(
             .map(|p| p.candidate.checkpoint_id),
         base_frontier: cut.ledger,
         read_cut: cut,
-        items,
+        items: items.try_into().unwrap(),
         summary_metadata: None,
         summary_generation: None,
     }
@@ -538,7 +543,7 @@ fn operation_receipts_are_idempotent_conflicting_and_never_rewind_a_newer_head()
     );
     assert_eq!(store.projection_head().unwrap().unwrap(), second.checkpoint);
     let mut conflicting = first;
-    conflicting.candidate.items = vec![summary("changed candidate")];
+    conflicting.candidate.items = vec![summary("changed candidate")].try_into().unwrap();
     assert!(
         store
             .commit_projection(conflicting)
@@ -599,8 +604,15 @@ fn checkpoint_reactivation_appends_a_head_and_replays_the_same_operation() {
     assert_eq!(
         store
             .projection_timeline(ProjectionActivationId(0), 64)
-            .unwrap(),
-        [first.checkpoint, second.checkpoint, third.checkpoint],
+            .unwrap()
+            .into_iter()
+            .map(|record| record.activation)
+            .collect::<Vec<_>>(),
+        [
+            first.checkpoint.activation,
+            second.checkpoint.activation,
+            third.checkpoint.activation
+        ],
     );
     let history = store.projected_history().unwrap();
     assert_eq!(history.messages.len(), 2);
@@ -733,11 +745,25 @@ fn same_ledger_frontier_retains_both_activation_boundaries() {
         .read_projection_lineage_cut(LedgerFrontier(1), ProjectionActivationId(2))
         .unwrap();
     assert_eq!(
-        first.projections.last().unwrap().candidate.checkpoint_id,
+        first
+            .projections
+            .iter()
+            .last()
+            .unwrap()
+            .unwrap()
+            .candidate
+            .checkpoint_id,
         CheckpointId::new("P1")
     );
     assert_eq!(
-        second.projections.last().unwrap().candidate.checkpoint_id,
+        second
+            .projections
+            .iter()
+            .last()
+            .unwrap()
+            .unwrap()
+            .candidate
+            .checkpoint_id,
         CheckpointId::new("P2")
     );
 }
@@ -973,10 +999,10 @@ fn dependency_free_checkpoint_rejects_every_future_resource_cut_atomically() {
         let store = store();
         store.initialize(&[message(1)]).unwrap();
         let mut value = candidate(&store, "P-invalid", vec![summary("detached")]);
-        let CheckpointMessage::Derived(body) = &mut value.items[0].message else {
+        let CheckpointMessage::Derived(body) = &mut value.items.first_mut().unwrap().message else {
             unreachable!()
         };
-        body.sources.clear();
+        body.sources.fixture_mut().clear();
         match domain {
             "ledger" => {
                 value.read_cut.ledger = LedgerFrontier(100);
@@ -1032,7 +1058,9 @@ fn trusted_metadata_sources_stream_across_the_body_working_set() {
         d.sources = messages
             .iter()
             .map(|m| CanonicalMessageRef::of(store.conversation_id(), m))
+            .flat_map(|reference| std::iter::repeat_n(reference, 64))
             .collect();
+        assert!(d.sources.is_spooled());
         let mut value = candidate(&store, "metadata", vec![item]);
         value.summary_metadata =
             Some(rustx_types::message::types::CompactionSummaryMetadata::empty());
@@ -1086,7 +1114,18 @@ fn early_lineage_selection_never_hydrates_later_large_checkpoints() {
         .unwrap();
     assert_eq!(take_candidate_decodes(), 1, "later bodies were not decoded");
     assert_eq!(early.projections.len(), 1);
-    assert_eq!(early.projections[0].candidate.checkpoint_id.as_str(), "P1");
+    assert_eq!(
+        early
+            .projections
+            .iter()
+            .next()
+            .unwrap()
+            .unwrap()
+            .candidate
+            .checkpoint_id
+            .as_str(),
+        "P1"
+    );
     let selected = store
         .read_projection_lineage_cut(LedgerFrontier(10), ProjectionActivationId(1))
         .unwrap();
@@ -1142,7 +1181,7 @@ fn inherited_metadata_is_verified_without_hydrating_all_parent_bodies() {
     let CheckpointMessage::Derived(d) = &mut item.message else {
         unreachable!()
     };
-    d.checkpoint_sources = sources;
+    d.checkpoint_sources = sources.into();
     let mut value = candidate(&store, "child", vec![item]);
     value.summary_metadata = Some(rustx_types::message::types::CompactionSummaryMetadata::empty());
     take_candidate_decodes();
@@ -1191,7 +1230,7 @@ fn inherited_activation_coordinates_are_validated_before_atomic_installation() {
             _ => inherited.activation.activation = ProjectionActivationId(2),
         }
         let seed = crate::durable::LineageSeed::history(canonical.clone())
-            .with_projections(vec![inherited])
+            .with_projections(vec![inherited].try_into().unwrap())
             .unwrap();
         assert!(
             destination.initialize_lineage(&seed).is_err(),
@@ -1284,12 +1323,13 @@ fn original_and_checkpoint_only_candidates_validate_their_cut_before_commit() {
             let CheckpointMessage::Derived(d) = &mut item.message else {
                 unreachable!()
             };
-            d.checkpoint_sources
-                .push(rustx_types::model::projected::CheckpointSourceRef {
+            d.checkpoint_sources.fixture_mut().push(
+                rustx_types::model::projected::CheckpointSourceRef {
                     conversation_id: store.conversation_id().clone(),
                     checkpoint_id: first.checkpoint.candidate.checkpoint_id.clone(),
                     content_digest: first.candidate_fingerprint,
-                });
+                },
+            );
             item
         } else {
             CheckpointItem {
@@ -1337,6 +1377,7 @@ fn historical_selection_rejects_missing_eligible_checkpoint_closure() {
         unreachable!()
     };
     d.checkpoint_sources
+        .fixture_mut()
         .push(rustx_types::model::projected::CheckpointSourceRef {
             conversation_id: store.conversation_id().clone(),
             checkpoint_id: first.checkpoint.candidate.checkpoint_id,
@@ -1518,10 +1559,10 @@ fn source_free_historical_derived_is_rejected_without_any_durable_mutation() {
         let before_counts = counts();
         let before = store.compaction_resource_cut().unwrap();
         let mut value = candidate(&store, "invalid", vec![item]);
-        let CheckpointMessage::Derived(body) = &mut value.items[0].message else {
+        let CheckpointMessage::Derived(body) = &mut value.items.first_mut().unwrap().message else {
             unreachable!()
         };
-        body.sources.clear();
+        body.sources.fixture_mut().clear();
         let error = store
             .commit_projection(commit_input(
                 &store,
@@ -1555,17 +1596,19 @@ fn parent_only_and_combined_immutable_provenance_commit_and_recover_receipts() {
     let first = store.commit_projection(first_input.clone()).unwrap();
     for (id, canonical) in [("parent-only", false), ("combined", true)] {
         let mut next = candidate(&store, id, vec![summary(id)]);
-        let CheckpointMessage::Derived(body) = &mut next.items[0].message else {
+        let CheckpointMessage::Derived(body) = &mut next.items.first_mut().unwrap().message else {
             unreachable!()
         };
         if !canonical {
-            body.sources.clear();
+            body.sources.fixture_mut().clear();
         }
-        body.checkpoint_sources.push(CheckpointSourceRef {
-            conversation_id: store.conversation_id().clone(),
-            checkpoint_id: first.checkpoint.candidate.checkpoint_id.clone(),
-            content_digest: first.candidate_fingerprint.clone(),
-        });
+        body.checkpoint_sources
+            .fixture_mut()
+            .push(CheckpointSourceRef {
+                conversation_id: store.conversation_id().clone(),
+                checkpoint_id: first.checkpoint.candidate.checkpoint_id.clone(),
+                content_digest: first.candidate_fingerprint.clone(),
+            });
         let input = commit_input(&store, id, next, &CancellationSignal::new());
         let receipt = store.commit_projection(input.clone()).unwrap();
         assert_fresh_receipt_replays_original(&receipt, store.commit_projection(input).unwrap());
@@ -1612,11 +1655,11 @@ fn invalid_immutable_derived_provenance_rolls_back_every_durable_authority() {
         } else {
             value = candidate(&store, "child", vec![summary("child")]);
         }
-        let CheckpointMessage::Derived(body) = &mut value.items[0].message else {
+        let CheckpointMessage::Derived(body) = &mut value.items.first_mut().unwrap().message else {
             unreachable!()
         };
         if kind.ends_with("parent") {
-            body.sources.clear();
+            body.sources.fixture_mut().clear();
             let mut source = CheckpointSourceRef {
                 conversation_id: store.conversation_id().clone(),
                 checkpoint_id: parent.checkpoint.candidate.checkpoint_id.clone(),
@@ -1628,14 +1671,21 @@ fn invalid_immutable_derived_provenance_rolls_back_every_durable_authority() {
                 "corrupt-parent" => source.content_digest = "corrupt".into(),
                 _ => {}
             }
-            body.checkpoint_sources.push(source);
+            body.checkpoint_sources.fixture_mut().push(source);
         } else {
             match kind {
-                "foreign-canonical" => body.sources[0].conversation_id = ConversationId::generate(),
-                "missing-canonical" => body.sources[0].message_id = MessageId::new("missing"),
-                "corrupt-canonical" => body.sources[0].content_digest = "corrupt".into(),
+                "foreign-canonical" => {
+                    body.sources.fixture_mut()[0].conversation_id = ConversationId::generate();
+                }
+                "missing-canonical" => {
+                    body.sources.fixture_mut()[0].message_id = MessageId::new("missing");
+                }
+                "corrupt-canonical" => {
+                    body.sources.fixture_mut()[0].content_digest = "corrupt".into();
+                }
                 "future-canonical" => {
-                    body.sources[0] = CanonicalMessageRef::of(store.conversation_id(), &message(2));
+                    body.sources.fixture_mut()[0] =
+                        CanonicalMessageRef::of(store.conversation_id(), &message(2));
                     value.base_frontier = LedgerFrontier(1);
                 }
                 _ => unreachable!(),
@@ -1707,7 +1757,7 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
             ))
             .unwrap();
     }
-    let inherited = ["P1", "P2"]
+    let inherited: Vec<_> = ["P1", "P2"]
         .into_iter()
         .map(|id| {
             let mut checkpoint = store.projection_checkpoint(&CheckpointId::new(id)).unwrap();
@@ -1730,7 +1780,7 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
     destination
         .initialize_lineage(
             &crate::durable::LineageSeed::history(vec![message(1)])
-                .with_projections(inherited)
+                .with_projections(inherited.try_into().unwrap())
                 .unwrap(),
         )
         .unwrap();
@@ -1769,8 +1819,8 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
     assert!(page.next_activation.is_none());
     assert_eq!(
         take_candidate_decodes(),
-        2,
-        "only eligible bodies are decoded once"
+        0,
+        "indexed projection views need no candidate bodies"
     );
     let first =
         crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(0), 1)
@@ -1880,14 +1930,14 @@ fn n1_future_activation_payloads_cannot_poison_a_published_history_cut() {
     let first = store
         .projection_timeline_at_journal_cut(cut, ProjectionActivationId(0), 1)
         .unwrap();
-    assert_eq!(first.records[0].candidate.checkpoint_id.as_str(), "P1");
+    assert_eq!(first.records[0].activation.checkpoint_id.as_str(), "P1");
     assert_eq!(first.next_activation, Some(ProjectionActivationId(1)));
     let second = store
         .projection_timeline_at_journal_cut(cut, ProjectionActivationId(1), 1)
         .unwrap();
-    assert_eq!(second.records[0].candidate.checkpoint_id.as_str(), "P2");
+    assert_eq!(second.records[0].activation.checkpoint_id.as_str(), "P2");
     assert_eq!(second.next_activation, None);
-    assert_eq!(take_candidate_decodes(), 2);
+    assert_eq!(take_candidate_decodes(), 0);
     assert_eq!(take_header_work().1, 2);
     assert_eq!(
         store
@@ -1978,7 +2028,7 @@ fn n1_header_work_is_bounded_by_the_historical_page_not_future_timeline() {
         assert_eq!(page.next_activation, Some(ProjectionActivationId(1)));
         let work = take_header_work();
         assert_eq!(work.1, 1, "only the requested activation JSON is decoded");
-        assert_eq!(take_candidate_decodes(), 1);
+        assert_eq!(take_candidate_decodes(), 0);
         work.0
     };
     let short = measured();
@@ -2136,7 +2186,7 @@ fn n1_pagination_is_contiguous_exhausted_and_frozen_across_append() {
         .unwrap();
     assert_eq!(
         empty.records,
-        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+        [] as [crate::durable::projection::ProjectionRecord; 0]
     );
     assert_eq!(empty.next_activation, None);
     let current = store
@@ -2169,7 +2219,11 @@ fn n1_inherited_j0_boundary_cannot_be_hidden_by_rewritten_selector_metadata() {
     let selected = source
         .read_projection_lineage_cut(LedgerFrontier(1), ProjectionActivationId(2))
         .unwrap();
-    let mut inherited = selected.projections;
+    let mut inherited = selected
+        .projections
+        .iter()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     for checkpoint in &mut inherited {
         checkpoint.activation.destination_installation = Some(
             rustx_types::runtime::identity::LineageInstallationId::new("installed"),
@@ -2187,7 +2241,7 @@ fn n1_inherited_j0_boundary_cannot_be_hidden_by_rewritten_selector_metadata() {
     destination
         .initialize_lineage(
             &crate::durable::LineageSeed::history(vec![message(1)])
-                .with_projections(inherited)
+                .with_projections(inherited.try_into().unwrap())
                 .unwrap(),
         )
         .unwrap();
@@ -2253,20 +2307,16 @@ fn current_head_rejects_stale_missing_and_nonexistent_pointers_without_changing_
 }
 
 #[test]
-fn timeline_complete_record_budget_returns_a_partial_page_before_decoding_the_next_record() {
+fn timeline_header_budget_returns_a_partial_page_without_decoding_bodies() {
     let (_root, store, _) = n1_file_history(2);
-    let first = store
-        .projection_checkpoint(&CheckpointId::new("P1"))
+    let records = store
+        .projection_timeline(ProjectionActivationId(0), 2)
         .unwrap();
-    let second = store
-        .projection_checkpoint(&CheckpointId::new("P2"))
-        .unwrap();
+    let first = records[0].clone();
+    let second = records[1].clone();
     let first_bytes = serde_json::to_vec(&first).unwrap().len();
     let second_bytes = serde_json::to_vec(&second).unwrap().len();
     let connection = store.lock().unwrap();
-    let raw_second: usize = connection.query_row(
-        "SELECT candidate_bytes+octet_length(activation_json)+octet_length(occupancy_json) FROM checkpoint_documents p JOIN checkpoint_heads a ON p.checkpoint_id=a.checkpoint_id AND p.scope=a.conversation_id WHERE a.activation=2", [], |r| r.get(0)).unwrap();
-    assert!(raw_second < second_bytes);
     take_candidate_decodes();
     let page = timeline_page(
         &connection,
@@ -2279,8 +2329,8 @@ fn timeline_complete_record_budget_returns_a_partial_page_before_decoding_the_ne
     assert_eq!(page, vec![first.clone()]);
     assert_eq!(
         take_candidate_decodes(),
-        1,
-        "the deferred record is not decoded"
+        0,
+        "timeline records do not decode candidate bodies"
     );
     assert_eq!(
         timeline_page(
@@ -2321,7 +2371,7 @@ fn timeline_complete_record_budget_returns_a_partial_page_before_decoding_the_ne
     );
     assert_eq!(
         timeline_page(&connection, ProjectionActivationId(2), 2, None, 1).unwrap(),
-        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+        [] as [crate::durable::projection::ProjectionRecord; 0]
     );
 }
 
@@ -2370,7 +2420,10 @@ fn inherited_publication_then_local_commit_has_one_authoritative_current_head() 
     let mut inherited = source
         .read_projection_lineage_cut(LedgerFrontier(1), ProjectionActivationId(2))
         .unwrap()
-        .projections;
+        .projections
+        .iter()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     for checkpoint in &mut inherited {
         checkpoint.activation.destination_installation = Some(
             rustx_types::runtime::identity::LineageInstallationId::new("installed"),
@@ -2388,7 +2441,7 @@ fn inherited_publication_then_local_commit_has_one_authoritative_current_head() 
     store
         .initialize_lineage(
             &crate::durable::LineageSeed::history(vec![message(1)])
-                .with_projections(inherited)
+                .with_projections(inherited.try_into().unwrap())
                 .unwrap(),
         )
         .unwrap();
@@ -2516,7 +2569,7 @@ fn bounded_record_pages_preserve_same_ledger_order_and_frozen_cut_across_append(
             budget
         )
         .unwrap(),
-        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+        [] as [crate::durable::projection::ProjectionRecord; 0]
     );
     assert_eq!(
         first
@@ -2548,16 +2601,17 @@ fn receipt_and_parent_provenance_fingerprints_share_preallocation_admission() {
         .projection_checkpoint(&CheckpointId::new("P2"))
         .unwrap();
     let mut child = candidate(&store, "P3", vec![summary("from parent")]);
-    let CheckpointMessage::Derived(body) = &mut child.items[0].message else {
+    let CheckpointMessage::Derived(body) = &mut child.items.first_mut().unwrap().message else {
         unreachable!()
     };
-    body.sources.clear();
-    body.checkpoint_sources
-        .push(rustx_types::model::projected::CheckpointSourceRef {
+    body.sources.fixture_mut().clear();
+    body.checkpoint_sources.fixture_mut().push(
+        rustx_types::model::projected::CheckpointSourceRef {
             conversation_id: store.conversation_id().clone(),
             checkpoint_id: parent.candidate.checkpoint_id,
             content_digest: parent.fingerprint,
-        });
+        },
+    );
     validate_current_dependencies(&store.lock().unwrap(), store.conversation_id(), &child).unwrap();
     for value in ["f".repeat(2 * 1024 * 1024), "a".repeat(63), "z".repeat(64)] {
         store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND seq=1 AND key='P1'", [&value]).unwrap();
@@ -2780,7 +2834,7 @@ fn compaction_call_audits_use_each_calls_admission_frontier() {
         },
         input: AuxiliaryInputEvidence::Compaction {
             cut: cut.clone(),
-            source_ranges: ranges.clone(),
+            source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(&ranges),
             previous_summary: None,
             output_strategy: StructuredOutputStrategy::Prompt,
         },
@@ -2790,7 +2844,11 @@ fn compaction_call_audits_use_each_calls_admission_frontier() {
     };
     assert!(
         store
-            .commit_auxiliary_call_start(&third, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &third,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err(),
         "an older predecessor cannot bypass the latest Call"
     );
@@ -2804,7 +2862,11 @@ fn compaction_call_audits_use_each_calls_admission_frontier() {
     };
     assert!(
         store
-            .commit_auxiliary_call_start(&third, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &third,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err(),
         "an unsettled latest Call cannot authorize the next start"
     );
@@ -2822,7 +2884,11 @@ fn compaction_call_audits_use_each_calls_admission_frontier() {
     };
     assert!(
         store
-            .commit_auxiliary_call_start(&third, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &third,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err(),
         "a future predecessor cut cannot authorize a start"
     );
@@ -2831,7 +2897,7 @@ fn compaction_call_audits_use_each_calls_admission_frontier() {
         preceding_call: Some(preceding(&second_ref)),
     };
     store
-        .commit_auxiliary_call_start(&third, chrono::Utc::now())
+        .commit_auxiliary_call_start_with_sources(&third, ranges.clone().into(), chrono::Utc::now())
         .unwrap();
     let latest = store.auxiliary_audit_cut().unwrap();
     for (call, historic) in [(first, first_open), (second, second_open)] {
@@ -2881,6 +2947,12 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
         source.auxiliary_audit_cut().unwrap().journal,
     );
     let next = crate::runtime::identity::AuxiliaryCallId::generate();
+    let ranges = vec![AuxiliarySourceRange {
+        projection_index: 0,
+        role: AuxiliarySourceRole::User,
+        byte_start: 0,
+        byte_end: 1,
+    }];
     let start = AuxiliaryCallStart {
         call_id: next.clone(),
         purpose: AuxiliaryAttribution::new("summary").unwrap(),
@@ -2895,12 +2967,7 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
         },
         input: AuxiliaryInputEvidence::Compaction {
             cut: checkpoint.read_cut.clone(),
-            source_ranges: vec![AuxiliarySourceRange {
-                projection_index: 0,
-                role: AuxiliarySourceRole::User,
-                byte_start: 0,
-                byte_end: 1,
-            }],
+            source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(&ranges),
             previous_summary: Some(previous.clone()),
             output_strategy: crate::model::structured::StructuredOutputStrategy::Prompt,
         },
@@ -2915,7 +2982,11 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     };
     assert!(
         source
-            .commit_auxiliary_call_start(&foreign, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &foreign,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err()
     );
     let mut unconfirmed = start.clone();
@@ -2928,7 +2999,11 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     }
     assert!(
         source
-            .commit_auxiliary_call_start(&unconfirmed, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &unconfirmed,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err()
     );
     let mut future = start.clone();
@@ -2941,7 +3016,11 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     }
     assert!(
         source
-            .commit_auxiliary_call_start(&future, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &future,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err()
     );
     let mut cross = start.clone();
@@ -2954,7 +3033,11 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     }
     assert!(
         source
-            .commit_auxiliary_call_start(&cross, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &cross,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err()
     );
     let mut self_ref = start.clone();
@@ -2967,11 +3050,15 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     }
     assert!(
         source
-            .commit_auxiliary_call_start(&self_ref, chrono::Utc::now())
+            .commit_auxiliary_call_start_with_sources(
+                &self_ref,
+                ranges.clone().into(),
+                chrono::Utc::now()
+            )
             .is_err()
     );
     source
-        .commit_auxiliary_call_start(&start, chrono::Utc::now())
+        .commit_auxiliary_call_start_with_sources(&start, ranges.clone().into(), chrono::Utc::now())
         .unwrap();
     let request_id =
         RequestId::generate_auxiliary(&crate::runtime::identity::SystemUuidV7Generator).unwrap();
@@ -3005,7 +3092,11 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
         .read_lineage_cut(source.load_head().unwrap().revision)
         .unwrap();
     let destination_id = ConversationId::generate();
-    let mut projections = lineage.projections;
+    let mut projections = lineage
+        .projections
+        .iter()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     for projection in &mut projections {
         projection.activation.destination_installation = Some(
             crate::runtime::identity::LineageInstallationId::new("copied"),
@@ -3013,17 +3104,19 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
         projection.candidate.read_cut.conversation_id = destination_id.clone();
         projection.candidate.read_cut.journal = JournalFrontier(0);
         projection.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
-        for item in &mut projection.candidate.items {
-            if let CheckpointMessage::Derived(body) = &mut item.message {
-                for reference in &mut body.sources {
-                    reference.conversation_id = destination_id.clone();
+        projection.candidate.items.edit_fixture(|items| {
+            for item in items {
+                if let CheckpointMessage::Derived(body) = &mut item.message {
+                    for reference in body.sources.fixture_mut() {
+                        reference.conversation_id = destination_id.clone();
+                    }
                 }
             }
-        }
+        });
         projection.fingerprint = projection.candidate.fingerprint();
     }
     let seed = crate::durable::LineageSeed::history(canonical)
-        .with_projections(projections)
+        .with_projections(projections.try_into().unwrap())
         .unwrap();
     let destination =
         SqliteConversationStore::open(destination_id, &root.path().join("fork.sqlite")).unwrap();
@@ -3033,7 +3126,7 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     let inherited = destination
         .read_lineage_cut(destination.load_head().unwrap().revision)
         .unwrap();
-    assert_eq!(inherited.projections.as_slice(), seed.projections());
+    assert_eq!(inherited.projections, *seed.projections());
 }
 
 #[test]
@@ -3062,7 +3155,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
     // Even a failed Call that never reached a physical start remains in the causal chain.
     let no_request = crate::runtime::identity::AuxiliaryCallId::generate();
     source
-        .commit_auxiliary_call_start(
+        .commit_auxiliary_call_start_with_sources(
             &AuxiliaryCallStart {
                 call_id: no_request.clone(),
                 purpose: AuxiliaryAttribution::new("summary").unwrap(),
@@ -3073,7 +3166,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
                 },
                 input: AuxiliaryInputEvidence::Compaction {
                     cut: checkpoint.read_cut.clone(),
-                    source_ranges: ranges.clone(),
+                    source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(&ranges),
                     previous_summary: None,
                     output_strategy: StructuredOutputStrategy::Native,
                 },
@@ -3081,6 +3174,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
                 invocation_fingerprint: auxiliary_fingerprint('b'),
                 selected_message_ids: vec![],
             },
+            ranges.clone().into(),
             chrono::Utc::now(),
         )
         .unwrap();
@@ -3139,7 +3233,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
         final_call,
         source.auxiliary_audit_cut().unwrap().journal,
     );
-    let event = |accepted_fragments, source_ranges, generation| RuntimeEventEnvelope {
+    let event = |accepted_fragments, source_ranges: Vec<_>, generation| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
         event_id: EventId::new(""),
@@ -3151,7 +3245,8 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
         event: RuntimeEvent::CompactionChunkAccepted {
             operation_id: operation.clone(),
             accepted_fragments,
-            source_ranges,
+            source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(&source_ranges)
+                .unwrap(),
             generation,
         },
     };
@@ -3249,7 +3344,11 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
         .read_lineage_cut(source.load_head().unwrap().revision)
         .unwrap();
     let destination_id = ConversationId::generate();
-    let mut projections = lineage.projections;
+    let mut projections = lineage
+        .projections
+        .iter()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     for projection in &mut projections {
         projection.activation.destination_installation = Some(
             crate::runtime::identity::LineageInstallationId::new("fallback-copy"),
@@ -3257,17 +3356,19 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
         projection.candidate.read_cut.conversation_id = destination_id.clone();
         projection.candidate.read_cut.journal = JournalFrontier(0);
         projection.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
-        for item in &mut projection.candidate.items {
-            if let CheckpointMessage::Derived(body) = &mut item.message {
-                for reference in &mut body.sources {
-                    reference.conversation_id = destination_id.clone();
+        projection.candidate.items.edit_fixture(|items| {
+            for item in items {
+                if let CheckpointMessage::Derived(body) = &mut item.message {
+                    for reference in body.sources.fixture_mut() {
+                        reference.conversation_id = destination_id.clone();
+                    }
                 }
             }
-        }
+        });
         projection.fingerprint = projection.candidate.fingerprint();
     }
     let seed = crate::durable::LineageSeed::history(canonical)
-        .with_projections(projections)
+        .with_projections(projections.try_into().unwrap())
         .unwrap();
     let destination =
         SqliteConversationStore::open(destination_id, &root.path().join("fallback-fork.sqlite"))
@@ -3278,7 +3379,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
     let retained = destination
         .read_lineage_cut(destination.load_head().unwrap().revision)
         .unwrap();
-    assert_eq!(retained.projections.as_slice(), seed.projections());
+    assert_eq!(retained.projections, *seed.projections());
 }
 
 #[test]
@@ -3922,7 +4023,7 @@ fn compaction_items_are_materialized_from_the_exact_checkpoint_and_tail() {
     let checkpoint = store.projection_head().unwrap().unwrap();
     store.append_canonical(&message(9)).unwrap();
     let history = store.projected_history().unwrap();
-    let mut expected = checkpoint.candidate.items.clone();
+    let mut expected = checkpoint.candidate.items.fixture_items();
     expected.push(CheckpointItem {
         message: CheckpointMessage::Original(CanonicalMessageRef::of(
             store.conversation_id(),
@@ -3937,7 +4038,10 @@ fn compaction_items_are_materialized_from_the_exact_checkpoint_and_tail() {
     );
     assert!(history.checkpoint_items(None).is_err());
     let mut changed = checkpoint.clone();
-    changed.candidate.items.swap(0, 1);
+    changed
+        .candidate
+        .items
+        .edit_fixture(|items| items.swap(0, 1));
     assert!(
         history.checkpoint_items(Some(&changed)).is_err(),
         "matching cut coordinates cannot authenticate changed checkpoint content"

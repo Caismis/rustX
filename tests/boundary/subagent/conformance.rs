@@ -1455,7 +1455,7 @@ async fn the_child_spec_carries_the_frozen_timeout_policy() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn long_delegation_survives_reap_in_child_history_and_the_frozen_request() {
+async fn tool_free_child_receives_the_final_instruction_after_wire_staging() {
     let dir = inspection_tempdir().unwrap();
     let plane = standalone_parent_plane(&dir, "conv_8922ca62-7b5e-701f-ba4e-201ed534db9e");
     let child = child_fixture(
@@ -1463,6 +1463,61 @@ async fn long_delegation_survives_reap_in_child_history_and_the_frozen_request()
         &ConversationId::new("conv_c959e31c-c2f7-79e0-81c4-69631cbd39ee"),
         vec![answer_script("done")],
         ToolRegistry::new(),
+        Vec::new(),
+    )
+    .await;
+    let task = format!(
+        "{}\nReturn the last six digits 123456",
+        "t".repeat(40 * 1024)
+    );
+
+    let wired = launch_wired_child_full(
+        &plane,
+        &child,
+        &task,
+        None,
+        "true",
+        ObservationWiring::Live,
+        rustx::runtime::ApprovalMode::FullAccess,
+    )
+    .await;
+    let settled = plane
+        .registry
+        .wait_until_settled(&wired.accepted.subagent_id)
+        .await
+        .unwrap();
+    assert_eq!(settled.state, SubagentState::Succeeded);
+    await_serve(wired.serve).await;
+    let texts = child_parent_authored_texts(&child);
+    let [message] = texts.as_slice() else {
+        panic!("expected one delegation")
+    };
+    let requests = child.model.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(message, &task);
+    assert!(requests[0].messages.iter().any(|input| matches!(input,
+        rustx::model::input::ModelInputMessage::Canonical(MessageBlock::User(user))
+        if user.content.iter().any(|content| matches!(content, UserContentBlock::Text(text) if text.text == task))
+    )));
+    child.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn long_delegation_survives_reap_in_child_history_and_the_frozen_request() {
+    let dir = inspection_tempdir().unwrap();
+    let plane = standalone_parent_plane(&dir, "conv_8922ca62-7b5e-701f-ba4e-201ed534db9e");
+    let mut tools = ToolRegistry::new();
+    let read = crate::tools::native::subagent_child_definition(
+        "read",
+        crate::tools::types::ToolInvocationPolicy::default(),
+    )
+    .unwrap();
+    crate::tools::native::register_subagent_child_tools(&mut tools, &[read]).unwrap();
+    let child = child_fixture(
+        &dir,
+        &ConversationId::new("conv_c959e31c-c2f7-79e0-81c4-69631cbd39ee"),
+        vec![answer_script("done")],
+        tools,
         Vec::new(),
     )
     .await;
@@ -1485,15 +1540,42 @@ async fn long_delegation_survives_reap_in_child_history_and_the_frozen_request()
         .unwrap();
     assert_eq!(settled.state, SubagentState::Succeeded);
     await_serve(wired.serve).await;
-    let prefixed = format!("Context supplied by the delegating agent:\n{context}");
-    assert_eq!(
-        child_parent_authored_texts(&child),
-        vec![format!("{prefixed}{task}")]
-    );
+    let texts = child_parent_authored_texts(&child);
+    let [message] = texts.as_slice() else {
+        panic!("expected one delegation")
+    };
     let requests = child.model.requests();
     assert_eq!(requests.len(), 1);
-    assert!(request_carries_user_text(&requests[0], &prefixed));
-    assert!(request_carries_user_text(&requests[0], &task));
+    let mut paths = message.split("Read from ").skip(1);
+    for expected in [&context, &task] {
+        let mut path = paths
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        assert!(requests[0].messages.iter().any(|input| matches!(input,
+            rustx::model::input::ModelInputMessage::Canonical(MessageBlock::User(user))
+                if user.content.iter().any(|content| matches!(content, UserContentBlock::Text(text) if text.text.contains(&path)))
+        )));
+        let mut remaining = expected.as_str();
+        loop {
+            let page = crate::tools::text_input::read_page(
+                child.runtime.tool_runtime().artifacts(),
+                &path,
+            )
+            .unwrap();
+            if let Some((text, next)) = page.rsplit_once("\n[Continue with read path ") {
+                remaining = remaining.strip_prefix(text).unwrap();
+                path = next.strip_suffix(']').unwrap().to_owned();
+            } else {
+                assert_eq!(page, remaining);
+                break;
+            }
+        }
+    }
+    assert!(paths.next().is_none());
     child.runtime.shutdown().await.unwrap();
 }
 

@@ -417,10 +417,10 @@ async fn detached_summary_outlives_two_attempts_and_installs_only_after_idle() {
             E::CompactionChunkAccepted {
                 operation_id,
                 accepted_fragments,
-                source_ranges,
+                source_manifest,
                 generation,
             } if operation_id == &ready.operation_id => {
-                Some((*accepted_fragments, source_ranges, generation))
+                Some((*accepted_fragments, source_manifest, generation))
             }
             _ => None,
         })
@@ -453,7 +453,7 @@ async fn detached_summary_outlives_two_attempts_and_installs_only_after_idle() {
             index.checked_sub(1).map(|i| starts[i])
         );
         let AuxiliaryInputEvidence::Compaction {
-            source_ranges,
+            source_manifest: Some(source_manifest),
             previous_summary,
             output_strategy,
             ..
@@ -461,6 +461,11 @@ async fn detached_summary_outlives_two_attempts_and_installs_only_after_idle() {
         else {
             unreachable!()
         };
+        let mut source_ranges = Vec::new();
+        driver
+            .store
+            .visit_summary_sources(call_id, |page| source_ranges.extend_from_slice(page))
+            .unwrap();
         assert_eq!(
             previous_summary.as_ref().map(|item| &item.call_id),
             previous
@@ -476,9 +481,9 @@ async fn detached_summary_outlives_two_attempts_and_installs_only_after_idle() {
         assert_eq!(call.outcome, Some(AuxiliaryCallOutcome::Completed));
         let (ordinal, ranges, generation) = accepted[index - 1];
         assert_eq!(ordinal as usize, index);
-        assert_eq!(source_ranges, ranges);
+        assert_eq!(source_manifest, ranges);
         assert_eq!(&generation.as_ref().unwrap().call_id, *call_id);
-        for range in ranges {
+        for range in source_ranges {
             if let Some((prior_index, prior_end)) = last {
                 if prior_index == range.projection_index {
                     assert_eq!(range.byte_start, prior_end);

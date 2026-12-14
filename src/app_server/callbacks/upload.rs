@@ -1,10 +1,12 @@
 //! Hosted receive state belongs to the pending callback and its subscription.
 
+use super::super::host_upload::MAX_DESCRIPTORS;
 use super::{CallbackReply, Callbacks, Pending, State, Validity};
 use crate::app_server::{
     host_upload::{
-        ChunkAck, HostUploadBeginParams, HostUploadExpected, HostUploadMethod, HostUploadRefusal,
-        HostUploadSlot, PREVIEW_ITEMS, ValidatedEnd, decode_chunk_data,
+        ChunkAck, HostUploadBeginParams, HostUploadExpected, HostUploadItem, HostUploadMethod,
+        HostUploadRefusal, HostUploadSlot, MAX_CHUNK_BYTES, PREVIEW_ITEMS, ValidatedEnd,
+        decode_chunk_data,
     },
     protocol::{RequestId, ServerRequestMethod},
 };
@@ -56,33 +58,19 @@ enum Preview {
     },
 }
 
-impl Preview {
-    fn separate_items(&mut self, index: usize) -> usize {
-        if let Self::Combined { text, item_index } = self {
-            // Match native text projection, accounting for items that have
-            // no chunks. The verifier still hashes the untouched wire bytes.
-            let separators = index.saturating_sub(*item_index);
-            for _ in 0..separators {
-                text.push("\n");
-            }
-            *item_index = index;
-            separators
-        } else {
-            0
-        }
-    }
-}
-
 /// Only the verified winning candidate is published. The temporary stream
 /// holds raw accepted bytes (no separators or duplicate chunks). Descriptors
 /// provide exact item boundaries, including leading and trailing empty items.
-struct Original(std::io::Result<tempfile::SpooledTempFile>);
+struct Original {
+    lengths: Spool,
+    body: Spool,
+}
 
-impl Original {
+struct Spool(std::io::Result<tempfile::SpooledTempFile>);
+
+impl Spool {
     fn new() -> Self {
-        Self(Ok(tempfile::spooled_tempfile(
-            super::super::host_upload::MAX_CHUNK_BYTES,
-        )))
+        Self(Ok(tempfile::spooled_tempfile(MAX_CHUNK_BYTES)))
     }
 
     fn push(&mut self, bytes: &[u8]) {
@@ -92,20 +80,41 @@ impl Original {
             self.0 = Err(error);
         }
     }
+}
+
+impl Original {
+    fn new() -> Self {
+        Self {
+            lengths: Spool::new(),
+            body: Spool::new(),
+        }
+    }
+
+    fn descriptors(&mut self, items: &[HostUploadItem]) {
+        let lengths: Vec<_> = items
+            .iter()
+            .flat_map(|item| item.length.get().to_le_bytes())
+            .collect();
+        self.lengths.push(&lengths);
+    }
 
     fn publish(self, end: &ValidatedEnd, store: &ArtifactStore) -> Result<FileReference, String> {
         result_json(store, "hosted-result.json", |writer| {
             use std::io::{Read as _, Seek as _};
-            let mut file = self.0?;
+            let mut lengths = std::io::BufReader::new(self.lengths.0?);
+            lengths.rewind()?;
+            let mut file = self.body.0?;
             file.rewind()?;
             write!(writer, r#"{{"success":{},"contentItems":["#, end.success())?;
-            let mut buffer = vec![0; super::super::host_upload::MAX_CHUNK_BYTES];
-            for (index, descriptor) in end.items().iter().enumerate() {
+            let mut buffer = vec![0; MAX_CHUNK_BYTES];
+            for index in 0..end.count() {
                 if index != 0 {
                     writer.write_all(b",")?;
                 }
                 writer.write_all(br#"{"type":"inputText","text":""#)?;
-                let mut remaining = descriptor.length.get();
+                let mut length = [0; 8];
+                lengths.read_exact(&mut length)?;
+                let mut remaining = u64::from_le_bytes(length);
                 let mut decoder = IncrementalUtf8Decoder::default();
                 while remaining != 0 {
                     let size = usize::try_from(remaining.min(buffer.len() as u64))
@@ -511,17 +520,22 @@ impl Receiving {
             call_id: address.call_id.clone(),
             upload_id: address.upload_id.clone(),
         });
-        slot.begin(address.clone(), begin.success, &begin.items)?;
-        let total: u64 = begin.items.iter().map(|item| item.length.get()).sum();
-        let normalized_total = total + begin.items.len().saturating_sub(1) as u64;
-        let combined = normalized_total > PREVIEW_BYTES as u64 || begin.items.len() > PREVIEW_ITEMS;
+        slot.begin(
+            address.clone(),
+            begin.success,
+            begin.count,
+            begin.total.get(),
+        )?;
+        let normalized_total = begin.total.get() + u64::from(begin.count.saturating_sub(1));
+        let combined =
+            normalized_total > PREVIEW_BYTES as u64 || begin.count as usize > PREVIEW_ITEMS;
         let preview = if combined {
             Preview::Combined {
                 text: TextPreviewCapture::new(PREVIEW_BYTES),
                 item_index: 0,
             }
         } else {
-            Preview::Items(vec![String::new(); begin.items.len()])
+            Preview::Items(vec![String::new(); begin.count as usize])
         };
         let save = match (&pending.execution, &pending.validity) {
             (Some(scope), Some(Validity::Tool(cancellation)))
@@ -546,15 +560,18 @@ impl Receiving {
             permit,
         })
     }
-}
-
-impl Receiving {
     fn separate_items(&mut self, index: usize) {
-        let separators = self.preview.separate_items(index);
-        if separators > 0
-            && let Some(save) = &mut self.save
-        {
-            save.push(&"\n".repeat(separators));
+        if let Preview::Combined { text, item_index } = &mut self.preview {
+            let count = index - *item_index;
+            if count != 0 {
+                debug_assert!(count <= MAX_DESCRIPTORS);
+                let separators = "\n".repeat(count);
+                text.push(&separators);
+                if let Some(save) = &mut self.save {
+                    save.push(&separators);
+                }
+                *item_index = index;
+            }
         }
     }
 }
@@ -580,13 +597,29 @@ impl Candidate {
         };
         match method {
             HostUploadMethod::Begin(begin) => {
-                receiving
-                    .slot
-                    .begin(begin.candidate, begin.success, &begin.items)?;
+                receiving.slot.begin(
+                    begin.candidate,
+                    begin.success,
+                    begin.count,
+                    begin.total.get(),
+                )?;
                 Ok(Step {
                     duplicate: true,
                     ..Step::ACCEPTED
                 })
+            }
+            HostUploadMethod::Descriptors(page) => {
+                receiving
+                    .slot
+                    .descriptors(&page.candidate, page.offset, &page.items)?;
+                if let Some(original) = &mut receiving.original {
+                    original.descriptors(&page.items);
+                }
+                // Flush empty items through the page boundary so even an
+                // all-empty upload emits at most one page of separators at once.
+                receiving.separate_items(page.offset as usize);
+                receiving.idle_deadline = now + IDLE_BUDGET;
+                Ok(Step::ACCEPTED)
             }
             HostUploadMethod::Chunk(chunk) => {
                 let duplicate = receiving.slot.chunk(
@@ -599,7 +632,7 @@ impl Candidate {
                 )? == ChunkAck::Duplicate;
                 if !duplicate {
                     if let Some(original) = &mut receiving.original {
-                        original.push(decoded);
+                        original.body.push(decoded);
                     }
                     let fragment = receiving.utf8.push(decoded);
                     let index = chunk.item_index as usize;
@@ -622,11 +655,11 @@ impl Candidate {
                 let end = receiving.slot.end(
                     &end.candidate,
                     end.success,
-                    &end.items,
+                    end.count,
                     end.total.get(),
                     end.digest.as_bytes(),
                 )?;
-                receiving.separate_items(end.items().len().saturating_sub(1));
+                receiving.separate_items(end.count().saturating_sub(1) as usize);
                 let Self::Active(receiving) =
                     std::mem::replace(self, Self::Retired(HostUploadRefusal::Late))
                 else {

@@ -1,6 +1,9 @@
 import { traceFieldKey } from '../../../protocol/app-server/trace-identity.ts';
 import { attemptIdentityField, attemptIdentitySourceKey } from '../../../protocol/app-server/attempt-identity.ts';
 import { contentRefKey } from '../../../protocol/app-server/content-identity.ts';
+import { liveContinuations, liveDomains, liveItemLabel, validateLivePage } from '../../../protocol/app-server/live-continuation.ts';
+import { open, unlink } from 'node:fs/promises';
+import { streamOriginal, type ByteReader } from '../../../protocol/app-server/stream-original.ts';
 import { ContentCache } from '../../../protocol/app-server/content-cache.ts';
 import { compactDiagnostic } from '../diagnostic-text.ts';
 import { materializeSource } from '../../../protocol/app-server/source-observation.ts';
@@ -70,6 +73,7 @@ export class CommandDispatcher {
   readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v91.ts').CheckpointReadCut}>();
   readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v91.ts').CheckpointReadCut}>();
   #inspectionView = {};
+  #livePage?: { page: import('../../../protocol/app-server/v91.ts').CheckpointPage; view: object; offset: number };
   readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v91.ts').CheckpointPage>();
   readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v91.ts').CheckpointPage>();
   #toolSettings = new ToolSettings();
@@ -101,7 +105,10 @@ export class CommandDispatcher {
   }
 
   setSession(session: AppServerSession | undefined): void {
-    if(this.#context.session!==session)this.#inspectionView={};
+    if (this.#context.session !== session) {
+      this.#inspectionView = {};
+      this.#livePage = undefined;
+    }
     this.#context.session = session;
   }
 
@@ -162,6 +169,41 @@ export class CommandDispatcher {
         }
         case "/help":
           return inspect("Help", renderHelp());
+        case '/live': {
+          const match = /^(blocks|calls) (\d+)(?: (\d+) (\d+) (\d+))?$/.exec(argument);
+          if (!match) return usage('/live <blocks|calls> <page-offset> [item field byte-offset]');
+          const [, kind, start, item, field, at] = match;
+          const domain = kind === 'calls' ? liveDomains.calls : liveDomains.blocks;
+          const checkpoint = session.checkpoint, offset = Number(start);
+          const frontier = liveContinuations(checkpoint?.collections ?? []).find(row => row.domain === domain);
+          if (!checkpoint || !frontier || !session.state.attempt || offset < Number(frontier.next_offset)) throw Error('Live continuation expired.');
+          const operation = {};
+          this.#observationReads.set(session, operation);
+          const current = () => readCurrent() && this.#observationReads.get(session) === operation && session.checkpoint?.read_cut === checkpoint.read_cut;
+          if (item != null) {
+            const selected = this.#livePage;
+            const binding = selected?.page.items.find(row => row.offset === item)?.content[Number(field)];
+            if (!selected || selected.view !== view || selected.offset !== offset || selected.page.domain !== domain ||
+                selected.page.read_cut !== checkpoint.read_cut || !binding) throw Error('Open this live page again.');
+            const identity = contentRefKey(binding.content_ref), prior = this.#contentDecoders.get(session);
+            const position = Number(at);
+            if (position && (prior?.identity !== identity || prior.view !== view || prior.end !== position)) throw Error('Read live bytes in order.');
+            const cache = new ContentCache((ref, from) => session.readContent(ref, from));
+            const range = await cache.read(binding.content_ref, position, current);
+            if (!current()) throw Error('Live continuation expired.');
+            const decoder = position ? prior!.decoder : new TextDecoder();
+            const text = decoder.decode(range.bytes, { stream: range.next != null });
+            this.#contentDecoders.set(session, { identity, view, decoder, end: position + range.bytes.length });
+            return inspect('Live content', text + (range.next == null ? '' : `\n/live ${kind} ${offset} ${item} ${field} ${range.next}`));
+          }
+          const page = await session.observationPage(domain, offset, checkpoint.read_cut, current);
+          validateLivePage(page, checkpoint.read_cut, frontier, offset);
+          this.#livePage = { page: { ...page, read_cut: checkpoint.read_cut }, view, offset };
+          const lines = page.items.flatMap(row => [`${row.offset}. ${liveItemLabel(row)}`,
+            ...row.content.map((binding, index) => `  ${binding.path.join('.')} · ${binding.content_ref.representation} · /live ${kind} ${offset} ${row.offset} ${index} 0`)]);
+          if (page.next_offset != null) lines.push(`/live ${kind} ${page.next_offset}`);
+          return inspect(`Live ${kind} · ${page.total}`, lines.join('\n'));
+        }
         case '/observation': {
           this.#observationReads.set(session,{});
           const [domain,rawOffset='0',...extra]=argument.trim().split(/\s+/);
@@ -229,7 +271,36 @@ export class CommandDispatcher {
           const readCurrent=()=>this.#context.session===session&&this.#inspectionView===view&&this.#observationReads.get(session)===operation;
           const ranges = session.deferredContent;
           const nativeFields=session.deferredJournalFields,attemptFields=session.deferredAttemptIdentities,traceFields=session.deferredTraceFields,observationFields=session.observationContent;
-          if (!argument) return inspect('Deferred content', [...ranges.map((binding, index) => `${index + 1}. ${binding.path.join('/')} · ${binding.content_ref.readable_end} bytes`),...nativeFields.map((field,index)=>`${ranges.length+index+1}. ${field.label} ${field.reference.sequence} · ${field.reference.encoded_bytes} bytes`),...attemptFields.map((field,index)=>`${ranges.length+nativeFields.length+index+1}. Turn owner identity · ${attemptIdentityField(field.source).encodedBytes} bytes`),...traceFields.map((field,index)=>`${ranges.length+nativeFields.length+attemptFields.length+index+1}. ${field.record} · ${field.source.field} · ${field.source.type==='value'?field.source.encoded_bytes:field.source.binding.content_ref.readable_end} bytes`),...observationFields.map((field,index)=>`${ranges.length+nativeFields.length+attemptFields.length+traceFields.length+index+1}. ${field.page.domain} · ${field.item}/${field.binding.path.join('/')} · ${field.binding.content_ref.readable_end} bytes`)].join('\n') + '\n/content <range-number> [byte-offset] reads one bounded range.');
+          if (!argument) return inspect('Deferred content', [...ranges.map((binding, index) => `${index + 1}. ${binding.path.join('/')} · ${binding.content_ref.readable_end} bytes`),...nativeFields.map((field,index)=>`${ranges.length+index+1}. ${field.label} ${field.reference.sequence} · ${field.reference.encoded_bytes} bytes`),...attemptFields.map((field,index)=>`${ranges.length+nativeFields.length+index+1}. Turn owner identity · ${attemptIdentityField(field.source).encodedBytes} bytes`),...traceFields.map((field,index)=>`${ranges.length+nativeFields.length+attemptFields.length+index+1}. ${field.record} · ${field.source.field} · ${field.source.type==='value'?field.source.encoded_bytes:field.source.binding.content_ref.readable_end} bytes`),...observationFields.map((field,index)=>`${ranges.length+nativeFields.length+attemptFields.length+traceFields.length+index+1}. ${field.page.domain} · ${field.item}/${field.binding.path.join('/')} · ${field.binding.content_ref.readable_end} bytes`)].join('\n') + '\n/content <range-number> [byte-offset] reads one bounded range.\n/content <range-number> save <new-file> streams the original bytes.');
+          const save = /^(\d+)\s+save\s+(.+)$/.exec(argument.trim());
+          if (save) {
+            const index = Number(save[1]) - 1, path = save[2]!;
+            const ref = ranges[index]?.content_ref, journal = nativeFields[index - ranges.length];
+            const attempt = attemptFields[index - ranges.length - nativeFields.length];
+            const trace = traceFields[index - ranges.length - nativeFields.length - attemptFields.length];
+            const observation = observationFields[index - ranges.length - nativeFields.length - attemptFields.length - traceFields.length];
+            let read: ByteReader;
+            if (ref) {
+              const cache = new ContentCache((reference, at) => session.readContent(reference, at), 0);
+              read = (at, current) => cache.read(ref, at, current);
+            } else if (journal) read = at => session.readJournalField(journal.reference, at);
+            else if (attempt) {
+              let cut: Parameters<typeof session.readAttemptIdentity>[2];
+              read = async at => {
+                const range = await session.readAttemptIdentity(attempt.source, at, cut);
+                cut = range.cut;
+                return range;
+              };
+            } else if (trace) read = at => session.readTraceField(trace, at);
+            else if (observation) read = at => session.readObservationContent(observation, at);
+            else return usage('/content <range-number> save <new-file>');
+            const file = await open(path, 'wx', 0o600);
+            await streamOriginal(read, {
+              write: bytes => file.writeFile(bytes), close: () => file.close(),
+              abort: async () => { try { await file.close(); } finally { await unlink(path); } },
+            }, () => readCurrent() && (!ref || session.deferredContent[index] != null && contentRefKey(session.deferredContent[index]!.content_ref) === contentRefKey(ref)));
+            return { kind: 'transient', level: 'info', text: `Original content saved to ${path}` };
+          }
           const [selected, start = '0'] = argument.trim().split(/\s+/), index = Number(selected) - 1, offset = Number(start);
           if (!Number.isSafeInteger(index) || index < 0 || !Number.isSafeInteger(offset) || offset < 0 || !ranges[index]&&!nativeFields[index-ranges.length]&&!attemptFields[index-ranges.length-nativeFields.length]&&!traceFields[index-ranges.length-nativeFields.length-attemptFields.length]&&!observationFields[index-ranges.length-nativeFields.length-attemptFields.length-traceFields.length]) return usage('/content <range-number> [byte-offset]');
           const nativeField=nativeFields[index-ranges.length];

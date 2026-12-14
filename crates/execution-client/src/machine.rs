@@ -462,8 +462,17 @@ impl Machine {
         }
         let reply = match request {
             MachineRequest::Ping => ClientReply::Pong,
-            MachineRequest::ListDirectory { path, filter } => {
-                return browse::list_record(path, &self.paths.home, filter.as_deref());
+            MachineRequest::ListDirectory {
+                path,
+                filter,
+                cursor,
+            } => {
+                return browse::list_record(
+                    path,
+                    &self.paths.home,
+                    filter.as_deref(),
+                    cursor.as_deref(),
+                );
             }
             MachineRequest::CreateDirectory { parent, name } => arbitration
                 .with_grant(|| Ok(browse::create(&parent, &name)))

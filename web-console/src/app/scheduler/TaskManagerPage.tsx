@@ -4,6 +4,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import clsx from 'clsx';
 import { ClockIcon, PlusIcon, RefreshCwIcon, SearchIcon, XIcon } from 'lucide-react';
 import type { AppServerClient } from '../../client/app-server';
+import { useReadSnapshot } from '../useReadSnapshot';
 import { useLocale } from '../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -40,7 +41,7 @@ function useNarrowViewport() {
 }
 
 export function TaskManagerPage({ client, sessionId, openSession }: { client: AppServerClient; sessionId?: string; openSession: (id: string) => void }) {
-  const { model, records, connected, loading, issue } = useTaskCatalog(client, true), t = useTaskCopy(), locale = useLocale().active;
+  const { model, records, connected, loading: catalogLoading, issue: catalogIssue } = useTaskCatalog(client, true), t = useTaskCopy(), locale = useLocale().active;
   const [filter, setFilter] = useState<Filter>('active'), [query, setQuery] = useState('');
   const [selected, setSelected] = useState<{ ref: TaskRef; title: string }>();
   const invokerRef = useRef<HTMLButtonElement | null>(null);
@@ -55,10 +56,21 @@ export function TaskManagerPage({ client, sessionId, openSession }: { client: Ap
   const [now, setNow] = useState(Date.now);
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 30_000); return () => window.clearInterval(timer); }, []);
   useEffect(() => { document.title = t('title') + ' — rustX'; return () => { document.title = 'rustX'; }; }, [locale]);
-  const search = query.trim().toLocaleLowerCase();
+  const search = query.trim().toLowerCase();
+  const remote = !!search && connected && records.some(row => row.prompt_ref);
+  const result = useReadSnapshot<{ revisions?: Map<string, string> }>((signal, publish) => {
+    const timer = setTimeout(() => {
+      void model.catalog(() => !signal.aborted, search).then(page => {
+        if (page) publish({ revisions: new Map([...page].map(([id, row]) => [id, row.revision])) });
+      }, () => publish({}));
+    }, 200);
+    signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  }, [model, records, remote, search], remote);
+  const loading = catalogLoading || (remote && !result);
+  const issue = catalogIssue || (result && !result.revisions);
   const rows = records.filter(row => (filter === 'all' || row.status === filter)
-    && (!search || [row.title, row.id, row.rrule, row.prompt, row.workflow_id, JSON.stringify(row.workflow_arguments), row.target.kind === 'new' ? '' : row.target.sessionId]
-      .some(value => value?.toLocaleLowerCase().includes(search))))
+    && (!search || (row.prompt_ref && result?.revisions?.get(row.id) === row.revision) || [row.title, row.id, row.rrule, row.prompt, row.workflow_id, JSON.stringify(row.workflow_arguments), row.target.kind === 'new' ? '' : row.target.sessionId]
+      .some(value => value?.toLowerCase().includes(search))))
     .sort((a, b) => Number(b.status === 'active') - Number(a.status === 'active') || (a.scheduledAt ?? '9999').localeCompare(b.scheduledAt ?? '9999') || a.id.localeCompare(b.id));
   const scroll = useRef<HTMLDivElement>(null);
   const virtual = useVirtualizer({ count: rows.length, getItemKey: index => taskKey(taskRef(rows[index])), getScrollElement: () => scroll.current, estimateSize: () => 80, gap: 2, overscan: 5, initialRect: { width: 700, height: 800 } });
@@ -113,8 +125,8 @@ export function TaskManagerPage({ client, sessionId, openSession }: { client: Ap
       </div>
       {!connected && <p className={taskManagerCss.notice} role="status">{t('connection.disconnected')}</p>}
       {issue && <div className={taskManagerCss.notice} role="alert"><p className="m-0 flex-1">{t('list.partial')}</p><Button variant="outline" size="sm" disabled={!connected || loading} onClick={() => void model.refresh()}>{t('list.retry')}</Button></div>}
-      {loading && !records.length && <p role="status" className={schedCss.loading}>{t('list.loading')}</p>}
-      {!loading && rows.length === 0 && <div className={taskManagerCss.empty}>
+      {loading && !rows.length && <p role="status" className={schedCss.loading}>{t('list.loading')}</p>}
+      {!loading && !issue && rows.length === 0 && <div className={taskManagerCss.empty}>
         <span className={taskManagerCss.emptyGlyph}><ClockIcon className="size-5" aria-hidden="true" /></span>
         <h2 className={taskManagerCss.emptyTitle}>{t(search ? 'list.noMatches' : filter === 'paused' ? 'list.paused-empty' : filter === 'ended' ? 'list.ended-empty' : 'list.empty')}</h2>
         {!search && <Button variant="outline" size="sm" className={taskManagerCss.emptyAction} onClick={newTask}>{t('empty.action')}</Button>}

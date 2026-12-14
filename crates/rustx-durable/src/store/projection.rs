@@ -122,7 +122,7 @@ pub trait ProjectionStore: Send + Sync + 'static {
         &self,
         after: rustx_types::context::checkpoint::ProjectionActivationId,
         limit: usize,
-    ) -> Result<Vec<crate::projection::ProjectionCheckpoint>, ConversationStoreError>;
+    ) -> Result<Vec<crate::projection::ProjectionRecord>, ConversationStoreError>;
     /// Decide published-cut eligibility before immutable checkpoint hydration.
     fn projection_timeline_at_journal_cut(
         &self,

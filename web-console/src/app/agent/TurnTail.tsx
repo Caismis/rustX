@@ -13,7 +13,9 @@ import { useConversationPreferences } from '../conversation-preferences';
 import { turnTailCss } from './turnTailCss';
 import { messageContentBinding, observationSourceIdentity, useContentSource } from './ObservationSource';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
-import { readContentText } from './SourceContent';
+import { PagedOriginal, readContentText, STRUCTURED_BYTES } from '../../client/content-text';
+import { OriginalViewer } from './OriginalViewer';
+import { Drawer, DrawerPopup } from '@/components/ui/drawer';
 import { StateDot } from '../../presentation/primitives/StateDot';
 
 export function MessageTime({ time }: { time?: string | null }) {
@@ -25,13 +27,15 @@ export function CopyMessage({ text, messageId, includeRefusals = false }: { text
   const { source, read } = useContentSource(), latest = useRef(source); latest.current = source;
   const mounted = useRef(true); useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [preview, show] = useState<{ parts: (string | PagedOriginal)[]; index: number; current: () => boolean }>();
+  const part = preview?.parts[preview.index];
   const label = status === 'idle' ? tx('agent:copy.copy') : status === 'copied' ? tx('agent:copy.copied') : tx('agent:copy.copy-failed');
   useEffect(() => {
     if (status === 'idle') return;
     const timer = setTimeout(() => setStatus('idle'), 3000);
     return () => clearTimeout(timer);
   }, [status]);
-  return <Tooltip label={label} side="bottom"><button type="button" className={turnTailCss.action} aria-label={label} onClick={() => {
+  return <><Tooltip label={label} side="bottom"><button type="button" className={turnTailCss.action} aria-label={label} onClick={() => {
     const identity = JSON.stringify(observationSourceIdentity(source));
     const current = () => mounted.current && (!source || latest.current?.client === source.client && JSON.stringify(observationSourceIdentity(latest.current)) === identity && source.owned());
     void (async () => {
@@ -40,17 +44,37 @@ export function CopyMessage({ text, messageId, includeRefusals = false }: { text
       if (message && message.role !== 'tool' && source) {
         const cache = new ContentCache((ref, offset, _max, current) => read(ref, offset, current));
         try {
-          const parts: string[] = [];
+          const parts: (string | PagedOriginal)[] = [];
+          let bytes = 0;
           for (const [index, block] of message.content.entries()) if (block.type === 'text' || includeRefusals && block.type === 'refusal') {
             const binding = messageContentBinding(source, message.id, index);
-            parts.push(binding ? await readContentText(cache, binding.content_ref, current) : block.text);
+            if (!binding) { parts.push(block.text); continue; }
+            const ref = binding.content_ref;
+            bytes += ref.readable_end;
+            parts.push(bytes > STRUCTURED_BYTES
+              ? new PagedOriginal((offset, owns) => cache.read(ref, offset, owns), ref.readable_end)
+              : await readContentText(cache, ref, current));
+          }
+          if (bytes > STRUCTURED_BYTES) {
+            if (current()) show({ parts, index: 0, current });
+            return;
           }
           value = parts.join('');
         } finally { cache.clear(); }
       }
       if (current()) { const ok = await writeClipboard(value); if (current()) setStatus(ok ? 'copied' : 'failed'); }
     })().catch(() => { if (current()) setStatus('failed'); });
-  }}>{status === 'copied' ? <IconCheckOutline16/> : <IconCopyOutline16/>}</button></Tooltip>;
+  }}>{status === 'copied' ? <IconCheckOutline16/> : <IconCopyOutline16/>}</button></Tooltip>
+    {preview?.current() && <Drawer open onOpenChange={open => { if (!open) show(undefined); }}>
+      <DrawerPopup aria-label={label} className="overflow-auto whitespace-pre-wrap break-words">
+        {preview.parts.length > 1 && <nav>
+          <button type="button" disabled={!preview.index} onClick={() => show({ ...preview, index: preview.index - 1 })}>↤</button>
+          {preview.index + 1} / {preview.parts.length}
+          <button type="button" disabled={preview.index + 1 === preview.parts.length} onClick={() => show({ ...preview, index: preview.index + 1 })}>↦</button>
+        </nav>}
+        {part instanceof PagedOriginal ? <OriginalViewer key={preview.index} source={part} owned={preview.current}/> : part}
+      </DrawerPopup>
+    </Drawer>}</>;
 }
 export function TurnTail({ text, response, onHistorical, disabled, lineageSwitchSafe, latest = false, forking = false, children }: { text: string; response: CompletedResponseView; onHistorical?: (action: ResponseAction, response: CompletedResponseView) => void; disabled?: boolean; lineageSwitchSafe: boolean; latest?: boolean; forking?: boolean; children?: ReactNode }) {
   const tx = useTranslation();

@@ -149,6 +149,7 @@ pub fn validate_call_start_authority_tx(
     through_journal: u64,
 ) -> Result<(), ConversationStoreError> {
     validate_call_start_input(start)?;
+    super::sources::verify(connection, start)?;
     match &start.input {
         AuxiliaryInputEvidence::Historical { cut }
         | AuxiliaryInputEvidence::Compaction { cut, .. } => {

@@ -1,7 +1,7 @@
 //! Workflow receipts share the target conversation's native writer and SQLite transaction.
 use super::{SqliteConversationStore, decode, encode, storage};
 use crate::ConversationStoreError;
-use crate::scheduler::{ScheduleBinding, ScheduleTriggerId};
+use crate::scheduler::{ScheduleBinding, ScheduleTriggerId, content::WorkflowDescriptor};
 use crate::workflow::scheduled::{
     MAX_SCHEDULED_WORKFLOW_VALUE_BYTES, PinnedScheduledWorkflow,
     lifecycle::{
@@ -25,6 +25,7 @@ fn sql(e: rusqlite::Error) -> ConversationStoreError {
 }
 pub const START_KIND: &str = "scheduled_start";
 pub const EFFECT_KIND: &str = "scheduled_effect";
+const MANIFEST_KIND: &str = "scheduled-manifest";
 const PAYLOAD_KIND: &str = "scheduled-payload";
 /// The id range of one start's effects: every id starts with `{start}/` while
 /// `{start}0` is the first id after that range because `'/' < '0'`.
@@ -75,7 +76,7 @@ fn due_at(head: &ScheduledWorkflowHead) -> String {
 /// as they were admitted.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Payload {
-    contract: Box<serde_json::value::RawValue>,
+    contract: WorkflowDescriptor,
     arguments: Box<serde_json::value::RawValue>,
 }
 
@@ -170,11 +171,8 @@ pub fn accept_tx(
             "scheduled start binding mismatch".into(),
         ));
     }
-    let contract_json = encode(contract, "pinned scheduled Workflow")?;
     let args_json = encode(arguments, "scheduled Workflow arguments")?;
-    if contract_json.len() > crate::workflow::scheduled::MAX_SCHEDULED_WORKFLOW_CONTRACT_BYTES
-        || args_json.len() > MAX_SCHEDULED_WORKFLOW_VALUE_BYTES
-    {
+    if args_json.len() > MAX_SCHEDULED_WORKFLOW_VALUE_BYTES {
         return Err(ConversationStoreError::ResourceBoundExceeded(
             "scheduled Workflow contract or arguments".into(),
         ));
@@ -211,8 +209,34 @@ pub fn accept_tx(
         Some(&due_at(&h)),
         &h,
     )?;
+    let (descriptor, manifest) =
+        WorkflowDescriptor::freeze(contract).map_err(|e| storage(e.to_string()))?;
+    let mut remaining = manifest.as_str();
+    while !remaining.is_empty() {
+        let (part, rest) = remaining.split_at(remaining.floor_char_boundary(32 * 1024));
+        let page = encode(&part, "manifest page")?;
+        if remaining.len() == manifest.len() {
+            crate::records::documents::create_document_base(
+                tx,
+                conversation.as_str(),
+                MANIFEST_KIND,
+                h.id.as_str(),
+                None,
+                &page,
+            )?;
+        } else {
+            crate::records::documents::append_document_revision(
+                tx,
+                conversation.as_str(),
+                MANIFEST_KIND,
+                h.id.as_str(),
+                &page,
+            )?;
+        }
+        remaining = rest;
+    }
     let payload = Payload {
-        contract: raw(contract_json),
+        contract: descriptor,
         arguments: raw(args_json),
     };
     crate::records::documents::put_document_current(
@@ -245,6 +269,7 @@ pub fn prune_start(
         crate::records::tasks::delete_tasks_between(tx, conversation, EFFECT_KIND, &from, &before)?;
     crate::records::documents::retire_document(tx, conversation.as_str(), PAYLOAD_KIND, id)?;
     crate::records::tasks::set_task_due(tx, conversation, START_KIND, id, None)?;
+    crate::records::documents::retire_document(tx, conversation.as_str(), MANIFEST_KIND, id)?;
     Ok(effects + 1)
 }
 
@@ -282,6 +307,8 @@ type DecodedPayload = (
     Option<serde_json::Value>,
 );
 fn decode_payload(
+    tx: &Connection,
+    id: &ScheduledWorkflowStartId,
     payload: (Payload, Option<String>),
 ) -> Result<DecodedPayload, ConversationStoreError> {
     let (
@@ -291,17 +318,25 @@ fn decode_payload(
         },
         result,
     ) = payload;
-    let contract_text = contract.get();
     let arguments_text = arguments.get();
-    if contract_text.len() > crate::workflow::scheduled::MAX_SCHEDULED_WORKFLOW_CONTRACT_BYTES
-        || arguments_text.len() > MAX_SCHEDULED_WORKFLOW_VALUE_BYTES
-    {
+    if arguments_text.len() > MAX_SCHEDULED_WORKFLOW_VALUE_BYTES {
         return Err(storage(
             "nonterminal scheduled start lost its bounded contract",
         ));
     }
+    let manifest = crate::records::documents::read_document(
+        tx,
+        conversation_of(tx)?.as_str(),
+        MANIFEST_KIND,
+        id.as_str(),
+    )?
+    .ok_or_else(|| storage("missing scheduled Workflow manifest"))?;
+    let mut text: String = decode(&manifest.content, "manifest page")?;
+    for page in manifest.appends {
+        text.push_str(&decode::<String>(&page, "manifest page")?);
+    }
     Ok((
-        Some(decode(contract_text, "pinned scheduled Workflow")?),
+        Some(contract.verify(&text).map_err(|e| storage(e.to_string()))?),
         Some(decode(arguments_text, "scheduled arguments")?),
         match result {
             Some(result) if result.len() <= MAX_SCHEDULED_WORKFLOW_VALUE_BYTES => {
@@ -400,7 +435,7 @@ impl SqliteConversationStore {
                 return Err(storage("foreign scheduled start"));
             }
             let (contract, arguments, result) = match payload(tx, &self.conversation_id, id)? {
-                Some(payload) => decode_payload(payload)?,
+                Some(payload) => decode_payload(tx, id, payload)?,
                 None => (None, None, None),
             };
             if !matches!(h.state, ScheduledWorkflowState::Settled { .. })
@@ -464,7 +499,7 @@ impl SqliteConversationStore {
             }
             let stored = payload(tx, &conversation, id)?
                 .ok_or_else(|| storage("nonterminal scheduled start lost its bounded contract"))?;
-            let (Some(persisted), Some(args), None) = decode_payload(stored)? else {
+            let (Some(persisted), Some(args), None) = decode_payload(tx, id, stored)? else {
                 return Err(storage("invalid unclaimed scheduled payload"));
             };
             if h.binding.conversation_id != conversation

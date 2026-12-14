@@ -24,7 +24,7 @@ pub(in crate::sqlite) fn load(
     Ok(message)
 }
 
-pub(super) fn count(message: &MessageBlock) -> usize {
+pub(in crate::sqlite) fn count(message: &MessageBlock) -> usize {
     match message {
         MessageBlock::User(value) => value.content.len(),
         MessageBlock::Assistant(value) => value.content.len(),
@@ -38,7 +38,7 @@ type BlockShape = (
     Option<serde_json::Value>,
 );
 
-pub(super) fn shape(message: &MessageBlock, index: usize) -> Option<BlockShape> {
+pub(in crate::sqlite) fn shape(message: &MessageBlock, index: usize) -> Option<BlockShape> {
     let (kind, fields, bytes): (_, &[_], _) = match message {
         MessageBlock::User(message) => {
             let block = message.content.get(index)?;

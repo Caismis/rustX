@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use rustx_execution_protocol::EntryKind;
 
-use super::tree::{Entry, Native, SkillTree};
+pub use super::tree::Native;
+use super::tree::{Entry, SkillTree};
 use crate::runtime::CancellationSignal;
 use crate::skills::package::SKILL_MARKDOWN_FILE;
 
@@ -18,11 +19,10 @@ const MAX_IGNORE_FILE_BYTES: u64 = rustx_bounded_file::MAX_RESOURCE_BYTES;
 const MAX_IGNORE_COLLECTION_BYTES: u64 = 4 * MAX_IGNORE_FILE_BYTES;
 const MAX_IGNORE_PATTERNS: usize = 8192;
 
-pub struct Collection {
-    pub files: Vec<PathBuf>,
-    pub directories: Vec<PathBuf>,
-    pub links: Vec<PathBuf>,
-    pub error: Option<std::io::Error>,
+pub enum Discovery<'a> {
+    File(&'a Path),
+    Directory(&'a Path, bool),
+    Link(&'a Path),
 }
 
 #[must_use]
@@ -35,13 +35,15 @@ pub fn hidden(name: &std::ffi::OsStr) -> bool {
     name.as_encoded_bytes().starts_with(b".") || name == "node_modules"
 }
 
-#[must_use]
-pub fn collect(root: &Path, signal: &CancellationSignal) -> Collection {
-    collect_from(root, signal, &Native)
-}
-
-#[must_use]
-pub fn collect_from(root: &Path, signal: &CancellationSignal, tree: &dyn SkillTree) -> Collection {
+/// Visit candidates in traversal order. A failed scan must not be published.
+/// # Errors
+/// Propagates cancellation, traversal and visitor errors.
+pub fn visit_from(
+    root: &Path,
+    signal: &CancellationSignal,
+    tree: &dyn SkillTree,
+    emit: &mut dyn FnMut(Discovery<'_>) -> io::Result<()>,
+) -> io::Result<()> {
     let mut scanner = Scanner {
         signal,
         tree,
@@ -49,23 +51,10 @@ pub fn collect_from(root: &Path, signal: &CancellationSignal, tree: &dyn SkillTr
         rules: Vec::new(),
         remaining_ignore_bytes: MAX_IGNORE_COLLECTION_BYTES,
         remaining_patterns: MAX_IGNORE_PATTERNS,
-        found: Collection {
-            files: Vec::new(),
-            directories: Vec::new(),
-            links: Vec::new(),
-            error: None,
-        },
+        emit,
     };
-    scanner.found.error = scanner.visit(root, 0).err();
-    // Native traversal streams raw directory entries. Only the completed
-    // generation determines precedence, independent of filesystem order.
-    if scanner.found.error.is_some() {
-        scanner.found.files.clear();
-    }
-    scanner.found.files.sort_unstable();
-    scanner.found.directories.sort_unstable();
-    scanner.found.links.sort_unstable();
-    scanner.found
+    scanner.visit(root, 0)?;
+    crate::package_io::check_cancelled(signal)
 }
 
 struct Scanner<'a> {
@@ -75,7 +64,7 @@ struct Scanner<'a> {
     rules: Vec<Gitignore>,
     remaining_ignore_bytes: u64,
     remaining_patterns: usize,
-    found: Collection,
+    emit: &'a mut dyn FnMut(Discovery<'_>) -> io::Result<()>,
 }
 
 impl Scanner<'_> {
@@ -97,7 +86,6 @@ impl Scanner<'_> {
                 "Skill collection exceeds {MAX_COLLECTION_DEPTH} directory levels"
             )));
         }
-        self.found.directories.push(path.to_path_buf());
         let mut builder = GitignoreBuilder::new(path);
         for name in IGNORE_FILES {
             let file = path.join(name);
@@ -155,7 +143,7 @@ impl Scanner<'_> {
     fn entry(&mut self, path: &Path) -> std::io::Result<Option<Entry>> {
         let entry = self.tree.entry(path)?;
         if entry.as_ref().is_some_and(|entry| entry.link) {
-            self.found.links.push(path.to_path_buf());
+            (self.emit)(Discovery::Link(path))?;
         }
         Ok(entry)
     }
@@ -172,8 +160,10 @@ impl Scanner<'_> {
     fn children(&mut self, path: &Path, depth: usize) -> std::io::Result<()> {
         let marker = path.join(SKILL_MARKDOWN_FILE);
         let marker_kind = self.entry(&marker)?.map(|entry| entry.kind);
-        if marker_kind == Some(EntryKind::RegularFile) && !self.ignored(&marker, false) {
-            self.found.files.push(marker);
+        let package = marker_kind == Some(EntryKind::RegularFile) && !self.ignored(&marker, false);
+        (self.emit)(Discovery::Directory(path, package))?;
+        if package {
+            (self.emit)(Discovery::File(&marker))?;
             return Ok(());
         }
         let tree = self.tree;
@@ -204,7 +194,7 @@ impl Scanner<'_> {
                     return Err(error);
                 }
             } else if kind == EntryKind::RegularFile && is_markdown(&entry) && depth == 0 {
-                self.found.files.push(entry);
+                (self.emit)(Discovery::File(&entry))?;
             }
             Ok(())
         })
@@ -230,6 +220,49 @@ fn invalid_data(message: String) -> std::io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    struct Collection {
+        files: Vec<PathBuf>,
+        error: Option<io::Error>,
+    }
+    fn collect(root: &Path, signal: &CancellationSignal) -> Collection {
+        collect_from(root, signal, &Native)
+    }
+    fn collect_from(root: &Path, signal: &CancellationSignal, tree: &dyn SkillTree) -> Collection {
+        let mut files = Vec::new();
+        let error = visit_from(root, signal, tree, &mut |event| {
+            if let Discovery::File(path) = event {
+                files.push(path.to_owned());
+            }
+            Ok(())
+        })
+        .err();
+        if error.is_some() {
+            files.clear();
+        }
+        files.sort_unstable();
+        Collection { files, error }
+    }
+
+    #[test]
+    fn cancellation_at_first_marker_stops_a_wide_collection() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let signal = CancellationSignal::new();
+        for index in 0..257 {
+            std::fs::write(root.join(format!("skill-{index}.md")), []).unwrap();
+        }
+        let mut files = 0;
+        let error = visit_from(root, &signal, &Native, &mut |event| {
+            if matches!(event, Discovery::File(_)) {
+                files += 1;
+                signal.cancel();
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(files, 1);
+    }
 
     fn rejected(root: &Path, message: &str) {
         let collection = collect(root, &CancellationSignal::new());

@@ -298,7 +298,26 @@ impl AgentExecution<'_> {
         // the start arbitration wins.
         let mut staged_context = self.stage_context(accepted)?;
         self.logical_step.context_ids = staged_context.iter().map(|m| m.id().clone()).collect();
-        self.freeze_model_media(&staged_context).await?;
+        if let Some(request) = self.freeze_model_media(&staged_context).await? {
+            // An oversized upload projection cannot be staged even for pricing.
+            // Only the request settings are needed to plan the retirement.
+            let must_cover = self.continuation_owner.clone();
+            let fresh = self.pending_fresh_inbound.clone();
+            self.perform_bounded_compaction(
+                must_cover.as_ref(),
+                fresh.as_ref(),
+                &CompactionInput {
+                    request: &request,
+                    tools: &request.tools,
+                    estimated_input: u64::MAX,
+                },
+                None,
+                None,
+                CompactionNeed::Mandatory,
+            )
+            .await?;
+            staged_context = self.pending_context()?;
+        }
         let budgets = self.compaction_budgets();
         let hard_input_limit = self
             .context_runtime
@@ -476,7 +495,7 @@ impl AgentExecution<'_> {
     async fn freeze_model_media(
         &mut self,
         staged_context: &[MessageBlock],
-    ) -> Result<(), Terminal> {
+    ) -> Result<Option<ModelRequest>, Terminal> {
         let history = self.preparation_history().map_err(|error| {
             Self::context_failure_terminal(&ContextError::new(
                 ContextErrorKind::MalformedHistory,
@@ -507,7 +526,17 @@ impl AgentExecution<'_> {
                 } else {
                     Self::context_failure_terminal(&e)
                 }
-            })
+            })?;
+        if !self.context_runtime.engine.media_requires_compaction() {
+            return Ok(None);
+        }
+        let sections = self
+            .logical_step
+            .accepted_context
+            .as_ref()
+            .map_or(&[][..], |accepted| accepted.system_sections.as_slice());
+        let prompt = render_effective_system_prompt(sections);
+        Ok(Some(self.model_request(prompt, complete)))
     }
 
     /// Builds the staged view of one actual model request: a scratch
@@ -595,7 +624,8 @@ impl AgentExecution<'_> {
                 &request_messages[index],
             );
         }
-        let mut request = self.model_request_from_projection(&projection, request_messages);
+        let mut request =
+            self.model_request(projection.effective_system_prompt.clone(), request_messages);
         request.images = images;
         let compatibility_failure = |message: String| Terminal::Failed {
             failure: AttemptFailure::Runtime {
@@ -1015,9 +1045,9 @@ impl AgentExecution<'_> {
     /// there is nothing to materialize: the projection's messages *are* the
     /// request messages. The exact Effective System Prompt is carried as a
     /// provider-neutral request value and adapters only translate it.
-    fn model_request_from_projection(
+    fn model_request(
         &mut self,
-        projection: &ContextProjection,
+        effective_system_prompt: String,
         messages: crate::model::SelectedModelInput,
     ) -> ModelRequest {
         let primary = self.request.model.primary();
@@ -1042,7 +1072,7 @@ impl AgentExecution<'_> {
             invocation: primary.invocation_config(),
             messages,
             tools,
-            effective_system_prompt: projection.effective_system_prompt.clone(),
+            effective_system_prompt,
             continuation: self.pending_continuation.clone(),
             continuation_source: self.continuation_source.clone(),
         }

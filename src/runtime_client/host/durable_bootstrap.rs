@@ -251,14 +251,14 @@ fn read_compaction_progress(
                 operation_id,
                 mode,
                 accepted_fragments: 0,
-                source_ranges: Vec::new(),
+                source_manifest: None,
                 generation: None,
             })
         }
         RuntimeEvent::CompactionChunkAccepted {
             operation_id,
             accepted_fragments,
-            source_ranges,
+            source_manifest,
             generation,
         } => {
             let mode = store.compaction_start_mode_before(&operation_id, sequence)?;
@@ -266,7 +266,7 @@ fn read_compaction_progress(
                 operation_id,
                 mode,
                 accepted_fragments,
-                source_ranges,
+                source_manifest: Some(source_manifest),
                 generation,
             })
         }

@@ -97,7 +97,7 @@ async fn submitted_creation_ack_does_not_wait_for_discovery_and_preserves_the_re
             id: RequestId::Integer(61),
             call: Method::SessionCreate {
                 input_references: None,
-                dynamic_tools: Vec::new(),
+                dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
                 settings: SessionPersistentState {
                     session_config: None,
                     session_resources: None,

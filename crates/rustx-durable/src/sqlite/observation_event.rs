@@ -313,12 +313,12 @@ fn terminal_fields(
         Event::CompactionChunkAccepted {
             operation_id,
             accepted_fragments,
-            source_ranges,
+            source_manifest,
             generation,
         } => {
             value["operation_id"] = serde_json::json!(operation_id);
             value["accepted_fragments"] = serde_json::json!(accepted_fragments);
-            value["source_ranges"] = serde_json::json!(source_ranges);
+            value["source_manifest"] = serde_json::json!(source_manifest);
             value["generation"] = serde_json::json!(generation);
         }
         Event::CompactionStarted { operation_id, mode } => {

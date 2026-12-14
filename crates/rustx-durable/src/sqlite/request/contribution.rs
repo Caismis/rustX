@@ -186,27 +186,36 @@ pub fn verify_frozen_contributions_tx(
     snapshot: &RequestSnapshot,
     context: &[MessageBlock],
 ) -> Result<(), ConversationStoreError> {
-    let visible = |id: &MessageId| {
-        snapshot.input.iter().any(|item| match item {
-            rustx_types::model::projected::FrozenModelInput::Original(reference) => {
-                &reference.message_id == id
+    let visible = |id: &MessageId| -> Result<bool, ConversationStoreError> {
+        use rustx_types::model::projected::{FrozenModelInput, SemanticTransformation};
+        for item in &snapshot.input {
+            match item {
+                FrozenModelInput::Original(reference) if &reference.message_id == id => {
+                    return Ok(true);
+                }
+                FrozenModelInput::Derived(derived)
+                    if !derived.transformations.is_empty()
+                        && derived.transformations.iter().all(|t| {
+                            matches!(
+                                t,
+                                SemanticTransformation::ImageDowngrade
+                                    | SemanticTransformation::UploadRendering
+                            )
+                        })
+                        && derived
+                            .sources
+                            .find(|source| &source.message_id == id)
+                            .map_err(|error| {
+                                ConversationStoreError::InvalidReference(error.to_string())
+                            })?
+                            .is_some() =>
+                {
+                    return Ok(true);
+                }
+                _ => {}
             }
-            rustx_types::model::projected::FrozenModelInput::Derived(derived) => {
-                derived
-                    .sources
-                    .iter()
-                    .any(|source| &source.message_id == id)
-                    && !derived.transformations.is_empty()
-                    && derived.transformations.iter().all(|t| {
-                        matches!(
-                            t,
-                            rustx_types::model::projected::SemanticTransformation::ImageDowngrade
-                                | rustx_types::model::projected::SemanticTransformation::UploadRendering
-                        )
-                    })
-            }
-            rustx_types::model::projected::FrozenModelInput::RequestOnly(_) => false,
-        })
+        }
+        Ok(false)
     };
     let mut preceding = None;
     for contribution in &snapshot.contributions {
@@ -221,7 +230,7 @@ pub fn verify_frozen_contributions_tx(
                 &load_message_tx(transaction, &contribution.message_id)?,
             )?;
         }
-        if !visible(&contribution.message_id) {
+        if !visible(&contribution.message_id)? {
             return Err(ConversationStoreError::InvalidReference(
                 "frozen contribution is absent from exact typed request".to_owned(),
             ));

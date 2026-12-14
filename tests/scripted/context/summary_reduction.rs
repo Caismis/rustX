@@ -3,6 +3,7 @@ use super::super::support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rustx::context::{DefaultTokenEstimator, TokenEstimator, bytes_to_tokens};
 use rustx::durable::ProjectionStore;
 use rustx::message::content::TextBlock;
 use rustx::message::types::{
@@ -44,15 +45,60 @@ fn summary(goal: &str, critical_context: &[String]) -> Vec<FakeStep> {
     )
 }
 
+// Price cumulative components so rounding happens once, as in admission.
+fn report_input(request: &rustx::model::ModelRequest) -> u64 {
+    let estimator = DefaultTokenEstimator;
+    let messages = bytes_to_tokens(
+        request
+            .messages
+            .visible_bytes(0..request.messages.len())
+            .unwrap(),
+    );
+    let fixed = if request.model() == "summary" {
+        let empty = crate::context::summarizer::summary_model_input("");
+        // serialized_bytes also includes the empty tool array.
+        bytes_to_tokens(DefaultTokenEstimator::serialized_bytes(&empty.messages, "", &[]) - 2)
+    } else {
+        0
+    };
+    let with_tools = estimator.estimate_selected(&request.messages, "", &request.tools);
+    let with_system = estimator.estimate_selected(
+        &request.messages,
+        &request.effective_system_prompt,
+        &request.tools,
+    );
+    let total = estimator.estimate_frozen_request(request);
+    eprintln!(
+        "{} estimated tokens: instruction/wrapper={fixed} remaining messages={} tools={} system={} native schema={} total={total} reserved output={}",
+        request.model(),
+        messages - fixed,
+        with_tools - messages,
+        with_system - with_tools,
+        total - with_system,
+        request.max_output_tokens()
+    );
+    total
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)] // One runtime proves model switching, reduction and fresh-input retention.
 async fn smaller_primary_reduces_summary_only_history_and_preserves_fresh_input() {
+    // Scripted facts check handoff plumbing only. Semantic quality needs a live model.
+    let handoff = "37 tests passed. Handoff to Li pending. Do not deploy.";
     let adapter = Arc::new(FakeModel::new(vec![
         summary(
-            &format!("OLD-SUMMARY {}", "s".repeat(3_800)),
+            &format!("OLD-SUMMARY {handoff} {}", "s".repeat(3_800)),
             &["c".repeat(3_800)],
         ),
-        summary("REDUCED-SUMMARY", &[]),
+        summary(
+            &format!("SHORTER-ONE {handoff} {}", "s".repeat(3_750)),
+            &["c".repeat(3_750)],
+        ),
+        summary(
+            &format!("SHORTER-TWO {handoff} {}", "s".repeat(3_700)),
+            &["c".repeat(3_700)],
+        ),
+        summary(&format!("REDUCED-SUMMARY {handoff}"), &[]),
         completion("finished".into()),
     ]));
     let models = [
@@ -83,7 +129,7 @@ async fn smaller_primary_reduces_summary_only_history_and_preserves_fresh_input(
     let history = vec![MessageBlock::User(UserMessageBlock {
         id: MessageId::new("old-history"),
         content: vec![UserContentBlock::Text(TextBlock {
-            text: format!("OLD-HISTORY {}", "h".repeat(20_000)),
+            text: format!("OLD-HISTORY {handoff} {}", "h".repeat(20_000)),
         })],
         source: UserSource::Human,
         kind: InboundKind::Message,
@@ -167,13 +213,24 @@ async fn smaller_primary_reduces_summary_only_history_and_preserves_fresh_input(
         "{outcome:?}"
     );
     let requests = adapter.requests();
-    assert_eq!(
-        requests.len(),
-        3,
-        "two bounded Summary calls and one primary"
-    );
-    assert_eq!(requests[2].model(), "small");
-    let wire = serde_json::to_string(&requests[2].messages).unwrap();
+    assert_eq!(requests.len(), 5, "four Summary calls and one primary");
+    let estimates = requests.iter().map(report_input).collect::<Vec<_>>();
+    for (request, marker) in
+        requests
+            .iter()
+            .zip(["OLD-HISTORY", "OLD-SUMMARY", "SHORTER-ONE", "SHORTER-TWO"])
+    {
+        assert_eq!(request.model(), "summary");
+        let input = serde_json::to_string(&request.messages).unwrap();
+        assert!(input.contains(marker) && input.contains(handoff));
+        assert!(!input.contains("FRESH-INPUT"));
+        assert!(request.response_byte_limit.is_some());
+    }
+    assert!(estimates[3] < estimates[2]);
+    assert_eq!(requests[4].model(), "small");
+    assert!(estimates[4] + u64::from(requests[4].max_output_tokens()) <= 2_048);
+    let wire = serde_json::to_string(&requests[4].messages).unwrap();
+    assert!(wire.contains(handoff));
     assert!(wire.contains("REDUCED-SUMMARY"));
     assert!(wire.contains("FRESH-INPUT"));
     assert!(!wire.contains("OLD-SUMMARY"));

@@ -721,7 +721,7 @@ impl RuntimeClientProjection {
                         operation_id: operation_id.clone(),
                         mode: *mode,
                         accepted_fragments: 0,
-                        source_ranges: Vec::new(),
+                        source_manifest: None,
                         generation: None,
                     });
                 self.snapshot.context.compaction_error = None;
@@ -734,7 +734,7 @@ impl RuntimeClientProjection {
             RuntimeEvent::CompactionChunkAccepted {
                 operation_id,
                 accepted_fragments,
-                source_ranges,
+                source_manifest,
                 generation,
             } => {
                 let context = &mut *self.snapshot.context;
@@ -745,16 +745,16 @@ impl RuntimeClientProjection {
                     || &progress.operation_id != operation_id
                     || crate::durable::auxiliary::validate_compaction_advance(
                         progress.accepted_fragments,
-                        &progress.source_ranges,
+                        progress.source_manifest.as_ref(),
                         *accepted_fragments,
-                        source_ranges,
+                        source_manifest,
                     )
                     .is_err()
                 {
                     return Vec::new();
                 }
                 progress.accepted_fragments = *accepted_fragments;
-                progress.source_ranges.clone_from(source_ranges);
+                progress.source_manifest = Some(source_manifest.clone());
                 progress.generation.clone_from(generation);
                 vec![RuntimeClientEvent::ContextCompactionProgressed {
                     context: Box::new(self.snapshot.context.owned()),

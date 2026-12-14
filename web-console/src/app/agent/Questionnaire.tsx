@@ -107,7 +107,15 @@ export function Questionnaire(props: QuestionnaireProps) {
     const missing = values.findIndex(item => !answered(item) && !item.skipped);
     if (missing >= 0) { setIndex(missing); setError(message('interactions:questionnaire.incomplete')); return; }
     if (props.record !== undefined) return;
-    try { props.onSubmit(submission(tx, questions, values)); } catch (cause) { setError(cause instanceof QuestionnaireValidationError ? cause.notice : String(cause)); }
+    try {
+      props.onSubmit(submission(tx, questions, values));
+    } catch (cause) {
+      if (cause instanceof QuestionnaireValidationError) {
+        setIndex(cause.questionIndex);
+        setError(cause.notice);
+        requestAnimationFrame(() => surface.current?.querySelector('textarea')?.focus());
+      } else setError(String(cause));
+    }
   };
   // The native custom answer replaces any selection, so choosing and typing are exclusive.
   const choose = (optionIndex: number) => updateDraft(current => ({

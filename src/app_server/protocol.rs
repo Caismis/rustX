@@ -111,6 +111,56 @@ pub struct Request {
 
 pub use crate::local_runtime::session::uploads::UserInputBlock;
 
+/// Ordered Hosted declarations, identified by a digest of their JSON records.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HostCatalog {
+    pub count: usize,
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum DynamicTools {
+    Inline(Vec<crate::tools::host::HostToolDefinition>),
+    Staged(HostCatalog),
+}
+
+impl From<Vec<crate::tools::host::HostToolDefinition>> for DynamicTools {
+    fn from(tools: Vec<crate::tools::host::HostToolDefinition>) -> Self {
+        Self::Inline(tools)
+    }
+}
+
+impl Default for DynamicTools {
+    fn default() -> Self {
+        Self::Inline(Vec::new())
+    }
+}
+
+/// A connection holds one upload. It expires after 60 seconds of inactivity.
+/// Creation or replacement consumes the ID once, including on validation failure.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ResourceUpload {
+    /// Declare the exact UTF-8 JSON length and lowercase SHA-256 digest.
+    Begin {
+        #[schemars(range(min = 1, max = 9_007_199_254_740_991_u64))]
+        byte_length: u64,
+        sha256: String,
+    },
+    /// Append up to 65536 UTF-8 bytes at the next byte offset.
+    Chunk {
+        upload_id: String,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        offset: u64,
+        data: String,
+    },
+    Cancel {
+        upload_id: String,
+    },
+}
+
 /// A single public method space, with no nested Runtime Client envelope.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
@@ -250,6 +300,21 @@ pub enum Method {
         watch_id: String,
     },
 
+    #[serde(rename = "thread/tools/stage")]
+    ThreadToolsStage {
+        previous: Option<HostCatalog>,
+        count: usize,
+        definitions: Vec<crate::tools::host::HostToolDefinition>,
+    },
+    #[serde(rename = "thread/tools/abort")]
+    ThreadToolsAbort { catalog: HostCatalog },
+    #[serde(rename = "thread/tools/read")]
+    ThreadToolsRead {
+        #[serde(rename = "threadId")]
+        thread_id: ConversationId,
+        catalog: HostCatalog,
+        offset: usize,
+    },
     #[serde(rename = "thread/read")]
     ThreadRead {
         #[serde(rename = "threadId")]
@@ -538,6 +603,13 @@ pub enum Method {
         limit: u32,
         query: Option<String>,
     },
+    /// Read one zero-based 64 KiB page of a frozen prompt at this exact revision.
+    #[serde(rename = "schedule/promptPage")]
+    SchedulePromptPage {
+        id: crate::scheduler::ScheduleId,
+        revision: u64,
+        ordinal: u32,
+    },
     #[serde(rename = "schedule/list")]
     ScheduleList {
         session_id: SessionId,
@@ -712,7 +784,7 @@ pub enum Method {
     #[serde(rename = "thread/start")]
     SessionCreate {
         #[serde(default, rename = "dynamicTools")]
-        dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
+        dynamic_tools: DynamicTools,
         settings: SessionPersistentState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_references: Option<crate::local_runtime::session_inputs::SessionInputReferences>,
@@ -1318,9 +1390,15 @@ pub enum Method {
     },
     #[serde(rename = "session/settings")]
     SettingsRead { session_id: SessionId },
+    /// Stage UTF-8 JSON for one `SessionResources` value on this connection.
+    #[serde(rename = "session/resourcesUpload")]
+    ResourceUpload(ResourceUpload),
     /// Save a validated Session candidate at the current settings revision.
     #[serde(rename = "session/inputsWrite")]
     SessionInputsWrite {
+        /// Consume a staged resource set in place of `session_resources`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resource_upload: Option<String>,
         session_id: SessionId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plugin_edit: Option<crate::local_runtime::session_inputs::SessionPluginEdit>,
@@ -1378,11 +1456,13 @@ impl Method {
             | Self::FsReadFile { .. }
             | Self::FsReadDirectory { .. }
             | Self::FsGetMetadata { .. }
+            | Self::ThreadToolsRead { .. }
             | Self::ThreadRead { .. }
             | Self::ThreadList { .. }
             | Self::ThreadLoadedList { .. }
             | Self::InboundSubmissionLookup { .. }
             | Self::WorkflowScheduledRecovery { .. }
+            | Self::SchedulePromptPage { .. }
             | Self::ScheduleCatalog { .. }
             | Self::ScheduleList { .. }
             | Self::ScheduleGet { .. }
@@ -1520,6 +1600,8 @@ impl Method {
             | Self::AgentInterrupt { .. }
             | Self::Initialize(..)
             | Self::SessionExportPrepare { .. }
+            | Self::ThreadToolsStage { .. }
+            | Self::ThreadToolsAbort { .. }
             | Self::SessionCreate { .. }
             | Self::WorkflowScheduledCancel { .. }
             | Self::WorkflowScheduledReconcile { .. }
@@ -1544,6 +1626,7 @@ impl Method {
             | Self::TurnCancel { .. }
             | Self::SourcesWrite { .. }
             | Self::PluginRefresh(_)
+            | Self::ResourceUpload(_)
             | Self::SessionInputsWrite { .. }
             | Self::ConfigurationReconcile { .. } => true,
         }
@@ -1867,6 +1950,9 @@ pub enum MethodResult {
     FileChunk { chunk: crate::local_runtime::environment::files::FileChunk },
     FileMetadata { metadata: crate::local_runtime::environment::files::FileMetadata },
     DirectoryPage { page: crate::local_runtime::environment::files::DirectoryPage },
+    ThreadToolsStaged { catalog: HostCatalog },
+    ThreadToolsAborted {},
+    ThreadToolsPage { catalog: HostCatalog, definitions: Vec<crate::tools::host::HostToolDefinition> },
     Thread { thread: super::thread_status::Thread },
     Threads { data: Vec<super::thread_status::ThreadSummary>, next_offset: Option<usize> },
     LoadedThreads { data: Vec<super::thread_status::ThreadStatusEntry>, next_offset: Option<usize> },
@@ -1880,6 +1966,9 @@ pub enum MethodResult {
     },
     ScheduledWorkflowRecovery { recovery:Option<crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowRecovery> },
 
+    /// Raw UTF-8 bytes can split a character across pages. A missing page value
+    /// means the schedule no longer has a frozen prompt at the requested revision.
+    SchedulePromptPage { data_base64: Option<String> },
     ScheduleCatalog { page: crate::local_runtime::session_runtime_manager::ScheduleCatalogPage },
     Schedules {
         schedules: Vec<crate::scheduler::ScheduleValue>,
@@ -2214,6 +2303,9 @@ pub enum MethodResult {
     },
     Settings {
         projection: crate::local_runtime::configuration::observation::BoundedSessionSettings,
+    },
+    ResourceUploadAccepted {
+        upload_id: String,
     },
     SessionInputsWritten {
         #[schemars(range(max = 9_007_199_254_740_991_u64))]

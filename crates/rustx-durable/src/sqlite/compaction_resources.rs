@@ -89,6 +89,28 @@ fn record_body_decode() {
     BODY_DECODES.with(|count| count.set(count.get() + 1));
 }
 
+/// Decode one borrowed SQLite row directly into the history owner's lease.
+/// Unlike detached resource pages, the owner can spill the body immediately.
+pub(super) fn history_message(
+    row: &rusqlite::Row<'_>,
+) -> Result<(u64, MessageBlock), ConversationStoreError> {
+    let position = row.get(0).map_err(|e| storage(e.to_string()))?;
+    let id: String = row.get(1).map_err(|e| storage(e.to_string()))?;
+    let json = row
+        .get_ref(2)
+        .map_err(|e| storage(e.to_string()))?
+        .as_str()
+        .map_err(|e| storage(e.to_string()))?;
+    record_body_decode();
+    let message: MessageBlock = decode(json, "canonical history")?;
+    if message.id().as_str() != id {
+        return Err(ConversationStoreError::InvalidReference(
+            "canonical history identity mismatch".into(),
+        ));
+    }
+    Ok((position, message))
+}
+
 pub fn messages(
     connection: &Connection,
     conversation: &ConversationId,
@@ -363,19 +385,22 @@ pub fn dependency(
         ));
     }
     if body_required {
-        let page = messages(
-            connection,
-            scope,
-            cut,
-            LedgerFrontier(0),
-            Some(std::slice::from_ref(&source.message_id)),
-            limits,
-        )?;
-        let (position, body) = page
-            .rows
-            .into_iter()
+        let mut query = connection
+            .prepare_cached(
+                "SELECT message_ordinal, message_id, resolved_message_json
+                 FROM canonical_messages WHERE message_id=?1 AND message_ordinal<=?2",
+            )
+            .map_err(|e| storage(e.to_string()))?;
+        let mut rows = query
+            .query(params![source.message_id.as_str(), cut.ledger.0])
+            .map_err(|e| storage(e.to_string()))?;
+        let row = rows
             .next()
-            .ok_or_else(|| bound("missing immutable body"))?;
+            .map_err(|e| storage(e.to_string()))?
+            .ok_or_else(|| {
+                ConversationStoreError::InvalidReference("missing immutable body".into())
+            })?;
+        let (position, body) = history_message(row)?;
         if body.is_aborted_assistant() {
             return Err(ConversationStoreError::InvalidReference(
                 "aborted Assistant cannot be selected as model input".into(),
@@ -387,11 +412,18 @@ pub fn dependency(
             body: Some(body),
         });
     }
-    let row:Option<(u64,Option<String>)> = connection.query_row("SELECT message_ordinal,CASE WHEN octet_length(resolved_message_json)<=?3 THEN rustx_content_digest(resolved_message_json) END FROM canonical_messages WHERE message_id=?1 AND message_ordinal<=?2",params![source.message_id.as_str(),cut.ledger.0,limits.record_bytes],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|storage(e.to_string()))?;
+    let row: Option<(u64, String)> = connection
+        .query_row(
+            "SELECT message_ordinal, rustx_content_digest(resolved_message_json)
+             FROM canonical_messages WHERE message_id=?1 AND message_ordinal<=?2",
+            params![source.message_id.as_str(), cut.ledger.0],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| storage(e.to_string()))?;
     let (position, digest) = row.ok_or_else(|| {
         ConversationStoreError::InvalidReference("missing immutable provenance fact".into())
     })?;
-    let digest = digest.ok_or_else(|| bound("oversized provenance fact"))?;
     Ok(rustx_types::context::checkpoint::CanonicalDependency {
         frontier: LedgerFrontier(position),
         reference: rustx_types::model::projected::CanonicalMessageRef {

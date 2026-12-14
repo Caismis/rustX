@@ -91,19 +91,15 @@ pub fn validate_call_start_input(start: &AuxiliaryCallStart) -> Result<(), Conve
         ));
     }
     if let AuxiliaryInputEvidence::Compaction {
-        source_ranges,
+        source_manifest,
         previous_summary,
         ..
     } = &start.input
     {
-        if source_ranges.is_empty() {
-            if previous_summary.is_none() {
-                return Err(ConversationStoreError::InvalidReference(
-                    "a reduction requires a previous Summary".into(),
-                ));
-            }
-        } else {
-            crate::auxiliary::validate_compaction_ranges(source_ranges)?;
+        if source_manifest.is_none() && previous_summary.is_none() {
+            return Err(ConversationStoreError::InvalidReference(
+                "a reduction requires a previous Summary".into(),
+            ));
         }
         if !matches!(
             start.business_source,

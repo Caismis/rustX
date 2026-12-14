@@ -1,7 +1,8 @@
 //! Small bounded directory IO shared by the fixed canonical resource readers.
+use crate::catalog_index::PathIndex;
 use crate::runtime::resources::{RuntimeResourceLoadError, validate_project_resource_path};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 mod bound_definitions;
 mod evidence;
@@ -32,21 +33,23 @@ pub(crate) fn matching_entries(
     boundary: &Path,
     root: &Path,
     matches: impl Fn(&std::ffi::OsStr) -> bool,
-) -> Result<Vec<PathBuf>, RuntimeResourceLoadError> {
+) -> Result<PathIndex, RuntimeResourceLoadError> {
     let fail =
         |e: std::io::Error| RuntimeResourceLoadError::new(e.to_string()).at(root, "resources");
     validate_project_resource_path(boundary, root)?;
     let directory = match rustx_confined_fs::PackageDirectory::open(root) {
         Ok(directory) => directory,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(PathIndex::default());
+        }
         Err(error) => return Err(fail(error)),
     };
     let before = directory.entry_metadata(Path::new("")).map_err(fail)?;
-    let mut paths = Vec::new();
+    let mut paths = PathIndex::default();
     directory
         .visit_names(|name| {
             if !super::settings::is_lock_directory(name) && matches(name) {
-                paths.push(root.join(name));
+                paths.insert(&root.join(name), &[])?;
             }
             Ok(())
         })
@@ -57,7 +60,6 @@ pub(crate) fn matching_entries(
         )
         .at(root, "resources"));
     }
-    paths.sort_unstable();
     Ok(paths)
 }
 
@@ -65,7 +67,7 @@ pub(crate) fn files(
     boundary: &Path,
     root: &Path,
     extension: &str,
-) -> Result<Vec<PathBuf>, RuntimeResourceLoadError> {
+) -> Result<PathIndex, RuntimeResourceLoadError> {
     matching_entries(boundary, root, |name| {
         Path::new(name)
             .extension()
@@ -341,6 +343,31 @@ mod tests {
     }
 
     #[test]
+    fn sorted_inventory_survives_directory_changes_and_reopens_fresh() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        for count in [17, 1025] {
+            for index in (0..count).rev() {
+                std::fs::write(root.join(format!("agent-{index:04}.toml")), []).unwrap();
+            }
+            let paths = files(&root, &root, "toml").unwrap();
+            std::fs::remove_file(root.join("agent-0000.toml")).unwrap();
+            let (cache, disk) = paths.storage_bytes();
+            assert_eq!(cache, 256 * 1024);
+            assert!(disk >= count * 32);
+            let mut entries = paths.iter();
+            for index in 0..count {
+                assert_eq!(
+                    entries.next().unwrap().unwrap(),
+                    root.join(format!("agent-{index:04}.toml"))
+                );
+            }
+            assert!(entries.next().is_none());
+            assert_eq!(files(&root, &root, "toml").unwrap().len(), count - 1);
+        }
+    }
+
+    #[test]
     fn case_sensitive_discovery_counts_lock_directory_case_variants() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
@@ -364,9 +391,9 @@ mod tests {
 
         let discovered = matching_entries(&root, &root, |_| true).unwrap();
         assert_eq!(discovered.len(), 1025 + variants.len());
-        assert!(!discovered.contains(&locks));
+        assert!(discovered.get(&locks).unwrap().is_none());
         for path in &variants {
-            assert!(discovered.contains(path));
+            assert!(discovered.get(path).unwrap().is_some());
         }
 
         for index in 0..129 {
@@ -374,7 +401,10 @@ mod tests {
         }
         let candidates = files(&root, &root, "toml").unwrap();
         assert_eq!(candidates.len(), 129);
-        assert_eq!(candidates.last().unwrap(), &root.join("agent-128.toml"));
+        assert_eq!(
+            candidates.iter().last().unwrap().unwrap(),
+            root.join("agent-128.toml")
+        );
     }
 }
 

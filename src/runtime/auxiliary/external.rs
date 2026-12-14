@@ -739,6 +739,7 @@ impl ExternalAuxiliary {
                 timeout,
                 resource_revision: resources.revision().get(),
                 dispatch_check: None,
+                summary_ranges: std::sync::Arc::default(),
                 title_source: None,
             })
         };

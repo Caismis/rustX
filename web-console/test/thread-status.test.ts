@@ -1,3 +1,4 @@
+import {emptyHostCatalog} from '../../protocol/app-server/testing';
 import {RpcFailure} from '../src/client/errors';
 import {afterEach,expect,it} from 'vitest';
 import {Server,snapshot} from './fixture';
@@ -108,7 +109,7 @@ it('one unavailable Thread cannot poison repair of other rows and its recovery n
  s.handlers.set('thread/read',request=>{
   if(request.method!=='thread/read')throw Error('Thread read');
   if(request.params.threadId==='conversation-A')throw new RpcFailure({code:-32000,message:'busy source'});
-  return {type:'thread',thread:{id:request.params.threadId,sessionId:'B',nodeId:'node-B',name:null,archived:false,dynamicTools:[],status:{type:'active',activeFlags:[]},statusRevision:'20',runtimeIncarnation:'1'}};
+  return {type:'thread',thread:{id:request.params.threadId,sessionId:'B',nodeId:'node-B',name:null,archived:false,dynamicTools:emptyHostCatalog,status:{type:'active',activeFlags:[]},statusRevision:'20',runtimeIncarnation:'1'}};
  });
  s.socket.deliver({jsonrpc:'2.0',method:'thread/status/resyncRequired',params:{}});
  await published(s,()=>s.client.getSnapshot().threadStatusSynchronized===true);
@@ -133,7 +134,7 @@ it('an unknown exact summary crossing a repaired gap requires a fresh native sta
  s.handlers.set('thread/read',request=>{
   if(request.method!=='thread/read')throw Error('Thread read');
   const id=request.params.threadId.replace('conversation-','');
-  return {type:'thread',thread:{id:request.params.threadId,sessionId:id,nodeId:`node-${id}`,name:null,archived:false,dynamicTools:[],status:{type:'active',activeFlags:[]},statusRevision:'20',runtimeIncarnation:'1'}};
+  return {type:'thread',thread:{id:request.params.threadId,sessionId:id,nodeId:`node-${id}`,name:null,archived:false,dynamicTools:emptyHostCatalog,status:{type:'active',activeFlags:[]},statusRevision:'20',runtimeIncarnation:'1'}};
  });
  s.socket.deliver({jsonrpc:'2.0',method:'thread/status/resyncRequired',params:{}});
  await published(s,()=>s.client.getSnapshot().threadStatusSynchronized===true);

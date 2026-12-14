@@ -31,6 +31,8 @@ mod asynchronous_compaction;
 #[cfg(target_os = "linux")]
 #[path = "agent_loop/asynchronous_process_death.rs"]
 mod asynchronous_process_death;
+#[path = "agent_loop/multi_source_summary.rs"]
+mod multi_source_summary;
 
 use crate::launch_fixture::LaunchFixture;
 use rustx::durable::{CanonicalStore, JournalStore, ObservationStore, ProjectionStore};
@@ -174,6 +176,7 @@ struct Setup {
     summary_scenario: SummaryScenario,
     native_summary_model: Option<&'static str>,
     responses_summary_verbosity: bool,
+    initial_history: Vec<MessageBlock>,
     summary_window: Option<u64>,
     /// Explicit Skill resources for this isolated provider fixture.
     skill_paths: Vec<PathBuf>,
@@ -195,6 +198,7 @@ impl Setup {
             summary_scenario: SummaryScenario::Standard,
             native_summary_model: None,
             responses_summary_verbosity: false,
+            initial_history: Vec::new(),
             summary_window: None,
             skill_paths: Vec::new(),
             responses_stateless: false,
@@ -293,6 +297,16 @@ impl Driver {
             .await
             .expect("durable Session")
             .session;
+        if !setup.initial_history.is_empty() {
+            let access = sessions.acquire_session(&session.id, None).await.unwrap();
+            SqliteConversationStore::open(
+                access.node.conversation_id.clone(),
+                &access.database_path,
+            )
+            .unwrap()
+            .append_canonical_batch(&setup.initial_history)
+            .unwrap();
+        }
         // These strict scripts exercise primary/Summary execution. Their saved
         // fixture label suppresses independent automatic Title inference.
         sessions
@@ -2625,10 +2639,10 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
             E::CompactionChunkAccepted {
                 operation_id,
                 accepted_fragments,
-                source_ranges,
+                source_manifest,
                 generation,
             } if operation_id == operation => {
-                Some((*accepted_fragments, source_ranges, generation))
+                Some((*accepted_fragments, source_manifest, generation))
             }
             _ => None,
         })
@@ -2737,13 +2751,18 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
         );
         let AuxiliaryInputEvidence::Compaction {
             cut,
-            source_ranges,
+            source_manifest: Some(source_manifest),
             previous_summary,
             output_strategy,
         } = &call.input
         else {
             panic!("summary Call has native compaction provenance")
         };
+        let mut source_ranges = Vec::new();
+        driver
+            .store
+            .visit_summary_sources(call_id, |page| source_ranges.extend_from_slice(page))
+            .unwrap();
         if let Some(captured) = &captured_cut {
             assert_eq!(
                 cut, captured,
@@ -2796,14 +2815,14 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
                 "the rejected Native request never advances the source cursor"
             );
             assert_ne!(
-                source_ranges, rejected,
+                &source_ranges, rejected,
                 "the complete Prompt request is replanned"
             );
         }
         assert_eq!(call.outcome, Some(AuxiliaryCallOutcome::Completed));
         let (ordinal, accepted_ranges, generation) = accepted[index - 1];
         assert_eq!(ordinal as usize, index);
-        assert_eq!(source_ranges, accepted_ranges);
+        assert_eq!(source_manifest, accepted_ranges);
         let generation = generation.as_ref().expect("accepted native generation");
         assert_eq!(&generation.call_id, *call_id);
         assert_ne!(source_ranges.as_slice(), []);
@@ -2872,7 +2891,9 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
         .items
         .iter()
         .filter_map(|item| {
-            if let rustx::context::checkpoint::CheckpointMessage::Original(source) = &item.message {
+            if let rustx::context::checkpoint::CheckpointMessage::Original(source) =
+                &item.unwrap().message
+            {
                 Some(source.message_id.clone())
             } else {
                 None
@@ -2906,13 +2927,19 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
         })
         .collect();
     let mut endpoints = vec![0; expected_lengths.len()];
-    for (_, ranges, _) in &accepted {
-        for range in *ranges {
-            let index = range.projection_index as usize;
-            assert_eq!(range.byte_start, endpoints[index]);
-            assert!(range.byte_end <= expected_lengths[index]);
-            endpoints[index] = range.byte_end;
-        }
+    for (_, _, generation) in &accepted {
+        let call_id = &generation.as_ref().unwrap().call_id;
+        driver
+            .store
+            .visit_summary_sources(call_id, |page| {
+                for range in page {
+                    let index = range.projection_index as usize;
+                    assert_eq!(range.byte_start, endpoints[index]);
+                    assert!(range.byte_end <= expected_lengths[index]);
+                    endpoints[index] = range.byte_end;
+                }
+            })
+            .unwrap();
     }
     assert_eq!(
         endpoints, expected_lengths,
@@ -3050,8 +3077,19 @@ async fn repeated_compaction_invokes_the_real_provider_on_both_summary_policies(
             .store
             .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
             .unwrap();
-        let projected = serde_json::to_string(&projections).unwrap();
-        assert!(projected.contains(SUMMARY_ONE_TEXT) && projected.contains(SUMMARY_TWO_TEXT));
+        assert_eq!(projections.len(), 2);
+        for (record, expected) in projections.iter().zip([SUMMARY_ONE_TEXT, SUMMARY_TWO_TEXT]) {
+            let checkpoint = driver
+                .store
+                .projection_checkpoint(&record.activation.checkpoint_id)
+                .unwrap();
+            assert_eq!(checkpoint.fingerprint, record.fingerprint);
+            assert!(
+                serde_json::to_string(checkpoint.candidate.items.first().unwrap())
+                    .unwrap()
+                    .contains(expected)
+            );
+        }
 
         // The wire: five requests, each exactly what the scenario asserts.
         let requests = emulator.requests().await;

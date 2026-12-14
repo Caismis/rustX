@@ -818,6 +818,89 @@ async fn cancellation_while_headers_delayed_openai_responses() {
     .await;
 }
 
+fn budget_adapter(
+    server: &crate::common::FixtureServer,
+    protocol: ModelProtocol,
+) -> (Box<dyn ModelAdapter>, ModelRequest) {
+    match protocol {
+        ModelProtocol::OpenAiChatCompletions => (Box::new(openai_chat(server)), chat_request()),
+        ModelProtocol::OpenAiResponses => (Box::new(openai_responses(server)), responses_request()),
+        ModelProtocol::AnthropicMessages => (Box::new(anthropic(server)), anthropic_request()),
+    }
+}
+
+#[tokio::test]
+async fn auxiliary_raw_response_budget_allows_escaped_reasoning_and_provider_exhaustion() {
+    use rustx::model::ModelFinishReason;
+    use rustx_types::model::adapter::response_budget::auxiliary_limit;
+
+    // Responses repeats both channels in item snapshots and the terminal event.
+    // Keep the normalized payload fixed even when the wire representation triples.
+    const COUNT: usize = 180_000;
+    let limit = auxiliary_limit(2 * COUNT as u64 + 64, 32_768);
+    for (protocol, dir, file, reasoning, answer) in [
+        (
+            ModelProtocol::OpenAiChatCompletions,
+            "openai_chat",
+            "reasoning_then_text.sse",
+            "Plan",
+            "Answer",
+        ),
+        (
+            ModelProtocol::OpenAiResponses,
+            "openai_responses",
+            "reasoning_then_text.sse",
+            "Plan",
+            "Answer",
+        ),
+        (
+            ModelProtocol::AnthropicMessages,
+            "anthropic",
+            "thinking_streaming.sse",
+            "Let",
+            "Done",
+        ),
+    ] {
+        let body = std::fs::read_to_string(format!("tests/fixtures/m2/{dir}/{file}")).unwrap()
+            .replace(reasoning, &r"\u0061".repeat(COUNT))
+            .replace(answer, &r"\u0062".repeat(COUNT))
+            .replace(r#""finish_reason":"stop""#, r#""finish_reason":"length""#)
+            .replace("end_turn", "max_tokens")
+            .replace("response.completed", "response.incomplete")
+            .replace(r#""status":"completed","model""#, r#""status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"model""#);
+        assert!(body.len() > 2 * 1024 * 1024 && body.len() <= limit);
+        let server = crate::common::FixtureServer::start(move |_, _| {
+            crate::common::FixtureReply::body(200, "OK", "text/event-stream", body.clone())
+        })
+        .await;
+        let (adapter, mut request) = budget_adapter(&server, protocol);
+        request.response_byte_limit = Some(limit);
+        let events = collect(adapter.as_ref(), request).await;
+        assert!(
+            matches!(
+                events.last(),
+                Some(ModelEvent::Completed {
+                    finish_reason: ModelFinishReason::Length,
+                    ..
+                })
+            ),
+            "{protocol:?}"
+        );
+        let mut thought = String::new();
+        let mut visible = String::new();
+        for event in events {
+            match event {
+                ModelEvent::ReasoningDelta { text, .. } => thought.push_str(&text),
+                ModelEvent::TextDelta { text, .. } => visible.push_str(&text),
+                _ => {}
+            }
+        }
+        assert_eq!(thought.bytes().filter(|&byte| byte == b'a').count(), COUNT);
+        assert_eq!(visible.bytes().filter(|&byte| byte == b'b').count(), COUNT);
+        assert_eq!(server.attempt_count(), 1);
+    }
+}
+
 /// The same valid response succeeds without a cap and fails with a cap. The
 /// over-budget prefix has no SSE delimiter; the error code is after that prefix.
 #[tokio::test]
@@ -851,17 +934,7 @@ async fn auxiliary_raw_response_budget_precedes_success_and_error_parsers() {
                     body,
                 )
             }).await;
-            let (adapter, request): (Box<dyn ModelAdapter>, _) = match protocol {
-                ModelProtocol::OpenAiChatCompletions => {
-                    (Box::new(openai_chat(&server)), chat_request())
-                }
-                ModelProtocol::OpenAiResponses => {
-                    (Box::new(openai_responses(&server)), responses_request())
-                }
-                ModelProtocol::AnthropicMessages => {
-                    (Box::new(anthropic(&server)), anthropic_request())
-                }
-            };
+            let (adapter, request) = budget_adapter(&server, protocol);
             let control = collect(adapter.as_ref(), request.clone()).await;
             if status == 200 {
                 assert!(
@@ -883,11 +956,14 @@ async fn auxiliary_raw_response_budget_precedes_success_and_error_parsers() {
             let Some(ModelEvent::Failed { error }) = events.last() else {
                 panic!("budget must reject {protocol:?}: {events:?}");
             };
-            assert_ne!(
-                error.provider_code.as_deref(),
-                Some("context_length_exceeded"),
-                "error parser must not receive the entire body"
+            assert_eq!(error.kind, ModelErrorKind::ProviderError);
+            assert_eq!(error.message, "provider response byte budget exceeded");
+            assert_eq!(
+                error.retry_disposition,
+                rustx::model::error::ModelRetryDisposition::Never
             );
+            assert_eq!(error.provider_code, None);
+            assert_eq!(error.generation, None);
             assert!(!events.iter().any(|event| matches!(
                 event,
                 ModelEvent::TextDelta { .. } | ModelEvent::Completed { .. }

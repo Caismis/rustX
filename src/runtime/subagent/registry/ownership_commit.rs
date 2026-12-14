@@ -280,12 +280,7 @@ impl SubagentRegistry {
             // is parked; another admission cannot steal its capacity.
             let selection = {
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                let active = state
-                    .records
-                    .iter()
-                    .filter(|record| record.lifecycle.is_active())
-                    .count()
-                    + state.ownership_committing.len();
+                let active = state.unresolved_children().count();
                 if attempt_cancellation.is_cancelled() {
                     Err(Decision::RolledBack)
                 } else if state.goal_idle_committing {

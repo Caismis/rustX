@@ -62,6 +62,90 @@ fn schedule(
 }
 
 #[test]
+fn frozen_workflow_survives_cold_claim() {
+    use crate::workflow::scheduled::{ScheduledProviderIdentity, ScheduledWorkflowDependency};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scheduler.sqlite3");
+    let source = context();
+    let mut contract = pin();
+    contract.input_schema["description"] = json!("x".repeat(70000));
+    contract.dependencies = (0..240)
+        .map(|i| ScheduledWorkflowDependency::Model {
+            path: vec![format!("work{i:060}")],
+            invocation_digest: "a".repeat(64),
+            provider: ScheduledProviderIdentity {
+                provider: "model".into(),
+                endpoint_digest: "b".repeat(64),
+            },
+        })
+        .collect();
+    let mut command = create("workflow", SessionTarget::ThisSession);
+    let ScheduleMutation::Create(input) = &mut command.mutation else {
+        unreachable!()
+    };
+    input.prompt = None;
+    input.workflow_id = Some(contract.definition.workflow_id.clone());
+    applied(
+        SchedulerStore::open(&path)
+            .unwrap()
+            .command(
+                &source,
+                &command,
+                &Minute(0),
+                &CONTROL,
+                Some(&contract),
+                None,
+            )
+            .unwrap(),
+    );
+    let store = SchedulerStore::open(&path).unwrap();
+    assert!(matches!(
+        store.claim_due(Minute(1).now(), || true),
+        Err(SchedulerStoreError::Cancelled)
+    ));
+    assert!(!store.has_dispatches().unwrap());
+    let claim = store.claim_due(Minute(1).now(), || false).unwrap().unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(
+        db.execute("DELETE FROM scheduler_pages WHERE ordinal=1", [])
+            .unwrap(),
+        1
+    );
+    assert!(matches!(
+        store.dispatches("", 1),
+        Err(SchedulerStoreError::CorruptContent)
+    ));
+    let open = || {
+        SqliteConversationStore::open(
+            source.binding.conversation_id.clone(),
+            &dir.path().join("target.sqlite3"),
+        )
+        .unwrap()
+    };
+    let ScheduleAdmission::WorkflowAdmitted { start, .. } = open()
+        .admit_scheduled_target(&source.binding, &claim, &Minute(1))
+        .unwrap()
+    else {
+        panic!()
+    };
+    let mut missing = contract.clone();
+    missing.dependencies.pop();
+    assert!(
+        open()
+            .scheduled_workflow_claim(&start.id, &missing, "wrong", Minute(1).now())
+            .is_err()
+    );
+    let owner = open()
+        .scheduled_workflow_claim(&start.id, &contract, "executor", Minute(1).now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(owner.start.contract, Some(contract));
+    let target = rusqlite::Connection::open(dir.path().join("target.sqlite3")).unwrap();
+    assert_eq!(target.execute("UPDATE document_revisions SET content='\"damaged\"' WHERE kind='scheduled-manifest' AND seq=2", []).unwrap(), 1);
+    assert!(open().scheduled_workflow_get(&start.id).is_err());
+}
+
+#[test]
 fn arguments_revalidate_the_saved_pin_and_explicit_workflow_id_resolves_a_new_one() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("scheduler.sqlite3");

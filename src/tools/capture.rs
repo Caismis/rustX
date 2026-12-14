@@ -75,6 +75,33 @@ pub(crate) fn settled(
     Ok(true)
 }
 
+/// A fork keeps the advertised locator but resolves it in its own Conversation.
+pub(crate) fn copy_bash(
+    source: &ArtifactStore,
+    destination: &ArtifactStore,
+    locator: &Path,
+    complete: bool,
+) -> io::Result<()> {
+    let (receipt, reader) = lookup(source, locator)?.ok_or(io::ErrorKind::NotFound)?;
+    if receipt.complete != complete {
+        return Err(io::Error::other(
+            "Bash continuation extent disagrees with receipt",
+        ));
+    }
+    if !settled(
+        destination,
+        locator,
+        receipt.length,
+        receipt.sha256,
+        complete,
+    )? {
+        let mut copy = Publication::start(destination.clone())?;
+        reader.stream_verified(|chunk| copy.append(chunk))?;
+        copy.finish(locator, Some((receipt.length, receipt.sha256)), complete)?;
+    }
+    Ok(())
+}
+
 pub(crate) struct Publication {
     store: ArtifactStore,
     id: ArtifactId,
@@ -109,49 +136,72 @@ impl Publication {
         expected: Option<(u64, [u8; 32])>,
         complete: bool,
     ) -> io::Result<()> {
-        let sha256: [u8; 32] = self.hash.finalize().into();
-        if expected.is_some_and(|seal| seal != (self.length, sha256)) {
+        let digest = self.hash.finalize();
+        if expected.is_some_and(|seal| seal != (self.length, digest.into())) {
             return Err(io::Error::other("capture does not match its seal"));
         }
         self.writer.finish().map_err(io::Error::other)?;
-        let reader = ArtifactStore::open_owned_reader(
-            self.store.root(),
-            self.store.conversation_id(),
-            &self.id,
-        )
-        .map_err(io::Error::other)?;
-        let version = reader.version();
-        let mut physical = Sha256::new();
-        reader.stream_verified(|bytes| {
-            physical.update(bytes);
-            Ok(())
-        })?;
-        if <[u8; 32]>::from(physical.finalize()) != sha256 {
-            return Err(io::Error::other("stored capture digest mismatch"));
-        }
-        let receipt = Receipt {
-            artifact: self.id,
-            version,
-            length: self.length,
-            sha256,
+        bind(
+            &self.store,
+            self.id,
+            Some(locator),
+            self.length,
+            &format!("{digest:x}"),
             complete,
-        };
-        let mut pending = tempfile::NamedTempFile::new_in(self.store.root())?;
-        serde_json::to_writer(&mut pending, &receipt).map_err(io::Error::other)?;
-        pending.as_file().sync_all()?;
-        if let Err(error) = pending.persist_noclobber(receipt_path(&self.store, locator))
-            && error.error.kind() != io::ErrorKind::AlreadyExists
-        {
-            return Err(error.error);
-        }
-        std::fs::File::open(self.store.root())?.sync_all()?;
-        // Reconcile a lost reply or a concurrent identical settlement by the
-        // original operation locator. A different seal can never replace it.
-        if !settled(&self.store, locator, self.length, sha256, complete)? {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        Ok(())
+        )
     }
+}
+
+/// Verify the destination bytes before making a continuation readable.
+pub(crate) fn bind(
+    store: &ArtifactStore,
+    id: ArtifactId,
+    locator: Option<&Path>,
+    length: u64,
+    sha256_hex: &str,
+    complete: bool,
+) -> io::Result<()> {
+    let reader = ArtifactStore::open_owned_reader(store.root(), store.conversation_id(), &id)
+        .map_err(io::Error::other)?;
+    if reader.len != length {
+        return Err(io::Error::other("stored capture length mismatch"));
+    }
+    let version = reader.version();
+    let mut physical = Sha256::new();
+    reader.stream_verified(|bytes| {
+        physical.update(bytes);
+        Ok(())
+    })?;
+    let digest = physical.finalize();
+    let sha256 = digest.into();
+    if format!("{digest:x}") != sha256_hex {
+        return Err(io::Error::other("stored capture digest mismatch"));
+    }
+    let Some(locator) = locator else {
+        return Ok(());
+    };
+    let receipt = Receipt {
+        artifact: id,
+        version,
+        length,
+        sha256,
+        complete,
+    };
+    let mut pending = tempfile::NamedTempFile::new_in(store.root())?;
+    serde_json::to_writer(&mut pending, &receipt).map_err(io::Error::other)?;
+    pending.as_file().sync_all()?;
+    if let Err(error) = pending.persist_noclobber(receipt_path(store, locator))
+        && error.error.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(error.error);
+    }
+    std::fs::File::open(store.root())?.sync_all()?;
+    // Reconcile a lost reply or a concurrent identical settlement by the
+    // original operation locator. A different seal can never replace it.
+    if !settled(store, locator, length, sha256, complete)? {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(())
 }
 
 pub(crate) async fn open(

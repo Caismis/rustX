@@ -25,20 +25,32 @@ impl Drop for GoalIdleClaim<'_> {
 }
 
 impl RegistryState {
+    /// A logical terminal decision releases its slot only with physical proof.
+    /// Recovery can also own allocations that never reached a child record.
+    pub(super) fn unresolved_children(&self) -> impl Iterator<Item = &SubagentId> {
+        self.ownership_committing
+            .keys()
+            .chain(self.recovery_pending.iter().filter(|id| {
+                !self.index.contains_key(*id) && !self.ownership_committing.contains_key(*id)
+            }))
+            .chain(
+                self.records
+                    .iter()
+                    .filter(|record| {
+                        record.lifecycle.is_active() || !record.physical_settlement_proven
+                    })
+                    .map(|record| &record.subagent_id),
+            )
+    }
+
     fn owns_idle_work(&self) -> bool {
         self.goal_idle_committing
             || self
                 .job_owners
                 .values()
                 .any(ConversationBackgroundRegistry::owns_idle_work)
-            || !self.recovery_pending.is_empty()
-            || !self.ownership_committing.is_empty()
+            || self.unresolved_children().next().is_some()
             || self.agents.values().any(|agent| agent.resuming.is_some())
-            || self.records.iter().any(|record| {
-                (record.lifecycle.is_terminal() && !record.physical_settlement_proven)
-                    || record.lifecycle.is_active()
-                    || matches!(record.lifecycle, SubagentLifecycle::PublishingTerminal)
-            })
     }
 }
 
