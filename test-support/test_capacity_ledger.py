@@ -103,7 +103,7 @@ class CapacityLedger(unittest.TestCase):
                 results = row['Observed'].split(' | ')
                 self.assertEqual(len(anchors), len(set(anchors)))
                 self.assertEqual(len(anchors), len(results))
-                self.assertLessEqual(set(results), {'lib16', 'http16', 'failed16', 'tree', 'source'})
+                self.assertLessEqual(set(results), {'runtime', 'compaction', 'client', 'bootstrap', 'crates', 'integrated', 'tree', 'tui', 'web', 'source'})
                 for anchor, result in zip(anchors, results):
                     location, name = anchor.split('#', 1)
                     path, number = location.rsplit(':', 1)
@@ -114,17 +114,15 @@ class CapacityLedger(unittest.TestCase):
                     else:
                         self.assertRegex(line, r'\b(?:it|test)\(')
                         self.assertIn(name, line)
-                        self.assertEqual(result, 'source')
+                        self.assertIn(result, {'source', 'web' if path.startswith('web-console/') else 'tui'})
                     if result == 'tree':
                         self.assertIn('tree', row['Evidence record'].split(','))
-                    if result in {'http16', 'failed16'}:
+                    if result == 'compaction':
                         self.assertTrue(path.startswith('tests/conformance/'))
                 if row['State'] == 'deferred':
                     expected = 'assembly unavailable'
                 elif row['State'] == 'documented':
                     expected = 'direct IDs only'
-                elif 'failed16' in results:
-                    expected = 'HTTP replay failed'
                 elif set(results) == {'source'}:
                     expected = 'no candidate result'
                 elif 'source' in results:
@@ -133,7 +131,7 @@ class CapacityLedger(unittest.TestCase):
                     expected = 'final run required'
                 self.assertEqual(row['Disposition'], expected)
                 if row['State'].endswith('-and-verified'):
-                    self.assertFalse({'source', 'failed16'}.intersection(results))
+                    self.assertNotIn('source', results)
 
     def test_evidence_resolves(self):
         traces = re.findall(r'^\| (F\d+) \| (.+?) \| (.+?) \|$', self.record, re.MULTILINE)

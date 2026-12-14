@@ -10,13 +10,18 @@ The #666 source review uses `3b7ed19e5`. Read `Decision` for the current unit, s
 
 | Observed | Evidence and limits |
 | --- | --- |
-| `lib16` | Individual pass in the root library section of `666all16` (5,563 passed, 47 ignored). The earlier `666all13` at `3b7ed19e5` passed 5,559 and failed four. All four passed in the later working tree. |
-| `http16` | Ordered multi-source replay passed in `666http16` and `666all16`. The latter conformance binary passed 58, failed two and ignored four. |
-| `failed16` | Repeated compaction failed the projection check for both Summary texts in both runs. Keep K01 and CL30 open. The conformance benchmark also reported different ordered wire input. |
+| `runtime` | Individual pass in `cargo test --all-targets --all-features --locked` at `bae52a482`. The library passed 5563 tests and ignored 47. Two separate conformance failures were corrected and rerun below. |
+| `compaction` | Six focused real HTTP tests passed after the projection assertion changed in `ddb0d3c5d`. The independent benchmark wire check also passed. |
+| `integrated` | Passed in the 53-test native run after integrating the paged provenance and checkpoint work. |
+| `crates` | Workspace libraries other than the root and the two separately staged process packages passed 1352 tests and ignored one. |
+| `client` | Staged Execution Client library and binary passed 67 and 312 tests respectively, with four ignored in the binary. |
+| `bootstrap` | Execution Client bootstrap passed 73 tests and ignored three. Its WebSocket target passed 17. |
 | `tree` | The separate ignored-test run in the `tree` record passed once. |
-| `source` | Test declaration located. No pass attributed to this candidate. |
+| `tui` | Matched by test title in the TUI run with the provider emulator required. 1440 passed and one skipped. |
+| `web` | Matched by source path and title in the Vitest JSON report. The 34 referenced unit-test files passed 848 tests. The complete Web suite passed 5657 tests and skipped six. |
+| `source` | Browser test declaration located. Only the pinned browser run can establish the final result. |
 
-The later working tree has no immutable revision in these logs. `Disposition` separates the 109 rows with passing anchors awaiting final verification, 19 with partial results, 69 without a matched result and two with failed HTTP replay. CL17 documents direct IDs only. CAD01 blocks three assembly rows. For every open row, check the remaining cases in `Boundaries to verify` against the current decision and each linked finding. Refresh moved anchors and rerun at the integrated revision before promotion.
+The observations identify the suites that exercised each boundary during development. Final verification still requires the complete run against the PR head. The three CAD rows retain their separate assembly evidence requirement.
 
 `pending-fix` means a required F finding remains open, including any overlapping verification work. `pending-verification` lacks complete boundary or recovery results. `documented` records the direct-ID contract decision. Only U11–U13 are `deferred`. Promote a row to `implemented-and-verified` or `retained-and-verified` only with the tested revision, command, positive test count and results for every constituent limit, including the final consumer and recovery. Recheck after integration, including #664. Run `python3 -m unittest discover -s test-support -p 'test_capacity_ledger.py' -v` to check the inventory and evidence links.
 
