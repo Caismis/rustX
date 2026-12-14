@@ -1518,6 +1518,7 @@ impl AgentExecution<'_> {
                 Review::ModeCleared
             }));
         }
+        crate::runtime::process_death::reach("before:script_admission");
         self.store
             .commit_script_transition(
                 owner,
@@ -1526,6 +1527,7 @@ impl AgentExecution<'_> {
                 None,
             )
             .map_err(|e| e.to_string())?;
+        crate::runtime::process_death::reach("after:script_admission");
         Ok(Some(review))
     }
 

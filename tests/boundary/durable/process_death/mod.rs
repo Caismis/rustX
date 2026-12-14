@@ -60,6 +60,7 @@ pub(crate) mod child;
 pub(crate) mod conformance;
 pub(crate) mod harness;
 mod physical_settlement;
+mod script;
 mod title;
 mod workflow_snapshot;
 

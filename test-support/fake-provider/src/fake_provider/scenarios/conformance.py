@@ -285,6 +285,26 @@ def skill_read_turn() -> Scenario:
     )
 
 
+def script_recovery() -> Scenario:
+    code = """await tools.write({path:'effect',content:'written'});
+store('receipt', 1);
+return 'script-' + 'recovered';"""
+    return Scenario(
+        "script_recovery",
+        Step(
+            Expect(protocol=OPENAI_CHAT_COMPLETIONS, tools_include=("codemode",)),
+            Stream(
+                ToolCall("script", "codemode", json.dumps({"code": code})),
+                Finish("tool_calls"),
+            ),
+        ),
+        Step(
+            Expect(protocol=OPENAI_CHAT_COMPLETIONS, body_contains=("script-recovered",)),
+            Stream(Text("Recovered."), Finish("stop")),
+        ),
+    )
+
+
 def workflow_output() -> Scenario:
     """A concrete Workflow Tool runs one native Workflow Agent child.
 
@@ -992,6 +1012,7 @@ SCENARIOS = {
     "anthropic_streamed_turn": anthropic_streamed_turn,
     "tool_call_continuation": tool_call_continuation,
     "skill_read_turn": skill_read_turn,
+    "script_recovery": script_recovery,
     "workflow_output": workflow_output,
     "workflow_tool": workflow_tool,
     "workflow_model_text": lambda: workflow_model("text"),

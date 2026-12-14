@@ -336,6 +336,20 @@ impl<'a> Replay<'a> {
                 )
                 .map_err(control)?;
             c.revision += 1;
+            match record {
+                Record::Issued(..) => crate::runtime::process_death::reach("after:script_issued"),
+                Record::Dispatched(..) => {
+                    crate::runtime::process_death::reach("after:script_dispatch_intent");
+                }
+                Record::Ready(..) => crate::runtime::process_death::reach("after:script_ready"),
+                Record::Delivered { .. } => {
+                    crate::runtime::process_death::reach("after:script_delivery");
+                }
+                Record::Candidate(..) => {
+                    crate::runtime::process_death::reach("after:script_candidate");
+                }
+                _ => {}
+            }
         }
         c.position += 1;
         Ok(())
@@ -588,6 +602,7 @@ impl Controller for Replay<'_> {
             )
             .map_err(control)?;
         if committed {
+            crate::runtime::process_death::reach("after:script_park");
             c.revision += 1;
             c.position += 1;
             drop(waits);

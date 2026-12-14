@@ -76,7 +76,7 @@ impl RuntimeClock for FixedClock {
 }
 
 /// The runtime configuration a child composes from.
-fn runtime_json(force_ask: bool, include_todo: bool) -> String {
+pub(super) fn runtime_json(force_ask: bool, include_todo: bool) -> String {
     // Issue #259: Todo is composed through the closed extension surface, not
     // through `agent.tools.builtin` — which no longer accepts the name at all. The
     // bounded catalog the rest of FND-06 relies on is preserved by composing
