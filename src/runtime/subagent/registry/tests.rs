@@ -446,6 +446,26 @@ async fn start(plane: &TestPlane, spec: &SubagentStartSpec) -> SubagentAccepted 
     }
 }
 
+async fn assert_capacity_occupied(plane: &TestPlane) {
+    let _child = stage_exit0(plane);
+    let signal = CancellationSignal::new();
+    let other = plane
+        .registry
+        .prepare(&spec("different agent"), &signal)
+        .await
+        .unwrap();
+    assert!(
+        plane
+            .registry
+            .agent_snapshot(&other.child_agent_id)
+            .is_none()
+    );
+    assert!(matches!(
+        plane.registry.commit(other, &signal).await,
+        Err(SubagentStartError::CapacityExceeded { max: 1 })
+    ));
+}
+
 fn recovered_registry(plane: &TestPlane) -> SubagentRegistry {
     let registry = SubagentRegistry::new(plane.registry.config.clone());
     registry

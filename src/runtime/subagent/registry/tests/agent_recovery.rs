@@ -6,7 +6,7 @@ use crate::runtime::ToolCallId;
 
 #[tokio::test]
 async fn initial_uncommitted_physical_authority_consumes_activation_identity_on_restart() {
-    let plane = plane(4);
+    let mut plane = plane(1);
     let orphaned_conversation = ConversationId::from_uuid(uuid::Uuid::now_v7()).unwrap();
     let consumed = SubagentId::for_conversation(&plane.conversation_id, 1);
     let spawn = &plane.registry.config.spawn;
@@ -42,6 +42,9 @@ async fn initial_uncommitted_physical_authority_consumes_activation_identity_on_
     assert!(recovered.owns_idle_work());
     assert_eq!(recovered.unproven_settlements(), vec![consumed.clone()]);
     assert_eq!(recovered.with_goal_idle(|| true), None);
+    plane.registry = recovered.clone();
+    assert_capacity_occupied(&plane).await;
+    let spawn = &recovered.config.spawn;
     drop(owner);
     drop(
         super::super::super::physical_recovery::prove_after_release(
@@ -63,7 +66,7 @@ async fn initial_uncommitted_physical_authority_consumes_activation_identity_on_
     let version = *recovered.state_version.borrow();
     recovered.reconcile_recovered_settlements();
     assert_eq!(*recovered.state_version.borrow(), version);
-    assert_eq!(recovered.state.lock().unwrap().next_ordinal, 2);
+    assert_eq!(recovered.state.lock().unwrap().next_ordinal, 3);
     assert!(
         events(&plane).is_empty(),
         "physical proof invents no logical ownership"
@@ -82,7 +85,7 @@ async fn initial_uncommitted_physical_authority_consumes_activation_identity_on_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recovered_physical_receipt_requires_owner_release_and_durable_proof() {
-    let plane = plane(4);
+    let mut plane = plane(1);
     let child = stage_exit0(&plane);
     let admitted = start(&plane, &spec("crash before terminal publication")).await;
     register_agent_wait(&plane, &admitted).await;
@@ -102,7 +105,6 @@ async fn recovered_physical_receipt_requires_owner_release_and_durable_proof() {
     // The scripted driver's native reap is complete. Reproduce the exact
     // child-owned receipt/lease boundary, parking its writer with an OS lock.
     let (incarnation, lease) = quiescent_child_incarnation(&plane, &admitted);
-    let spawn = &plane.registry.config.spawn;
     let evidence =
         crate::runtime::recovery::RecoveryEvidence::reconstruct(plane.store.as_ref()).unwrap();
     crate::runtime::recovery::RecoveryPlan::classify(&evidence)
@@ -141,6 +143,9 @@ async fn recovered_physical_receipt_requires_owner_release_and_durable_proof() {
     entry.await.unwrap();
     assert!(recovered.state.try_lock().is_ok());
     assert_start_joins_recovery_owner(&recovered);
+    plane.registry = recovered.clone();
+    assert_capacity_occupied(&plane).await;
+    let spawn = &recovered.config.spawn;
     drop(lease);
     drop(
         crate::runtime::subagent::physical_recovery::prove_after_release(
@@ -174,6 +179,19 @@ async fn recovered_physical_receipt_requires_owner_release_and_durable_proof() {
         "inert physical evidence is retained until Session deletion"
     );
     assert_eq!(events(&plane).iter().filter(|event| matches!(event, crate::events::types::RuntimeEvent::SubagentPhysicalSettlementProven { subagent_id, .. } if *subagent_id == admitted.subagent_id)).count(), 1);
+    let child = stage_exit0(&plane);
+    let next = start(&plane, &spec("different agent after proof")).await;
+    assert_ne!(next.child_agent_id, admitted.child_agent_id);
+    child
+        .complete(ChildResultStatus::Succeeded, Some("done"))
+        .await;
+    assert!(
+        recovered
+            .wait_until_settled(&next.subagent_id)
+            .await
+            .unwrap()
+            .is_settled()
+    );
     assert_physical_receipt_retry_is_idempotent(&plane, &admitted);
     let reopened = SubagentRegistry::new(plane.registry.config.clone());
     reopened.restore_agents(plane.store.as_ref()).unwrap();

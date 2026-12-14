@@ -61,7 +61,7 @@ impl SubagentObserver for OwnerObserver {
 #[tokio::test]
 async fn unproven_control_or_cleanup_terminal_blocks_live_and_recovered_agent() {
     for control_failure in [false, true] {
-        let plane = plane(4);
+        let plane = plane(1);
         let observations = Arc::new(OwnerObserver::default());
         plane
             .registry
@@ -69,6 +69,12 @@ async fn unproven_control_or_cleanup_terminal_blocks_live_and_recovered_agent() 
         let mut child = stage_exit0(&plane);
         let accepted = start(&plane, &start_spec("physical proof frontier")).await;
         child.accept_delegate().await;
+        if !control_failure {
+            plane
+                .registry
+                .cancel(&accepted.subagent_id, CancellationReason::UserRequested)
+                .unwrap();
+        }
         plane
             .registry
             .settle_from_driver(
@@ -135,6 +141,11 @@ async fn unproven_control_or_cleanup_terminal_blocks_live_and_recovered_agent() 
             &accepted.subagent_id,
         )
         .await;
+        assert_capacity_occupied(&plane).await;
+        assert_eq!(
+            published_terminal_states(&plane, &accepted.subagent_id),
+            vec![SubagentTerminalState::Failed]
+        );
         let restored = SubagentRegistry::new(plane.registry.config.clone());
         restored.restore_agents(plane.store.as_ref()).unwrap();
         assert_unproven_agent_stops_at_exact_activation(
