@@ -1,4 +1,6 @@
 //! One writer per canonical occurrence. Native futures outlive the VM.
+mod content;
+
 use super::{
     InvocationContext,
     bridge::{Controller, Stop},
@@ -46,7 +48,8 @@ enum Record {
         todos: Vec<crate::tools::todo::TodoEffect>,
         deliveries: Vec<crate::tools::session_files::SessionFileReference>,
     },
-    Ready(RequestId, Reply),
+    Chunk(String),
+    Ready(RequestId, content::Receipt),
     Candidate(Box<ToolExecutionResult>, Option<StoreChanges>),
 }
 
@@ -210,7 +213,7 @@ impl<'a> Replay<'a> {
                 .commit_script_transition(
                     owner,
                     1,
-                    serde_json::to_string(&start).map_err(control)?,
+                    vec![serde_json::to_string(&start).map_err(control)?],
                     None,
                 )
                 .map_err(control)?;
@@ -312,6 +315,7 @@ impl<'a> Replay<'a> {
                 Record::Park(_)
                     | Record::Dispatched(..)
                     | Record::Completed { .. }
+                    | Record::Chunk(_)
                     | Record::Ready(..)
             ) {
                 return Ok(Some(record));
@@ -331,7 +335,7 @@ impl<'a> Replay<'a> {
                 .commit_script_transition(
                     &self.owner,
                     c.revision,
-                    serde_json::to_string(record).map_err(control)?,
+                    vec![serde_json::to_string(record).map_err(control)?],
                     None,
                 )
                 .map_err(control)?;
@@ -341,7 +345,6 @@ impl<'a> Replay<'a> {
                 Record::Dispatched(..) => {
                     crate::runtime::process_death::reach("after:script_dispatch_intent");
                 }
-                Record::Ready(..) => crate::runtime::process_death::reach("after:script_ready"),
                 Record::Delivered { .. } => {
                     crate::runtime::process_death::reach("after:script_delivery");
                 }
@@ -373,14 +376,30 @@ impl<'a> Replay<'a> {
             .map_err(control)?
             .ok_or_else(divergence)?;
         match serde_json::from_str(&body).map_err(control)? {
-            Record::Ready(key, reply) if key == id => Ok(reply),
+            Record::Ready(key, receipt) if key == id => receipt.resolve(seq, |revision| {
+                self.store
+                    .script_transition(&self.owner, revision)
+                    .map_err(control)?
+                    .ok_or_else(divergence)
+            }),
             _ => Err(divergence()),
         }
     }
 
     pub fn ready(&self, id: u32, reply: &Reply) -> Result<(), Stop> {
         let mut c = self.cursor.lock().expect("script cursor");
-        self.observe(&mut c, &Record::Ready(id, reply.clone()))
+        if self.next(&mut c)?.is_some() || !c.pending.contains(&id) {
+            return Err(divergence());
+        }
+        let rows = content::encode(id, reply)?;
+        let count = rows.len() as u64;
+        self.store
+            .commit_script_transition(&self.owner, c.revision, rows, None)
+            .map_err(control)?;
+        c.revision += count;
+        c.position += count;
+        crate::runtime::process_death::reach("after:script_ready");
+        Ok(())
     }
 
     pub fn native(
@@ -597,7 +616,7 @@ impl Controller for Replay<'_> {
             .commit_script_transition(
                 &self.owner,
                 c.revision,
-                serde_json::to_string(&park).map_err(control)?,
+                vec![serde_json::to_string(&park).map_err(control)?],
                 Some(dependencies),
             )
             .map_err(control)?;

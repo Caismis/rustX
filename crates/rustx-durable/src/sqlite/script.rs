@@ -45,7 +45,7 @@ impl ScriptJournal for SqliteConversationStore {
         &self,
         owner: &ToolCallOccurrenceRef,
         expected: u64,
-        transition: String,
+        revisions: Vec<String>,
         park: Option<ParkDependencies>,
     ) -> Result<bool, ConversationStoreError> {
         let key = encode(owner, KIND)?;
@@ -65,10 +65,15 @@ impl ScriptJournal for SqliteConversationStore {
                     }
                 }
             }
-            if expected == 0 {
-                documents::create_document_base(tx, scope, KIND, &key, None, &transition)?;
-            } else {
-                documents::append_document_revision(tx, scope, KIND, &key, &transition)?;
+            if revisions.is_empty() {
+                return Err(storage("empty script transition"));
+            }
+            for (index, transition) in revisions.iter().enumerate() {
+                if expected == 0 && index == 0 {
+                    documents::create_document_base(tx, scope, KIND, &key, None, transition)?;
+                } else {
+                    documents::append_document_revision(tx, scope, KIND, &key, transition)?;
+                }
             }
             Ok(true)
         })
@@ -173,7 +178,7 @@ mod tests {
         };
         assert!(
             store
-                .commit_script_transition(&owner, 0, encode(&admission, KIND).unwrap(), None)
+                .commit_script_transition(&owner, 0, vec![encode(&admission, KIND).unwrap()], None)
                 .unwrap()
         );
         assert!(
@@ -181,7 +186,7 @@ mod tests {
                 .commit_script_transition(
                     &owner,
                     1,
-                    "{}".into(),
+                    vec!["{}".into()],
                     Some(ParkDependencies {
                         attempt,
                         children: vec![child]
@@ -189,17 +194,23 @@ mod tests {
                 )
                 .unwrap()
         );
+        assert!(
+            store
+                .commit_script_transition(&owner, 1, vec!["{}".into(), "broken".into()], None)
+                .is_err()
+        );
+        assert_eq!(store.script_transition(&owner, 2).unwrap(), None);
         let payload = serde_json::json!({"value":"a".repeat(1_500_000),"missing":null}).to_string();
         assert!(
             store
-                .commit_script_transition(&owner, 1, payload.clone(), None)
+                .commit_script_transition(&owner, 1, vec![payload.clone()], None)
                 .unwrap()
         );
         drop(store);
         let store = SqliteConversationStore::open(id, &path).unwrap();
         assert!(
             store
-                .commit_script_transition(&owner, 1, "{}".into(), None)
+                .commit_script_transition(&owner, 1, vec!["{}".into()], None)
                 .is_err()
         );
         assert_eq!(store.script_transition(&owner, 2).unwrap(), Some(payload));
@@ -214,7 +225,7 @@ mod tests {
         assert!(store.script_transition(&owner, 1).unwrap().is_none());
         assert!(
             store
-                .commit_script_transition(&owner, 0, "{}".into(), None)
+                .commit_script_transition(&owner, 0, vec!["{}".into()], None)
                 .is_err()
         );
     }

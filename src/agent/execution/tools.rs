@@ -1530,7 +1530,7 @@ impl AgentExecution<'_> {
             .commit_script_transition(
                 owner,
                 0,
-                serde_json::to_string(&admission).map_err(|e| e.to_string())?,
+                vec![serde_json::to_string(&admission).map_err(|e| e.to_string())?],
                 None,
             )
             .map_err(|e| e.to_string())?;

@@ -33,13 +33,13 @@ pub trait ScriptJournal: Send + Sync {
         revision: u64,
     ) -> Result<Option<String>, ConversationStoreError>;
 
-    /// Append at the expected revision. A false result means a wait settled
+    /// Atomically append all content chunks and their final record at the expected revision. A false result means a wait settled
     /// before the park transaction acquired ownership.
     fn commit_script_transition(
         &self,
         owner: &ToolCallOccurrenceRef,
         expected: u64,
-        transition: String,
+        revisions: Vec<String>,
         park: Option<ParkDependencies>,
     ) -> Result<bool, ConversationStoreError>;
 }

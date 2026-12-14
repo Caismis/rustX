@@ -1361,7 +1361,11 @@ One Assistant block owns a revision stream. Admission binds the invocation,
 principal, approval decision and environment. Start fixes VM inputs and the
 original deadline. Logical call IDs advance on JavaScript issuance. A worker
 message number, output cursor or delivery sequence cannot identify a child.
-Each Ready revision contains the exact worker-visible result. A delivery
+Each Ready revision contains the exact worker-visible result inline or
+references the preceding UTF-8 chunks in the same occurrence. The writer
+commits the chunks and Ready together. Replay reads one chunk at a time,
+checks the byte count and SHA-256 digest before delivery, and materializes
+the worker reply. A delivery
 names that call and commits the sequence and clock before IPC. Reconstruction
 matches the historical frontier and reads the receipt by revision. An
 unresolved dispatch without native wait evidence blocks new execution.
