@@ -66,6 +66,7 @@ async fn one_http_call_preserves_order_and_replays_after_reopen() {
         assert_eq!(snapshots.len(), 1);
         let primary = driver.reconstruct_request(&snapshots[0].identity).unwrap();
         assert_primary(&serde_json::to_string(&primary.messages).unwrap());
+        report_capacity(count, &requests[0]["body"], &primary, &driver.store);
         let database = driver.access.database_path.clone();
         let id = driver.access.node.conversation_id.clone();
         driver.shutdown().await.unwrap();
@@ -90,6 +91,50 @@ async fn one_http_call_preserves_order_and_replays_after_reopen() {
         );
         assert_manifest(&store, &setup.initial_history[..count]);
     }
+}
+
+fn report_capacity(
+    sources: usize,
+    summary: &serde_json::Value,
+    primary: &rustx::model::ModelRequest,
+    store: &SqliteConversationStore,
+) {
+    use rustx::context::tokens::{DefaultTokenEstimator, TokenEstimator, bytes_to_tokens};
+    let bytes = |value: &serde_json::Value| {
+        u64::try_from(serde_json::to_vec(value).unwrap().len()).unwrap()
+    };
+    let messages = summary["messages"].as_array().unwrap();
+    let summary_parts: Vec<_> = messages
+        .iter()
+        .map(|message| {
+            (
+                message["role"].as_str().unwrap(),
+                bytes_to_tokens(bytes(message)),
+            )
+        })
+        .collect();
+    let prompt = bytes(&serde_json::json!(primary.effective_system_prompt));
+    let tools = bytes(&serde_json::json!(primary.tools));
+    let history = primary
+        .messages
+        .visible_bytes(0..primary.messages.len())
+        .unwrap();
+    let estimate = DefaultTokenEstimator.estimate_frozen_request(primary);
+    assert_eq!(estimate, bytes_to_tokens(prompt + tools + history));
+    let checkpoints = store
+        .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 2)
+        .unwrap();
+    let [record] = checkpoints.as_slice() else {
+        panic!("one installed checkpoint")
+    };
+    eprintln!(
+        "sources={sources} summary_wire_message_estimates={summary_parts:?} primary_prompt={} tools={} history={} primary_total={estimate} checkpoint_bytes={} pages={}",
+        bytes_to_tokens(prompt),
+        bytes_to_tokens(tools),
+        bytes_to_tokens(history),
+        record.bytes,
+        record.pages
+    );
 }
 
 fn assert_primary(body: &str) {

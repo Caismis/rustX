@@ -3077,8 +3077,19 @@ async fn repeated_compaction_invokes_the_real_provider_on_both_summary_policies(
             .store
             .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
             .unwrap();
-        let projected = serde_json::to_string(&projections).unwrap();
-        assert!(projected.contains(SUMMARY_ONE_TEXT) && projected.contains(SUMMARY_TWO_TEXT));
+        assert_eq!(projections.len(), 2);
+        for (record, expected) in projections.iter().zip([SUMMARY_ONE_TEXT, SUMMARY_TWO_TEXT]) {
+            let checkpoint = driver
+                .store
+                .projection_checkpoint(&record.activation.checkpoint_id)
+                .unwrap();
+            assert_eq!(checkpoint.fingerprint, record.fingerprint);
+            assert!(
+                serde_json::to_string(checkpoint.candidate.items.first().unwrap())
+                    .unwrap()
+                    .contains(expected)
+            );
+        }
 
         // The wire: five requests, each exactly what the scenario asserts.
         let requests = emulator.requests().await;
