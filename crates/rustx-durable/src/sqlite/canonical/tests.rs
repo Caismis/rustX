@@ -654,6 +654,7 @@ fn lineage_reserves_names_without_copying_control_across_reopen_and_tree_forks()
         ));
     }
     let store = SqliteConversationStore::open(root, &path).unwrap();
+    store.initialize(seed.canonical()).unwrap();
     assert_eq!(store.inherited_addresses().unwrap(), addresses);
     let cut = store.read_lineage_cut(SurfaceRevision::new(1)).unwrap();
     assert_eq!(cut.addresses, addresses);

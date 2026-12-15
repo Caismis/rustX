@@ -321,8 +321,13 @@ impl CanonicalStore for SqliteConversationStore {
             // Runtime reopening supplies canonical bootstrap bodies, not a new
             // Surface. Reconstruct the original immutable seed, never flatten it.
             let history = self.load_surface_history(SurfaceRevision::new(count))?;
-            let batches = super::lineage::inherited_adopted_batches(&*self.lock()?)?;
-            LineageSeed::replayed(messages.to_vec(), history)?.with_adopted_batches(batches)?
+            let connection = self.lock()?;
+            let batches = super::lineage::inherited_adopted_batches(&connection)?;
+            let addresses =
+                super::lineage::inherited_addresses(&connection, &self.conversation_id)?;
+            LineageSeed::replayed(messages.to_vec(), history)?
+                .with_adopted_batches(batches)?
+                .with_addresses(&addresses)
         } else {
             LineageSeed::history(messages.to_vec())
         };
