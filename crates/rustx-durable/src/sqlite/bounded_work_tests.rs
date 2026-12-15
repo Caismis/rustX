@@ -96,6 +96,7 @@ fn select_fixed_seed(store: &SqliteConversationStore) {
     };
     store
         .commit_projection(ProjectionCommitInput {
+            code_mode: None,
             prefix_proof: None,
             grant: CancellationSignal::new()
                 .authorize_compaction_commit(operation_id.clone())

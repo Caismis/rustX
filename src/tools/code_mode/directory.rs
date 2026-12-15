@@ -458,12 +458,22 @@ impl Tool {
     }
 
     fn prepared(registration: ToolRegistration) -> Option<Self> {
-        let definition = &registration.definition;
+        let (namespace, name) = Self::prepared_names(&registration.definition)?;
+        Some(Self::new(
+            namespace,
+            name,
+            Target::Prepared(Box::new(registration)),
+        ))
+    }
+
+    fn prepared_names(
+        definition: &crate::tools::types::ToolDefinition,
+    ) -> Option<(String, String)> {
         if super::is_wrapper(definition) || definition.name == WORKFLOW_OUTPUT_TOOL_NAME {
             return None;
         }
         let local = definition.source_local_name();
-        let (namespace, name) = match &definition.origin {
+        Some(match &definition.origin {
             ToolOrigin::Builtin => (names::group(definition).to_owned(), definition.name.clone()),
             ToolOrigin::Host {
                 namespace: Some(namespace),
@@ -481,12 +491,7 @@ impl Tool {
                 format!("python__{package}"),
                 format!("python__{package}__{local}"),
             ),
-        };
-        Some(Self::new(
-            namespace,
-            name,
-            Target::Prepared(Box::new(registration)),
-        ))
+        })
     }
 
     fn registration(&self) -> &ToolRegistration {

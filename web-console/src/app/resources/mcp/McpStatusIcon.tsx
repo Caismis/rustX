@@ -1,5 +1,5 @@
 import { useTranslation } from '../../../locale/react';
-import type { SourceScope } from '../../../../../protocol/app-server/v91';
+import type { SourceScope } from '../../../../../protocol/app-server/v92';
 import { useCatalogRead, useMcpCatalog, type McpCatalog } from '../../tool-catalog';
 import { CatalogIcon } from '../../../presentation/catalog/CatalogIcon';
 import { Tooltip } from '../../../presentation/primitives/Tooltip';

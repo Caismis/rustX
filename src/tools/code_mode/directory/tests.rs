@@ -460,6 +460,9 @@ async fn collisions_never_dispatch_by_registration_order() {
         Err(error) if error.code == "ambiguous_name"
     ));
     let namespaces = directory([remote("dev-hub", "a"), remote("dev_hub", "b")]);
+    let view = namespaces.guidance(&std::collections::BTreeSet::new());
+    assert_eq!(view.namespaces, std::collections::BTreeMap::new());
+    assert!(view.omitted);
     assert_eq!(
         namespaces
             .discover(
@@ -519,7 +522,7 @@ async fn bm25_prioritizes_coverage_and_exact_names_and_follows_local_schema_refs
 mod lazy;
 
 #[tokio::test]
-async fn direct_and_qualified_declarations_share_output_metadata() {
+async fn only_discovery_includes_output_metadata() {
     let mut prepared = remote("docs", "fetch");
     prepared.definition.output_schema = Some(crate::tools::mcp::CanonicalMcpTool {
         name:"fetch".into(), title:None, icons:vec![], description:"Fetch.".into(),
@@ -532,12 +535,10 @@ async fn direct_and_qualified_declarations_share_output_metadata() {
         "mcp__docs".into(),
         "Use a ledger for reconciliation.".into(),
     );
-    let prompt = dir.guidance(&[&id].into_iter().collect());
-    assert!(
-        prompt.contains("tools.mcp__docs__fetch") && prompt.contains("count: number"),
-        "{prompt}"
-    );
-    assert!(!prompt.contains("tools.mcp__docs__update"));
+    let prompt = dir.guidance(&[&id].into_iter().collect()).render();
+    assert!(prompt.contains("- mcp__docs — Use a ledger for reconciliation."));
+    assert!(!prompt.contains("count: number"));
+    assert!(!prompt.contains("mcp__docs__"));
     let api = ask(
         &dir,
         Discovery::Api,
@@ -575,10 +576,46 @@ async fn direct_and_qualified_declarations_share_output_metadata() {
 #[test]
 fn prompt_is_stable_and_points_to_complete_discovery_on_overflow() {
     let entries =
-        (0..600).map(|i| registration(&format!("query_{i}"), "Look up a record.", json!({})));
+        (0..1000).map(|i| registration(&format!("query_{i}"), "Look up a record.", json!({})));
     let first = directory(entries.clone()).guidance(&std::collections::BTreeSet::new());
     let second = directory(entries.rev()).guidance(&std::collections::BTreeSet::new());
     assert_eq!(first, second);
+    let first = first.render();
     assert!(first.len() <= 8192);
     assert!(first.contains("omitted") && first.contains("return await api()"));
+}
+
+#[test]
+fn directory_is_independent_of_member_count_and_schemas() {
+    let mut baseline = None;
+    for count in [1, 10, 100, 1_000] {
+        let mut dir = directory((0..count).map(|i| {
+            let mut tool = remote("my-docs", &format!("query_{i}"));
+            tool.definition.output_schema = Some(json!({"type":"object","properties":{"nested":{"type":"array","items":{"type":"string","description":"large".repeat(count)}}}}).into());
+            tool
+        }));
+        dir.instructions.insert(
+            "mcp__my-docs".into(),
+            format!(" Search\n\t documents   {}", "文".repeat(300)).into(),
+        );
+        let view = dir.guidance(&std::collections::BTreeSet::new());
+        assert_eq!(view.namespaces.len(), 1);
+        let summary = &view.namespaces["mcp__my_docs"];
+        assert!(summary.starts_with("Search documents 文"));
+        assert!(summary.len() <= 256 && summary.ends_with('…'));
+        assert_eq!(&view, baseline.get_or_insert(view.clone()));
+    }
+}
+
+#[test]
+fn directory_omits_direct_ungrouped_names() {
+    let direct = registration("read", "Read", json!({}));
+    let id = direct.definition.id.clone();
+    let dir = directory([direct, registration("format-report", "Report", json!({}))]);
+    let view = dir.guidance(&[&id].into_iter().collect());
+    assert!(
+        view.render()
+            .ends_with("Other script tools\n- format_report")
+    );
+    assert_eq!(view.tools.len(), 1);
 }

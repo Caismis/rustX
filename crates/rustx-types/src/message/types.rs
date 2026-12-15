@@ -443,6 +443,8 @@ pub enum AgentStatusModuleId {
     Background,
     /// The conversation-owned Todo module.
     Todo,
+    /// Visible Code Mode directory changes.
+    CodeMode,
 }
 
 impl AgentStatusModuleId {
@@ -453,6 +455,7 @@ impl AgentStatusModuleId {
             Self::Time => "time",
             Self::Background => "background",
             Self::Todo => "todo",
+            Self::CodeMode => "code_mode",
         }
     }
 }

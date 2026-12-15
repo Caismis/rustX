@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { CheckpointReadCut, TraceInspectionCompactionCall, TraceInspectionCompactionCalls, RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v91';
+import type { CheckpointReadCut, TraceInspectionCompactionCall, TraceInspectionCompactionCalls, RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v92';
 import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
 import { compactionCallsPage, compactionPageOffset, compactionRequestsPage, type CompactionPhysicalRequest } from '../../client/compaction-inspection';
 import { runWithCutRecovery } from '../../client/trace-content';

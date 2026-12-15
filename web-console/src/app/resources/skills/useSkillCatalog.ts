@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import type {SkillDescriptor,SourceScope,SourceSettings,SourceTarget,WorkspaceCatalogAuthority} from '../../../../../protocol/app-server/v91';
+import type {SkillDescriptor,SourceScope,SourceSettings,SourceTarget,WorkspaceCatalogAuthority} from '../../../../../protocol/app-server/v92';
 import type {AppServerClient} from '../../../client/app-server';
 import {RpcFailure} from '../../../client/errors';
 

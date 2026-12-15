@@ -1,7 +1,7 @@
 import { statusIdentity } from '../../../protocol/app-server/projection';
 import { jobStateLabel } from './status-labels';
 import type { Translate } from '../locale/translation';
-import type { AgentStatusView, RuntimeClientStatusSection } from '../../../protocol/app-server/v91';
+import type { AgentStatusView, RuntimeClientStatusSection } from '../../../protocol/app-server/v92';
 
 /** Agent Status is historical, request-scoped model context. Nothing here is a
  * current-state authority: current Todo is `snapshot.todos`, current Goal is
@@ -143,7 +143,7 @@ function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatu
     if (hidden > 0) values.push(tx('agent:copy.and-value-more', { p0: hidden }));
     return { kind: 'background_executions', compact: tx('agent:status.background', { n: total }), label: tx('agent:agent-status.background'), values };
   }
-  if (!section.active_count) return undefined;
+  if (section.type !== 'todo' || !section.active_count) return undefined;
   const values: string[] = [];
   if (section.current) values.push(clip(section.current.content, DETAIL_LIMIT));
   // Counts restate the runtime's committed totals; they are never recomputed from

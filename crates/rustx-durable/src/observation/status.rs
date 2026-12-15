@@ -2,7 +2,7 @@
 //! its native source (request commit or status observation).
 use super::transcript::RuntimeClientTranscriptCursor;
 use rustx_types::context::contribution::ContributionOpportunities;
-use rustx_types::context::status::AgentStatus;
+use rustx_types::context::status::{AgentStatus, CodeModeChange};
 use rustx_types::durable::canonical::TranscriptCursor;
 
 use chrono::{DateTime, Utc};
@@ -87,6 +87,8 @@ pub enum RuntimeClientStatusSection {
         /// Active executions omitted by the module-local bound.
         omitted_count: usize,
     },
+    /// The exact directory changes communicated to the model.
+    CodeMode { changes: Vec<CodeModeChange> },
     /// The bounded conversation-owned Todo reminder.
     Todo {
         /// The first committed in-progress task, when any.
@@ -229,6 +231,9 @@ pub fn prepared_status(
                     )
                     .collect(),
                 omitted_count: *omitted_count,
+            },
+            AgentStatusSectionData::CodeMode { changes } => RuntimeClientStatusSection::CodeMode {
+                changes: changes.clone(),
             },
             AgentStatusSectionData::Todo { presentation } => RuntimeClientStatusSection::Todo {
                 current: presentation.current.clone(),

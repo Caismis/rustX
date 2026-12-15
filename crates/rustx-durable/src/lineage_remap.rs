@@ -127,6 +127,36 @@ fn remap_raw_tool_arguments(
         .collect()
 }
 
+pub(crate) fn reset_directory(message: &MessageBlock) -> Option<MessageBlock> {
+    use rustx_types::message::types::{
+        AgentStatusModuleId, ContextKind, InboundKind, UserContentBlock,
+    };
+    let MessageBlock::User(user) = message else {
+        return None;
+    };
+    let InboundKind::Context(ContextKind::AgentStatus(metadata)) = &user.kind else {
+        return None;
+    };
+    if !metadata.contains(AgentStatusModuleId::CodeMode) {
+        return None;
+    }
+    let mut user = user.clone();
+    let mut metadata = metadata.clone();
+    let kind = if rustx_types::context::status::strip_code_mode(&mut user.content, &mut metadata) {
+        ContextKind::AgentStatus(metadata)
+    } else {
+        // A retained occurrence owns a position in checkpoint and tool-call coordinates.
+        user.content = vec![UserContentBlock::Text(
+            rustx_types::message::content::TextBlock {
+                text: "Previous tool directory update superseded.".into(),
+            },
+        )];
+        ContextKind::NativeEnvironment
+    };
+    user.kind = InboundKind::Context(kind);
+    Some(MessageBlock::User(user))
+}
+
 fn remap_message(
     message: &MessageBlock,
     message_ids: &BTreeMap<MessageId, MessageId>,
@@ -140,7 +170,8 @@ fn remap_message(
             })
     };
 
-    match message {
+    let reset = reset_directory(message);
+    match reset.as_ref().unwrap_or(message) {
         MessageBlock::User(user) => Ok(MessageBlock::User(UserMessageBlock {
             id: message_id(&user.id)?,
             content: user.content.clone(),

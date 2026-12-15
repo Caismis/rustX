@@ -1,5 +1,5 @@
 import { displayText, message, type Message, type Translate } from '../locale/translation';
-import type { QuestionSpecification, QuestionnaireAnswerEntry, QuestionnaireSubmission } from '../../../protocol/app-server/v91';
+import type { QuestionSpecification, QuestionnaireAnswerEntry, QuestionnaireSubmission } from '../../../protocol/app-server/v92';
 import { readScalarAnswer, type ScalarAnswerRejection } from '../../../protocol/app-server/number';
 import { exceededAnswerLimit } from '../../../protocol/app-server/questionnaire';
 export class QuestionnaireValidationError extends Error {

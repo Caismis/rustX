@@ -1,96 +1,120 @@
-//! The Attempt prompt is computed from the admitted snapshot alone. A later
-//! lazy binding belongs to that invocation's Directory and cannot rewrite it.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use super::{Directory, Tool, identifier, names, pending_grants, signatures, source_namespace};
+use rustx_types::context::code_mode::CodeModeDirectory;
+
+use super::{
+    Directory, Tool, identifier, names, pending_grants, source_namespace, source_server_id,
+};
 use crate::capabilities::CapabilitySnapshot;
 use crate::runtime::identity::ToolId;
+use crate::tools::types::ToolDefinition;
 
-const INTRO: &str = "Code Mode\nStart with return await api() for the overview. Combine related lookups with return await api('name', {query:'task', namespace:'source'}). Only named or scoped discovery connects a pending source. Unscoped searchTools(query) and ALL_TOOLS cover resolved tools only. Emit results with return, text or image. Inspect returned business errors, including MCP isError, content and structuredContent. Text blocks remain text.";
-const LIMIT: usize = 8192;
-const MORE: &str = "\nMore tools or details omitted. Use return await api() and ask for a namespace or tool by name.";
+const PENDING: &str = "Pending connection";
 
 impl Directory {
-    pub(crate) fn model_guidance(snapshot: &CapabilitySnapshot) -> String {
+    pub(crate) fn model_directory(snapshot: &CapabilitySnapshot) -> CodeModeDirectory {
         let direct = snapshot
             .tool_registry()
             .definition_refs()
             .map(|tool| &tool.id)
             .collect();
-        let tools = snapshot
-            .script_registrations()
-            .filter_map(Tool::prepared)
-            .collect::<Vec<_>>();
-        let pending = pending_grants(snapshot).map(|(id, ..)| source_namespace(&id));
-        guidance(&tools, pending, &direct)
+        guidance(
+            snapshot.script_definitions(),
+            pending_grants(snapshot).map(|(id, ..)| source_namespace(&id)),
+            &direct,
+            |_, definition| {
+                let source = definition.origin.source()?;
+                snapshot
+                    .hook_mcp_binding(&source_server_id(&source))?
+                    .instructions
+            },
+        )
     }
 
     #[cfg(test)]
-    pub(super) fn guidance(&self, direct: &BTreeSet<&ToolId>) -> String {
+    pub(super) fn guidance(&self, direct: &BTreeSet<&ToolId>) -> CodeModeDirectory {
         guidance(
-            &self.prepared,
+            self.prepared
+                .iter()
+                .map(|tool| &tool.registration().definition),
             self.sources.iter().map(|source| source.namespace.clone()),
             direct,
+            |namespace, _| self.instructions.get(namespace).cloned(),
         )
     }
 }
 
-fn guidance(
-    prepared: &[Tool],
+fn guidance<'a>(
+    definitions: impl Iterator<Item = &'a ToolDefinition>,
     pending: impl Iterator<Item = String>,
     direct: &BTreeSet<&ToolId>,
-) -> String {
+    instructions: impl Fn(&str, &ToolDefinition) -> Option<Arc<str>>,
+) -> CodeModeDirectory {
+    let mut directory = CodeModeDirectory::default();
     let mut groups = BTreeMap::new();
-    let mut outputs = BTreeMap::new();
-    for tool in prepared {
-        let definition = &tool.registration().definition;
-        let visible = direct.contains(&definition.id);
-        if !tool.namespace.is_empty() {
-            let group = identifier(&tool.namespace);
-            let description =
-                names::group_description(&tool.namespace).unwrap_or("Resolved namespace.");
-            groups.insert(
-                group.clone(),
-                format!("{description} Inspect this group in codemode with api('{group}')."),
-            );
-        } else if !visible {
-            groups.insert(tool.id.clone(), format!("Script tool: {}", tool.id));
+    let mut ambiguous_tools = BTreeSet::new();
+    for definition in definitions {
+        let Some((namespace, name)) = Tool::prepared_names(definition) else {
+            continue;
+        };
+        if namespace.is_empty() {
+            let id = identifier(&name);
+            if direct.contains(&definition.id) || !directory.tools.insert(id.clone()) {
+                ambiguous_tools.insert(id);
+            }
+        } else {
+            groups.entry(namespace).or_insert_with_key(|namespace| {
+                names::group_description(namespace)
+                    .map(str::to_owned)
+                    .or_else(|| instructions(namespace, definition).and_then(|text| summary(&text)))
+                    .unwrap_or_else(|| "Resolved namespace".into())
+            });
         }
-        if visible {
-            outputs.insert(&tool.id, definition.output_schema.as_deref());
-        }
+    }
+    for id in ambiguous_tools {
+        directory.omitted |= directory.tools.remove(&id);
     }
     for namespace in pending {
-        let name = identifier(&namespace);
-        groups.insert(
-            name.clone(),
-            format!("Pending namespace: {name}. Use api('{name}') to connect."),
-        );
+        groups.insert(namespace, PENDING.into());
     }
-    let mut result = INTRO.to_owned();
-    let mut omitted = false;
-    let mut append = |line: &str| {
-        if result.len() + line.len() + 1 + MORE.len() <= LIMIT {
-            result.push('\n');
-            result.push_str(line);
-        } else {
-            omitted = true;
+    let mut ambiguous = BTreeSet::new();
+    for (namespace, summary) in groups {
+        let id = identifier(&namespace);
+        if directory.namespaces.insert(id.clone(), summary).is_some() {
+            ambiguous.insert(id);
         }
-    };
-    for group in groups.values() {
-        append(group);
     }
-    for (name, schema) in outputs {
-        let hint = signatures::output_hint(schema);
-        let hint = if hint.len() > 512 {
-            "… (use api for details)"
-        } else {
-            &hint
+    for id in ambiguous {
+        directory.namespaces.remove(&id);
+        directory.omitted = true;
+    }
+    directory.bounded()
+}
+
+fn summary(text: &str) -> Option<String> {
+    let mut result = String::new();
+    let mut space = false;
+    for c in text.chars() {
+        if c.is_whitespace() || c.is_control() {
+            space = !result.is_empty();
+            continue;
+        }
+        let c = match c {
+            '<' => '‹',
+            '>' => '›',
+            _ => c,
         };
-        append(&format!("tools.{name} → {hint}"));
+        if result.len() + usize::from(space) + c.len_utf8() > 256 {
+            result.truncate(result.floor_char_boundary(253));
+            result.push('…');
+            break;
+        }
+        if space {
+            result.push(' ');
+            space = false;
+        }
+        result.push(c);
     }
-    if omitted {
-        result.push_str(MORE);
-    }
-    result
+    (!result.is_empty() && result != PENDING).then_some(result)
 }

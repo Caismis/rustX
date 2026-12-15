@@ -65,6 +65,7 @@ pub struct CompactionRestartEvidence {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectionCommitInput {
+    pub code_mode: Option<rustx_types::context::code_mode::CodeModeDirectory>,
     pub grant: rustx_types::runtime::cancellation::CompactionCommitGrant,
     pub operation_id: CompactionOperationId,
     pub candidate: CheckpointCandidate,
@@ -136,6 +137,30 @@ impl ProjectionCheckpoint {
 }
 
 impl HistoricalModelInput {
+    pub(crate) fn reset_directory(&self, index: usize, item: &mut Cow<'_, CheckpointItem>) {
+        use rustx_types::model::projected::{
+            DerivedModelMessage, ProjectedMessage, SemanticTransformation,
+        };
+        let CheckpointMessage::Original(source) = &item.message else {
+            return;
+        };
+        let Some(reset) = self
+            .messages
+            .get(index)
+            .and_then(|message| message.as_canonical())
+            .and_then(crate::lineage_remap::reset_directory)
+        else {
+            return;
+        };
+        let derived = DerivedModelMessage {
+            message: ProjectedMessage::from(&reset),
+            sources: [source.clone()].into(),
+            checkpoint_sources: [].into(),
+            transformations: vec![SemanticTransformation::CodeModeReset],
+        };
+        item.to_mut().message = CheckpointMessage::Derived(Box::new(derived));
+    }
+
     /// # Errors
     /// Rejects request-only content in historical input.
     pub fn retained_items(
@@ -165,11 +190,13 @@ impl HistoricalModelInput {
                     .and_then(|e| e.coordinates.get(&index))
                     .cloned()
                     .unwrap_or_default();
-                Ok(CheckpointItem {
+                let mut item = Cow::Owned(CheckpointItem {
                     message,
                     call_sources,
                     result_call,
-                })
+                });
+                self.reset_directory(index, &mut item);
+                Ok(item.into_owned())
             })
     }
 

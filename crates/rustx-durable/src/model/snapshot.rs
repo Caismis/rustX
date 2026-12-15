@@ -28,9 +28,18 @@ pub use rustx_types::model::snapshot::ModelRequestOwner;
 
 pub use rustx_types::context::contribution::ContributionStart;
 
+/// Directory at the leading prompt and after committed Agent Status updates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeModeState {
+    pub initial: rustx_types::context::code_mode::CodeModeDirectory,
+    pub communicated: rustx_types::context::code_mode::CodeModeDirectory,
+}
+
 /// A provider-independent frozen request boundary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_mode: Option<CodeModeState>,
     /// Native execution mode frozen at this committed request start. Together
     /// with `history_cut.activation` this reconstructs sparse reminder consumption.
     pub permission_mode: rustx_types::runtime::types::ApprovalMode,
@@ -288,6 +297,7 @@ impl RequestSnapshot {
         let provisional_message_id = identity.provisional_message_id();
         Self {
             permission_mode,
+            code_mode: None,
             permission_task_message: None,
             response_schema: input.response_schema,
             tool_associations: Vec::new().into(),

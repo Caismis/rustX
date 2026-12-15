@@ -324,6 +324,7 @@ pub(super) async fn headless_runtime(
 }
 
 pub(super) struct HeadlessRuntimeOptions {
+    pub(super) script_builtins: Vec<String>,
     pub(super) execution_scope:
         Option<crate::local_runtime::session_runtime_manager::SessionExecutionScope>,
     pub(super) approval_mode: ApprovalMode,
@@ -351,6 +352,7 @@ pub(super) struct HeadlessRuntimeOptions {
 impl Default for HeadlessRuntimeOptions {
     fn default() -> Self {
         Self {
+            script_builtins: Vec::new(),
             execution_scope: None,
             approval_mode: ApprovalMode::FullAccess,
             skill_discovery: crate::skills::SkillDiscoveryConfig::default(),
@@ -417,8 +419,14 @@ pub(super) async fn headless_runtime_with_options(
     )
     .expect("tool runtime");
     let base_tool_registry = base_tool_registry.unwrap_or_default();
-    let selected_builtin =
+    let mut selected_builtin =
         crate::scripted_suites::common::fixture_tool_selection(&base_tool_registry).builtin;
+    for name in options.script_builtins {
+        selected_builtin.insert(
+            name,
+            crate::capabilities::selection::SourceExposure::CodeMode,
+        );
+    }
     let source_selection: std::collections::BTreeMap<_, _> = base_tool_registry
         .definitions()
         .into_iter()

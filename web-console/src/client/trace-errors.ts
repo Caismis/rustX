@@ -1,4 +1,4 @@
-import type { ErrorData } from '../../../protocol/app-server/v91';
+import type { ErrorData } from '../../../protocol/app-server/v92';
 import type { Translate } from '../locale/translation';
 import {
   ConnectionClosedError,

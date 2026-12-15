@@ -28,7 +28,9 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use chrono_tz::Tz;
+use rustx_types::context::{code_mode::CodeModeDirectory, status::CodeModeChange};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::conversation::ConversationSurfaceSnapshot;
 use crate::durable::{ContributionEmissionLookup, ContributionEmissionRecord};
@@ -196,6 +198,7 @@ const fn status_module_section_id(id: AgentStatusModuleId) -> &'static str {
         AgentStatusModuleId::Time => AgentStatusSectionId::TEMPORAL,
         AgentStatusModuleId::Background => AgentStatusSectionId::BACKGROUND_EXECUTION,
         AgentStatusModuleId::Todo => AgentStatusSectionId::TODO,
+        AgentStatusModuleId::CodeMode => AgentStatusSectionId::CODE_MODE,
     }
 }
 
@@ -295,7 +298,7 @@ pub struct AgentStatusSurfaceView {
     revision: crate::conversation::SurfaceRevision,
     compaction_generation: u64,
     selection: crate::conversation::selection::CanonicalSelection,
-    latest_by_module: [Option<VisibleAgentStatus>; 3],
+    latest_by_module: [Option<VisibleAgentStatus>; 4],
 }
 
 /// The latest visible Agent Status generation containing one module.
@@ -321,6 +324,7 @@ impl AgentStatusSurfaceView {
             AgentStatusModuleId::Time,
             AgentStatusModuleId::Background,
             AgentStatusModuleId::Todo,
+            AgentStatusModuleId::CodeMode,
         ]
         .map(|module| {
             snapshot
@@ -433,6 +437,7 @@ const fn module_index(module: AgentStatusModuleId) -> usize {
         AgentStatusModuleId::Time => 0,
         AgentStatusModuleId::Background => 1,
         AgentStatusModuleId::Todo => 2,
+        AgentStatusModuleId::CodeMode => 3,
     }
 }
 
@@ -525,6 +530,80 @@ impl AgentStatusSectionProducer for TodoStatusModule {
         let snapshot = Self::capture(frozen)?;
         Ok(Box::new(move || Self::evaluate(&snapshot)))
     }
+}
+
+struct CodeModeStatusModule;
+
+impl AgentStatusSectionProducer for CodeModeStatusModule {
+    fn id(&self) -> AgentStatusModuleId {
+        AgentStatusModuleId::CodeMode
+    }
+    fn enabled(&self) -> bool {
+        true
+    }
+    fn interested_in(&self, opportunities: &ContributionOpportunities) -> bool {
+        !opportunities.is_empty()
+    }
+    fn capture(
+        &self,
+        frozen: &AgentStatusEvaluationSnapshot<'_>,
+    ) -> Result<CapturedStatusSection, ModuleFailurePhase> {
+        let changes = frozen
+            .code_mode
+            .map(|(previous, current)| directory_changes(previous, current));
+        Ok(Box::new(move || {
+            changes
+                .filter(|changes| !changes.is_empty())
+                .map(AgentStatusPayload::CodeMode)
+        }))
+    }
+}
+
+fn directory_changes(
+    previous: &CodeModeDirectory,
+    current: &CodeModeDirectory,
+) -> Vec<CodeModeChange> {
+    let mut changes = Vec::new();
+    // Evict stale entries first so a changing catalog cannot keep adding
+    // entries faster than it removes them across partial batches.
+    for name in previous.namespaces.keys() {
+        if !current.namespaces.contains_key(name) {
+            changes.push(CodeModeChange::RemovedNamespace { name: name.clone() });
+        }
+    }
+    changes.extend(
+        previous
+            .tools
+            .difference(&current.tools)
+            .cloned()
+            .map(|name| CodeModeChange::RemovedTool { name }),
+    );
+    for (name, summary) in &current.namespaces {
+        match previous.namespaces.get(name) {
+            None => changes.push(CodeModeChange::AddedNamespace {
+                name: name.clone(),
+                summary: summary.clone(),
+            }),
+            Some(old) if old != summary => changes.push(CodeModeChange::UpdatedNamespace {
+                name: name.clone(),
+                summary: summary.clone(),
+            }),
+            Some(_) => {}
+        }
+    }
+    changes.extend(
+        current
+            .tools
+            .difference(&previous.tools)
+            .cloned()
+            .map(|name| CodeModeChange::AddedTool { name }),
+    );
+    if previous.omitted != current.omitted {
+        changes.push(CodeModeChange::Omitted {
+            omitted: current.omitted,
+        });
+    }
+    changes
 }
 
 /// The code-owned Time module.
@@ -718,11 +797,13 @@ struct AgentStatusEvaluationSnapshot<'a> {
     /// extension owner, or `None` when this composition has no Todo
     /// extension (Issue #259).
     todo: Option<TodoStatusPresentation>,
+    code_mode: Option<(&'a CodeModeDirectory, &'a CodeModeDirectory)>,
     emission_lookup: &'a dyn ContributionEmissionLookup,
 }
 
 #[derive(Debug, Clone)]
 enum AgentStatusPayload {
+    CodeMode(Vec<CodeModeChange>),
     Temporal {
         current_time: DateTime<Utc>,
         timezone: Option<Tz>,
@@ -770,7 +851,10 @@ impl core::fmt::Debug for AgentStatusEngine {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("AgentStatusEngine")
             .field("config", &self.config)
-            .field("semantic_order", &["time", "background", "todo"])
+            .field(
+                "semantic_order",
+                &["time", "background", "todo", "code_mode"],
+            )
             .field("quarantined", &self.quarantined)
             .finish_non_exhaustive()
     }
@@ -796,6 +880,7 @@ impl AgentStatusEngine {
                     config: config.background.clone(),
                 }),
                 Arc::new(TodoStatusModule),
+                Arc::new(CodeModeStatusModule),
             ],
             config,
             quarantined: HashSet::new(),
@@ -845,8 +930,8 @@ impl AgentStatusEngine {
     }
 
     /// Captures, evaluates, validates, and bounds one Agent Status generation.
-    /// Sections are traversed in typed identity order: Time, Background, then
-    /// Todo. The caller supplies the one immutable Pre-Status
+    /// Sections are traversed in typed identity order: Time, Background, Todo,
+    /// then Code Mode. The caller supplies the one immutable Pre-Status
     /// Surface view and — when this composition includes the Todo extension —
     /// the bounded Todo presentation the Todo owner already derived. Every
     /// module sees one finite opportunity set, even when both members are
@@ -885,6 +970,7 @@ impl AgentStatusEngine {
             surface,
             background.active_snapshot(),
             todo,
+            None,
             emission_lookup,
         )
         .expect("valid test contribution preparation")
@@ -896,6 +982,7 @@ impl AgentStatusEngine {
         surface: &AgentStatusSurfaceView,
         background: Vec<BackgroundExecutionSnapshot>,
         todo: Option<TodoStatusPresentation>,
+        code_mode: Option<(&CodeModeDirectory, &CodeModeDirectory)>,
         emission_lookup: &dyn ContributionEmissionLookup,
     ) -> Result<Option<PreparedAgentStatus>, super::ContextAssemblyError> {
         if opportunities.is_empty() {
@@ -907,6 +994,7 @@ impl AgentStatusEngine {
             active_background: Arc::from(background.into_boxed_slice()),
             // Already derived, by the Todo owner, before reaching here.
             todo,
+            code_mode,
             emission_lookup,
         };
         #[cfg(test)]
@@ -1040,6 +1128,10 @@ impl super::ContextContributor for StatusContextContributor {
                     &surface,
                     (self.background)(),
                     (self.todo)(),
+                    input
+                        .code_mode
+                        .as_ref()
+                        .map(|(previous, current)| (previous, current)),
                     self.reminders.as_ref(),
                 )?;
             Ok(prepared
@@ -1141,18 +1233,60 @@ fn validate_payload(
                 emission: Some(emission),
             }))
         }
+        (AgentStatusModuleId::CodeMode, AgentStatusPayload::CodeMode(changes))
+            if !changes.is_empty() =>
+        {
+            Ok(Some(AgentStatusContribution {
+                section: AgentStatusSection {
+                    id: AgentStatusSectionId::new(AgentStatusSectionId::CODE_MODE),
+                    data: AgentStatusSectionData::CodeMode { changes },
+                },
+                emission: None,
+            }))
+        }
         _ => Err(ModuleFailurePhase::PayloadValidation),
     }
 }
 
-/// no rendered wrapper or UTF-8 string is ever byte-sliced.
+fn fit_code_mode(
+    accepted: &[AgentStatusSection],
+    changes: &mut Vec<CodeModeChange>,
+) -> Option<ContributionEmission> {
+    let mut available = GLOBAL_AGENT_STATUS_BYTE_CAP
+        .saturating_sub(render_sections(accepted).len())
+        .saturating_sub(if accepted.is_empty() { 0 } else { 2 })
+        .saturating_sub(rustx_types::context::status::CODE_MODE_HEADING.len());
+    let mut digest = Sha256::new();
+    let mut admitted = 0;
+    for change in changes.iter() {
+        let line = format!("\n{change}");
+        if line.len() > available {
+            break;
+        }
+        available -= line.len();
+        digest.update(line);
+        admitted += 1;
+    }
+    changes.truncate(admitted);
+    (!changes.is_empty()).then(|| ContributionEmission {
+        key: AgentStatusSectionId::CODE_MODE.to_owned(),
+        fingerprint: format!("{:x}", digest.finalize()),
+    })
+}
+
 fn admit_sections(
     sections: Vec<AgentStatusContribution>,
     generated_at: DateTime<Utc>,
 ) -> (AgentStatus, Vec<ContributionEmission>) {
     let mut accepted = Vec::new();
     let mut emissions = Vec::new();
-    for contribution in sections {
+    for mut contribution in sections {
+        if let AgentStatusSectionData::CodeMode { changes } = &mut contribution.section.data {
+            contribution.emission = fit_code_mode(&accepted, changes);
+            if changes.is_empty() {
+                continue;
+            }
+        }
         let mut candidate = accepted.clone();
         candidate.push(contribution.section.clone());
         if render_sections(&candidate).len() <= GLOBAL_AGENT_STATUS_BYTE_CAP {
@@ -1179,11 +1313,6 @@ struct AgentStatusContribution {
     emission: Option<ContributionEmission>,
 }
 
-/// Applies the global defensive byte cap.
-///
-/// Admission is whole-section and semantic-order based. Every candidate is
-/// rendered from scratch, so separators are accounted for using the retained
-/// set. If a section is too large, later sections still get a chance to fit;
 #[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct AgentStatusTestSeam {
@@ -1221,9 +1350,11 @@ struct AgentStatusTestState {
     capture_time: std::sync::atomic::AtomicUsize,
     capture_background: std::sync::atomic::AtomicUsize,
     capture_todo: std::sync::atomic::AtomicUsize,
+    capture_code_mode: std::sync::atomic::AtomicUsize,
     evaluate_time: std::sync::atomic::AtomicUsize,
     evaluate_background: std::sync::atomic::AtomicUsize,
     evaluate_todo: std::sync::atomic::AtomicUsize,
+    evaluate_code_mode: std::sync::atomic::AtomicUsize,
     capture_failure: std::sync::Mutex<Option<AgentStatusModuleId>>,
     evaluate_failure: std::sync::Mutex<Option<AgentStatusModuleId>>,
     payload_mismatch: std::sync::Mutex<Option<AgentStatusModuleId>>,
@@ -1239,9 +1370,11 @@ impl AgentStatusTestSeam {
                 capture_time: std::sync::atomic::AtomicUsize::new(0),
                 capture_background: std::sync::atomic::AtomicUsize::new(0),
                 capture_todo: std::sync::atomic::AtomicUsize::new(0),
+                capture_code_mode: std::sync::atomic::AtomicUsize::new(0),
                 evaluate_time: std::sync::atomic::AtomicUsize::new(0),
                 evaluate_background: std::sync::atomic::AtomicUsize::new(0),
                 evaluate_todo: std::sync::atomic::AtomicUsize::new(0),
+                evaluate_code_mode: std::sync::atomic::AtomicUsize::new(0),
                 capture_failure: std::sync::Mutex::new(None),
                 evaluate_failure: std::sync::Mutex::new(None),
                 payload_mismatch: std::sync::Mutex::new(None),
@@ -1292,6 +1425,7 @@ impl AgentStatusTestSeam {
             AgentStatusModuleId::Time => self.state.capture_time.load(Ordering::SeqCst),
             AgentStatusModuleId::Background => self.state.capture_background.load(Ordering::SeqCst),
             AgentStatusModuleId::Todo => self.state.capture_todo.load(Ordering::SeqCst),
+            AgentStatusModuleId::CodeMode => self.state.capture_code_mode.load(Ordering::SeqCst),
         }
     }
 
@@ -1304,6 +1438,7 @@ impl AgentStatusTestSeam {
                 self.state.evaluate_background.load(Ordering::SeqCst)
             }
             AgentStatusModuleId::Todo => self.state.evaluate_todo.load(Ordering::SeqCst),
+            AgentStatusModuleId::CodeMode => self.state.evaluate_code_mode.load(Ordering::SeqCst),
         }
     }
 
@@ -1318,6 +1453,9 @@ impl AgentStatusTestSeam {
             }
             AgentStatusModuleId::Todo => {
                 self.state.capture_todo.fetch_add(1, Ordering::SeqCst);
+            }
+            AgentStatusModuleId::CodeMode => {
+                self.state.capture_code_mode.fetch_add(1, Ordering::SeqCst);
             }
         }
     }
@@ -1335,6 +1473,9 @@ impl AgentStatusTestSeam {
             }
             AgentStatusModuleId::Todo => {
                 self.state.evaluate_todo.fetch_add(1, Ordering::SeqCst);
+            }
+            AgentStatusModuleId::CodeMode => {
+                self.state.evaluate_code_mode.fetch_add(1, Ordering::SeqCst);
             }
         }
     }
@@ -1418,6 +1559,116 @@ mod tests {
             }),
             post_tool_batch: None,
         }
+    }
+
+    #[test]
+    fn code_mode_delivers_net_changes_at_each_eligible_opportunity() {
+        let mut previous = CodeModeDirectory {
+            namespaces: [
+                ("docs".into(), "Pending connection".into()),
+                ("old".into(), "Old".into()),
+            ]
+            .into(),
+            tools: ["before".into()].into(),
+            omitted: false,
+        };
+        let current = CodeModeDirectory {
+            namespaces: [
+                ("docs".into(), "Search".into()),
+                ("jobs".into(), "Run".into()),
+            ]
+            .into(),
+            tools: ["after".into()].into(),
+            omitted: true,
+        };
+        let mut engine = engine(AgentStatusConfig::default());
+        let mut prepare = |opportunities: &ContributionOpportunities,
+                           previous: &CodeModeDirectory| {
+            engine
+                .prepare_captured(
+                    opportunities,
+                    &empty_surface(),
+                    vec![],
+                    None,
+                    Some((previous, &current)),
+                    &EmptyEmissionLookup,
+                )
+                .unwrap()
+        };
+        assert!(prepare(&ContributionOpportunities::default(), &previous).is_none());
+        let fresh = prepare(&opportunity(), &previous).unwrap();
+        let retry = prepare(&post_tool_opportunity(), &previous).unwrap();
+        assert_eq!(fresh.emissions, retry.emissions);
+        assert_eq!(retry.emissions.len(), 1);
+        assert_eq!(retry.emissions[0].key, "code_mode");
+        let rendered = render_agent_status(&retry.status);
+        assert_eq!(
+            rendered,
+            "<system-reminder>\nCode Mode\n- Removed namespace old\n- Removed script tool before\n- Updated namespace docs — Search\n- Added namespace jobs — Run\n- Added script tool after\n- Directory shortened. Use api() for the current view.\n</system-reminder>"
+        );
+        retry.status.apply_code_mode(&mut previous);
+        assert_eq!(previous, current);
+        assert!(prepare(&post_tool_opportunity(), &previous).is_none());
+
+        let mut mixed = fresh.status;
+        let mut metadata = mixed.generation_metadata();
+        let mut content = vec![UserContentBlock::Text(TextBlock {
+            text: render_agent_status(&mixed),
+        })];
+        assert!(rustx_types::context::status::strip_code_mode(
+            &mut content,
+            &mut metadata
+        ));
+        mixed.strip_code_mode();
+        assert_eq!(metadata, mixed.generation_metadata());
+        assert_eq!(
+            content,
+            vec![UserContentBlock::Text(TextBlock {
+                text: render_agent_status(&mixed)
+            })]
+        );
+        assert!(!rustx_types::context::status::strip_code_mode(
+            &mut [UserContentBlock::Text(TextBlock { text: rendered })],
+            &mut retry.status.generation_metadata()
+        ));
+    }
+
+    #[test]
+    fn code_mode_recomputes_outstanding_edits_after_partial_delivery() {
+        let mut engine = engine(AgentStatusConfig::default());
+        let mut previous = CodeModeDirectory::default();
+        let mut current = CodeModeDirectory::default();
+        for i in 0..26 {
+            current
+                .namespaces
+                .insert(format!("tools{i:02}"), "😀".repeat(64));
+        }
+        let mut prepare = |previous: &CodeModeDirectory, current: &CodeModeDirectory| {
+            engine
+                .prepare_captured(
+                    &opportunity(),
+                    &empty_surface(),
+                    vec![],
+                    None,
+                    Some((previous, current)),
+                    &EmptyEmissionLookup,
+                )
+                .unwrap()
+                .unwrap()
+        };
+        let first = prepare(&previous, &current);
+        assert!(render_agent_status(&first.status).len() <= GLOBAL_AGENT_STATUS_BYTE_CAP);
+        first.status.apply_code_mode(&mut previous);
+        assert!(!previous.namespaces.is_empty());
+        assert!(previous.namespaces.len() < current.namespaces.len());
+        current.namespaces.remove("tools25");
+        let second = prepare(&previous, &current);
+        assert_ne!(first.emissions, second.emissions);
+        let rendered = render_agent_status(&second.status);
+        assert!(!rendered.contains("tools00"));
+        assert!(!rendered.contains("tools25"));
+        second.status.apply_code_mode(&mut previous);
+        assert_eq!(previous, current);
     }
 
     #[test]
@@ -1908,6 +2159,7 @@ mod tests {
                     &surface,
                     registry.active_snapshot(),
                     None,
+                    None,
                     &EmptyEmissionLookup
                 )
                 .is_err()
@@ -2050,9 +2302,9 @@ mod tests {
                 AgentStatusSectionData::BackgroundExecution { executions, .. } => {
                     executions.first()
                 }
-                AgentStatusSectionData::Temporal { .. } | AgentStatusSectionData::Todo { .. } => {
-                    None
-                }
+                AgentStatusSectionData::Temporal { .. }
+                | AgentStatusSectionData::Todo { .. }
+                | AgentStatusSectionData::CodeMode { .. } => None,
             })
             .expect("Background section");
         assert_eq!(background.execution_id, execution_id);
@@ -2518,6 +2770,49 @@ mod tests {
     }
 
     #[test]
+    fn skipped_code_mode_section_leaves_no_receipt() {
+        let background = |detail: &str| AgentStatusSection {
+            id: AgentStatusSectionId::new(AgentStatusSectionId::BACKGROUND_EXECUTION),
+            data: AgentStatusSectionData::BackgroundExecution {
+                executions: vec![background_snapshot(0, detail)],
+                omitted_count: 0,
+            },
+        };
+        let remaining = GLOBAL_AGENT_STATUS_BYTE_CAP - render_sections(&[background("")]).len();
+        let other = AgentStatusContribution {
+            section: background(&"x".repeat(remaining)),
+            emission: None,
+        };
+        let previous = CodeModeDirectory::default();
+        let current = CodeModeDirectory {
+            tools: ["report".into()].into(),
+            ..Default::default()
+        };
+        let pending = || {
+            validate_payload(
+                AgentStatusModuleId::CodeMode,
+                AgentStatusPayload::CodeMode(directory_changes(&previous, &current)),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let now = DateTime::from_timestamp(1_754_000_001, 0).unwrap();
+        let (status, emissions) = admit_sections(vec![other, pending()], now);
+        assert_eq!(
+            render_agent_status(&status).len(),
+            GLOBAL_AGENT_STATUS_BYTE_CAP
+        );
+        assert_eq!(emissions, [] as [ContributionEmission; 0]);
+        let mut communicated = previous.clone();
+        status.apply_code_mode(&mut communicated);
+        assert_eq!(communicated, previous);
+        let (retry, emissions) = admit_sections(vec![pending()], now);
+        assert_eq!(emissions.len(), 1);
+        retry.apply_code_mode(&mut communicated);
+        assert_eq!(communicated, current);
+    }
+
+    #[test]
     fn global_admission_uses_utf8_bytes_whole_sections_and_continues() {
         let oversized = AgentStatusSection {
             id: AgentStatusSectionId::new("oversized"),
@@ -2679,6 +2974,7 @@ mod tests {
                             &opportunity(),
                             &surface,
                             registry.active_snapshot(),
+                            None,
                             None,
                             &EmptyEmissionLookup
                         )

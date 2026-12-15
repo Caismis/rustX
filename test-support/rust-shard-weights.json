@@ -1726,7 +1726,7 @@
   "local_runtime::session_runtime_manager::tests::protocol::admission::direct_connection_runs_shared_transport_neutral_conformance": 0.058,
   "local_runtime::session_runtime_manager::tests::protocol::admission::host_request_capacity_retains_two_control_slots_after_forty_eight_noncontrol_owners": 0.159,
   "local_runtime::session_runtime_manager::tests::protocol::admission::host_request_owner_outlives_dropped_protocol_waiter": 0.345,
-  "local_runtime::session_runtime_manager::tests::protocol::admission::initialize_rejects_v53_and_malformed_wire_is_transactional": 0.058,
+  "local_runtime::session_runtime_manager::tests::protocol::admission::initialize_rejects_v91_and_malformed_wire_is_transactional": 0.058,
   "local_runtime::session_runtime_manager::tests::protocol::admission::manual_compaction_correlation_is_bounded_before_admission": 0.159,
   "local_runtime::session_runtime_manager::tests::protocol::admission::metadata_reads_bypass_full_ordinary_and_observation_lanes_without_borrowing_control": 0.345,
   "local_runtime::session_runtime_manager::tests::protocol::admission::session_creation_uses_bounded_metadata_while_cold_attachments_remain_owned": 0.058,

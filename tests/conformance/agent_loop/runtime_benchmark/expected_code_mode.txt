@@ -1,11 +1,5 @@
 Code Mode
-Start with return await api() for the overview. Combine related lookups with return await api('name', {query:'task', namespace:'source'}). Only named or scoped discovery connects a pending source. Unscoped searchTools(query) and ALL_TOOLS cover resolved tools only. Emit results with return, text or image. Inspect returned business errors, including MCP isError, content and structuredContent. Text blocks remain text.
-Inspect and control background jobs. Inspect this group in codemode with api('jobs').
-Track the current task list. Inspect this group in codemode with api('todo').
-tools.bash → { status: "completed" | "failed"; output: string; truncated: boolean; full_output_path?: string | null; full_output_error?: string | null; exit_code: number | null; signal?: string | null; wall_time_seconds: number } | { job_id: string; status: string; background_reason: string; output: string; truncated: boolean; full_output_path: string; wall_time_seconds: number; note: string }
-tools.edit → string
-tools.find → string
-tools.grep → string
-tools.read → string | { type: "image"; data: string; mimeType: string; note: string }
-tools.todo_write → { todos: {…}[]; counts: { pending: number; inProgress: number; completed: number } }
-tools.write → string
+Agent Status updates supersede this initial directory. Use return await api() for the current overview, api('tool') for signatures and api('namespace') to connect a pending source. Only named or scoped discovery connects pending sources. Unscoped searchTools(query) and ALL_TOOLS cover resolved tools only. Emit results with return, text or image. Inspect returned business errors, including MCP isError, content and structuredContent. Text blocks remain text.
+Namespaces
+- jobs — Inspect and control background jobs.
+- todo — Track the current task list.

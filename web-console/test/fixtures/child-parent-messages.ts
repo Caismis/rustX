@@ -1,4 +1,4 @@
-import type { MessageBlock } from '../../../protocol/app-server/v91';
+import type { MessageBlock } from '../../../protocol/app-server/v92';
 import { childConversation, type Server } from '../fixture';
 import { cfg3Effective } from '../cfg3-data';
 

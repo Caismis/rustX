@@ -56,6 +56,16 @@ use std::sync::atomic::Ordering;
 pub const SNAPSHOT_HEADERS_SQL: &str = "SELECT event_request_id,wire_sequence FROM entries INDEXED BY entries_journal_primary_request_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_owner_kind='agent' AND event_kind='model_request_started' AND wire_sequence>?1 ORDER BY wire_sequence LIMIT ?2";
 
 impl RequestStore for SqliteConversationStore {
+    fn code_mode_state(&self) -> Result<Option<crate::CodeModeState>, ConversationStoreError> {
+        let json: Option<String> = self.lock()?.query_row_cached(
+            "SELECT record->>'$.code_mode' FROM conversations WHERE rowid=rustx_conversation_row()",
+            [],
+            |row| row.get(0),
+        ).map_err(|error| super::sqlite_error(&error, "read Code Mode directory"))?;
+        json.map(|json| super::decode(&json, "Code Mode directory"))
+            .transpose()
+    }
+
     fn load_request_owner(
         &self,
         request_id: &RequestId,
@@ -615,34 +625,32 @@ pub fn validate_request_context(
 }
 
 impl SqliteConversationStore {
-    /// Advances the concrete Todo reminder progress coordinate for one fresh
-    /// logical primary request. Overflow retries carry a different request
-    /// identity but do not represent new semantic progress, so they reuse the
-    /// current sequence. This value is durable only as part of the enclosing
-    /// model-turn-start transaction.
-    pub fn advance_logical_step_progress_tx(
-        transaction: &rusqlite::Transaction<'_>,
+    /// Retries reuse the committed Todo progress and directory, including any
+    /// replacement directory installed by overflow compaction.
+    fn advance_logical_step_tx(
+        transaction: &Transaction<'_>,
         snapshot: &RequestSnapshot,
-    ) -> Result<u64, ConversationStoreError> {
-        let current = read_logical_step_progress_tx(transaction)?;
+    ) -> Result<(), ConversationStoreError> {
         if snapshot.identity.retry_number != 0 {
-            return Ok(current);
+            return Ok(());
         }
-        let next = current
+        let next = read_logical_step_progress_tx(transaction)?
             .checked_add(1)
             .ok_or(ConversationStoreError::SequenceExhausted)?;
+        let directory = super::encode(&snapshot.code_mode, "Code Mode directory")?;
         transaction
             .execute_cached(
-                "UPDATE conversations SET record=json_set(record,'$.step_seq',?1) WHERE rowid=rustx_conversation_row()",
-                [seq_to_i64(next)?],
+                "UPDATE conversations SET record=json_set(record,'$.step_seq',?1,'$.code_mode',json(?2))
+                 WHERE rowid=rustx_conversation_row()",
+                params![seq_to_i64(next)?, directory],
             )
             .map_err(|error| {
                 crate::sqlite::sqlite_error(
                     &error,
-                    format!("update Todo progress sequence: {error}"),
+                    format!("update logical step state: {error}"),
                 )
             })?;
-        Ok(next)
+        Ok(())
     }
     /// Inserts the fresh model-turn start facts into `transaction`: the
     /// request-scoped canonical context, the frozen snapshot, the
@@ -820,10 +828,6 @@ impl SqliteConversationStore {
                 tail: trigger_free.then_some(&tail),
             }),
         )?;
-        #[cfg(any(test, feature = "test-hooks"))]
-        if self.consume_request_start_fault(RequestStartFaultOperation::AfterCompletionInsert) {
-            return Err(storage("fault injected: after request-start event insert"));
-        }
         if persisted.event.sequence != start_sequence
             || (!trigger_free
                 && document::wire_sequence(transaction, &snapshot.request_id)?
@@ -839,7 +843,12 @@ impl SqliteConversationStore {
         // and ModelRequestStarted fact have staged. The enclosing transaction
         // makes the resulting value the exact origin of any Todo emission
         // committed below; a failed or cancelled start rolls it back.
-        Self::advance_logical_step_progress_tx(transaction, snapshot)?; // contribution emissions are semantic observations of the logical
+        Self::advance_logical_step_tx(transaction, snapshot)?;
+        #[cfg(any(test, feature = "test-hooks"))]
+        if self.consume_request_start_fault(RequestStartFaultOperation::AfterCompletionInsert) {
+            return Err(storage("fault injected: after request-start event insert"));
+        }
+        // Contribution emissions are semantic observations of the logical
         // step, not one emission per transport attempt. A transient or
         // overflow retry may carry the same status metadata in its snapshot
         // when the canonical status message remains on the frozen Surface,

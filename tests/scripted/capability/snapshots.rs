@@ -262,21 +262,38 @@ async fn hidden_skills_keep_attempt_provenance_but_not_model_visibility() {
 /// The reader controls prompt exposure without changing the frozen inventory.
 #[tokio::test]
 async fn skill_prompt_uses_the_available_reader() {
-    for (tools, hint) in [
-        (vec![], None),
-        (vec!["write"], None),
-        (vec!["bash"], Some("Use bash to load")),
-        (vec!["read", "bash"], Some("Use the read tool to load")),
+    use rustx::capabilities::selection::{
+        CodeMode,
+        SourceExposure::{CodeMode as Script, Direct},
+    };
+    let discovery = Some("Use api() in codemode to find an available file reader");
+    for (mode, tools, hint) in [
+        (CodeMode::Off, vec![], None),
+        (CodeMode::Off, vec![("write", Direct)], None),
+        (CodeMode::On, vec![], discovery),
+        (CodeMode::On, vec![("read", Script)], discovery),
+        (CodeMode::On, vec![("bash", Script)], discovery),
+        (
+            CodeMode::On,
+            vec![("bash", Direct)],
+            Some("Use bash to load"),
+        ),
+        (
+            CodeMode::On,
+            vec![("read", Script), ("bash", Direct)],
+            Some("Use bash to load"),
+        ),
+        (
+            CodeMode::On,
+            vec![("read", Direct), ("bash", Direct)],
+            Some("Use the read tool to load"),
+        ),
     ] {
         let mut policy = fixture_activation();
+        policy.profile.tools.codemode = mode;
         policy.profile.tools.builtin = tools
             .into_iter()
-            .map(|name| {
-                (
-                    name.to_owned(),
-                    rustx::capabilities::selection::SourceExposure::Direct,
-                )
-            })
+            .map(|(name, exposure)| (name.to_owned(), exposure))
             .collect();
         let conversation = conversation_with_options(policy);
         write_skill(
@@ -1585,8 +1602,8 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
             .unwrap_or_else(|| {
                 panic!("missing Skill snapshot or Code Mode guidance in request {index}")
             });
-        assert!(guidance.contains("api('jobs')"));
-        assert!(guidance.contains("tools.read → string"));
+        assert!(guidance.contains("- jobs —"));
+        assert!(!guidance.contains("tools.read"));
         assert!(
             !request.messages.iter().any(|message| {
                 serde_json::to_string(message)

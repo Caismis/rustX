@@ -210,6 +210,7 @@ impl SummaryProvenance {
 
 /// Immutable source and invocation inputs shared by generation and its result.
 struct CapturedSource {
+    code_mode: Option<rustx_types::context::code_mode::CodeModeDirectory>,
     history: crate::durable::projection::HistoricalModelInput,
     cut: super::resources::ResourceReadCut,
     retired_count: usize,
@@ -490,6 +491,7 @@ pub(crate) fn activate_blocking_generated(
     } = generated;
     captured_candidate.prefix_coverage = Some(prefix_proof.record().clone());
     let input = crate::durable::projection::ProjectionCommitInput {
+        code_mode: source.code_mode,
         grant,
         operation_id: source.attribution.operation_id,
         candidate: captured_candidate,
@@ -626,6 +628,7 @@ pub(crate) async fn capture_compaction(
     );
     Ok(CapturedCompaction {
         source: CapturedSource {
+            code_mode: context.native_system.code_mode.clone(),
             history,
             cut,
             retired_count,

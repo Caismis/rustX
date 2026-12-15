@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { TodoTask, RuntimeClientSnapshot } from '../../../../protocol/app-server/v91';
+import type { TodoTask, RuntimeClientSnapshot } from '../../../../protocol/app-server/v92';
 import { parseObservedValue } from '../../../../protocol/app-server/domain-observation';
 import type { AppServerClient } from '../../client/app-server';
 import type { SessionView } from '../../client/contracts';

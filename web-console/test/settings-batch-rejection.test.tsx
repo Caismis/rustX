@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { Request1 } from '../../protocol/app-server/v91';
+import type { Request1 } from '../../protocol/app-server/v92';
 import { userSettingsTarget } from '../src/app/settings/projection';
 import { openSettingsPage, settingsReady, SettingsSurface } from './settings-harness';
 import { cfg3Client, cfg3Host } from './cfg3-fixture';

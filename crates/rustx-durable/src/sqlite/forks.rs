@@ -36,7 +36,8 @@ CREATE TEMP VIEW canonical_messages AS
     SELECT * FROM main.canonical_messages
     UNION ALL
     SELECT m.id, rustx_conversation(), m.*,
-        CASE WHEN m.tool_result_position IS NULL THEN m.message_json ELSE (
+        CASE WHEN m.context=2 THEN rustx_inherited_context(m.message_json)
+             WHEN m.tool_result_position IS NULL THEN m.message_json ELSE (
             SELECT json_set(m.message_json,'$.result',e.event_json->'$.event.result')
             FROM main.entries e
             WHERE e.conversation_id=m.conversation_id AND e.id=m.tool_result_position

@@ -607,3 +607,136 @@ fn relation_work_does_not_read_old_bodies_or_rehash_them() {
         "1,024-item prefix: reuse visited 1 node, append visited {nodes} nodes, cold compared 0 nodes. All visited 0 value leaves and hashed 0 bytes."
     );
 }
+
+#[test]
+fn code_mode_tracks_committed_starts_and_replacements_in_one_conversation() {
+    use crate::CodeModeState;
+    use rustx_types::context::code_mode::CodeModeDirectory;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.sqlite");
+    let conversation = ConversationId::generate();
+    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    store
+        .initialize(&[user_message("a", "a"), user_message("b", "b")])
+        .unwrap();
+    let tools = |name: &str| CodeModeDirectory {
+        tools: [name.to_owned()].into(),
+        ..Default::default()
+    };
+    let mut first = selected(&store, "first");
+    first.code_mode = Some(CodeModeState {
+        initial: tools("a"),
+        communicated: tools("a"),
+    });
+    assert_eq!(store.code_mode_state().unwrap(), None);
+    start(&store, &first);
+    let mut next = selected(&store, "second");
+    next.code_mode = Some(CodeModeState {
+        initial: tools("a"),
+        communicated: tools("b"),
+    });
+    store.arm_request_start_fault_script([RequestStartFaultOperation::AfterCompletionInsert]);
+    assert!(
+        store
+            .commit_model_turn_start(&[], &next, Utc::now())
+            .is_err()
+    );
+    assert_eq!(store.code_mode_state().unwrap(), first.code_mode);
+    start(&store, &next);
+    start(&store, &first);
+    assert_eq!(store.code_mode_state().unwrap(), next.code_mode);
+    drop(store);
+
+    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    assert_eq!(store.code_mode_state().unwrap(), next.code_mode);
+    assert_eq!(
+        store
+            .load_request_snapshot(&next.request_id)
+            .unwrap()
+            .code_mode,
+        next.code_mode
+    );
+    let lineage = store
+        .read_lineage_cut(store.load_head().unwrap().revision)
+        .unwrap();
+    let child = ConversationId::generate();
+    SqliteConversationStore::create_fork(&path, &child, &lineage, 1).unwrap();
+    let fork = SqliteConversationStore::open_bound_existing(
+        child,
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )
+    .unwrap();
+    assert_eq!(fork.code_mode_state().unwrap(), None);
+
+    let mut commit = checkpoint_commit_fixture(&store, compaction_candidate(&store, 1), None);
+    commit.code_mode = Some(tools("c"));
+    store.arm_compaction_fault_script([
+        crate::sqlite::CompactionFaultOperation::AfterActivationInsert,
+    ]);
+    assert!(store.commit_projection(commit.clone()).is_err());
+    assert_eq!(store.code_mode_state().unwrap(), next.code_mode);
+    store.commit_projection(commit).unwrap();
+    drop(store);
+    let reopened = SqliteConversationStore::open(conversation, &path).unwrap();
+    assert_eq!(
+        reopened.code_mode_state().unwrap(),
+        Some(CodeModeState {
+            initial: tools("c"),
+            communicated: tools("c")
+        })
+    );
+    start(&reopened, &selected(&reopened, "disabled"));
+    assert_eq!(reopened.code_mode_state().unwrap(), None);
+    assert_eq!(fork.code_mode_state().unwrap(), None);
+}
+
+#[test]
+fn branches_supersede_parent_directory_edits_without_rewriting_the_parent() {
+    use rustx_types::message::types::AgentStatusModuleId;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.sqlite");
+    let store = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+    let status = crate::sqlite::test_support::agent_status_message(
+        "status",
+        Utc::now(),
+        &[AgentStatusModuleId::CodeMode],
+    );
+    store
+        .initialize(&[user_message("a", "a"), status.clone()])
+        .unwrap();
+    let lineage = store
+        .read_lineage_cut(store.load_head().unwrap().revision)
+        .unwrap();
+    let child = ConversationId::generate();
+    SqliteConversationStore::create_fork(&path, &child, &lineage, 2).unwrap();
+    let fork = SqliteConversationStore::open_bound_existing(
+        child,
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )
+    .unwrap();
+    let expected = crate::lineage_remap::reset_directory(&status).unwrap();
+    let history = fork.projected_history().unwrap();
+    assert_eq!(
+        history.messages.get(1).unwrap().as_canonical(),
+        Some(&expected)
+    );
+    assert_eq!(
+        store
+            .projected_history()
+            .unwrap()
+            .messages
+            .get(1)
+            .unwrap()
+            .as_canonical(),
+        Some(&status)
+    );
+    let request = selected(&fork, "child");
+    start(&fork, &request);
+    assert_eq!(
+        fork.load_request_snapshot(&request.request_id).unwrap(),
+        request
+    );
+}

@@ -1199,6 +1199,7 @@ pub fn checkpoint_commit_fixture(
     ));
     let signal = rustx_types::runtime::cancellation::CancellationSignal::new();
     crate::projection::ProjectionCommitInput {
+        code_mode: None,
         prefix_proof: None,
         grant: signal
             .authorize_compaction_commit(operation_id.clone())

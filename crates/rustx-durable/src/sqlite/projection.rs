@@ -1219,6 +1219,17 @@ pub fn commit(
         },
     )?
     .event;
+    let directory_state = input.code_mode.map(|directory| crate::CodeModeState {
+        initial: directory.clone(),
+        communicated: directory,
+    });
+    transaction
+        .execute_cached(
+            "UPDATE conversations SET record=json_set(record,'$.code_mode',json(?1))
+             WHERE rowid=rustx_conversation_row()",
+            [encode(&directory_state, "Code Mode directory")?],
+        )
+        .map_err(|error| sqlite_error(&error, "reset Code Mode directory"))?;
     stage(super::CompactionFaultOperation::AfterActivationInsert)?;
     stage(super::CompactionFaultOperation::AfterHeadTransition)?;
     if completed.sequence != activation.origin.completed_journal.0 {

@@ -138,7 +138,7 @@ async fn deferred_scheduler_discovery_and_creation_leave_provider_tools_unchange
         let requests = run.settle(turn, false).await;
         assert_eq!(requests.len(), 4, "{requests:?}");
         let initial = requests[0].to_string();
-        assert!(initial.contains("api('scheduler')"), "{initial}");
+        assert!(initial.contains("- scheduler — Manage scheduled tasks."), "{initial}");
         for hidden in ["schedule_create", "schedule_edit", "schedule_list", "schedule_view"] {
             assert!(!initial.contains(hidden), "{hidden} leaked into {initial}");
         }

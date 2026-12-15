@@ -159,6 +159,7 @@ pub struct CheckpointSourceRef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SemanticTransformation {
+    CodeModeReset,
     Summary,
     ImageDowngrade,
     UploadRendering,

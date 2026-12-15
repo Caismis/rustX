@@ -16,7 +16,7 @@ pub struct CanonicalSelection {
     records: imbl::Vector<CanonicalRecord>,
     positions: imbl::HashMap<MessageId, (usize, usize)>,
     non_status: usize,
-    latest_status: [Option<(MessageId, DateTime<Utc>)>; 3],
+    latest_status: [Option<(MessageId, DateTime<Utc>)>; 4],
 }
 
 impl CanonicalSelection {
@@ -101,6 +101,7 @@ const fn module_index(module: AgentStatusModuleId) -> usize {
         AgentStatusModuleId::Time => 0,
         AgentStatusModuleId::Background => 1,
         AgentStatusModuleId::Todo => 2,
+        AgentStatusModuleId::CodeMode => 3,
     }
 }
 

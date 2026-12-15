@@ -52,13 +52,6 @@ impl Style {
 #[derive(Clone, Default)]
 pub(super) struct Types(Vec<(String, String)>);
 
-pub(super) fn output_hint(schema: Option<&Value>) -> String {
-    schema.map_or_else(
-        || "unknown".into(),
-        |schema| Types::default().render(schema, Style::Outline),
-    )
-}
-
 impl Types {
     pub(super) fn declarations(self) -> impl Iterator<Item = String> {
         self.0

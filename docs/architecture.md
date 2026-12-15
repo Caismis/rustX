@@ -2709,6 +2709,18 @@ and `codemode` determine which definitions go to the model and which appear
 in the script directory. Connection timing follows source demand independently.
 See [routes and preparation](tool-source-selection.md).
 
+The [Code Mode directory](agent-loop.md#code-mode-directory) is a bounded
+description of the admitted snapshot. Request assembly keeps its first
+committed rendering at the head of the active context. Agent Status compares
+visible entries against the last communicated view, including pending sources
+without connecting them. The conversation store owns both views and updates
+them in the existing request-start and projection transactions. With Code Mode enabled and
+no Direct reader, selected Skill metadata and paths remain visible even when
+the script directory is empty. The prompt asks the model to check `api()`
+and load the file only if a reader is available. Adding a script reader
+changes Agent Status without changing the Skill catalog or revealing bodies.
+With Code Mode off and no Direct reader, the catalog is omitted.
+
 ```json
 {"command":"git status","elevation_reason":"Inspect the working tree"}
 ```
@@ -2893,7 +2905,7 @@ Agent Status owns the runtime `background_execution` built-in section:
 executing attempt captures one read-only active snapshot from the background
 registry, the closed Background module bounds and evaluates it, and the
 renderer shows retained active executions in allocation order with an
-`omitted_count` when necessary. Time, Background, and Todo are compile-time-
+`omitted_count` when necessary. Time, Background, Todo, and Code Mode are compile-time-
 owned contributors; there is no extension provider registration seam.
 
 The native tool plane implements Read, Write, Edit, Find, Ls, Grep, and Bash as
@@ -4824,19 +4836,19 @@ JSONL and WebSocket in #36 bind App Server, including its standalone process ent
 point. Neither binding owns domain semantics. The existing `src/protocol` boundary remains the compiled
 `RuntimeManifest` protocol; it is not a frontend protocol.
 
-The current internal envelope is Runtime Client v95. Full Model catalog views
+The current internal envelope is Runtime Client v96. Full Model catalog views
 carry optional Model-owned reasoning Profile order; selection ordinals and frozen
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v91 records first-submission intent
+source state; App Server v92 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v91, the only external product control protocol, and
+console speak App Server v92, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -5753,7 +5765,7 @@ transcript or execution-history authority.
   active field.
 - **Agent Status projection: one frozen generation.** One primary-step
   preparation traverses the closed engine's source-owned `Time -> Background ->
-  Todo` modules once against one finite opportunity set. Each interested module
+  Todo -> CodeMode` modules once against one finite opportunity set. Each interested module
   captures one immutable snapshot and evaluates it once; the accepted typed
   sections feed both `render_agent_status` for the canonical Runtime context
   UserMessageBlock and, after successful model-turn-start commit,
@@ -7531,7 +7543,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v91 carries references to Workflow documents.
+App Server v92 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the

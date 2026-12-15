@@ -214,10 +214,24 @@ impl CapabilitySnapshot {
     pub(crate) fn script_registrations(
         &self,
     ) -> impl Iterator<Item = crate::tools::executor::ToolRegistration> + '_ {
+        self.script_registry()
+            .registrations()
+            .into_iter()
+            .chain(self.script_sources().cloned())
+    }
+
+    pub(crate) fn script_definitions(
+        &self,
+    ) -> impl Iterator<Item = &crate::tools::types::ToolDefinition> {
+        self.script_registry()
+            .definition_refs()
+            .chain(self.script_sources().map(|entry| &entry.definition))
+    }
+
+    fn script_sources(&self) -> impl Iterator<Item = &crate::tools::executor::ToolRegistration> {
         use super::selection::{RouteStatus, SourceExposure, definition_route};
         let profile = self.resolved_profile();
-        let sources = self
-            .available_tools
+        self.available_tools
             .registrations()
             .iter()
             .filter(move |entry| {
@@ -238,11 +252,7 @@ impl CapabilitySnapshot {
                     })
                     && definition_route(&profile.routes, definition)
                         .is_some_and(|route| route.script == RouteStatus::Allowed)
-            });
-        self.script_registry()
-            .registrations()
-            .into_iter()
-            .chain(sources.cloned())
+            })
     }
 
     /// The immutable available Tool catalog, including inactive Tools.
@@ -293,7 +303,7 @@ impl CapabilitySnapshot {
     /// Effective System Prompt; it is not canonical conversation history.
     #[must_use]
     pub fn skill_catalog(&self) -> Option<String> {
-        use super::selection::SourceExposure::{CodeMode, Direct, Disabled};
+        use super::selection::SourceExposure::Direct;
         use crate::skills::SkillReadTool;
         let entries = self.model_skill_entries();
         if entries.is_empty() {
@@ -301,10 +311,9 @@ impl CapabilitySnapshot {
         }
         let reader = match (self.native_route("read"), self.native_route("bash")) {
             (Direct, _) => SkillReadTool::Read,
-            (CodeMode, _) => SkillReadTool::ScriptRead,
-            (Disabled, Direct) => SkillReadTool::Bash,
-            (Disabled, CodeMode) => SkillReadTool::ScriptBash,
-            (Disabled, Disabled) => return None,
+            (_, Direct) => SkillReadTool::Bash,
+            _ if self.code_mode_enabled() => SkillReadTool::Discovery,
+            _ => return None,
         };
         Some(crate::skills::render_skill_catalog(entries, reader))
     }
@@ -325,19 +334,17 @@ impl CapabilitySnapshot {
         }
     }
 
-    pub(crate) fn model_guidance(&self, skills: Option<&str>) -> Option<String> {
-        let mut guidance = skills.unwrap_or_default().to_owned();
-        if self
-            .tool_registry()
+    fn code_mode_enabled(&self) -> bool {
+        self.tool_registry()
             .definition_refs()
             .any(crate::tools::code_mode::is_wrapper)
-        {
-            if !guidance.is_empty() {
-                guidance.push('\n');
-            }
-            guidance.push_str(&crate::tools::code_mode::Directory::model_guidance(self));
-        }
-        (!guidance.is_empty()).then_some(guidance)
+    }
+
+    pub(crate) fn code_mode_directory(
+        &self,
+    ) -> Option<rustx_types::context::code_mode::CodeModeDirectory> {
+        self.code_mode_enabled()
+            .then(|| crate::tools::code_mode::Directory::model_directory(self))
     }
 
     /// Exact profile-selected Skill metadata, independent of Tool selection.

@@ -162,6 +162,7 @@ pub mod local_runtime {
 pub mod context {
     pub mod assembly;
     pub mod checkpoint;
+    pub mod code_mode;
     pub mod compaction_metadata;
     pub mod contribution;
     pub mod coverage;

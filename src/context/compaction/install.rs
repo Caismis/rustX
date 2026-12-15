@@ -157,12 +157,13 @@ pub(crate) fn preview_generated(
             .message_ids()
             .iter()
             .any(|id| count_original(&retained, id) != 1)
-    }) || current
-        .constraints
-        .protected_context_ids
-        .iter()
-        .any(|id| count_original(&history.messages, id) > 0 && count_original(&retained, id) != 1)
-    {
+    }) || current.constraints.protected_context_ids.iter().any(|id| {
+        history
+            .messages
+            .canonical_ids()
+            .take(retained_offset)
+            .any(|source| source == Some(id))
+    }) {
         return Ok(ActivationPreview::Inadmissible(ContextError::new(
             ContextErrorKind::CannotFit,
             "the generated Summary would retire protected current input",
@@ -281,6 +282,7 @@ pub(crate) fn activate_generated(
             )
         })?;
         let input = crate::durable::projection::ProjectionCommitInput {
+            code_mode: current.context.native_system.code_mode.clone(),
             grant,
             operation_id: operation_id.clone(),
             candidate: prepared.candidate,

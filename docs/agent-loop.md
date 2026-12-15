@@ -645,7 +645,7 @@ recovery contract: the settled `ToolResult` does not erase
 `PendingInboundOnly` and no replacement model step is created. The marker is
 attempt-local and no recovery path reconstructs it. A foreground-tool-only
 continuation with no new drain and no settled batch
-carries no Agent Status. Time, Background, and Todo are compile-time-owned
+carries no Agent Status. Time, Background, Todo, and Code Mode are compile-time-owned
 modules: each captures once into a finite immutable snapshot and evaluates
 only that snapshot. Todo's snapshot is the presentation its owner supplied, so
 Agent Status holds no Todo state, drives no Todo recovery, derives no Todo
@@ -654,6 +654,26 @@ composition that has no Todo extension. Optional section acquisition/evaluation 
 events; invalid payloads and persistence failures propagate. The small section
 contract owns capture/evaluation without a central per-module behavior switch.
 See [native contribution lifecycle](native-context-contributions.md).
+
+### Code Mode directory
+
+The first committed request fixes the Code Mode section of the system prompt.
+Its directory lists namespace summaries, pending connections and ungrouped
+script-only names. It reserves space for a discovery hint within 8,192 UTF-8
+bytes. Use `api()` for current availability and named discovery for signatures.
+A directory entry grants no permission to execute a tool.
+
+At FreshInbound or PostToolBatch, Agent Status compares the admitted directory
+with the last view communicated to the model. It sends whole changes in the
+space left after Time, Background and Todo. The request-start transaction
+records only the admitted changes. Rejected preparations and failed writes
+leave the previous view intact. A retry reuses the committed contribution.
+
+Both views belong to the conversation. Reopening restores them. Compaction
+commits a new baseline with its checkpoint, excludes old edits from the summary
+and supersedes retained edits while preserving other status sections. A failed
+replacement keeps the old baseline. Skill instructions and Direct declarations
+continue to follow the current admitted profile.
 
 ## 4.2 Context Assembly and model-turn start
 
@@ -1988,7 +2008,7 @@ Event Journal    = execution facts
   the Surface head and keyed Ledger hydration, and captures one authoritative
   active-Background snapshot and, when the Todo extension is composed, the
   bounded read-only presentation its owner derives from its committed list.
-  Time, Background, and Todo evaluate those same frozen inputs against one
+  Time, Background, Todo, and Code Mode evaluate frozen inputs against one
   finite opportunity set. A
   complete sibling-tool batch marks the independent attempt-local
   `PostToolBatch` member only after its canonical ToolResult batch commits;

@@ -1,4 +1,4 @@
-import type { SourceMutation, SourceScope, WorkflowToolSource } from '../../../protocol/app-server/v91';
+import type { SourceMutation, SourceScope, WorkflowToolSource } from '../../../protocol/app-server/v92';
 import { readToolCatalog, type ToolCatalogPage } from '../../../protocol/app-server/tool-catalog';
 
 export type CatalogReadState<T> = { status: 'idle' | 'loading' | 'failed' } | { status: 'ready'; value: T };
