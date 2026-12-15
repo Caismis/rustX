@@ -512,7 +512,7 @@ fn classify_batch(
     plan: &WorkspaceWatchPlan,
 ) -> ChangedFamilies {
     let mut families = ChangedFamilies::default();
-    if batch.resync_required {
+    if batch.resync_required || batch.coverage_lost {
         families.set(ChangedFamilies::FULL_RESYNC);
         return families;
     }
@@ -988,6 +988,7 @@ impl SourceGroupRunner {
         let mut dead = Vec::new();
         let mut group_paths = BTreeSet::new();
         let mut group_resync = false;
+        let mut group_coverage_lost = false;
         let mut echo_endpoint: Option<Arc<LocalExecutionEndpoint>> = None;
 
         for id in &session_ids {
@@ -1000,6 +1001,12 @@ impl SourceGroupRunner {
                         echo_endpoint = Some(Arc::clone(&state.endpoint));
                     }
                     group_resync |= batch.resync_required;
+                    if batch.coverage_lost {
+                        group_coverage_lost = true;
+                        if let Some(session_state) = self.sessions.get_mut(id) {
+                            session_state.sync_status = SyncStatus::Incomplete;
+                        }
+                    }
                     group_paths.extend(batch.changed_paths);
                 }
                 Err(error)
@@ -1049,6 +1056,7 @@ impl SourceGroupRunner {
                 group_paths.into_iter().collect()
             },
             resync_required: group_resync,
+            coverage_lost: group_coverage_lost,
         })
     }
 
@@ -1071,13 +1079,27 @@ impl SourceGroupRunner {
         };
 
         let active_ids: Vec<SessionId> = self.sessions.keys().cloned().collect();
+        let mut dead = Vec::new();
         for id in active_ids {
             let Some(state) = self.sessions.get_mut(&id) else {
                 continue;
             };
+            if coalesced.coverage_lost {
+                state.sync_status = SyncStatus::Incomplete;
+            }
             let families = classify_batch(&coalesced, &self.workspace, &state.plan);
             if !families.any() {
                 continue;
+            }
+            if state.sync_status != SyncStatus::Complete {
+                let repair_plan =
+                    self.manager
+                        .workspace_watch_plan(&id, &self.workspace, &state.lane);
+                if !sync_state_specs(state, &repair_plan.specs, &self.stop).await {
+                    dead.push(id);
+                    continue;
+                }
+                state.plan = repair_plan;
             }
             let Some(capture) = run_bound_capture(
                 &self.manager,
@@ -1106,7 +1128,8 @@ impl SourceGroupRunner {
             }
             state.recovery_due = state.needs_recovery().then_some(capture.next_recovery_due);
         }
-        true
+        self.remove_dead_sessions(dead).await;
+        self.is_active()
     }
 
     async fn handle_plan_sync_due(&mut self) {
@@ -1173,6 +1196,7 @@ impl SourceGroupRunner {
             let Some(state) = self.sessions.get_mut(&id) else {
                 continue;
             };
+            let was_incomplete = state.incomplete_coverage();
             let plan = self
                 .manager
                 .workspace_watch_plan(&id, &self.workspace, &state.lane);
@@ -1183,7 +1207,8 @@ impl SourceGroupRunner {
                 continue;
             }
             state.plan = plan;
-            let full_recovery = state.incomplete_coverage() || state.needs_recapture;
+            let full_recovery =
+                was_incomplete || state.incomplete_coverage() || state.needs_recapture;
             if full_recovery {
                 let Some(capture) = run_bound_capture(
                     &self.manager,
@@ -1435,74 +1460,50 @@ mod tests {
         plan.skill_paths
             .insert(workspace.join("physical-skill"), None);
 
+        let paths_batch = |paths: &[&str]| ConfigWatchBatch {
+            changed_paths: paths.iter().map(PathBuf::from).collect(),
+            resync_required: false,
+            coverage_lost: false,
+        };
+
         let noise = classify_batch(
-            &ConfigWatchBatch {
-                changed_paths: vec![
-                    PathBuf::from("README.md"),
-                    PathBuf::from("src/main.rs"),
-                    PathBuf::from(".agents/uploads/file.bin"),
-                    PathBuf::from(".agents/plugins/.rustx-staging"),
-                    PathBuf::from("docs/unrelated.md"),
-                ],
-                resync_required: false,
-            },
+            &paths_batch(&[
+                "README.md",
+                "src/main.rs",
+                ".agents/uploads/file.bin",
+                ".agents/plugins/.rustx-staging",
+                "docs/unrelated.md",
+            ]),
             workspace,
             &plan,
         );
         assert!(!noise.any());
 
         let skill = classify_batch(
-            &ConfigWatchBatch {
-                changed_paths: vec![PathBuf::from(".agents/skills/foo/SKILL.md")],
-                resync_required: false,
-            },
+            &paths_batch(&[".agents/skills/foo/SKILL.md"]),
             workspace,
             &plan,
         );
         assert!(skill.contains(ChangedFamilies::SKILLS));
         assert!(skill.preserve_python_cache());
 
-        let swap = classify_batch(
-            &ConfigWatchBatch {
-                changed_paths: vec![PathBuf::from("physical-skill")],
-                resync_required: false,
-            },
-            workspace,
-            &plan,
-        );
+        let swap = classify_batch(&paths_batch(&["physical-skill"]), workspace, &plan);
         assert!(swap.contains(ChangedFamilies::SKILLS));
         assert!(swap.preserve_python_cache());
 
-        let instr = classify_batch(
-            &ConfigWatchBatch {
-                changed_paths: vec![PathBuf::from("docs")],
-                resync_required: false,
-            },
-            workspace,
-            &plan,
-        );
+        let instr = classify_batch(&paths_batch(&["docs"]), workspace, &plan);
         assert!(instr.contains(ChangedFamilies::INSTRUCTIONS));
         assert!(instr.preserve_python_cache());
 
         let python = classify_batch(
-            &ConfigWatchBatch {
-                changed_paths: vec![PathBuf::from(".agents/tools/pkg/server.py")],
-                resync_required: false,
-            },
+            &paths_batch(&[".agents/tools/pkg/server.py"]),
             workspace,
             &plan,
         );
         assert!(python.contains(ChangedFamilies::PYTHON));
         assert!(!python.preserve_python_cache());
 
-        let toml = classify_batch(
-            &ConfigWatchBatch {
-                changed_paths: vec![PathBuf::from("rustx.toml")],
-                resync_required: false,
-            },
-            workspace,
-            &plan,
-        );
+        let toml = classify_batch(&paths_batch(&["rustx.toml"]), workspace, &plan);
         assert!(toml.contains(ChangedFamilies::RUSTX_TOML));
         assert!(!toml.preserve_python_cache());
 
@@ -1510,11 +1511,24 @@ mod tests {
             &ConfigWatchBatch {
                 changed_paths: Vec::new(),
                 resync_required: true,
+                coverage_lost: false,
             },
             workspace,
             &plan,
         );
         assert!(resync.contains(ChangedFamilies::FULL_RESYNC));
         assert!(!resync.preserve_python_cache());
+
+        let lost = classify_batch(
+            &ConfigWatchBatch {
+                changed_paths: Vec::new(),
+                resync_required: true,
+                coverage_lost: true,
+            },
+            workspace,
+            &plan,
+        );
+        assert!(lost.contains(ChangedFamilies::FULL_RESYNC));
+        assert!(!lost.preserve_python_cache());
     }
 }

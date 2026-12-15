@@ -2151,6 +2151,7 @@ impl LocalConnection {
         };
         let valid = batch.changed_paths.len() <= MAX_CONFIG_WATCH_PATHS
             && (!batch.resync_required || batch.changed_paths.is_empty())
+            && (!batch.coverage_lost || batch.resync_required)
             && batch
                 .changed_paths
                 .iter()

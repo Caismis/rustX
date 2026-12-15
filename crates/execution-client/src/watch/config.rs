@@ -108,11 +108,29 @@ struct SubscriberWatchState {
     fallback: bool,
 }
 
+#[derive(Debug)]
+enum PendingKind {
+    Paths {
+        paths: BTreeSet<PathBuf>,
+        bytes: usize,
+    },
+    Resync {
+        coverage_lost: bool,
+    },
+}
+
+impl Default for PendingKind {
+    fn default() -> Self {
+        Self::Paths {
+            paths: BTreeSet::new(),
+            bytes: 0,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct PendingBatch {
-    paths: BTreeSet<PathBuf>,
-    bytes: usize,
-    resync_required: bool,
+    kind: PendingKind,
     has_events: bool,
     notified: bool,
 }
@@ -120,7 +138,7 @@ struct PendingBatch {
 impl PendingBatch {
     fn record_path(&mut self, relative: PathBuf) -> bool {
         self.has_events = true;
-        if self.resync_required {
+        if matches!(self.kind, PendingKind::Resync { .. }) {
             return !self.notified;
         }
         let Some(spelling) = relative.to_str() else {
@@ -129,37 +147,65 @@ impl PendingBatch {
         if relative_entry(&relative).is_err() {
             return self.mark_resync();
         }
-        if self.paths.contains(&relative) {
-            return !self.notified;
-        }
         let charge = path_wire_charge(Path::new(spelling));
-        if self.paths.len() >= MAX_CONFIG_WATCH_PATHS
-            || self.bytes.saturating_add(charge) > MAX_CONFIG_WATCH_BYTES
-        {
+        let overflow = match &mut self.kind {
+            PendingKind::Paths { paths, bytes } => {
+                if paths.contains(&relative) {
+                    return !self.notified;
+                }
+                if paths.len() >= MAX_CONFIG_WATCH_PATHS
+                    || bytes.saturating_add(charge) > MAX_CONFIG_WATCH_BYTES
+                {
+                    true
+                } else {
+                    *bytes += charge;
+                    paths.insert(relative);
+                    false
+                }
+            }
+            PendingKind::Resync { .. } => return !self.notified,
+        };
+        if overflow {
             return self.mark_resync();
         }
-        self.bytes += charge;
-        self.paths.insert(relative);
         !self.notified
     }
 
     fn mark_resync(&mut self) -> bool {
-        self.paths.clear();
-        self.bytes = 0;
-        self.resync_required = true;
+        let coverage_lost = matches!(
+            self.kind,
+            PendingKind::Resync {
+                coverage_lost: true
+            }
+        );
+        self.kind = PendingKind::Resync { coverage_lost };
+        self.has_events = true;
+        !self.notified
+    }
+
+    fn mark_coverage_lost(&mut self) -> bool {
+        self.kind = PendingKind::Resync {
+            coverage_lost: true,
+        };
         self.has_events = true;
         !self.notified
     }
 
     fn drain(&mut self) -> ConfigWatchBatch {
-        let paths = std::mem::take(&mut self.paths);
-        self.bytes = 0;
-        let resync_required = std::mem::take(&mut self.resync_required);
+        let kind = std::mem::take(&mut self.kind);
         self.has_events = false;
         self.notified = false;
-        ConfigWatchBatch {
-            changed_paths: paths.into_iter().collect(),
-            resync_required,
+        match kind {
+            PendingKind::Paths { paths, .. } => ConfigWatchBatch {
+                changed_paths: paths.into_iter().collect(),
+                resync_required: false,
+                coverage_lost: false,
+            },
+            PendingKind::Resync { coverage_lost } => ConfigWatchBatch {
+                changed_paths: Vec::new(),
+                resync_required: true,
+                coverage_lost,
+            },
         }
     }
 }
@@ -192,6 +238,7 @@ struct ConfigWatcherState {
     subscribers: HashMap<ContextId, Subscriber>,
     logical_counts: HashMap<(AuthorizationScope, PathBuf), PathWatchCounts>,
     physical_counts: HashMap<PathBuf, PathWatchCounts>,
+    installed: HashMap<PathBuf, RecursiveMode>,
     backend: Option<Box<dyn WatchBackend>>,
     worker: Option<JoinHandle<()>>,
     wake: Option<Weak<mutation::Arbitration>>,
@@ -274,14 +321,29 @@ impl ConfigWatcher {
             }
         }
         if watches.is_empty() {
-            let mut state = self.state.lock().expect("config watcher state");
-            if state.closed {
-                return ConfigWatchReply::Refused {
-                    kind: ReadError::Unavailable,
-                };
+            let (reply, wake) = {
+                let mut state = self.state.lock().expect("config watcher state");
+                if state.closed {
+                    (
+                        ConfigWatchReply::Refused {
+                            kind: ReadError::Unavailable,
+                        },
+                        None,
+                    )
+                } else {
+                    let should_wake = state
+                        .remove_subscriber(&context)
+                        .is_some_and(|(_, wake)| wake);
+                    let wake = should_wake
+                        .then(|| state.wake.as_ref().and_then(Weak::upgrade))
+                        .flatten();
+                    (ConfigWatchReply::Synced { complete: true }, wake)
+                }
+            };
+            if let Some(arbitration) = wake {
+                arbitration.wake_worker();
             }
-            state.remove_subscriber(&context);
-            return ConfigWatchReply::Synced { complete: true };
+            return reply;
         }
         let scope = match AuthorizationScope::from_workspace(root, workspace) {
             Ok(scope) => scope,
@@ -292,21 +354,40 @@ impl ConfigWatcher {
             }
         };
         let desired_keys = build_watch_keys(workspace, &scope, watches);
-        let mut state = self.state.lock().expect("config watcher state");
-        if state.closed {
-            return ConfigWatchReply::Refused {
-                kind: ReadError::Unavailable,
-            };
+        let (reply, wake) = {
+            let mut state = self.state.lock().expect("config watcher state");
+            if state.closed {
+                (
+                    ConfigWatchReply::Refused {
+                        kind: ReadError::Unavailable,
+                    },
+                    None,
+                )
+            } else if let Err(error) = state.ensure_backend(&self.state) {
+                tracing::warn!(%error, "configuration file watcher initialization failed");
+                (
+                    ConfigWatchReply::Refused {
+                        kind: ReadError::Unavailable,
+                    },
+                    None,
+                )
+            } else {
+                let (complete, should_wake) = state.reconcile_subscriber(
+                    context,
+                    scope,
+                    workspace.to_path_buf(),
+                    &desired_keys,
+                );
+                let wake = should_wake
+                    .then(|| state.wake.as_ref().and_then(Weak::upgrade))
+                    .flatten();
+                (ConfigWatchReply::Synced { complete }, wake)
+            }
+        };
+        if let Some(arbitration) = wake {
+            arbitration.wake_worker();
         }
-        if let Err(error) = state.ensure_backend(&self.state) {
-            tracing::warn!(%error, "configuration file watcher initialization failed");
-            return ConfigWatchReply::Refused {
-                kind: ReadError::Unavailable,
-            };
-        }
-        let complete =
-            state.reconcile_subscriber(context, scope, workspace.to_path_buf(), &desired_keys);
-        ConfigWatchReply::Synced { complete }
+        reply
     }
 
     pub(crate) fn drain(&self, context: &ContextId) -> ConfigWatchReply {
@@ -353,18 +434,27 @@ impl ConfigWatcher {
     }
 
     pub(crate) fn unsubscribe(&self, context: &ContextId) {
-        self.state
-            .lock()
-            .expect("config watcher state")
-            .remove_subscriber(context);
+        let wake = {
+            let mut state = self.state.lock().expect("config watcher state");
+            let should_wake = state
+                .remove_subscriber(context)
+                .is_some_and(|(_, wake)| wake);
+            should_wake
+                .then(|| state.wake.as_ref().and_then(Weak::upgrade))
+                .flatten()
+        };
+        if let Some(arbitration) = wake {
+            arbitration.wake_worker();
+        }
     }
 
     pub(crate) fn clear(&self) {
         let mut state = self.state.lock().expect("config watcher state");
         let contexts: Vec<_> = state.subscribers.keys().cloned().collect();
         for context in contexts {
-            state.remove_subscriber(&context);
+            let _ = state.remove_subscriber(&context);
         }
+        state.installed.clear();
     }
 
     pub(crate) fn shutdown(&self) {
@@ -374,6 +464,7 @@ impl ConfigWatcher {
             state.subscribers.clear();
             state.logical_counts.clear();
             state.physical_counts.clear();
+            state.installed.clear();
             state.wake = None;
             (state.backend.take(), state.worker.take())
         };
@@ -381,6 +472,16 @@ impl ConfigWatcher {
         if let Some(worker) = worker {
             let _ = worker.join();
         }
+    }
+
+    #[cfg(test)]
+    fn installed_mode_for_test(&self, path: &Path) -> Option<RecursiveMode> {
+        self.state
+            .lock()
+            .expect("config watcher state")
+            .installed
+            .get(path)
+            .copied()
     }
 
     #[cfg(test)]
@@ -424,23 +525,39 @@ impl ConfigWatcherState {
         Ok(())
     }
 
+    fn desired_mode(&self, path: &Path) -> Option<RecursiveMode> {
+        self.physical_counts
+            .get(path)
+            .copied()
+            .and_then(PathWatchCounts::effective_mode)
+    }
+
+    fn is_installed_at_desired(&self, path: &Path) -> bool {
+        let desired = self.desired_mode(path);
+        desired.is_some() && self.installed.get(path).copied() == desired
+    }
+
     fn reconcile_subscriber(
         &mut self,
         context: ContextId,
         scope: AuthorizationScope,
         workspace: PathBuf,
         desired_keys: &[SubscriberWatchKey],
-    ) -> bool {
+    ) -> (bool, bool) {
         let desired_set: HashSet<&SubscriberWatchKey> = desired_keys.iter().collect();
         let existing_same_scope = self
             .subscribers
             .get(&context)
             .is_some_and(|sub| sub.scope == scope && sub.workspace == workspace);
+        let mut should_wake = false;
         let pending = if existing_same_scope {
             None
         } else {
             self.remove_subscriber(&context)
-                .map(|previous| previous.pending)
+                .map(|(previous, remove_wake)| {
+                    should_wake |= remove_wake;
+                    previous.pending
+                })
         };
 
         let mut old_watched = self
@@ -464,7 +581,7 @@ impl ConfigWatcherState {
         };
 
         for actual in removed_actuals {
-            self.release_watch(&scope, &actual);
+            should_wake |= self.release_watch(&scope, &actual);
         }
 
         let mut new_watched = HashMap::with_capacity(desired_keys.len());
@@ -472,29 +589,44 @@ impl ConfigWatcherState {
         for key in desired_keys {
             let Some(next_state) = actual_watch_path(&scope, &key.matched) else {
                 if let Some(previous) = retained.remove(key) {
-                    self.release_watch(&scope, &previous.actual);
+                    should_wake |= self.release_watch(&scope, &previous.actual);
                 }
                 complete = false;
                 continue;
             };
             if let Some(previous) = retained.remove(key) {
                 if previous.actual == next_state.actual {
+                    if !self.is_installed_at_desired(&next_state.actual.path)
+                        && !self.reconcile_physical_watch(&next_state.actual.path, false)
+                    {
+                        complete = false;
+                    }
                     new_watched.insert(key.clone(), next_state);
                     continue;
                 }
-                if self.acquire_watch(&scope, &next_state.actual) {
-                    self.release_watch(&scope, &previous.actual);
+                let (acquired, acquire_wake) = self.acquire_watch(&scope, &next_state.actual);
+                should_wake |= acquire_wake;
+                if acquired {
+                    should_wake |= self.release_watch(&scope, &previous.actual);
                     new_watched.insert(key.clone(), next_state);
                 } else {
                     new_watched.insert(key.clone(), previous);
                     complete = false;
                 }
-            } else if self.acquire_watch(&scope, &next_state.actual) {
-                new_watched.insert(key.clone(), next_state);
             } else {
-                complete = false;
+                let (acquired, acquire_wake) = self.acquire_watch(&scope, &next_state.actual);
+                should_wake |= acquire_wake;
+                if acquired {
+                    new_watched.insert(key.clone(), next_state);
+                } else {
+                    complete = false;
+                }
             }
         }
+
+        complete &= new_watched
+            .values()
+            .all(|watch_state| self.is_installed_at_desired(&watch_state.actual.path));
 
         self.subscribers.insert(
             context,
@@ -505,48 +637,53 @@ impl ConfigWatcherState {
                 pending: preserved_pending,
             },
         );
-        complete
+        (complete, should_wake)
     }
 
-    fn remove_subscriber(&mut self, context: &ContextId) -> Option<Subscriber> {
+    fn remove_subscriber(&mut self, context: &ContextId) -> Option<(Subscriber, bool)> {
         let subscriber = self.subscribers.remove(context)?;
+        let mut should_wake = false;
         for watch_state in subscriber.watched.values() {
-            self.release_watch(&subscriber.scope, &watch_state.actual);
+            should_wake |= self.release_watch(&subscriber.scope, &watch_state.actual);
         }
-        Some(subscriber)
+        Some((subscriber, should_wake))
     }
 
-    fn acquire_watch(&mut self, scope: &AuthorizationScope, actual: &WatchPath) -> bool {
-        let physical_before = self
-            .physical_counts
-            .get(&actual.path)
-            .copied()
-            .and_then(PathWatchCounts::effective_mode);
-        let mut next_physical = self
-            .physical_counts
-            .get(&actual.path)
-            .copied()
-            .unwrap_or_default();
-        next_physical.add(actual.recursive);
-        let physical_after = next_physical.effective_mode();
-
-        if physical_before != physical_after
-            && let Some(target_mode) = physical_after
-            && !self.apply_native_mode(&actual.path, physical_before, target_mode)
-        {
-            return false;
-        }
-
+    fn acquire_watch(&mut self, scope: &AuthorizationScope, actual: &WatchPath) -> (bool, bool) {
         self.logical_counts
             .entry((scope.clone(), actual.path.clone()))
             .or_default()
             .add(actual.recursive);
         self.physical_counts
-            .insert(actual.path.clone(), next_physical);
-        true
+            .entry(actual.path.clone())
+            .or_default()
+            .add(actual.recursive);
+
+        if self.reconcile_physical_watch(&actual.path, false) {
+            return (true, false);
+        }
+
+        self.decrement_counts(scope, actual);
+        let mut should_wake = false;
+        if self.physical_counts.contains_key(&actual.path)
+            && !self.reconcile_physical_watch(&actual.path, false)
+        {
+            should_wake |= self.mark_subscribers_coverage_lost(&actual.path);
+        }
+        (false, should_wake)
     }
 
-    fn release_watch(&mut self, scope: &AuthorizationScope, actual: &WatchPath) {
+    fn release_watch(&mut self, scope: &AuthorizationScope, actual: &WatchPath) -> bool {
+        if !self.decrement_counts(scope, actual) {
+            return false;
+        }
+        if !self.reconcile_physical_watch(&actual.path, false) {
+            return self.mark_subscribers_coverage_lost(&actual.path);
+        }
+        false
+    }
+
+    fn decrement_counts(&mut self, scope: &AuthorizationScope, actual: &WatchPath) -> bool {
         let logical_key = (scope.clone(), actual.path.clone());
         if let Some(counts) = self.logical_counts.get_mut(&logical_key) {
             counts.remove(actual.recursive);
@@ -556,83 +693,96 @@ impl ConfigWatcherState {
         }
 
         let Some(counts) = self.physical_counts.get_mut(&actual.path) else {
-            return;
+            return false;
         };
-        let physical_before = counts.effective_mode();
         counts.remove(actual.recursive);
-        let physical_after = counts.effective_mode();
         if counts.is_empty() {
             self.physical_counts.remove(&actual.path);
         }
+        true
+    }
 
-        if physical_before == physical_after {
-            return;
-        }
-        match physical_after {
+    fn reconcile_physical_watch(&mut self, path: &Path, force_rebind: bool) -> bool {
+        let desired = self.desired_mode(path);
+        let Some(backend) = self.backend.as_mut() else {
+            self.installed.remove(path);
+            return desired.is_none();
+        };
+        match desired {
             None => {
-                if let Some(backend) = self.backend.as_mut() {
-                    let _ = backend.unwatch(&actual.path);
+                if self.installed.remove(path).is_some()
+                    && let Err(error) = backend.unwatch(path)
+                {
+                    tracing::warn!(
+                        %error,
+                        path = %path.display(),
+                        "failed to remove native configuration watch"
+                    );
+                }
+                true
+            }
+            Some(mode) => {
+                if force_rebind
+                    && self.installed.remove(path).is_some()
+                    && let Err(error) = backend.unwatch(path)
+                {
+                    tracing::warn!(
+                        %error,
+                        path = %path.display(),
+                        "failed to unwatch replaced native configuration watch"
+                    );
+                }
+                if self.installed.get(path).copied() == Some(mode) {
+                    return true;
+                }
+                if self.installed.remove(path).is_some()
+                    && let Err(error) = backend.unwatch(path)
+                {
+                    tracing::warn!(
+                        %error,
+                        path = %path.display(),
+                        "failed to unwatch reconfigured native configuration watch"
+                    );
+                }
+                match backend.watch(path, mode) {
+                    Ok(()) => {
+                        self.installed.insert(path.to_path_buf(), mode);
+                        true
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            path = %path.display(),
+                            ?mode,
+                            "failed to register native configuration watch"
+                        );
+                        false
+                    }
                 }
             }
-            Some(target_mode) => {
-                let _ = self.apply_native_mode(&actual.path, physical_before, target_mode);
-            }
         }
     }
 
-    fn apply_native_mode(
-        &mut self,
-        path: &Path,
-        previous: Option<RecursiveMode>,
-        next: RecursiveMode,
-    ) -> bool {
-        let Some(backend) = self.backend.as_mut() else {
-            return false;
-        };
-        if previous.is_some() {
-            let _ = backend.unwatch(path);
-        }
-        if let Err(error) = backend.watch(path, next) {
-            tracing::warn!(
-                %error,
-                path = %path.display(),
-                ?next,
-                "failed to register native configuration watch"
-            );
-            if let Some(previous_mode) = previous {
-                let _ = backend.watch(path, previous_mode);
+    fn mark_subscribers_coverage_lost(&mut self, path: &Path) -> bool {
+        let mut should_wake = false;
+        for subscriber in self.subscribers.values_mut() {
+            if subscriber
+                .watched
+                .values()
+                .any(|watch_state| watch_state.actual.path == path)
+            {
+                should_wake |= subscriber.pending.mark_coverage_lost();
             }
-            return false;
         }
-        true
+        should_wake
     }
 
-    fn rebind_physical_path(&mut self, path: &Path) -> bool {
-        let Some(mode) = self
-            .physical_counts
-            .get(path)
-            .copied()
-            .and_then(PathWatchCounts::effective_mode)
-        else {
-            return true;
-        };
-        let Some(backend) = self.backend.as_mut() else {
-            return false;
-        };
-        let _ = backend.unwatch(path);
-        if !path.exists() {
-            return true;
+    fn mark_all_coverage_lost(&mut self) -> bool {
+        let mut should_wake = false;
+        for subscriber in self.subscribers.values_mut() {
+            should_wake |= subscriber.pending.mark_coverage_lost();
         }
-        if let Err(error) = backend.watch(path, mode) {
-            tracing::warn!(
-                %error,
-                path = %path.display(),
-                ?mode,
-                "failed to rebind native configuration watch"
-            );
-            return false;
-        }
-        true
+        should_wake
     }
 
     fn mark_all_resync(&mut self) -> bool {
@@ -673,7 +823,7 @@ fn handle_native_event(shared: &Arc<Mutex<ConfigWatcherState>>, event: notify::R
         let should_wake = match event {
             Err(error) => {
                 tracing::warn!(%error, "configuration file watcher error");
-                state.mark_all_resync()
+                state.mark_all_coverage_lost()
             }
             Ok(event) => process_mutating_event(&mut state, &event),
         };
@@ -821,21 +971,26 @@ fn apply_watch_transitions(
                 }
             }
             Some(next_state) => {
-                if state.acquire_watch(&scope, &next_state.actual) {
-                    state.release_watch(&scope, &previous.actual);
-                    replaced_paths.insert(next_state.actual.path.clone());
+                let was_installed = state.installed.contains_key(&next_state.actual.path);
+                let (acquired, acquire_wake) = state.acquire_watch(&scope, &next_state.actual);
+                should_wake |= acquire_wake;
+                if acquired {
+                    should_wake |= state.release_watch(&scope, &previous.actual);
+                    if !was_installed {
+                        replaced_paths.insert(next_state.actual.path.clone());
+                    }
                     if let Some(sub) = state.subscribers.get_mut(&context) {
                         sub.watched.insert(key, next_state);
                     }
                 } else if let Some(sub) = state.subscribers.get_mut(&context) {
-                    should_wake |= sub.pending.mark_resync();
+                    should_wake |= sub.pending.mark_coverage_lost();
                 }
             }
             None => {
-                state.release_watch(&scope, &previous.actual);
+                should_wake |= state.release_watch(&scope, &previous.actual);
                 if let Some(sub) = state.subscribers.get_mut(&context) {
                     sub.watched.remove(&key);
-                    should_wake |= sub.pending.mark_resync();
+                    should_wake |= sub.pending.mark_coverage_lost();
                 }
             }
         }
@@ -854,8 +1009,8 @@ fn rebind_replaced_watches(
         if replaced_paths.contains(&path) {
             continue;
         }
-        if !state.rebind_physical_path(&path) {
-            should_wake |= state.mark_all_resync();
+        if !state.reconcile_physical_watch(&path, true) {
+            should_wake |= state.mark_subscribers_coverage_lost(&path);
         }
     }
     should_wake
@@ -1264,6 +1419,7 @@ mod tests {
             ConfigWatchReply::Drained(ConfigWatchBatch {
                 changed_paths: vec![PathBuf::from(".agents/skill.md")],
                 resync_required: false,
+                coverage_lost: false,
             })
         );
         assert_eq!(
@@ -1287,6 +1443,7 @@ mod tests {
             ConfigWatchReply::Drained(ConfigWatchBatch {
                 changed_paths: vec![PathBuf::from(".agents/config.toml")],
                 resync_required: false,
+                coverage_lost: false,
             })
         );
     }
@@ -1352,6 +1509,7 @@ mod tests {
             ConfigWatchReply::Drained(ConfigWatchBatch {
                 changed_paths: vec![PathBuf::from(".agents/skills")],
                 resync_required: false,
+                coverage_lost: false,
             })
         );
     }
@@ -1390,6 +1548,7 @@ mod tests {
             ConfigWatchReply::Drained(ConfigWatchBatch {
                 changed_paths: vec![PathBuf::from(".agents/a"), PathBuf::from(".agents/b")],
                 resync_required: false,
+                coverage_lost: false,
             })
         );
 
@@ -1402,6 +1561,7 @@ mod tests {
             ConfigWatchReply::Drained(ConfigWatchBatch {
                 changed_paths: vec![PathBuf::from(".agents/c")],
                 resync_required: false,
+                coverage_lost: false,
             })
         );
     }
@@ -1433,6 +1593,7 @@ mod tests {
             ConfigWatchReply::Drained(ConfigWatchBatch {
                 changed_paths: Vec::new(),
                 resync_required: true,
+                coverage_lost: false,
             })
         );
 
@@ -1447,6 +1608,7 @@ mod tests {
             ConfigWatchReply::Drained(ConfigWatchBatch {
                 changed_paths: Vec::new(),
                 resync_required: true,
+                coverage_lost: false,
             })
         );
     }
@@ -1482,6 +1644,7 @@ mod tests {
             ConfigWatchReply::Drained(ConfigWatchBatch {
                 changed_paths: Vec::new(),
                 resync_required: true,
+                coverage_lost: true,
             })
         );
 
@@ -1493,6 +1656,7 @@ mod tests {
             ConfigWatchReply::Drained(ConfigWatchBatch {
                 changed_paths: Vec::new(),
                 resync_required: true,
+                coverage_lost: false,
             })
         );
     }
@@ -1597,6 +1761,207 @@ mod tests {
             ]
         );
         assert_eq!(watcher.take_ready_contexts(), vec![ctx]);
+    }
+
+    #[test]
+    fn failed_rebind_reports_coverage_lost_and_recovers_for_both_subscribers_on_sync() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().canonicalize().unwrap();
+        let skills = workspace.join(".agents/skills");
+        fs::create_dir_all(&skills).unwrap();
+        let root = PackageDirectory::open(&workspace).unwrap();
+
+        let rig = RecordingRig::create();
+        let watcher = &rig.watcher;
+        let calls = &rig.calls;
+        let arbitration = Arc::new(mutation::Arbitration::new());
+        watcher.attach_wake(&arbitration);
+        let c1 = context("s1", 1);
+        let c2 = context("s2", 2);
+        let specs = [spec(".agents/skills", true)];
+
+        assert_eq!(
+            watcher.sync(c1.clone(), &root, &workspace, &specs),
+            ConfigWatchReply::Synced { complete: true }
+        );
+        assert_eq!(
+            watcher.sync(c2.clone(), &root, &workspace, &specs),
+            ConfigWatchReply::Synced { complete: true }
+        );
+        assert_eq!(
+            watcher.installed_mode_for_test(&skills),
+            Some(RecursiveMode::Recursive)
+        );
+        calls.lock().unwrap().clear();
+
+        rig.fail_watches.lock().unwrap().insert(skills.clone());
+        watcher.handle_event_for_test(Ok(Event::new(EventKind::Modify(ModifyKind::Name(
+            RenameMode::From,
+        )))
+        .add_path(skills.clone())));
+
+        assert_eq!(watcher.installed_mode_for_test(&skills), None);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![BackendCall::Unwatch(skills.clone())]
+        );
+        let ready: HashSet<_> = watcher.take_ready_contexts().into_iter().collect();
+        let expected_ready: HashSet<_> = [c1.clone(), c2.clone()].into_iter().collect();
+        assert_eq!(ready, expected_ready);
+        for ctx in [&c1, &c2] {
+            assert_eq!(
+                watcher.drain(ctx),
+                ConfigWatchReply::Drained(ConfigWatchBatch {
+                    changed_paths: Vec::new(),
+                    resync_required: true,
+                    coverage_lost: true,
+                })
+            );
+        }
+
+        // While the backend is still failing, an identical Sync must report complete: false.
+        assert_eq!(
+            watcher.sync(c1.clone(), &root, &workspace, &specs),
+            ConfigWatchReply::Synced { complete: false }
+        );
+        assert_eq!(watcher.installed_mode_for_test(&skills), None);
+
+        // Once the backend recovers, an identical Sync repairs the watch and reports complete: true.
+        rig.fail_watches.lock().unwrap().clear();
+        calls.lock().unwrap().clear();
+        assert_eq!(
+            watcher.sync(c1.clone(), &root, &workspace, &specs),
+            ConfigWatchReply::Synced { complete: true }
+        );
+        assert_eq!(
+            watcher.installed_mode_for_test(&skills),
+            Some(RecursiveMode::Recursive)
+        );
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![BackendCall::Watch(skills.clone(), RecursiveMode::Recursive)]
+        );
+
+        // Subsequent edit reaches BOTH subscribers (not just the initial resync hint).
+        watcher.handle_event_for_test(Ok(Event::new(EventKind::Modify(ModifyKind::Data(
+            DataChange::Content,
+        )))
+        .add_path(skills.join("alpha/SKILL.md"))));
+        let ready_after: HashSet<_> = watcher.take_ready_contexts().into_iter().collect();
+        assert_eq!(ready_after, expected_ready);
+        for ctx in [&c1, &c2] {
+            assert_eq!(
+                watcher.drain(ctx),
+                ConfigWatchReply::Drained(ConfigWatchBatch {
+                    changed_paths: vec![PathBuf::from(".agents/skills/alpha/SKILL.md")],
+                    resync_required: false,
+                    coverage_lost: false,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn failed_downgrade_reports_coverage_lost_and_recovers_on_sync() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().canonicalize().unwrap();
+        let skills = workspace.join(".agents/skills");
+        fs::create_dir_all(&skills).unwrap();
+        let root = PackageDirectory::open(&workspace).unwrap();
+
+        let rig = RecordingRig::create();
+        let watcher = &rig.watcher;
+        let calls = &rig.calls;
+        let arbitration = Arc::new(mutation::Arbitration::new());
+        watcher.attach_wake(&arbitration);
+        let sub_a = context("recursive-sub", 1);
+        let sub_b = context("non-recursive-sub", 2);
+        let sub_b_specs = [spec(".agents/skills", false)];
+
+        assert_eq!(
+            watcher.sync(
+                sub_a.clone(),
+                &root,
+                &workspace,
+                &[spec(".agents/skills", true)]
+            ),
+            ConfigWatchReply::Synced { complete: true }
+        );
+        assert_eq!(
+            watcher.sync(sub_b.clone(), &root, &workspace, &sub_b_specs),
+            ConfigWatchReply::Synced { complete: true }
+        );
+        assert_eq!(
+            watcher.installed_mode_for_test(&skills),
+            Some(RecursiveMode::Recursive)
+        );
+        calls.lock().unwrap().clear();
+
+        // Inject backend failure when A unsubscribes and triggers Recursive -> NonRecursive downgrade.
+        rig.fail_watches.lock().unwrap().insert(skills.clone());
+        watcher.unsubscribe(&sub_a);
+
+        assert_eq!(watcher.installed_mode_for_test(&skills), None);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![BackendCall::Unwatch(skills.clone())]
+        );
+        let wake_start = Instant::now();
+        assert!(!arbitration.wait_worker(Duration::from_secs(1)));
+        assert!(
+            wake_start.elapsed() < Duration::from_millis(200),
+            "downgrade failure must wake the control worker promptly"
+        );
+        assert_eq!(watcher.take_ready_contexts(), vec![sub_b.clone()]);
+        assert_eq!(
+            watcher.drain(&sub_b),
+            ConfigWatchReply::Drained(ConfigWatchBatch {
+                changed_paths: Vec::new(),
+                resync_required: true,
+                coverage_lost: true,
+            })
+        );
+
+        // Identical Sync while still failing returns complete: false.
+        assert_eq!(
+            watcher.sync(sub_b.clone(), &root, &workspace, &sub_b_specs),
+            ConfigWatchReply::Synced { complete: false }
+        );
+        assert_eq!(watcher.installed_mode_for_test(&skills), None);
+
+        // Once failure clears, identical Sync repairs the NonRecursive watch and returns complete: true.
+        rig.fail_watches.lock().unwrap().clear();
+        calls.lock().unwrap().clear();
+        assert_eq!(
+            watcher.sync(sub_b.clone(), &root, &workspace, &sub_b_specs),
+            ConfigWatchReply::Synced { complete: true }
+        );
+        assert_eq!(
+            watcher.installed_mode_for_test(&skills),
+            Some(RecursiveMode::NonRecursive)
+        );
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![BackendCall::Watch(
+                skills.clone(),
+                RecursiveMode::NonRecursive
+            )]
+        );
+
+        // Subsequent edit reaches B.
+        watcher.handle_event_for_test(Ok(Event::new(EventKind::Modify(ModifyKind::Data(
+            DataChange::Content,
+        )))
+        .add_path(skills.join("SKILL.md"))));
+        assert_eq!(watcher.take_ready_contexts(), vec![sub_b.clone()]);
+        assert_eq!(
+            watcher.drain(&sub_b),
+            ConfigWatchReply::Drained(ConfigWatchBatch {
+                changed_paths: vec![PathBuf::from(".agents/skills/SKILL.md")],
+                resync_required: false,
+                coverage_lost: false,
+            })
+        );
     }
 
     #[test]

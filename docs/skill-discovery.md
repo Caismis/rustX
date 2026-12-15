@@ -235,7 +235,7 @@ the Linux paired proof remains a release requirement.
 ## Workspace change hints
 
 Bound Client Workspaces use event-driven configuration watches over Execution
-Protocol v18 (`ConfigWatchRequest::{Sync, Drain}` and control-lane
+Protocol v19 (`ConfigWatchRequest::{Sync, Drain}` and control-lane
 `ControlPoll.ready_watches` wakeups). Native filesystem mutations wake the
 `SessionRuntimeManager` observer and invalidate cached workspace configuration,
 while the existing discovery loader performs authoritative reads. When native

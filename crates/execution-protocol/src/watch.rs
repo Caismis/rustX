@@ -135,6 +135,8 @@ pub struct ConfigWatchBatch {
     pub changed_paths: Vec<PathBuf>,
     /// True when overflow, rescan, or backend failure requires a full re-read.
     pub resync_required: bool,
+    /// True when native watch coverage was lost and must be repaired via `Sync`.
+    pub coverage_lost: bool,
 }
 
 /// Verified configuration watch receipt or drained change batch.

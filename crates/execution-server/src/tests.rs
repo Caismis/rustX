@@ -757,7 +757,7 @@ fn admission_retains_the_physical_spelling_of_an_aliased_user_root() {
 fn previous_wire_revision_cannot_admit_either_lane() {
     use rustx_execution_protocol::process::{OperationId, ProcessOperationKey, ProcessRequest};
 
-    assert_eq!(PROTOCOL_VERSION, 18);
+    assert_eq!(PROTOCOL_VERSION, 19);
     let (binding, credential) = Binding::reserve(reservation()).unwrap();
     let hello = valid_hello(&credential);
     let mut old = hello.clone();
@@ -4869,6 +4869,22 @@ fn config_watch_sync_drain_and_malformed_batch_validation() {
             &ClientReply::ConfigWatch(ConfigWatchReply::Drained(ConfigWatchBatch {
                 changed_paths: vec![PathBuf::from("AGENTS.md")],
                 resync_required: false,
+                coverage_lost: false,
+            })),
+        )
+        .unwrap();
+
+        let drain_loss: ClientRequest = read_request(&mut peer).unwrap();
+        assert_eq!(
+            drain_loss,
+            ClientRequest::ConfigWatch(ConfigWatchRequest::Drain)
+        );
+        write_record(
+            &mut peer,
+            &ClientReply::ConfigWatch(ConfigWatchReply::Drained(ConfigWatchBatch {
+                changed_paths: Vec::new(),
+                resync_required: true,
+                coverage_lost: true,
             })),
         )
         .unwrap();
@@ -4883,6 +4899,7 @@ fn config_watch_sync_drain_and_malformed_batch_validation() {
             &ClientReply::ConfigWatch(ConfigWatchReply::Drained(ConfigWatchBatch {
                 changed_paths: vec![PathBuf::from("/etc/passwd")],
                 resync_required: false,
+                coverage_lost: false,
             })),
         )
         .unwrap();
@@ -4894,6 +4911,15 @@ fn config_watch_sync_drain_and_malformed_batch_validation() {
         ConfigWatchBatch {
             changed_paths: vec![PathBuf::from("AGENTS.md")],
             resync_required: false,
+            coverage_lost: false,
+        }
+    );
+    assert_eq!(
+        connection.drain_config_watch().unwrap(),
+        ConfigWatchBatch {
+            changed_paths: Vec::new(),
+            resync_required: true,
+            coverage_lost: true,
         }
     );
     let malformed = connection.drain_config_watch().unwrap_err();
