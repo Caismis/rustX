@@ -172,7 +172,7 @@ timezone = "UTC"
       writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Continuable reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_child_capabilities' ? '[tools]\nnative = { read = "direct", write = "direct", present = "direct" }\n[tools.sources.image_fixture]\nexposure = "direct"\nselection = ["render_image"]\n' : ''));
       // Lifecycle/UI fixtures are not permission tests: Full Access lets the
       // elevated tool calls proceed without hanging on an unanswered Ask.
-      writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent]\nagents = ["reviewer"]\n');
+      writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent]\nagents = ["reviewer"]\n[agent.tools]\nmode = "direct"\n');
     }
     if (scenario === 'web_large_write') {
       writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n');
