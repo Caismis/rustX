@@ -74,6 +74,40 @@ pub(super) fn execution_of(
         .transpose()
 }
 
+/// A child may have exited before the supervisor restarted. Only the
+/// committed parent edge grants access, never a fork's lineage or a handle
+/// reservation. Match both the execution and the Conversation of the task.
+pub(super) fn published_child(
+    connection: &Connection,
+    job: JobId,
+) -> Result<Option<rustx_types::tools::background::JobOutput>, Error> {
+    let row = connection
+        .query_row(
+            "SELECT t.record, c.record->>'$.owner_agent'
+         FROM entries e JOIN conversations c ON c.id=e.conversation_id
+         JOIN tasks t ON t.conversation_id=c.id AND t.task_key=e.event_execution_id
+         WHERE e.event_kind='background_execution_committed'
+           AND CAST(json_extract(e.event_json,'$.event.job_id') AS INTEGER)=?1
+           AND c.owner_conversation_id=rustx_conversation_row() AND c.retired_at IS NULL
+           AND t.kind='job_output' AND t.status='terminal'",
+            [integer(job)],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(|error| sql(&error))?;
+    let Some((record, agent)) = row else {
+        return Ok(None);
+    };
+    let output: rustx_types::tools::background::JobOutput =
+        super::decode(&record, "child Job output")?;
+    if output.job.id != job || output.job.owner_agent_id.as_str() != agent {
+        return Err(storage(
+            "child Job snapshot disagrees with durable ownership",
+        ));
+    }
+    Ok(Some(output))
+}
+
 pub(super) fn reserve_through(transaction: &Connection, through: JobId) -> Result<(), Error> {
     transaction
                 .execute(

@@ -5985,6 +5985,55 @@ mod tests {
         assert_eq!(stopped.job, published.job);
         assert_eq!(stopped.outcome, super::JobKillOutcome::AlreadyFinished);
         assert_eq!(plane.store.load_pending().unwrap().len(), 1);
+        assert_recovered_supervision(&plane, &published).await;
+    }
+
+    async fn assert_recovered_supervision(plane: &FileRegistry, published: &super::JobOutput) {
+        use crate::runtime::identity::AgentId;
+        let supervisor = ConversationId::generate();
+        let sibling = ConversationId::generate();
+        let reopen = |id: ConversationId| {
+            let store =
+                crate::durable::SqliteConversationStore::open(id.clone(), plane.store_path())
+                    .unwrap();
+            let mut resources = plane.registry.resources.clone();
+            resources.mailbox = ConversationInboundMailbox::over_store(Arc::new(store));
+            let registry = ConversationBackgroundRegistry::new(id, resources);
+            registry
+                .bind_job_owner(AgentId::new("supervisor"), Vec::new)
+                .unwrap();
+            registry
+        };
+        // Reproduce the directory edge written by the child's admission.
+        drop(reopen(supervisor.clone()));
+        let database = rusqlite::Connection::open(plane.store_path()).unwrap();
+        assert_eq!(database.execute(
+            "UPDATE conversations SET owner_conversation_id=(SELECT id FROM conversations WHERE key=?1),
+             record=json_set(record,'$.owner_agent',?2) WHERE key=?3",
+            rusqlite::params![supervisor.as_str(),published.job.owner_agent_id.as_str(),plane.registry.conversation_id.as_str()],
+        ).unwrap(),1);
+        drop(database);
+        let root = reopen(supervisor);
+        root.bind_child_names(|_| Some("explore_1".into()));
+        let id = published.job.id;
+        let mut output = root.job_output(id, None).await.unwrap();
+        assert_eq!(&output, published);
+        assert_eq!(
+            root.job_kill(id, None).await.unwrap().outcome,
+            super::JobKillOutcome::AlreadyFinished
+        );
+        root.project_job_owners(std::slice::from_mut(&mut output.job))
+            .unwrap();
+        assert_eq!(output.job.owner_agent_id.as_str(), "explore_1");
+        let other = reopen(sibling);
+        assert!(matches!(
+            other.job_output(id, None).await,
+            Err(super::JobControlError::UnknownJob)
+        ));
+        assert!(matches!(
+            other.job_kill(id, None).await,
+            Err(super::JobControlError::UnknownJob)
+        ));
     }
 
     /// Issue #63 (Blocker 2, Tests 1+2): when the real runner's first

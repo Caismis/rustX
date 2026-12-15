@@ -85,7 +85,7 @@ impl NativeWaitStore for SqliteConversationStore {
         };
         self.read_transaction(|tx| {
             let Some(id) = super::jobs::execution_of(tx, job)? else {
-                return Ok(None);
+                return super::jobs::published_child(tx, job);
             };
             let id = &id;
             if let Some(task) =

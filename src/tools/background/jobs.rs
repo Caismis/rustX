@@ -12,7 +12,10 @@ use super::{
 };
 use crate::tools::types::ManagedOutputContinuation;
 
+type ChildName = Arc<dyn Fn(&AgentId) -> Option<String> + Send + Sync>;
+
 pub(super) struct JobOwner {
+    child_name: Option<ChildName>,
     agent_id: AgentId,
     model_name: String,
     descendants: Arc<dyn Fn() -> Vec<ConversationBackgroundRegistry> + Send + Sync>,
@@ -56,6 +59,17 @@ impl ConversationBackgroundRegistry {
         state.supervisor = Some(mailbox);
     }
 
+    pub(crate) fn bind_child_names(
+        &self,
+        lookup: impl Fn(&AgentId) -> Option<String> + Send + Sync + 'static,
+    ) {
+        self.state()
+            .job_owner
+            .as_mut()
+            .expect("bound root")
+            .child_name = Some(Arc::new(lookup));
+    }
+
     pub(crate) fn project_job_owners(
         &self,
         jobs: &mut [JobSnapshot],
@@ -72,11 +86,17 @@ impl ConversationBackgroundRegistry {
                 AgentId::new(owner.model_name.clone()),
             );
         }
+        let lookup = self
+            .state()
+            .job_owner
+            .as_ref()
+            .and_then(|owner| owner.child_name.clone());
         for job in jobs {
             job.owner_agent_id = names
                 .get(&job.owner_agent_id)
-                .ok_or(JobControlError::UnknownJob)?
-                .clone();
+                .cloned()
+                .or_else(|| lookup.as_ref()?(&job.owner_agent_id).map(AgentId::new))
+                .ok_or(JobControlError::UnknownJob)?;
         }
         Ok(())
     }
@@ -182,6 +202,7 @@ impl ConversationBackgroundRegistry {
         state.job_owner = Some(JobOwner {
             agent_id,
             model_name: "/root".into(),
+            child_name: None,
             descendants: Arc::new(descendants),
         });
         Ok(())
