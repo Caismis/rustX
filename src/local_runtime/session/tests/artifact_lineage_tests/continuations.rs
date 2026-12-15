@@ -73,8 +73,7 @@ fn nested_copy(
 async fn nested_fork_owns_complete_child_reports_after_deletion() {
     for size in [65 * 1024, 1024 * 1024] {
         let answer = "x".repeat(size - 4) + "tail";
-        let path =
-            std::path::Path::new("/absent/rustx-save-test/0123456789abcdef0123456789abcdef.txt");
+        let path = std::path::Path::new("/absent/rx-0123456789abcdef/r-0123456789abcdef.txt");
         let (_root, store, _) = nested_copy(|root, source, parent| {
             let artifact_id = source.create_artifact().unwrap();
             let mut writer = source.open_writer(&artifact_id).unwrap();
@@ -97,7 +96,8 @@ async fn nested_fork_owns_complete_child_reports_after_deletion() {
             let agent = AgentId::new(format!("agent-{id}"));
             let now = Utc::now();
             let notice = crate::durable::subagent_facts::terminal_notice(
-                &agent,
+                &rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
+                source.conversation_id(),
                 &child,
                 &SubagentName::parse("explore").unwrap(),
                 Some(&report),
@@ -128,11 +128,7 @@ async fn nested_fork_owns_complete_child_reports_after_deletion() {
 }
 
 fn bash_history(source: &ArtifactStore, output: &[u8], complete: bool) -> Vec<MessageBlock> {
-    let locator = std::path::PathBuf::from(format!(
-        "/absent/rustx-bash-{}-test/{}.output",
-        "a".repeat(64),
-        "b".repeat(32)
-    ));
+    let locator = std::path::PathBuf::from("/absent/rx-aaaaaaaaaaaaaaaa/e-bbbbbbbbbbbbbbbb.output");
     let mut publication = capture::Publication::start(source.clone()).unwrap();
     publication.append(output).unwrap();
     publication.finish(&locator, None, complete).unwrap();

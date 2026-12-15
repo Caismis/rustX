@@ -7,13 +7,18 @@ recovery, Client-owned storage and stdio MCP, and streamed Hosted reception.
 See [the installation guide](installation.md) for
 package contents and startup commands.
 
-## Machine admission in v17
+## Machine admission in v18
 
 The paired Client authenticates as an execution environment. Its data Hello
 reports the Client instance, environment, generation, capabilities, startup
 cwd, HOME, browse roots, and User resource root. The private bootstrap names
 the machine pair and carries its credentials. The WebSocket route is
 `/execution/v11`. Both Unix handshake lanes explicitly reject older revisions.
+
+Each `ReadDeliveryRange` request names either an ordinary file or a Bash
+capture. For a live capture, the Client checks the operation key and owning
+Conversation on every chunk. Present requires a consistent source revision
+throughout the snapshot.
 
 The Server opens a Session context on the pair using a Session ID, generation,
 and physical Workspace path. Every production `OpenContext` supplies
@@ -1085,7 +1090,7 @@ revoked Client stops its native observers before reporting clean exit.
 The App Server retains connection-local notification ownership and fences
 stale hints from a prior incarnation when a UI ID is reused.
 
-### Event-driven configuration watches (v17)
+### Event-driven configuration watches (v18)
 
 Bound workspace configuration watching uses the separate `ConfigWatch`
 contract rather than descriptor-pinned `WatchRequest` slots. `Machine` owns
@@ -1354,7 +1359,7 @@ never reopens.
 
 ### Host chunked results
 
-App Server v92 includes `uploadScope` on each delivered `item/tool/call`.
+App Server v93 includes `uploadScope` on each delivered `item/tool/call`.
 A Host combines that scope with the callback request ID, thread, turn, tool
 call and its own `UploadId` to address a candidate. Scope is specific to the
 receiving connection and subscription. Resubscription produces a new scope
@@ -1630,7 +1635,7 @@ and body in item order, independent of page boundaries.
   the same physical fence before composing a live runtime. Cold history
   and settings reads continue to use Server-owned records.
   The Server still owns its User sources and the path-keyed Session-creation
-  catalog. Bound Workspace observation uses v17 event-driven
+  catalog. Bound Workspace observation uses v18 event-driven
   `ConfigWatchRequest::{Sync, Drain}` (up to `MAX_CONFIG_WATCH_SPECS` = 256
   specs per Session) with control-lane `ControlPoll.ready_watches` wakeups and
   `ControlRequest::CancelConfigWatch` teardown. The observed paths come from

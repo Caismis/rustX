@@ -247,6 +247,7 @@ mod tests {
         let subagent_1 = SubagentId::for_conversation(&conversation, 1);
         let child_agent_1 = AgentId::new("child-worker-1");
         append(E::SubagentOwnershipCommitted {
+            task_name: None,
             parent_agent_id: AgentId::new("parent"),
             admitted_authority: None,
             subagent_id: subagent_1.clone(),
@@ -289,6 +290,7 @@ mod tests {
         let subagent_2 = SubagentId::for_conversation(&conversation, 2);
         let child_agent_2 = AgentId::new("child-worker-2");
         append(E::SubagentOwnershipCommitted {
+            task_name: None,
             parent_agent_id: AgentId::new("parent"),
             admitted_authority: None,
             subagent_id: subagent_2.clone(),

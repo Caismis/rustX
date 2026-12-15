@@ -4,6 +4,10 @@ use rustx_types::events::types::RuntimeEventEnvelope;
 
 use crate::{ConversationStoreError, TranscriptCursor};
 
+/// Builds the ownership fact for the Job handle the store allocates.
+pub type BackgroundOwnership =
+    Box<dyn FnOnce(rustx_types::runtime::identity::JobId) -> RuntimeEventEnvelope + Send>;
+
 /// A page of durable Event Journal envelopes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventPage {
@@ -33,6 +37,9 @@ pub struct PrivateAgentAuthority {
 
 #[allow(clippy::missing_errors_doc)]
 pub trait JournalStore: Send + Sync + 'static {
+    fn inherited_addresses(
+        &self,
+    ) -> Result<crate::reading::InheritedAddresses, ConversationStoreError>;
     /// Private executable Agent authority, never copied into public history or events.
     fn load_agent_authority(
         &self,
@@ -53,6 +60,12 @@ pub trait JournalStore: Send + Sync + 'static {
     fn append_event(
         &self,
         event: RuntimeEventEnvelope,
+    ) -> Result<RuntimeEventEnvelope, ConversationStoreError>;
+    /// Allocates the next Session-wide Job handle and appends the
+    /// `BackgroundExecutionCommitted` fact built for it in one transaction.
+    fn append_background_ownership(
+        &self,
+        ownership: BackgroundOwnership,
     ) -> Result<RuntimeEventEnvelope, ConversationStoreError>;
     /// Atomically persists a `WorkflowStarted` Event Journal fact together with
     /// its immutable admission-bound definition snapshot and run binding.

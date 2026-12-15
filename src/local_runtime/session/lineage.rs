@@ -539,6 +539,7 @@ pub(crate) fn lineage_cut(
         .cloned()
         .collect();
     seed.with_projections(projections)
+        .map(|seed| seed.with_addresses(&source.addresses))
         .and_then(|seed| seed.with_child_reports(&source.child_reports))
         .and_then(|seed| seed.with_code_mode_history(&source.code_mode_history))
         .and_then(|seed| seed.with_adopted_batches(batches))

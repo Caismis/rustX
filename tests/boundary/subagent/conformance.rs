@@ -941,6 +941,7 @@ async fn launch_wired_child_full(
         .registry
         .prepare(
             &SubagentStartSpec {
+                task_name: None,
                 authority: crate::runtime::subagent::DurableAgentAuthority {
                     title: "Explore task".into(),
                     execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),
@@ -1338,7 +1339,9 @@ fn assert_parent_terminal_publication(plane: &ParentPlane, answer: &str) {
         .strip_suffix("-terminal")
         .expect("activation report suffix");
     assert!(
-        notice_text.starts_with(&format!("Agent {agent_id} activation {activation_id} ")),
+        notice_text.starts_with("Agent conformance_1 activation a1 ")
+            && !notice_text.contains(agent_id.as_str())
+            && !notice_text.contains(activation_id),
         "the notice names the exact durable Agent and finite activation: {notice_text}"
     );
     assert!(

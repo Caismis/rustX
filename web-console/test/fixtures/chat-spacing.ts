@@ -1,4 +1,4 @@
-import type { ContentRef, RuntimeClientMessageDescriptor, RuntimeClientSnapshot, TurnProcessView } from '../../../protocol/app-server/v92';
+import type { ContentRef, RuntimeClientMessageDescriptor, RuntimeClientSnapshot, TurnProcessView } from '../../../protocol/app-server/v93';
 import type { Server } from '../fixture';
 import { workflowRunsFixture } from './workflow-runs';
 import { chatFlowFixture } from './chat-flow';
@@ -25,8 +25,8 @@ export function chatSpacingFixture(server: Server, current: RuntimeClientSnapsho
     });
     call.tool_calls = [];
     const steer = { role: 'user' as const, id: 'steer', source: 'human' as const, content: [{ type: 'text' as const, text: 'Change direction' }] };
-    const job = { role: 'user' as const, id: 'background-bash-terminal', source: 'runtime' as const,
-      content: [{ type: 'text' as const, text: 'Background execution bash (bash) settled: succeeded' }] };
+    const job = { role: 'user' as const, id: 'background-exec_01900000-0000-7000-8000-000000000001-terminal', source: 'runtime' as const,
+      content: [{ type: 'text' as const, text: 'Job 1000 (bash) settled: succeeded' }] };
     entries.push({ cursor: '3', item: { type: 'message', message: steer } }, { cursor: '4', item: { type: 'message', message: job } });
     current.transcript.entries = entries;
     current.messages = entries.flatMap(entry => entry.item.type === 'message' ? [entry.item.message] : []);

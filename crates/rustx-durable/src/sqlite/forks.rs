@@ -89,6 +89,7 @@ struct FrozenParent {
 }
 
 pub(super) struct History {
+    pub addresses: crate::reading::InheritedAddresses,
     pub adopted_batches: Vec<std::ops::RangeInclusive<usize>>,
     pub projections: crate::projection::LineageProjections,
     pub completed_responses: Vec<crate::response::CompletedResponseProvenance>,
@@ -175,6 +176,7 @@ impl FrozenParent {
             .collect();
         let occupancy = crate::context_resources::inherit(&turns, canonical, &projections);
         Ok(History {
+            addresses: cut.addresses.clone(),
             adopted_batches,
             projections,
             completed_responses,

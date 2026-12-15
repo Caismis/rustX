@@ -713,6 +713,7 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
             subagents
                 .prepare(
                     &crate::runtime::subagent::SubagentStartSpec {
+                        task_name: None,
                         authority: crate::runtime::subagent::DurableAgentAuthority {
                             title: "Explore task".into(),
                             execution_policy:
@@ -789,6 +790,7 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
             subagents
                 .prepare(
                     &crate::runtime::subagent::SubagentStartSpec {
+                        task_name: None,
                         authority: crate::runtime::subagent::DurableAgentAuthority {
                             title: "Explore task".into(),
                             execution_policy:
@@ -990,6 +992,7 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
             subagents
                 .prepare(
                     &crate::runtime::subagent::SubagentStartSpec {
+                        task_name: None,
                         authority: crate::runtime::subagent::DurableAgentAuthority {
                             title: "Explore task".into(),
                             execution_policy:
@@ -1079,6 +1082,7 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
     let prepared = subagents
         .prepare(
             &crate::runtime::subagent::SubagentStartSpec {
+                task_name: None,
                 authority: crate::runtime::subagent::DurableAgentAuthority {
                     title: "Explore task".into(),
                     execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),
@@ -1192,6 +1196,7 @@ async fn an_owned_subagent_survives_a_later_durability_failure() {
             subagents
                 .prepare(
                     &crate::runtime::subagent::SubagentStartSpec {
+                        task_name: None,
                         authority: crate::runtime::subagent::DurableAgentAuthority {
                             title: "Explore task".into(),
                             execution_policy:
@@ -1317,6 +1322,7 @@ async fn subagent_ownership_racing_a_durability_failure_linearizes_on_the_runtim
         let prepared = commit_registry
             .prepare(
                 &crate::runtime::subagent::SubagentStartSpec {
+                    task_name: None,
                     authority: crate::runtime::subagent::DurableAgentAuthority {
                         title: "Explore task".into(),
                         execution_policy:
@@ -2017,6 +2023,7 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
             subagents
                 .prepare(
                     &crate::runtime::subagent::SubagentStartSpec {
+                        task_name: None,
                         authority: crate::runtime::subagent::DurableAgentAuthority {
                             title: "Explore task".into(),
                             execution_policy:
@@ -2130,6 +2137,7 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
     let prepared = subagents
         .prepare(
             &crate::runtime::subagent::SubagentStartSpec {
+                task_name: None,
                 authority: crate::runtime::subagent::DurableAgentAuthority {
                     title: "Explore task".into(),
                     execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),

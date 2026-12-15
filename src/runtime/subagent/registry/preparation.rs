@@ -6,7 +6,7 @@
 use super::super::activity::SubagentExecutionProfile;
 use super::super::catalog::NamedAgentDefinitionDigest;
 use super::super::catalog::SubagentExecutionDeadline;
-use super::super::catalog::SubagentName;
+use super::super::catalog::{AgentTaskName, SubagentName};
 use super::super::input::{ActivationContext, ActivationTask};
 use super::super::ipc::DelegationFrame;
 use super::super::process::StagedChild;
@@ -53,6 +53,10 @@ pub(super) fn validate_execution_workspace(
 pub struct SubagentStartSpec {
     pub authority: agents::DurableAgentAuthority,
     pub admission: ActivationAdmission,
+    /// The explicitly requested task name of a new durable Agent. `None`
+    /// admits the readable `<profile>_<n>` default; a resumed Agent and a
+    /// finite Workflow child ignore it.
+    pub task_name: Option<AgentTaskName>,
 }
 
 /// Input and provenance of exactly one finite activation, never Agent authority.
@@ -81,6 +85,7 @@ pub struct PreparedSubagent {
     pub(super) subagent_id: SubagentId,
     pub(super) child_agent_id: AgentId,
     pub(super) child_conversation_id: ConversationId,
+    pub(super) task_name: Option<AgentTaskName>,
     pub(super) origin: AgentActivationOrigin,
     pub(super) agent: SubagentName,
     pub(super) definition_digest: NamedAgentDefinitionDigest,
@@ -111,6 +116,8 @@ pub struct SubagentAccepted {
     pub child_agent_id: AgentId,
     /// The child conversation identity.
     pub child_conversation_id: ConversationId,
+    /// The durable Agent's admitted task name; absent for a Workflow child.
+    pub task_name: Option<AgentTaskName>,
     /// The canonical named-agent identity.
     pub agent: String,
     /// The deterministic definition digest frozen at start.
@@ -140,6 +147,12 @@ pub enum SubagentStartError {
     },
     /// Input exceeded the inbound working set or could not be sealed for this child.
     DelegationInput { detail: String },
+    /// Another durable Agent of this parent already owns the requested
+    /// task name for the Session lifetime.
+    NameConflict {
+        /// The requested task name.
+        name: AgentTaskName,
+    },
     /// The per-conversation concurrency bound is reached.
     CapacityExceeded {
         /// The configured bound.
@@ -198,6 +211,10 @@ impl core::fmt::Display for SubagentStartError {
             Self::DelegationInput { detail } => {
                 write!(f, "could not prepare delegation input: {detail}")
             }
+            Self::NameConflict { name } => write!(
+                f,
+                "an Agent named {name} already exists in this Session; choose another task_name"
+            ),
             Self::CapacityExceeded { max } => {
                 write!(f, "the per-conversation subagent bound ({max}) is reached")
             }
@@ -235,6 +252,7 @@ impl SubagentStartError {
             Self::ConversationInactive
             | Self::InvalidTask { .. }
             | Self::DelegationInput { .. }
+            | Self::NameConflict { .. }
             | Self::CapacityExceeded { .. }
             | Self::Spawn { .. }
             | Self::Workspace { .. }
@@ -331,6 +349,19 @@ impl SubagentRegistry {
             |resume| resume.workspace.clone(),
         );
         validate_execution_workspace(&workspace, self.execution_scope.as_ref())?;
+        // Fail an explicit duplicate before staging any process. The commit
+        // remains the authoritative reservation point.
+        if resume.is_none()
+            && matches!(spec.admission.terminal, SubagentTerminalMode::Normal)
+            && let Some(name) = &spec.task_name
+            && self
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .task_name_taken(name)
+        {
+            return Err(SubagentStartError::NameConflict { name: name.clone() });
+        }
         // Physical-root allocation is staged child ownership. A pre-commit
         // crash can leave a durable store for an identity that was never
         // published; skip that identity rather than ever allowing a new child
@@ -549,6 +580,7 @@ impl SubagentRegistry {
             subagent_id,
             child_agent_id,
             child_conversation_id,
+            task_name: spec.task_name.clone(),
             origin: spec.admission.origin.clone(),
             agent: spec.authority.resolved.agent.clone(),
             definition_digest: spec.authority.resolved.definition_digest.clone(),

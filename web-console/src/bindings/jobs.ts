@@ -1,4 +1,4 @@
-import type { RuntimeClientJob, ToolExecutionResult, UserMessageBlock } from '../../../protocol/app-server/v92';
+import type { RuntimeClientJob, ToolExecutionResult, UserMessageBlock } from '../../../protocol/app-server/v93';
 import type { ToolDetailsModel } from '../presentation/agent/ToolDetails';
 import type { Translate } from '../locale/translation';
 import { jobStateLabel } from './status-labels';
@@ -82,8 +82,8 @@ export function jobDetails(items: readonly JobResultItem[], tx: Translate): Tool
 export function backgroundNotice(message: UserMessageBlock): (JobResultItem & { output: string }) | undefined {
   if (message.source !== 'runtime' || message.kind && message.kind !== 'message' || message.content[0]?.type !== 'text' || message.content.slice(1).some(block => block.type !== 'file')) return;
   const text = message.content[0].text;
-  const match = /^Background execution (\S+) \(([^\n]+)\) settled: (\w+)(?:\n\nResult:\n([\s\S]*))?$/.exec(text);
-  if (!match || message.id !== `background-${match[1]}-terminal`) return;
+  const match = /^Job ([1-9]\d{3,18}) \(([^\n]+)\) settled: (\w+)(?:\n\nResult:\n([\s\S]*))?$/.exec(text);
+  if (!match || !/^background-exec_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-terminal$/.test(message.id)) return;
   const state = jobState(match[3]);
   if (!state || ['starting', 'running', 'cancelling', 'publishing_terminal'].includes(state)) return;
   return { jobId: match[1]!, tool: match[2]!, state, output: match[4] ?? '' };

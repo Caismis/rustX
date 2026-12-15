@@ -151,6 +151,179 @@ impl core::fmt::Display for SubagentNameError {
 
 impl std::error::Error for SubagentNameError {}
 
+/// The canonical path of the only Agent that owns Agent controls.
+pub const ROOT_AGENT_PATH: &str = "/root";
+
+/// One model-facing task segment naming a durable child Agent under its parent.
+///
+/// The name is permanently bound to one durable Agent within its parent for
+/// the Session lifetime. It is an address, never authority: callers resolve it
+/// in their own scope before authorization.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct AgentTaskName(String);
+
+impl AgentTaskName {
+    /// The maximum byte length of one task segment.
+    pub const MAX_BYTES: usize = 64;
+
+    /// Parses one task segment.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first violated rule.
+    pub fn parse(value: &str) -> Result<Self, AgentTaskNameError> {
+        if value.is_empty() {
+            return Err(AgentTaskNameError::Empty);
+        }
+        if value.len() > Self::MAX_BYTES {
+            return Err(AgentTaskNameError::TooLong { bytes: value.len() });
+        }
+        if let Some(found) = value
+            .chars()
+            .find(|character| !matches!(character, 'a'..='z' | '0'..='9' | '_'))
+        {
+            return Err(AgentTaskNameError::InvalidCharacter { found });
+        }
+        Ok(Self(value.to_owned()))
+    }
+
+    /// The readable default `<profile>_<ordinal>`, normalized to a valid
+    /// segment and truncated so the ordinal suffix always fits.
+    #[must_use]
+    pub fn fallback(profile: &SubagentName, ordinal: u64) -> Self {
+        let suffix = format!("_{ordinal}");
+        let prefix: String = profile
+            .as_str()
+            .chars()
+            .map(|character| if character == '-' { '_' } else { character })
+            .take(Self::MAX_BYTES - suffix.len())
+            .collect();
+        Self(format!("{prefix}{suffix}"))
+    }
+
+    /// The segment text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The canonical task path under the Root Agent.
+    #[must_use]
+    pub fn canonical_path(&self) -> String {
+        format!("{ROOT_AGENT_PATH}/{}", self.0)
+    }
+
+    /// Resolves a model-supplied Agent address in the Root Agent's scope:
+    /// a bare child name or its canonical path. A valid path never reaches
+    /// beyond the caller's direct children.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed segments, traversal and every other path.
+    pub fn resolve_address(address: &str) -> Result<Self, AgentTaskNameError> {
+        Self::resolve_child(&[], address)
+    }
+
+    /// Resolves one child relative to a trusted caller path below `/root`.
+    ///
+    /// # Errors
+    /// Rejects malformed names and paths outside the caller's direct children.
+    pub fn resolve_child(caller: &[Self], address: &str) -> Result<Self, AgentTaskNameError> {
+        let segment = if let Some(path) = address.strip_prefix('/') {
+            let mut parts = path.split('/');
+            if parts.next() != Some(&ROOT_AGENT_PATH[1..])
+                || !caller
+                    .iter()
+                    .all(|name| parts.next() == Some(name.as_str()))
+            {
+                return Err(AgentTaskNameError::OutsideScope);
+            }
+            let child = parts.next().ok_or(AgentTaskNameError::OutsideScope)?;
+            if parts.next().is_some() {
+                return Err(AgentTaskNameError::OutsideScope);
+            }
+            child
+        } else {
+            address
+        };
+        if segment.contains('/') {
+            return Err(AgentTaskNameError::OutsideScope);
+        }
+        Self::parse(segment)
+    }
+}
+
+impl core::fmt::Display for AgentTaskName {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for AgentTaskName {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+/// A task-name or Agent-address violation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentTaskNameError {
+    Empty,
+    TooLong {
+        bytes: usize,
+    },
+    InvalidCharacter {
+        found: char,
+    },
+    /// The path is not a direct child of the caller.
+    OutsideScope,
+}
+
+impl core::fmt::Display for AgentTaskNameError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("an Agent name must not be empty"),
+            Self::TooLong { bytes } => write!(
+                formatter,
+                "an Agent name exceeds {} bytes ({bytes} bytes)",
+                AgentTaskName::MAX_BYTES
+            ),
+            Self::InvalidCharacter { found } => write!(
+                formatter,
+                "an Agent name accepts only lowercase letters, digits and underscores, found {found:?}"
+            ),
+            Self::OutsideScope => write!(
+                formatter,
+                "an Agent address must be a child name or {ROOT_AGENT_PATH}/<name>"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for AgentTaskNameError {}
+
+#[test]
+fn nested_task_names_resolve_only_within_the_callers_scope() {
+    let backend = [AgentTaskName::parse("backend").unwrap()];
+    let relative = AgentTaskName::resolve_child(&backend, "reviewer").unwrap();
+    assert_eq!(
+        AgentTaskName::resolve_child(&backend, "/root/backend/reviewer"),
+        Ok(relative)
+    );
+    for address in [
+        "/root/reviewer",
+        "/root/other/reviewer",
+        "../reviewer",
+        "/root/backend//reviewer",
+        "reviewer/a1",
+    ] {
+        assert!(AgentTaskName::resolve_child(&backend, address).is_err());
+    }
+    assert!(AgentTaskName::resolve_address("/root/backend/reviewer").is_err());
+}
+
 /// run after publication, so the registry must never supply these values.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InheritedExecutionPolicy {

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { RuntimeClientJob } from '../../protocol/app-server/v92';
+import type { RuntimeClientJob } from '../../protocol/app-server/v93';
 import { BackgroundJobsSection } from '../src/app/agent/BackgroundJobs';
 import { SessionPanel } from '../src/app/agent/SessionPanel';
 import { SessionPanelToggle } from '../src/app/agent/SessionPanelToggle';
@@ -11,7 +11,7 @@ import { Server, snapshot, domainReceipt, settingsReceipt } from './fixture';
 import { RpcFailure } from '../src/client/errors';
 
 afterEach(() => { cleanup(); localStorage.clear(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
-const running = (job_id: string): RuntimeClientJob => ({ job_id, tool_id: 'tool-bash', tool_name: job_id, state: 'running', bash: { command: `echo ${job_id}`, description: `Run ${job_id}` } });
+const running = (job_id: string): RuntimeClientJob => ({ handle: job_id, job_id, tool_id: 'tool-bash', tool_name: job_id, state: 'running', bash: { command: `echo ${job_id}`, description: `Run ${job_id}` } });
 const ended = (job: RuntimeClientJob): RuntimeClientJob => ({ ...job, state: 'succeeded', result: { status: { type: 'success' }, duration_ms: '2500', content: [{ type: 'text', text: `Output ${job.job_id}` }] } });
 const toggleButton = () => document.querySelector('[data-session-panel-toggle]') as HTMLButtonElement;
 
@@ -312,7 +312,7 @@ it('offers one command panel at a time, and keeps a pending stop across hiding t
 
 it('orders live newest-started first and settled newest-finished first with start-order tie-break', async () => {
   const mk = (job_id: string, state: RuntimeClientJob['state']): RuntimeClientJob => ({
-    job_id, tool_id: 'tool-bash', tool_name: 'bash', state, bash: { command: job_id, description: job_id },
+    handle: job_id, job_id, tool_id: 'tool-bash', tool_name: 'bash', state, bash: { command: job_id, description: job_id },
     ...(state === 'succeeded' ? { result: { status: { type: 'success' }, duration_ms: '1000', content: [{ type: 'text', text: 'ok' }] } } : {}),
   });
   const t = (id: string, started_at: string, ended_at?: string) => traceRecord(1, { kind: 'background', native_id: id, timing: { started_at, ...(ended_at ? { ended_at } : {}) } });
@@ -361,8 +361,8 @@ it('folds groups past five rows and persists fold and clear choices per session 
 });
 
 it('marks nonzero exit codes with warning dot and keeps outputless settled rows static', async () => {
-  const exit3: RuntimeClientJob = { job_id: 'exit-3', tool_id: 'tool-bash', tool_name: 'bash', state: 'succeeded', bash: { command: 'exit 3', description: 'fail' }, result: { status: { type: 'success' }, duration_ms: '1000', exit_code: 3 } };
-  const clean: RuntimeClientJob = { job_id: 'clean', tool_id: 'tool-bash', tool_name: 'bash', state: 'succeeded', bash: { command: 'true', description: 'ok' }, result: { status: { type: 'success' }, duration_ms: '1000', exit_code: 0 } };
+  const exit3: RuntimeClientJob = { handle: '1000', job_id: 'exit-3', tool_id: 'tool-bash', tool_name: 'bash', state: 'succeeded', bash: { command: 'exit 3', description: 'fail' }, result: { status: { type: 'success' }, duration_ms: '1000', exit_code: 3 } };
+  const clean: RuntimeClientJob = { handle: '1000', job_id: 'clean', tool_id: 'tool-bash', tool_name: 'bash', state: 'succeeded', bash: { command: 'true', description: 'ok' }, result: { status: { type: 'success' }, duration_ms: '1000', exit_code: 0 } };
   render(<BackgroundJobsSection jobs={[exit3, clean]}/>);
   expect(screen.getAllByRole('region', { name: 'Job bash' })).toHaveLength(2);
   const states = [...document.querySelectorAll('[data-job-id] [data-state]')].map(node => node.getAttribute('data-state'));

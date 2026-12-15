@@ -99,7 +99,7 @@ impl RuntimeAttachment {
     /// Unknown Jobs, invalid timeouts and abandoned publications are explicit.
     pub async fn job_output(
         &self,
-        id: &crate::runtime::identity::ToolExecutionId,
+        id: crate::runtime::identity::JobId,
         wait: bool,
         timeout_ms: Option<u64>,
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
@@ -113,7 +113,7 @@ impl RuntimeAttachment {
     /// Read-only attachments, unknown Jobs and unproven settlement are rejected.
     pub async fn job_kill(
         &self,
-        id: &crate::runtime::identity::ToolExecutionId,
+        id: crate::runtime::identity::JobId,
         reason: Option<String>,
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
         self.access(true)?.admit_job_kill(id, reason)?.await
@@ -646,9 +646,9 @@ impl RuntimeAttachment {
                 wait,
                 timeout_ms,
                 ..
-            } => Some(self.job_output(job_id, *wait, *timeout_ms).await),
+            } => Some(self.job_output(*job_id, *wait, *timeout_ms).await),
             RuntimeClientRequest::JobKill { job_id, reason, .. } => {
-                Some(self.job_kill(job_id, reason.clone()).await)
+                Some(self.job_kill(*job_id, reason.clone()).await)
             }
             RuntimeClientRequest::JobWait { job_id, .. } => Some(inner.job_wait(job_id).await),
             RuntimeClientRequest::JobCancel { job_id, .. } => Some(inner.job_cancel_intent(job_id)),

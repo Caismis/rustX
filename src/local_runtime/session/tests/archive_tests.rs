@@ -794,6 +794,7 @@ fn claim_child(
             &subagent,
             &AgentId::new("duplicate-owner"),
             child,
+            Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
             &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("duplicate-call"),

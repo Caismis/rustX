@@ -1973,32 +1973,8 @@ fn assert_cut_lineage(scenario: &str) {
         "the seed is the exact prefix before the selected human message"
     );
 
-    // This is what makes the row non-vacuous: the copied prefix genuinely
-    // carries the source's live ownership *identities*, as canonical text.
     let copied = canonical_text(&cut_lineage.canonical());
-    let execution = source
-        .journal()
-        .iter()
-        .find_map(|entry| match &entry.event {
-            RuntimeEvent::BackgroundExecutionCommitted { execution_id, .. } => {
-                Some(execution_id.to_string())
-            }
-            _ => None,
-        })
-        .expect("source owns an execution");
-    assert!(copied.contains(&execution));
-    assert!(copied.contains(&format!("job {execution} | bash | running")));
-    let children = owned_subagents(&source);
-    assert!(copied.contains(&children[0]));
-    let agent = source
-        .journal()
-        .into_iter()
-        .find_map(|entry| match entry.event {
-            RuntimeEvent::SubagentOwnershipCommitted { child_agent_id, .. } => Some(child_agent_id),
-            _ => None,
-        })
-        .expect("source owns a durable Agent");
-    assert!(copied.contains(agent.as_str()));
+    assert_copied_references(&source, &cut_lineage.canonical());
     let output_path = source
         .canonical()
         .iter()
@@ -2231,21 +2207,8 @@ fn assert_publication_is_atomic(scenario: &str, boundary: &str, committed: bool)
     );
 }
 
-/// The identity half of the cut: the historical identities the destination
-/// *copied* are text, and are never resolved into anything live.
-///
-/// This is the row the seed makes dangerous rather than safe. The destination
-/// context genuinely contains `exec_1`, `conversation-1-subagent-1`,
-/// `agent-conversation-1-subagent-1`, the source's private tool-output path,
-/// and three Agent Status footers reading `job exec_1 | bash | running` — all
-/// copied verbatim from a lineage whose execution is still owned elsewhere. A
-/// runtime that resolved ownership from history would find every one of them.
-///
-/// So the resumed lineage answers a turn that starts **nothing**, and the
-/// proof is what it does not do: no registry ownership, no resolve, no
-/// reattach, no relaunch, and no cancellation of a child it never owned. Its
-/// own newly composed Agent Status carries no background section at all, and
-/// its conversation-scoped domains start from its own ordinal zero.
+/// A copied Job handle and Agent task name remain historical text. Running
+/// a new turn on the destination must not adopt or settle the source work.
 #[test]
 fn a_cut_lineage_never_resolves_the_copied_source_identities() {
     let lab = Lab::new();
@@ -2266,28 +2229,7 @@ fn a_cut_lineage_never_resolves_the_copied_source_identities() {
     // The copied prefix really does name the source's live work.
     let (active_session, active_node) = lab.session_node(&lab.catalog().persisted_session_ids()[1]);
     let seeded = lab.lineage(&active_session, &active_node.conversation_id);
-    let copied = canonical_text(&seeded.canonical());
-    let owned = source
-        .journal()
-        .iter()
-        .filter_map(|entry| match &entry.event {
-            RuntimeEvent::BackgroundExecutionCommitted { execution_id, .. } => {
-                Some(execution_id.to_string())
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let agent = format!("agent-{}", source_subagents[0]);
-    for identity in [
-        owned[0].as_str(),
-        source_subagents[0].as_str(),
-        agent.as_str(),
-    ] {
-        assert!(
-            copied.contains(identity),
-            "the destination context copied {identity}, which is the point of this row"
-        );
-    }
+    let job = assert_copied_references(&source, &seeded.canonical());
 
     // Now let that lineage run a turn of its own.
     let mut resumed = lab.spawn(child::SESSION_RESUME, None);
@@ -2329,9 +2271,7 @@ fn a_cut_lineage_never_resolves_the_copied_source_identities() {
     );
 
     // The Agent Status the cut lineage composed for its own turn is the
-    // sharpest evidence: the same renderer that filled three copied footers
-    // with `exec_1` produces no background section here, because the registry
-    // — not the history — is the ownership authority.
+    // sharpest evidence. Only the historical statuses name the source Job.
     let statuses = status_texts(&cut_lineage.canonical());
     assert_eq!(
         statuses.len(),
@@ -2339,7 +2279,9 @@ fn a_cut_lineage_never_resolves_the_copied_source_identities() {
         "the resumed turn emits no new status when neither module has useful content"
     );
     assert!(
-        statuses.iter().any(|status| status.contains(&owned[0])),
+        statuses
+            .iter()
+            .any(|status| status.contains(&format!("job {job} |"))),
         "…while the copied historical statuses still name it, by value"
     );
 
@@ -2367,6 +2309,52 @@ fn a_cut_lineage_never_resolves_the_copied_source_identities() {
         "the source lineage still owns exactly its own execution"
     );
     assert_eq!(owned_subagents(&source).len(), 1);
+}
+
+/// Compare the copied model references with the source's actual ownership facts.
+fn assert_copied_references(source: &Durable, history: &[MessageBlock]) -> String {
+    let journal = source.journal();
+    let job = journal
+        .iter()
+        .find_map(|entry| match &entry.event {
+            RuntimeEvent::BackgroundExecutionCommitted { job_id, .. } => Some(job_id.to_string()),
+            _ => None,
+        })
+        .expect("source owns a Job");
+    let name = journal
+        .iter()
+        .find_map(|entry| match &entry.event {
+            RuntimeEvent::SubagentOwnershipCommitted {
+                task_name: Some(name),
+                ..
+            } => Some(name),
+            _ => None,
+        })
+        .expect("source owns a named Agent");
+    assert!(
+        status_texts(history)
+            .iter()
+            .any(|status| status.contains(&format!("job {job} | bash | running")))
+    );
+    let results = history
+        .iter()
+        .filter_map(|message| match message {
+            MessageBlock::Tool(tool) => Some(&tool.result.content),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|content| match content {
+            crate::tools::types::ToolResultContent::Json { value } => Some(value),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(results.iter().any(|value| value["job_id"] == job));
+    assert!(
+        results
+            .iter()
+            .any(|value| value["agent_id"] == name.as_str())
+    );
+    job
 }
 
 /// The durably owned subagent identities of one lineage.
@@ -2649,7 +2637,7 @@ fn historical_status_and_history_never_revive_background_ownership() {
         })
         .expect("one durably owned execution");
     assert!(
-        before[1].contains(execution_id.as_str()),
+        before[1].contains("job 1000 |") && !before[1].contains(execution_id.as_str()),
         "the historical status names the owned execution {execution_id}: {}",
         before[1]
     );

@@ -1073,12 +1073,7 @@ pub(crate) async fn queued_capture_discard_hands_off_to_binding_revocation() {
     .unwrap()
     .unwrap();
     assert_eq!(registered, ProcessReply::Registered { key: key.clone() });
-    let name = format!("{:032x}.output", operation.as_u128());
-    let capture = std::fs::read_dir(scratch.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().path().join(&name))
-        .find(|path| path.is_file())
-        .expect("registered private capture");
+    let capture = client_log(scratch.path()).expect("registered private capture");
     let (resume_discard, discard_gate) = oneshot::channel();
     let discard = tokio::spawn({
         let endpoint = endpoint.clone();
@@ -1292,11 +1287,7 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
                     ClientReply::Process(ProcessReply::OutputReleased { key: released }),
                 ) if Some(key) == operation.as_ref() => {
                     assert_eq!(key, released);
-                    let name = format!("{:032x}.output", key.operation.as_u128());
-                    path = std::fs::read_dir(&client_scratch)
-                        .unwrap()
-                        .map(|entry| entry.unwrap().path().join(&name))
-                        .find(|path| path.is_file());
+                    path = client_log(&client_scratch);
                     assert_eq!(
                         std::fs::read(path.as_ref().unwrap()).unwrap(),
                         vec![b' '; 65_536]
@@ -2800,4 +2791,15 @@ pub(crate) async fn unknown_command_settlement_preserves_the_binding_and_output(
     assert_eq!(trace.last(), Some(&SettlementExchange::ReleaseOutput));
     assert!(bounded(child.wait()).await.unwrap().success());
     bounded(control).await.unwrap();
+}
+
+/// The one compact Client log, `rx-<16 hex>/e-<16 hex>.output`, in `scratch`.
+fn client_log(scratch: &Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(scratch)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|directory| directory.is_dir())
+        .flat_map(|directory| std::fs::read_dir(directory).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .find(|path| rustx_execution_protocol::output_name::is_log_path(path))
 }

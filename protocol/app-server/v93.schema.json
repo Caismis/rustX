@@ -19496,7 +19496,8 @@
       "type": "object",
       "properties": {
         "id": {
-          "$ref": "#/$defs/ToolExecutionId"
+          "description": "The handle accepted by `job_output` and `job_kill`.",
+          "$ref": "#/$defs/JobId"
         },
         "owner_agent_id": {
           "$ref": "#/$defs/AgentId"
@@ -19560,6 +19561,10 @@
         "label",
         "status"
       ]
+    },
+    "JobId": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{3,18}$"
     },
     "JobStatus": {
       "description": "The stable native Job vocabulary shared by direct and programmatic tools.",
@@ -19711,6 +19716,10 @@
           "description": "The detached runtime execution identity.",
           "$ref": "#/$defs/ToolExecutionId"
         },
+        "handle": {
+          "description": "Session handle for supervised output and stop operations.",
+          "$ref": "#/$defs/JobId"
+        },
         "tool_id": {
           "description": "The canonical tool identity.",
           "anyOf": [
@@ -19756,6 +19765,7 @@
       "additionalProperties": false,
       "required": [
         "job_id",
+        "handle",
         "tool_name",
         "state"
       ]
@@ -36726,10 +36736,11 @@
           ]
         },
         {
+          "description": "`job_id` echoes the requested Job handle or background execution.",
           "type": "object",
           "properties": {
             "job_id": {
-              "$ref": "#/$defs/ToolExecutionId"
+              "type": "string"
             },
             "kind": {
               "type": "string",
@@ -36746,7 +36757,7 @@
           "type": "object",
           "properties": {
             "job_id": {
-              "$ref": "#/$defs/ToolExecutionId"
+              "$ref": "#/$defs/JobId"
             },
             "kind": {
               "type": "string",
@@ -36760,10 +36771,11 @@
           ]
         },
         {
+          "description": "`job_id` echoes the requested Job handle or background execution.",
           "type": "object",
           "properties": {
             "job_id": {
-              "$ref": "#/$defs/ToolExecutionId"
+              "type": "string"
             },
             "kind": {
               "type": "string",
@@ -40806,7 +40818,7 @@
                   "$ref": "#/$defs/AttachmentTarget"
                 },
                 "job_id": {
-                  "$ref": "#/$defs/ToolExecutionId"
+                  "$ref": "#/$defs/JobId"
                 },
                 "wait": {
                   "type": "boolean",
@@ -40847,7 +40859,7 @@
                   "$ref": "#/$defs/AttachmentTarget"
                 },
                 "job_id": {
-                  "$ref": "#/$defs/ToolExecutionId"
+                  "$ref": "#/$defs/JobId"
                 },
                 "reason": {
                   "type": [

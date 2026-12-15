@@ -7,7 +7,6 @@ use super::{
 use crate::durable::wait::{Observation, ObservationClaim, ObservationClaims};
 use crate::message::types::{InboundKind, UserContentBlock, UserSource};
 use crate::runtime::cancellation::ExecutionCancellation;
-use crate::runtime::identity::MessageId;
 use crate::runtime::subagent::{terminal_message_id, terminal_notice_message_id};
 use crate::runtime::wait::{NativeWait, failure, remaining};
 use crate::tools::types::ToolExecutionResult;
@@ -18,7 +17,6 @@ pub(crate) enum AgentWaitEvent {
     NoActivation(AgentId),
     Message {
         agent_id: Option<AgentId>,
-        message_id: MessageId,
         summary: String,
     },
     UserInput(Option<(AgentId, SubagentId, AgentState)>),
@@ -26,22 +24,27 @@ pub(crate) enum AgentWaitEvent {
 }
 
 impl SubagentRegistry {
+    #[cfg(test)]
     fn agent_capture(
         &self,
         id: Option<&AgentId>,
     ) -> Result<Option<CapturedAgentActivation>, AgentControlError> {
-        id.map(|id| self.capture_agent_activation(id, false))
+        id.map(|id| self.select_activation(id, super::ActivationSelection::Wait))
             .transpose()
     }
 
     pub(crate) async fn observe_agent(
         &self,
-        id: Option<&AgentId>,
+        bound: Option<&super::BoundAgentTarget>,
         timeout: Duration,
         wait: NativeWait,
         cancellation: &ExecutionCancellation,
-        project: fn(Result<AgentWaitEvent, AgentControlError>) -> ToolExecutionResult,
+        project: fn(
+            &SubagentRegistry,
+            Result<AgentWaitEvent, AgentControlError>,
+        ) -> ToolExecutionResult,
     ) -> ToolExecutionResult {
+        let id = bound.map(|b| &b.agent);
         let previous = match wait.store.observation_wait(&wait.owner) {
             Ok(record) => record,
             Err(error) => return failure(cancellation, error),
@@ -67,10 +70,7 @@ impl SubagentRegistry {
             });
             (record, capture)
         } else {
-            let capture = match self.agent_capture(id) {
-                Ok(capture) => capture,
-                Err(error) => return project(Err(error)),
-            };
+            let capture = bound.and_then(|b| b.capture.clone());
             let subject = {
                 let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                 let activations = if let Some(capture) = &capture {
@@ -100,9 +100,12 @@ impl SubagentRegistry {
                 }
             };
             let Ok(ms) = u64::try_from(timeout.as_millis()) else {
-                return project(Err(AgentControlError::Admission(
-                    "wait_agent timeout exceeds clock range".into(),
-                )));
+                return project(
+                    self,
+                    Err(AgentControlError::Admission(
+                        "wait_agent timeout exceeds clock range".into(),
+                    )),
+                );
             };
             match wait.store.register_observation(&wait.owner, subject, ms) {
                 Ok(record) => (record, capture),
@@ -126,7 +129,7 @@ impl SubagentRegistry {
             let result = tokio::select! {
                 biased;
                 () = cancellation.cancelled() => crate::tools::native::support::cancelled_result(cancellation.reason()),
-                result = self.select_agent_event(id, capture.clone(), timeout, Some(claims), &mut claim) => project(result),
+                result = self.select_agent_event(id, capture.clone(), timeout, Some(claims), &mut claim) => project(self, result),
             };
             match wait.store.settle_observation(&wait.owner, &result, claim) {
                 Ok(true) => return result,
@@ -136,6 +139,22 @@ impl SubagentRegistry {
         }
     }
 
+    pub(crate) async fn wait_bound(
+        &self,
+        bound: Option<&super::BoundAgentTarget>,
+        timeout: Duration,
+    ) -> Result<AgentWaitEvent, AgentControlError> {
+        self.select_agent_event(
+            bound.map(|b| &b.agent),
+            bound.and_then(|b| b.capture.clone()),
+            timeout,
+            None,
+            &mut None,
+        )
+        .await
+    }
+
+    #[cfg(test)]
     pub(crate) async fn wait_agent_event(
         &self,
         id: Option<&AgentId>,
@@ -332,11 +351,7 @@ impl SubagentRegistry {
                     _ => None,
                 })
                 .unwrap_or_else(|| "New inbox message".to_owned());
-            return Ok(Some(AgentWaitEvent::Message {
-                agent_id,
-                message_id: message.id.clone(),
-                summary,
-            }));
+            return Ok(Some(AgentWaitEvent::Message { agent_id, summary }));
         }
         Ok(None)
     }

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask } from '../../protocol/app-server/v92';
+import type { RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask } from '../../protocol/app-server/v93';
 import { App } from '../src/app/App';
 import { ComposerContextStack } from '../src/app/composer/ComposerContextStack';
 import { GoalDock } from '../src/app/composer/GoalDock';
@@ -657,12 +657,12 @@ describe('Queue dock binds the native inbound mailbox', () => {
   });
   it('places an adopted steer after job activity committed while it was waiting', async () => {
     const steer = 'Steer while answering';
-    const notice = 'Background execution job-one (bash) settled: outcome_unknown\n\nResult:\nExternal outcome was not proven';
+    const notice = 'Job 1000 (bash) settled: outcome_unknown\n\nResult:\nExternal outcome was not proven';
     const state = running();
     state.attempt!.in_flight = { message_id: 'reply', blocks: [{ type: 'text', block_index: 0, text: 'Still answering' }] };
     state.inbound = { pending: [{ revision: '0', sequence: '2', input_id: 'steer-input', message: { id: 'steer-1', source: 'human', kind: 'message', content: [{ type: 'text', text: steer }] } }] };
     state.transcript = { entries: [
-      { cursor: '3', item: { type: 'message', message: { role: 'user', id: 'background-job-one-terminal', source: 'runtime', kind: 'message', content: [{ type: 'text', text: notice }] } } },
+      { cursor: '3', item: { type: 'message', message: { role: 'user', id: 'background-exec_01900000-0000-7000-8000-000000000001-terminal', source: 'runtime', kind: 'message', content: [{ type: 'text', text: notice }] } } },
     ] };
     const ui = await mount(state);
     const background = ui.container.querySelector('[data-inbound-source="job"]');

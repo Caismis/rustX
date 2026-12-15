@@ -5139,6 +5139,7 @@ dependencies = [
  "pep-508",
  "pep440_rs",
  "png",
+ "rangemap",
  "reqwest",
  "rmcp",
  "rmp-serde",

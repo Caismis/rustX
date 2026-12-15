@@ -798,6 +798,7 @@ async fn bash_immediate_job_ignores_timeout_and_survives_attempt_cancellation() 
     let BackgroundDispatchOutcome::Accepted {
         execution_id,
         result,
+        ..
     } = registry
         .commit_dispatch_owned(prepared, &signal)
         .await
@@ -807,7 +808,7 @@ async fn bash_immediate_job_ignores_timeout_and_survives_attempt_cancellation() 
     };
     signal.cancel();
     let receipt = json_content(&result);
-    assert_eq!(receipt["job_id"], execution_id.as_str());
+    assert_eq!(receipt["job_id"], "1000");
     assert_eq!(receipt["background_reason"], "requested");
     assert!(receipt.get("exit_code").is_none());
     let path = receipt["full_output_path"].as_str().unwrap();

@@ -481,6 +481,21 @@ impl AgentExecution<'_> {
                     PreflightOutcome::Undeclared { .. } => PreflightOutcome::Undeclared { error },
                 };
             }
+            if let PreflightOutcome::Ready(prepared) = &mut outcome {
+                match crate::tools::native::agents::resolve_agent_target(
+                    prepared,
+                    self.subagent_context.as_ref(),
+                ) {
+                    Ok(target) => prepared.agent_target = target,
+                    Err(error) => {
+                        outcome = PreflightOutcome::Rejected {
+                            tool_id: prepared.invocation.tool_id.clone(),
+                            origin: prepared.origin.clone(),
+                            error,
+                        };
+                    }
+                }
+            }
             if let PreflightOutcome::Ready(prepared) = &outcome
                 && crate::tools::code_mode::is_wrapper_id(&prepared.invocation.tool_id)
                 && let Err(error) = crate::tools::code_mode::inspect(
@@ -1645,6 +1660,7 @@ impl AgentExecution<'_> {
         );
         context.bash_route = self.capability.snapshot().native_route("bash");
         context.bound_mutation = prepared.mutation_target.clone();
+        context.bound_agent = prepared.agent_target.clone();
         context.registered_origin = Some(&prepared.origin);
         let context = match self.lifecycle.native_questionnaire_requester(
             self.request.attempt_id.clone(),

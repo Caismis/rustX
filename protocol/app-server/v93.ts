@@ -594,7 +594,7 @@ export type Request1 =
       method: 'job/output';
       params: {
         target: AttachmentTarget;
-        job_id: ToolExecutionId;
+        job_id: JobId;
         wait?: boolean;
         timeout_ms?: string | null;
       };
@@ -603,7 +603,7 @@ export type Request1 =
       method: 'job/kill';
       params: {
         target: AttachmentTarget;
-        job_id: ToolExecutionId;
+        job_id: JobId;
         reason?: string | null;
       };
     }
@@ -1977,6 +1977,11 @@ export type GoalMutation =
       rounds: number;
       action: 'budget';
     };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobId".
+ */
+export type JobId = string;
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ToolExecutionId".
@@ -7544,15 +7549,15 @@ export type ErrorData =
       kind: 'archive_preparation_failed';
     }
   | {
-      job_id: ToolExecutionId;
+      job_id: string;
       kind: 'unknown_job';
     }
   | {
-      job_id: ToolExecutionId;
+      job_id: JobId;
       kind: 'job_settlement_unconfirmed';
     }
   | {
-      job_id: ToolExecutionId;
+      job_id: string;
       kind: 'job_publication_abandoned';
     }
   | {
@@ -15499,7 +15504,10 @@ export interface ObservedTurn {
  * via the `definition` "JobSnapshot".
  */
 export interface JobSnapshot {
-  id: ToolExecutionId;
+  /**
+   * The handle accepted by `job_output` and `job_kill`.
+   */
+  id: string;
   owner_agent_id: AgentId;
   kind: string;
   label: string;
@@ -15569,6 +15577,10 @@ export interface RuntimeClientJob {
    * The detached runtime execution identity.
    */
   job_id: string;
+  /**
+   * Session handle for supervised output and stop operations.
+   */
+  handle: string;
   /**
    * The canonical tool identity.
    */
@@ -20659,6 +20671,10 @@ export interface RuntimeClientJob1 {
    * The detached runtime execution identity.
    */
   job_id: string;
+  /**
+   * Session handle for supervised output and stop operations.
+   */
+  handle: string;
   /**
    * The canonical tool identity.
    */

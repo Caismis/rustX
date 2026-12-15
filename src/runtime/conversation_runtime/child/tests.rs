@@ -38,6 +38,7 @@ async fn child_transcript_invalid_limits_precede_unavailable_history_access() {
             subagents
                 .prepare(
                     &crate::runtime::subagent::SubagentStartSpec {
+                        task_name: None,
                         authority: crate::runtime::subagent::DurableAgentAuthority {
                             title: "Explore task".into(),
                             execution_policy:

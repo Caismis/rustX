@@ -1231,6 +1231,7 @@ async fn construction_rejects_a_non_pristine_registry_with_committed_children() 
             subagents
                 .prepare(
                     &crate::runtime::subagent::SubagentStartSpec {
+                        task_name: None,
                         authority: crate::runtime::subagent::DurableAgentAuthority {
                             title: "Explore task".into(),
                             execution_policy:
@@ -1364,6 +1365,7 @@ async fn a_standalone_subagent_commit_winning_the_transfer_race_rejects_construc
         let prepared = commit_registry
             .prepare(
                 &crate::runtime::subagent::SubagentStartSpec {
+                    task_name: None,
                     authority: crate::runtime::subagent::DurableAgentAuthority {
                         title: "Explore task".into(),
                         execution_policy:
@@ -1514,6 +1516,7 @@ async fn a_runtime_claim_winning_first_refuses_the_later_standalone_commit() {
     let error = subagents
         .prepare(
             &crate::runtime::subagent::SubagentStartSpec {
+                task_name: None,
                 authority: crate::runtime::subagent::DurableAgentAuthority {
                     title: "Explore task".into(),
                     execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),
@@ -3483,6 +3486,7 @@ async fn finish_finite_workflow_child(
     let mut node = crate::runtime::workflow::test_instance("finite_recovery", "child");
     node.block.run.conversation_id = store.conversation_id().clone();
     let spec = SubagentStartSpec {
+        task_name: None,
         authority: DurableAgentAuthority {
             title: "Explore task".into(),
             execution_policy: InheritedExecutionPolicy::default(),

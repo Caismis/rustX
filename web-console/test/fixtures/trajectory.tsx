@@ -6,7 +6,7 @@ import { workflowTraceFixture } from '../workflow-trace-fixture';
 import { workflowTraceRefreshFixture } from './workflow-trace-refresh';
 import { completeTraceDetail, prependTrace, refreshTrace, replaceTrace, selectTrace } from '../../src/client/trace';
 import { stepLessRecords, manyStepRecords, orderedStepRecords, semanticLedgerRecords, structuralSearchRecords, traceRecord, traceTool, requestDetail, toolDetail } from '../trace-fixture';
-import type { TraceRecord, TraceSystemPromptState, TraceToolCatalogState } from '../../../protocol/app-server/v92';
+import type { TraceRecord, TraceSystemPromptState, TraceToolCatalogState } from '../../../protocol/app-server/v93';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/typography.css';
@@ -55,8 +55,8 @@ const agentRecords = [
 const backgroundJobs = params.has('background-jobs');
 const launchReceipt = { job_id: 'job-launched', status: 'starting', background_reason: 'requested', full_output_path: '/workspace/output.txt' };
 const waitReceipt = { job: { id: 'job-launched', kind: 'bash', status: 'outcome_unknown', detail: 'External result was not proven' }, output: '', truncated: false, timed_out: false };
-const backgroundNotice = 'Background execution job-launched (bash) settled: outcome_unknown';
-const backgroundNoticeId = 'background-job-launched-terminal';
+const backgroundNotice = 'Job 1000 (bash) settled: outcome_unknown';
+const backgroundNoticeId = 'background-exec_01900000-0000-7000-8000-000000000001-terminal';
 const backgroundRecords = [
   traceTool(20, { preview: text(JSON.stringify(launchReceipt)), tool: { ...traceTool(20).tool!, arguments: text('{"command":"sleep 5","run_in_background":true}') } }),
   traceRecord(21, { kind: 'background', request: null, native_id: 'job-launched', originating_tool_call_id: 'call-20', state: 'outcome_unknown', preview: text('Internal execution audit') }),

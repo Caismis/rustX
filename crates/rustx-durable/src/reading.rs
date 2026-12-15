@@ -246,12 +246,20 @@ impl From<InheritedTurnOutcome> for TurnProcessOutcome {
     }
 }
 
+/// Addresses reserved by copied history. A fork gets no canonical target IDs.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InheritedAddresses {
+    pub agent_names: std::collections::BTreeSet<rustx_types::runtime::subagent::AgentTaskName>,
+    pub last_job: Option<rustx_types::runtime::identity::JobId>,
+}
+
 /// One durable lineage authority (R, C). `surface_revision` R selects structure;
 /// invocation-time `read_cut` C selects temporal execution-derived facts, acquired
 /// by the first read in one backend snapshot transaction. The same R at a newer C
 /// may retain a newer outcome; later source activity cannot change captured (R, C).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineageReadCut {
+    pub addresses: InheritedAddresses,
     /// Canonical ranges that were placed together by one adoption entry.
     pub adopted_batches: Vec<std::ops::RangeInclusive<usize>>,
     /// Source-owned Journal bound captured with the selected structural prefix.

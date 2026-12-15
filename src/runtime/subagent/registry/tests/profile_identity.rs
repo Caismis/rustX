@@ -153,9 +153,13 @@ async fn sub258_recovery_restores_the_committed_profile_identity_without_recompu
         started_at: chrono::Utc::now(),
         workspace: plane.dir.path().join("workspace"),
     };
-    let restored = SubagentRecord::recovered(plane.registry.config.agent_id.clone(), &evidence)
-        .expect("the recovery-projected record")
-        .snapshot();
+    let restored = SubagentRecord::recovered(
+        plane.registry.config.agent_id.clone(),
+        &evidence,
+        Some(rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
+    )
+    .expect("the recovery-projected record")
+    .snapshot();
     assert_eq!(
         restored.profile_digest, committed_profile,
         "recovery restores exactly what ownership committed"

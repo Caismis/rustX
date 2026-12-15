@@ -1,7 +1,7 @@
 import {deltaEvent} from '../../protocol/app-server/test-support/projection-delta';
 import { expect, it } from 'vitest';
 import { checkpointSnapshot, observationCheckpoint, transitionFacts, foldRuntimeEvent as fold } from '../../protocol/app-server/projection';
-import type { RuntimeClientEvent as Event, RuntimeClientCheckpoint } from '../../protocol/app-server/v92';
+import type { RuntimeClientEvent as Event, RuntimeClientCheckpoint } from '../../protocol/app-server/v93';
 import capture from './fixtures/incremental-native.json';
 import { checkpoint, interaction, snapshot } from './fixture';
 
@@ -68,7 +68,7 @@ it('every Session event variant has an explicit transition or documented domain 
   apply({ type: 'context_compaction_skipped', context: { compaction_in_progress: false, compaction_count: 0, manual_compaction: { request_id: 'compact_empty', released: true, skipped: true, cancelled: false, error: null } } }); expect(state.context?.manual_compaction?.skipped).toBe(true); expect(state.context?.latest_compaction).toBeUndefined();
   apply({ type: 'context_compaction_failed', context: { compaction_in_progress: false, compaction_count: 0 }, error: 'native failure' }); expect(state.context?.compaction_in_progress).toBe(false);
   apply({ type: 'context_compacted', context: { compaction_in_progress: false, compaction_count: 3 } }); expect(state.context?.compaction_count).toBe(3);
-  apply({ type: 'job_updated', position:0, job: { job_id: 'e', tool_id: 'bash', tool_name: 'bash', state: 'succeeded' } }); expect(state.jobs?.[0].job_id).toBe('e');
+  apply({ type: 'job_updated', position:0, job: { handle: '1000', job_id: 'e', tool_id: 'bash', tool_name: 'bash', state: 'succeeded' } }); expect(state.jobs?.[0].job_id).toBe('e');
   apply({ type: 'agent_updated', position:0, agent: { title: 'worker', activation_id: 's', agent_id: 'child', parent_agent_id: 'parent', child_conversation_id: 'c', agent: 'worker', definition_digest: 'd', profile_digest: 'p', state: 'inactive', activation_state: 'succeeded', observation: { attempt_id: null, revision: '1', activity: { type: 'awaiting_activity' }, counters: { model_requests: 1, model_retries: 0, tool_executions: 0 } }, started_at: audit.timestamp, workspace: '/workspace' } }); expect(state.agents?.[0].activation_id).toBe('s');
   apply({ type: 'capability_updated', capabilities: { configured_tools: [], revision: '12' } }); expect(state.capabilities.revision).toBe('12');
   const native = nativeCheckpoint.snapshot;

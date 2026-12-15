@@ -74,11 +74,11 @@ mod recovery_settlement;
 mod settlement;
 #[cfg(test)]
 mod test_hooks;
-pub(crate) use agents::AgentWaitEvent;
 pub use agents::{
     AgentControlError, AgentMessageAccepted, AgentSnapshot, AgentState, AgentWaitResult,
     DurableAgentAuthority, MAX_AGENT_LIST_LIMIT,
 };
+pub(crate) use agents::{AgentOperation, AgentWaitEvent, BoundAgentTarget};
 pub(crate) use control::GuidanceTicket;
 pub use control::SubagentSteerError;
 pub use interactions::ChildPendingHeadProof;
@@ -297,6 +297,8 @@ struct SubagentRecord {
     subagent_id: SubagentId,
     child_agent_id: AgentId,
     child_conversation_id: ConversationId,
+    /// The owning durable Agent's task name; absent for a Workflow child.
+    task_name: Option<super::catalog::AgentTaskName>,
     origin: AgentActivationOrigin,
     agent: SubagentName,
     definition_digest: NamedAgentDefinitionDigest,
@@ -414,6 +416,7 @@ impl SubagentRecord {
     fn recovered(
         parent_agent_id: AgentId,
         evidence: &crate::runtime::recovery::SubagentEvidence,
+        task_name: Option<super::catalog::AgentTaskName>,
     ) -> Result<Self, crate::durable::ConversationStoreError> {
         use crate::durable::ConversationStoreError;
         let agent = SubagentName::parse(&evidence.agent)
@@ -430,6 +433,7 @@ impl SubagentRecord {
             subagent_id: evidence.subagent_id.clone(),
             child_agent_id: evidence.child_agent_id.clone(),
             child_conversation_id: evidence.child_conversation_id.clone(),
+            task_name,
             origin: evidence.origin.clone(),
             agent,
             definition_digest,
@@ -551,6 +555,13 @@ struct RegistryState {
     reported_user_input: u64,
     reported_message: u64,
     agents: BTreeMap<AgentId, agents::AgentRecord>,
+    /// Permanent task-name bindings of committed Agents (Session lifetime).
+    agent_names: BTreeMap<super::catalog::AgentTaskName, AgentId>,
+    inherited_names: std::collections::BTreeSet<super::catalog::AgentTaskName>,
+    occupied_ordinals: BTreeMap<String, rangemap::RangeInclusiveSet<u64>>,
+    /// Names held by an in-flight first ownership commit. A commit whose
+    /// durable outcome is unknown keeps its name quarantined.
+    task_name_reservations: BTreeMap<super::catalog::AgentTaskName, SubagentId>,
     /// Newest-created first, with Agent identity as the stable tie breaker.
     agent_creation_order: std::collections::BTreeSet<(std::cmp::Reverse<u64>, AgentId)>,
     agent_observation_order: Vec<AgentId>,
@@ -718,6 +729,7 @@ impl Clone for SubagentRegistry {
 impl SubagentRegistry {
     /// Creates the registry for one conversation.
     #[must_use]
+    #[allow(clippy::too_many_lines)]
     pub fn new(config: SubagentRegistryConfig) -> Self {
         let max_active = config.max_active;
         Self {
@@ -747,6 +759,10 @@ impl SubagentRegistry {
                 activity_fault_records: std::collections::BTreeSet::new(),
                 failed_admissions: std::collections::BTreeSet::new(),
                 agents: BTreeMap::new(),
+                agent_names: BTreeMap::new(),
+                inherited_names: std::collections::BTreeSet::new(),
+                occupied_ordinals: BTreeMap::new(),
+                task_name_reservations: BTreeMap::new(),
                 agent_creation_order: std::collections::BTreeSet::new(),
                 agent_observation_order: Vec::new(),
                 agent_observation_index: HashMap::new(),

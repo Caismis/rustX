@@ -6160,17 +6160,18 @@ async fn supervised_job_reads_are_repeatable_and_kill_waits_for_the_real_outcome
         panic!("complete supervised Job list")
     };
     assert_eq!(jobs.len(), 1);
-    assert_eq!(jobs[0].id, id);
+    let job = jobs[0].id;
+    assert_eq!(job, crate::runtime::identity::JobId::FIRST);
     assert_eq!(jobs[0].owner_agent_id, AgentId::new("agent-a"));
     assert_eq!(jobs[0].status, JobStatus::Running);
     assert!(matches!(
-        attachment.job_output(&id, true, Some(0)).await,
+        attachment.job_output(job, true, Some(0)).await,
         Err(RuntimeClientError::InvalidRequest { .. })
     ));
     let read = attachment
         .handle_request_async(RuntimeClientRequest::JobOutput {
             id: RequestId::new(2),
-            job_id: id.clone(),
+            job_id: job,
             wait: true,
             timeout_ms: Some(1),
         })
@@ -6182,7 +6183,7 @@ async fn supervised_job_reads_are_repeatable_and_kill_waits_for_the_real_outcome
     assert_eq!(result.job.status, JobStatus::Running);
     let kill = attachment.handle_request_async(RuntimeClientRequest::JobKill {
         id: RequestId::new(3),
-        job_id: id.clone(),
+        job_id: job,
         reason: Some("stop requested".into()),
     });
     tokio::pin!(kill);
@@ -6201,13 +6202,13 @@ async fn supervised_job_reads_are_repeatable_and_kill_waits_for_the_real_outcome
     // The parked executor completed successfully despite accepting cancellation.
     assert_eq!(result.outcome, JobKillOutcome::AlreadyFinished);
     assert_eq!(result.job.status, JobStatus::Completed);
-    let output = attachment.job_output(&id, false, None).await.unwrap();
+    let output = attachment.job_output(job, false, None).await.unwrap();
     assert_eq!(
         output,
-        attachment.job_output(&id, true, None).await.unwrap()
+        attachment.job_output(job, true, None).await.unwrap()
     );
     assert!(
-        matches!(output, RuntimeClientResult::JobOutput { result } if !result.timed_out && result.job.id == id)
+        matches!(output, RuntimeClientResult::JobOutput { result } if !result.timed_out && result.job.id == job)
     );
 }
 

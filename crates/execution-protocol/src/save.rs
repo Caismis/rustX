@@ -25,9 +25,6 @@ pub const MAX_ACTIVE_SAVES: usize = 16;
 /// The longest opaque conversation identifier the owner binding carries.
 pub const MAX_CONVERSATION_ID_BYTES: usize = 128;
 
-/// The private Client directory prefix shared by allocation and path validation.
-pub const SAVE_DIRECTORY_PREFIX: &str = "rustx-save-";
-
 /// One opaque, bounded conversation identifier: `[A-Za-z0-9._-]`, 1–128 bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -118,22 +115,20 @@ impl From<Sha256Hex> for String {
 pub struct Locator(String);
 
 impl Locator {
+    #[must_use]
+    pub fn belongs_to(&self, operation: OperationId) -> bool {
+        crate::output_name::OutputOwner::Save(operation).owns(Path::new(self.as_str()))
+    }
     /// Accept only the canonical shape of files allocated by the Client.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
+        use crate::output_name::{DIRECTORY_PREFIX, SAVE_PREFIX, is_random_name};
         let path = Path::new(value);
-        let dir = path
-            .parent()?
-            .file_name()?
-            .to_str()?
-            .strip_prefix(SAVE_DIRECTORY_PREFIX)?;
+        let dir = path.parent()?.file_name()?.to_str()?;
         let (stem, extension) = path.file_name()?.to_str()?.split_once('.')?;
         (value.len() <= crate::MAX_RESOURCE_PATH_BYTES
-            && is_token(dir, 128)
-            && stem.len() == 32
-            && stem
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && is_random_name(dir, DIRECTORY_PREFIX)
+            && is_random_name(stem, SAVE_PREFIX)
             && matches!(
                 extension,
                 "txt"
@@ -163,13 +158,6 @@ impl Locator {
     #[must_use]
     pub fn file_name(&self) -> &str {
         self.0.rsplit('/').next().unwrap_or_default()
-    }
-
-    /// The Client owns the directory and names one file per save operation.
-    #[must_use]
-    pub fn belongs_to(&self, operation: OperationId) -> bool {
-        self.file_name()
-            .starts_with(&format!("{:032x}.", operation.as_u128()))
     }
 }
 
@@ -1242,10 +1230,7 @@ mod tests {
         }
 
         fn publish(&mut self, _key: &SaveKey, _seal: &SealRecord) -> Result<Locator, SaveCode> {
-            Ok(
-                Locator::parse("/tmp/rustx-save-fixture/00000000000000000000000000000002.txt")
-                    .unwrap(),
-            )
+            Ok(Locator::parse("/tmp/rx-0000000000000001/r-0000000000000002.txt").unwrap())
         }
         fn readability(&mut self, _locator: &Locator) -> Readability {
             Readability::Readable
@@ -1533,7 +1518,7 @@ mod tests {
         else {
             panic!("approved publish succeeds");
         };
-        assert!(locator.belongs_to(key.owner.operation));
+        assert!(locator.file_name().starts_with("r-"));
         assert_eq!(length.get(), whole.len() as u64);
     }
 
@@ -1671,24 +1656,27 @@ mod tests {
     }
 
     #[test]
-    fn only_normalized_client_paths_can_name_a_published_operation() {
-        let name = "00000000000000000000000000000002.png";
-        let path = format!("/private/tmp/client work/rustx-save-example/{name}");
+    fn only_normalized_compact_client_paths_can_name_a_published_operation() {
+        let name = "r-00000000000000a2.png";
+        let path = format!("/private/tmp/client work/rx-00000000000000e1/{name}");
         let locator = Locator::parse(&path).unwrap();
         assert_eq!(locator.file_name(), name);
-        assert!(locator.belongs_to(owner().operation));
-        assert!(!locator.belongs_to(other_owner().operation));
         for invalid in [
-            format!("rustx-save-example/{name}"),
+            format!("rx-00000000000000e1/{name}"),
             format!("/tmp/other/{name}"),
-            format!("/tmp/../rustx-save-example/{name}"),
-            format!("/tmp//rustx-save-example/{name}"),
-            format!("/tmp/rustx-save-example/{name}.sh"),
-            format!("/tmp/line\nbreak/rustx-save-example/{name}"),
+            format!("/tmp/../rx-00000000000000e1/{name}"),
+            format!("/tmp//rx-00000000000000e1/{name}"),
+            format!("/tmp/rx-00000000000000e1/{name}.sh"),
+            format!("/tmp/line\nbreak/rx-00000000000000e1/{name}"),
             format!(
-                "/{}/rustx-save-example/{name}",
+                "/{}/rx-00000000000000e1/{name}",
                 "a".repeat(crate::MAX_RESOURCE_PATH_BYTES)
             ),
+            // The superseded operation-derived and Session-derived shapes.
+            "/tmp/rustx-save-example/00000000000000000000000000000002.png".into(),
+            "/tmp/rx-00000000000000e1/00000000000000000000000000000002.png".into(),
+            "/tmp/rx-00000000000000e1/e-00000000000000a2.output".into(),
+            "/tmp/rx-00000000000000E1/r-00000000000000a2.png".into(),
             "save:fixture".into(),
         ] {
             assert!(Locator::parse(&invalid).is_none(), "{invalid:?}");
@@ -1926,8 +1914,7 @@ mod lifecycle_tests {
      {
         let start = Instant::now();
         let mut capture = bound(start);
-        let receipt =
-            Locator::parse("/tmp/rustx-save-fixture/00000000000000000000000000000002.txt").unwrap();
+        let receipt = Locator::parse("/tmp/rx-0000000000000001/r-0000000000000002.txt").unwrap();
         let mut storage = Recording {
             receipt: Some(receipt.clone()),
             readable: Some(Readability::Readable),
@@ -1950,11 +1937,7 @@ mod lifecycle_tests {
         else {
             panic!("a physical receipt publishes");
         };
-        assert_eq!(locator, receipt);
-        assert!(
-            locator.belongs_to(owner().operation),
-            "not derived from the candidate id"
-        );
+        assert_eq!(locator, receipt, "not derived from the candidate id");
         // Probe reports whatever storage observes, independently of any verdict.
         storage.readable = Some(Readability::Missing);
         assert_eq!(
@@ -2031,8 +2014,7 @@ mod lifecycle_tests {
         let mut capture = bound(start);
         let mut storage = Recording {
             receipt: Some(
-                Locator::parse("/tmp/rustx-save-fixture/00000000000000000000000000000002.txt")
-                    .unwrap(),
+                Locator::parse("/tmp/rx-0000000000000001/r-0000000000000002.txt").unwrap(),
             ),
             ..Recording::default()
         };
@@ -2109,9 +2091,8 @@ mod lifecycle_tests {
             SaveReply::Refused { .. }
         ));
         // No later success: the publish keeps failing without a receipt.
-        storage.receipt = Some(
-            Locator::parse("/tmp/rustx-save-late/00000000000000000000000000000002.txt").unwrap(),
-        );
+        storage.receipt =
+            Some(Locator::parse("/tmp/rx-0000000000000003/r-0000000000000004.txt").unwrap());
         assert!(matches!(
             capture.apply(&publish(b"other"), start, &mut storage),
             SaveReply::Refused { .. }

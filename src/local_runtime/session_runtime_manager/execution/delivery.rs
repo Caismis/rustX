@@ -44,22 +44,32 @@ impl LocalExecutionEndpoint {
             inode: inode.into(),
         })
     }
+}
 
+impl SessionExecutionScope {
     pub(crate) async fn snapshot_delivery(
-        self: &Arc<Self>,
+        &self,
         path: &Path,
         artifacts: &ArtifactStore,
         cancellation: &ExecutionCancellation,
     ) -> io::Result<ArtifactId> {
-        let path = client_file_path(self.workspace(), path, false)?;
+        use rustx_execution_protocol::DeliverySource;
+        let endpoint = self.endpoint()?;
+        let source = match self.resolve_bash_output(path, cancellation).await? {
+            Some(log) => DeliverySource::Bash {
+                key: log.key_for(&endpoint)?,
+                conversation: artifacts.conversation_id().as_str().to_owned(),
+            },
+            None => DeliverySource::File(client_file_path(endpoint.workspace(), path, false)?),
+        };
         let mut previous: Option<(ArtifactId, ArtifactWriter, FileStamp, u64)> = None;
         loop {
-            let source = path.clone();
+            let source = source.clone();
             let store = artifacts.clone();
             // A fresh bounded exchange for each chunk lets unrelated calls make
             // progress and keeps transfer size independent of the page timeout.
             let (id, writer, stamp, next) = SessionExecutionScope::dispatch_data_on(
-                self.clone(),
+                endpoint.clone(),
                 cancellation,
                 DataCapacity::WaitForSlot,
                 Instant::now() + PAGE_REQUEST_TIMEOUT,
@@ -70,7 +80,7 @@ impl LocalExecutionEndpoint {
                             (*offset, Some(stamp.revision.as_str()))
                         });
                     let page = endpoint.with_connection(Some(data), true, |connection| {
-                        connection.read_delivery_range(&source, offset, revision, deadline, || {
+                        connection.read_delivery_range(source, offset, revision, deadline, || {
                             signal
                                 .with_active(|| ())
                                 .ok_or_else(cancelled_before_dispatch)

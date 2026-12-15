@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. JobListAction task rows adapted to native Jobs; see PROVENANCE.md. */
 import { useEffect, useId, useRef, useState } from 'react';
-import type { RuntimeClientJob, TraceTiming } from '../../../../protocol/app-server/v92';
+import type { RuntimeClientJob, TraceTiming } from '../../../../protocol/app-server/v93';
 import { domainOriginalValue } from '../../../../protocol/app-server/domain-observation';
 import type { AppServerClient } from '../../client/app-server';
 import { jobResultOutput } from '../../bindings/jobs';
@@ -83,7 +83,7 @@ export function BackgroundJobItem({ job, timing, now, expanded, onToggle, armed,
   const elapsed = live ? timing ? now - Date.parse(timing.started_at) : undefined : value.result ? Number(value.result.duration_ms) : timing?.duration_ms ? Number(timing.duration_ms) : undefined;
   const durationText = elapsed !== undefined && Number.isFinite(elapsed) ? duration(elapsed, tx) : undefined;
   const durationCell = durationText !== undefined ? <span className={backgroundJobsCss.duration}>{durationText}</span> : null;
-  const tail = useLiveJobOutput(client, sessionId, expanded && live ? job.job_id : undefined, expanded && live && job.state !== 'publishing_terminal');
+  const tail = useLiveJobOutput(client, sessionId, expanded && live ? job.handle : undefined, expanded && live && job.state !== 'publishing_terminal');
   const output = value.result ? jobResultOutput({ content: value.result.content }) ?? (live ? tail?.text : undefined) : tail?.text;
   const diagnostic = value.result && value.result.status.type !== 'cancelled' ? jobResultOutput({ status: value.result.status }) : undefined;
   const exitDetail = !live && value.result?.exit_code != null && value.result.exit_code !== 0 ? tx('tools:copy.exit-value', { p0: value.result.exit_code }) : undefined;
@@ -149,7 +149,7 @@ export function BackgroundJobItem({ job, timing, now, expanded, onToggle, armed,
     </div>
   );
 
-  return <li className={backgroundJobsCss.item}><section data-job-id={job.job_id} data-job-state={job.state} aria-label={tx('common:activity.job-label', { name: job.tool_name })}>
+  return <li className={backgroundJobsCss.item}><section data-job-id={job.job_id} data-job-handle={job.handle} data-job-state={job.state} aria-label={tx('common:activity.job-label', { name: job.tool_name })}>
     <HoverCard
       grouped
       disabled={onStop && canStop}

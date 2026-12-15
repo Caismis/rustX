@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronRightIcon } from 'lucide-react';
-import type { McpWrite } from '../../../../../protocol/app-server/v92';
+import type { McpWrite } from '../../../../../protocol/app-server/v93';
 import { useTranslation } from '../../../locale/react';
 import { mcpTransport } from '../../../bindings/mcp';
 import { Input } from '@/components/ui/input';

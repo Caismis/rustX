@@ -5,7 +5,7 @@ import { translator } from '../src/locale/translation';
 import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import type { RuntimeClientAgent, RuntimeClientJob } from '../../protocol/app-server/v92';
+import type { RuntimeClientAgent, RuntimeClientJob } from '../../protocol/app-server/v93';
 import { RpcFailure } from '../src/client/errors';
 import { RuntimeFacts as OtherActivity } from './runtime-facts';
 import { AgentCard } from '../src/app/components/ActivityCards';
@@ -27,7 +27,7 @@ export const agentFixture = (): RuntimeClientAgent => ({ title: 'Worker',
 
 it('intent receipts leave Agent and Job execution unchanged until their complete Root settlement publication', async () => {
   const server = new Server(); servers.push(server);
-  const agent = agentFixture(), job: RuntimeClientJob = { job_id: 'build', tool_id: 'tool-bash', tool_name: 'Build', state: 'running' };
+  const agent = agentFixture(), job: RuntimeClientJob = { handle: '1000', job_id: 'build', tool_id: 'tool-bash', tool_name: 'Build', state: 'running' };
   const source = { ...snapshot(), agents: [agent], jobs: [job] }; server.snapshots.set('A', source);
   server.handlers.set('agent/observe', () => childConversation({ entries: [] }, agent.agent_id, agent.activation_id, agent.child_conversation_id));
   server.handlers.set('agent/interrupt', () => ({ type: 'agent_interruption_accepted', agent_id: agent.agent_id, activation_id: agent.activation_id }));
@@ -89,7 +89,7 @@ it('Active and Inactive send use one owner operation; wait remains interruptible
 
 it('Job stopping needs a second press, stays pending until native publication, and offers no terminal controls', async () => {
   const server = new Server(); servers.push(server); await server.attached('A');
-  const s = snapshot(), job: RuntimeClientJob = { job_id: 'job-a', tool_id: 'tool-bash', tool_name: 'bash', state: 'running' };
+  const s = snapshot(), job: RuntimeClientJob = { handle: '1000', job_id: 'job-a', tool_id: 'tool-bash', tool_name: 'bash', state: 'running' };
   s.jobs = [job]; server.snapshots.set('A', s);
   server.handlers.set('job/cancel', () => ({ type: 'job_cancellation_accepted', job_id: job.job_id }));
   const ui = render(<RuntimeFacts snapshot={s} client={server.client} sessionId="A"/>);
@@ -262,7 +262,7 @@ it('Starting activation uses authoritative Admitting owner state', async () => {
 it('Job cancellation failure preserves native owner state and translates the diagnostic', async () => {
   const method = 'job/cancel' as const;
   const server = new Server(); servers.push(server); await server.attached('A');
-  const s = snapshot(); const job: RuntimeClientJob = { job_id: 'job-a', tool_id: 'tool-bash', tool_name: 'bash', state: 'running' }; s.jobs = [job]; server.snapshots.set('A', s);
+  const s = snapshot(); const job: RuntimeClientJob = { handle: '1000', job_id: 'job-a', tool_id: 'tool-bash', tool_name: 'bash', state: 'running' }; s.jobs = [job]; server.snapshots.set('A', s);
   server.handlers.set(method, () => { throw new RpcFailure({ code: -32000, message: 'Publication failed', data: { kind: 'job_publication_abandoned', job_id: job.job_id } }); });
   const ui = render(<RuntimeFacts snapshot={s} client={server.client} sessionId="A"/>);
   fireEvent.click(ui.getByRole('button', { name: 'Stop task bash' }));
@@ -283,7 +283,7 @@ it('Job cancellation failure preserves native owner state and translates the dia
 it.each([false, true])('browses 129 Jobs through the Session panel with active_only=%s', async activeOnly => {
   const server = new Server(); servers.push(server);
   const jobs = Array.from({ length: 129 }, (_, i): RuntimeClientJob => ({
-    job_id: `job-${128 - i}`, tool_id: 'tool-bash', tool_name: 'bash', state: activeOnly ? 'running' : 'succeeded',
+    handle: '1000', job_id: `job-${128 - i}`, tool_id: 'tool-bash', tool_name: 'bash', state: activeOnly ? 'running' : 'succeeded',
   }));
   server.snapshots.set('A', { ...snapshot(), jobs: jobs.slice(0, 32) });
   await server.attached('A');

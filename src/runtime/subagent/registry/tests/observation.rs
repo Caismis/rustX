@@ -160,6 +160,7 @@ fn seed_record(registry: &SubagentRegistry, id: &str, lifecycle: SubagentLifecyc
     let mut state = registry.state.lock().expect("registry state");
     let index = state.records.len();
     state.records.push(SubagentRecord {
+        task_name: Some(rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
         execution: None,
         physical_settlement_proven: lifecycle.is_terminal(),
         delegate_delivery: DelegateDelivery::NotSent,

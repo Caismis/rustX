@@ -66,7 +66,7 @@ test('default foreground Bash promotes the original process after 120 seconds an
     expect(typeof toolReply).toBe('string');
     const receipt = JSON.parse(toolReply);
     expect(receipt).toMatchObject({
-      job_id: expect.any(String),
+      job_id: '1000',
       status: 'running',
       background_reason: 'foreground_timeout',
       full_output_path: expect.stringMatching(/\.output$/),
@@ -120,7 +120,8 @@ test('default foreground Bash promotes the original process after 120 seconds an
     const panel = page.locator('[data-session-panel-section="background-jobs"]');
     const row = panel.locator('[data-job-id]');
     await expect(row).toHaveCount(1);
-    await expect(row).toHaveAttribute('data-job-id', receipt.job_id);
+    await expect(row).toHaveAttribute('data-job-handle', receipt.job_id);
+    await expect(row).toHaveAttribute('data-job-id', /^exec_/);
     await expect(row).toHaveAttribute('data-job-state', 'running');
     await row.getByRole('button', { expanded: false }).click();
     await expect(row.getByText(`before pid=${pid}`, { exact: true })).toBeVisible();

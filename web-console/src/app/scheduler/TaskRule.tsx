@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Harness rule layout adapted to native task mutations; see PROVENANCE.md. */
 import { useCallback, useState, useSyncExternalStore } from 'react';
-import type { ScheduleValue } from '../../../../protocol/app-server/v92';
+import type { ScheduleValue } from '../../../../protocol/app-server/v93';
 import { useReadSnapshot } from '../useReadSnapshot';
 import { useLocale } from '../../locale/react';
 import { Button } from '@/components/ui/button';
