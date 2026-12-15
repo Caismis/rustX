@@ -4235,6 +4235,16 @@ mod tests {
             .unwrap();
         let id = ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000098");
         seed_record(registry, id.as_str(), BackgroundLifecycle::Running);
+        let ownership = super::background_ownership_event(
+            registry.conversation_id.clone(),
+            id.clone(),
+            &registry.state().records[0],
+            chrono::Utc::now(),
+        );
+        fixture
+            .mailbox
+            .commit_background_ownership(ownership)
+            .unwrap();
         registry.finish(
             &id,
             &ToolExecutionResult {
@@ -5871,6 +5881,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn job_observation_reattaches_to_one_published_result_after_registry_loss() {
         use crate::agent::cancellation::AgentCancellation;
         use crate::durable::wait::NativeWaitStore;
@@ -5958,16 +5969,21 @@ mod tests {
                 cancel.execution_cancellation(),
             ))
             .await;
+        let mut projected = published.clone();
+        projected.job.owner_agent_id = super::AgentId::new("/root");
         assert_eq!(
             result.content,
             vec![ToolResultContent::Json {
-                value: serde_json::json!(published)
+                value: serde_json::json!(projected)
             }]
         );
         let settled = plane.store.observation_wait(&wait.owner).unwrap().unwrap();
         assert_eq!(settled.deadline, original.deadline);
         assert_eq!(settled.result.as_deref(), Some(&result));
         assert_eq!(restored.job_output(job_id, None).await.unwrap(), published);
+        let stopped = restored.job_kill(job_id, None).await.unwrap();
+        assert_eq!(stopped.job, published.job);
+        assert_eq!(stopped.outcome, super::JobKillOutcome::AlreadyFinished);
         assert_eq!(plane.store.load_pending().unwrap().len(), 1);
     }
 

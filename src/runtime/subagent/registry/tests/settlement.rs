@@ -528,7 +528,8 @@ async fn a_successful_agent_shares_the_session_workspace_and_publishes_one_adjac
     assert!(
         notice_text.text.contains(&format!(
             "Agent {} activation {}",
-            accepted.child_agent_id, accepted.subagent_id
+            accepted.task_name.as_ref().unwrap(),
+            plane.registry.activation_ref(&accepted.subagent_id)
         )),
         "the notice correlates both independent identities"
     );

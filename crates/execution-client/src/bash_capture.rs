@@ -737,13 +737,17 @@ mod tests {
         assert_eq!(std::fs::read(&log).unwrap(), "héllo".as_bytes());
 
         let saves = Captures::with_capacity(1);
-        let saved = saves
+        let image = saves
             .allocate_save(OperationId::new(), ContentFormat::Png)
             .unwrap();
-        let locator = saved.save_locator().unwrap();
-        assert!(locator.file_name().starts_with("r-") && locator.as_str().ends_with(".png"));
+        let locator = image.save_locator().unwrap();
+        assert!(locator.file_name().starts_with("r-"));
+        assert_eq!(
+            std::path::Path::new(locator.as_str()).extension().unwrap(),
+            "png"
+        );
         assert_ne!(saves.path(), captures.path());
-        for file in [first, second, saved] {
+        for file in [first, second, image] {
             file.discard().unwrap();
         }
         captures.close().unwrap();
@@ -753,7 +757,9 @@ mod tests {
     #[test]
     fn name_collisions_retry_within_a_bound_and_never_reuse_an_existing_name() {
         let attempts = std::cell::RefCell::new(Vec::new());
-        let created = exclusive("e-", |name| {
+        let owner = OutputOwner::Save(OperationId::new());
+        let names = || owner.stems("rx-1234567890abcdef").map(Ok);
+        let created = exclusive(names(), |name| {
             attempts.borrow_mut().push(name.to_owned());
             if attempts.borrow().len() < 3 {
                 Err(io::ErrorKind::AlreadyExists.into())
@@ -764,17 +770,17 @@ mod tests {
         .unwrap();
         assert_eq!(attempts.borrow().last(), Some(&created));
         assert!(rustx_execution_protocol::output_name::is_random_name(
-            &created, "e-"
+            &created, "r-"
         ));
         attempts.borrow_mut().clear();
-        let exhausted = exclusive("e-", |name| -> io::Result<()> {
+        let exhausted = exclusive(names(), |name| -> io::Result<()> {
             attempts.borrow_mut().push(name.to_owned());
             Err(io::ErrorKind::AlreadyExists.into())
         })
         .unwrap_err();
         assert_eq!(exhausted.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(attempts.borrow().len(), NAME_ATTEMPTS);
-        let other = exclusive("e-", |_| -> io::Result<()> {
+        let other = exclusive(names(), |_| -> io::Result<()> {
             Err(io::ErrorKind::PermissionDenied.into())
         })
         .unwrap_err();

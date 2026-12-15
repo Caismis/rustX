@@ -150,10 +150,7 @@ async fn workflow_agent_controls_only_its_own_job_after_reactivation() {
     let (relay, client) = activate(&plane, &owner).await;
     let jobs = job_reply(&client, &list).await;
     assert_eq!(jobs["jobs"][0]["id"], *id);
-    assert_eq!(
-        jobs["jobs"][0]["owner_agent_id"],
-        owner.child_agent_id.as_str()
-    );
+    assert_eq!(jobs["jobs"][0]["owner_agent_id"], "workflow");
     assert_eq!(job_reply(&client, &output).await["job"]["id"], *id);
     assert_eq!(job_reply(&client, &kill).await["outcome"], "stopped");
     assert_eq!(

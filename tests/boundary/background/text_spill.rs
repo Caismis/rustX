@@ -832,7 +832,7 @@ async fn explicit_bash_timeout_longer_than_hard_deadline_promotes() {
     let jobs = background.active_snapshot();
     assert_eq!(jobs.len(), 1);
     let id = &jobs[0].execution_id;
-    assert_eq!(accepted["job_id"], id.as_str());
+    assert_eq!(accepted["job_id"], jobs[0].job_id.to_string());
     assert!(background.cancel(id).is_some());
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -856,7 +856,7 @@ async fn promoted_bash_keeps_the_same_log_until_natural_completion() {
     let jobs = background.active_snapshot();
     assert_eq!(jobs.len(), 1);
     let id = &jobs[0].execution_id;
-    assert_eq!(accepted["job_id"], id.as_str());
+    assert_eq!(accepted["job_id"], jobs[0].job_id.to_string());
 
     // Opening both ends avoids waiting for the reader on the test thread.
     // Keep the write open until Bash consumes the release and settles.
@@ -899,8 +899,9 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
         .expect("the accepted result advertises the live-output locator")
         .to_owned();
     assert!(std::path::Path::new(&output_path).is_absolute());
-    let execution_id: rustx::runtime::identity::ToolExecutionId =
-        serde_json::from_value(accepted["job_id"].clone()).unwrap();
+    let job = &fixture.runtime.background().all_snapshots()[0];
+    assert_eq!(accepted["job_id"], job.job_id.to_string());
+    let execution_id = job.execution_id.clone();
     assert!(std::path::Path::new(&output_path).is_file());
     let running = fixture
         .runtime

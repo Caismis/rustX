@@ -88,11 +88,13 @@ impl AgentRecord {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum AgentOperation {
     Message,
     Wait,
     Interrupt,
 }
+#[derive(Clone, Copy)]
 enum ActivationSelection {
     Wait,
     Interrupt,
@@ -208,10 +210,10 @@ impl RegistryState {
                 return Err(SubagentStartError::NameConflict { name: name.clone() });
             }
             Some(name) => name.clone(),
-            None => (1..)
+            None => (1..=u64::MAX)
                 .map(|ordinal| AgentTaskName::fallback(profile, ordinal))
                 .find(|name| !self.task_name_taken(name))
-                .expect("an unbounded ordinal range has a free default name"),
+                .expect("a free default name exists within the Session capacity"),
         };
         self.task_name_reservations
             .insert(name.clone(), activation.clone());
@@ -588,10 +590,10 @@ impl SubagentRegistry {
                 if let Some((_, reason)) = state.ownership_committing.get_mut(id) {
                     reason.get_or_insert(CancellationReason::UserRequested);
                 }
-            } else if !state
+            } else if state
                 .index
                 .get(id)
-                .is_some_and(|index| state.records[*index].child_agent_id == target.agent)
+                .is_none_or(|index| state.records[*index].child_agent_id != target.agent)
             {
                 return Err(AgentControlError::Settlement);
             }

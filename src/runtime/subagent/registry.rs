@@ -728,6 +728,7 @@ impl Clone for SubagentRegistry {
 impl SubagentRegistry {
     /// Creates the registry for one conversation.
     #[must_use]
+    #[allow(clippy::too_many_lines)]
     pub fn new(config: SubagentRegistryConfig) -> Self {
         let max_active = config.max_active;
         Self {

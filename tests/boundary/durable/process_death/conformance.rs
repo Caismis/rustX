@@ -2649,7 +2649,7 @@ fn historical_status_and_history_never_revive_background_ownership() {
         })
         .expect("one durably owned execution");
     assert!(
-        before[1].contains(execution_id.as_str()),
+        before[1].contains("job 1000 |") && !before[1].contains(execution_id.as_str()),
         "the historical status names the owned execution {execution_id}: {}",
         before[1]
     );

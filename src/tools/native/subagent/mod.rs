@@ -841,7 +841,10 @@ chat_reasoning_replay = "omit"
             .expect("object schema");
         let mut names = properties.keys().cloned().collect::<Vec<_>>();
         names.sort();
-        assert_eq!(names, vec!["agent", "context", "description", "prompt"]);
+        assert_eq!(
+            names,
+            vec!["agent", "context", "description", "prompt", "task_name"]
+        );
         for forbidden in [
             "timeout",
             "timeoutMs",

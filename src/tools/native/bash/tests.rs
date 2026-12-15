@@ -137,7 +137,7 @@ async fn foreground_wait_hands_the_running_shell_and_its_log_to_one_job() {
     let listed = registry.listing(true, 16);
     assert_eq!(listed.matched, 1);
     let id = &listed.snapshots[0].execution_id;
-    assert_eq!(value["job_id"], id.as_str());
+    assert_eq!(value["job_id"], listed.snapshots[0].job_id.to_string());
     assert_eq!(value["background_reason"], "foreground_timeout");
     assert_eq!(value["status"], "running");
     assert!(value.get("exit_code").is_none());

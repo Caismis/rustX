@@ -108,13 +108,11 @@ pub(crate) fn resolve_agent_target(
 fn bound_target(
     bound: Option<&BoundAgentTarget>,
     address: Option<&str>,
-) -> Result<Option<BoundAgentTarget>, ToolExecutionResult> {
+) -> Result<Option<BoundAgentTarget>, &'static str> {
     match (address, bound) {
         (None, _) => Ok(None),
         (Some(_), Some(id)) => Ok(Some(id.clone())),
-        (Some(_), None) => Err(failed_result(
-            "the Agent target was not bound before authorization",
-        )),
+        (Some(_), None) => Err("the Agent target was not bound before authorization"),
     }
 }
 
@@ -282,7 +280,7 @@ impl ToolExecutor for AgentExecutor {
                     };
                     let target = match bound_target(bound.as_ref(), Some(&input.agent_id)) {
                         Ok(target) => target.expect("an addressed control has a target"),
-                        Err(result) => return result,
+                        Err(error) => return failed_result(error),
                     };
                     let permissions = crate::runtime::subagent::ActivationPermissions::capture(
                         caller.approval_mode(),
@@ -321,7 +319,7 @@ impl ToolExecutor for AgentExecutor {
                 };
                 let target = match bound_target(bound.as_ref(), Some(&input.agent_id)) {
                     Ok(target) => target.expect("an addressed control has a target"),
-                    Err(result) => return result,
+                    Err(error) => return failed_result(error),
                 };
                 tokio::select! {
                     result = self.0.interrupt_bound(target) => match result {
@@ -348,7 +346,7 @@ async fn observe_agent(
     };
     let target = match bound_target(bound, input.agent_id.as_deref()) {
         Ok(target) => target,
-        Err(result) => return result,
+        Err(error) => return failed_result(error),
     };
     let target = target.as_ref();
     let timeout = Duration::from_millis(input.timeout_ms.unwrap_or(30_000));

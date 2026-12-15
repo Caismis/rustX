@@ -310,6 +310,27 @@ impl ConversationBackgroundRegistry {
         }
     }
 
+    fn published_job(&self, job: JobId) -> Result<JobOutput, JobControlError> {
+        for registry in self.visible_owners()? {
+            let agent = registry
+                .state()
+                .job_owner
+                .as_ref()
+                .ok_or(JobControlError::UnknownJob)?
+                .agent_id
+                .clone();
+            if let Some(output) = registry
+                .resources
+                .mailbox
+                .published_job(job, &agent)
+                .map_err(|error| JobControlError::Unavailable(error.to_string()))?
+            {
+                return Ok(output);
+            }
+        }
+        Err(JobControlError::UnknownJob)
+    }
+
     /// A deadline bounds only the terminal observation. A live read is one
     /// positional tail request. The executor's immutable captured preview takes
     /// over if the live slot is released during that request.
@@ -324,26 +345,9 @@ impl ConversationBackgroundRegistry {
         let (owner, id) = match self.owner_of(job) {
             Ok(owner) => owner,
             Err(JobControlError::UnknownJob) => {
-                for registry in self.visible_owners()? {
-                    let agent = registry
-                        .state()
-                        .job_owner
-                        .as_ref()
-                        .ok_or(JobControlError::UnknownJob)?
-                        .agent_id
-                        .clone();
-                    if let Some(mut output) = registry
-                        .resources
-                        .mailbox
-                        .published_job(job, &agent)
-                        .map_err(|error| JobControlError::Unavailable(error.to_string()))?
-                    {
-                        output.timed_out =
-                            deadline.is_some_and(|at| at <= tokio::time::Instant::now());
-                        return Ok(output);
-                    }
-                }
-                return Err(JobControlError::UnknownJob);
+                let mut output = self.published_job(job)?;
+                output.timed_out = deadline.is_some_and(|at| at <= tokio::time::Instant::now());
+                return Ok(output);
             }
             Err(error) => return Err(error),
         };
@@ -408,7 +412,16 @@ impl ConversationBackgroundRegistry {
         job: JobId,
         reason: Option<&str>,
     ) -> Result<JobKill, JobControlError> {
-        let (owner, id) = self.owner_of(job)?;
+        let (owner, id) = match self.owner_of(job) {
+            Ok(owner) => owner,
+            Err(JobControlError::UnknownJob) => {
+                return Ok(JobKill {
+                    job: self.published_job(job)?.job,
+                    outcome: JobKillOutcome::AlreadyFinished,
+                });
+            }
+            Err(error) => return Err(error),
+        };
         let id = &id;
         let (mut job, result) = owner.job_read(id)?;
         let mut stopping = false;

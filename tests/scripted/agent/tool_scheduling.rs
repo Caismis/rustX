@@ -564,8 +564,7 @@ async fn mixed_foreground_background_group_does_not_wait_for_detached_terminal()
         rustx::tools::types::ToolResultContent::Json { value } => value.clone(),
         other => panic!("expected JSON accepted content, got {other:?}"),
     };
-    let execution_id: rustx::runtime::identity::ToolExecutionId =
-        serde_json::from_value(accepted_json["job_id"].clone()).unwrap();
+    let job_id = rustx::runtime::identity::JobId::FIRST;
     assert!(
         accepted_json["full_output_path"]
             .as_str()
@@ -574,7 +573,7 @@ async fn mixed_foreground_background_group_does_not_wait_for_detached_terminal()
     );
     assert_eq!(
         accepted_json["job_id"],
-        serde_json::json!(execution_id.as_str()),
+        serde_json::json!(job_id),
         "the accepted background result returns the finite Job ID"
     );
     assert_eq!(accepted_json["status"], "starting");
@@ -703,15 +702,14 @@ async fn cancellation_during_mixed_batch_settles_structurally() {
         rustx::tools::types::ToolResultContent::Json { value } => value.clone(),
         other => panic!("expected JSON, got {other:?}"),
     };
-    let execution_id: rustx::runtime::identity::ToolExecutionId =
-        serde_json::from_value(accepted["job_id"].clone()).unwrap();
+    let job_id = rustx::runtime::identity::JobId::FIRST;
     assert!(
         accepted["full_output_path"]
             .as_str()
             .unwrap()
             .ends_with(".output")
     );
-    assert_eq!(accepted["job_id"], serde_json::json!(execution_id.as_str()));
+    assert_eq!(accepted["job_id"], serde_json::json!(job_id));
     assert!(matches!(
         messages[2].result.status,
         ToolExecutionStatus::Cancelled {

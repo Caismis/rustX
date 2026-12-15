@@ -430,12 +430,6 @@ async fn accepted_creation(
             _ => None,
         })
         .expect("an accepted creation result is structured");
-    let agent_id = AgentId::new(accepted["agent_id"].as_str().expect("accepted agent_id"));
-    let activation_id = SubagentId::new(
-        accepted["activation_id"]
-            .as_str()
-            .expect("accepted activation_id"),
-    );
     let store = runtime.tool_runtime().durable_store();
     let mut cursor = None;
     let mut owned = Vec::new();
@@ -458,21 +452,21 @@ async fn accepted_creation(
         );
         cursor = page.next_sequence;
     }
-    assert!(
-        matches!(
-            owned.as_slice(),
-            [RuntimeEvent::SubagentOwnershipCommitted {
-                child_agent_id,
-                subagent_id,
-                admitted_authority: Some(authority),
-                ..
-            }] if *child_agent_id == agent_id
-                && *subagent_id == activation_id
-                && *authority == agent_id
-        ),
-        "the accepted creation has exactly one matching ownership fact: {owned:#?}"
-    );
-    (agent_id, activation_id)
+    let [
+        RuntimeEvent::SubagentOwnershipCommitted {
+            child_agent_id,
+            subagent_id,
+            task_name: Some(name),
+            admitted_authority: Some(authority),
+            ..
+        },
+    ] = owned.as_slice()
+    else {
+        panic!("expected exactly one matching ownership fact: {owned:#?}")
+    };
+    assert_eq!(name.as_str(), accepted["agent_id"]);
+    assert_eq!(child_agent_id, authority);
+    (child_agent_id.clone(), subagent_id.clone())
 }
 
 // ---------------------------------------------------------------------------

@@ -239,7 +239,7 @@ async fn concurrent_waits_claim_human_input_once_without_adopting_messages_on_re
     enqueue(registry, "first", UserSource::Human);
     let first = targeted.await;
     assert!(
-        matches!(&first.content[..],[ToolResultContent::Json{value}] if value["reason"]=="user_input" && value["activation_id"]==admitted.subagent_id.as_str())
+        matches!(&first.content[..],[ToolResultContent::Json{value}] if value["reason"]=="user_input" && value["activation_id"]==plane.registry.activation_ref(&admitted.subagent_id))
     );
     assert!(futures_util::poll!(&mut other).is_pending());
     enqueue(registry, "second", UserSource::Human);

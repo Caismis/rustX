@@ -874,7 +874,7 @@ async fn background_completion_after_attempt_terminal_does_not_alter_the_attempt
         .execution_id
         .clone();
     // Issue #162: the accepted result returns the finite Job identity.
-    assert_eq!(accepted["job_id"], serde_json::json!(execution_id.as_str()));
+    assert_eq!(accepted["job_id"], "1000");
     let committed_count = result.messages().len();
     let terminal_events = result
         .event_history
@@ -1061,7 +1061,7 @@ async fn job_tools_output_and_kill() {
     let status = common::run_tool(
         &fixture,
         "job_output",
-        serde_json::json!({"job_id": execution_id.as_str()}),
+        serde_json::json!({"job_id": "1000"}),
     )
     .await;
     assert_eq!(status.status, ToolExecutionStatus::Success);
@@ -1069,16 +1069,12 @@ async fn job_tools_output_and_kill() {
         ToolResultContent::Json { value } => value.clone(),
         other => panic!("expected JSON, got {other:?}"),
     };
-    assert_eq!(snapshot["job"]["id"], execution_id.as_str());
+    assert_eq!(snapshot["job"]["id"], "1000");
     assert_eq!(snapshot["job"]["kind"], "bash");
     assert_eq!(snapshot["job"]["status"], "running");
 
-    let cancelled = common::run_tool(
-        &fixture,
-        "job_kill",
-        serde_json::json!({"job_id": execution_id.as_str()}),
-    )
-    .await;
+    let cancelled =
+        common::run_tool(&fixture, "job_kill", serde_json::json!({"job_id": "1000"})).await;
     assert_eq!(cancelled.status, ToolExecutionStatus::Success);
     let snapshot = match &cancelled.content[0] {
         ToolResultContent::Json { value } => value.clone(),
@@ -1087,12 +1083,7 @@ async fn job_tools_output_and_kill() {
     assert_eq!(snapshot["job"]["status"], "cancelled");
     assert_eq!(snapshot["outcome"], "stopped");
     // Repeated cancel is idempotent.
-    let again = common::run_tool(
-        &fixture,
-        "job_kill",
-        serde_json::json!({"job_id": execution_id.as_str()}),
-    )
-    .await;
+    let again = common::run_tool(&fixture, "job_kill", serde_json::json!({"job_id": "1000"})).await;
     assert_eq!(again.status, ToolExecutionStatus::Success);
     // Deterministic settlement synchronization through the registry's own
     // state-version watch, never scheduler-yield polling.
@@ -1101,12 +1092,8 @@ async fn job_tools_output_and_kill() {
         .await
         .expect("the registry settles the cancellation");
     assert_eq!(settled.state, BackgroundLifecycle::Cancelled);
-    let terminal = common::run_tool(
-        &fixture,
-        "job_kill",
-        serde_json::json!({"job_id": execution_id.as_str()}),
-    )
-    .await;
+    let terminal =
+        common::run_tool(&fixture, "job_kill", serde_json::json!({"job_id": "1000"})).await;
     let snapshot = match &terminal.content[0] {
         ToolResultContent::Json { value } => value.clone(),
         other => panic!("expected JSON, got {other:?}"),
@@ -1131,19 +1118,11 @@ async fn job_unknown_and_foreign_ids_fail_normally() {
             Vec::new,
         )
         .unwrap();
-    let unknown = common::run_tool(
-        &fixture,
-        "job_kill",
-        serde_json::json!({"job_id": "exec_00000000-0000-7000-8000-000000000999"}),
-    )
-    .await;
+    let unknown =
+        common::run_tool(&fixture, "job_kill", serde_json::json!({"job_id": "1999"})).await;
     assert!(matches!(unknown.status, ToolExecutionStatus::Failed { .. }));
-    let foreign = common::run_tool(
-        &fixture,
-        "job_kill",
-        serde_json::json!({"job_id": "exec_00000000-0000-7000-8000-000000000001"}),
-    )
-    .await;
+    let foreign =
+        common::run_tool(&fixture, "job_kill", serde_json::json!({"job_id": "1000"})).await;
     assert!(matches!(foreign.status, ToolExecutionStatus::Failed { .. }));
 }
 
@@ -1164,7 +1143,7 @@ fn job_control_is_never_background_dispatchable() {
         id: ToolCallId::new("call-x"),
         tool_id: ToolId::new("tool-job_output"),
         name: "job_output".to_owned(),
-        arguments: serde_json::json!({"run_in_background": true, "job_id": "exec_00000000-0000-7000-8000-000000000001"}),
+        arguments: serde_json::json!({"run_in_background": true, "job_id": "1000"}),
         arguments_error: None,
     };
     let outcome = fixture.registry.preflight(&call).expect("preflight");
@@ -1463,8 +1442,7 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
             .iter()
             .find(|job| job.tool_id.as_ref() == &ToolId::new("tool-b2"))
             .expect("b2 owns a background execution")
-            .execution_id
-            .clone();
+            .job_id;
         // B1 settles while the second model generation is parked. The
         // terminal registry transition and its inbound enqueue share one
         // registry critical section, so observing the terminal registry
@@ -1539,11 +1517,18 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
         })
         .expect("fresh terminal inbound carries Agent Status");
     assert!(
-        status.contains(active_job.as_str()),
+        status.contains(&format!("job {active_job} |")),
         "the remaining active task appears"
     );
     assert!(
-        !status.contains(completed_job.as_str()),
+        !status.contains(&format!(
+            "job {} |",
+            tool_runtime
+                .background()
+                .snapshot(&completed_job)
+                .unwrap()
+                .job_id
+        )),
         "the terminal task is excluded"
     );
     assert!(

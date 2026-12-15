@@ -140,7 +140,7 @@ async fn job_output_wait_is_finite_repeatable_and_does_not_cancel() {
     let list = json_content(&common::run_tool(&fixture, "job_list", serde_json::json!({})).await);
     assert_eq!(list["jobs"][0]["id"], handles[1].to_string());
     assert_eq!(list["jobs"][1], terminal["job"]);
-    assert_eq!(list["jobs"][0]["owner_agent_id"], "jobs-owner");
+    assert_eq!(list["jobs"][0]["owner_agent_id"], "/root");
     assert!(list["jobs"][0].get("result").is_none());
 
     let foreign = job_fixture();

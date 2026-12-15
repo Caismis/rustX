@@ -271,7 +271,7 @@ async fn output_limit_preserves_partial_output_and_the_transferred_job() {
             panic!("expected one transferred job: {page:?}")
         };
         assert_eq!(job.state, BackgroundLifecycle::Running);
-        assert!(result.contains(&format!("transferred {}", job.job_id.as_str())), "{result}");
+        assert!(result.contains(&format!("transferred {}", job.handle)), "{result}");
         socket.write_all(b"survived\n").await.unwrap();
         let outcome = run.peer.rpc(Method::JobWait {
             target: run.target.clone(), job_id: job.job_id.clone(),
