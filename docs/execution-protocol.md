@@ -7,7 +7,7 @@ recovery, Client-owned storage and stdio MCP, and streamed Hosted reception.
 See [the installation guide](installation.md) for
 package contents and startup commands.
 
-## Machine admission in v18
+## Machine admission in v19
 
 The paired Client authenticates as an execution environment. Its data Hello
 reports the Client instance, environment, generation, capabilities, startup
@@ -1090,7 +1090,7 @@ revoked Client stops its native observers before reporting clean exit.
 The App Server retains connection-local notification ownership and fences
 stale hints from a prior incarnation when a UI ID is reused.
 
-### Event-driven configuration watches (v18)
+### Event-driven configuration watches (v19)
 
 Bound workspace configuration watching uses the separate `ConfigWatch`
 contract rather than descriptor-pinned `WatchRequest` slots. `Machine` owns
@@ -1107,10 +1107,13 @@ on `(AuthorizationScope, actual_path)` and effective recursion mode.
   unsubscribes the context and releases its registrations. The Client replies
   with `ConfigWatchReply::Synced { complete }` or `ConfigWatchReply::Refused { kind }`.
 - `ConfigWatchRequest::Drain` atomically drains the context's coalesced
-  `ConfigWatchBatch { changed_paths, resync_required }` (at most
+  `ConfigWatchBatch { changed_paths, resync_required, coverage_lost }` (at most
   `MAX_CONFIG_WATCH_PATHS` (64) paths and `MAX_CONFIG_WATCH_BYTES` (16 KiB) of
   escaped path bytes) and rearms future control-lane wakeups. Overflow or
-  backend rescan sets `resync_required = true`.
+  backend rescan sets `resync_required = true`. Native watch rebind/downgrade
+  failure or backend error sets `coverage_lost = true` (along with
+  `resync_required = true`) so the Server invalidates `Complete` coverage and
+  repairs the missing native watch via `ConfigWatchRequest::Sync`.
 - `ControlPoll.ready_watches` delivers up to `MAX_READY_CONFIG_WATCHES` (256)
   context IDs per control poll to wake subscribed `SessionRuntimeManager`
   observers through `ControlHandle` without blocking the control lane.
@@ -1635,7 +1638,7 @@ and body in item order, independent of page boundaries.
   the same physical fence before composing a live runtime. Cold history
   and settings reads continue to use Server-owned records.
   The Server still owns its User sources and the path-keyed Session-creation
-  catalog. Bound Workspace observation uses v18 event-driven
+  catalog. Bound Workspace observation uses v19 event-driven
   `ConfigWatchRequest::{Sync, Drain}` (up to `MAX_CONFIG_WATCH_SPECS` = 256
   specs per Session) with control-lane `ControlPoll.ready_watches` wakeups and
   `ControlRequest::CancelConfigWatch` teardown. The observed paths come from

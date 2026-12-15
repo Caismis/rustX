@@ -4702,6 +4702,8 @@ struct ConfigWatchWireTelemetry {
     drain_count: std::sync::atomic::AtomicUsize,
     legacy_poll_count: std::sync::atomic::AtomicUsize,
     python_inspect_count: std::sync::atomic::AtomicUsize,
+    inject_coverage_lost_drains: std::sync::atomic::AtomicUsize,
+    inject_incomplete_syncs: std::sync::atomic::AtomicUsize,
     cancelled_contexts: std::sync::Mutex<Vec<rustx_execution_protocol::machine::ContextId>>,
 }
 
@@ -4712,8 +4714,40 @@ impl ConfigWatchWireTelemetry {
             drain_count: std::sync::atomic::AtomicUsize::new(0),
             legacy_poll_count: std::sync::atomic::AtomicUsize::new(0),
             python_inspect_count: std::sync::atomic::AtomicUsize::new(0),
+            inject_coverage_lost_drains: std::sync::atomic::AtomicUsize::new(0),
+            inject_incomplete_syncs: std::sync::atomic::AtomicUsize::new(0),
             cancelled_contexts: std::sync::Mutex::new(Vec::new()),
         })
+    }
+
+    fn arm_coverage_lost_drains(&self, count: usize) {
+        self.inject_coverage_lost_drains
+            .store(count, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn arm_incomplete_syncs(&self, count: usize) {
+        self.inject_incomplete_syncs
+            .store(count, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn take_coverage_lost_drain(&self) -> bool {
+        self.inject_coverage_lost_drains
+            .try_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |remaining| remaining.checked_sub(1),
+            )
+            .is_ok()
+    }
+
+    fn take_incomplete_sync(&self) -> bool {
+        self.inject_incomplete_syncs
+            .try_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |remaining| remaining.checked_sub(1),
+            )
+            .is_ok()
     }
 
     fn syncs(&self) -> usize {
@@ -4753,7 +4787,7 @@ async fn start_proxied_execution_machine(
         machine::MachineRequest,
         mcp::PythonSourceRequest,
         transport::{read_record, write_record},
-        watch::{ConfigWatchRequest, WatchRequest},
+        watch::{ConfigWatchReply, ConfigWatchRequest, WatchRequest},
     };
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
@@ -4873,9 +4907,24 @@ async fn start_proxied_execution_machine(
                 if write_record(&mut data_peer, &wire).is_err() {
                     break;
                 }
-                let Ok(reply) = read_record::<ClientReply>(&mut data_peer) else {
+                let Ok(mut reply) = read_record::<ClientReply>(&mut data_peer) else {
                     break;
                 };
+                match &mut reply {
+                    ClientReply::ConfigWatch(ConfigWatchReply::Drained(batch))
+                        if data_telemetry.take_coverage_lost_drain() =>
+                    {
+                        batch.changed_paths.clear();
+                        batch.resync_required = true;
+                        batch.coverage_lost = true;
+                    }
+                    ClientReply::ConfigWatch(ConfigWatchReply::Synced { complete })
+                        if data_telemetry.take_incomplete_sync() =>
+                    {
+                        *complete = false;
+                    }
+                    _ => {}
+                }
                 if write_record(&mut data_server, &reply).is_err() {
                     break;
                 }
@@ -5435,6 +5484,178 @@ async fn config_watch_disconnect_exits_promptly_without_hanging() {
         let _ = client.kill().await;
         let _ = client.wait().await;
         let _ = fixture.host.drain().await;
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn coverage_lost_invalidates_complete_repairs_unchanged_plan_and_delivers_subsequent_edits_to_both_sessions()
+ {
+    use super::super::protocol::{call, initialize};
+    use crate::app_server::{
+        connection::AppServerConnection,
+        protocol::{Method, MethodResult},
+    };
+
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let workspace = fixture.workspaces[0].clone();
+        let skill_dir = workspace.join(".agents/skills/alpha");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: alpha\ndescription: Initial\n---\nBody\n",
+        )
+        .unwrap();
+
+        let (mut client, telemetry, proxy_join, _scratch) =
+            start_proxied_execution_machine(&fixture).await;
+        let session_a = fixture.sessions[0].id.clone();
+        fixture
+            .manager
+            .bind_existing_session_workspace(&session_a)
+            .await
+            .unwrap();
+        fixture.load(0).await.unwrap().unwrap();
+
+        let connection = AppServerConnection::new(fixture.host.clone());
+        initialize(&connection).await;
+        let MethodResult::SessionTransition {
+            session: second, ..
+        } = call(
+            &connection,
+            1,
+            Method::SessionCreate {
+                settings: crate::local_runtime::session::SessionPersistentState {
+                    cwd: workspace.clone(),
+                    model: None,
+                    session_config: None,
+                    session_resources: None,
+                },
+                input_references: None,
+                submission: false,
+                dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
+            },
+        )
+        .await
+        else {
+            panic!("expected SessionCreate transition");
+        };
+        let session_b = second.id;
+        fixture.manager.load(&session_b, None).await.unwrap();
+
+        let runtime_a = fixture.manager.configuration_runtime(&session_a).unwrap();
+        let runtime_b = fixture.manager.configuration_runtime(&session_b).unwrap();
+
+        let (init_tx, init_rx) = tokio::sync::oneshot::channel();
+        {
+            let hooks = fixture.manager.configuration.test_hooks.clone();
+            fixture.manager.configuration.test_hooks.insert(
+                "bound_configuration_watch_resynced",
+                move || {
+                    hooks.insert("bound_configuration_watch_resynced", move || {
+                        let _ = init_tx.send(());
+                    });
+                },
+            );
+        }
+
+        let stop = tokio_util::sync::CancellationToken::new();
+        let watcher = tokio::spawn({
+            let manager = fixture.manager.clone();
+            let stop = stop.clone();
+            async move { manager.run_bound_source_watch(stop).await }
+        });
+        init_rx.await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let syncs_before = telemetry.syncs();
+        assert!(syncs_before >= 2);
+
+        let (recovery_tx, recovery_rx) = tokio::sync::oneshot::channel();
+        fixture.manager.configuration.test_hooks.insert(
+            "bound_source_recovery_due",
+            move || {
+                let _ = recovery_tx.send(());
+            },
+        );
+
+        // Inject coverage_lost on both sessions' next drain and force the first repair Sync
+        // for both sessions to report complete: false so the 5s recovery timer must retry.
+        telemetry.arm_coverage_lost_drains(2);
+        telemetry.arm_incomplete_syncs(2);
+
+        let has_skill_desc = |runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+                              expected: &str| {
+            runtime
+                .runtime_resources()
+                .capability()
+                .skills()
+                .packages()
+                .iter()
+                .any(|skill| skill.name() == "alpha" && skill.description() == expected)
+        };
+
+        let mut changes = fixture.manager.configuration_changes();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: alpha\ndescription: During Loss\n---\nBody\n",
+        )
+        .unwrap();
+
+        // Immediate repair Sync fires on the unchanged watch plan for both sessions.
+        while telemetry.syncs() < syncs_before + 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        while !has_skill_desc(&runtime_a, "During Loss")
+            || !has_skill_desc(&runtime_b, "During Loss")
+        {
+            changes.changed().await.unwrap();
+        }
+
+        // Because the first repair Syncs returned complete: false, the 5s recovery timer must
+        // fire and retry Sync on the unchanged watch plan until both sessions return complete: true.
+        tokio::time::timeout(std::time::Duration::from_secs(12), recovery_rx)
+            .await
+            .expect("recovery timer fired for incomplete coverage")
+            .unwrap();
+        let recovery_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while telemetry.syncs() < syncs_before + 4 {
+            assert!(
+                tokio::time::Instant::now() < recovery_deadline,
+                "timed out waiting for recovery timer repair Syncs; got {} syncs (before={syncs_before})",
+                telemetry.syncs()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let syncs_after_repair = telemetry.syncs();
+
+        // A subsequent skill edit must reach BOTH sessions promptly without triggering extra Syncs.
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: alpha\ndescription: After Repair\n---\nBody\n",
+        )
+        .unwrap();
+        let edit_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !has_skill_desc(&runtime_a, "After Repair")
+            || !has_skill_desc(&runtime_b, "After Repair")
+        {
+            tokio::time::timeout_at(edit_deadline, changes.changed())
+                .await
+                .expect("subsequent edit reached both sessions promptly after repair")
+                .unwrap();
+        }
+        assert_eq!(
+            telemetry.syncs(),
+            syncs_after_repair,
+            "complete coverage should not trigger extra Syncs after repair"
+        );
+
+        stop.cancel();
+        watcher.await.unwrap();
+        assert_eq!(fixture.host.drain().await, [] as [String; 0]);
+        assert!(client.wait().await.unwrap().success());
+        proxy_join.join().unwrap();
     }))
     .await;
 }
