@@ -137,7 +137,7 @@ async fn foreground_wait_hands_the_running_shell_and_its_log_to_one_job() {
     let listed = registry.listing(true, 16);
     assert_eq!(listed.matched, 1);
     let id = &listed.snapshots[0].execution_id;
-    assert_eq!(value["job_id"], id.as_str());
+    assert_eq!(value["job_id"], listed.snapshots[0].job_id.to_string());
     assert_eq!(value["background_reason"], "foreground_timeout");
     assert_eq!(value["status"], "running");
     assert!(value.get("exit_code").is_none());
@@ -221,11 +221,9 @@ async fn programmatic_bash_returns_a_mebibyte_of_head_and_tail_and_a_complete_lo
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn read_and_grep_disclose_partial_capture_after_client_shutdown() {
     let (_dir, artifacts, tool_output, workspace) = fixture();
-    let path = workspace.root().join(format!(
-        "rustx-bash-{}-log/{}.output",
-        "a".repeat(64),
-        "b".repeat(32)
-    ));
+    let path = workspace
+        .root()
+        .join("rx-aaaaaaaaaaaaaaaa/e-bbbbbbbbbbbbbbbb.output");
     let mut publication = crate::tools::capture::Publication::start(artifacts.clone()).unwrap();
     publication.append(b"first line\n").unwrap();
     publication.finish(&path, None, false).unwrap();
@@ -466,6 +464,7 @@ async fn run_with_control(
     let tool = FixtureBashTool::with_test_control(control);
     let reporter = NoopProgress;
     let context = ToolExecutionContext {
+        bound_agent: None,
         stdout_capture: None,
         workspace_changes: None,
         model_invocation: None,
@@ -3488,4 +3487,161 @@ async fn cancellation_waits_for_pipe_gated_term_trap_before_physical_terminal() 
     let signals = control.recorded_signals();
     assert_eq!(signals.first().unwrap().signal, "SIGTERM");
     assert!(signals.first().unwrap().emitted);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_workspace_file_with_log_syntax_stays_readable_and_writable() {
+    let (_dir, artifacts, tool_output, mut workspace) = fixture();
+    let execution = crate::session_execution_support::ExecutionFixture::new(workspace.root());
+    workspace.bind_execution_scope(Some(execution.scope.clone()));
+    let path = workspace
+        .root()
+        .join("rx-aaaaaaaaaaaaaaaa/e-bbbbbbbbbbbbbbbb.output");
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "ordinary file\n").unwrap();
+    let cancel = crate::runtime::ExecutionCancellation::detached(
+        CancellationSignal::new(),
+        CancellationReason::UserRequested,
+    );
+    let environment = ToolEnvironment::new();
+    for (tool, name, arguments) in [
+        (
+            &super::super::read::ReadTool as &dyn ToolExecutor,
+            "read",
+            serde_json::json!({"path":path}),
+        ),
+        (
+            &super::super::grep::GrepTool,
+            "grep",
+            serde_json::json!({"path":path,"pattern":"ordinary"}),
+        ),
+    ] {
+        let context = ToolExecutionContext::new(
+            artifacts.conversation_id(),
+            None,
+            cancel.clone(),
+            &workspace,
+            &NoopProgress,
+            &artifacts,
+            &tool_output,
+            &environment,
+        );
+        let result = tool
+            .start(
+                ToolInvocation {
+                    tool_id: ToolId::new(format!("tool-{name}")),
+                    tool_name: name.into(),
+                    arguments,
+                    ..invocation("")
+                },
+                context,
+            )
+            .completion
+            .await;
+        assert!(
+            result
+                .model_facing_projection()
+                .as_text()
+                .contains("ordinary file"),
+            "{result:?}"
+        );
+    }
+    let target = super::super::support::bind_invocation_mutation_target(
+        &crate::tools::types::ToolOrigin::Builtin,
+        "write",
+        &serde_json::json!({"path":path,"content":"updated"}),
+        &workspace,
+        &tool_output,
+        &artifacts,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert!(target.is_some());
+    drop(target);
+    execution.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegated_log_lookup_cancels_while_queued_and_releases_the_slot() {
+    use crate::local_runtime::session_runtime_manager::ChildExecutionRelay;
+    let (_dir, artifacts, tool_output, mut workspace) = fixture();
+    let execution = crate::session_execution_support::ExecutionFixture::new(workspace.root());
+    let (child, cleanup) = ChildExecutionRelay::reader_for_test(
+        &execution.scope,
+        workspace.root(),
+        artifacts.conversation_id(),
+    )
+    .await;
+    let endpoint = child.endpoint().unwrap();
+    workspace.bind_execution_scope(Some(child));
+    let path = workspace
+        .root()
+        .join("rx-aaaaaaaaaaaaaaaa/e-bbbbbbbbbbbbbbbb.output");
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "ordinary file\n").unwrap();
+    let environment = ToolEnvironment::new();
+    for (tool, name, arguments) in [
+        (
+            &super::super::read::ReadTool as &dyn ToolExecutor,
+            "read",
+            serde_json::json!({"path":path}),
+        ),
+        (
+            &super::super::grep::GrepTool,
+            "grep",
+            serde_json::json!({"path":path,"pattern":"ordinary"}),
+        ),
+    ] {
+        let run = |signal| {
+            let cancel = crate::runtime::ExecutionCancellation::detached(
+                signal,
+                CancellationReason::UserRequested,
+            );
+            let context = ToolExecutionContext::new(
+                artifacts.conversation_id(),
+                None,
+                cancel,
+                &workspace,
+                &NoopProgress,
+                &artifacts,
+                &tool_output,
+                &environment,
+            );
+            tool.start(
+                ToolInvocation {
+                    tool_id: ToolId::new(format!("tool-{name}")),
+                    tool_name: name.into(),
+                    arguments: arguments.clone(),
+                    ..invocation("")
+                },
+                context,
+            )
+            .completion
+        };
+        let writer = endpoint.writer_for_test().acquire_owned().await.unwrap();
+        let slots = endpoint.available_data_for_test();
+        let signal = CancellationSignal::new();
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            let (result, ()) = tokio::join!(run(signal.clone()), async {
+                while endpoint.available_data_for_test() == slots {
+                    tokio::task::yield_now().await;
+                }
+                signal.cancel();
+            });
+            result
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(result.status, ToolExecutionStatus::Cancelled { .. }),
+            "{result:?}"
+        );
+        assert_eq!(endpoint.available_data_for_test(), slots);
+        drop(writer);
+        let retry = run(CancellationSignal::new()).await;
+        assert_eq!(retry.status, ToolExecutionStatus::Success, "{retry:?}");
+    }
+    cleanup.after_child_reaped().await.unwrap();
+    execution.settle().await;
 }

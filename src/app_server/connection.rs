@@ -1253,11 +1253,11 @@ impl AppServerConnection {
                                     wait,
                                     timeout_ms,
                                     ..
-                                } => authority.admit_job_output(&job_id, wait, timeout_ms),
+                                } => authority.admit_job_output(job_id, wait, timeout_ms),
                                 Method::JobKill { job_id, reason, .. } => {
                                     // Native kill commits intent before its first await. Start it
                                     // under the manager lease, then transfer only the settlement.
-                                    let mut kill = authority.admit_job_kill(&job_id, reason)?;
+                                    let mut kill = authority.admit_job_kill(job_id, reason)?;
                                     if let std::task::Poll::Ready(receipt) =
                                         futures_util::poll!(&mut kill)
                                     {

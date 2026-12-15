@@ -193,7 +193,7 @@ async fn assert_interrupted_wait(
     let observation =
         super::wait::observe(plane, recovered, Some(&admitted.child_agent_id), 1).await;
     assert!(
-        matches!(&observation.content[..],[crate::tools::types::ToolResultContent::Json{value}] if value["status"]=="interrupted" && value["activation_id"]==admitted.subagent_id.as_str())
+        matches!(&observation.content[..],[crate::tools::types::ToolResultContent::Json{value}] if value["status"]=="interrupted" && value["activation_id"]==plane.registry.activation_ref(&admitted.subagent_id))
     );
 
     assert!(

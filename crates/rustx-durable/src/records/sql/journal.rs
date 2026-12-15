@@ -66,6 +66,7 @@ pub(crate) use columns;
 
 pub(crate) const INDEXES: &str = "
 CREATE UNIQUE INDEX IF NOT EXISTS entries_journal_alias_idx ON entries(conversation_id,event_id) WHERE event_id != wire_conversation_id || '-event-' || wire_sequence;
+CREATE UNIQUE INDEX IF NOT EXISTS entries_journal_job_handle_idx ON entries(CAST(json_extract(event_json,'$.event.job_id') AS INTEGER)) WHERE event_kind='background_execution_committed';
 CREATE INDEX IF NOT EXISTS entries_journal_owner_holes_idx ON entries(conversation_id,observation_owner_holes,wire_sequence) WHERE observation_owner_holes>0;
 CREATE INDEX IF NOT EXISTS entries_journal_observation_tool_lifecycle_idx ON entries(conversation_id,observation_tool_ledger,observation_tool_block,observation_tool_phase,wire_sequence) WHERE observation_tool_phase IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_journal_observation_tool_idx ON entries(conversation_id,event_tool_call_id,attempt_key,event_kind_key,wire_sequence) WHERE event_tool_call_id IS NOT NULL;

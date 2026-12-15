@@ -191,7 +191,7 @@ use crate::message::types::{InboundKind, UserContentBlock, UserMessageBlock, Use
 use crate::runtime::RuntimeClock;
 use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
 use crate::runtime::identity::{
-    AgentId, ConversationId, EventId, MessageId, ToolExecutionId, ToolId,
+    AgentId, ConversationId, EventId, JobId, MessageId, ToolExecutionId, ToolId,
 };
 use crate::runtime::inbound::ConversationInboundMailbox;
 use crate::runtime::types::{
@@ -278,6 +278,7 @@ pub use rustx_types::tools::background::*;
 pub(crate) struct BackgroundObservationValue<'a> {
     pub bash: Option<&'a crate::tools::types::BashPresentation>,
     pub job_id: &'a ToolExecutionId,
+    pub handle: JobId,
     pub tool_id: &'a ToolId,
     pub tool_name: &'a str,
     pub state: BackgroundLifecycle,
@@ -289,6 +290,7 @@ pub(crate) struct BackgroundObservationSource {
     layout: rustx_durable::read_layout::ObservationLayoutCache,
     bash: Option<Arc<crate::tools::types::BashPresentation>>,
     job_id: ToolExecutionId,
+    handle: JobId,
     tool_id: Arc<ToolId>,
     tool_name: Arc<str>,
     state: BackgroundLifecycle,
@@ -365,6 +367,7 @@ impl BackgroundObservationSource {
         read(&BackgroundObservationValue {
             bash: self.bash.as_deref(),
             job_id: &self.job_id,
+            handle: self.handle,
             tool_id: &self.tool_id,
             tool_name: &self.tool_name,
             state: self.state,
@@ -378,6 +381,7 @@ fn observation_source_of(record: &BackgroundRecord) -> BackgroundObservationSour
         layout: record.observation_layout.clone(),
         bash: record.bash.clone(),
         job_id: record.execution_id.clone(),
+        handle: record.job_id.expect("published Job has a handle"),
         tool_id: record.tool_id.clone(),
         tool_name: record.tool_name.clone(),
         state: record.lifecycle,
@@ -511,6 +515,8 @@ pub enum BackgroundDispatchOutcome {
     Accepted {
         /// The allocated runtime execution identity.
         execution_id: ToolExecutionId,
+        /// The Session-wide model-facing handle committed with ownership.
+        job_id: JobId,
         /// The accepted result: bounded content identifying
         /// `execution_id`, `state`, and the tool.
         result: ToolExecutionResult,
@@ -812,6 +818,8 @@ struct BackgroundRecord {
     /// Absorbing logical start frontier, owned by `mark_running`.
     executor_started: bool,
     execution_id: ToolExecutionId,
+    /// Assigned by the durable ownership commit; absent only while prepared.
+    job_id: Option<JobId>,
     invocation_id: ToolInvocationId,
     /// Native process settlement is still unproven. Keep custody and the
     /// original outcome private until the Client confirms containment.
@@ -915,6 +923,7 @@ struct BackgroundRegistryState {
     observation_generation: u64,
     records: Vec<BackgroundRecord>,
     index: HashMap<ToolExecutionId, usize>,
+    jobs: HashMap<JobId, usize>,
     /// The read-only state observer, installed by the owning runtime client
     /// boundary (Issue #37). It fires while the registry lock is held.
     observer: Option<Arc<dyn BackgroundObserver>>,
@@ -1019,6 +1028,7 @@ impl ConversationBackgroundRegistry {
                 observation_generation: 0,
                 records: Vec::new(),
                 index: HashMap::new(),
+                jobs: HashMap::new(),
                 observer: None,
                 failure_sink: None,
                 durability_gate: None,
@@ -1474,6 +1484,7 @@ impl ConversationBackgroundRegistry {
                 client_output,
                 executor_started: false,
                 execution_id: execution_id.clone(),
+                job_id: None,
                 invocation_id: invocation.id.clone(),
                 unconfirmed: None,
                 started_at: None,
@@ -1769,8 +1780,8 @@ impl ConversationBackgroundRegistry {
             // behind its gate — so the crash-recovery fold never has to
             // reason about an execution the store never saw.
             let ownership = background_ownership_event(
-                &self.conversation_id,
-                execution_id,
+                self.conversation_id.clone(),
+                execution_id.clone(),
                 &prepared_record.record,
                 self.resources.clock.now(),
             );
@@ -1808,8 +1819,11 @@ impl ConversationBackgroundRegistry {
                     #[cfg(not(any(test, feature = "test-support")))]
                     unreachable!("an accepted Bash job owns one Client capture");
                 });
+            let RuntimeEvent::BackgroundExecutionCommitted { job_id, .. } = committed.event else {
+                unreachable!("the background capability commits only ownership facts");
+            };
             let result = accepted_result(
-                execution_id,
+                job_id,
                 prepared_record.prepared_at.elapsed(),
                 matches!(
                     &prepared_record.record.invocation_id,
@@ -1823,6 +1837,8 @@ impl ConversationBackgroundRegistry {
             let gate = prepared_record.gate.clone();
             let next_index = state.records.len();
             state.index.insert(execution_id.clone(), next_index);
+            state.jobs.insert(job_id, next_index);
+            prepared_record.record.job_id = Some(job_id);
             state.records.push(prepared_record.record);
             state.activity_records.insert(next_index);
             state.records[next_index].observation_layout = Arc::default();
@@ -1839,6 +1855,7 @@ impl ConversationBackgroundRegistry {
             gate.notify_one();
             Ok(BackgroundDispatchOutcome::Accepted {
                 execution_id,
+                job_id,
                 result,
             })
         });
@@ -2306,6 +2323,14 @@ impl ConversationBackgroundRegistry {
                 .any(|record| record.lifecycle.is_active())
     }
 
+    #[cfg(test)]
+    pub(crate) fn job_id_of(&self, execution_id: &ToolExecutionId) -> JobId {
+        let state = self.state();
+        state.records[state.index[execution_id]]
+            .job_id
+            .expect("a registered Job committed its handle")
+    }
+
     /// Non-terminal snapshots in allocation order, excluding terminal records.
     #[must_use]
     pub fn active_snapshot(&self) -> Vec<BackgroundExecutionSnapshot> {
@@ -2435,6 +2460,9 @@ impl ConversationBackgroundRegistry {
         });
         let notification = terminal_inbound_message(
             execution_id,
+            state.records[index]
+                .job_id
+                .expect("a settling Job committed its handle"),
             &state.records[index].tool_name,
             state.records[index].tool_id.as_str() == "tool-bash",
             settled,
@@ -2646,6 +2674,9 @@ impl ConversationBackgroundRegistry {
         }
         let notification = terminal_inbound_message(
             execution_id,
+            state.records[index]
+                .job_id
+                .expect("a settling Job committed its handle"),
             &state.records[index].tool_name,
             state.records[index].tool_id.as_str() == "tool-bash",
             candidate.settled,
@@ -3299,6 +3330,7 @@ impl crate::runtime::cancellation::CancellationCause for BackgroundCancellationC
 
 fn snapshot_of(record: &BackgroundRecord) -> BackgroundExecutionSnapshot {
     BackgroundExecutionSnapshot {
+        job_id: record.job_id.expect("published Job has a handle"),
         bash: record.bash.clone(),
         execution_id: record.execution_id.clone(),
         tool_id: record.tool_id.clone(),
@@ -3315,7 +3347,7 @@ fn snapshot_of(record: &BackgroundRecord) -> BackgroundExecutionSnapshot {
 /// The executor appends decoded text to the file from the first byte. The
 /// receipt exposes its locator as ordinary textual metadata.
 fn accepted_result(
-    execution_id: &ToolExecutionId,
+    job_id: JobId,
     elapsed: std::time::Duration,
     programmatic: bool,
     state: BackgroundLifecycle,
@@ -3337,7 +3369,7 @@ fn accepted_result(
             "Command started directly in background.".into(),
         )
     };
-    let id = execution_id.as_str();
+    let id = job_id.to_string();
     let guidance = format!(
         "{launch} Inspect with {route}job_output({{job_id:{id:?}}}), \
          wait with {route}job_output({{job_id:{id:?},wait:true}}), \
@@ -3350,7 +3382,7 @@ fn accepted_result(
             (text.as_str(), *truncated)
         });
     let mut value = serde_json::json!({
-        "job_id": execution_id,
+        "job_id": job_id,
         "status": JobStatus::from(state),
         "background_reason": reason,
         "output": output,
@@ -3384,17 +3416,14 @@ fn accepted_result(
 /// and its notification never inject the same log into model input twice.
 fn terminal_inbound_message(
     execution_id: &ToolExecutionId,
+    job_id: JobId,
     tool_name: &str,
     native_bash: bool,
     state: BackgroundLifecycle,
     result: &ToolExecutionResult,
     timestamp: chrono::DateTime<chrono::Utc>,
 ) -> UserMessageBlock {
-    let mut text = format!(
-        "Background execution {} ({tool_name}) settled: {}",
-        execution_id.as_str(),
-        state.name()
-    );
+    let mut text = format!("Job {job_id} ({tool_name}) settled: {}", state.name());
     let projection = if native_bash {
         result.project_with_content(&[])
     } else {
@@ -3523,27 +3552,31 @@ fn terminal_candidate(
 /// to that attempt's durable lifecycle would make the attempt's own terminal
 /// contradict a still-open background execution.
 fn background_ownership_event(
-    conversation_id: &ConversationId,
-    execution_id: &ToolExecutionId,
+    conversation_id: ConversationId,
+    execution_id: ToolExecutionId,
     record: &BackgroundRecord,
     timestamp: chrono::DateTime<chrono::Utc>,
-) -> RuntimeEventEnvelope {
-    RuntimeEventEnvelope {
+) -> rustx_durable::store::journal::BackgroundOwnership {
+    let invocation_id = record.invocation_id.clone();
+    let tool_id = record.tool_id.as_ref().clone();
+    let tool_name = record.tool_name.to_string();
+    Box::new(move |job_id| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
         event_id: EventId::new(format!("background-committed-event:{execution_id}")),
         sequence: 0,
-        conversation_id: conversation_id.clone(),
+        conversation_id,
         attempt_id: None,
         turn_id: None,
         timestamp,
         event: RuntimeEvent::BackgroundExecutionCommitted {
-            execution_id: execution_id.clone(),
-            invocation_id: record.invocation_id.clone(),
-            tool_id: record.tool_id.as_ref().clone(),
-            tool_name: record.tool_name.to_string(),
+            execution_id,
+            job_id,
+            invocation_id,
+            tool_id,
+            tool_name,
         },
-    }
+    })
 }
 
 /// The recovery-generated terminal publication of one detached execution that
@@ -3710,7 +3743,7 @@ mod tests {
         ConversationBackgroundRegistry, NotificationState,
     };
     use crate::events::{RecordingEventSink, RuntimeEvent};
-    use crate::runtime::identity::{ConversationId, ToolCallId, ToolExecutionId, ToolId};
+    use crate::runtime::identity::{ConversationId, JobId, ToolCallId, ToolExecutionId, ToolId};
     use crate::runtime::inbound::ConversationInboundMailbox;
     use crate::runtime::types::CancellationReason;
     use crate::tools::artifacts::ArtifactStore;
@@ -3741,11 +3774,10 @@ mod tests {
 
     #[test]
     fn background_launch_receipts_share_one_json_shape() {
-        let id = ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000009");
         let path = std::path::Path::new("/output");
         let receipt = |state, promotion: Option<super::BashPromotion>| {
             let result = super::accepted_result(
-                &id,
+                JobId::FIRST,
                 std::time::Duration::from_millis(250),
                 false,
                 state,
@@ -3765,7 +3797,7 @@ mod tests {
             value.clone()
         };
         let explicit = receipt(BackgroundLifecycle::Starting, None);
-        assert_eq!(explicit["job_id"], id.as_str());
+        assert_eq!(explicit["job_id"], "1000");
         assert_eq!(explicit["status"], "starting");
         assert_eq!(explicit["background_reason"], "requested");
         assert_eq!(explicit["full_output_path"], "/output");
@@ -3814,6 +3846,7 @@ mod tests {
         };
         let message = super::terminal_inbound_message(
             &ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000009"),
+            JobId::FIRST,
             "bash",
             true,
             BackgroundLifecycle::Failed,
@@ -4202,6 +4235,16 @@ mod tests {
             .unwrap();
         let id = ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000098");
         seed_record(registry, id.as_str(), BackgroundLifecycle::Running);
+        let ownership = super::background_ownership_event(
+            registry.conversation_id.clone(),
+            id.clone(),
+            &registry.state().records[0],
+            chrono::Utc::now(),
+        );
+        fixture
+            .mailbox
+            .commit_background_ownership(ownership)
+            .unwrap();
         registry.finish(
             &id,
             &ToolExecutionResult {
@@ -4218,7 +4261,7 @@ mod tests {
                 ..success()
             },
         );
-        let output = registry.job_output(&id, None).await.unwrap();
+        let output = registry.job_output(JobId::FIRST, None).await.unwrap();
         assert_eq!(output.job.status, super::JobStatus::Failed);
         assert_eq!(output.job.signal.as_deref(), Some("15"));
         assert_eq!(output.job.exit_code, None);
@@ -4226,7 +4269,10 @@ mod tests {
         assert!(output.truncated);
         assert_eq!(output.full_output_error.as_deref(), Some("disk full"));
         assert!(output.full_output_path.is_none());
-        assert_eq!(registry.job_output(&id, None).await.unwrap(), output);
+        assert_eq!(
+            registry.job_output(JobId::FIRST, None).await.unwrap(),
+            output
+        );
     }
 
     #[tokio::test]
@@ -4251,9 +4297,9 @@ mod tests {
             )
             .await;
         for _ in 0..2 {
-            assert!(matches!(registry.job_kill(&id, None).await,
+            assert!(matches!(registry.job_kill(JobId::FIRST, None).await,
                 Err(super::JobControlError::SettlementUnconfirmed(detail)) if detail == "containment unavailable"));
-            let view = registry.job_output(&id, None).await.unwrap();
+            let view = registry.job_output(JobId::FIRST, None).await.unwrap();
             assert_eq!(view.job.status, super::JobStatus::Stopping);
             assert_eq!(view.job.detail.as_deref(), Some("containment unavailable"));
             assert!(view.job.finished_at.is_none());
@@ -4426,6 +4472,8 @@ mod tests {
         let execution_id = ToolExecutionId::new(id);
         let mut state = registry.state();
         let index = state.records.len();
+        let job_id = JobId::new(JobId::FIRST.get() + index as u64).unwrap();
+        state.jobs.insert(job_id, index);
         state.records.push(BackgroundRecord {
             terminal_order: None,
             client_output: None,
@@ -4433,6 +4481,7 @@ mod tests {
             bash: None,
             executor_started: lifecycle != BackgroundLifecycle::Starting,
             execution_id: execution_id.clone(),
+            job_id: Some(job_id),
             invocation_id: crate::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new(format!("call-{id}")),
             },
@@ -5832,6 +5881,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn job_observation_reattaches_to_one_published_result_after_registry_loss() {
         use crate::agent::cancellation::AgentCancellation;
         use crate::durable::wait::NativeWaitStore;
@@ -5856,7 +5906,11 @@ mod tests {
                 environment.clone(),
             )
             .unwrap();
-        let BackgroundDispatchOutcome::Accepted { execution_id, .. } = jobs
+        let BackgroundDispatchOutcome::Accepted {
+            execution_id,
+            job_id,
+            ..
+        } = jobs
             .commit_dispatch(
                 prepared,
                 &crate::runtime::cancellation::CancellationSignal::new(),
@@ -5868,7 +5922,7 @@ mod tests {
         await_test_started(&mut started, "Job started").await;
         let mut call = background_invocation("job_output");
         call.mode = ToolInvocationMode::Foreground;
-        call.arguments = serde_json::json!({"job_id":execution_id,"wait":true});
+        call.arguments = serde_json::json!({"job_id":job_id,"wait":true});
         let wait = NativeWait::direct(
             plane.store.clone(),
             AttemptId::new("job-observer"),
@@ -5893,7 +5947,7 @@ mod tests {
         );
         release.send_replace(true);
         jobs.wait_until_terminal(&execution_id).await.unwrap();
-        let published = jobs.job_output(&execution_id, None).await.unwrap();
+        let published = jobs.job_output(job_id, None).await.unwrap();
         assert_eq!(published.output, "one result");
         let mut resources = jobs.resources.clone();
         let reopened = Arc::new(
@@ -5915,20 +5969,71 @@ mod tests {
                 cancel.execution_cancellation(),
             ))
             .await;
+        let mut projected = published.clone();
+        projected.job.owner_agent_id = super::AgentId::new("/root");
         assert_eq!(
             result.content,
             vec![ToolResultContent::Json {
-                value: serde_json::json!(published)
+                value: serde_json::json!(projected)
             }]
         );
         let settled = plane.store.observation_wait(&wait.owner).unwrap().unwrap();
         assert_eq!(settled.deadline, original.deadline);
         assert_eq!(settled.result.as_deref(), Some(&result));
-        assert_eq!(
-            restored.job_output(&execution_id, None).await.unwrap(),
-            published
-        );
+        assert_eq!(restored.job_output(job_id, None).await.unwrap(), published);
+        let stopped = restored.job_kill(job_id, None).await.unwrap();
+        assert_eq!(stopped.job, published.job);
+        assert_eq!(stopped.outcome, super::JobKillOutcome::AlreadyFinished);
         assert_eq!(plane.store.load_pending().unwrap().len(), 1);
+        assert_recovered_supervision(&plane, &published).await;
+    }
+
+    async fn assert_recovered_supervision(plane: &FileRegistry, published: &super::JobOutput) {
+        use crate::runtime::identity::AgentId;
+        let supervisor = ConversationId::generate();
+        let sibling = ConversationId::generate();
+        let reopen = |id: ConversationId| {
+            let store =
+                crate::durable::SqliteConversationStore::open(id.clone(), plane.store_path())
+                    .unwrap();
+            let mut resources = plane.registry.resources.clone();
+            resources.mailbox = ConversationInboundMailbox::over_store(Arc::new(store));
+            let registry = ConversationBackgroundRegistry::new(id, resources);
+            registry
+                .bind_job_owner(AgentId::new("supervisor"), Vec::new)
+                .unwrap();
+            registry
+        };
+        // Reproduce the directory edge written by the child's admission.
+        drop(reopen(supervisor.clone()));
+        let database = rusqlite::Connection::open(plane.store_path()).unwrap();
+        assert_eq!(database.execute(
+            "UPDATE conversations SET owner_conversation_id=(SELECT id FROM conversations WHERE key=?1),
+             record=json_set(record,'$.owner_agent',?2) WHERE key=?3",
+            rusqlite::params![supervisor.as_str(),published.job.owner_agent_id.as_str(),plane.registry.conversation_id.as_str()],
+        ).unwrap(),1);
+        drop(database);
+        let root = reopen(supervisor);
+        root.bind_child_names(|_| Some("explore_1".into()));
+        let id = published.job.id;
+        let mut output = root.job_output(id, None).await.unwrap();
+        assert_eq!(&output, published);
+        assert_eq!(
+            root.job_kill(id, None).await.unwrap().outcome,
+            super::JobKillOutcome::AlreadyFinished
+        );
+        root.project_job_owners(std::slice::from_mut(&mut output.job))
+            .unwrap();
+        assert_eq!(output.job.owner_agent_id.as_str(), "explore_1");
+        let other = reopen(sibling);
+        assert!(matches!(
+            other.job_output(id, None).await,
+            Err(super::JobControlError::UnknownJob)
+        ));
+        assert!(matches!(
+            other.job_kill(id, None).await,
+            Err(super::JobControlError::UnknownJob)
+        ));
     }
 
     /// Issue #63 (Blocker 2, Tests 1+2): when the real runner's first
@@ -6511,6 +6616,7 @@ mod tests {
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted {
             execution_id,
+            job_id: _,
             result,
         } = outcome
         else {
@@ -6704,6 +6810,7 @@ mod tests {
         };
         let BackgroundDispatchOutcome::Accepted {
             execution_id,
+            job_id,
             result,
         } = fixture
             .registry
@@ -6749,9 +6856,7 @@ mod tests {
                 ..
             }
         ));
-        let kill = fixture
-            .registry
-            .job_kill(&execution_id, Some("stop before start"));
+        let kill = fixture.registry.job_kill(job_id, Some("stop before start"));
         tokio::pin!(kill);
         assert!(futures_util::poll!(&mut kill).is_pending());
         if release_driver.is_none() {
@@ -7050,6 +7155,7 @@ mod tests {
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted {
             execution_id,
+            job_id,
             result,
         } = outcome
         else {
@@ -7090,19 +7196,11 @@ mod tests {
         })
         .await
         .expect("the first fragment commits");
-        let first = fixture
-            .registry
-            .job_output(&execution_id, None)
-            .await
-            .unwrap();
+        let first = fixture.registry.job_output(job_id, None).await.unwrap();
         assert_eq!(first.output, "line-A\n");
         assert_eq!(
             first,
-            fixture
-                .registry
-                .job_output(&execution_id, None)
-                .await
-                .unwrap()
+            fixture.registry.job_output(job_id, None).await.unwrap()
         );
         assert!(
             fixture
@@ -7234,12 +7332,12 @@ mod tests {
         .unwrap();
         assert_eq!(page.text, "line-A\nline-B\n");
         let path = std::path::Path::new(&output_path);
-        let published = execution
+        let denied = execution
             .scope
             .read_page(path, 1, None, false, &cancellation)
             .await
-            .expect("settled log remains a readable Client file");
-        assert_eq!(published.text, page.text);
+            .expect_err("private logs require the session receipt");
+        assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
         if private.is_some() {
             assert!(
                 !path.exists(),
@@ -7319,6 +7417,7 @@ mod tests {
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted {
             execution_id,
+            job_id: _,
             result,
         } = outcome
         else {
@@ -7396,6 +7495,7 @@ mod tests {
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted {
             execution_id,
+            job_id: _,
             result,
         } = outcome
         else {
@@ -7506,6 +7606,7 @@ mod tests {
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted {
             execution_id,
+            job_id: _,
             result,
         } = outcome
         else {
@@ -7618,6 +7719,7 @@ mod tests {
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted {
             execution_id,
+            job_id: _,
             result,
         } = outcome
         else {
@@ -7718,6 +7820,7 @@ mod tests {
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted {
             execution_id,
+            job_id: _,
             result,
         } = outcome
         else {
@@ -7828,6 +7931,7 @@ mod tests {
         // name.
         let message = super::terminal_inbound_message(
             &ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000009"),
+            JobId::FIRST,
             "bash",
             false,
             BackgroundLifecycle::Succeeded,
@@ -7838,7 +7942,7 @@ mod tests {
             [crate::message::types::UserContentBlock::Text(text)] => text.text.clone(),
             blocks => panic!("text-only: {blocks:?}"),
         };
-        let header = "Background execution exec_01900000-0000-7000-8000-000000000009 (bash) settled: succeeded\n\nResult:\n";
+        let header = "Job 1000 (bash) settled: succeeded\n\nResult:\n";
         assert!(
             text.starts_with(header),
             "the fixed-format outer header frames the projection: {text}"

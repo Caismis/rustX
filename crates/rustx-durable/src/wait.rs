@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use rustx_types::{
     events::{interaction::InteractionSettlement, types::RuntimeEventEnvelope},
     message::types::ToolCallOccurrenceRef,
-    runtime::identity::{AgentId, AttemptId, SubagentId, ToolExecutionId},
+    runtime::identity::{AgentId, AttemptId, SubagentId},
     tools::types::{ToolExecutionResult, ToolInvocationId},
 };
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ pub struct ObservationClaims {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Observation {
     Job {
-        id: ToolExecutionId,
+        id: rustx_types::runtime::identity::JobId,
     },
     Agent {
         target: Option<AgentId>,
@@ -59,7 +59,7 @@ pub enum ObservationClaim {
 pub trait NativeWaitStore {
     fn published_job(
         &self,
-        id: &rustx_types::runtime::identity::ToolExecutionId,
+        job: rustx_types::runtime::identity::JobId,
         agent: &rustx_types::runtime::identity::AgentId,
     ) -> Result<Option<rustx_types::tools::background::JobOutput>, ConversationStoreError>;
     fn has_native_wait(&self, owner: &WaitOwner) -> Result<bool, ConversationStoreError>;

@@ -114,7 +114,10 @@ impl SubagentRegistry {
         owner
             .bind_job_owner(agent.clone(), Vec::new)
             .map_err(io::Error::other)?;
-        owner.bind_supervisor(self.config.mailbox.clone());
+        let name = self
+            .agent_task_name(agent)
+            .map_or_else(|| "workflow".to_owned(), |name| name.to_string());
+        owner.bind_supervisor(self.config.mailbox.clone(), name);
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(root) = &state.job_supervision {
             mailbox.bind_inactive(&root.lifecycle);

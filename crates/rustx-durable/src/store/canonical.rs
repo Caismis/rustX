@@ -197,6 +197,7 @@ pub struct CanonicalRawToolArguments {
 /// raw Tool argument bytes; compaction never manufactures canonical messages.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineageSeed {
+    addresses: crate::reading::InheritedAddresses,
     child_reports: crate::reading::ChildReports,
     code_mode_history: CodeModeStoreHistory,
     raw_tool_arguments: Vec<CanonicalRawToolArguments>,
@@ -210,6 +211,16 @@ pub struct LineageSeed {
 }
 
 impl LineageSeed {
+    #[must_use]
+    pub fn with_addresses(mut self, addresses: &crate::reading::InheritedAddresses) -> Self {
+        self.addresses.clone_from(addresses);
+        self
+    }
+
+    #[must_use]
+    pub fn addresses(&self) -> &crate::reading::InheritedAddresses {
+        &self.addresses
+    }
     /// Retain archived child results by ordinal, which survives ID remapping.
     pub fn with_child_reports(
         mut self,
@@ -325,6 +336,7 @@ impl LineageSeed {
             })
             .collect();
         Self {
+            addresses: crate::reading::InheritedAddresses::default(),
             child_reports: crate::reading::ChildReports::new(),
             code_mode_history: CodeModeStoreHistory::default(),
             projections: crate::projection::LineageProjections::default(),
@@ -421,6 +433,7 @@ impl LineageSeed {
             )));
         }
         Ok(Self {
+            addresses: crate::reading::InheritedAddresses::default(),
             child_reports: crate::reading::ChildReports::new(),
             code_mode_history: CodeModeStoreHistory::default(),
             projections: crate::projection::LineageProjections::default(),

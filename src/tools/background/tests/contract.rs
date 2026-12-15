@@ -16,7 +16,7 @@ use super::{
 };
 use crate::agent::cancellation::AgentCancellation;
 use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
-use crate::runtime::identity::{AgentId, AttemptId, MessageId, ToolExecutionId};
+use crate::runtime::identity::{AgentId, AttemptId, JobId, MessageId};
 use crate::runtime::types::{CancellationReason, DurabilityGate};
 use crate::session_execution_support::ExecutionFixture;
 use crate::tools::background::{
@@ -144,13 +144,14 @@ async fn race_at_handoff(winner: Winner) {
         let receipt = value(&result);
         assert_eq!(receipt["background_reason"], "foreground_timeout");
         assert!(receipt.get("exit_code").is_none());
-        assert_eq!(receipt["job_id"], id.as_str());
+        let job = jobs.job_id_of(&id);
+        assert_eq!(receipt["job_id"], job.to_string());
         assert!(!root.join("writes").exists());
         attempt.cancel();
         writeln!(release, "finish").unwrap();
         wait_for_terminal(&fixture, &id).await;
-        let output = jobs.job_output(&id, None).await.unwrap();
-        assert_eq!(output.job.id, id);
+        let output = jobs.job_output(job, None).await.unwrap();
+        assert_eq!(output.job.id, job);
         assert_eq!(output.job.status, JobStatus::Failed);
         assert_eq!(output.job.exit_code, Some(7));
         assert_eq!(output.output, format!("done-{pid}\n"));
@@ -207,7 +208,7 @@ async fn cancelling_after_transfer_preserves_the_same_shell_write_and_exit() {
 
 async fn live_output(
     jobs: &ConversationBackgroundRegistry,
-    id: &ToolExecutionId,
+    id: JobId,
     deadline: Option<Instant>,
 ) -> JobOutput {
     loop {
@@ -252,12 +253,12 @@ async fn explicit_job_outlives_deadlines_and_keeps_its_growing_log_across_reads(
     .unwrap();
     let receipt = value(&result);
     assert_eq!(receipt["background_reason"], "requested");
-    let id = ToolExecutionId::new(receipt["job_id"].as_str().unwrap());
+    let id: JobId = serde_json::from_value(receipt["job_id"].clone()).unwrap();
     let path = std::path::Path::new(receipt["full_output_path"].as_str().unwrap());
     let pid = fs::read_to_string(jobs.resources().workspace.root().join("starts")).unwrap();
     attempt.cancel();
     let expected = format!("first\n{}\nmiddle\n", "0".repeat(BASH_PREVIEW_BYTES * 2));
-    let wait = live_output(jobs, &id, Some(Instant::now() + TEST_LIVENESS_GUARD));
+    let wait = live_output(jobs, id, Some(Instant::now() + TEST_LIVENESS_GUARD));
     tokio::pin!(wait);
     assert!(futures_util::poll!(&mut wait).is_pending());
     writeln!(release, "append").unwrap();
@@ -284,11 +285,11 @@ async fn explicit_job_outlives_deadlines_and_keeps_its_growing_log_across_reads(
         );
         assert_eq!(jobs.job_list().unwrap().jobs, [timed.job.clone()]);
         timed.timed_out = false;
-        assert_eq!(live_output(jobs, &id, None).await, timed);
+        assert_eq!(live_output(jobs, id, None).await, timed);
         writeln!(release, "append").unwrap();
         let complete = format!("{expected}last\n");
         loop {
-            let snapshot = live_output(jobs, &id, None).await;
+            let snapshot = live_output(jobs, id, None).await;
             // A read concurrent with the append may observe any committed prefix.
             assert!(complete[expected.len() - BASH_PREVIEW_BYTES..].contains(&snapshot.output));
             assert_eq!(snapshot.output.len(), BASH_PREVIEW_BYTES);
@@ -297,13 +298,13 @@ async fn explicit_job_outlives_deadlines_and_keeps_its_growing_log_across_reads(
             }
         }
         assert_eq!(fs::read_to_string(path).unwrap(), complete);
-        let killed = jobs.job_kill(&id, None).await.unwrap();
+        let killed = jobs.job_kill(id, None).await.unwrap();
         assert_eq!(killed.outcome, JobKillOutcome::Stopped);
         assert_eq!(killed.job.status, JobStatus::Cancelled);
         assert_one_reaped_shell(&fixture, pid.trim());
-        let terminal = jobs.job_output(&id, None).await.unwrap();
+        let terminal = jobs.job_output(id, None).await.unwrap();
         assert_eq!(terminal.job, killed.job);
-        assert_eq!(jobs.job_output(&id, None).await.unwrap(), terminal);
+        assert_eq!(jobs.job_output(id, None).await.unwrap(), terminal);
         let mut saved = String::new();
         crate::tools::capture::open(
             &jobs.resources().artifacts,

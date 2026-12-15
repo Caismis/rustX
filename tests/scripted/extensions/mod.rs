@@ -1120,7 +1120,7 @@ async fn ext256_a_composed_agent_status_extension_preserves_time_and_background_
         );
         if expect_background {
             assert!(
-                rendered.contains(execution_id.as_str()),
+                rendered.contains("job 1000 |") && !rendered.contains(execution_id.as_str()),
                 "the active execution identity is reported: {rendered:?}"
             );
         }

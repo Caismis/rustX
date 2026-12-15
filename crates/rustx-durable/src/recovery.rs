@@ -753,8 +753,9 @@ impl RecoveryEvidence {
             let committed = fact(background.sequence)?;
             if background.execution_id != execution_id
                 || !matches!(&committed.event, RuntimeEvent::BackgroundExecutionCommitted {
-                    execution_id: id, invocation_id, tool_id, tool_name,
+                    execution_id: id, job_id, invocation_id, tool_id, tool_name,
                 } if *id == execution_id
+                    && *job_id == background.job_id
                     && *invocation_id == background.invocation_id
                     && *tool_id == background.tool_id
                     && *tool_name == background.tool_name)
@@ -1728,6 +1729,7 @@ impl RecoveryPlan {
             let (draft, event) = crate::background_facts::recovery_terminal_publication(
                 &self.conversation_id,
                 &class.evidence.execution_id,
+                class.evidence.job_id,
                 &class.evidence.tool_name,
                 clock.now(),
             );
@@ -2220,6 +2222,7 @@ mod tests {
                 agent: "worker".to_owned(),
                 definition_digest: "sha256:definition".to_owned(),
                 profile_digest: "sha256:profile".to_owned(),
+                task_name: None,
                 ownership: SubagentOwnershipKind::Workflow,
                 workspace: std::path::PathBuf::from("/tmp/workspace"),
             },

@@ -276,7 +276,7 @@ test('header Jobs stream live output, fold past five rows, and show hover detail
   await expect(page).toHaveTitle('rustX Jobs and Agents');
   await expect(page.locator('[data-jobs-running]')).toHaveCount(1);
   await page.getByRole('button', { name: 'Session panel Background jobs running: 1', exact: true }).waitFor();
-  await page.evaluate(() => window.activityFixture.output('job-build', 'live-stream-marker\n', true));
+  await page.evaluate(() => window.activityFixture.output('1000', 'live-stream-marker\n', true));
   await page.locator('[data-session-panel-toggle]').click();
   await expect(page.locator('[data-jobs-running]')).toHaveCount(0);
   const panel = page.locator('[data-session-panel]');

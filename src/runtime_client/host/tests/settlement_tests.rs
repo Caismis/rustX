@@ -170,6 +170,8 @@ async fn drained_activity_preserves_terminal_owner_and_unrelated_live_updates() 
     let publish_owner =
         |activation: &crate::runtime::subagent::SubagentSnapshot, state, generation, ordinal| {
             let agent = AgentSnapshot {
+                task_name: rustx_types::runtime::subagent::AgentTaskName::parse("explore_1")
+                    .unwrap(),
                 title: "Explore".into(),
                 agent_id: activation.child_agent_id.clone(),
                 conversation_id: activation.child_conversation_id.clone(),

@@ -1,6 +1,6 @@
 import { jobReceipt, compactReceipt, readingWindow } from './fixture';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult, Request1 } from '../../protocol/app-server/v92';
+import type { MethodResult, Request1 } from '../../protocol/app-server/v93';
 import { OutcomeUncertain, RequestNotDispatched } from '../src/client/errors';
 import { Server, snapshot } from './fixture';
 import { firstSubmitPort } from '../src/app/new-conversation/port';
@@ -21,7 +21,7 @@ function result(method: DomainMethod): MethodResult {
   if (method === 'turn/interrupt') return { type: 'cancellation_accepted', attempt_id: 'attempt-A' };
   if (method === 'job/cancel') return { type: 'job_cancellation_accepted', job_id: 'job-a' };
   if (method === 'agent/interrupt') return { type: 'agent_interruption_accepted', agent_id: 'agent-a', activation_id: 'activation-b' };
-  if (method === 'job/wait') return jobReceipt({ job_id: 'job-a', tool_id: 'bash', tool_name: 'bash', state: 'cancelled' });
+  if (method === 'job/wait') return jobReceipt({ handle: '1000', job_id: 'job-a', tool_id: 'bash', tool_name: 'bash', state: 'cancelled' });
   if (method === 'agent/sendMessage') return { type: 'agent_message', agent_id: 'agent-a', activation_id: 'activation-b', resumed: true };
   return { type: 'agent_wait', agent_id: 'agent-a', activation_id: 'activation-b', outcome: null };
 }

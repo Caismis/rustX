@@ -1203,6 +1203,17 @@ impl ConversationRuntime {
                         .unwrap_or_default()
                 })
                 .map_err(|error| ConversationRuntimeError::Storage(error.to_string()))?;
+            let root = Arc::downgrade(&inner);
+            inner
+                .tool_runtime
+                .background()
+                .bind_child_names(move |agent| {
+                    root.upgrade()?
+                        .subagents
+                        .as_ref()?
+                        .agent_task_name(agent)
+                        .map(|name| name.to_string())
+                });
         }
         // The runtime is the durability-health owner of its background
         // plane (Issue #63): install the narrow failure seam the

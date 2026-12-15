@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ForegroundToolExecution, MessageBlock } from '../../protocol/app-server/v92';
+import type { ForegroundToolExecution, MessageBlock } from '../../protocol/app-server/v93';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { Tool } from '../src/app/agent/Tool';
 import { InboundMessage } from '../src/app/agent/InboundMessage';
@@ -126,20 +126,20 @@ it('shows recorded Job failure independently of a successful job_output Tool rec
 });
 
 it('recognizes only exact runtime terminal notices and preserves terminal output', () => {
-  const message: Extract<MessageBlock, { role: 'user' }> = { role: 'user', id: 'background-job-one-terminal', source: 'runtime', kind: 'message', content: [{ type: 'text', text: 'Background execution job-one (bash) settled: outcome_unknown\n\nResult:\nExternal outcome was not proven' }] };
+  const message: Extract<MessageBlock, { role: 'user' }> = { role: 'user', id: 'background-exec_01900000-0000-7000-8000-000000000001-terminal', source: 'runtime', kind: 'message', content: [{ type: 'text', text: 'Job 1000 (bash) settled: outcome_unknown\n\nResult:\nExternal outcome was not proven' }] };
   const ui = render(<InboundMessage message={message}/>);
   expect(ui.container.querySelector('[data-inbound-source="job"]')).toBeTruthy();
   fireEvent.click(ui.getByRole('button', { expanded: false }));
   expect(ui.getByText('External outcome was not proven')).toBeTruthy();
-  expect(ui.container.textContent).not.toContain('Background execution job-one');
+  expect(ui.container.textContent).not.toContain('Job 1000 (bash) settled:');
   expect(backgroundNotice({ ...message, source: 'human' })).toBeUndefined();
   expect(backgroundNotice({ ...message, id: 'ordinary-context' })).toBeUndefined();
-  expect(backgroundNotice({ ...message, content: [{ type: 'text', text: 'Background execution job-one (bash) settled: publishing_terminal' }] })).toBeUndefined();
+  expect(backgroundNotice({ ...message, content: [{ type: 'text', text: 'Job 1000 (bash) settled: publishing_terminal' }] })).toBeUndefined();
 });
 
 it('uses a matching native Trace start for the open-menu clock and freezes at terminal result duration', async () => {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-19T12:00:05Z'));
-  const job = { job_id: 'job-one', tool_name: 'bash', state: 'running' as const };
+  const job = { handle: '1000', job_id: 'job-one', tool_name: 'bash', state: 'running' as const };
   const records = [traceRecord(1, { kind: 'background', native_id: job.job_id, timing: { started_at: '2026-10-19T12:00:00Z' } })];
   const ui = render(<BackgroundJobsSection jobs={[job]} records={records}/>);
   expect(screen.getByText('5s')).toBeTruthy();

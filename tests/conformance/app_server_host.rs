@@ -329,7 +329,7 @@ fn saved_directories(scratch: &std::path::Path) -> Vec<std::path::PathBuf> {
             entry
                 .file_name()
                 .to_string_lossy()
-                .starts_with("rustx-save-")
+                .starts_with(rustx_execution_protocol::output_name::DIRECTORY_PREFIX)
                 .then(|| entry.path())
         })
         .collect()

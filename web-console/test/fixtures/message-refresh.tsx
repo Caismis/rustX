@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { RuntimeClientGoalSnapshot, RuntimeClientJob } from '../../../protocol/app-server/v92';
+import type { RuntimeClientGoalSnapshot, RuntimeClientJob } from '../../../protocol/app-server/v93';
 import { useComposerContent } from '../../src/app/agent/useComposerContent';
 import { useWorkflowContent } from '../../src/app/agent/useWorkflowContent';
 import { WorkflowRunPanel } from '../../src/app/agent/WorkflowRunPanel';
@@ -32,7 +32,7 @@ const server = new Server();
 const goal: RuntimeClientGoalSnapshot = { reference: { id: 'goal', revision: '1' }, objective: 'Complete Goal objective', objective_deferred: false, phase: 'active', activation: 'armed', blocked_reason_deferred: false, autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' }, last_round_message_id_deferred: false, fields: [] };
 const run = workflowRun();
 const nextRun = { ...run, instances: [...run.instances, { ...run.instances[1], node: 'new-node' }] };
-const job: RuntimeClientJob = { job_id: 'refresh-job', tool_id: 'tool-bash', tool_name: 'bash', state: 'succeeded', bash: { command: 'printf rustX', description: 'Refresh output' }, result: { status: { type: 'success' }, duration_ms: '2500', content: [{ type: 'text', text: 'Original job output\nPreserve this reading while refreshing.' }] } };
+const job: RuntimeClientJob = { handle: '1000', job_id: 'refresh-job', tool_id: 'tool-bash', tool_name: 'bash', state: 'succeeded', bash: { command: 'printf rustX', description: 'Refresh output' }, result: { status: { type: 'success' }, duration_ms: '2500', content: [{ type: 'text', text: 'Original job output\nPreserve this reading while refreshing.' }] } };
 const nextJob = { ...job, result: { ...job.result!, content: [{ type: 'text' as const, text: 'Updated job output\nThe complete result arrived.' }] } };
 const head = { ...projectionHead('Visible summary preview'), summary_preview: { text: 'Visible summary preview', truncated: true } };
 const original = interaction('approval');

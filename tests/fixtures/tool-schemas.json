@@ -253,7 +253,7 @@
     "properties": {
       "agent_id": {
         "type": "string",
-        "description": "Identifies an Agent independently of its finite activations.\nFor a continuable child, this is the durable Agent-domain identity of\nits child Conversation and remains unchanged across resume."
+        "description": "Agent name or `/root/<name>` path."
       },
       "elevation_reason": {
         "type": "string",
@@ -270,7 +270,7 @@
     "properties": {
       "job_id": {
         "type": "string",
-        "pattern": "^exec_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        "pattern": "^[1-9][0-9]{3,18}$"
       },
       "reason": {
         "type": "string",
@@ -295,7 +295,7 @@
     "properties": {
       "job_id": {
         "type": "string",
-        "pattern": "^exec_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        "pattern": "^[1-9][0-9]{3,18}$"
       },
       "wait": {
         "type": "boolean",
@@ -596,7 +596,7 @@
     "properties": {
       "agent_id": {
         "type": "string",
-        "description": "Identifies an Agent independently of its finite activations.\nFor a continuable child, this is the durable Agent-domain identity of\nits child Conversation and remains unchanged across resume."
+        "description": "Agent name or `/root/<name>` path."
       },
       "message": {
         "type": "string"
@@ -618,6 +618,11 @@
       "agent": {
         "type": "string",
         "description": "Name of an admitted Named Agent Profile."
+      },
+      "task_name": {
+        "type": "string",
+        "description": "Unique name for this Agent: lowercase letters, digits and underscores.\nDefaults to `<agent>_<n>`.",
+        "pattern": "^[a-z0-9_]{1,64}$"
       },
       "prompt": {
         "anyOf": [
@@ -884,7 +889,7 @@
     "properties": {
       "agent_id": {
         "type": "string",
-        "description": "Omit to wait for an inbox message, a completion notice or user input."
+        "description": "Agent name or `/root/<name>` path. Omit to wait for an inbox message,\na completion notice or user input."
       },
       "timeout_ms": {
         "type": "integer",

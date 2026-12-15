@@ -136,7 +136,7 @@ another Session's root.
 
 ## Protocol and schema boundaries
 
-App Server v92 is mandatory (`rustx.app-server.v92`). The Session catalog retains
+App Server v93 is mandatory (`rustx.app-server.v93`). The Session catalog retains
 native upload operation correlation and known pre-ready failures alongside each
 allocation, and carries the execution-ownership generation described in
 [the App Server contract](app-server-protocol.md). The catalog and the durable

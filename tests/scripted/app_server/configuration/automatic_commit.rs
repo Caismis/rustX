@@ -1187,7 +1187,7 @@ async fn t11_background_ownership_defers_commit_until_it_settles() {
         let requests = fixture.provider.request_bodies();
         assert_eq!(requests.len(), 1, "{requests:?}");
         assert!(
-            requests[0].contains("Background execution"),
+            requests[0].contains("Job 1000 ("),
             "the single request is the background terminal continuation: {}",
             requests[0]
         );

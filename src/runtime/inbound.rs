@@ -603,10 +603,10 @@ impl ConversationInboundMailbox {
 
     pub(crate) fn published_job(
         &self,
-        id: &crate::runtime::identity::ToolExecutionId,
+        job: crate::runtime::identity::JobId,
         agent: &crate::runtime::identity::AgentId,
     ) -> Result<Option<rustx_types::tools::background::JobOutput>, MailboxError> {
-        Ok(self.inbound.published_job(id, agent)?)
+        Ok(self.inbound.published_job(job, agent)?)
     }
 
     /// Accepts one subagent terminal publication: the terminal report, its
@@ -673,9 +673,9 @@ impl ConversationInboundMailbox {
     /// the fact; the caller must then not start the execution.
     pub(crate) fn commit_background_ownership(
         &self,
-        event: RuntimeEventEnvelope,
+        ownership: rustx_durable::store::journal::BackgroundOwnership,
     ) -> Result<RuntimeEventEnvelope, MailboxError> {
-        Ok(self.inbound.commit_background_ownership(event)?)
+        Ok(self.inbound.commit_background_ownership(ownership)?)
     }
 
     /// Commits a precommit activation staging fact under the product ownership

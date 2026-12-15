@@ -335,6 +335,9 @@ fn agent_authority_documents_reopen_from_private_capture_without_journal_secrets
             agent: "explore".into(),
             definition_digest: "sha256:definition".into(),
             profile_digest: "sha256:profile".into(),
+            task_name: Some(
+                rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
+            ),
             ownership: rustx_types::events::types::SubagentOwnershipKind::Normal,
             workspace: directory.path().to_path_buf(),
         },
@@ -444,6 +447,9 @@ fn resumed_agent_origin_survives_creation_call_compaction() {
                 agent: "explore".into(),
                 definition_digest: "sha256:definition".into(),
                 profile_digest: "sha256:profile".into(),
+                task_name: Some(
+                    rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
+                ),
                 ownership: rustx_types::events::types::SubagentOwnershipKind::Normal,
                 workspace: std::path::PathBuf::from("/shared-workspace"),
             },
@@ -687,8 +693,10 @@ fn subagent_terminal_pair_publication_is_atomic_idempotent_and_ordered() {
         other => panic!("the notice is text: {other:?}"),
     };
     assert!(
-        notice_text.contains(&format!("Agent {child_agent_id} activation {subagent_id}")),
-        "the notice separately names the durable Agent and finite activation: {notice_text}"
+        notice_text.contains("Agent explore_1 activation a1")
+            && !notice_text.contains(child_agent_id.as_str())
+            && !notice_text.contains(subagent_id.as_str()),
+        "the notice identifies the task and run without internal IDs: {notice_text}"
     );
 
     // The retry of the identical pair is an idempotent no-op on both
@@ -742,6 +750,9 @@ fn subagent_terminal_pair_publication_is_atomic_idempotent_and_ordered() {
             agent: "explore".to_owned(),
             definition_digest: "sha256:definition".to_owned(),
             profile_digest: "sha256:profile".to_owned(),
+            task_name: Some(
+                rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
+            ),
             ownership: rustx_types::events::types::SubagentOwnershipKind::Normal,
             workspace: std::path::PathBuf::from("/shared-workspace"),
         },
@@ -929,7 +940,8 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
         let (report, event) =
             non_success_publication(&store, &subagent_id, &child, state, "runtime terminal");
         let notice = crate::subagent_facts::terminal_notice(
-            &child,
+            &rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
+            store.conversation_id(),
             &subagent_id,
             &rustx_types::runtime::subagent::SubagentName::parse("explore")
                 .expect("canonical name"),
@@ -1163,6 +1175,7 @@ fn programmatic_agent_ownership_requires_the_exact_committed_parent_occurrence()
             &activation,
             &AgentId::new("child"),
             &child,
+            Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
             origin,
             &SubagentName::parse("explore").unwrap(),
             "sha256:definition",
@@ -1393,6 +1406,9 @@ fn subagent_ownership_rejects_a_relative_session_workspace_binding() {
                 agent: "worker".to_owned(),
                 definition_digest: "sha256:definition".to_owned(),
                 profile_digest: "sha256:profile".to_owned(),
+                task_name: Some(
+                    rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
+                ),
                 ownership: rustx_types::events::types::SubagentOwnershipKind::Normal,
                 workspace,
             },
@@ -1439,6 +1455,9 @@ fn subagent_ownership_rejects_a_mismatched_event_identity() {
             agent: "explore".to_owned(),
             definition_digest: "sha256:definition".to_owned(),
             profile_digest: "sha256:profile".to_owned(),
+            task_name: Some(
+                rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
+            ),
             ownership: rustx_types::events::types::SubagentOwnershipKind::Normal,
             workspace: std::path::PathBuf::from("/shared-workspace"),
         },
@@ -1477,6 +1496,9 @@ fn subagent_ownership_rejects_a_mismatched_event_identity() {
             agent: "explore".to_owned(),
             definition_digest: "sha256:definition".to_owned(),
             profile_digest: "sha256:profile".to_owned(),
+            task_name: Some(
+                rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
+            ),
             ownership: rustx_types::events::types::SubagentOwnershipKind::Normal,
             workspace: std::path::PathBuf::from("/shared-workspace"),
         },
@@ -1522,6 +1544,9 @@ fn subagent_terminal_provenance_revalidates_the_embedded_subagent_identity() {
             agent: "explore".to_owned(),
             definition_digest: "sha256:definition".to_owned(),
             profile_digest: "sha256:profile".to_owned(),
+            task_name: Some(
+                rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
+            ),
             ownership: rustx_types::events::types::SubagentOwnershipKind::Normal,
             workspace: std::path::PathBuf::from("/shared-workspace"),
         },

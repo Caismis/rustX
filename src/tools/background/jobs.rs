@@ -6,14 +6,18 @@ use std::sync::Arc;
 
 use super::{
     AgentId, BACKGROUND_CANCEL_REASON, BackgroundDispatchError, BackgroundLifecycle,
-    BackgroundRecord, BackgroundWaitError, ConversationBackgroundRegistry, JobKill, JobKillOutcome,
-    JobList, JobOutput, JobSnapshot, JobStatus, ToolExecutionId, ToolExecutionResult,
-    ToolExecutionStatus, ToolResultContent,
+    BackgroundRecord, BackgroundWaitError, ConversationBackgroundRegistry, JobId, JobKill,
+    JobKillOutcome, JobList, JobOutput, JobSnapshot, JobStatus, ToolExecutionId,
+    ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
 };
 use crate::tools::types::ManagedOutputContinuation;
 
+type ChildName = Arc<dyn Fn(&AgentId) -> Option<String> + Send + Sync>;
+
 pub(super) struct JobOwner {
+    child_name: Option<ChildName>,
     agent_id: AgentId,
+    model_name: String,
     descendants: Arc<dyn Fn() -> Vec<ConversationBackgroundRegistry> + Send + Sync>,
 }
 
@@ -41,8 +45,60 @@ impl ConversationBackgroundRegistry {
         self.child_jobs.get()
     }
 
-    pub(crate) fn bind_supervisor(&self, mailbox: super::ConversationInboundMailbox) {
-        self.state().supervisor = Some(mailbox);
+    pub(crate) fn bind_supervisor(
+        &self,
+        mailbox: super::ConversationInboundMailbox,
+        model_name: String,
+    ) {
+        let mut state = self.state();
+        state
+            .job_owner
+            .as_mut()
+            .expect("supervised Job owner")
+            .model_name = model_name;
+        state.supervisor = Some(mailbox);
+    }
+
+    pub(crate) fn bind_child_names(
+        &self,
+        lookup: impl Fn(&AgentId) -> Option<String> + Send + Sync + 'static,
+    ) {
+        self.state()
+            .job_owner
+            .as_mut()
+            .expect("bound root")
+            .child_name = Some(Arc::new(lookup));
+    }
+
+    pub(crate) fn project_job_owners(
+        &self,
+        jobs: &mut [JobSnapshot],
+    ) -> Result<(), JobControlError> {
+        let mut names = std::collections::BTreeMap::new();
+        for registry in self.visible_owners()? {
+            let state = registry.state();
+            let owner = state
+                .job_owner
+                .as_ref()
+                .ok_or(JobControlError::UnknownJob)?;
+            names.insert(
+                owner.agent_id.clone(),
+                AgentId::new(owner.model_name.clone()),
+            );
+        }
+        let lookup = self
+            .state()
+            .job_owner
+            .as_ref()
+            .and_then(|owner| owner.child_name.clone());
+        for job in jobs {
+            job.owner_agent_id = names
+                .get(&job.owner_agent_id)
+                .cloned()
+                .or_else(|| lookup.as_ref()?(&job.owner_agent_id).map(AgentId::new))
+                .ok_or(JobControlError::UnknownJob)?;
+        }
+        Ok(())
     }
 
     pub(super) fn notify_supervisor(
@@ -50,20 +106,28 @@ impl ConversationBackgroundRegistry {
         mailbox: &super::ConversationInboundMailbox,
         snapshot: &super::BackgroundExecutionSnapshot,
     ) {
-        let agent = self
-            .state()
-            .job_owner
-            .as_ref()
-            .expect("supervised Job owner")
-            .agent_id
-            .clone();
         let id = &snapshot.execution_id;
+        let (agent, job) = {
+            let state = self.state();
+            let agent = state
+                .job_owner
+                .as_ref()
+                .expect("supervised Job owner")
+                .model_name
+                .clone();
+            (
+                agent,
+                state.records[state.index[id]]
+                    .job_id
+                    .expect("a settled Job committed its handle"),
+            )
+        };
         let notice = crate::durable::InboundDraft {
             message_id: None,
             correlation: Some(format!("child-job-terminal:{id}")),
             content: vec![super::UserContentBlock::Text(super::TextBlock {
                 text: format!(
-                    "Job {id} owned by Agent {agent} settled: {}",
+                    "Job {job} owned by Agent {agent} settled: {}",
                     snapshot.state.name()
                 ),
             })],
@@ -137,6 +201,8 @@ impl ConversationBackgroundRegistry {
         }
         state.job_owner = Some(JobOwner {
             agent_id,
+            model_name: "/root".into(),
+            child_name: None,
             descendants: Arc::new(descendants),
         });
         Ok(())
@@ -183,9 +249,17 @@ impl ConversationBackgroundRegistry {
         Ok(std::iter::once(self.clone()).chain(descendants()))
     }
 
-    fn owner_of(&self, id: &ToolExecutionId) -> Result<Self, JobControlError> {
+    /// Resolve a handle only among the Jobs this scope supervises.
+    fn owner_of(&self, job: JobId) -> Result<(Self, ToolExecutionId), JobControlError> {
         self.visible_owners()?
-            .find(|registry| registry.state().index.contains_key(id))
+            .find_map(|registry| {
+                let execution = {
+                    let state = registry.state();
+                    let index = *state.jobs.get(&job)?;
+                    state.records[index].execution_id.clone()
+                };
+                Some((registry, execution))
+            })
             .ok_or(JobControlError::UnknownJob)
     }
 
@@ -257,6 +331,27 @@ impl ConversationBackgroundRegistry {
         }
     }
 
+    fn published_job(&self, job: JobId) -> Result<JobOutput, JobControlError> {
+        for registry in self.visible_owners()? {
+            let agent = registry
+                .state()
+                .job_owner
+                .as_ref()
+                .ok_or(JobControlError::UnknownJob)?
+                .agent_id
+                .clone();
+            if let Some(output) = registry
+                .resources
+                .mailbox
+                .published_job(job, &agent)
+                .map_err(|error| JobControlError::Unavailable(error.to_string()))?
+            {
+                return Ok(output);
+            }
+        }
+        Err(JobControlError::UnknownJob)
+    }
+
     /// A deadline bounds only the terminal observation. A live read is one
     /// positional tail request. The executor's immutable captured preview takes
     /// over if the live slot is released during that request.
@@ -265,33 +360,15 @@ impl ConversationBackgroundRegistry {
     /// Unknown Jobs and abandoned publications never expose a terminal value.
     pub async fn job_output(
         &self,
-        id: &ToolExecutionId,
+        job: JobId,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<JobOutput, JobControlError> {
-        let owner = match self.owner_of(id) {
+        let (owner, id) = match self.owner_of(job) {
             Ok(owner) => owner,
             Err(JobControlError::UnknownJob) => {
-                for registry in self.visible_owners()? {
-                    let agent = registry
-                        .state()
-                        .job_owner
-                        .as_ref()
-                        .ok_or(JobControlError::UnknownJob)?
-                        .agent_id
-                        .clone();
-                    if let Some(mut output) =
-                        registry
-                            .resources
-                            .mailbox
-                            .published_job(id, &agent)
-                            .map_err(|error| JobControlError::Unavailable(error.to_string()))?
-                    {
-                        output.timed_out =
-                            deadline.is_some_and(|at| at <= tokio::time::Instant::now());
-                        return Ok(output);
-                    }
-                }
-                return Err(JobControlError::UnknownJob);
+                let mut output = self.published_job(job)?;
+                output.timed_out = deadline.is_some_and(|at| at <= tokio::time::Instant::now());
+                return Ok(output);
             }
             Err(error) => return Err(error),
         };
@@ -301,7 +378,7 @@ impl ConversationBackgroundRegistry {
             if deadline <= tokio::time::Instant::now() {
                 true
             } else {
-                match tokio::time::timeout_at(deadline, owner.wait_until_terminal(id)).await {
+                match tokio::time::timeout_at(deadline, owner.wait_until_terminal(&id)).await {
                     Ok(Ok(_)) => false,
                     Ok(Err(BackgroundWaitError::UnknownJob)) => {
                         return Err(JobControlError::UnknownJob);
@@ -315,7 +392,7 @@ impl ConversationBackgroundRegistry {
         } else {
             false
         };
-        let (job, result) = owner.job_read(id)?;
+        let (job, result) = owner.job_read(&id)?;
         if let Some(result) = result {
             return Ok(terminal_output(job, &result, timed_out));
         }
@@ -325,7 +402,7 @@ impl ConversationBackgroundRegistry {
             .await
             .map_err(std::io::Error::other)
             .and_then(std::convert::identity);
-        let (mut job, result) = owner.job_read(id)?;
+        let (mut job, result) = owner.job_read(&id)?;
         if let Some(result) = result {
             return Ok(terminal_output(job, &result, timed_out));
         }
@@ -353,10 +430,20 @@ impl ConversationBackgroundRegistry {
     /// No successful receipt is constructed without a committed settlement.
     pub async fn job_kill(
         &self,
-        id: &ToolExecutionId,
+        job: JobId,
         reason: Option<&str>,
     ) -> Result<JobKill, JobControlError> {
-        let owner = self.owner_of(id)?;
+        let (owner, id) = match self.owner_of(job) {
+            Ok(owner) => owner,
+            Err(JobControlError::UnknownJob) => {
+                return Ok(JobKill {
+                    job: self.published_job(job)?.job,
+                    outcome: JobKillOutcome::AlreadyFinished,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        let id = &id;
         let (mut job, result) = owner.job_read(id)?;
         let mut stopping = false;
         if result.is_none() {
@@ -514,7 +601,9 @@ fn job_snapshot(
         None => record.client_output.clone(),
     };
     JobSnapshot {
-        id: record.execution_id.clone(),
+        id: record
+            .job_id
+            .expect("a registered Job committed its handle"),
         owner_agent_id: agent_id.clone(),
         kind: record.tool_name.to_string(),
         label: label.chars().take(160).collect(),

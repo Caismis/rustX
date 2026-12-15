@@ -700,6 +700,9 @@ pub enum RuntimeEvent {
     BackgroundExecutionCommitted {
         /// The detached execution identity allocated by the registry.
         execution_id: ToolExecutionId,
+        /// The model-facing Session-wide Job handle allocated by the durable
+        /// Session store in this fact's commit transaction.
+        job_id: crate::runtime::identity::JobId,
         /// Exact native caller, including the parent occurrence of a Code Mode leaf.
         invocation_id: crate::tools::types::ToolInvocationId,
         /// Identity of the executed tool.
@@ -753,6 +756,11 @@ pub enum RuntimeEvent {
         child_agent_id: AgentId,
         /// The child's own durable conversation identity.
         child_conversation_id: ConversationId,
+        /// The durable Agent's task name under its parent. Present on every
+        /// normal activation and identical for the Agent's lifetime; absent
+        /// for a finite Workflow child.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_name: Option<crate::runtime::subagent::AgentTaskName>,
         /// The model-issued tool call that delegated the work.
         origin: crate::runtime::subagent::AgentActivationOrigin,
         /// The canonical named-agent identity frozen at start (Issue #144).

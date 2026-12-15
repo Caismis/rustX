@@ -1034,6 +1034,11 @@ fn dispatch_session(
     writes: &mut mutation::Writes,
     lane: &mut machine::DataLane<'_>,
 ) -> io::Result<ClientReply> {
+    if bash_capture::reserved_log_target(&request, workspace) {
+        return Ok(ClientReply::Error {
+            kind: ReadError::Denied,
+        });
+    }
     let reply = match request {
         ClientRequest::Ping => ClientReply::Pong,
         ClientRequest::UserSkills(request) => lane.skill_lane.dispatch(
@@ -1108,14 +1113,8 @@ fn dispatch_session(
             offset,
         } => operations
             .with_sealed_bash_file(&key, &conversation, |file| {
-                file.read_verified(|root, name, _| {
-                    read_range(
-                        root,
-                        name,
-                        offset,
-                        u32::try_from(MAX_RAW_CHUNK_BYTES).expect("bounded Bash page"),
-                        None,
-                    )
+                file.read_verified(|root, name, verified| {
+                    capture_range(root, name, verified, offset, None)
                 })
             })
             .and_then(Result::ok)
@@ -1133,7 +1132,9 @@ fn dispatch_session(
             {
                 let selection = operations
                     .with_bash_file(&key, &conversation, |file| {
-                        file.read(|root, name| search::search(root, name, None, &spec))
+                        file.read(|root, name| {
+                            search::search(root, name, search::Source::Managed(None), &spec)
+                        })
                     })
                     .flatten()
                     .unwrap_or(Err(ReadError::NotFound));
@@ -1216,7 +1217,12 @@ fn dispatch_session(
                     .lock()
                     .expect("managed output")
                     .with_published(&locator, &conversation, |root, path| {
-                        search::search(root, path, Some(locator.file_name()), &spec)
+                        search::search(
+                            root,
+                            path,
+                            search::Source::Managed(Some(locator.file_name())),
+                            &spec,
+                        )
                     })
                     .unwrap_or_else(|error| Err(read_error(&error)));
                 search::reply(selection, &spec, saves, arbitration)
@@ -1235,18 +1241,40 @@ fn dispatch_session(
             read_range(root, path, offset, max_bytes, expected_revision.as_deref())
         }),
         ClientRequest::ReadDeliveryRange {
-            path,
+            source,
             offset,
             expected_revision,
-        } => with_file_target(root, &path, |root, path| {
-            read_range(
-                root,
-                path,
-                offset,
-                u32::try_from(MAX_RAW_CHUNK_BYTES).expect("wire chunk size"),
-                expected_revision.as_deref(),
-            )
-        }),
+        } => {
+            use rustx_execution_protocol::DeliverySource;
+            let page = |root: &PackageDirectory, path: &Path| {
+                read_range(
+                    root,
+                    path,
+                    offset,
+                    u32::try_from(MAX_RAW_CHUNK_BYTES).expect("wire chunk size"),
+                    expected_revision.as_deref(),
+                )
+            };
+            match source {
+                DeliverySource::File(path) => with_file_target(root, &path, page),
+                DeliverySource::Bash { key, conversation } => operations
+                    .with_bash_file(&key, &conversation, |file| {
+                        file.read_verified(|root, name, verified| {
+                            capture_range(
+                                root,
+                                name,
+                                verified,
+                                offset,
+                                expected_revision.as_deref(),
+                            )
+                        })
+                    })
+                    .and_then(Result::ok)
+                    .unwrap_or(ClientReply::Error {
+                        kind: ReadError::NotFound,
+                    }),
+            }
+        }
         ClientRequest::GetMetadata { relative_path } => get_metadata(root, &relative_path),
         ClientRequest::ResolveResourceEntry {
             relative_path,
@@ -1383,7 +1411,15 @@ fn dispatch_session(
             spec,
         } => with_file_target(root, &relative_root, |root, path| {
             search::reply(
-                search::search(root, path, None, &spec),
+                search::search(
+                    root,
+                    path,
+                    search::Source::Ordinary {
+                        target: &workspace.join(&relative_root),
+                        temporary: std::env::temp_dir().canonicalize().ok().as_deref(),
+                    },
+                    &spec,
+                ),
                 &spec,
                 saves,
                 arbitration,
@@ -1458,14 +1494,37 @@ fn read_range(
             kind: ReadError::Invalid,
         };
     }
-    match rustx_confined_fs::read_range(
+    let chunk = rustx_confined_fs::read_range(
         relative_path,
         offset.get(),
         bound,
         MAX_RAW_CHUNK_BYTES,
         expected_revision,
         |relative| root.file(relative),
-    ) {
+    );
+    range_reply(chunk, offset)
+}
+
+fn capture_range(
+    root: &PackageDirectory,
+    name: &Path,
+    verified: fs::File,
+    offset: DecimalU64,
+    expected: Option<&str>,
+) -> ClientReply {
+    let chunk = rustx_confined_fs::read_open_range(
+        verified,
+        offset.get(),
+        MAX_RAW_CHUNK_BYTES,
+        MAX_RAW_CHUNK_BYTES,
+        expected,
+        || root.file(name),
+    );
+    range_reply(chunk, offset)
+}
+
+fn range_reply(chunk: io::Result<rustx_confined_fs::FileChunk>, offset: DecimalU64) -> ClientReply {
+    match chunk {
         Ok(chunk) => {
             // The wire file type is implicitly regular: the same stamp that
             // verified the read projects it — never a fresh stat.

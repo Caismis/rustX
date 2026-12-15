@@ -275,9 +275,9 @@ async fn list_agents_reports_all_identities_and_isolates_unavailable_stores() {
         assert_eq!(value["agents"].as_array().unwrap().len(), 2);
         assert_eq!(
             value["agents"][0]["agent_id"],
-            current.child_agent_id.as_str()
+            current.task_name.as_ref().unwrap().as_str()
         );
-        assert_eq!(value["agents"][1]["agent_id"], oldest.as_str());
+        assert_eq!(value["agents"][1]["agent_id"], "explore_1");
         assert_eq!(value["agents"][1]["status"], "unavailable");
         assert_eq!(value["agents"][1]["error"]["code"], "agent_unavailable");
         value
@@ -287,7 +287,7 @@ async fn list_agents_reports_all_identities_and_isolates_unavailable_stores() {
     assert_eq!(running["agents"][0]["status"], "running");
     assert_eq!(
         running["agents"][0]["activation_id"],
-        current.subagent_id.as_str()
+        registry.activation_ref(&current.subagent_id)
     );
     assert!(running["agents"][0].get("last_result").is_none());
     child
@@ -304,7 +304,7 @@ async fn list_agents_reports_all_identities_and_isolates_unavailable_stores() {
     assert_eq!(done["agents"][0]["last_result"]["status"], "completed");
     assert_eq!(
         done["agents"][0]["last_result"]["activation_id"],
-        current.subagent_id.as_str()
+        registry.activation_ref(&current.subagent_id)
     );
     let restored = recovered_registry(&plane).list_agents(usize::MAX);
     assert_eq!(restored.agents[0].0.agent_id, current.child_agent_id);

@@ -74,9 +74,12 @@ impl DelegatedWork {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DataRequest {
-    pub request: ClientRequest,
-    pub remaining_ms: u32,
+pub enum DataRequest {
+    Client {
+        request: Box<ClientRequest>,
+        remaining_ms: u32,
+    },
+    BashOutput(std::path::PathBuf),
 }
 
 /// Separate wire return time from the physical dispatch budget.
@@ -338,9 +341,11 @@ mod tests {
             let witness = stamp.clone();
             let physical = std::thread::spawn(move || {
                 let mut peer = RecordChannel::unix(peer);
-                let first: DataRequest = peer.receive(None).unwrap();
+                let DataRequest::Client { request: first, .. } = peer.receive(None).unwrap() else {
+                    panic!("expected prepare")
+                };
                 assert!(matches!(
-                    first.request,
+                    *first,
                     ClientRequest::PrepareWrite { relative_path, .. } if relative_path == Path::new("witness")
                 ));
                 peer.send(
@@ -352,8 +357,13 @@ mod tests {
                     None,
                 )
                 .unwrap();
-                let second: DataRequest = peer.receive(None).unwrap();
-                assert_eq!(second.request, ClientRequest::CommitWrite { ticket });
+                let DataRequest::Client {
+                    request: second, ..
+                } = peer.receive(None).unwrap()
+                else {
+                    panic!("expected commit")
+                };
+                assert_eq!(*second, ClientRequest::CommitWrite { ticket });
                 if !lose_receipt {
                     peer.send(
                         &encode_record(&DataReply::Client(Box::new(ClientReply::Written {

@@ -151,12 +151,13 @@ async fn prepare(
             sources.push((path, entry.description));
         }
     }
-    let endpoint = context
+    let execution = context
         .workspace
         .execution_scope()
         .ok_or("present requires an admitted Execution Client")?
-        .endpoint()
+        .pin()
         .map_err(|error| error.to_string())?;
+    let endpoint = execution.endpoint().map_err(|error| error.to_string())?;
     if endpoint.workspace() != root {
         return Err("present requires the bound Execution Client working directory".into());
     }
@@ -172,7 +173,7 @@ async fn prepare(
     let mut files = Vec::with_capacity(sources.len());
     let mut business = Vec::with_capacity(sources.len());
     for (source, description) in sources {
-        let artifact_id = endpoint
+        let artifact_id = execution
             .snapshot_delivery(&source, &snapshots, &context.cancellation)
             .await
             .map_err(|error| format!("Cannot present {}: {error}", source.display()))?;
@@ -449,6 +450,32 @@ mod tests {
         assert_eq!(
             std::fs::read(fixture.runtime.workspace().root().join("ok.txt")).unwrap(),
             b"ORIGINAL"
+        );
+    }
+
+    #[tokio::test]
+    async fn presents_an_external_archive_with_a_compact_log_name() {
+        let fixture = common::native_fixture_with_execution(Vec::new());
+        let archive = tempfile::tempdir().unwrap();
+        let path = archive
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("rx-aaaaaaaaaaaaaaaa/e-bbbbbbbbbbbbbbbb.output");
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "archived").unwrap();
+        let result = run(
+            &fixture,
+            serde_json::json!({"files":[{"path":path}]}),
+            false,
+        )
+        .await;
+        assert_eq!(result.status, ToolExecutionStatus::Success, "{result:?}");
+        let snapshot = result.deliveries[0].snapshot.as_ref().unwrap();
+        let store = fixture.runtime.artifacts().delivery_store().unwrap();
+        assert_eq!(
+            store.read_bounded(&snapshot.artifact_id).unwrap(),
+            b"archived"
         );
     }
 }

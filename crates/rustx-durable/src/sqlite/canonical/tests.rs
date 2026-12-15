@@ -630,6 +630,48 @@ fn t14_t20_atomic_canonical_batch_owns_one_finite_shared_observation_proof() {
 }
 
 #[test]
+fn lineage_reserves_names_without_copying_control_across_reopen_and_tree_forks() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let root = ConversationId::generate();
+    let addresses = crate::reading::InheritedAddresses {
+        agent_names: [rustx_types::runtime::subagent::AgentTaskName::parse("reviewer").unwrap()]
+            .into(),
+        last_job: Some(rustx_types::runtime::identity::JobId::new(1001).unwrap()),
+    };
+    let seed = crate::LineageSeed::history(vec![user_message("m1", "reviewer 1001")])
+        .with_addresses(&addresses);
+    {
+        let store = SqliteConversationStore::open(root.clone(), &path).unwrap();
+        store.initialize_lineage(&seed).unwrap();
+        store.initialize_lineage(&seed).unwrap();
+        let changed = seed
+            .clone()
+            .with_addresses(&crate::reading::InheritedAddresses::default());
+        assert!(matches!(
+            store.initialize_lineage(&changed),
+            Err(ConversationStoreError::InitialHistoryMismatch)
+        ));
+    }
+    let store = SqliteConversationStore::open(root, &path).unwrap();
+    store.initialize(seed.canonical()).unwrap();
+    assert_eq!(store.inherited_addresses().unwrap(), addresses);
+    let cut = store.read_lineage_cut(SurfaceRevision::new(1)).unwrap();
+    assert_eq!(cut.addresses, addresses);
+    let child = ConversationId::generate();
+    SqliteConversationStore::create_fork(&path, &child, &cut, 1).unwrap();
+    let fork = SqliteConversationStore::open_bound_existing(
+        child,
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )
+    .unwrap();
+    assert_eq!(fork.inherited_addresses().unwrap(), addresses);
+    assert!(fork.recovery_frontier().unwrap().background.is_empty());
+    assert!(fork.recovery_frontier().unwrap().subagents.is_empty());
+}
+
+#[test]
 fn lineage_prefix_cut_freezes_journal_only_activity_before_first_message() {
     let store = store();
     store.initialize(&[]).unwrap();

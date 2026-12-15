@@ -156,7 +156,27 @@ fn read_at_cut(
     } else {
         super::canonical::historical_prefix_journal(connection, conversation, ledger.0)?
     };
+    let mut addresses = inherited_addresses(connection, conversation)?;
+    addresses.last_job = super::jobs::frontier(connection)?;
+    let mut names = connection
+        .prepare_cached(
+            "SELECT DISTINCT event_json->>'$.event.task_name' FROM conversation_entries
+         WHERE event_kind='subagent_ownership_committed' AND wire_sequence<=?1
+           AND event_json->>'$.event.task_name' IS NOT NULL",
+        )
+        .map_err(|error| super::sqlite_error(&error, "prepare inherited Agent names"))?;
+    let rows = names
+        .query_map([source_journal_through], |row| row.get::<_, String>(0))
+        .map_err(|error| super::sqlite_error(&error, "read inherited Agent names"))?;
+    for row in rows {
+        let name = row.map_err(|error| super::sqlite_error(&error, "decode Agent name"))?;
+        addresses.agent_names.insert(
+            rustx_types::runtime::subagent::AgentTaskName::parse(&name)
+                .map_err(|error| storage(error.to_string()))?,
+        );
+    }
     Ok(LineageReadCut {
+        addresses,
         adopted_batches,
         source_journal_through,
         projections,
@@ -172,6 +192,24 @@ fn read_at_cut(
         completed_responses,
         turns,
     })
+}
+
+pub(super) fn inherited_addresses(
+    connection: &Connection,
+    conversation: &ConversationId,
+) -> Result<crate::reading::InheritedAddresses, ConversationStoreError> {
+    if let Some(parent) = super::forks::history(connection)? {
+        return Ok(parent.addresses.clone());
+    }
+    crate::records::documents::read_document(
+        connection,
+        conversation.as_str(),
+        "inherited_addresses",
+        "root",
+    )?
+    .map(|doc| decode(&doc.content, "inherited addresses"))
+    .transpose()
+    .map(Option::unwrap_or_default)
 }
 
 // Native publications own a Journal fact. Independent forks carry just the

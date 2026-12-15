@@ -510,6 +510,8 @@ pub struct RuntimeClientJob {
     pub bash: Option<crate::tools::types::BashPresentation>,
     /// The detached runtime execution identity.
     pub job_id: ToolExecutionId,
+    /// Session handle for supervised output and stop operations.
+    pub handle: crate::runtime::identity::JobId,
     /// The canonical tool identity.
     pub tool_id: Option<ToolId>,
     /// The model-facing tool name.

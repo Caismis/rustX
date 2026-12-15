@@ -1029,6 +1029,7 @@ impl WorkflowRuntime {
                 },
                 approval_mode: context.agent.approval_mode(),
             },
+            task_name: None,
         };
         let child_cancellation = cancellation.child_signal();
         let services = &context.native;

@@ -18,7 +18,10 @@ pub(super) fn client_error(error: RuntimeClientError) -> RpcError {
             ErrorData::AgentDeliveryUnknown { agent_id }
         }
         RuntimeClientError::UnknownBackgroundExecution { execution_id } => ErrorData::UnknownJob {
-            job_id: execution_id,
+            job_id: execution_id.to_string(),
+        },
+        RuntimeClientError::UnknownJob { job_id } => ErrorData::UnknownJob {
+            job_id: job_id.to_string(),
         },
         RuntimeClientError::JobSettlementUnconfirmed { job_id, message } => {
             return rpc_error(
@@ -28,7 +31,14 @@ pub(super) fn client_error(error: RuntimeClientError) -> RpcError {
             );
         }
         RuntimeClientError::JobPublicationAbandoned { job_id } => {
-            ErrorData::JobPublicationAbandoned { job_id }
+            ErrorData::JobPublicationAbandoned {
+                job_id: job_id.to_string(),
+            }
+        }
+        RuntimeClientError::SupervisedJobPublicationAbandoned { job_id } => {
+            ErrorData::JobPublicationAbandoned {
+                job_id: job_id.to_string(),
+            }
         }
         RuntimeClientError::AgentStopping { agent_id } => ErrorData::AgentStopping { agent_id },
         RuntimeClientError::AgentSettlement { agent_id } => ErrorData::AgentSettlement { agent_id },

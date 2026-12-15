@@ -35,7 +35,7 @@ async fn pending_messages_wake_once_without_adoption_or_stealing_the_coordinator
     );
     assert!(
         matches!(registry.wait_agent_event(None, TIMEOUT).await.unwrap(),
-        AgentWaitEvent::Message { agent_id: Some(id), message_id, summary } if id == sender && message_id.as_str() == "first" && summary == "first")
+        AgentWaitEvent::Message { agent_id: Some(id), summary } if id == sender && summary == "first")
     );
     let wake = registry.config.mailbox.wake();
     let mut permit = Box::pin(wake.notified());
@@ -205,9 +205,17 @@ pub(super) async fn observe(
 ) -> crate::tools::types::ToolExecutionResult {
     let cancellation =
         crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+    let bound = target.map(|id| {
+        registry
+            .bind_agent(
+                registry.agent_task_name(id).unwrap().as_str(),
+                crate::runtime::subagent::AgentOperation::Wait,
+            )
+            .unwrap()
+    });
     registry
         .observe_agent(
-            target,
+            bound.as_ref(),
             TIMEOUT,
             native_wait(plane, sequence),
             &cancellation.execution_cancellation(),
@@ -231,7 +239,7 @@ async fn concurrent_waits_claim_human_input_once_without_adopting_messages_on_re
     enqueue(registry, "first", UserSource::Human);
     let first = targeted.await;
     assert!(
-        matches!(&first.content[..],[ToolResultContent::Json{value}] if value["reason"]=="user_input" && value["activation_id"]==admitted.subagent_id.as_str())
+        matches!(&first.content[..],[ToolResultContent::Json{value}] if value["reason"]=="user_input" && value["activation_id"]==plane.registry.activation_ref(&admitted.subagent_id))
     );
     assert!(futures_util::poll!(&mut other).is_pending());
     enqueue(registry, "second", UserSource::Human);

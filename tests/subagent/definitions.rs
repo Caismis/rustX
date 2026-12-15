@@ -818,6 +818,9 @@ fn the_committed_identity_survives_a_durable_round_trip() {
         turn_id: None,
         timestamp: chrono::Utc::now(),
         event: RuntimeEvent::SubagentOwnershipCommitted {
+            task_name: Some(
+                rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
+            ),
             parent_agent_id: rustx::runtime::identity::AgentId::new("agent-parent"),
             admitted_authority: None,
             subagent_id: subagent_id.clone(),

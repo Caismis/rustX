@@ -528,7 +528,8 @@ async fn a_successful_agent_shares_the_session_workspace_and_publishes_one_adjac
     assert!(
         notice_text.text.contains(&format!(
             "Agent {} activation {}",
-            accepted.child_agent_id, accepted.subagent_id
+            accepted.task_name.as_ref().unwrap(),
+            plane.registry.activation_ref(&accepted.subagent_id)
         )),
         "the notice correlates both independent identities"
     );
@@ -832,7 +833,8 @@ async fn an_ambiguous_publication_commit_resolves_exactly_once() {
         committed_at,
     );
     let notice = super::super::super::terminal_notice(
-        &accepted.child_agent_id,
+        accepted.task_name.as_ref().unwrap(),
+        &plane.conversation_id,
         &accepted.subagent_id,
         &SubagentName::parse("explore").expect("canonical name"),
         None,

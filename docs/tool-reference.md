@@ -119,6 +119,10 @@ and `detail`. `started_at` can be null during startup. Nonterminal states are
 `failed`, `denied`, `cancelled`, `timed_out`, and `outcome_unknown`. The last
 means local execution settled but external effects remain uncertain.
 
+Pass the decimal string from the Bash receipt or `job_list.jobs[].id` to
+`job_output` and `job_kill` unchanged. For example, `job_output({job_id:"1000"})`
+reads the first Job of a fresh Session. The handle is independent of the OS PID.
+
 `job_output` takes a repeatable, finite snapshot. `wait` defaults to false.
 With `wait: true`, the observation waits up to `timeout_ms` (default 30,000).
 `timed_out: true` releases the waiter and leaves the Job alone. `job_kill`
@@ -164,16 +168,21 @@ RRULEs, pinned versions, and delivery across Sessions.
 
 | Tool | Fields | Result |
 | --- | --- | --- |
-| `subagent` | `agent, prompt, description?` | `AgentSnapshot` at admission |
+| `subagent` | `agent, prompt, task_name?, context?, description?` | `{agent_id,status}` at admission |
 | `list_agents` | `{}` | `{running,agents: AgentSnapshot[]}` |
-| `send_message` | `agent_id, message` | `{agent_id,message_id,activation_id,activation_started}` |
-| `interrupt_agent` | `agent_id` | `{agent_id,activation_id,outcome,background_job_ids}` |
+| `send_message` | `agent_id, message` | `{agent_id,activation_id?,activation_started}` |
+| `interrupt_agent` | `agent_id` | `{agent_id,activation_id?,outcome,background_job_ids?}` |
 | `wait_agent` | `agent_id?, timeout_ms?` | A wakeup with `reason` and the corresponding details below |
 
-`agent` names an admitted Profile. `agent_id` identifies the resulting instance.
+`agent` names an admitted Profile. `task_name` requests a unique child name
+under the caller. Use lowercase ASCII letters, digits and underscores. An
+explicit duplicate fails. Omit the name to get one such as `explore_1`.
+Use the returned `agent_id` or the full path, such as `/root/explore_1`,
+for follow-ups. An `activation_id` such as `a2` identifies one run in a
+report. Controls accept only the Agent address as their target.
 An `AgentSnapshot` contains `agent_id`, `agent`, `description?`, `status`,
 `error?` (`code`, `message`), `activation_id?`, `last_result?`, and
-`background_job_ids`. Only `running` counts toward `running`. Other states are
+`background_job_ids?`. Only `running` counts toward `running`. Other states are
 `admitting`, `stopping`, `inactive`, and `unavailable`. A committed `last_result`
 contains `activation_id`, `status`, and optional `summary` and `result_path`.
 

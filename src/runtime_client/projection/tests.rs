@@ -4524,6 +4524,7 @@ fn background_observations_fold_in_allocation_order() {
     let mut projection = projection();
     projection.apply(ConversationObservation::Background(
         BackgroundExecutionSnapshot {
+            job_id: crate::runtime::identity::JobId::new(1000).unwrap(),
             bash: None,
             execution_id: crate::runtime::identity::ToolExecutionId::new(
                 "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
@@ -4537,6 +4538,7 @@ fn background_observations_fold_in_allocation_order() {
     ));
     projection.apply(ConversationObservation::Background(
         BackgroundExecutionSnapshot {
+            job_id: crate::runtime::identity::JobId::new(1000).unwrap(),
             bash: None,
             execution_id: crate::runtime::identity::ToolExecutionId::new(
                 "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
@@ -4550,6 +4552,7 @@ fn background_observations_fold_in_allocation_order() {
     ));
     projection.apply(ConversationObservation::Background(
         BackgroundExecutionSnapshot {
+            job_id: crate::runtime::identity::JobId::new(1001).unwrap(),
             bash: None,
             execution_id: crate::runtime::identity::ToolExecutionId::new(
                 "exec_20eb7fc0-b69d-7476-8553-c156fdc879c3",
@@ -4593,6 +4596,7 @@ fn issue202_background_terminal_states_project_verbatim() {
     };
     projection.apply(ConversationObservation::Background(
         BackgroundExecutionSnapshot {
+            job_id: crate::runtime::identity::JobId::new(1002).unwrap(),
             bash: None,
             execution_id: crate::runtime::identity::ToolExecutionId::new(
                 "exec_60002c8f-aeff-7c09-8709-610f0ed8d415",
@@ -4606,6 +4610,7 @@ fn issue202_background_terminal_states_project_verbatim() {
     ));
     projection.apply(ConversationObservation::Background(
         BackgroundExecutionSnapshot {
+            job_id: crate::runtime::identity::JobId::new(1003).unwrap(),
             bash: None,
             execution_id: crate::runtime::identity::ToolExecutionId::new(
                 "exec_d013aabc-70aa-72fc-8b80-81767d9a64a1",
@@ -4746,6 +4751,7 @@ fn owner_snapshot(
     state: crate::runtime::subagent::AgentState,
 ) -> crate::runtime::subagent::AgentSnapshot {
     crate::runtime::subagent::AgentSnapshot {
+        task_name: rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
         title: "Explore task".into(),
         agent_id: activation.child_agent_id.clone(),
         conversation_id: activation.child_conversation_id.clone(),
@@ -4859,6 +4865,7 @@ fn agents_and_jobs_share_incremental_cursor_and_captured_snapshot_cut() {
     let fence = projection.read_domain_fence();
     let mut activation = agent_activation_snapshot(SubagentObservation::default());
     let job = BackgroundExecutionSnapshot {
+        job_id: crate::runtime::identity::JobId::new(1004).unwrap(),
         bash: None,
         execution_id: crate::runtime::identity::ToolExecutionId::new(
             "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
@@ -4970,6 +4977,7 @@ fn durable_agent_projection_preserves_identity_across_resume_and_rejects_old_act
     projection.apply(ConversationObservation::SubagentLifecycle {
         snapshot: completed,
         agent: Some(Box::new(crate::runtime::subagent::AgentSnapshot {
+            task_name: rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
             title: "Explore task".into(),
             agent_id: first.child_agent_id.clone(),
             conversation_id: first.child_conversation_id.clone(),
@@ -5036,6 +5044,7 @@ fn authoritative_agent_bootstrap_keeps_latest_activation_then_accepts_live_resum
     latest.state = SubagentState::Succeeded;
     latest.settlement = committed_settlement();
     let owner = AgentSnapshot {
+        task_name: rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
         title: "Explore task".into(),
         agent_id: latest.child_agent_id.clone(),
         conversation_id: latest.child_conversation_id.clone(),
@@ -6637,6 +6646,7 @@ fn t14_t20_status_background_never_clones_or_serializes_hidden_job_body() {
             id: crate::context::AgentStatusSectionId::new("background_execution"),
             data: crate::context::AgentStatusSectionData::BackgroundExecution {
                 executions: vec![crate::tools::background::BackgroundExecutionSnapshot {
+                    job_id: crate::runtime::identity::JobId::new(1005).unwrap(),
                     bash: None,
                     execution_id: crate::runtime::identity::ToolExecutionId::new(
                         "exec_215a03ee-2332-70b6-8e2d-634da8066f98",

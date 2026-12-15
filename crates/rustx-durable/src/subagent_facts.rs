@@ -6,7 +6,9 @@ use rustx_types::events::types::{
 use rustx_types::message::content::TextBlock;
 use rustx_types::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
 use rustx_types::runtime::identity::{AgentId, ConversationId, EventId, MessageId, SubagentId};
-use rustx_types::runtime::subagent::{AgentActivationOrigin, ChildReport, SubagentName};
+use rustx_types::runtime::subagent::{
+    AgentActivationOrigin, AgentTaskName, ChildReport, SubagentName,
+};
 
 use crate::inbox::InboundDraft;
 
@@ -57,6 +59,7 @@ pub fn ownership_event(
     subagent_id: &SubagentId,
     child_agent_id: &AgentId,
     child_conversation_id: &ConversationId,
+    task_name: Option<&AgentTaskName>,
     origin: &AgentActivationOrigin,
     agent: &SubagentName,
     definition_digest: impl AsRef<str>,
@@ -80,6 +83,7 @@ pub fn ownership_event(
             subagent_id: subagent_id.clone(),
             child_agent_id: child_agent_id.clone(),
             child_conversation_id: child_conversation_id.clone(),
+            task_name: task_name.cloned(),
             origin: origin.clone(),
             agent: agent.as_str().to_owned(),
             definition_digest: definition_digest.as_ref().to_owned(),
@@ -122,13 +126,14 @@ pub fn terminal_notice_correlation(subagent_id: &SubagentId) -> String {
     format!("subagent-terminal-notice:{subagent_id}")
 }
 
-/// Runtime-owned correlation for one final report. Stable Agent identity and
-/// finite activation identity are explicit and never supplied by child content.
-/// The store validates this exact notice in the same transaction as the report.
+/// Runtime-owned correlation for one final report. The Agent's task name and
+/// the short activation reference are explicit and never supplied by child
+/// content. The store validates this exact notice in the same transaction as
+/// the report.
 #[must_use]
 pub fn terminal_notice_text(
-    agent_id: &AgentId,
-    subagent_id: &SubagentId,
+    task_name: &AgentTaskName,
+    activation: &str,
     agent: &str,
     report: Option<&ChildReport>,
 ) -> String {
@@ -145,12 +150,12 @@ pub fn terminal_notice_text(
             },
         );
         return format!(
-            r#"Agent {agent_id} activation {subagent_id} (profile "{agent}") completed. The next message is a UTF-8 prefix of its final report ({} bytes total, SHA-256 {}). {continuation}"#,
+            r#"Agent {task_name} activation {activation} (profile "{agent}") completed. The next message is a UTF-8 prefix of its final report ({} bytes total, SHA-256 {}). {continuation}"#,
             source.bytes, source.sha256,
         );
     }
     format!(
-        "Agent {agent_id} activation {subagent_id} (profile \"{agent}\") completed; the message that follows \
+        "Agent {task_name} activation {activation} (profile \"{agent}\") completed; the message that follows \
          is its final report."
     )
 }
@@ -166,7 +171,8 @@ pub fn terminal_notice_text(
 /// report: the terminal result remains the last item of the publication.
 #[must_use]
 pub fn terminal_notice(
-    agent_id: &AgentId,
+    task_name: &AgentTaskName,
+    conversation_id: &ConversationId,
     subagent_id: &SubagentId,
     agent: &SubagentName,
     report: Option<&ChildReport>,
@@ -177,7 +183,12 @@ pub fn terminal_notice(
         source: UserSource::Runtime,
         kind: InboundKind::Message,
         content: vec![UserContentBlock::Text(TextBlock {
-            text: terminal_notice_text(agent_id, subagent_id, agent.as_str(), report),
+            text: terminal_notice_text(
+                task_name,
+                &subagent_id.activation_ref(conversation_id),
+                agent.as_str(),
+                report,
+            ),
         })],
         timestamp,
         correlation: Some(terminal_notice_correlation(subagent_id)),

@@ -630,6 +630,27 @@ impl LocalConnection {
             })
     }
 
+    /// Resolve a compact log through the parent that published it.
+    ///
+    /// # Errors
+    /// Refuses non-delegated connections and logs belonging to another child.
+    pub fn delegated_bash_output(
+        &mut self,
+        path: std::path::PathBuf,
+        deadline: Instant,
+    ) -> io::Result<Option<(rustx_execution_protocol::process::OperationId, String)>> {
+        if self.owner.is_some() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let query = encode_record(&delegation::DataRequest::BashOutput(path))?;
+        let reply: Result<_, delegation::Refusal> = self
+            .channel
+            .send(&query, Some(deadline))
+            .and_then(|()| self.channel.receive(Some(deadline)))
+            .map_err(|error| self.retire(error))?;
+        reply.map_err(Into::into)
+    }
+
     fn encode_exchange(
         &self,
         request: &ClientRequest,
@@ -652,8 +673,8 @@ impl LocalConnection {
                 .as_millis(),
         )
         .unwrap_or(u32::MAX);
-        let encoded = encode_record(&delegation::DataRequest {
-            request: request.clone(),
+        let encoded = encode_record(&delegation::DataRequest::Client {
+            request: Box::new(request.clone()),
             remaining_ms,
         })?;
         Ok((encoded, Some(deadline)))
@@ -1242,7 +1263,7 @@ impl LocalConnection {
     /// Returns a dispatch failure, a Client refusal, or an invalid range reply.
     pub fn read_delivery_range(
         &mut self,
-        path: &Path,
+        source: rustx_execution_protocol::DeliverySource,
         offset: u64,
         expected_revision: Option<&str>,
         deadline: Instant,
@@ -1253,7 +1274,7 @@ impl LocalConnection {
         }
         let reply = self.exchange_admitted(
             &ClientRequest::ReadDeliveryRange {
-                path: path.to_owned(),
+                source,
                 offset: DecimalU64::new(offset),
                 expected_revision: expected_revision.map(str::to_owned),
             },

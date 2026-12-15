@@ -169,17 +169,8 @@ fn validate_bash_path(
     key: &rustx_execution_protocol::process::ProcessOperationKey,
     path: &std::path::Path,
 ) -> Result<(), &'static str> {
-    if path.is_absolute()
-        && path.file_name().and_then(|name| name.to_str()) == Some(key.bash_output_name().as_str())
-        && path
-            .parent()
-            .and_then(std::path::Path::file_name)
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with(&key.bash_output_prefix()))
-        && !path
-            .components()
-            .any(|part| part == std::path::Component::ParentDir)
-    {
+    use rustx_execution_protocol::output_name::{OutputOwner, is_log_path};
+    if is_log_path(path) && OutputOwner::Bash(key).owns(path) {
         Ok(())
     } else {
         Err("invalid Bash output path")
@@ -391,31 +382,42 @@ mod tests {
     }
 
     #[test]
-    fn bash_path_must_name_the_requested_operation_in_a_client_capture_directory() {
+    fn bash_path_must_be_a_compact_log_in_a_private_client_directory() {
         let id = key();
         let request = ProcessRequest::BashOutputPath {
             key: id.clone(),
             conversation: "conversation".into(),
             seal: None,
         };
-        let check = |path| {
+        let check = |path: &str| {
             validate(
                 &request,
                 &ProcessReply::BashOutputPath {
                     key: id.clone(),
-                    path,
+                    path: PathBuf::from(path),
                 },
             )
         };
-        let name = id.bash_output_name();
-        let directory = format!("{}test", id.bash_output_prefix());
-        let root = PathBuf::from("/tmp").join(&directory);
-        assert_eq!(check(root.join(&name)), Ok(()));
-        assert!(check(root.join(key().bash_output_name())).is_err());
-        assert!(check(PathBuf::from(&directory).join(&name)).is_err());
-        assert!(check(PathBuf::from("/tmp/rustx-bash-foreign").join(&name)).is_err());
-        assert!(check(PathBuf::from("/tmp/other").join(&name)).is_err());
-        assert!(check(root.join("..").join(&directory).join(&name)).is_err());
+        let directory = "rx-0123456789abcdef";
+        let path_for = |owner: &rustx_execution_protocol::process::ProcessOperationKey| {
+            let stem = rustx_execution_protocol::output_name::OutputOwner::Bash(owner)
+                .stems(directory)
+                .next()
+                .unwrap();
+            format!("/tmp/{directory}/{stem}.output")
+        };
+        assert_eq!(check(&path_for(&id)), Ok(()));
+        assert!(check(&path_for(&key())).is_err());
+        for invalid in [
+            "rx-0123456789abcdef/e-fedcba9876543210.output",
+            "/tmp/other/e-fedcba9876543210.output",
+            "/tmp/rx-0123456789abcdef/../rx-0123456789abcdef/e-fedcba9876543210.output",
+            "/tmp/rx-0123456789abcdef/r-fedcba9876543210.txt",
+            // The superseded binding-hash and operation-UUID shape.
+            "/tmp/rustx-bash-0000000000000000000000000000000000000000000000000000000000000000-test/01900000000070008000000000000009.output",
+        ] {
+            assert!(check(invalid).is_err(), "{invalid:?}");
+        }
     }
 
     #[test]

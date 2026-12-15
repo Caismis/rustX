@@ -63,7 +63,7 @@ use super::resolver::ResolvedSubagentSpec;
 /// this version exits before composing anything.
 ///
 /// Version 46 transfers a private Job channel for Bash-capable children.
-pub(crate) const SUBAGENT_IPC_VERSION: u16 = 46;
+pub(crate) const SUBAGENT_IPC_VERSION: u16 = 47;
 
 /// The hard upper bound of one control frame (`kind + payload`).
 ///
@@ -1236,7 +1236,7 @@ mod tests {
         old_version["protocolVersion"] = serde_json::json!(30);
         let decoded = serde_json::from_value::<SubagentChildSpec>(old_version).unwrap();
         assert_ne!(decoded.protocol_version, SUBAGENT_IPC_VERSION);
-        assert_eq!(SUBAGENT_IPC_VERSION, 46);
+        assert_eq!(SUBAGENT_IPC_VERSION, 47);
     }
 
     #[test]

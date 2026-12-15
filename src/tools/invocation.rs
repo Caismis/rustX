@@ -99,14 +99,11 @@ pub(crate) fn resource_permission(
     mode: crate::runtime::permission::ExecutionPermissionMode,
 ) -> crate::runtime::permission::ResourcePermissionValue {
     let mut permission_arguments = prepared.invocation.arguments.clone();
-    // `send_message` authorizes against durable agent_id; bind it to the
-    // named profile used by frozen resource_permission_targets first.
+    // `send_message` authorizes against the Agent bound before authorization;
+    // project it to the named profile used by frozen resource_permission_targets.
     if prepared.invocation.tool_name == crate::tools::native::agents::NAMES[1]
-        && let Some(agent_id) = permission_arguments
-            .get("agent_id")
-            .and_then(serde_json::Value::as_str)
-        && let Ok(parsed) = crate::runtime::identity::AgentId::parse(agent_id)
-        && let Some(name) = subagent.and_then(|context| context.named_agent_for_id(&parsed))
+        && let Some(target) = &prepared.agent_target
+        && let Some(name) = subagent.and_then(|context| context.named_agent_for_id(&target.agent))
         && let Some(object) = permission_arguments.as_object_mut()
     {
         object.insert("agent".into(), serde_json::Value::String(name));

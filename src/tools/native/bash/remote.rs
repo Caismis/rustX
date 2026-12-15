@@ -35,10 +35,10 @@ const POLL: Duration = Duration::from_millis(20);
 const EXCHANGE_BUDGET: Duration = rustx_execution_protocol::transport::PAGE_REQUEST_TIMEOUT;
 const PROGRAMMATIC_PREVIEW_BYTES: usize = 1024 * 1024;
 
+/// A compact Client log path. The publishing binding resolves its operation.
 #[derive(Clone)]
 pub(crate) struct BashOutputLocator {
-    operation: OperationId,
-    directory: String,
+    path: PathBuf,
 }
 
 impl BashOutputLocator {
@@ -46,37 +46,13 @@ impl BashOutputLocator {
         &self,
         endpoint: &LocalExecutionEndpoint,
     ) -> io::Result<ProcessOperationKey> {
-        let key = endpoint.process_key(self.operation)?;
-        if !self.directory.starts_with(&key.bash_output_prefix()) {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "Bash output belongs to an earlier binding",
-            ));
-        }
-        Ok(key)
+        endpoint.bash_output_key(&self.path)
     }
 }
 
 pub(crate) fn operation_at(path: &Path) -> Option<BashOutputLocator> {
-    if !path.is_absolute() {
-        return None;
-    }
-    let directory = path.parent()?.file_name()?.to_str()?;
-    let (tag, _) = directory.strip_prefix("rustx-bash-")?.split_once('-')?;
-    let id = path.file_name()?.to_str()?.strip_suffix(".output")?;
-    let lower_hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    if tag.len() != 64
-        || id.len() != 32
-        || !tag.bytes().all(lower_hex)
-        || !id.bytes().all(lower_hex)
-    {
-        return None;
-    }
-    Some(BashOutputLocator {
-        directory: directory.to_owned(),
-        operation: OperationId::from_uuid(uuid::Uuid::from_u128(
-            u128::from_str_radix(id, 16).ok()?,
-        )),
+    rustx_execution_protocol::output_name::is_log_path(path).then(|| BashOutputLocator {
+        path: path.to_owned(),
     })
 }
 
@@ -105,7 +81,11 @@ impl BashCaptureOwner {
         )
         .await?
         {
-            ProcessReply::BashOutputPath { path, .. } => Ok(path),
+            ProcessReply::BashOutputPath { path, .. } => {
+                self.endpoint
+                    .bind_bash_output(&path, self.key.operation, conversation.as_str())?;
+                Ok(path)
+            }
             _ => Err(io::Error::other("the Client could not verify the Bash log")),
         }
     }

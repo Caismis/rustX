@@ -960,7 +960,9 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error.data,
-            Some(super::ErrorData::JobPublicationAbandoned { job_id })
+            Some(super::ErrorData::JobPublicationAbandoned {
+                job_id: job_id.to_string()
+            })
         );
         assert!(error.message.contains("no durable terminal result"));
     }
@@ -968,21 +970,28 @@ mod tests {
     #[test]
     fn supervised_job_refusals_preserve_the_requested_job() {
         use crate::runtime_client::types::RuntimeClientError;
-        let job_id = crate::runtime::identity::ToolExecutionId::new(
-            "exec_0199c989-03a0-7000-8000-000000000001",
-        );
-        let unknown = super::native_result(Err(RuntimeClientError::UnknownBackgroundExecution {
-            execution_id: job_id.clone(),
-        }))
-        .unwrap_err();
+        let job_id = crate::runtime::identity::JobId::FIRST;
+        let unknown =
+            super::native_result(Err(RuntimeClientError::UnknownJob { job_id })).unwrap_err();
         assert_eq!(
             unknown.data,
             Some(super::ErrorData::UnknownJob {
-                job_id: job_id.clone()
+                job_id: "1000".into()
+            })
+        );
+        let abandoned =
+            super::native_result(Err(RuntimeClientError::SupervisedJobPublicationAbandoned {
+                job_id,
+            }))
+            .unwrap_err();
+        assert_eq!(
+            abandoned.data,
+            Some(super::ErrorData::JobPublicationAbandoned {
+                job_id: "1000".into()
             })
         );
         let unconfirmed = super::native_result(Err(RuntimeClientError::JobSettlementUnconfirmed {
-            job_id: job_id.clone(),
+            job_id,
             message: "containment unconfirmed".into(),
         }))
         .unwrap_err();

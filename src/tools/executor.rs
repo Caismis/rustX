@@ -176,6 +176,9 @@ pub struct ToolExecutionContext<'a> {
     /// Bound Write/Edit mutation target authorized for this invocation.
     /// Absent for non-mutation tools; Write/Edit fail closed when missing.
     pub(crate) bound_mutation: Option<crate::tools::native::support::BoundMutationTarget>,
+    /// Durable Agent resolved from the model's address before authorization.
+    /// Agent controls naming a target fail closed when missing.
+    pub(crate) bound_agent: Option<crate::runtime::subagent::BoundAgentTarget>,
 }
 
 impl<'a> ToolExecutionContext<'a> {
@@ -215,6 +218,7 @@ impl<'a> ToolExecutionContext<'a> {
             programmatic_output: self.programmatic_output,
             bash_route: self.bash_route,
             bound_mutation: self.bound_mutation.clone(),
+            bound_agent: self.bound_agent.clone(),
         }
     }
 
@@ -262,6 +266,7 @@ impl<'a> ToolExecutionContext<'a> {
             workspace_changes: None,
             bash_route: crate::capabilities::selection::SourceExposure::Disabled,
             bound_mutation: None,
+            bound_agent: None,
         }
     }
 
@@ -800,6 +805,9 @@ pub struct PreparedInvocation {
     /// Native Write/Edit mutation target prepared before authorization and
     /// held through execute/commit. Absent for non-mutation tools.
     pub mutation_target: Option<crate::tools::native::support::BoundMutationTarget>,
+    /// Durable Agent an Agent control names, resolved once before
+    /// authorization. Absent for every other tool.
+    pub(crate) agent_target: Option<crate::runtime::subagent::BoundAgentTarget>,
 }
 
 /// The immutable validating tool registry of one attempt's capability set.
@@ -1459,6 +1467,7 @@ impl ToolRegistry {
             resource_permissions: entry.resource_permissions,
             resource_permission_targets: entry.resource_permission_targets.clone(),
             mutation_target: None,
+            agent_target: None,
         };
         if !matches!(
             prepared.invocation.id,
@@ -2223,6 +2232,7 @@ mod tests {
             programmatic_output: None,
             bash_route: crate::capabilities::selection::SourceExposure::Disabled,
             bound_mutation: None,
+            bound_agent: None,
             workspace_changes: None,
         };
         let executor = registry.executor(&prepared.invocation.tool_id);

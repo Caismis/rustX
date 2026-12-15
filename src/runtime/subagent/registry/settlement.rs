@@ -122,29 +122,34 @@ fn validate_workflow_text_size(answer: &str) -> Result<(), String> {
 /// runtime notice identifies the complete sealed body for a preview. Every
 /// other terminal is a runtime-authored notice.
 fn terminal_blocks(
+    conversation_id: &crate::runtime::identity::ConversationId,
     record: &SubagentRecord,
     candidate: &TerminalCandidate,
 ) -> Vec<crate::message::types::UserContentBlock> {
+    let subject = format!(
+        "Agent {} activation {} (profile \"{}\")",
+        record
+            .task_name
+            .as_ref()
+            .expect("a normal terminal publication belongs to a named Agent"),
+        record.subagent_id.activation_ref(conversation_id),
+        record.agent,
+    );
     let text = match candidate.state {
         TerminalState::Succeeded => candidate.content.clone().unwrap_or_default(),
         TerminalState::Failed | TerminalState::TimedOut | TerminalState::LimitExceeded => format!(
-            "Subagent {} (agent {}) failed: {}.",
-            record.subagent_id,
-            record.agent,
+            "{subject} failed: {}.",
             candidate
                 .diagnostic
                 .clone()
                 .unwrap_or_else(|| "unknown failure".to_owned()),
         ),
         TerminalState::Cancelled => format!(
-            "Subagent {} (agent {}) was cancelled ({}).",
-            record.subagent_id,
-            record.agent,
+            "{subject} was cancelled ({}).",
             candidate.reason.map_or("cancelled", reason_text),
         ),
         TerminalState::Interrupted => format!(
-            "Subagent {} (agent {}) was interrupted: its actual outcome is unknown and it was not restarted.",
-            record.subagent_id, record.agent
+            "{subject} was interrupted: its actual outcome is unknown and it was not restarted."
         ),
     };
     vec![crate::message::types::UserContentBlock::Text(
@@ -169,12 +174,17 @@ fn terminal_blocks(
 /// runtime-authored message that names the child execution, so it
 /// deliberately carries no separate notice.
 fn success_terminal_notice(
+    conversation_id: &crate::runtime::identity::ConversationId,
     record: &SubagentRecord,
     candidate: &TerminalCandidate,
 ) -> Option<crate::durable::InboundDraft> {
     (candidate.state == TerminalState::Succeeded).then(|| {
         super::super::terminal_notice(
-            &record.child_agent_id,
+            record
+                .task_name
+                .as_ref()
+                .expect("a normal terminal publication belongs to a named Agent"),
+            conversation_id,
             &record.subagent_id,
             &record.agent,
             candidate.report.as_ref(),
@@ -769,13 +779,13 @@ impl SubagentRegistry {
                     subagent_id,
                     &record.child_agent_id,
                     candidate.state,
-                    terminal_blocks(record, &candidate),
+                    terminal_blocks(&self.config.conversation_id, record, &candidate),
                     candidate.report.clone(),
                     candidate.physical_settlement_proven,
                     candidate.timestamp,
                 );
                 Append::Normal(Box::new((
-                    success_terminal_notice(record, &candidate),
+                    success_terminal_notice(&self.config.conversation_id, record, &candidate),
                     draft,
                     event,
                 )))

@@ -5,7 +5,7 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::runtime::identity::{ToolExecutionId, ToolId};
+use crate::runtime::identity::{JobId, ToolId};
 use crate::tools::background::{ConversationBackgroundRegistry, JobControlError};
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
@@ -28,7 +28,7 @@ struct ListInput {}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct OutputInput {
-    job_id: ToolExecutionId,
+    job_id: JobId,
     /// Wait for terminal publication. Defaults to an immediate snapshot.
     #[serde(default)]
     wait: bool,
@@ -53,7 +53,7 @@ impl OutputInput {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct KillInput {
-    job_id: ToolExecutionId,
+    job_id: JobId,
     /// Logged reason for stopping this Job. Permission requests use `elevation_reason`.
     reason: Option<String>,
 }
@@ -125,10 +125,13 @@ pub(crate) async fn execute(
         if let Err(error) = decode::<ListInput>(name, &invocation.arguments) {
             return failed_result(error);
         }
-        let list = match registry.job_list() {
+        let mut list = match registry.job_list() {
             Ok(list) => list,
             Err(error) => return control_error(None, error),
         };
+        if let Err(error) = registry.project_job_owners(&mut list.jobs) {
+            return control_error(None, error);
+        }
         if matches!(invocation.id, ToolInvocationId::Programmatic { .. }) {
             return success_json(serde_json::json!(list));
         }
@@ -148,8 +151,11 @@ pub(crate) async fn execute(
     tokio::select! {
         biased;
         () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
-        receipt = registry.job_kill(&input.job_id, input.reason.as_deref()) => match receipt {
-            Ok(receipt) => success_json(serde_json::json!(receipt)),
+        receipt = registry.job_kill(input.job_id, input.reason.as_deref()) => match receipt {
+            Ok(mut receipt) => match registry.project_job_owners(std::slice::from_mut(&mut receipt.job)) {
+                Ok(()) => success_json(serde_json::json!(receipt)),
+                Err(error) => control_error(Some(&input.job_id), error),
+            },
             Err(error) => control_error(Some(&input.job_id), error),
         },
     }
@@ -169,9 +175,7 @@ async fn observe_job(
     };
     let owner = deadline.and_then(|_| NativeWait::current(id));
     if let Some(wait) = &owner {
-        let subject = Observation::Job {
-            id: input.job_id.clone(),
-        };
+        let subject = Observation::Job { id: input.job_id };
         let record = match wait.observe(input.timeout_ms.get(), subject) {
             Ok(record) => record,
             Err(error) => return failure(cancellation, error),
@@ -184,8 +188,11 @@ async fn observe_job(
     let _registration = owner.as_ref().map(NativeWait::ready);
     let result = tokio::select! {
         biased;
-        output = registry.job_output(&input.job_id, deadline) => match output {
-            Ok(output) => success_json(serde_json::json!(output)),
+        output = registry.job_output(input.job_id, deadline) => match output {
+            Ok(mut output) => match registry.project_job_owners(std::slice::from_mut(&mut output.job)) {
+                Ok(()) => success_json(serde_json::json!(output)),
+                Err(error) => control_error(Some(&input.job_id), error),
+            },
             Err(error) => control_error(Some(&input.job_id), error),
         },
         () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
@@ -201,7 +208,7 @@ async fn observe_job(
 #[cfg(test)]
 #[test]
 fn observation_budget_is_positive_and_only_waiting_sets_a_deadline() {
-    let id = ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000009");
+    let id = JobId::FIRST;
     let now: OutputInput = decode("job_output", &serde_json::json!({"job_id": id})).unwrap();
     assert_eq!(now.timeout_ms.get(), 30_000);
     assert!(now.deadline().unwrap().is_none());
@@ -226,7 +233,7 @@ fn observation_budget_is_positive_and_only_waiting_sets_a_deadline() {
     assert!(wait.deadline().unwrap().is_some());
 }
 
-fn control_error(job_id: Option<&ToolExecutionId>, error: JobControlError) -> ToolExecutionResult {
+fn control_error(job_id: Option<&JobId>, error: JobControlError) -> ToolExecutionResult {
     let (kind, detail) = match error {
         JobControlError::UnknownJob => ("unknown_job", "unknown job".to_owned()),
         JobControlError::PublicationAbandoned => (

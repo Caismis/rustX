@@ -1246,6 +1246,7 @@ mod hooks;
 pub mod inbox;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod inbox;
+mod jobs;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod journal;
 #[cfg(not(any(test, feature = "test-hooks")))]

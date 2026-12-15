@@ -104,6 +104,7 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
             subagents
                 .prepare(
                     &crate::runtime::subagent::SubagentStartSpec {
+                        task_name: None,
                         authority: crate::runtime::subagent::DurableAgentAuthority {
                             title: "Explore task".into(),
                             execution_policy:

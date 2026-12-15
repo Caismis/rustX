@@ -329,7 +329,7 @@ pub fn render_sections(sections: &[AgentStatusSection]) -> String {
                     let mut line = format!(
                         "- {} {} | {} | {}",
                         "job",
-                        execution.execution_id.as_str(),
+                        execution.job_id,
                         execution.tool_name,
                         execution.state.name()
                     );

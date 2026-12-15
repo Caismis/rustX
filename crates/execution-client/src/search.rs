@@ -80,20 +80,29 @@ pub(super) fn reply(
     })
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Source<'a> {
+    Managed(Option<&'a str>),
+    Ordinary {
+        target: &'a Path,
+        temporary: Option<&'a Path>,
+    },
+}
+
 pub(super) fn search(
     root: &PackageDirectory,
     relative_root: &Path,
-    display_name: Option<&str>,
+    source: Source<'_>,
     spec: &SearchSpec,
 ) -> Result<Selection, ReadError> {
     let cutoff = deadline();
-    run(root, relative_root, display_name, spec, cutoff, |_| cutoff)
+    run(root, relative_root, source, spec, cutoff, |_| cutoff)
 }
 
 fn run(
     root: &PackageDirectory,
     relative_root: &Path,
-    display_name: Option<&str>,
+    source: Source<'_>,
     spec: &SearchSpec,
     deadline: Instant,
     mut file_deadline: impl FnMut(&Path) -> Instant,
@@ -126,6 +135,20 @@ fn run(
         |suffix: &Path, display: &str, stamp: &FileMetadata| -> Result<bool, ReadError> {
             cutoff = deadline.min(file_deadline(suffix));
             check_deadline(cutoff)?;
+            // Apply the direct-file boundary before either opening a grep
+            // candidate or recording a name in Find or Ls.
+            if let Source::Ordinary { target, temporary } = source
+                && suffix.extension().is_some_and(|ext| ext == "output")
+            {
+                let candidate = if metadata.is_file {
+                    target.to_owned()
+                } else {
+                    target.join(suffix)
+                };
+                if crate::bash_capture::private_log(&candidate, temporary) {
+                    return Ok(true);
+                }
+            }
             if let Some(engine) = &mut grep {
                 let real = if metadata.is_file {
                     relative.to_owned()
@@ -151,7 +174,10 @@ fn run(
         }
         let name = relative.file_name().ok_or(ReadError::Invalid)?;
         let default = name.to_string_lossy();
-        let display = display_name.unwrap_or(&default);
+        let display = match source {
+            Source::Managed(Some(name)) => name,
+            _ => &default,
+        };
         if filter.matches(display) {
             visit(Path::new(name), display, &metadata).map(|_| ())
         } else {
@@ -264,6 +290,13 @@ mod tests {
     };
     use std::os::unix::ffi::OsStrExt;
 
+    fn ordinary(target: &Path) -> Source<'_> {
+        Source::Ordinary {
+            target,
+            temporary: None,
+        }
+    }
+
     fn conversation() -> ConversationId {
         ConversationId::parse("conv-1").unwrap()
     }
@@ -280,7 +313,7 @@ mod tests {
         spec: &SearchSpec,
         deadline: Instant,
     ) -> ClientReply {
-        run(root, path, None, spec, deadline, |_| deadline)
+        run(root, path, ordinary(path), spec, deadline, |_| deadline)
             .map_or_else(|kind| ClientReply::Error { kind }, without_storage)
     }
 
@@ -464,7 +497,8 @@ mod tests {
                 limit: 240.into(),
             },
         ] {
-            let selection = super::search(&root, Path::new(""), None, &spec).unwrap();
+            let selection =
+                super::search(&root, Path::new(""), ordinary(Path::new("")), &spec).unwrap();
             let mut saved = String::new();
             let reply = selection.page.finish(selection.incomplete, |file, bytes| {
                 file.take(bytes).read_to_string(&mut saved).unwrap();
@@ -975,15 +1009,22 @@ mod tests {
                     std::fs::write(dir.path().join(name), "hit").unwrap();
                 }
                 let spec = grep_spec("hit", 10);
-                let reply = run(&root, Path::new(""), None, &spec, later(), |path| {
-                    if path == Path::new(target) {
-                        if expired {
-                            return Instant::now();
+                let reply = run(
+                    &root,
+                    Path::new(""),
+                    ordinary(Path::new("")),
+                    &spec,
+                    later(),
+                    |path| {
+                        if path == Path::new(target) {
+                            if expired {
+                                return Instant::now();
+                            }
+                            std::fs::remove_file(dir.path().join(path)).unwrap();
                         }
-                        std::fs::remove_file(dir.path().join(path)).unwrap();
-                    }
-                    later()
-                })
+                        later()
+                    },
+                )
                 .unwrap();
                 let reply = without_storage(reply);
                 let ClientReply::SearchPage {
@@ -1016,13 +1057,20 @@ mod tests {
         std::fs::write(dir.path().join("a"), "quiet").unwrap();
         std::fs::write(dir.path().join("b"), "hit").unwrap();
         let spec = grep_spec("hit", 1);
-        let reply = run(&root, Path::new(""), None, &spec, later(), |path| {
-            if path == Path::new("b") {
-                Instant::now()
-            } else {
-                later()
-            }
-        })
+        let reply = run(
+            &root,
+            Path::new(""),
+            ordinary(Path::new("")),
+            &spec,
+            later(),
+            |path| {
+                if path == Path::new("b") {
+                    Instant::now()
+                } else {
+                    later()
+                }
+            },
+        )
         .unwrap();
         assert!(matches!(without_storage(reply), ClientReply::SearchPage {
             body, matches, incomplete: Some(SearchIncomplete { reason: SearchStop::Deadline, files }), ..
@@ -1043,5 +1091,42 @@ mod tests {
             incomplete: Some(SearchIncomplete { reason: SearchStop::WorkingBudget, files }),
             matches, full_output: None, ..
         } if files.get() == 0 && matches.get() == 0));
+    }
+
+    #[test]
+    fn ordinary_search_excludes_private_logs_but_keeps_workspace_names() {
+        let (dir, root) = workspace();
+        let base = dir.path().canonicalize().unwrap();
+        let temporary = base.join("temp");
+        let name = "rx-aaaaaaaaaaaaaaaa/e-bbbbbbbbbbbbbbbb.output";
+        for parent in [&temporary, &base.join("workspace")] {
+            let path = parent.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "needle").unwrap();
+        }
+        let query = |relative: &str, spec: &SearchSpec| {
+            let target = base.join(relative);
+            let source = Source::Ordinary {
+                target: &target,
+                temporary: Some(&temporary),
+            };
+            page(without_storage(
+                run(&root, Path::new(relative), source, spec, later(), |_| {
+                    later()
+                })
+                .unwrap(),
+            ))
+        };
+        for spec in [find_spec("*.output", 10), grep_spec("needle", 10)] {
+            let (body, count, ..) = query("", &spec);
+            assert_eq!(count, 1, "{body}");
+            assert!(body.contains(&format!("workspace/{name}")), "{body}");
+        }
+        let ls = SearchSpec::Ls {
+            conversation: conversation(),
+            limit: 10.into(),
+        };
+        assert_eq!(query("temp/rx-aaaaaaaaaaaaaaaa", &ls).1, 0);
+        assert_eq!(query("workspace/rx-aaaaaaaaaaaaaaaa", &ls).1, 1);
     }
 }

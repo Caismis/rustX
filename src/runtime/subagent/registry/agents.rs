@@ -6,6 +6,7 @@ use super::{
     SubagentObservation, SubagentRecord, SubagentRegistry, SubagentSnapshot, SubagentStartError,
     SubagentStartOutcome, SubagentStartSpec, SubagentSteerError, SubagentTerminalMode,
 };
+use crate::runtime::subagent::catalog::AgentTaskName;
 mod wait;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -36,6 +37,8 @@ pub(super) struct AgentRecord {
     /// re-resolves it, substitutes a default workspace or falls back to CWD.
     pub workspace: std::path::PathBuf,
     pub conversation_id: ConversationId,
+    /// The task name bound to this Agent for the Session lifetime.
+    pub task_name: AgentTaskName,
     pub latest_activation: SubagentId,
     pub resuming: Option<ResumeReservation>,
 }
@@ -86,13 +89,39 @@ impl AgentRecord {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) enum AgentOperation {
+    Message,
+    Wait,
+    Interrupt,
+}
+#[derive(Clone, Copy)]
+enum ActivationSelection {
+    Wait,
+    Interrupt,
+    InterruptIntent,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub(super) enum AdmissionSettlement {
     Pending,
     Committed,
     RolledBack,
     Failed,
 }
-#[derive(Clone)]
+#[derive(Debug, Clone)]
+pub(crate) struct BoundAgentTarget {
+    pub(crate) agent: AgentId,
+    capture: Option<CapturedAgentActivation>,
+}
+
+impl PartialEq for BoundAgentTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.agent == other.agent
+            && self.capture.as_ref().map(|c| &c.id) == other.capture.as_ref().map(|c| &c.id)
+    }
+}
+
+#[derive(Debug, Clone)]
 struct CapturedAgentActivation {
     id: Option<SubagentId>,
     admission: Option<tokio::sync::watch::Receiver<AdmissionSettlement>>,
@@ -132,6 +161,8 @@ pub enum AgentState {
 pub struct AgentSnapshot {
     pub title: Arc<str>,
     pub agent_id: AgentId,
+    /// The model-facing task name, unique among the parent's Agents.
+    pub task_name: AgentTaskName,
     pub conversation_id: ConversationId,
     pub parent_agent_id: AgentId,
     pub agent: String,
@@ -159,6 +190,92 @@ pub struct AgentListing {
 }
 
 impl RegistryState {
+    /// Whether a committed Agent or an in-flight ownership commit owns `name`.
+    pub(super) fn task_name_taken(&self, name: &AgentTaskName) -> bool {
+        self.inherited_names.contains(name)
+            || self.agent_names.contains_key(name)
+            || self.task_name_reservations.contains_key(name)
+    }
+
+    fn ordinal(name: &AgentTaskName) -> Option<(&str, u64)> {
+        let (prefix, suffix) = name.as_str().rsplit_once('_')?;
+        if suffix.starts_with('0') {
+            return None;
+        }
+        Some((prefix, suffix.parse().ok()?))
+    }
+
+    fn occupy_name(&mut self, name: &AgentTaskName) {
+        if let Some((prefix, n)) = Self::ordinal(name) {
+            self.occupied_ordinals
+                .entry(prefix.to_owned())
+                .or_default()
+                .insert(n..=n);
+        }
+    }
+
+    pub(super) fn release_name(&mut self, name: &AgentTaskName) {
+        self.task_name_reservations.remove(name);
+        if let Some((prefix, n)) = Self::ordinal(name) {
+            let ranges = self
+                .occupied_ordinals
+                .get_mut(prefix)
+                .expect("reserved ordinal");
+            ranges.remove(n..=n);
+            if ranges.is_empty() {
+                self.occupied_ordinals.remove(prefix);
+            }
+        }
+    }
+
+    fn default_name(
+        &self,
+        profile: &super::SubagentName,
+    ) -> Result<AgentTaskName, SubagentStartError> {
+        let mut next = 1_u64;
+        loop {
+            let name = AgentTaskName::fallback(profile, next);
+            let (prefix, _) = Self::ordinal(&name).expect("generated numeric suffix");
+            let Some(range) = self
+                .occupied_ordinals
+                .get(prefix)
+                .and_then(|ranges| ranges.get(&next))
+            else {
+                return Ok(name);
+            };
+            // A longer suffix can shorten the normalized prefix. Recheck at
+            // each digit boundary, at most 20 widths even for a full u64.
+            let boundary = 10_u64.checked_pow(next.ilog10() + 1);
+            next = match (range.end().checked_add(1), boundary) {
+                (Some(free), Some(limit)) => free.min(limit),
+                (Some(free), None) => free,
+                (None, Some(limit)) => limit,
+                (None, None) => return Err(SubagentStartError::NameConflict { name }),
+            };
+        }
+    }
+
+    /// Reserves the task name of a new Agent: the requested one, or the
+    /// first available default for the normalized profile.
+    pub(super) fn reserve_task_name(
+        &mut self,
+        requested: Option<&AgentTaskName>,
+        profile: &super::SubagentName,
+        activation: &SubagentId,
+    ) -> Result<AgentTaskName, SubagentStartError> {
+        let name = match requested {
+            Some(name) if self.task_name_taken(name) => {
+                return Err(SubagentStartError::NameConflict { name: name.clone() });
+            }
+            Some(name) => name.clone(),
+            None => self.default_name(profile)?,
+        };
+        self.occupy_name(&name);
+        self.task_name_reservations
+            .insert(name.clone(), activation.clone());
+        Ok(name)
+    }
+
     /// Called once per durable identity, both at admission and on replay.
     pub(super) fn index_agent_creation(&mut self, id: &AgentId, sequence: u64) {
         let ordinal = self.agent_observation_order.len();
@@ -181,6 +298,9 @@ pub struct AgentWaitResult {
 pub enum AgentControlError {
     #[error("unknown Agent in this conversation: {0}")]
     Unknown(AgentId),
+    /// The model-supplied address names no Agent of this caller.
+    #[error("unknown Agent {0}; call list_agents for valid agent_id values")]
+    UnknownName(String),
     #[error("Agent is stopping or admitting an activation; retry after settlement")]
     Stopping,
     #[error("{0}")]
@@ -311,6 +431,7 @@ impl SubagentRegistry {
         Some(AgentSnapshot {
             title: agent.authority.title.clone(),
             agent_id: id.clone(),
+            task_name: agent.task_name.clone(),
             conversation_id: agent.conversation_id.clone(),
             parent_agent_id: activation.parent_agent_id.clone(),
             agent: activation.agent.as_str().to_owned(),
@@ -327,6 +448,42 @@ impl SubagentRegistry {
             latest_activation: agent.latest_activation.clone(),
             observation: activation.observation.clone(),
         })
+    }
+
+    /// Resolves a model-supplied Agent address (`reviewer` or
+    /// `/root/reviewer`) to the canonical identity it is bound to.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AgentControlError::UnknownName`] for a malformed address or
+    /// a name no Agent of this caller owns.
+    pub fn resolve_agent(&self, address: &str) -> Result<AgentId, AgentControlError> {
+        let unknown = || AgentControlError::UnknownName(address.to_owned());
+        let name = AgentTaskName::resolve_address(address).map_err(|_| unknown())?;
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .agent_names
+            .get(&name)
+            .cloned()
+            .ok_or_else(unknown)
+    }
+
+    /// The task name a durable Agent is bound to.
+    #[must_use]
+    pub fn agent_task_name(&self, id: &AgentId) -> Option<AgentTaskName> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .agents
+            .get(id)
+            .map(|agent| agent.task_name.clone())
+    }
+
+    /// The short model-facing reference of one activation of this parent.
+    #[must_use]
+    pub fn activation_ref(&self, id: &SubagentId) -> String {
+        id.activation_ref(&self.config.conversation_id)
     }
 
     pub fn agent_snapshot(&self, id: &AgentId) -> Option<AgentSnapshot> {
@@ -405,7 +562,7 @@ impl SubagentRegistry {
     pub(crate) fn agent_background_job_ids(
         &self,
         activation: &SubagentId,
-    ) -> Result<Vec<crate::runtime::identity::ToolExecutionId>, AgentControlError> {
+    ) -> Result<Vec<crate::runtime::identity::JobId>, AgentControlError> {
         use crate::durable::JournalStore;
         let store = self
             .transcript_store(activation)
@@ -413,7 +570,13 @@ impl SubagentRegistry {
         let frontier = store
             .recovery_frontier()
             .map_err(|_| AgentControlError::Settlement)?;
-        Ok(frontier.background.into_keys().collect())
+        let mut jobs: Vec<_> = frontier
+            .background
+            .into_values()
+            .map(|job| job.job_id)
+            .collect();
+        jobs.sort_unstable();
+        Ok(jobs)
     }
 
     async fn wait_for_input_acceptance(
@@ -449,11 +612,56 @@ impl SubagentRegistry {
         }
     }
 
-    /// Capture the exact admitted or reserved generation under the owner lock.
-    fn capture_agent_activation(
+    pub(crate) fn bind_agent(
+        &self,
+        address: &str,
+        operation: AgentOperation,
+    ) -> Result<BoundAgentTarget, AgentControlError> {
+        let agent = self.resolve_agent(address)?;
+        let capture = match operation {
+            AgentOperation::Message => None,
+            AgentOperation::Wait => {
+                Some(self.select_activation(&agent, ActivationSelection::Wait)?)
+            }
+            AgentOperation::Interrupt => {
+                Some(self.select_activation(&agent, ActivationSelection::Interrupt)?)
+            }
+        };
+        Ok(BoundAgentTarget { agent, capture })
+    }
+
+    pub(crate) async fn interrupt_bound(
+        &self,
+        target: BoundAgentTarget,
+    ) -> Result<AgentWaitResult, AgentControlError> {
+        let captured = target.capture.ok_or(AgentControlError::Settlement)?;
+        if let Some(id) = &captured.id {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let agent = state
+                .agents
+                .get(&target.agent)
+                .ok_or(AgentControlError::Settlement)?;
+            if let Some(reservation) = agent.resuming.as_ref().filter(|r| r.activation_id == *id) {
+                reservation.cancellation.cancel();
+                if let Some((_, reason)) = state.ownership_committing.get_mut(id) {
+                    reason.get_or_insert(CancellationReason::UserRequested);
+                }
+            } else if state
+                .index
+                .get(id)
+                .is_none_or(|index| state.records[*index].child_agent_id != target.agent)
+            {
+                return Err(AgentControlError::Settlement);
+            }
+        }
+        self.settle_captured_agent(&target.agent, true, Ok(captured))
+            .await
+    }
+
+    fn select_activation(
         &self,
         id: &AgentId,
-        interrupt: bool,
+        selection: ActivationSelection,
     ) -> Result<CapturedAgentActivation, AgentControlError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let agent = state
@@ -467,7 +675,7 @@ impl SubagentRegistry {
         if let Some(reservation) = &agent.resuming {
             let activation_id = reservation.activation_id.clone();
             let admission = reservation.completion.subscribe();
-            if interrupt {
+            if matches!(selection, ActivationSelection::InterruptIntent) {
                 reservation.cancellation.cancel();
                 // If canonical ownership is currently committing off-lock,
                 // preserve this exact interruption reason when it publishes.
@@ -481,7 +689,8 @@ impl SubagentRegistry {
             });
         }
         // Reconciled crash interruptions have no confirmed result to wait for.
-        let waitable_result = !interrupt && activation.lifecycle != SubagentLifecycle::Interrupted;
+        let waitable_result = matches!(selection, ActivationSelection::Wait)
+            && activation.lifecycle != SubagentLifecycle::Interrupted;
         Ok(CapturedAgentActivation {
             id: (activation.lifecycle.is_active() || waitable_result)
                 .then(|| agent.latest_activation.clone()),
@@ -564,7 +773,11 @@ impl SubagentRegistry {
         &self,
         id: &AgentId,
     ) -> futures_util::future::BoxFuture<'static, Result<AgentWaitResult, AgentControlError>> {
-        self.settle_captured_agent(id, false, self.capture_agent_activation(id, false))
+        self.settle_captured_agent(
+            id,
+            false,
+            self.select_activation(id, ActivationSelection::Wait),
+        )
     }
 
     /// Cancel the exact admission generation or committed activation, then settle it.
@@ -575,8 +788,12 @@ impl SubagentRegistry {
         &self,
         id: &AgentId,
     ) -> Result<AgentWaitResult, AgentControlError> {
-        self.settle_captured_agent(id, true, self.capture_agent_activation(id, true))
-            .await
+        self.settle_captured_agent(
+            id,
+            true,
+            self.select_activation(id, ActivationSelection::InterruptIntent),
+        )
+        .await
     }
 
     /// Commit intent for the exact reserved or current activation; physical settlement remains separate.
@@ -591,7 +808,7 @@ impl SubagentRegistry {
             .mailbox
             .begin_settlement_admission()
             .map_err(|_| AgentControlError::Settlement)?;
-        let captured = self.capture_agent_activation(id, true)?;
+        let captured = self.select_activation(id, ActivationSelection::InterruptIntent)?;
         if captured.admission.is_none()
             && let Some(activation) = &captured.id
         {
@@ -756,6 +973,7 @@ impl SubagentRegistry {
                                     terminal: SubagentTerminalMode::Normal,
                                     approval_mode: permissions.approval_mode,
                                 },
+                                task_name: None,
                             };
                             let (completion, _) =
                                 tokio::sync::watch::channel(AdmissionSettlement::Pending);
@@ -1279,8 +1497,13 @@ impl SubagentRegistry {
                 _ => None,
             })
             .collect();
+        let inherited = store.inherited_addresses()?;
         // The I/O phase above finishes before this startup-only replay cut.
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        for name in &inherited.agent_names {
+            state.occupy_name(name);
+        }
+        state.inherited_names = inherited.agent_names;
         state.next_ordinal = state.next_ordinal.max(next_ordinal);
         for envelope in events {
             match envelope.event {
@@ -1310,12 +1533,19 @@ impl SubagentRegistry {
                     origin,
                     admitted_authority,
                     workspace,
+                    task_name,
                     ownership: crate::events::types::SubagentOwnershipKind::Normal,
                     ..
                 } => {
+                    let Some(task_name) = task_name else {
+                        return Err(ConversationStoreError::InvalidReference(format!(
+                            "Agent {child_agent_id} activation has no task name"
+                        )));
+                    };
                     if let Some(existing) = state.agents.get(&child_agent_id) {
                         let prior = &state.records[state.index[&existing.latest_activation]];
                         if admitted_authority.is_some()
+                            || existing.task_name != task_name
                             || existing.conversation_id != child_conversation_id
                             || prior.parent_agent_id != parent_agent_id
                             || prior.workspace != workspace
@@ -1337,10 +1567,19 @@ impl SubagentRegistry {
                                 "Agent authority reference names a different identity".to_owned(),
                             ));
                         }
+                        if state.task_name_taken(&task_name) {
+                            return Err(ConversationStoreError::InvalidReference(format!(
+                                "Agent {child_agent_id} reuses the task name {task_name}"
+                            )));
+                        }
                         let authority = authorities
                             .remove(&child_agent_id)
                             .expect("referenced Agent authority loaded before registry replay");
+                        state.occupy_name(&task_name);
                         state.index_agent_creation(&child_agent_id, envelope.sequence);
+                        state
+                            .agent_names
+                            .insert(task_name.clone(), child_agent_id.clone());
                         state.agents.insert(
                             child_agent_id.clone(),
                             AgentRecord {
@@ -1349,6 +1588,7 @@ impl SubagentRegistry {
                                 // fact, never current configuration.
                                 workspace: workspace.clone(),
                                 conversation_id: child_conversation_id.clone(),
+                                task_name: task_name.clone(),
                                 latest_activation: subagent_id.clone(),
                                 resuming: None,
                             },
@@ -1375,7 +1615,8 @@ impl SubagentRegistry {
                             workspace,
                             started_at: envelope.timestamp,
                         };
-                        let mut record = SubagentRecord::recovered(parent_agent_id, &evidence)?;
+                        let mut record =
+                            SubagentRecord::recovered(parent_agent_id, &evidence, Some(task_name))?;
                         record.profile = Some(Arc::new(SubagentExecutionProfile::from_frozen(
                             &spec.resolved.model,
                         )));
@@ -1393,9 +1634,10 @@ impl SubagentRegistry {
                     profile_digest,
                     admitted_authority,
                     workspace,
+                    task_name,
                     ownership: crate::events::types::SubagentOwnershipKind::Workflow,
                 } => {
-                    if admitted_authority.is_some() {
+                    if admitted_authority.is_some() || task_name.is_some() {
                         return Err(ConversationStoreError::InvalidReference(
                             "a finite Workflow child cannot own durable Agent authority".into(),
                         ));
@@ -1416,9 +1658,11 @@ impl SubagentRegistry {
                             workspace,
                             started_at: envelope.timestamp,
                         };
-                        state
-                            .records
-                            .push(SubagentRecord::recovered(parent_agent_id, &evidence)?);
+                        state.records.push(SubagentRecord::recovered(
+                            parent_agent_id,
+                            &evidence,
+                            None,
+                        )?);
                     }
                 }
                 RuntimeEvent::SubagentTerminalPublished {

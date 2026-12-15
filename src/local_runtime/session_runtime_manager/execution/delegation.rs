@@ -96,6 +96,7 @@ impl ChildExecutionGrant {
             user_skill_flights: super::skill_sync::SyncFlights::default(),
             plugins: Mutex::default(),
             plugin_pair_revision: Mutex::new(uuid::Uuid::new_v4()),
+            bash_outputs: Mutex::default(),
             #[cfg(test)]
             plugin_io: super::package_sync::PluginIo::default(),
             recovery_fence: None,
@@ -169,6 +170,28 @@ struct ChildMcpOperation {
 }
 
 impl ChildExecutionRelay {
+    #[cfg(test)]
+    pub(crate) async fn reader_for_test(
+        scope: &SessionExecutionScope,
+        workspace: &Path,
+        conversation: &crate::runtime::identity::ConversationId,
+    ) -> (SessionExecutionScope, ChildExecutionSettlement) {
+        let mut relay = Self::create(scope, workspace, conversation, &[], None).unwrap();
+        Arc::get_mut(&mut relay.authority).unwrap().tools.extend([
+            "read".to_owned(),
+            "grep".to_owned(),
+            "present".to_owned(),
+        ]);
+        let (parent, child) = tokio::net::UnixStream::pair().unwrap();
+        relay.transfer(&parent).await.unwrap();
+        let child = relay
+            .grant()
+            .open(&scope.session, workspace, &child)
+            .await
+            .unwrap();
+        (child, relay.start().unwrap())
+    }
+
     pub(crate) fn create(
         scope: &SessionExecutionScope,
         workspace: &Path,
@@ -320,7 +343,15 @@ impl Authority {
             ClientRequest::ReadLines { .. }
             | ClientRequest::ReadDocument { .. }
             | ClientRequest::ReadRange { .. } => tool("read"),
-            ClientRequest::ReadDeliveryRange { .. } => tool("present"),
+            ClientRequest::ReadDeliveryRange { source, .. } => {
+                tool("present")
+                    && match source {
+                        rustx_execution_protocol::DeliverySource::File(_) => true,
+                        rustx_execution_protocol::DeliverySource::Bash { conversation, .. } => {
+                            *conversation == self.conversation
+                        }
+                    }
+            }
             ClientRequest::GetMetadata { relative_path }
                 if relative_path.as_os_str().is_empty() && tool("present") =>
             {
@@ -703,11 +734,25 @@ fn run_data(
     authority: &Authority,
 ) -> bool {
     let mut unconfirmed = false;
-    while let Ok(Some(DataRequest {
-        request,
-        remaining_ms,
-    })) = channel.receive_optional(None)
-    {
+    while let Ok(Some(message)) = channel.receive_optional(None) {
+        let (request, remaining_ms) = match message {
+            DataRequest::Client {
+                request,
+                remaining_ms,
+            } => (*request, remaining_ms),
+            DataRequest::BashOutput(path) => {
+                let reply = owner.delegated_log(&path, &authority.conversation);
+                if encode_record(&reply)
+                    .and_then(|encoded| {
+                        channel.send(&encoded, Some(Instant::now() + PAGE_REQUEST_TIMEOUT))
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                continue;
+            }
+        };
         let budget = Duration::from_millis(u64::from(remaining_ms)).min(PAGE_REQUEST_TIMEOUT);
         let deadline = Instant::now() + budget;
         #[cfg(test)]

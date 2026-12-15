@@ -2840,17 +2840,22 @@ Skill files have Client-visible paths after eager bind synchronization;
 the Host remains their authoring authority.
 The explicit `ToolEnvironment` and the authoritative
 `ConversationBackgroundRegistry` complete the bundle. Background
-executions own a deterministic `exec_N` `ToolExecutionId`, a lifecycle
+executions keep a canonical `ToolExecutionId` and expose a Session-wide decimal
+handle to the model. Each execution has a lifecycle
 state machine (`Starting -> Running -> Cancelling -> terminal`), a
 two-stage dispatch with an explicit ownership commit linearization
 point, a cancel-vs-completion linearization rule, bounded latest progress
 snapshots, and exactly-once terminal inbound mailbox publication
-(`background-exec_N-terminal`). `job_list` enumerates supervised Jobs.
+(`background-{execution_id}-terminal`). `job_list` enumerates supervised Jobs.
 `job_output` reads or waits for one snapshot. `job_kill` requests a confirmed
 stop. Terminal Jobs remain final.
 
 `SubagentRegistry` separately owns durable AgentId, child ConversationId, parent
-lineage, frozen profile/resources/workspace and zero or one current activation.
+lineage, a sibling-unique task name, frozen profile/resources/workspace and
+zero or one current activation. The model addresses the child by name or path.
+The runtime resolves the address within the caller's authority and binds the
+canonical identity before authorization. A targeted wait or interrupt keeps
+the selected activation across approval and dispatch.
 `subagent` creates the identity; `send_message` atomically admits to Active or
 reserves a fresh activation of Inactive; Stopping rejects transiently. The child
 must request admission closure before sealing its guidance inbox. The same owner
@@ -4836,19 +4841,19 @@ JSONL and WebSocket in #36 bind App Server, including its standalone process ent
 point. Neither binding owns domain semantics. The existing `src/protocol` boundary remains the compiled
 `RuntimeManifest` protocol; it is not a frontend protocol.
 
-The current internal envelope is Runtime Client v96. Full Model catalog views
+The current internal envelope is Runtime Client v97. Full Model catalog views
 carry optional Model-owned reasoning Profile order; selection ordinals and frozen
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v92 records first-submission intent
+source state; App Server v93 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v92, the only external product control protocol, and
+console speak App Server v93, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -7543,7 +7548,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v92 carries references to Workflow documents.
+App Server v93 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the

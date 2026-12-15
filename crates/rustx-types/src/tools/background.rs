@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::runtime::identity::{AgentId, ToolExecutionId, ToolId};
+use crate::runtime::identity::{AgentId, JobId, ToolExecutionId, ToolId};
 use crate::tools::types::{BashPresentation, ToolExecutionResult, ToolProgress};
 
 /// The public lifecycle of one background execution.
@@ -117,7 +117,8 @@ impl From<BackgroundLifecycle> for JobStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobSnapshot {
-    pub id: ToolExecutionId,
+    /// The handle accepted by `job_output` and `job_kill`.
+    pub id: JobId,
     pub owner_agent_id: AgentId,
     pub kind: String,
     pub label: String,
@@ -283,6 +284,7 @@ impl BackgroundLifecycle {
 /// ids.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BackgroundExecutionSnapshot {
+    pub job_id: JobId,
     /// Native Bash presentation, derived from the canonical invocation.
     pub bash: Option<Arc<BashPresentation>>,
     /// The detached runtime execution identity.
