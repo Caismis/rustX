@@ -134,9 +134,15 @@ export function CompactionInspection({ initial, checkpoint, cut, reader, accepte
   </section>;
 }
 
+interface PhysicalRequestRange {
+  readonly offset: string;
+  readonly items: readonly CompactionPhysicalRequest[];
+}
+
 interface PhysicalRequestState {
   identity: string;
   owner: string;
+  ranges?: readonly PhysicalRequestRange[];
   items?: CompactionPhysicalRequest[];
   next?: string | null;
   busy?: boolean;
@@ -169,7 +175,10 @@ function PhysicalRequests({ call, cut, reader, owner, onRetryDetail }: {
   const state = useReadSnapshot<PhysicalRequestState>((signal, publish, previous) => {
     const current = () => !signal.aborted && latest.current.identity === identity && latest.current.reader === reader && latest.current.requestOwner === requestOwner;
     const priorItems = previous?.owner === requestOwner ? previous.items : undefined;
-    publish({ identity, owner: requestOwner, busy: true, items: priorItems });
+    const sameIdentity = previous?.owner === requestOwner && previous.identity === identity;
+    const priorRanges = sameIdentity ? previous.ranges : undefined;
+    const priorNext = sameIdentity ? previous.next : undefined;
+    publish({ identity, owner: requestOwner, busy: true, ranges: priorRanges, items: priorItems, next: priorNext });
     void runWithCutRecovery(
       { cut, reader },
       current,
@@ -179,22 +188,28 @@ function PhysicalRequests({ call, cut, reader, owner, onRetryDetail }: {
       },
     ).then(({ result: requests }) => {
       if (!current()) return;
+      const nextRanges: PhysicalRequestRange[] = activePage.append && priorRanges
+        ? [...priorRanges.filter(range => range.offset !== activePage.offset), { offset: activePage.offset, items: requests.items }]
+        : [{ offset: activePage.offset, items: requests.items }];
       publish({
         identity,
         owner: requestOwner,
-        items: [...(activePage.append && previous?.identity === identity ? previous.items ?? [] : []), ...requests.items],
+        ranges: nextRanges,
+        items: nextRanges.flatMap(range => range.items),
         next: requests.next,
       });
     }).catch(error => {
       if (!current()) return;
       if (isReplacedScopeError(error)) {
-        publish({ identity, owner: requestOwner, items: priorItems });
+        publish({ identity, owner: requestOwner, ranges: priorRanges, items: priorItems, next: priorNext });
         return;
       }
       publish({
         identity,
         owner: requestOwner,
+        ranges: priorRanges,
         items: priorItems,
+        next: priorNext,
         failure: {
           message: rawTraceErrorDetail(error) ?? '',
           kind: classifyTraceError(error),
