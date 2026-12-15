@@ -3561,3 +3561,87 @@ async fn ordinary_workspace_file_with_log_syntax_stays_readable_and_writable() {
     drop(target);
     execution.settle().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegated_log_lookup_cancels_while_queued_and_releases_the_slot() {
+    use crate::local_runtime::session_runtime_manager::ChildExecutionRelay;
+    let (_dir, artifacts, tool_output, mut workspace) = fixture();
+    let execution = crate::session_execution_support::ExecutionFixture::new(workspace.root());
+    let (child, cleanup) = ChildExecutionRelay::reader_for_test(
+        &execution.scope,
+        workspace.root(),
+        artifacts.conversation_id(),
+    )
+    .await;
+    let endpoint = child.endpoint().unwrap();
+    workspace.bind_execution_scope(Some(child));
+    let path = workspace
+        .root()
+        .join("rx-aaaaaaaaaaaaaaaa/e-bbbbbbbbbbbbbbbb.output");
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "ordinary file\n").unwrap();
+    let environment = ToolEnvironment::new();
+    for (tool, name, arguments) in [
+        (
+            &super::super::read::ReadTool as &dyn ToolExecutor,
+            "read",
+            serde_json::json!({"path":path}),
+        ),
+        (
+            &super::super::grep::GrepTool,
+            "grep",
+            serde_json::json!({"path":path,"pattern":"ordinary"}),
+        ),
+    ] {
+        let run = |signal| {
+            let cancel = crate::runtime::ExecutionCancellation::detached(
+                signal,
+                CancellationReason::UserRequested,
+            );
+            let context = ToolExecutionContext::new(
+                artifacts.conversation_id(),
+                None,
+                cancel,
+                &workspace,
+                &NoopProgress,
+                &artifacts,
+                &tool_output,
+                &environment,
+            );
+            tool.start(
+                ToolInvocation {
+                    tool_id: ToolId::new(format!("tool-{name}")),
+                    tool_name: name.into(),
+                    arguments: arguments.clone(),
+                    ..invocation("")
+                },
+                context,
+            )
+            .completion
+        };
+        let writer = endpoint.writer_for_test().acquire_owned().await.unwrap();
+        let slots = endpoint.available_data_for_test();
+        let signal = CancellationSignal::new();
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            let (result, ()) = tokio::join!(run(signal.clone()), async {
+                while endpoint.available_data_for_test() == slots {
+                    tokio::task::yield_now().await;
+                }
+                signal.cancel();
+            });
+            result
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(result.status, ToolExecutionStatus::Cancelled { .. }),
+            "{result:?}"
+        );
+        assert_eq!(endpoint.available_data_for_test(), slots);
+        drop(writer);
+        let retry = run(CancellationSignal::new()).await;
+        assert_eq!(retry.status, ToolExecutionStatus::Success, "{retry:?}");
+    }
+    cleanup.after_child_reaped().await.unwrap();
+    execution.settle().await;
+}

@@ -160,15 +160,14 @@ async fn run_read(
     // writer wait under the absolute page deadline, and the blocking
     // exchange awaited to physical settlement even when cancellation
     // wins — a cancelled read never detaches the wire.
-    let bash = match scope
+    let bash = scope
         .resolve_bash_output(&target, &context.cancellation)
-        .await
-    {
-        Ok(value) => value,
-        Err(error) => return failed_result(read_failure(&target, format, &error)),
-    };
-    let managed = bash.is_some() || crate::tools::managed_import::locator_at(&target).is_some();
-    let page = if let Some(locator) = crate::tools::managed_import::locator_at(&target) {
+        .await;
+    let saved = crate::tools::managed_import::locator_at(&target);
+    let managed = matches!(bash, Ok(Some(_))) || saved.is_some();
+    let page = if let Err(error) = bash {
+        Err(error)
+    } else if let Some(locator) = saved {
         let Some(conversation) =
             rustx_execution_protocol::save::ConversationId::parse(context.conversation_id.as_str())
         else {
@@ -183,7 +182,7 @@ async fn run_read(
                 &context.cancellation,
             )
             .await
-    } else if let Some(operation) = bash {
+    } else if let Ok(Some(operation)) = bash {
         scope
             .read_bash_output(
                 operation,

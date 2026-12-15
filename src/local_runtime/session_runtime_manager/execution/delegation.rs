@@ -180,7 +180,7 @@ impl ChildExecutionRelay {
         Arc::get_mut(&mut relay.authority)
             .unwrap()
             .tools
-            .insert("read".into());
+            .extend(["read".to_owned(), "grep".to_owned()]);
         let (parent, child) = tokio::net::UnixStream::pair().unwrap();
         relay.transfer(&parent).await.unwrap();
         let child = relay
