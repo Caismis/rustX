@@ -2,7 +2,7 @@ import { useState, useSyncExternalStore } from 'react';
 import { useReadSnapshot } from '../../useReadSnapshot';
 import { domainItems, domainValue } from '../../../../../protocol/app-server/domain-observation';
 import { checkpointReadCutKey } from '../../../../../protocol/app-server/content-identity';
-import type { AgentInspection, ExecutionPermissionMode, RuntimeClientAgent } from '../../../../../protocol/app-server/v91';
+import type { AgentInspection, ExecutionPermissionMode, RuntimeClientAgent } from '../../../../../protocol/app-server/v92';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';

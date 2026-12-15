@@ -1,5 +1,5 @@
 import {traceRefreshed} from '../fixture';
-import type { Request } from '../../../protocol/app-server/v91';
+import type { Request } from '../../../protocol/app-server/v92';
 import { checkpoint, type Server } from '../fixture';
 import { nativeTraceFixture } from '../native-trace-fixture';
 import { requestDetail, traceRecord, traceTool } from '../trace-fixture';

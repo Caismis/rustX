@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { CheckpointPage, TraceArtifact, TraceContentBlock, TraceInspectionHead, TraceInspectionMessage, TraceToolDefinition, TraceToolResult, TraceToolSource, TraceText, UserSource } from '../../../../protocol/app-server/v91';
+import type { CheckpointPage, TraceArtifact, TraceContentBlock, TraceInspectionHead, TraceInspectionMessage, TraceToolDefinition, TraceToolResult, TraceToolSource, TraceText, UserSource } from '../../../../protocol/app-server/v92';
 import { PagedOriginal } from '../../client/content-text';
 import { traceFields } from '../../../../protocol/app-server/trace-identity';
 import { CollectionView, type CollectionPosition, readBinding, readRequestField, readTraceBlocks, readTraceMessages, readTraceSource, traceProgram } from '../../client/trace-content';

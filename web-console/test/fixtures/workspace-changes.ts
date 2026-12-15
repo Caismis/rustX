@@ -1,5 +1,5 @@
 import { checkpoint, traceRefreshed, type Server } from '../fixture';
-import type { ChangesSummary, RuntimeClientSnapshot } from '../../../protocol/app-server/v91';
+import type { ChangesSummary, RuntimeClientSnapshot } from '../../../protocol/app-server/v92';
 
 export function workspaceChangesFixture(server:Server,current:RuntimeClientSnapshot) {
   const completed=structuredClone(current);

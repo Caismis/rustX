@@ -1,4 +1,4 @@
-import type { AgentObservation, AgentObservationCursor, RuntimeClientCheckpoint, RuntimeClientSnapshot, RuntimeClientEvent, CheckpointReadCut } from './v91.ts';
+import type { AgentObservation, AgentObservationCursor, RuntimeClientCheckpoint, RuntimeClientSnapshot, RuntimeClientEvent, CheckpointReadCut } from './v92.ts';
 import { validateObservationCut } from './observation.ts';
 import { checkpointSnapshot, expandRuntimeEvent, foldRuntimeEvent, contentBindings, observationCheckpoint } from './projection.ts';
 

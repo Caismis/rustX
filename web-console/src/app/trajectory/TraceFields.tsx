@@ -1,6 +1,6 @@
 import { useRef, useCallback, useMemo } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { CheckpointReadCut, TraceFieldSource } from '../../../../protocol/app-server/v91';
+import type { CheckpointReadCut, TraceFieldSource } from '../../../../protocol/app-server/v92';
 import { traceFieldKey } from '../../../../protocol/app-server/trace-identity';
 import { PagedOriginal } from '../../client/content-text';
 import { readTraceValue } from '../../client/trace-content';

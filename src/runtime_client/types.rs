@@ -70,7 +70,8 @@ use crate::runtime::interaction::{InteractionRef, InteractionResponse};
 /// Version 92 removes the itemized historical projection detail read.
 /// Version 93 carries model retry recovery and Code Mode child observations.
 /// Version 95 exposes supervised Jobs, Goal activation and whole-list Todo replacements.
-pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 95;
+/// Version 96 carries Code Mode directory edits and reset provenance.
+pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 96;
 
 /// The external cursor of the Runtime Client observation stream.
 ///
@@ -1242,7 +1243,7 @@ mod tests {
     /// never implies anything about internal event types.
     #[test]
     fn protocol_version_is_independent_from_internal_event_types() {
-        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 95);
+        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 96);
         // Structural independence: no Runtime Client protocol type carries
         // a `schema_version` field, and serialized requests never embed it.
         let request = RuntimeClientRequest::Initialize {

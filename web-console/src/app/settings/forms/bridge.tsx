@@ -2,7 +2,7 @@ import { useTranslation } from '../../../locale/react';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useForm, type ReactFormExtendedApi } from '@tanstack/react-form';
 import { useSelector } from '@xstate/react';
-import type { SourceMutation } from '../../../../../protocol/app-server/v91';
+import type { SourceMutation } from '../../../../../protocol/app-server/v92';
 import { Button } from '@/components/ui/button';
 import { SettingsPageFooter } from '../../../presentation/settings/SettingsPageShell';
 import { SettingsNotice } from '../SettingsFeedback';

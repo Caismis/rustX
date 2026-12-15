@@ -4,7 +4,7 @@ import type { AppServerClient } from '../../client/app-server';
 import type { ClientView, SessionView } from '../../client/contracts';
 import { interactionKey } from '../../client/contracts';
 import { validateInteractionBody } from '../../../../protocol/app-server/interaction';
-import type { InteractionKind, RoutedInteraction, RuntimeClientInteractionHeader, RuntimeClientApprovalSummary } from '../../../../protocol/app-server/v91';
+import type { InteractionKind, RoutedInteraction, RuntimeClientInteractionHeader, RuntimeClientApprovalSummary } from '../../../../protocol/app-server/v92';
 import { CODE_MODE_TOOL_ID } from '../../../../protocol/app-server/code-mode';
 import { parseJson } from '../../presentation/primitives/json';
 import { json } from '../../bindings/projection';

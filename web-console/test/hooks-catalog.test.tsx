@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { MethodResult } from '../../protocol/app-server/v91';
+import type { MethodResult } from '../../protocol/app-server/v92';
 import { HooksPage } from '../src/app/resources/HooksPage';
 import { cfg3Client } from './cfg3-fixture';
 import { RpcFailure } from '../src/client/errors';

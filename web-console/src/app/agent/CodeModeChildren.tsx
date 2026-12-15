@@ -5,7 +5,7 @@ import { parseJson } from '../../presentation/primitives/json';
 import type { TraceFieldReader } from '../../client/trace';
 import type { CardTool } from '../../bindings/tools';
 import { ToolPresentation } from './ToolPresentation';
-import type { CodeModeChild, CodeModeObservation, RuntimeClientToolOccurrence, CheckpointPage } from '../../../../protocol/app-server/v91';
+import type { CodeModeChild, CodeModeObservation, RuntimeClientToolOccurrence, CheckpointPage } from '../../../../protocol/app-server/v92';
 import { useTranslation } from '../../locale/react';
 import { ToolCard, type ToolCardView } from '../../presentation/agent/ToolCard';
 import { CatalogIcon } from '../../presentation/catalog/CatalogIcon';
