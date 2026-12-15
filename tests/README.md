@@ -104,8 +104,8 @@ The compiled namespace, not the directory, is what a selector sees:
 module, so its App Server host, connection, loopback transport and residency
 contracts can reach the manager's `cfg(test)` probes and gates without
 making them `pub(crate)`. It is therefore **not** under `scripted_suites::`.
-The FAST core step skips it by its own prefix, and the App Server affected
-step selects it. Do not move it or widen the owner's
+The contracts shards execute it with the rest of the library outside
+`boundary_suites::`. Do not move it or widen the owner's
 visibility to make the directory match a selector.
 
 ## Why anything compiles into the crate's test build
@@ -337,21 +337,22 @@ cancellation assertions remain in force.
 
 ## Verification profiles
 
-Fast feedback for ordinary development; complete verification at deliberate
-integration checkpoints. CI runs one of two profiles, which differ in which
-suites run, never in what a suite asserts:
+CI selects a mergeable profile on open, reopen and each new PR head.
+A new head cancels the preceding PR run. Labels, authors and draft status
+have no effect.
 
-- **FAST** — every pull request push: the always-on checks plus the suites
-  of the surfaces the change touches.
-- **FULL** — every job, complete: `main`, the nightly schedule, manual
-  dispatch, and a pull request carrying the `full-verification` label, for
-  its current head and every later one.
+- **FAST** runs the relevant suites for allowlisted low-risk PRs.
+- **FULL** runs immediately for every other PR, pushes to `main`, nightly
+  runs and manual dispatch. Native STEP remains path-sensitive. Empty,
+  malformed or incomplete file lists (including the 3,000-file API limit)
+  select every active surface including STEP. API failures fail planning.
+  Installed macOS conformance is a separate manual option.
 
 The `plan` job (`.github/scripts/verification.py`) owns selection. It reads
 the pull request's changed files — each path with GitHub's change status and,
 for a rename or copy, its original path — and decides the profile, the risk, the
 affected surfaces (`rust`, `protocol`, `web`, `tui`, `dev`, `documentation`)
-and which jobs and affected steps run. Documentation is low risk but not
+and which jobs run. Documentation is low risk but not
 inert: the `contracts` target reads the top-level, `docs/`, Web and TUI
 Markdown, so in FAST such a change selects the `documentation-contracts`
 job, which runs that target alone (FULL runs it in `rust-contracts`). Every gated job runs only when the plan's
@@ -390,7 +391,7 @@ fixtures and helpers, CI, manifests and all Rust.
 Chromium and one Playwright worker per runner; they differ only in the
 selection the plan passes to `browser-prepare`:
 
-- **FULL** — every test Playwright discovers, in three shards. The coverage
+- **FULL** — every test Playwright discovers, in six shards. The coverage
   gate fails unless all of them ran exactly once.
 - **FAST** — one shard of the `@smoke` tests (startup and admission, the
   development launcher with the real Web carrier, App Server and Host,
@@ -414,39 +415,13 @@ and fails unless:
 
 - every job the plan selected succeeded and nothing unselected ran;
 - a high-risk change was verified by FULL;
-- the tested merge commit's parents are exactly the event's base and head,
-  and that head is still the pull request's head.
+- the tested head is current and the ordinary merge parents match the
+  event base and head. For stacked PRs the first parent must have the base
+  tree, the second parent must be the head, and the merge tree must equal
+  an independent Git merge of the event base and head.
 
 The run's summary names the pull request head, base and tested merge commit
 separately; the browser inventory records the merge commit it checked out.
-
-**Promotion.** Add the `full-verification` label when a high-risk change is
-a stable candidate: the `labeled` event runs FULL on the current head, and
-every later push runs FULL while the label stays. To return to FAST for
-further development, remove the label (removal starts no run); add it again
-for the next candidate. Until a high-risk head has a successful FULL run, its
-`Merge verification` fails with the reason.
-
-**FAST Rust.** `rust-fast` compiles the library test harness and the
-`process` target once, runs every unit and deterministic contract module
-except the in-crate boundary suites, the capacity suite and four heavy
-contract groups, and runs the real-process `process` target. Each heavy group
-also runs in FAST when the change touches its owner:
-
-| Group | FAST runs it when the change touches |
-| --- | --- |
-| `durable::sqlite::` | `src/durable/` |
-| `local_runtime::session_runtime_manager::tests::`, `local_runtime::session::` | `src/app_server/`, `src/local_runtime/`, `tests/scripted/app_server/`, `tests/support/` |
-| `runtime_client::response::` | `src/runtime_client/` |
-
-The in-crate boundary suites, the other external boundary targets
-and the `contracts`/`provider` targets run in FULL only. This is a
-deliberate scheduling tradeoff: before #479 every pull request push ran
-everything; now a high-risk change gets that complete verification once, on
-its promoted head, and its intermediate pushes get FAST feedback. A
-low-risk change merges on FAST, which selects the suites of its surfaces (a
-Web presentation change runs the Web client checks and the browser FAST
-selection with every screenshot-reference spec).
 
 **Capacity tests.** A test whose value comes from its scale — a thousand
 turns, thousands of requests, 2,048 tool calls, 4,097 releases, a thousand
@@ -455,7 +430,7 @@ name contains `::scale::`. FAST skips that suite and FULL runs all of it;
 the lane check requires the suite to be non-empty and completely executed
 in FULL. An ordinary regression test may use small boundary cases, but it
 never replaces a capacity test. When a change touches the logic a capacity
-test measures, run it locally (see Running) or promote the pull request.
+test measures, run it locally (see Running).
 
 ## How CI selects the classes
 
@@ -472,9 +447,9 @@ summarizes them and the lane check below verifies them against Cargo:
 | bin and example harnesses | unit (examples: workload checkers, lane checker) | rust-contracts | bins only |
 | `contracts`, `provider` targets | pure contracts / adapter translation | rust-contracts | no |
 | `durable`, `process`, `subagent`, `tools`, `conformance`, `cfg3_catalog`, `cfg3_managed_output` | boundary conformance | rust-boundaries | core and full (required) |
-| `rustx-execution-client:test bootstrap` | execution-boundary integration | rust-fast and rust-boundaries | full (required) |
-| `rustx-execution-client:test websocket` | execution-boundary WebSocket transport | rust-fast and rust-boundaries | full (required) |
-| `rustx-execution-client:bins` | execution-boundary unit | rust-fast and rust-contracts | full (required) |
+| `rustx-execution-client:test bootstrap` | execution-boundary integration | rust-boundaries | full (required) |
+| `rustx-execution-client:test websocket` | execution-boundary WebSocket transport | rust-boundaries | full (required) |
+| `rustx-execution-client:bins` | execution-boundary unit | rust-contracts-post | full (required) |
 | `test-support/fake-provider` pytest | emulator's own tests | rust-boundaries | no |
 
 - **quality** (ubuntu) — `cargo fmt --all -- --check`, both default-feature and
@@ -482,62 +457,20 @@ summarizes them and the lane check below verifies them against Cargo:
   strict `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked`,
   and the Python benchmark and native-test-preparation controller suites
   (`benchmarks/runtime`, `test-support`).
-- **rust-contracts** (ubuntu) — `python3 test-support/prepare_native_tests.py -- cargo test --all-features --locked --no-run --lib --bins --examples --test contracts --test provider`,
-  then
-  `cargo test --lib --bins --examples --all-features --locked -- --skip boundary_suites::`,
-  `cargo test --test contracts --test provider --all-features --locked`, and
-  explicit `cargo test --doc --workspace --all-features --locked` (executing
-  both positive API counterparts and `compile_fail` encapsulation proofs,
-  including doctests of the extracted `rustx-*` crates).
-  Preparation compiles the lane's targets once with `--all-features` (matching
-  the ordinary library unit that `--examples`, `--test contracts`, and `--test
-  provider` share) and physically stages the emitted package binaries beside
-  every emitted test harness executable so unit tests of `bash-supervisor`,
-  `interactive-supervisor`, and `workflow-renderer` use the same
-  executable-sibling contract as production without a duplicate default-feature
-  `cargo build --bins`. The binary targets define no unit test today, and
-  of the example harnesses only `check_test_lanes` (the lane checker's own
-  tests) does. Bins and
-  examples stay selected so Cargo's own target discovery picks up a future
-  test; the lane check allows their harnesses to be empty.
-- **rust-boundaries** (ubuntu) — the emulator's pytest suite,
-  `python3 test-support/prepare_native_tests.py -- cargo test --all-features --locked --no-run --lib --test durable --test process --test subagent --test tools --test conformance --test cfg3_catalog --test cfg3_managed_output`
-  (compiling and staging the real binaries beside the external and `--lib`
-  harnesses once with `--all-features`), then
-  `cargo test --all-features --locked --test durable --test process --test subagent
-  --test tools --test conformance --test cfg3_catalog --test
-  cfg3_managed_output`, then `cargo test --lib --all-features --locked -- boundary_suites::`.
-  Both test steps set `RUSTX_REQUIRE_PROVIDER_EMULATOR=1`.
-- **rust-platform-core** (macos; FAST) — the seven external boundary
-  targets, natively: compiled and staged first through
-  `test-support/prepare_native_tests.py`, then run with
-  `RUSTX_REQUIRE_PROVIDER_EMULATOR=1`. Real process start and termination,
-  signals, PTY, stdio and WebSocket transports, the native configuration
-  writer lock race (`cfg3_catalog`), SQLite and filesystem durability and
-  cleanup. It never compiles the library test harness, which was about half
-  of the macOS lane's compilation (721 s of about 1,450 s in run
-  39015122730).
-- **rust-platform-boundaries** (macos; FULL) — one job: the same external
-  targets compiled and staged first, then `--lib --bins --test durable` compiled
-  and staged (reusing the fresh ordinary library and binaries from the first
-  step without compiling a third library copy), then `cargo test --lib --bins --all-features
-  -- --skip local_runtime::session_runtime_manager::tests::`
-  (unit tests — including the boundary-owning bash/uv modules, whose
-  primitives differ across OSes — plus the in-crate boundary suites) and the
-  external targets, both with `RUSTX_REQUIRE_PROVIDER_EMULATOR=1`. Running
-  the lib half on a second runner in parallel was measured and rejected:
-  with cold caches it shortened FULL by about a minute for about 17 more
-  macOS runner-minutes, since that runner compiles the dependencies and the
-  ordinary library again. The `--no-run` compile steps separate native
-  compile timing from execution and execute nothing; both macOS jobs keep
-  `CARGO_BUILD_JOBS=2`. `contracts`/`provider` and the deterministic
-  contract majority are Linux-only: they carry no process or filesystem
-  semantics. Overlap with Linux is intentional: a macOS boundary test is
-  native proof, not a duplicate. A pull request push that touches Rust runs
-  macOS core; the macOS unit tests and in-crate boundary suites run on its
-  promoted FULL head, on `main` and nightly. A low-risk change
-  (presentation, documentation) runs no macOS Rust lane at all; that is the
-  deliberate tradeoff of the FAST profile.
+- **rust-contracts** and **rust-boundaries** (Ubuntu) each prepare a
+  library harness and their assigned targets, stage executable siblings,
+  and dispatch three shards. Contracts runs the library with
+  `--skip boundary_suites::`, bins, examples, contracts and provider.
+  Boundaries runs the complementary library filter, external integration
+  tests and the emulator suite. The boundary builder also runs the
+  execution-client bootstrap and WebSocket tests.
+- **rust-contracts-post** runs independently of the shard builders. It owns
+  workspace doctests, extracted member tests, and the staged supervisor and
+  client harnesses. See [Rust test shards](../test-support/rust-lanes/README.md)
+  for evidence and report ownership.
+- **rust-platform-core**, **rust-platform-boundaries** and **desktop-macos**
+  are suspended. Their declarations retain platform-specific selection.
+  Historical macOS timings describe the former policy.
 - **tui** — independent Node/pnpm lane. `pnpm test` includes the real-child
   integration suite, which drives the actual `rustx` binary (built by
   `cargo build --bins` in that lane, including the `interactive-supervisor`
@@ -560,7 +493,7 @@ summarizes them and the lane check below verifies them against Cargo:
   Playwright, and checksums of the Cargo and pnpm manifests and lockfiles —
   and a checksum and mode per file, and takes Playwright's own `--list`
   inventory of the suite. It assigns whole spec files to the selected shards
-  (three for FULL), heaviest first onto the lightest shard, by their measured seconds in
+  (six for FULL), heaviest first onto the lightest shard, by their measured seconds in
   `web-console/test/e2e/shard-weights.json` (a file without a measurement
   weighs its test count at the measured mean); Playwright's own `--shard`
   splits by test count, which put 1,298 s on one shard and 397 s on the other
@@ -568,13 +501,8 @@ summarizes them and the lane check below verifies them against Cargo:
   reports with `node scripts/browser-shards.ts weights <report.json>...`;
   each file's weight is its mean wall span (until the next test starts, so
   fixture time outside a test's reported duration counts) over the runs
-  given. The current weights use both complete shard reports from run
-  42743604185 (commit `277b889ac6b97f9e3801a645f78eb3052abbca0d`):
-  all 766 cases across 151 files, including its nine visual failures.
-  Runner speed varies, so several runs balance better than one.
-  FULL uses three shards within the unchanged 45-minute job budget: in run
-  42775024217, two shards left no safe headroom and shard 2 was cancelled at
-  the job deadline. FAST keeps its one- or two-shard selection.
+  given. Historical two- and three-shard measurements predate the current
+  six-shard FULL layout. FAST keeps its one- or two-shard selection.
   Weights only steer balance: coverage is verified independently of them. Node native addons are not shared: `pnpm install`
   rebuilds them from the lockfile in every job. `web-client` (launcher
   `typecheck`/`test`, Web `typecheck`, `pnpm exec vitest run` with the
@@ -656,14 +584,9 @@ execution-boundary member crates (`rustx-confined-fs`,
 `rustx-execution-client`); every member's targets are inventoried, member
 targets are displayed package-qualified (for example
 `rustx-execution-client:test bootstrap`) so identically named targets never
-conflate, and their `cargo test -p <pkg> ...` subprocesses scope Cargo to the
-owning package. Bare `--lib`/`--bins`/`--examples`/`--all-targets`/`--doc`
-steps expand over `workspace_default_members` — all members today — while a
-`-p`/`--package` flag restricts a step's named and kind selectors to that
-package. Each Rust test lane ends with
-`cargo run --profile test --all-features --locked --example check_test_lanes -- --job <job id>`, which reads the
-workflow's executing `cargo test` steps, acquires the validated libtest harness
-executable once per `(features, target)` via Cargo `--no-run --message-format=json`,
+conflate, and Cargo metadata defines the default members for bare selectors.
+The checker parses the executing workflow commands and shard specs.
+With `--receipt` it requires an exact match for each native target and
 asks that native binary directly through `--list --format terse [--ignored]`
 (and runs `cargo test --doc --locked ... -- --list` across all emitted rustdoc
 blocks for doctests) — so filters, `--skip`, features and `cfg` are
@@ -675,9 +598,8 @@ non-empty/absent/failed globals, and all other argument shapes still query
 Cargo or the native binary directly. Every test job declares its profiles
 (`env: VERIFICATION_PROFILE: fast`, `full` or `fast full` — not a `RUST*`
 name, which the Rust cache would hash into its key) and must be gated by
-exactly `if: fromJSON(needs.plan.outputs.run)['<its id>']`; a FAST step may
-also be gated by the plan's affected-component map, and nothing else may
-make a test step conditional. Each profile's coverage is its own. It fails
+exactly `if: fromJSON(needs.plan.outputs.run)['<its id>']`. Individual
+test steps must run unconditionally. The checker fails
 for:
 
 - a Cargo test target (lib, bin, example, integration test, bench, doc) selected by no
@@ -690,10 +612,8 @@ for:
 - a positive filter that matches nothing, only `#[ignore]`d tests, or only
   `--skip`ped tests, and a `--skip` that excludes nothing;
 - a suite in its `REQUIREMENTS` table that is missing or not fully executed
-  in its profile on its platform: FAST on Linux must always run
-  `scripted_suites::`, `runtime::conversation_runtime::` and the `process`
-  target (affected steps never satisfy this; the capacity suite is
-  excluded), FULL on Linux the whole `::scale::` suite, key Stage 3/4 modularized
+  in its profile on its platform. FAST retains the documentation contracts.
+  FULL requires the whole `::scale::` suite, key Stage 3/4 modularized
   suites, pure `contracts`/`provider`/`runtime_benchmark` targets, and explicit
   `doc` plus all 6 documented owner symbol suites;
 - a test job without a declared profile or the canonical plan gate, and a
@@ -916,10 +836,7 @@ feature suite.
 
 ## Running
 
-During implementation run the focused tests of what you change; at a
-checkpoint, run the affected modules; let CI's FAST run verify each push,
-and promote the final candidate to FULL instead of repeating the whole
-suite locally. CI verifies only committed, pushed heads — never local edits.
+Run the focused tests for your changes. CI verifies each pushed head.
 
 ```bash
 # Focused: one module, one target, one test.
@@ -927,19 +844,10 @@ cargo test --lib --all-features durable::sqlite::
 cargo test --all-features --test process app_server::
 (cd web-console && pnpm exec vitest run test/model-retry.test.tsx)
 
-# The FAST Rust lane (CI: rust-fast), without the affected heavy groups:
-python3 test-support/prepare_native_tests.py -- cargo test --all-features --locked --no-run --lib --test process
-RUSTX_REQUIRE_PROVIDER_EMULATOR=1 cargo test --lib --all-features --locked -- \
-  --skip boundary_suites:: --skip ::scale:: --skip durable::sqlite:: \
-  --skip local_runtime::session_runtime_manager::tests:: \
-  --skip local_runtime::session:: --skip runtime_client::response::
-RUSTX_REQUIRE_PROVIDER_EMULATOR=1 cargo test --all-features --locked --test process
-
 # The capacity suite (FULL), or one capacity test:
 cargo test --lib --all-features --locked ::scale::
 
-# FULL: the lanes below. Promote a pull request with the
-# `full-verification` label to run all of them in CI on its exact head.
+# FULL equivalents for local execution
 
 # Unit tests + in-crate deterministic contracts + doctests (CI: rust-contracts):
 python3 test-support/prepare_native_tests.py -- \

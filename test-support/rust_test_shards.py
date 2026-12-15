@@ -206,6 +206,9 @@ def run_shard(
                 match = TEST_LINE.match(line)
                 if match:
                     key = f"{harness_rel}::{match.group(1)}"
+                    if key in results:
+                        print(f"duplicate execution: {key}", file=sys.stderr)
+                        failed = True
                     results[key] = match.group(2)
                     if match.group(3) is not None:
                         durations[key] = float(match.group(3))
@@ -261,6 +264,8 @@ def verify(inventory: dict, runs_dir: Path) -> int:
     for report_path in shard_reports:
         report = json.loads(report_path.read_text())
         shard = str(report["shard"])
+        if shard not in expected_shards or shard in seen_shards:
+            failures.append(f"unexpected or duplicate report from shard {shard}")
         seen_shards.add(shard)
         for key, status in report["results"].items():
             if status == "ignored":
@@ -357,7 +362,8 @@ def pack(root: Path, target_dir: Path, cargo_json: Path, out: Path) -> int:
     (out / "harnesses.json").write_text(
         json.dumps(harness_index, indent=2, sort_keys=True)
     )
-    print(f"packed {len(staged)} distinct file(s), {len(harness_index)} harness(es)")
+    size = sum(path.stat().st_size for path in staged.values())
+    print(f"packed {size} bytes, {len(staged)} distinct file(s), {len(harness_index)} harness(es)")
     return 0
 
 

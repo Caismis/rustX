@@ -1,9 +1,11 @@
+import json
 import os
 import pathlib
 import re
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import verification as v
 
@@ -100,12 +102,8 @@ class Classification(unittest.TestCase):
         for path in ("README.md", "docs/a.md", "web-console/CHAT.md", "tui/README.md"):
             with self.subTest(path=path):
                 self.assertEqual(v.classify(modified(path)), {"risk": "low", "surfaces": ["documentation"], "reasons": []})
-                planned = v.plan("pull_request", [], modified(path))
+                planned = v.plan("pull_request", modified(path))
                 self.assertEqual({job for job, selected in planned["run"].items() if selected}, {"documentation-contracts"})
-        promoted = v.plan("pull_request", [v.PROMOTION_LABEL], modified("docs/a.md"))
-        self.assertFalse(promoted["run"]["documentation-contracts"])
-        self.assertTrue(promoted["run"]["rust-contracts"])
-
     def test_documentation_no_contract_reads_selects_no_suite(self):
         for path in ("tests/README.md", "LICENSE"):
             with self.subTest(path=path):
@@ -146,6 +144,28 @@ class Listing(unittest.TestCase):
             {"path": "tui/test/deliveries.test.ts", "status": "removed"},
         ])
 
+    def test_pagination_stops_at_the_api_limit(self):
+        self.original = v.github
+        pages = []
+
+        def page(path):
+            pages.append(path)
+            return [{"filename": f"docs/{len(pages)}-{i}.md", "status": "modified"} for i in range(100)]
+
+        v.github = page
+        self.assertEqual(v.changed_files(1), [])
+        self.assertEqual(len(pages), 30)
+
+    def test_api_errors_abort_planning(self):
+        self.original = v.github
+
+        def offline(path):
+            raise OSError(path)
+
+        v.github = offline
+        with self.assertRaises(OSError):
+            v.changed_files(1)
+
     def test_an_entry_without_a_path_makes_the_listing_unreadable(self):
         self.original = listed({1: [{"filename": "README.md", "status": "modified"}, {"status": "removed"}]})
         self.assertEqual(v.changed_files(1), [])
@@ -156,7 +176,7 @@ class ChangeStatus(unittest.TestCase):
     tests that still exist."""
 
     def planned(self, *changes):
-        return v.plan("pull_request", [], list(changes))
+        return v.plan("pull_request", list(changes))
 
     def test_editing_or_adding_a_leaf_browser_spec_stays_low_risk(self):
         for status in ("modified", "added"):
@@ -169,9 +189,8 @@ class ChangeStatus(unittest.TestCase):
         planned = self.planned({"path": "web-console/test/e2e/chat.spec.ts", "status": "removed"})
         self.assertEqual(planned["risk"], "high")
         self.assertIn("web-console/test/e2e/chat.spec.ts: test removed", planned["reasons"][0])
-        # FAST cannot name a spec that no longer exists, and cannot pass the gate.
         self.assertEqual(planned["browser"]["specs"], [])
-        self.assertIn("high-risk change verified only by FAST", v.gate(planned, passing(planned), "a", "a")[0])
+        self.assertEqual(planned["profile"], "full")
 
     def test_renaming_a_browser_spec_is_high_risk_and_keeps_both_names(self):
         planned = self.planned({"path": "web-console/test/e2e/talk.spec.ts", "status": "renamed",
@@ -181,7 +200,7 @@ class ChangeStatus(unittest.TestCase):
                                               "web-console/test/e2e/chat.spec.ts; removing or renaming a test can drop mandatory coverage"])
         self.assertEqual(v.paths_of([{"path": "a/x.spec.ts", "status": "renamed", "previous": "a/y.spec.ts"}]),
                          ["a/x.spec.ts", "a/y.spec.ts"])
-        self.assertEqual(planned["browser"]["specs"], ["talk.spec.ts"])
+        self.assertEqual(planned["browser"]["specs"], [])
 
     def test_renaming_a_test_into_or_out_of_the_allowlist_is_high_risk(self):
         for path, previous in (("web-console/test/support/chat.ts", "web-console/test/e2e/chat.spec.ts"),
@@ -199,7 +218,7 @@ class ChangeStatus(unittest.TestCase):
             with self.subTest(path=path):
                 planned = self.planned({"path": path, "status": "removed"})
                 self.assertEqual(planned["risk"], "high")
-                self.assertIn("high-risk change verified only by FAST", v.gate(planned, passing(planned), "a", "a")[0])
+                self.assertEqual(planned["profile"], "full")
 
     def test_removing_documentation_or_presentation_stays_low_risk(self):
         for path in ("docs/old.md", "web-console/src/presentation/agent/Old.tsx"):
@@ -219,137 +238,138 @@ class ChangeStatus(unittest.TestCase):
 
 
 class Planning(unittest.TestCase):
+    def test_event_ignores_labels_author_and_draft_and_checks_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            event = pathlib.Path(tmp) / "event"
+            output = pathlib.Path(tmp) / "output"
+            with patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request", GITHUB_EVENT_PATH=str(event),
+                            GITHUB_OUTPUT=str(output)), patch.object(v, "github", return_value=[
+                                {"filename": "README.md", "status": "modified"}]), patch("builtins.print"):
+                for count, expected in ((1, "fast"), (2, "full")):
+                    event.write_text(json.dumps({"pull_request": {"number": 1, "head": {"sha": "abc"},
+                        "labels": [{"name": "full-verification"}], "draft": True, "changed_files": count}}))
+                    output.write_text("")
+                    v.main("plan")
+                    plan = json.loads(output.read_text().splitlines()[0].split("=", 1)[1])
+                    self.assertEqual(plan["profile"], expected)
+
     def test_main_schedule_and_dispatch_run_full(self):
         for event in ("push", "schedule", "workflow_dispatch"):
             with self.subTest(event=event):
-                planned = v.plan(event, [], [])
+                planned = v.plan(event, [])
                 self.assertEqual(planned["profile"], "full")
                 self.assertTrue(all(planned["run"][job] for job in v.FULL_JOBS))
-                self.assertFalse(planned["run"]["rust-fast"])
                 # macOS lanes are suspended: never selected in any profile.
                 self.assertFalse(planned["run"]["rust-platform-boundaries"])
                 self.assertFalse(planned["run"]["rust-platform-core"])
 
-    def test_a_pull_request_runs_fast_until_promoted(self):
-        self.assertEqual(v.plan("pull_request", [], modified("src/lib.rs"))["profile"], "fast")
-        self.assertEqual(v.plan("pull_request", ["bug", v.PROMOTION_LABEL], modified("src/lib.rs"))["profile"], "full")
+    def test_risk_alone_selects_the_profile(self):
+        for path in ("src/lib.rs", "Cargo.lock", ".github/workflows/ci.yml", "protocol/foo", "unknown"):
+            self.assertEqual(v.plan("pull_request", modified("README.md", path))["profile"], "full")
+        for path in ("tui/test/foo.test.ts", "web-console/test/foo.test.ts", "web-console/src/foo.css",
+                     "web-console/src/locale/dictionaries/en.ts"):
+            for status in ("modified", "added"):
+                planned = v.plan("pull_request", [{"path": path, "status": status}])
+                self.assertEqual(planned["profile"], "fast")
+                self.assertTrue(planned["run"]["tui" if path.startswith("tui") else "web-client"])
+
+    def test_incomplete_metadata_runs_everything(self):
+        for changes in ([], [None], [{}], [{"path": "", "status": "added"}],
+                        [{"path": "README.md", "status": "copied", "previous": 3}],
+                        [{"path": "README.md", "status": "unknown"}]):
+            self.assertEqual(v.plan("pull_request", changes)["run"], v.plan("push", [])["run"])
+        copied = {"path": "README.md", "status": "copied", "previous": "web-console/package.json"}
+        self.assertTrue(v.plan("pull_request", [copied])["run"]["native-step"])
 
     def test_fast_selects_the_affected_surfaces_only(self):
-        run = v.plan("pull_request", [], modified("web-console/src/presentation/a.tsx"))["run"]
+        run = v.plan("pull_request", modified("web-console/src/presentation/a.tsx"))["run"]
         self.assertEqual({job for job, selected in run.items() if selected},
                          {"browser-prepare", "web-client", "browser-shard", "browser-report"})
-        self.assertEqual(v.plan("pull_request", [], modified("web-console/src/presentation/a.tsx"))["risk"], "low")
-        run = v.plan("pull_request", [], modified("src/lib.rs"))["run"]
-        self.assertTrue(run["rust-fast"] and run["web-client"])
+        self.assertEqual(v.plan("pull_request", modified("web-console/src/presentation/a.tsx"))["risk"], "low")
+        run = v.plan("pull_request", modified("src/lib.rs"))["run"]
+        self.assertTrue(run["rust-contracts"] and run["web-client"])
         self.assertFalse(run["rust-platform-core"])
-        self.assertFalse(run["rust-contracts"] or run["rust-platform-boundaries"])
+        self.assertFalse(run["rust-platform-boundaries"])
         self.assertFalse(run["desktop-macos"])
         # Execution-boundary member crates are rust surface too.
         self.assertEqual(v.classify(modified("crates/confined-fs/src/lib.rs"))["surfaces"], ["rust"])
-        run = v.plan("pull_request", [], modified("crates/execution-client/src/main.rs"))["run"]
-        self.assertTrue(run["rust-fast"])
+        run = v.plan("pull_request", modified("crates/execution-client/src/main.rs"))["run"]
+        self.assertTrue(run["rust-contracts"])
         for path in ("crates/process-supervisor/src/interactive_supervisor.rs", "crates/process-supervisor/src/supervised_unit.rs"):
             with self.subTest(path=path):
                 # Suspended: no change selects the macOS jobs for now.
-                self.assertFalse(v.plan("pull_request", [], modified(path))["run"]["desktop-macos"])
-        run = v.plan("pull_request", [], modified("README.md"))["run"]
+                self.assertFalse(v.plan("pull_request", modified(path))["run"]["desktop-macos"])
+        run = v.plan("pull_request", modified("README.md"))["run"]
         self.assertEqual({job for job, selected in run.items() if selected}, {"documentation-contracts"})
-        run = v.plan("pull_request", [], modified("tests/README.md"))["run"]
+        run = v.plan("pull_request", modified("tests/README.md"))["run"]
         self.assertFalse(any(run.values()))
 
 
-class AffectedSteps(unittest.TestCase):
+class NativeStep(unittest.TestCase):
     def test_native_step_coverage_is_required_on_changes_to_its_boundaries(self):
-        for labels in ([], [v.PROMOTION_LABEL]):
-            with self.subTest(labels=labels):
-                for path in ("web-console/host/step-native/main.cpp", "web-console/host/workspace-preview.ts",
-                             "web-console/host/workbench.ts", "web-console/host/workspace-fs/binding.gyp",
-                             "web-console/host/workspace-fs/workspace_fs.c",
-                             "web-console/src/app/components/documents/geometry/viewport.ts",
-                             "web-console/test/e2e/native-step.spec.ts", ".github/workflows/ci.yml",
-                             "web-console/package.json", "web-console/pnpm-lock.yaml", "tui/pnpm-lock.yaml",
-                             "web-console/scripts/browser-artifact.ts", "web-console/test/workbench.vite.config.ts"):
-                    run = v.plan("pull_request", labels, modified(path))["run"]
-                    self.assertTrue(run["native-step"] and run["browser-prepare"], path)
-                self.assertFalse(v.plan("pull_request", labels, modified("web-console/src/presentation/a.tsx"))["run"]["native-step"])
-
-    def test_fast_runs_a_heavy_contract_group_only_when_its_component_changed(self):
-        steps = v.plan("pull_request", [], modified("src/durable/sqlite.rs", "README.md"))["steps"]
-        self.assertEqual(steps, {"rust-fast:app-server": False,
-                                 "rust-fast:runtime-client": False})
-        steps = v.plan("pull_request", [], modified("tests/support/app_server_driver.rs"))["steps"]
-        self.assertTrue(steps["rust-fast:app-server"])
-
-    def test_full_has_no_conditional_steps_and_an_unreadable_diff_runs_them_all(self):
-        self.assertFalse(any(v.plan("push", [], [])["steps"].values()))
-        self.assertTrue(all(v.plan("pull_request", [], [])["steps"].values()))
-
-    def test_every_workflow_step_condition_names_a_planned_step(self):
-        text = WORKFLOW.read_text(encoding="utf-8")
-        used = set(re.findall(r"fromJSON\(needs\.plan\.outputs\.steps\)\['([^']+)'\]", text))
-        self.assertEqual(used, set(v.COMPONENTS))
+        for path in ("web-console/host/step-native/main.cpp", "web-console/host/workspace-preview.ts",
+                     "web-console/host/workbench.ts", "web-console/host/workspace-fs/binding.gyp",
+                     "web-console/host/workspace-fs/workspace_fs.c",
+                     "web-console/src/app/components/documents/geometry/viewport.ts",
+                     "web-console/test/e2e/native-step.spec.ts", ".github/workflows/ci.yml",
+                     "web-console/package.json", "web-console/pnpm-lock.yaml", "tui/pnpm-lock.yaml",
+                     "web-console/scripts/browser-artifact.ts", "web-console/test/workbench.vite.config.ts"):
+            run = v.plan("pull_request", modified(path))["run"]
+            self.assertTrue(run["native-step"] and run["browser-prepare"], path)
+        self.assertFalse(v.plan("pull_request", modified("web-console/src/presentation/a.tsx"))["run"]["native-step"])
 
 
 class BrowserSelection(unittest.TestCase):
     def test_full_runs_the_complete_inventory_in_six_shards(self):
-        self.assertEqual(v.plan("push", [], [])["browser"],
+        self.assertEqual(v.plan("push", [])["browser"],
                          {"selection": "full", "shards": [1, 2, 3, 4, 5, 6], "specs": [], "presentation": False})
 
     def test_fast_is_one_shard_of_smoke_and_changed_specs(self):
-        browser = v.plan("pull_request", [], modified("web-console/test/e2e/chat.spec.ts", "README.md"))["browser"]
+        browser = v.plan("pull_request", modified("web-console/test/e2e/chat.spec.ts", "README.md"))["browser"]
         self.assertEqual(browser, {"selection": "fast", "shards": [1], "specs": ["chat.spec.ts"], "presentation": False})
 
     def test_a_changed_screenshot_reference_selects_its_spec(self):
-        browser = v.plan("pull_request", [], modified("web-console/test/e2e/agent.spec.ts-snapshots/a.png"))["browser"]
+        browser = v.plan("pull_request", modified("web-console/test/e2e/agent.spec.ts-snapshots/a.png"))["browser"]
         self.assertEqual(browser["specs"], ["agent.spec.ts"])
 
     def test_a_low_risk_presentation_change_runs_the_browser_and_its_screenshot_specs(self):
-        planned = v.plan("pull_request", [], modified("web-console/src/presentation/agent/Message.tsx"))
+        planned = v.plan("pull_request", modified("web-console/src/presentation/agent/Message.tsx"))
         self.assertEqual(planned["risk"], "low")
         self.assertTrue(planned["run"]["browser-shard"] and planned["run"]["browser-report"])
         self.assertTrue(planned["browser"]["presentation"])
         self.assertEqual(planned["browser"]["shards"], [1, 2])
 
-    def test_a_high_risk_web_change_runs_smoke_and_changed_specs_on_one_shard(self):
-        browser = v.plan("pull_request", [], modified("web-console/src/connection/controller.ts"))["browser"]
-        self.assertEqual(browser, {"selection": "fast", "shards": [1], "specs": [], "presentation": False})
-
-    def test_an_unreadable_diff_runs_every_presentation_contract(self):
-        self.assertTrue(v.plan("pull_request", [], [])["browser"]["presentation"])
-
-    def test_a_rust_change_gets_browser_smoke_feedback(self):
-        planned = v.plan("pull_request", [], modified("src/lib.rs"))
-        self.assertTrue(planned["run"]["browser-shard"])
-        self.assertEqual(planned["browser"]["selection"], "fast")
+    def test_high_risk_and_unreadable_changes_run_the_full_inventory(self):
+        for changes in ([], modified("web-console/src/connection/controller.ts"), modified("src/lib.rs")):
+            self.assertEqual(v.plan("pull_request", changes)["browser"], v.plan("push", [])["browser"])
 
 
 class Gate(unittest.TestCase):
     def test_a_low_risk_fast_run_on_the_current_head_passes(self):
-        planned = v.plan("pull_request", [], modified("web-console/src/presentation/a.tsx"))
+        planned = v.plan("pull_request", modified("web-console/src/presentation/a.tsx"))
         self.assertEqual(v.gate(planned, passing(planned), "abc", "abc"), [])
 
     def test_a_high_risk_change_verified_only_by_fast_fails_closed(self):
-        planned = v.plan("pull_request", [], modified("src/runtime/agent_loop.rs"))
-        errors = v.gate(planned, passing(planned), "abc", "abc")
-        self.assertEqual(len(errors), 1)
-        self.assertIn("high-risk change verified only by FAST", errors[0])
-        self.assertIn("src/runtime/agent_loop.rs: high risk", errors[0])
-
-    def test_an_unknown_path_cannot_merge_on_fast(self):
-        planned = v.plan("pull_request", [], modified("web-console/src/presentation/a.tsx", "new-tool/config.toml"))
+        planned = v.plan("pull_request", modified("src/runtime/agent_loop.rs"))
+        planned.update(profile="fast", browser=v.browser_selection("fast", []), run=v.selected_jobs("fast", planned["surfaces"], False))
         self.assertIn("high-risk change verified only by FAST", v.gate(planned, passing(planned), "abc", "abc")[0])
 
-    def test_a_promoted_high_risk_change_passes_with_every_full_job(self):
-        planned = v.plan("pull_request", [v.PROMOTION_LABEL], modified("src/lib.rs"))
+    def test_missing_or_invalid_plan_fails(self):
+        planned = v.plan("push", [])
+        for invalid in (None, {}, dict(planned, run={}), dict(planned, profile="invalid")):
+            self.assertEqual(v.gate(invalid, {}, None, None), ["missing or invalid verification plan"])
+
+    def test_a_high_risk_change_passes_with_every_full_job(self):
+        planned = v.plan("pull_request", modified("src/lib.rs"))
         self.assertEqual(v.gate(planned, passing(planned), "abc", "abc"), [])
 
     def test_full_success_for_a_previous_head_does_not_verify_the_current_one(self):
-        planned = v.plan("pull_request", [v.PROMOTION_LABEL], modified("src/lib.rs"))
+        planned = v.plan("pull_request", modified("src/lib.rs"))
         self.assertEqual(v.gate(planned, passing(planned), "old", "new"),
                          ["this run verified old, but the pull request head is now new: superseded"])
 
     def test_a_tested_merge_commit_must_join_the_event_base_and_head(self):
-        planned = v.plan("pull_request", [], modified("web-console/src/presentation/a.tsx"))
+        planned = v.plan("pull_request", modified("web-console/src/presentation/a.tsx"))
         good = {"merge": "m", "parents": ["base", "abc"], "base": "base"}
         self.assertEqual(v.gate(planned, passing(planned), "abc", "abc", good), [])
         stale = {"merge": "m", "parents": ["base", "older"], "base": "base"}
@@ -357,7 +377,7 @@ class Gate(unittest.TestCase):
                          ["the tested merge commit m joins ['base', 'older'], not base base and head abc"])
 
     def test_a_github_stacked_merge_commit_requires_base_tree_not_mere_ancestry(self):
-        planned = v.plan("pull_request", [], modified("web-console/src/presentation/a.tsx"))
+        planned = v.plan("pull_request", modified("web-console/src/presentation/a.tsx"))
         stacked = {"merge": "m", "parents": ["stack-merge", "abc"], "base": "base"}
         # Intermediate stack merge with the same tree as the declared base, and
         # a merge tree that matches the independent base+head integration.
@@ -395,19 +415,16 @@ class Gate(unittest.TestCase):
         )
 
     def test_a_superseded_fast_run_is_not_current_verification(self):
-        planned = v.plan("pull_request", [], modified("web-console/src/presentation/a.tsx"))
+        planned = v.plan("pull_request", modified("web-console/src/presentation/a.tsx"))
         self.assertIn("superseded", v.gate(planned, passing(planned), "old", "new")[0])
 
     def test_an_extracted_crate_change_selects_the_rust_surface(self):
-        # crates/** feeds the `rust` surface: rust-fast runs every member's
-        # lib tests unconditionally, so a rustx-durable change needs no
-        # component gate to keep its SQLite store contracts exercised.
-        planned = v.plan("pull_request", [], modified("crates/rustx-durable/src/lib.rs"))
+        planned = v.plan("pull_request", modified("crates/rustx-durable/src/lib.rs"))
         self.assertIn("rust", planned["surfaces"])
-        self.assertTrue(planned["run"]["rust-fast"])
+        self.assertTrue(planned["run"]["rust-contracts"])
 
     def test_full_without_a_selected_lane_fails(self):
-        planned = v.plan("push", [], [])
+        planned = v.plan("push", [])
         for job in ("rust-contracts",):
             for result in ("skipped", "cancelled", "failure", None):
                 with self.subTest(job=job, result=result):
@@ -420,13 +437,13 @@ class Gate(unittest.TestCase):
                                      [f"{job}: selected for FULL but {result or 'missing'}"])
 
     def test_a_suspended_macos_lane_running_anyway_fails(self):
-        planned = v.plan("pull_request", [v.PROMOTION_LABEL], modified("src/runtime/process_runner.rs"))
+        planned = v.plan("pull_request", modified("src/runtime/process_runner.rs"))
         results = {**passing(planned), "rust-platform-core": "success"}
         self.assertEqual(v.gate(planned, results, "abc", "abc"),
                          ["rust-platform-core: not selected for FULL but success"])
 
     def test_a_job_that_ran_without_being_selected_fails(self):
-        planned = v.plan("pull_request", [], modified("web-console/src/presentation/a.tsx"))
+        planned = v.plan("pull_request", modified("web-console/src/presentation/a.tsx"))
         results = {**passing(planned), "rust-contracts": "success"}
         self.assertEqual(v.gate(planned, results, "abc", "abc"),
                          ["rust-contracts: not selected for FAST but success"])
@@ -445,7 +462,7 @@ class Workflow(unittest.TestCase):
 
     def test_every_selected_job_exists_and_is_gated_by_its_own_plan_entry(self):
         jobs = self.jobs()
-        planned = v.plan("push", [], [])
+        planned = v.plan("push", [])
         for job in planned["run"]:
             with self.subTest(job=job):
                 self.assertIn(job, jobs)
@@ -456,7 +473,7 @@ class Workflow(unittest.TestCase):
 
     def test_jobs_outside_the_plan_have_explicit_verification_ownership(self):
         jobs = self.jobs()
-        planned = v.plan("push", [], [])
+        planned = v.plan("push", [])
         self.assertEqual(
             set(jobs) - set(planned["run"]),
             {"plan", "notifications", "verification", "installed-macos"},
@@ -470,9 +487,28 @@ class Workflow(unittest.TestCase):
             self.assertIn(job, gate, f"the gate must need {job}")
         self.assertIn("if: always()", gate)
 
+    def test_full_linux_discovery_covers_every_executing_job_with_local_receipts(self):
+        jobs = self.jobs()
+        executing = set()
+        checked = set()
+        for job, body in jobs.items():
+            if "VERIFICATION_PROFILE: full" not in body or "runs-on: ubuntu-" not in body:
+                continue
+            if any("rust_test_shards.py run" in line or ("cargo test " in line and "--no-run" not in line)
+                   for line in body.splitlines() if not line.strip().startswith("#")):
+                executing.add(job)
+            for command in re.findall(r"run: cargo run .* --example check_test_lanes -- (.*)", body):
+                checked.update(re.findall(r"--job ([\w-]+)", command))
+                receipts = re.findall(r'--receipt "\$RUNNER_TEMP/([^"]+)"', command)
+                self.assertTrue(receipts, job)
+                for receipt in receipts:
+                    self.assertIn("RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/" + receipt, body)
+        self.assertEqual(checked, executing)
+
     def test_rust_profiles_match_the_lane_check_declarations(self):
         jobs = self.jobs()
-        self.assertIn("VERIFICATION_PROFILE: fast\n", jobs["rust-fast"])
+        self.assertNotIn("rust-fast", jobs)
+        self.assertIn("types: [opened, synchronize, reopened]", WORKFLOW.read_text())
         self.assertIn("VERIFICATION_PROFILE: fast\n", jobs["rust-platform-core"])
         for job in ("rust-contracts", "rust-boundaries", "rust-platform-boundaries"):
             self.assertIn("VERIFICATION_PROFILE: full", jobs[job])
@@ -507,7 +543,7 @@ class StackedMergeGit(unittest.TestCase):
         return self.git(repo, "rev-parse", "HEAD").stdout.strip()
 
     def test_tree_equivalent_stack_merge_is_accepted_and_foreign_content_is_rejected(self):
-        planned = v.plan("pull_request", [], modified("README.md"))
+        planned = v.plan("pull_request", modified("README.md"))
         with tempfile.TemporaryDirectory() as repo:
             self.git(repo, "init", "-b", "main")
             (pathlib.Path(repo) / "README.md").write_text("base\n", encoding="utf-8")
