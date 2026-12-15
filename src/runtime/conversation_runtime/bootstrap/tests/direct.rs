@@ -268,7 +268,6 @@ async fn direct_schema_replacement_rejects_old_arguments_without_exposing_pendin
 
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires rustx-code-mode-worker next to the test executable"]
 async fn actual_discovery_preserves_adapter_prefix_and_only_named_search_connects() {
     use crate::capabilities::selection::{
         SourceExposure, SourcePolicyDocument, SourceToolSelection,

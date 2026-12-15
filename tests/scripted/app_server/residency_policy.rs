@@ -422,7 +422,7 @@ async fn inactive_goal_can_idle_unload_and_policy_is_user_only() {
     let (f, clock) = policy(2, 2).await;
     std::fs::write(
         f.workspaces[0].join("rustx.toml"),
-        "[agent.tools.native]\ngoal = 'code_mode'\n",
+        "[agent.tools.native]\ngoal = 'direct'\n",
     )
     .unwrap();
     let id = f.id(0).await;
@@ -519,7 +519,7 @@ async fn goal_fixture() -> (
     let (f, clock) = policy(2, 2).await;
     std::fs::write(
         f.workspaces[0].join("rustx.toml"),
-        "[agent.tools.native]\ngoal = 'code_mode'\n",
+        "[agent.tools.native]\ngoal = 'direct'\n",
     )
     .unwrap();
     let a = f.load(0).await.unwrap().unwrap();
