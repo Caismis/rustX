@@ -7725,9 +7725,12 @@ leaves the physical outcome unknown. See the [execution-protocol ADR](execution-
   that binding for the lifetime of its selected Session. `fs/readFile`, `fs/getMetadata`, `fs/readDirectory`,
   `fs/writeFile`, `fs/createDirectory`, `fs/remove`, `fs/copy` and
   `fs/watch` require `sessionId` and route through the endpoint. A Session
-  without an admitted Client returns `ExecutionUnavailable`. The Client
-  retains native watcher descriptors. The Server retains UI subscriptions,
-  normalized change hints and connection-local publication fencing.
+  without an admitted Client returns `ExecutionUnavailable`. For UI `fs/watch`,
+  the Client retains descriptor-pinned native watchers under
+  `WatchRequest::{Register, Poll}` and `StopWatch`. The Server retains UI
+  subscriptions, normalized change hints, and connection-local publication
+  fencing. Bound workspace configuration watching uses the separate
+  event-driven `ConfigWatch` contract.
 - `rustx-execution-client` is a standalone binary performing physical
   workspace/environment I/O inside the workspace view it was launched under.
   It uses the protocol, transport, confined filesystem, document decoder,
@@ -7795,6 +7798,17 @@ leaves the physical outcome unknown. See the [execution-protocol ADR](execution-
   the local path
   through `rustx`'s delegating `PackageDirectory` wrapper, and no
   second Agent, in-process fallback, or speculative launcher exists.
+
+### Event-driven workspace configuration watching (Issue #673)
+
+Bound workspace configuration watching splits ownership across four layers so native watcher types never enter runtime contracts or the agent kernel.
+
+- **Execution Client (`ConfigWatcher`).** `Machine` owns one shared `ConfigWatcher` (`crates/execution-client/src/watch/config.rs`) backed by a single native `notify::RecommendedWatcher`. A zero-lock pre-filter inside the `notify` callback drops non-mutating events before acquiring registry locks, forwarding only `EventKind::Create`, `EventKind::Modify`, `EventKind::Remove`, `need_rescan`, and backend errors. Subscriptions match incoming paths against both requested and canonical spellings. When a requested configuration root does not exist yet, `ConfigWatcher` attaches to the nearest existing ancestor inside the workspace and promotes the watch component by component as missing directories appear. Eligible sessions on the same machine pair share native registrations through reference counts keyed by `(AuthorizationScope, actual_path)` and effective `RecursiveMode`, while distinct workspaces stay isolated.
+- **Execution Protocol (v17).** `crates/execution-protocol/src/watch.rs` and `crates/execution-protocol/src/lib.rs` carry bounded `ConfigWatchRequest::{Sync, Drain}` and `ConfigWatchReply::{Synced, Drained, Refused}` on the data lane, `ControlPoll.ready_watches` for context-scoped wakeups on the control lane, and `ControlRequest::CancelConfigWatch` paired with `ControlReply::ConfigWatchCancelled` for teardown cancellation.
+- **Execution Server (`rustx-execution-server`).** The Server handles transport dispatch, wire-bound validation (`MAX_CONFIG_WATCH_SPECS`, `MAX_CONFIG_WATCH_PATHS`, `MAX_CONFIG_WATCH_BYTES`, and `MAX_READY_CONFIG_WATCHES`), disconnect cleanup, and `ControlHandle` wakeup subscriptions (`ConfigWatchWakeGuard`) without blocking the control lane.
+- **`SessionRuntimeManager` (`source_watch/bound.rs`).** The manager owns refresh policy, source-grouped coalescing keyed by `(pair_id, workspace)`, bounded burst debouncing (`40 ms` coalescing window), selective cache retention that preserves unrelated workspaces and managed-Python caches when non-Python families change, and teardown cancellation. When native coverage is complete, no periodic polling timer runs.
+
+UI `fs/watch` remains separate from bound configuration watching and keeps its descriptor-pinned `WatchRequest::{Register, Poll}` and `StopWatch` semantics.
 
 ### Lifecycle hook execution
 

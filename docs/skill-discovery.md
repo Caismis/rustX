@@ -201,8 +201,7 @@ hit revalidation, authoritative transfer/retain/publication and User catalog
 readiness. The budget starts before eager User capture and is not renewed by
 chunks, heartbeats, progress, retries or later packages. Workspace discovery's
 own shorter inquiry limit is also clipped to that cutoff before the combined
-catalog can return. Background workspace fingerprints neither consume nor
-extend this ready-time budget.
+catalog can return.
 
 Only the elected flight starts a physical worker. At the cutoff, the readiness
 caller reports `TimedOut` before stateful Client work or `WriteOutcomeUnknown`
@@ -217,8 +216,7 @@ remaining work. Same-instance recovery remains available. Acknowledged cache
 contention counts as ordinary waiting and can end with `TimedOut` or
 `Interrupted`.
 
-The real-Client cold/hit measurement is separate from background fingerprint
-and discovery-only benchmarks.
+The real-Client cold/hit measurement is separate from discovery-only benchmarks.
 
 Losing the data connection releases the synchronization lock and discards
 the unpublished stage and provisional pins. Completed catalog leases survive
@@ -236,18 +234,12 @@ the Linux paired proof remains a release requirement.
 
 ## Workspace change hints
 
-A bound Client starts one asynchronous fingerprint observation for its
-Workspace. Configuration watches share this sample and can schedule a fresh
-one after five seconds. A changed observation requests an exact resource
-rescan. The data lane and Session startup continue while the observation runs.
-
-Git workspaces use `git rev-parse --verify --quiet HEAD` and
-`git diff-index --quiet` for tracked index and worktree changes. The latter
-uses Git's stat information and produces a dirty bit. Both commands share
-a 750 ms deadline. Non-Git workspaces and repositories without a first
-commit use the root path and root modification time. The initial sample
-establishes the baseline. An unavailable sample preserves the last known one.
-Native watches continue to detect individual resource edits.
+Bound Client Workspaces use event-driven configuration watches over Execution
+Protocol v17 (`ConfigWatchRequest::{Sync, Drain}` and control-lane
+`ControlPoll.ready_watches` wakeups). Native filesystem mutations wake the
+`SessionRuntimeManager` observer and invalidate cached workspace configuration,
+while the existing discovery loader performs authoritative reads. When native
+coverage is complete, no periodic polling or Git fingerprint scan runs.
 
 ## Version and configuration semantics
 
@@ -267,15 +259,18 @@ parser and validation rules, hashing its definitions, candidates, effective
 provenance, invalid candidates and necessary diagnostics. They never treat the
 Skill collection as a generic recursive resource tree.
 
-Native notifications invalidate observations. The watcher registers collections,
-grouping directories and package directories non-recursively. Atomic instruction
-replacement, ignore-file edits and collection recreation are observed without
-walking package assets. Configuration capture compares the same discovered
-definitions on both sides of the capture fence for both collections. Changes
-to linked instruction files and linked collection directories are also observed.
-Every direct entry in a scanned collection or grouping directory participates
-in its admission budget, including hidden entries, so their creation/removal
-also invalidates source discovery. Hidden subtrees remain unobserved and package
+Native notifications invalidate observations. For local workspaces, the watcher
+registers collections, grouping directories, and package directories
+non-recursively. Bound Client workspaces sync their configuration watch specs
+over `ConfigWatchRequest::Sync`, and drained change batches invalidate cached
+state for the same discovery loader. Atomic instruction replacement,
+ignore-file edits, and collection recreation are observed without walking
+package assets. Configuration capture compares the same discovered definitions
+on both sides of the capture fence for both collections. Changes to linked
+instruction files and linked collection directories are also observed. Every
+direct entry in a scanned collection or grouping directory participates in its
+admission budget, including hidden entries, so their creation or removal also
+invalidates source discovery. Hidden subtrees remain unobserved and package
 assets remain outside configuration scanning.
 
 The definition version ignores body and asset edits. On a separate Client
