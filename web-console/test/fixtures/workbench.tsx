@@ -36,13 +36,13 @@ if (new URL(location.href).searchParams.has('file-links')) {
   const detail = requestDetail(1, { kind: 'assistant', request: null, messages: [{ role: 'assistant', message_id: 'files', source: 'runtime', blocks: [{ type: 'text', text }], truncated: false }] });
   const native = nativeTraceFixture(record, detail, checkpoint(server.snapshots.get('A')!).read_cut);
   server.snapshots.get('A')!.trace = { records: [record] };
-  server.handlers.set('session/traceDetail', () => ({ type: 'domain_page', page: native.page }));
-  server.handlers.set('conversation/checkpointPage', request => {
-    if (request.method !== 'conversation/checkpointPage') throw Error('Unexpected page request');
+  server.handlers.set('session/traceHistoryDetail', () => ({ type: 'session_trace_history_detail', conversation_id: native.page.read_cut.conversation_id, page: native.page }));
+  server.handlers.set('session/tracePage', request => {
+    if (request.method !== 'session/tracePage') throw Error('Unexpected page request');
     return { type: 'checkpoint_page', page: native.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
   });
-  server.handlers.set('conversation/contentRead', request => {
-    if (request.method !== 'conversation/contentRead') throw Error('Unexpected content request');
+  server.handlers.set('session/traceContentRead', request => {
+    if (request.method !== 'session/traceContentRead') throw Error('Unexpected content request');
     return { type: 'content_chunk', chunk: native.original.content(native.page.read_cut, request.params.content_ref, request.params.offset, () => true) };
   });
   server.snapshots.get('A')!.transcript = { entries: [{ cursor: '1', item: { type: 'message', message } }] };

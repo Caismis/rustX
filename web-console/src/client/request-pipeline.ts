@@ -1,6 +1,6 @@
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { ATTACHMENT_REQUEST_CAPACITY, hasResponseDeadline, requestEffect, requestLane } from '../../../protocol/app-server/method-policy';
-import { OutcomeUncertain, RequestAdmissionDeferred, RequestNotDispatched, RpcFailure } from './errors';
+import { ConnectionClosedError, OutcomeUncertain, RequestAdmissionDeferred, RequestNotDispatched, type RequestNotDispatchedReason, RpcFailure, TraceScopeReplacedError } from './errors';
 import { type ClientView, type OperationAdmission, type SessionView, type Socket, type Submission, type UncertainOperation } from './contracts';
 import type { MethodResult, Request, Request1, Response } from '../../../protocol/app-server/v92';
 
@@ -99,9 +99,9 @@ export class RequestPipeline {
   /** Correlation only. No call is ever retried. Every payload is a generated union. */
   async request<T extends MethodResult['type']>(operation: Request1, expected: T | readonly T[], acknowledged?: (result: Extract<MethodResult, { type: T }>) => void, dispatchCurrent?: (() => boolean) | OperationAdmission, observationSignal?: AbortSignal): Promise<Extract<MethodResult, { type: T }>> {
     const allowed: readonly MethodResult['type'][] = typeof expected === 'string' ? [expected] : expected;
-    if (!this.port.socket() || (!this.port.initialized() && operation.method !== 'initialize')) throw new RequestNotDispatched('Connect and initialize first.');
+    if (!this.port.socket() || (!this.port.initialized() && operation.method !== 'initialize')) throw new RequestNotDispatched('Connect and initialize first.', 'offline');
     if (['thread/resume', 'session/detach', 'session/switchNode', 'session/delete', 'session/recoverDeletion'].includes(operation.method)
-      && (typeof dispatchCurrent !== 'object' || !this.port.claimLifecycleAdmission(dispatchCurrent))) throw new RequestNotDispatched('Session lifecycle operations require actor admission.');
+      && (typeof dispatchCurrent !== 'object' || !this.port.claimLifecycleAdmission(dispatchCurrent))) throw new RequestNotDispatched('Session lifecycle operations require actor admission.', 'stale_scope');
     // The Session actor owns control admission. Retained targets authorize only
     // lifecycle settlement; live reads and new effects require the exact committed
     // attachment proof, captured once and checked again adjacent to socket send.
@@ -114,20 +114,20 @@ export class RequestPipeline {
       const current = () => (operation.method === 'turn/interrupt' || operation.method === 'context/compact' || operation.method === 'auxiliary/cancel'
         ? this.port.observes(id, admission)
         : this.port.controls(id, admission)) && sameTarget(admission?.target, target);
-      if (!current()) throw new RequestNotDispatched('Attachment control authority was revoked.');
+      if (!current()) throw new RequestNotDispatched('Attachment control authority was revoked.', 'stale_scope');
       authority = current;
     }
-    if ((operation.method.startsWith('artifact/') || operation.method === 'agent/artifactRead') && [...this.pending.values()].filter(item => (item.request.method.startsWith('artifact/') || item.request.method === 'agent/artifactRead')).length >= 2) throw new RequestNotDispatched('Artifact transfer capacity reached. Retry after current transfers finish.');
+    if ((operation.method.startsWith('artifact/') || operation.method === 'agent/artifactRead') && [...this.pending.values()].filter(item => (item.request.method.startsWith('artifact/') || item.request.method === 'agent/artifactRead')).length >= 2) throw new RequestNotDispatched('Artifact transfer capacity reached. Retry after current transfers finish.', 'capacity');
     const lane = requestLane(operation.method);
     if (lane === 'control' && operation.method !== 'session/detach' && !this.controlAvailable(operation.method)) {
-      throw new RequestNotDispatched('Client control capacity reached. Inspect current operations before issuing another.');
+      throw new RequestNotDispatched('Client control capacity reached. Inspect current operations before issuing another.', 'capacity');
     }
     if (lane === 'attachment' && [...this.pending.values()].filter(item => requestLane(item.request.method) === lane).length >= DOMAIN_CAPACITY[lane]) {
-      throw new RequestNotDispatched(`Client ${lane} capacity reached. Inspect current operations before issuing another.`);
+      throw new RequestNotDispatched(`Client ${lane} capacity reached. Inspect current operations before issuing another.`, 'capacity');
     }
     if (this.pending.size >= 64) throw new RequestAdmissionDeferred(this.admissionRevision);
     // Keep uncertain diagnostics finite without silently forgetting unresolved mutations.
-    if (mayCommit(operation) && this.port.state().uncertain.length + this.pending.size >= 64) throw new RequestNotDispatched('Uncertain-operation capacity reached. Inspect and acknowledge diagnostics first.');
+    if (mayCommit(operation) && this.port.state().uncertain.length + this.pending.size >= 64) throw new RequestNotDispatched('Uncertain-operation capacity reached. Inspect and acknowledge diagnostics first.', 'capacity');
     const generation = this.port.state().generation;
     const id = `${generation}:${++this.nextId}`;
     const request: Request = { jsonrpc: '2.0', id, ...operation };
@@ -155,7 +155,7 @@ export class RequestPipeline {
       this.pump();
     });
     const result = observationSignal ? await work.finally(() => observationSignal.removeEventListener('abort', abortObservation)) : await work;
-    if (!this.port.current(generation)) throw new Error('Obsolete connection response; inspect the current authoritative state.');
+    if (!this.port.current(generation)) throw new TraceScopeReplacedError('Obsolete connection response; inspect the current authoritative state.');
     if (!allowed.includes(result.type)) {
       this.port.lose(this.port.state().generation);
       throw new Error(`Incompatible response: expected ${allowed.join(' or ')}, received ${result.type}.`);
@@ -245,11 +245,11 @@ export class RequestPipeline {
       } else this.sendPending(pending);
     }
   }
-  private refuse(pending: Pending, cause: unknown = new Error('Authority changed before dispatch. No operation was sent.')) {
+  private refuse(pending: Pending, cause: unknown = new Error('Authority changed before dispatch. No operation was sent.'), reason: RequestNotDispatchedReason = 'stale_scope') {
     if (pending.sent || !this.pending.delete(String(pending.request.id))) return;
     this.capacityReleased();
     clearTimeout(pending.timer); pending.validation?.abort(); pending.validation = undefined;
-    pending.reject(new RequestNotDispatched(cause));
+    pending.reject(new RequestNotDispatched(cause, reason));
     if (pending.request.method === 'turn/start' || pending.request.method === 'turn/steer' || pending.request.method === 'inbound/queue') this.port.inboundChanged(pending.request.params.target.session_id);
   }
   private sendPending(pending: Pending) {
@@ -339,8 +339,8 @@ export class RequestPipeline {
         });
         pending.reject(new OutcomeUncertain());
       } else pending.reject(pending.sent
-        ? new Error('Disconnected before a response.')
-        : new RequestNotDispatched('Disconnected before a response. Unsent operations were discarded.'));
+        ? new ConnectionClosedError('Disconnected before a response.')
+        : new RequestNotDispatched('Disconnected before a response. Unsent operations were discarded.', 'offline'));
     }
     this.pending.clear();
     return uncertain;

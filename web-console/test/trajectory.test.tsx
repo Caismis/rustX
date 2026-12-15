@@ -667,7 +667,9 @@ it.each(['resolve', 'reject'] as const)('Tool facets distinguish pending histori
     expect(within(panel).queryByRole('status')).toBeNull();
     if (outcome === 'resolve') expect(within(panel).getByText({ Payload: 'No payload captured', Result: 'No result captured', Schema: 'Schema unavailable' }[facet])).toBeDefined();
     else {
-      expect(within(panel).getByRole('alert').textContent).toBe('Controlled historical read failure');
+      const alert = within(panel).getByRole('alert');
+      expect(alert.textContent).toContain('Event details are unavailable.');
+      expect(alert.querySelector('pre')?.textContent).toBe('Controlled historical read failure');
       noAbsence(panel);
     }
     expect(reads).toEqual(['trace:10']);
@@ -1179,11 +1181,15 @@ it('Tool facet read errors keep the facet identity across locales and render the
   expect(screen.getByRole('tab', { name: zh('trajectory:tab.result') }).getAttribute('aria-selected')).toBe('true');
   for (const facet of ['payload', 'result', 'schema'] as const) {
     fireEvent.click(screen.getByRole('tab', { name: zh(`trajectory:tab.${facet}`) }));
-    expect(within(screen.getByRole('tabpanel')).getByRole('alert').textContent).toBe(error);
+    const alert = within(screen.getByRole('tabpanel')).getByRole('alert');
+    expect(alert.textContent).toContain(zh('trajectory:error.unavailable'));
+    expect(alert.querySelector('pre')?.textContent).toBe(error);
   }
   act(() => localeController.setLocale('en'));
   expect(screen.getByRole('tab', { name: 'Schema' }).getAttribute('aria-selected')).toBe('true');
-  expect(within(screen.getByRole('tabpanel')).getByRole('alert').textContent).toBe(error);
+  const enAlert = within(screen.getByRole('tabpanel')).getByRole('alert');
+  expect(enAlert.textContent).toContain('Event details are unavailable.');
+  expect(enAlert.querySelector('pre')?.textContent).toBe(error);
   expect(reads).toEqual(['trace:10']);
 });
 
@@ -1821,7 +1827,9 @@ it('compaction summary exposes loading and read errors before detail arrives', (
   expect(screen.getByText('Loading details…')).not.toBeNull();
   const failed = { ...cache, details: { [record.id]: { epoch: cache.epoch, error: 'Summary read failed' } } };
   view.rerender(<Trajectory cache={failed} loadEarlier={noop} onSelect={noop} onLoadDetail={noop} />);
-  expect(screen.getByRole('alert').textContent).toBe('Summary read failed');
+  const alert = screen.getByRole('alert');
+  expect(alert.textContent).toContain('Event details are unavailable.');
+  expect(alert.querySelector('pre')?.textContent).toBe('Summary read failed');
 });
 
 it.each(['incomplete', 'running', 'completed', 'failed', 'cancelled'] as const)('compaction Inspector preserves the native %s state', state => {

@@ -557,27 +557,25 @@ fn durable_host(
     super::host::RuntimeClientHost::new_durable(std::sync::Arc::new(store), None).map_err(failed)
 }
 
-fn historical_cut(cut: &crate::observation::cut::CheckpointReadCut) -> bool {
-    cut.revision == 0
-        && cut.canonical_foreground.is_none()
-        && cut.domain_revisions.is_empty()
-        && cut.collection_cuts.is_empty()
+pub(super) fn is_immutable_trace_domain(domain: &str) -> bool {
+    domain == "trace.records"
+        || super::trace_observation::selection(domain).is_some()
+        || super::trace_observation::compaction_selection(domain).is_some()
+        || super::trace_observation::messages_selection(domain).is_some()
+        || super::trace_observation::workflow_selection(domain).is_some()
+        || super::trace_observation::canonical_selection(domain)
+        || super::trace_observation::context_selection(domain).is_some()
+        || super::history_observation::code_mode_selection(domain).is_some()
+        || super::journal_observation::selection(domain).is_some()
+        || crate::runtime_client::delivery::selection(domain).is_some()
+        || super::occupancy::selection(domain).is_some()
+        || super::attempt_identity::selection(domain).is_some()
 }
 
 // Historical inspection owns an immutable cut authenticated by the Registry
 // activation, independently of the live Host's publication/cache cut.
 fn historical_selection(cut: &crate::observation::cut::CheckpointReadCut, domain: &str) -> bool {
-    historical_cut(cut)
-        && (domain == "trace.records"
-            || super::trace_observation::selection(domain).is_some()
-            || super::trace_observation::messages_selection(domain).is_some()
-            || super::trace_observation::workflow_selection(domain).is_some()
-            || super::trace_observation::canonical_selection(domain)
-            || super::trace_observation::context_selection(domain).is_some()
-            || super::journal_observation::selection(domain).is_some()
-            || crate::runtime_client::delivery::selection(domain).is_some()
-            || super::occupancy::selection(domain).is_some()
-            || super::attempt_identity::selection(domain).is_some())
+    cut.source_cut.is_some() && is_immutable_trace_domain(domain)
 }
 
 fn cold_agent_value_read(
@@ -640,7 +638,7 @@ fn bind_cold_agent_trace(
     super::trace::ensure_page_bound(page).map_err(RuntimeClientError::observation_store_error)
 }
 
-async fn physical_read<T: Send + 'static>(
+pub(super) async fn physical_read<T: Send + 'static>(
     permit: tokio::sync::OwnedSemaphorePermit,
     read: impl FnOnce() -> Result<T, RuntimeClientError> + Send + 'static,
 ) -> Result<T, RuntimeClientError> {
@@ -1191,7 +1189,9 @@ impl ClientInner {
         .map_err(failed)?
     }
 
-    fn reserve_inspection(&self) -> Result<tokio::sync::OwnedSemaphorePermit, RuntimeClientError> {
+    pub(super) fn reserve_inspection(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, RuntimeClientError> {
         self.inspection_capacity
             .clone()
             .try_acquire_owned()
@@ -1246,23 +1246,10 @@ impl ClientInner {
             if reference.conversation_id != agent.child_conversation_id {
                 return Err(RuntimeClientError::ContentSourceUnavailable);
             }
-            // Canonical history is already durable, even while the Child runs.
-            // Its immutable reference is resolved by the same Registry store as
-            // historical pages, without borrowing the live publication source.
-            if matches!(
+            if !matches!(
                 reference.source,
-                crate::observation::content::ContentSource::CanonicalMessageBlock { .. }
-            ) || matches!(
-                agent.state,
-                crate::runtime::subagent::AgentState::Inactive
-                    | crate::runtime::subagent::AgentState::Unavailable
+                crate::observation::content::ContentSource::LivePublicationPrefix { .. }
             ) {
-                if matches!(
-                    reference.source,
-                    crate::observation::content::ContentSource::LivePublicationPrefix { .. }
-                ) {
-                    return Err(RuntimeClientError::ContentSourceUnavailable);
-                }
                 let registry = self.agent_registry()?.clone();
                 let activation = agent.activation_id.clone();
                 let reference = reference.clone();
@@ -1275,10 +1262,20 @@ impl ClientInner {
                         .map_err(RuntimeClientError::content_read_error)
                 })
                 .await?;
-                if self.child_view(id)?.activation_id != agent.activation_id {
+                let current = self.child_view(id)?;
+                if current.activation_id != agent.activation_id
+                    || current.child_conversation_id != agent.child_conversation_id
+                {
                     return Err(RuntimeClientError::ReadCutExpired);
                 }
                 return Ok(chunk);
+            }
+            if matches!(
+                agent.state,
+                crate::runtime::subagent::AgentState::Inactive
+                    | crate::runtime::subagent::AgentState::Unavailable
+            ) {
+                return Err(RuntimeClientError::ContentSourceUnavailable);
             }
             let path = self
                 .agent_registry()?
@@ -1501,8 +1498,8 @@ impl ClientInner {
                 });
             }
             let mut native_cut = cut.clone();
-            let historical = historical_cut(&native_cut);
-            if historical
+            let durable_trace = native_cut.source_cut.is_some();
+            if durable_trace
                 || matches!(
                     agent.state,
                     crate::runtime::subagent::AgentState::Inactive
@@ -1513,7 +1510,7 @@ impl ClientInner {
                 let registry = self.agent_registry()?.clone();
                 let activation = agent.activation_id.clone();
                 let node = physical_read(permit, move || {
-                    if historical {
+                    if durable_trace {
                         let store = registry
                             .transcript_store(&activation)
                             .map_err(|_| RuntimeClientError::ContentSourceUnavailable)?;

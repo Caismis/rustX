@@ -61,13 +61,13 @@ it('a held Snapshot cannot publish or reconcile after Release, and cleanup retai
 });
 it.each(['latest', 'earlier', 'detail'] as const)('held Trace %s cannot publish after Release', async kind => {
   const s = await setup(), before = view(s).trace!;
-  const method = kind === 'detail' ? 'session/traceDetail' : 'session/trace'; s.held.add(method);
+  const method = kind === 'detail' ? 'session/traceHistoryDetail' : 'session/trace'; s.held.add(method);
   const work = kind === 'detail' ? s.client.loadTraceDetail('A', 'trace:10') : kind === 'earlier' ? s.client.loadEarlierTrace('A')
     : (s.client as unknown as { traces: { refreshDomain(id: string): Promise<void> } }).traces.refreshDomain('A');
   const read = await s.waitFor(method, 1), closing = await revoke(s, 'release');
   s.handlers.set('session/trace', request => ({refreshed:traceRefreshed(request), type: 'trace', page: tracePage(request, [traceRecord(9)]) }));
   s.held.delete(method);
-  s.socket.success(read, kind === 'detail' ? traceReceipt(requestDetail(10)) : {refreshed:traceRefreshed(read), type: 'trace', page: { ...tracePage(read, [traceRecord(9)]), next_cursor: null } });
+  s.socket.success(read, kind === 'detail' ? { type: 'session_trace_history_detail', conversation_id: s.target('A').conversation_id, page: traceReceipt(requestDetail(10)).page } : {refreshed:traceRefreshed(read), type: 'trace', page: { ...tracePage(read, [traceRecord(9)]), next_cursor: null } });
   await work;
   expect(view(s).trace?.page).toEqual(before.page); expect(view(s).trace?.details['trace:10']).toBeUndefined(); expect(view(s).trace?.loading).not.toBe(true);
   expect(count(s, method)).toBe(1); expect(view(s).target).toEqual(s.target('A'));
@@ -175,7 +175,7 @@ it('failed detach retains only cleanup ownership, and old notifications cannot t
   await s.client.refresh('A'); await s.client.loadTraceDetail('A', 'trace:10'); await s.client.readTurns('A');
   expect(view(s).snapshot).toBe(before.snapshot); expect(view(s).cursor).toBe(before.cursor); expect(view(s).target).toBe(before.target);
   expect(() => s.client.target('A')).toThrow(); expect(s.claims()).toHaveLength(1);
-  expect(count(s, 'session/checkpoint')).toBe(0); expect(count(s, 'session/trace')).toBe(0); expect(count(s, 'session/traceDetail')).toBe(0); expect(count(s, 'session/turns')).toBe(0);
+  expect(count(s, 'session/checkpoint')).toBe(0); expect(count(s, 'session/trace')).toBe(0); expect(count(s, 'session/traceHistoryDetail')).toBe(0); expect(count(s, 'session/turns')).toBe(0);
   expect(count(s, 'thread/resume')).toBe(1); expect(count(s, 'session/detach')).toBe(1);
   const release = s.client.release('A'); s.reply(await s.waitFor('session/detach', 2)); await release; expect(s.claims()).toHaveLength(0);
 });

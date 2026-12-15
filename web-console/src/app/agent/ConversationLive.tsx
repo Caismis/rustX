@@ -22,6 +22,7 @@ import { deriveSessionProductState } from '../../bindings/session-product';
 import { todoDock, goalDock, queueRows } from '../../bindings/composer-context';
 import { ChatViewport } from '../../presentation/layout/ChatViewport';
 import { Trajectory } from '../trajectory/Trajectory';
+import { TraceErrorNotice } from '../trajectory/TraceErrorNotice';
 import { SessionPanel } from './SessionPanel';
 import type { ResponseAction } from '../commands/native';
 import type { CanonicalContentLocator, CompletedResponseView, SessionMessageVersion } from '../../../../protocol/app-server/v92';
@@ -68,6 +69,7 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
     return { endpoint: state.endpoint, authority: state.authorityId, authorityRevision: state.authorityRevision, node: native?.nodeId, conversation: native?.target?.conversation_id ?? native?.nodeConversationId,
       connected: state.connection === 'connected',
       coldReadable,
+      error: native?.error,
       loading: state.connection === 'connected' && !!native && !native.error && !native.deleting && (native.attachment === 'attaching' || native.attachment === 'resynchronizing' || native.observationState === 'checkpointLoading' || !!native.passiveHistory && !native.target && (mode === 'trajectory' ? !native.tracePreview : !native.preview)),
       wanted: !!native && native.attachmentIntent === 'wanted' && !native.deletionCommitted,
       checkpointPending: !!native && !native.snapshot && native.attachmentIntent === 'wanted' && !native.deletionCommitted };
@@ -197,6 +199,7 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
       ownerCurrent={liveReadable && !view?.retrying}
       liveCheckpointCut={workflowView?.checkpoint?.read_cut}
       historyNodeId={view?.nodeId ?? readingOwner.node}
+      historyCut={tracePreview?.cache.page.read_cut ?? view?.trace?.page.read_cut ?? undefined}
       traceCache={tracePreview?.cache ?? view?.trace}
       inlineRuns={workflowView?.snapshot?.workflows?.runs}
       liveRuns={workflows.currentSnapshot?.runs}
@@ -220,7 +223,7 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
     ? client.readTraceLive(sessionId, request, tool, after, current) : Promise.resolve(undefined),
   [client, sessionId, view?.target?.attachment_id]);
   const activeFlight = view?.readingPreview || view?.retrying || view?.history?.window ? undefined : view?.attempt?.in_flight;
-  const currentLedger = mode === 'trajectory' && view?.trace ? <Trajectory key={view.conversation_id} cache={view.trace} searchTrace={searchTrace} flight={activeFlight ?? undefined} readLive={view.readable && !view.readingPreview && !view.retrying ? readTraceLive : undefined} onLatest={() => void client.returnToLatestTrace(view.id).then(() => client.loadInitialTrace(view.id))} onSelect={id => client.selectTrace(view.id, id)} onLoadDetail={id => { void client.loadTraceDetail(view.id, id); }} loadEarlier={before => void client.loadEarlierTrace(view.id, before).catch(() => {})}
+  const currentLedger = mode === 'trajectory' && view?.trace ? <Trajectory key={view.conversation_id} cache={view.trace} offline={!readingOwner.connected} conversationId={view.conversation_id} searchTrace={searchTrace} flight={activeFlight ?? undefined} readLive={view.readable && !view.readingPreview && !view.retrying ? readTraceLive : undefined} onLatest={() => void client.returnToLatestTrace(view.id).then(() => client.loadInitialTrace(view.id))} onSelect={id => client.selectTrace(view.id, id)} onLoadDetail={id => { if (readingOwner.connected) void client.loadTraceDetail(view.id, id); }} onRetryDetail={id => { void client.loadTraceDetail(view.id, id, { force: true }); }} loadEarlier={before => void client.loadEarlierTrace(view.id, before).catch(() => {})}
         messageHistory={switchVersion && !view.readingPreview && !view.retrying ? { versions, switchVersion, disabled: view.disabled || !view.safe || historicalPending } : undefined}/> : undefined;
   const owner = JSON.stringify([sessionId, mode, readingOwner.endpoint, readingOwner.authority, readingOwner.authorityRevision, client.getSnapshot().generation]);
   type VersionFrame = { conversation: string; body: ReactNode };
@@ -257,10 +260,23 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
     return wrapCanvas(<div inert={!!provisional} style={{ display: 'contents' }}>{body}</div>);
   };
   if (currentLedger) return present(currentLedger);
-  if (sessionId && tracePreview) return wrapCanvas(<Trajectory key={sessionId} cache={tracePreview.cache} searchTrace={searchTrace} onSelect={id => client.selectTrace(sessionId, id)} onLoadDetail={id => { if (readingOwner.connected) void client.loadTraceDetail(sessionId, id); }} loadEarlier={() => void client.loadEarlierTrace(sessionId).catch(() => {})}/>);
-  if (sessionId && mode === 'trajectory' && readingOwner.coldReadable && !view?.trace) return <ChatViewport latestLabel={tx('agent:agent-transcript.return-to-latest')}>
-    {readingOwner.loading && !waiting && <div className="h-[2px] w-full bg-muted animate-pending-reveal motion-reduce:animate-none" role="status" aria-label={tx('common:activity.loading')}/>}
-  </ChatViewport>;
+  if (sessionId && tracePreview) return wrapCanvas(<Trajectory key={sessionId} cache={tracePreview.cache} offline={!readingOwner.connected} conversationId={tracePreview.conversationId} searchTrace={searchTrace} onSelect={id => client.selectTrace(sessionId, id)} onLoadDetail={id => { if (readingOwner.connected) void client.loadTraceDetail(sessionId, id); }} onRetryDetail={id => { void client.loadTraceDetail(sessionId, id, { force: true }); }} loadEarlier={() => void client.loadEarlierTrace(sessionId).catch(() => {})}/>);
+  if (mode === 'trajectory') {
+    if (!sessionId) return null;
+    return wrapCanvas(
+      <section className="flex flex-1 flex-col items-center justify-center p-6 text-sm text-muted-foreground" aria-label={tx('trajectory:view.trajectory')}>
+        {readingOwner.loading && !waiting ? (
+          <p role="status">{tx('trajectory:state.loading')}</p>
+        ) : !readingOwner.connected ? (
+          <p role="status">{tx('trajectory:state.offline')}</p>
+        ) : readingOwner.error ? (
+          <TraceErrorNotice error={readingOwner.error} />
+        ) : (
+          <p role="status">{tx(readingOwner.wanted || readingOwner.coldReadable ? 'trajectory:state.empty' : 'trajectory:state.unavailable')}</p>
+        )}
+      </section>,
+    );
+  }
   if (!view) return sessionId ? <ChatViewport latestLabel={tx('agent:agent-transcript.return-to-latest')}>
     {readingOwner.loading && !waiting && <div className="h-[2px] w-full bg-muted animate-pending-reveal motion-reduce:animate-none" role="status" aria-label={tx('common:activity.loading')}/>}
     <PendingMessage client={client} sessionId={sessionId}/>

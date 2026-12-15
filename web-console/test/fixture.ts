@@ -324,7 +324,7 @@ export class Server {
           statistics: selected.transcript.statistics ?? { turns: '0', steps: '0', completed_responses: '0', model_requests: '0', requests_with_usage: '0' } }; break;
       }
       case 'session/traceHistory': {const selected=this.nodeSnapshots.get(request.params.node_id??'')??this.snapshots.get(id)!;result={type:'session_trace_history',conversation_id:selected.conversation_id,page:{...selected.trace,read_cut:selected.trace.read_cut??checkpoint(selected).read_cut}};break;}
-      case 'session/traceHistoryDetail': result = { type: 'session_trace_history_detail', conversation_id: (this.nodeSnapshots.get(request.params.node_id ?? '') ?? this.snapshots.get(id)!).conversation_id, page:traceReceipt(null).page }; break;
+      case 'session/traceHistoryDetail': result = { type: 'session_trace_history_detail', conversation_id: (this.nodeSnapshots.get(request.params.node_id ?? '') ?? this.snapshots.get(id)!).conversation_id, page: traceReceipt(this.traceDetails.get(request.params.record_id) ?? null).page }; break;
       case 'session/history': {
         const history = (request.params.node_id ? this.nodeSnapshots.get(request.params.node_id) : undefined) ?? this.snapshots.get(request.params.session_id)!;
         if (!history) throw new RpcFailure({ code: -32000, message: 'Unknown Session' });

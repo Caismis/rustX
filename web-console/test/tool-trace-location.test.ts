@@ -24,8 +24,8 @@ it('native root location selects an unloaded record, retains its interval throug
   const field:Extract<TraceFieldSource,{type:'value'}>={type:'value',field:'definition',domain:'trace.records.2.detail.request.tools',item_offset:3,path:[],encoded_bytes:String(new TextEncoder().encode(original).length)};
   const head:TraceInspectionHead={id:'trace:7',kind:'tool',record:traceTool(7),content:{type:'tool',definition:{type:'available',field}}};
   const page:CheckpointPage={domain:'trace.records.7.detail',cursor:cut.revision,read_cut:cut,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:'trace:7',key:null,value:JSON.parse(JSON.stringify(head)),content:[],deferred:true,body_complete:false}]};
-  server.handlers.set('session/traceDetail', request => {expect(request.params).toMatchObject({target:server.client.target('A'),record_id:'trace:7'});return {type:'domain_page',page};});
-  server.handlers.set('conversation/checkpointValueRead',request=>{expect(request.params).toEqual({target:server.client.target('A'),agent_id:null,cut,domain:field.domain,item_offset:field.item_offset,path:[],offset:0,max_bytes:65536});return {type:'checkpoint_value_chunk',chunk:{cut,domain:field.domain,item_offset:field.item_offset,path:[],offset:0,readable_end:new TextEncoder().encode(original).length,next_offset:null,representation:'canonical_json_v1',bytes_base64:btoa(original)}};});
+  server.handlers.set('session/traceHistoryDetail', request => {expect(request.params).toMatchObject({session_id:'A',record_id:'trace:7'});return {type:'session_trace_history_detail',conversation_id:cut.conversation_id,page};});
+  server.handlers.set('session/traceValueRead',request=>{expect(request.params).toMatchObject({session_id:'A',cut,domain:field.domain,item_offset:field.item_offset,path:[],offset:0,max_bytes:65536});return {type:'checkpoint_value_chunk',chunk:{cut,domain:field.domain,item_offset:field.item_offset,path:[],offset:0,readable_end:new TextEncoder().encode(original).length,next_offset:null,representation:'canonical_json_v1',bytes_base64:btoa(original)}};});
   expect(await server.client.locateToolTrace('A', locator)).toBe(true);
   const landed = server.client.getSnapshot().views.A.trace!;
   expect(landed.selection?.id).toBe('trace:7');
@@ -34,10 +34,10 @@ it('native root location selects an unloaded record, retains its interval throug
   const detail=server.client.getSnapshot().views.A.trace!.details['trace:7'];
   expect(detail.detail).toBeUndefined();expect(detail.error).toBeUndefined();expect(detail.page).toEqual(page);expect(detail.reader).toBeTruthy();
   const inspection=traceInspectionHead(detail.page!,'trace:7');expect(inspection?.id).toBe('trace:7');expect(inspection?.content).toEqual({type:'tool',definition:{type:'available',field}});
-  expect(server.requests.filter(row=>row.request.method==='conversation/checkpointValueRead')).toHaveLength(0);
+  expect(server.requests.filter(row=>row.request.method==='session/traceValueRead')).toHaveLength(0);
   const range=await readTraceFieldWindow(field,cut,0,offset=>detail.reader!.value(cut,field,offset,()=>true),()=>true);
   expect(new TextDecoder().decode(range.bytes)).toBe(original);expect(range.next).toBeUndefined();
-  expect(server.requests.filter(row=>row.request.method==='conversation/checkpointValueRead')).toHaveLength(1);
+  expect(server.requests.filter(row=>row.request.method==='session/traceValueRead')).toHaveLength(1);
   const refreshed = refreshTrace(landed, { records: [traceTool(999)], next_cursor: 'trace:999' });
   expect(refreshed.page.records.map(record => record.id)).toEqual(['trace:7', 'trace:999']);
   expect(refreshed.selection?.id).toBe('trace:7');

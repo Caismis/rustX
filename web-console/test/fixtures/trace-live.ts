@@ -51,14 +51,14 @@ export function liveTrace(server: Server) {
   const saved = server.snapshots.get('A')!;
   saved.trace = { records: [record], next_cursor: null };
   saved.attempt = { attempt_id: 'attempt-a', phase: { type: 'running' }, turn: 1, execution_settings: { resource_revision: '1', approval_mode: 'plan' } };
-  server.handlers.set('session/traceDetail', () => ({ type: 'domain_page', page: native.page }));
+  server.handlers.set('session/traceHistoryDetail', () => ({ type: 'session_trace_history_detail', conversation_id: native.page.read_cut.conversation_id, page: native.page }));
   server.handlers.set('session/trace', request => ({refreshed:traceRefreshed(request), type: 'trace', page: { read_cut: native.page.read_cut, records: [record], next_cursor: null } }));
-  server.handlers.set('conversation/checkpointPage', request => {
-    if (request.method !== 'conversation/checkpointPage') throw Error('page');
+  server.handlers.set('session/tracePage', request => {
+    if (request.method !== 'session/tracePage') throw Error('page');
     return { type: 'checkpoint_page', page: sources.get(request.params.cut.revision)!.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
   });
-  server.handlers.set('conversation/checkpointValueRead', request => {
-    if (request.method !== 'conversation/checkpointValueRead') throw Error('value');
+  server.handlers.set('session/traceValueRead', request => {
+    if (request.method !== 'session/traceValueRead') throw Error('value');
     return { type: 'checkpoint_value_chunk', chunk: sources.get(request.params.cut.revision)!.original.value(request.params.cut, request.params, request.params.offset, () => true) };
   });
   const publish = () => server.update('A', { ...server.snapshots.get('A')!, trace: { records: [record], next_cursor: null } });
@@ -85,23 +85,23 @@ export function liveTrace(server: Server) {
       }
     },
     async change() {
-      hold('session/traceDetail');
+      hold('session/traceHistoryDetail');
       record = { ...record, preview: { text: 'Native content changed', truncated: false } };
       revision++; native = make('UPDATED_MODEL'); sources.set(native.page.read_cut.revision, native);
       await publish();
     },
     releaseHeader() {
-      hold('conversation/checkpointValueRead');
-      const request = server.requests.find(row => row.request.method === 'session/traceDetail' && !pending.has(row.request))!.request;
+      hold('session/traceValueRead');
+      const request = server.requests.find(row => row.request.method === 'session/traceHistoryDetail' && !pending.has(row.request))!.request;
       pending.add(request); server.reply(request);
     },
     releaseContent() {
-      server.held.delete('conversation/checkpointValueRead');
-      for (const { request } of server.requests) if (request.method === 'conversation/checkpointValueRead' && !pending.has(request)) { pending.add(request); server.reply(request); }
+      server.held.delete('session/traceValueRead');
+      for (const { request } of server.requests) if (request.method === 'session/traceValueRead' && !pending.has(request)) { pending.add(request); server.reply(request); }
     },
-    reads: () => server.requests.filter(row => row.request.method === 'session/traceDetail').length,
+    reads: () => server.requests.filter(row => row.request.method === 'session/traceHistoryDetail').length,
     summaries: () => server.requests.filter(row => row.request.method === 'session/trace').length,
-    values: () => server.requests.filter(row => row.request.method === 'conversation/checkpointValueRead').length,
+    values: () => server.requests.filter(row => row.request.method === 'session/traceValueRead').length,
   };
 }
 declare global { interface Window { traceLiveFixture: { holdSummary(): void; releaseSummary(): void; summaries(): number; run(count: number): Promise<void>; change(): Promise<void>; releaseHeader(): void; releaseContent(): void; reads(): number; values(): number } } }

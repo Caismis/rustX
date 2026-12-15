@@ -281,7 +281,19 @@ export const en = {
   "expand": "Expand",
   "request.row-aria": "{request}{kind}, {content}",
   "request.row-prefix": "Request {request}, ",
-  "request.no-content": "no content"
+  "request.no-content": "no content",
+  "error.read-cut-expired": "This event view expired while the session updated. Retry to load the latest snapshot.",
+  "error.offline": "Connection lost. Reconnect to finish loading trajectory details.",
+  "error.stale-scope": "This view was replaced by a newer session state.",
+  "error.not-found": "This event or session history is no longer available.",
+  "error.capacity": "Too many trace reads are in progress. Retry in a moment.",
+  "error.unavailable": "Event details are unavailable.",
+  "error.technical-details": "Technical details",
+  "state.loading": "Loading trajectory…",
+  "state.empty": "No trajectory events recorded yet.",
+  "state.offline": "Offline. Waiting to reconnect…",
+  "state.offline-retained": "Offline. Showing previously loaded trajectory.",
+  "state.unavailable": "Trajectory is currently unavailable."
 } as const;
 export type TrajectoryKey = keyof typeof en;
 export const zh = {
@@ -566,5 +578,17 @@ export const zh = {
   "expand": "展开",
   "request.row-aria": "{request}{kind}，{content}",
   "request.row-prefix": "请求 {request}，",
-  "request.no-content": "无内容"
+  "request.no-content": "无内容",
+  "error.read-cut-expired": "会话更新导致当前事件视图已过期，请重试以加载最新快照。",
+  "error.offline": "连接已断开，重新连接后将自动继续加载轨迹详情。",
+  "error.stale-scope": "当前视图已被新的会话状态替换。",
+  "error.not-found": "此事件或会话历史已不存在。",
+  "error.capacity": "当前轨迹读取请求过多，请稍后重试。",
+  "error.unavailable": "事件详情不可用。",
+  "error.technical-details": "技术详情",
+  "state.loading": "正在加载轨迹…",
+  "state.empty": "尚未记录轨迹事件。",
+  "state.offline": "已离线，等待重新连接…",
+  "state.offline-retained": "已离线，当前显示已加载的轨迹。",
+  "state.unavailable": "轨迹当前不可用。"
 } satisfies Record<TrajectoryKey, string>;

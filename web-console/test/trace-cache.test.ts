@@ -31,9 +31,9 @@ it('a later automatic overlapping Trace repair clears its failure and retains pe
   server=new Server();
   server.snapshots.set('A',{...snapshot(),trace:{read_cut:rootCut(),records:[entry(9),entry(10)],next_cursor:'trace:9'}});
   await server.attached('A');
-  server.held.add('session/trace');server.held.add('session/traceDetail');
+  server.held.add('session/trace');server.held.add('session/traceHistoryDetail');
   const pending=server.client.loadTraceDetail('A','trace:9');
-  const detailRequest=await server.waitFor('session/traceDetail',1);
+  const detailRequest=await server.waitFor('session/traceHistoryDetail',1);
   const before=server.client.getSnapshot().views.A.trace!;
   const emit=(cursor:string)=>{
     const published=checkpoint(snapshot(),cursor);
@@ -58,10 +58,10 @@ it('a later automatic overlapping Trace repair clears its failure and retains pe
   expect(repaired.readCuts?.['trace:9']).toEqual(before.readCuts?.['trace:9']);
   expect(repaired.details['trace:9']).toBe(before.details['trace:9']);
   expect(repaired.details['trace:9'].loading).toBe(true);
-  server.socket.success(detailRequest,traceReceipt(detail(9)));await pending;
+  server.socket.success(detailRequest,{type:'session_trace_history_detail',conversation_id:'conversation-A',page:traceReceipt(detail(9)).page});await pending;
   expect(server.client.getSnapshot().views.A.trace?.details['trace:9'].detail).toEqual(detail(9));
   expect(server.requests.filter(row=>row.request.method==='session/checkpoint')).toHaveLength(1);
-  expect(server.requests.filter(row=>row.request.method==='session/traceDetail')).toHaveLength(1);
+  expect(server.requests.filter(row=>row.request.method==='session/traceHistoryDetail')).toHaveLength(1);
 });
 it('resumed Session replay repairs its independent Trace head without a new checkpoint', async () => {
   server = new Server();
@@ -363,10 +363,10 @@ it('a detail read is issued once per record and fetches on demand only', async (
   server.snapshots.set('A', { ...snapshot(), trace: { records: [entry(10)], next_cursor: null } });
   await server.attached('A');
   server.traceDetails.set('trace:10', detail(10));
-  expect(server.requests.filter(item => item.request.method === 'session/traceDetail')).toHaveLength(0);
+  expect(server.requests.filter(item => item.request.method === 'session/traceHistoryDetail')).toHaveLength(0);
   await server.client.loadTraceDetail('A', 'trace:10');
   await server.client.loadTraceDetail('A', 'trace:10');
-  expect(server.requests.filter(item => item.request.method === 'session/traceDetail')).toHaveLength(1);
+  expect(server.requests.filter(item => item.request.method === 'session/traceHistoryDetail')).toHaveLength(1);
   expect(server.client.getSnapshot().views.A.trace?.details['trace:10']?.detail).toBeDefined();
 });
 
@@ -374,12 +374,12 @@ it('a detail reply cannot attach to a different attachment target', async () => 
   server = new Server();
   server.snapshots.set('A', { ...snapshot(), trace: { records: [entry(10)], next_cursor: null } });
   await server.attached('A');
-  server.held.add('session/traceDetail');
+  server.held.add('session/traceHistoryDetail');
   const pending = server.client.loadTraceDetail('A', 'trace:10');
-  const request = await server.waitFor('session/traceDetail', 1);
+  const request = await server.waitFor('session/traceHistoryDetail', 1);
   await server.client.release('A');
   await server.client.attach('A');
-  server.socket.success(request, traceReceipt(detail(10)));
+  server.socket.success(request, { type: 'session_trace_history_detail', conversation_id: 'conversation-A', page: traceReceipt(detail(10)).page });
   await pending;
   expect(server.client.getSnapshot().views.A.trace?.details['trace:10']?.detail).toBeUndefined();
 });
@@ -389,11 +389,11 @@ it('a lifecycle-only repair preserves cached detail and its pending original rea
   const running = entry(1, { state: 'running' });
   server.snapshots.set('A', { ...snapshot(), trace: { records: [running] } });
   await server.attached('A');
-  server.held.add('session/traceDetail');
+  server.held.add('session/traceHistoryDetail');
   const pending = server.client.loadTraceDetail('A', running.id);
-  const request = await server.waitFor('session/traceDetail', 1);
+  const request = await server.waitFor('session/traceHistoryDetail', 1);
   await server.update('A', { ...snapshot(), trace: { records: [entry(1)] } });
-  server.socket.success(request, traceReceipt(detail(1)));
+  server.socket.success(request, { type: 'session_trace_history_detail', conversation_id: 'conversation-A', page: traceReceipt(detail(1)).page });
   await pending;
   expect(server.client.getSnapshot().views.A.trace?.details[running.id]?.detail).toEqual(detail(1));
   const cached = completeTraceDetail(replaceTrace({ records: [running] }), running.id, 1, detail(1));
@@ -439,11 +439,11 @@ it('Session-only enrichment preserves pending Trace page and detail reads and th
   server = new Server();
   server.snapshots.set('A', { ...snapshot(), trace: { records: [entry(10)], next_cursor: 'trace:10' } });
   await server.attached('A');
-  server.held.add('session/trace'); server.held.add('session/traceDetail');
+  server.held.add('session/trace'); server.held.add('session/traceHistoryDetail');
   const older = server.client.loadEarlierTrace('A');
   const page = await server.waitFor('session/trace', 1);
   const pendingDetail = server.client.loadTraceDetail('A', 'trace:10');
-  const selected = await server.waitFor('session/traceDetail', 1);
+  const selected = await server.waitFor('session/traceHistoryDetail', 1);
   const before = server.client.getSnapshot().views.A;
   server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: {
     target: server.target('A'), cursor: '1', event: { type: 'read_domains_updated',
@@ -455,7 +455,7 @@ it('Session-only enrichment preserves pending Trace page and detail reads and th
   expect(after.snapshot!.trace).toBe(before.snapshot!.trace);
   expect(after.trace).toBe(before.trace);
   expect(after.cursor).toBe('1');
-  server.socket.success(selected, traceReceipt(detail(10)));
+  server.socket.success(selected, { type: 'session_trace_history_detail', conversation_id: 'conversation-A', page: traceReceipt(detail(10)).page });
   await pendingDetail;
   server.socket.success(page, {refreshed:traceRefreshed(page), type: 'trace', page: {read_cut:rootCut(), records:[entry(9),entry(10)]} });
   const repair = await server.waitFor('session/trace', 2);
@@ -470,15 +470,15 @@ it('a replacement carrying an older Trace cut repairs it without cancelling pend
   server = new Server();
   server.snapshots.set('A',{...snapshot(),trace:{records:[entry(10)],read_cut:rootCut()}});
   await server.attached('A');
-  server.held.add('session/traceDetail');server.held.add('session/trace');
+  server.held.add('session/traceHistoryDetail');server.held.add('session/trace');
   const pending=server.client.loadTraceDetail('A','trace:10');
-  const detailRequest=await server.waitFor('session/traceDetail',1);
+  const detailRequest=await server.waitFor('session/traceHistoryDetail',1);
   const before=server.client.getSnapshot().views.A;
   await server.update('A',before.snapshot!);
   const repair=await server.waitFor('session/trace',1);
   const work=server.client['traces']['traceReads'].get('A')!.work;
   expect(server.client.getSnapshot().views.A.trace).toBe(before.trace);
-  server.socket.success(detailRequest,traceReceipt(detail(10)));await pending;
+  server.socket.success(detailRequest,{type:'session_trace_history_detail',conversation_id:'conversation-A',page:traceReceipt(detail(10)).page});await pending;
   server.socket.success(repair,{refreshed:traceRefreshed(repair),type:'trace',page:{read_cut:{...rootCut(),revision:'1'},records:[entry(10),entry(11)]}});
   await work;
   expect(server.client.getSnapshot().views.A.trace?.details['trace:10']?.detail).toEqual(detail(10));
@@ -530,23 +530,23 @@ it('overlapping snapshot supersedes paging and unchanged pending detail without 
   server.snapshots.set('A', { ...snapshot(), trace: { records: [entry(10)], next_cursor: 'trace:10' } });
   await server.attached('A');
   const epoch = server.client.getSnapshot().views.A.trace!.epoch;
-  server.held.add('session/trace'); server.held.add('session/traceDetail');
+  server.held.add('session/trace'); server.held.add('session/traceHistoryDetail');
   const older = server.client.loadEarlierTrace('A');
   const heavy = server.client.loadTraceDetail('A', 'trace:10');
   const page = await server.waitFor('session/trace', 1);
-  const pending = await server.waitFor('session/traceDetail', 1);
+  const pending = await server.waitFor('session/traceHistoryDetail', 1);
   await server.client.refresh('A');
   const authoritative = server.client.getSnapshot().views.A.trace!;
   expect(authoritative.epoch).toBe(epoch);
   expect(authoritative.loading).toBe(false);
   expect(authoritative.details['trace:10']).toBeUndefined();
   server.socket.success(page, {refreshed:traceRefreshed(page), type: 'trace', page: {read_cut:rootCut(), records: [entry(9)] } });
-  server.socket.success(pending, traceReceipt(detail(10)));
+  server.socket.success(pending, { type: 'session_trace_history_detail', conversation_id: 'conversation-A', page: traceReceipt(detail(10)).page });
   await Promise.all([older, heavy]);
   expect(server.client.getSnapshot().views.A.trace).toBe(authoritative);
   expect(server.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(1);
   server.traceDetails.set('trace:10', detail(10));
-  server.held.delete('session/traceDetail');
+  server.held.delete('session/traceHistoryDetail');
   await server.client.loadTraceDetail('A', 'trace:10');
   expect(server.client.getSnapshot().views.A.trace!.details['trace:10'].detail).toEqual(detail(10));
 });
@@ -560,7 +560,7 @@ it('421: Web consumes the generated bounded Tool vocabulary through the actual c
   await server.attached('A');
   const tool = server.client.getSnapshot().views.A.trace!.page.records[0]!.tool!;
   expect(tool.arguments).toEqual({ text: '{"command":"bounded input', truncated: true });
-  expect(server.requests.filter(item => item.request.method === 'session/traceDetail')).toHaveLength(0);
+  expect(server.requests.filter(item => item.request.method === 'session/traceHistoryDetail')).toHaveLength(0);
 });
 
 it('cold trace supports paging and details without runtime attachment, and retires late reads', async () => {
@@ -820,4 +820,64 @@ it.each([false, true])('keeps a concurrently published live head while lineage r
   expect(ancestorsDuringRecovery).toEqual([composedId]);
   expect(trace.details[composedId]?.detail).toEqual(detail(4));
   expect(attempts).toBe(2);
+});
+
+it('classifies and formats typed trace errors without regex matching on strings', async () => {
+  const { classifyTraceError, formatTraceError, isOfflineTraceError, isReadCutExpiredError, isReplacedScopeError } = await import('../src/client/trace-errors');
+  const { ConnectionClosedError, OutcomeUncertain, RequestAdmissionDeferred, RequestNotDispatched, TraceOfflineError, TraceScopeReplacedError } = await import('../src/client/errors');
+  const { translator } = await import('../src/locale/translation');
+  const en = translator('en');
+  const zh = translator('zh');
+
+  const expired = new RpcFailure({ code: -32000, message: 'Read cut expired', data: { kind: 'read_cut_expired' } });
+  expect(classifyTraceError(expired)).toBe('read_cut_expired');
+  expect(isReadCutExpiredError(expired)).toBe(true);
+  expect(formatTraceError(expired, en).summary).not.toContain('-32000');
+  expect(formatTraceError(expired, en).retryable).toBe(true);
+  expect(formatTraceError(expired, zh).summary).toContain('过期');
+
+  expect(isOfflineTraceError(new TraceOfflineError())).toBe(true);
+  expect(isOfflineTraceError(new ConnectionClosedError())).toBe(true);
+  expect(isOfflineTraceError(new OutcomeUncertain())).toBe(true);
+  expect(isOfflineTraceError(new RequestNotDispatched('offline', 'offline'))).toBe(true);
+  expect(isOfflineTraceError(new RpcFailure({ code: -32000, message: 'closed', data: { kind: 'connection_closed' } }))).toBe(true);
+
+  expect(isReplacedScopeError(new TraceScopeReplacedError())).toBe(true);
+  expect(isReplacedScopeError(new RequestNotDispatched('revoked', 'stale_scope'))).toBe(true);
+  expect(isReplacedScopeError(new RpcFailure({ code: -32000, message: 'cancelled', data: { kind: 'observation_cancelled' } }))).toBe(true);
+
+  expect(classifyTraceError(new RequestAdmissionDeferred(1))).toBe('capacity');
+  expect(classifyTraceError(new RpcFailure({ code: -32000, message: 'missing', data: { kind: 'unknown_session', session_id: 'S' } }))).toBe('not_found');
+  expect(formatTraceError(new RpcFailure({ code: -32000, message: 'missing', data: { kind: 'unknown_session', session_id: 'S' } }), en).retryable).toBe(false);
+});
+
+it('loadTraceDetail records explicit offline error when disconnected and auto-resumes on reconnect', async () => {
+  server = new Server();
+  server.snapshots.set('A', { ...snapshot(), trace: { records: [entry(10)], next_cursor: null } });
+  server.traceDetails.set('trace:10', detail(10));
+  await server.attached('A');
+  server.socket.close();
+  await server.client.loadTraceDetail('A', 'trace:10');
+  expect(server.client.getSnapshot().views.A.trace?.details['trace:10']).toMatchObject({
+    loading: false,
+    errorKind: 'offline',
+  });
+  await server.connect();
+  await server.client.attach('A');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(server.client.getSnapshot().views.A.trace?.details['trace:10']?.detail).toEqual(detail(10));
+  expect(server.client.getSnapshot().views.A.trace?.details['trace:10']?.errorKind).toBeUndefined();
+});
+
+it('loadTraceDetail with force: true invalidates a cached detail and fetches a fresh header', async () => {
+  server = new Server();
+  server.snapshots.set('A', { ...snapshot(), trace: { records: [entry(10)], next_cursor: null } });
+  server.traceDetails.set('trace:10', detail(10));
+  await server.attached('A');
+  await server.client.loadTraceDetail('A', 'trace:10');
+  expect(server.requests.filter(r => r.request.method === 'session/traceHistoryDetail')).toHaveLength(1);
+  await server.client.loadTraceDetail('A', 'trace:10');
+  expect(server.requests.filter(r => r.request.method === 'session/traceHistoryDetail')).toHaveLength(1);
+  await server.client.loadTraceDetail('A', 'trace:10', { force: true });
+  expect(server.requests.filter(r => r.request.method === 'session/traceHistoryDetail')).toHaveLength(2);
 });

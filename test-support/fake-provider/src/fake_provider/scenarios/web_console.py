@@ -1260,3 +1260,44 @@ root = Card(Column([
 
 
 SCENARIOS["web_a2ui_charts"] = web_a2ui_charts
+
+
+def web_trajectory_durable_reads() -> Scenario:
+    return Scenario(
+        "web_trajectory_durable_reads",
+        Step(
+            Expect(
+                protocol=OPENAI_CHAT_COMPLETIONS,
+                model="console-model",
+                body_contains=("Inspect multibyte file", "INITIAL_PROMPT_668_ALPHA"),
+            ),
+            Stream(ToolCall("read-668", "read", '{"path":"multibyte-668.txt"}'), Finish("tool_calls")),
+        ),
+        Step(
+            Expect(
+                protocol=OPENAI_CHAT_COMPLETIONS,
+                model="console-model",
+                body_contains=("MULTIBYTE_HEAD_668_", "INITIAL_PROMPT_668_ALPHA"),
+            ),
+            Stream(Text("Multibyte read complete."), Finish()),
+        ),
+        Step(
+            Expect(
+                protocol=OPENAI_CHAT_COMPLETIONS,
+                model="console-model",
+                body_contains=("Second turn streaming", "UPDATED_PROMPT_668_BETA"),
+            ),
+            Stream(Text("Streaming second reply... "), Gate("turn2-streaming"), Text("Second turn settled."), Finish()),
+        ),
+        Step(
+            Expect(
+                protocol=OPENAI_CHAT_COMPLETIONS,
+                model="console-model",
+                body_contains=("Forked second turn", "UPDATED_PROMPT_668_BETA"),
+            ),
+            Stream(Text("Forked reply settled."), Finish()),
+        ),
+    )
+
+
+SCENARIOS["web_trajectory_durable_reads"] = web_trajectory_durable_reads

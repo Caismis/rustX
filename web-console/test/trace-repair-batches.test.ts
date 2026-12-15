@@ -39,8 +39,8 @@ async function loadedWindow(){
 
 it('bounded prefix replies cover the whole loaded window, late canonical bindings and held original detail',async()=>{
  const records=await loadedWindow(),start=traceRequests().length,examined:string[]=[];
- server.client.selectTrace('A','trace:2');server.held.add('session/traceDetail');
- const detail=server.client.loadTraceDetail('A','trace:2'),detailRequest=await server.waitFor('session/traceDetail',1);
+ server.client.selectTrace('A','trace:2');server.held.add('session/traceHistoryDetail');
+ const detail=server.client.loadTraceDetail('A','trace:2'),detailRequest=await server.waitFor('session/traceHistoryDetail',1);
  const before=server.client.getSnapshot().views.A.trace!;
  records[0]={...records[0],message_id:'late-canonical-result',fields:[{type:'value',field:'message_id',domain:'messages.1',item_offset:0,path:['message_id'],encoded_bytes:'23'}]};
  server.handlers.set('session/trace',request=>{
@@ -58,7 +58,7 @@ it('bounded prefix replies cover the whole loaded window, late canonical binding
  expect(after.page.records[2]).toMatchObject({state:'outcome_unknown',tool:{outcome:'outcome_unknown'}});
  expect(after.readCuts?.['trace:1']).toEqual(cut('1'));
  expect(after.details['trace:2']).toBe(before.details['trace:2']);expect(after.epoch).toBe(before.epoch);
- server.socket.success(detailRequest,traceReceipt(requestDetail(2)));await detail;
+ server.socket.success(detailRequest,{type:'session_trace_history_detail',conversation_id:'conversation-A',page:traceReceipt(requestDetail(2)).page});await detail;
  expect(server.client.getSnapshot().views.A.trace?.details['trace:2'].detail?.id).toBe('trace:2');
  expect(server.requests.filter(({request})=>request.method==='session/checkpoint')).toHaveLength(1);
  expect(server.requests.filter(({request})=>request.method==='session/subscribe')).toHaveLength(1);

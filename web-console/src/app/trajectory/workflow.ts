@@ -2,10 +2,11 @@ import type { CheckpointReadCut, TraceRecord, WorkflowTraceNode } from '../../..
 export type { WorkflowTraceNode } from '../../../../protocol/app-server/v92';
 import { sameTraceStep } from '../../../../protocol/app-server/trace-identity';
 import type { TraceFieldReader } from '../../client/trace';
+import type { TraceReadErrorKind } from '../../client/trace-errors';
 import type { InspectableDisplayItem, TrajectoryLedgerRow } from './layout';
 
 export interface WorkflowNodes {
-  root: TraceRecord; nodes: WorkflowTraceNode[]; cut: CheckpointReadCut; reader: TraceFieldReader; loading: boolean; error?: string;
+  root: TraceRecord; nodes: WorkflowTraceNode[]; cut: CheckpointReadCut; reader: TraceFieldReader; loading: boolean; error?: string; errorKind?: TraceReadErrorKind;
 }
 export const isWorkflowCall = (record: TraceRecord) => record.kind === 'tool' && record.tool?.tool_id?.startsWith('tool-workflow-') === true;
 export const workflowCollection = (root: TraceRecord) => root.collections.find(value => value.domain.endsWith('.workflow.nodes'));

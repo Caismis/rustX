@@ -267,7 +267,7 @@ server.handlers.set('session/traceLocateWorkflow', request => {
   } };
 });
 
-server.handlers.set('conversation/checkpointPage', request => {
+server.handlers.set('session/tracePage', request => {
   const { domain, offset = 0, limit = 32 } = request.params as { domain: string; offset?: number; limit?: number };
   if (domain !== traceDomain) {
     throw new Error(`Unexpected checkpointPage domain: ${domain}`);
@@ -301,8 +301,8 @@ server.handlers.set('conversation/checkpointPage', request => {
   return { type: 'checkpoint_page' as const, page };
 });
 
-server.handlers.set('conversation/workflowTraceNode', request => {
-  if (request.method !== 'conversation/workflowTraceNode') throw Error('Unexpected node lookup method');
+server.handlers.set('session/workflowTraceNode', request => {
+  if (request.method !== 'session/workflowTraceNode') throw Error('Unexpected node lookup method');
   const { cut: reqCut, instance } = request.params;
   if (JSON.stringify(reqCut) !== JSON.stringify(currentTraceCut)) {
     throw new Error('Stale cut in workflowTraceNode fixture lookup');
@@ -330,8 +330,8 @@ server.handlers.set('conversation/workflowTraceNode', request => {
   return { type: 'workflow_trace_node' as const, node };
 });
 
-server.handlers.set('conversation/checkpointValueRead', request => {
-  if (request.method !== 'conversation/checkpointValueRead') throw Error('Unexpected value method');
+server.handlers.set('session/traceValueRead', request => {
+  if (request.method !== 'session/traceValueRead') throw Error('Unexpected value method');
   const { domain, item_offset, path, cut: readCut } = request.params;
   valueReads.push(domain);
   const json = JSON.stringify({ domain, result: 'lazy-output-e2e' });
@@ -351,7 +351,7 @@ server.handlers.set('conversation/checkpointValueRead', request => {
   return { type: 'checkpoint_value_chunk' as const, chunk };
 });
 
-server.handlers.set('conversation/contentRead', request => {
+server.handlers.set('session/traceContentRead', request => {
   const { content_ref } = request.params as { content_ref: ContentRef };
   const chunk: ContentChunk = {
     content_ref,

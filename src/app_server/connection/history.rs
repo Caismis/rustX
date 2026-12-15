@@ -129,16 +129,25 @@ impl AppServerConnection {
                         page: page.map_err(client_error)?,
                     });
                 }
-                let (node_id, cut) = self
-                    .history_trace_cut(&session_id, node_id.as_ref(), None)
-                    .await?;
+                let selected = match node_id {
+                    Some(node_id) => node_id,
+                    None => {
+                        self.sessions
+                            .read_session_summary(&session_id)
+                            .await
+                            .map_err(session_error)?
+                            .active_node
+                    }
+                };
+                let _ = self
+                    .sessions
+                    .observe_node(&session_id, &selected)
+                    .await
+                    .map_err(session_error)?;
                 let (conversation_id, page) = self
                     .sessions
-                    .read_trace_observation(&session_id, Some(&node_id), move |store| {
-                        let cut = match cut {
-                            Some(cut) => cut,
-                            None => crate::runtime_client::trace_observation::history_cut(store)?,
-                        };
+                    .read_trace_observation(&session_id, Some(&selected), move |store| {
+                        let cut = crate::runtime_client::trace_observation::history_cut(store)?;
                         crate::runtime_client::trace_observation::history_detail(
                             store, &cut, &record_id,
                         )
@@ -528,24 +537,27 @@ impl AppServerConnection {
                 node_id.as_ref(),
                 &cut,
                 move |store, store_cut| {
-                    crate::runtime_client::trace_observation::validate_history_cut(
-                        store, store_cut,
-                    )?;
-                    let source = store_cut
-                        .source_cut
-                        .as_ref()
-                        .ok_or(RuntimeClientError::ReadCutExpired)?;
-                    store
-                        .validate_content_source_cut(&content_ref, source)
-                        .map_err(|error| match error {
-                            crate::durable::ConversationStoreError::ObservationCutExpired => {
-                                RuntimeClientError::ReadCutExpired
-                            }
-                            _ => RuntimeClientError::ContentSourceUnavailable,
-                        })?;
-                    store
-                        .content_read(&content_ref, offset, max_bytes)
-                        .map_err(RuntimeClientError::content_read_error)
+                    crate::runtime_client::trace_observation::with_immutable_history_cut(
+                        store,
+                        store_cut,
+                        |effective| {
+                            let source = effective
+                                .source_cut
+                                .as_ref()
+                                .ok_or(RuntimeClientError::ReadCutExpired)?;
+                            store
+                                .validate_content_source_cut(&content_ref, source)
+                                .map_err(|error| match error {
+                                    crate::durable::ConversationStoreError::ObservationCutExpired => {
+                                        RuntimeClientError::ReadCutExpired
+                                    }
+                                    _ => RuntimeClientError::ContentSourceUnavailable,
+                                })?;
+                            store
+                                .content_read(&content_ref, offset, max_bytes)
+                                .map_err(RuntimeClientError::content_read_error)
+                        },
+                    )
                 },
             )
             .await?;
@@ -619,8 +631,6 @@ impl AppServerConnection {
             .as_ref()
             .is_some_and(|source| source.read.conversation_id != observed.conversation_id);
         if !foreign {
-            self.history_trace_cut(session, Some(&selected), Some(cut))
-                .await?;
             return Ok((session.clone(), selected, cut.clone()));
         }
         if cut.revision != 0 {

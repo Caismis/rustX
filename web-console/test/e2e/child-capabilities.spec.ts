@@ -172,7 +172,7 @@ test('native child live cuts, independent title, active and file-only resume upl
     const rootLocation = wire.responses.find(row => row.method === 'session/traceLocateTool')!.result.location;
     expect(wire.requests.find(row => row.method === 'session/traceLocateTool')!.params.locator.call_id).toBe('child-capabilities-create');
     await expect(page.locator(`[data-trace-id="${rootLocation.record_id}"][data-selected]:visible`)).toBeVisible();
-    await expect.poll(() => wire.requests.filter(row => row.method === 'session/traceDetail' && row.params.record_id === rootLocation.record_id).length).toBeGreaterThan(0);
+    await expect.poll(() => wire.requests.filter(row => row.method === 'session/traceHistoryDetail' && row.params.record_id === rootLocation.record_id).length).toBeGreaterThan(0);
     await page.screenshot({ path: '/tmp/rustx-native-tool-inspect-root.png' });
     await page.getByRole('button', { name: 'Return to latest', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Return to latest', exact: true })).toHaveCount(0);

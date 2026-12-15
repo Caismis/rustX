@@ -3,7 +3,6 @@ use super::{
     Arc, ClientInner, ConversationRuntime, InteractionRef, RuntimeClientCursor, RuntimeClientError,
     RuntimeClientResult, TranscriptFieldSource,
 };
-use crate::durable::ObservationStore as _;
 
 pub(super) fn transcript_native_field(domain: &str) -> Option<(u64, &str)> {
     let tail = domain.strip_prefix("transcript.entries.")?;
@@ -162,26 +161,35 @@ impl ClientInner {
             reference.source,
             crate::observation::content::ContentSource::LivePublicationPrefix { .. }
         );
-        let source_cut = {
+        let read_cut = {
             let state = self.state.lock().expect("published native content cut");
             state.projection.validate_live_content_ref(reference)?;
             if live {
                 None
             } else {
                 state.projection.validate_published_source()?;
-                Some(
-                    state
-                        .projection
-                        .checkpoint_read_cut()
-                        .source_cut
-                        .ok_or(RuntimeClientError::ReadCutExpired)?,
-                )
+                Some(state.projection.checkpoint_read_cut())
             }
         };
-        if let Some(source_cut) = source_cut {
-            self.store
-                .validate_content_source_cut(reference, &source_cut)
-                .map_err(|_| RuntimeClientError::ContentSourceUnavailable)?;
+        if let Some(read_cut) = read_cut {
+            super::super::trace_observation::with_immutable_history_cut(
+                self.store.as_ref(),
+                &read_cut,
+                |effective| {
+                    let source_cut = effective
+                        .source_cut
+                        .as_ref()
+                        .ok_or(RuntimeClientError::ReadCutExpired)?;
+                    self.store
+                        .validate_content_source_cut(reference, source_cut)
+                        .map_err(|error| match error {
+                            crate::durable::ConversationStoreError::ObservationCutExpired => {
+                                RuntimeClientError::ReadCutExpired
+                            }
+                            _ => RuntimeClientError::ContentSourceUnavailable,
+                        })
+                },
+            )?;
         }
         self.store
             .content_read(reference, offset, max_bytes)
@@ -290,21 +298,17 @@ impl ClientInner {
         {
             return Err(RuntimeClientError::ReadCutExpired);
         }
-        let native = cut
-            .source_cut
-            .as_ref()
-            .filter(|source| {
-                source.read.conversation_id == cut.conversation_id
-                    && source.read.journal == cut.through
-            })
-            .ok_or(RuntimeClientError::ReadCutExpired)?;
+        let mut native_cut = cut.clone();
+        native_cut.activation_id = None;
         let store = self
             .agent_registry()?
             .transcript_store(&agent.activation_id)
             .map_err(|_| RuntimeClientError::ContentSourceUnavailable)?;
-        store
-            .observation_workflow_run_snapshot_header(native, run_id)
-            .map_err(RuntimeClientError::observation_store_error)
+        super::super::trace_observation::history_workflow_run_snapshot_header(
+            &store,
+            &native_cut,
+            run_id,
+        )
     }
 
     pub(crate) fn agent_workflow_run_snapshot_document(
@@ -326,21 +330,17 @@ impl ClientInner {
         {
             return Err(RuntimeClientError::ReadCutExpired);
         }
-        let native = cut
-            .source_cut
-            .as_ref()
-            .filter(|source| {
-                source.read.conversation_id == cut.conversation_id
-                    && source.read.journal == cut.through
-            })
-            .ok_or(RuntimeClientError::ReadCutExpired)?;
+        let mut native_cut = cut.clone();
+        native_cut.activation_id = None;
         let store = self
             .agent_registry()?
             .transcript_store(&agent.activation_id)
             .map_err(|_| RuntimeClientError::ContentSourceUnavailable)?;
-        store
-            .observation_workflow_run_snapshot_document(native, run_id)
-            .map_err(RuntimeClientError::observation_store_error)
+        super::super::trace_observation::history_workflow_run_snapshot_document(
+            &store,
+            &native_cut,
+            run_id,
+        )
     }
 
     pub(crate) fn domain_page(

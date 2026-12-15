@@ -21,6 +21,7 @@ import { workflowCalls, withWorkflowNodes } from './workflow';
 import { useWorkflowNodes } from './useWorkflowNodes';
 import { useWorkflowRunCanvas } from '../workflows/run-canvas/context';
 import { Input as TextInput } from '@/presentation/primitives/Input';
+import { TraceErrorNotice } from './TraceErrorNotice';
 
 const DETAILS_MIN_WIDTH = 320;
 const DETAILS_MAX_WIDTH = 720;
@@ -49,14 +50,17 @@ export interface TrajectoryProps {
   searchTrace?: TraceSearch;
   flight?: InFlightAssistantMessage;
   readLive?: TraceLiveReader;
+  offline?: boolean;
+  conversationId?: string;
   onLatest?: () => void;
   loadEarlier: (gapBefore?: string) => void;
   onSelect: (id?: string) => void;
   onLoadDetail: (id: string) => void;
+  onRetryDetail?: (id: string) => void;
 }
 
 /** Native owner selection stays in the read cache; display/facet lives locally. */
-export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, flight, readLive, onSelect, onLoadDetail, onLatest }: TrajectoryProps) {
+export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, flight, readLive, offline, conversationId, onSelect, onLoadDetail, onRetryDetail, onLatest }: TrajectoryProps) {
   const tx = useTranslation();
   const [query, setQuery] = useState('');
   const [mode, setMode] = useTrajectoryDurationMode();
@@ -81,7 +85,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
   const context = useTraceContexts(cache, selection?.facet === 'request-input' ? undefined : selection?.owner_record_id);
   const text = query.trim();
   const remoteQuery = /\b(?:turn|step)\s+\d+\b/i.test(text) ? '' : text;
-  const { result: search, earlier: searchEarlier } = useTraceSearch(searchTrace, remoteQuery, cache.epoch, cache.page.records.at(-1)?.id);
+  const { result: search, earlier: searchEarlier } = useTraceSearch(searchTrace, remoteQuery, cache.epoch);
   const records = useMemo(() => {
     const loaded = [...(context.lineageRecords ?? []), ...context.records];
     const matches = search?.records.length ? searchRecords(loaded, search.records) : loaded;
@@ -294,12 +298,12 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
   const inputCut = selected && !isComposedTraceId(selected.id) ? cache.readCuts?.[selected.id] : undefined;
   const directInput = selection?.facet === 'request-input' && inputCut && cache.fields;
   const inspector = selected && selection && selectedItem
-    ? <TrajectoryInspector key={`${cache.epoch}:${selection.display_key}`} item={selectedItem} partial={partial} firstOutput={selected?.request?.request_id === requestId || partial ? firstOutput : undefined} liveToolResult={live?.tool_result} detail={selectedDetail?.detail} onLoadEarlier={loadEarlier} detailPage={selectedDetail?.page} detailReader={selectedDetail?.reader} loading={selectedDetail?.loading} stale={selectedDetail?.stale} error={directInput ? undefined : selectedDetail?.error}
+    ? <TrajectoryInspector key={selection.display_key} item={selectedItem} partial={partial} firstOutput={selected?.request?.request_id === requestId || partial ? firstOutput : undefined} liveToolResult={live?.tool_result} detail={selectedDetail?.detail} onLoadEarlier={loadEarlier} detailPage={selectedDetail?.page} detailReader={selectedDetail?.reader} loading={selectedDetail?.loading} stale={selectedDetail?.stale} error={directInput ? undefined : selectedDetail?.error} errorKind={directInput ? undefined : selectedDetail?.errorKind} offline={offline} contentCache={cache.contentCache} conversationId={conversationId} activationId={cache.readCuts?.[selected.id]?.activation_id ?? cache.page.read_cut?.activation_id ?? null}
       inputCut={inputCut} inputReader={cache.fields}
-      facet={selection.facet} onFacet={setFacet} onLoadDetail={directInput ? skipRecordDetail : onLoadDetail} onClose={close} location={location}
+      facet={selection.facet} onFacet={setFacet} onLoadDetail={directInput ? skipRecordDetail : onLoadDetail} onRetryDetail={onRetryDetail ?? onLoadDetail} onClose={close} location={location}
       records={records} executions={executions} requestNumbers={requestNumbers} completeHistory={completeHistoryThrough(records, selected.id, historyCursor, cache.gaps)} onOpen={openRecord}
       turnLabel={turnLabelOf} onFocusTurn={focusTurn} onOpenWorkflowCanvas={inspectorOpenCanvas} messageHistory={messageHistory} />
-    : unresolvedWorkflow ? <WorkflowNodeReadInspector node={unresolvedWorkflow.instance} error={workflowNodes.get(selection!.owner_record_id)?.error}
+    : unresolvedWorkflow ? <WorkflowNodeReadInspector node={unresolvedWorkflow.instance} error={workflowNodes.get(selection!.owner_record_id)?.error} errorKind={workflowNodes.get(selection!.owner_record_id)?.errorKind}
       onRetry={() => retryWorkflowNodes(selection!.owner_record_id)} onClose={close} /> : null;
   const splitStyle = toolRequestOffset === null ? undefined : { '--trajectory-tool-request-width': `calc(58cqw - ${toolRequestOffset}px)` } as CSSProperties;
   const turnIds = projection.sections.flatMap(section => section.kind === 'turn' ? [section.ownerKey] : []);
@@ -343,8 +347,14 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
         <TextInput unstyled type="search" maxLength={256} spellCheck={false} className={trajectoryCss.searchInput} aria-label={tx('trajectory:toolbar.search')} value={query} onChange={event => setQuery(event.target.value)} placeholder={tx('trajectory:toolbar.search-placeholder')} />
       </div>
     </div>
-    {(search?.error || cache.error || cache.lineageError || context.error) && <p role="alert" className={trajectoryCss.error}>{search?.error || cache.error || cache.lineageError || context.error}</p>}
-    {[...workflowNodes.values()].filter(value => value.error && !(unresolvedWorkflow && value.root.id === selection?.owner_record_id)).map(value => <p role="alert" className={trajectoryCss.error} key={value.root.id}>{value.error} <button type="button" className={trajectoryCss.action} onClick={() => retryWorkflowNodes(value.root.id)}>{tx('interactions:interactions.retry-details')}</button></p>)}
+    {offline && <p role="status" className={trajectoryCss.noteCls}>{tx(records.length ? 'trajectory:state.offline-retained' : 'trajectory:state.offline')}</p>}
+    {search?.error && <TraceErrorNotice error={search.error} errorKind={search.errorKind} className={trajectoryCss.error} compact />}
+    {!search?.error && cache.error && <TraceErrorNotice error={cache.error} errorKind={cache.errorKind} className={trajectoryCss.error} compact />}
+    {!search?.error && !cache.error && cache.lineageError && <TraceErrorNotice error={cache.lineageError} errorKind={cache.lineageErrorKind} className={trajectoryCss.error} compact />}
+    {!search?.error && !cache.error && !cache.lineageError && context.error && <TraceErrorNotice error={context.error} errorKind={context.errorKind} onRetry={context.retry} className={trajectoryCss.error} compact />}
+    {[...workflowNodes.values()].filter(value => value.error && !(unresolvedWorkflow && value.root.id === selection?.owner_record_id)).map(value => (
+      <TraceErrorNotice key={value.root.id} error={value.error} errorKind={value.errorKind} onRetry={() => retryWorkflowNodes(value.root.id)} className={trajectoryCss.error} compact />
+    ))}
     {/* Epoch retires read-domain ownership; the Timeline separately fences
         coordinate interactions by its semantic projection revision. */}
     <TrajectoryTimeline key={cache.epoch} model={timelineModel} mode={mode} range={range}
