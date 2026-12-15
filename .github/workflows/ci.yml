@@ -238,6 +238,8 @@ jobs:
     timeout-minutes: 60
     env:
       VERIFICATION_PROFILE: fast
+      # Keep the all-feature library and its large test harness from compiling together.
+      CARGO_BUILD_JOBS: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
