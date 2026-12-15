@@ -23,6 +23,7 @@ pub mod changes;
 pub mod machine;
 pub mod mcp;
 pub mod mcp_environment;
+pub mod output_name;
 pub mod process;
 pub mod save;
 pub mod skills;

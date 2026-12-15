@@ -84,13 +84,21 @@ fn event(store: &dyn ConversationStore, kind: E, seconds: i64) -> RuntimeEventEn
 
 fn append(store: &dyn ConversationStore, kind: E, seconds: i64) {
     let envelope = event(store, kind, seconds);
+    if matches!(envelope.event, E::BackgroundExecutionCommitted { .. }) {
+        crate::durable::ConversationInboundCapability::commit_background_ownership(
+            store,
+            Box::new(move |job| {
+                let mut envelope = envelope;
+                if let E::BackgroundExecutionCommitted { job_id, .. } = &mut envelope.event {
+                    *job_id = job;
+                }
+                envelope
+            }),
+        )
+        .unwrap();
+        return;
+    }
     match &envelope.event {
-        E::BackgroundExecutionCommitted { .. } => {
-            crate::durable::ConversationInboundCapability::commit_background_ownership(
-                store, envelope,
-            )
-            .unwrap();
-        }
         E::BackgroundTerminalPublished {
             message_id,
             execution_id,
@@ -2678,6 +2686,7 @@ fn live_labels_require_exact_runtime_identity_and_never_supply_timing() {
     snapshot.jobs.push(RuntimeClientJob {
         deferred_fields: Vec::new(),
         bash: None,
+        handle: crate::runtime::identity::JobId::FIRST,
         job_id: crate::runtime::identity::ToolExecutionId::new(
             "exec_68344812-64a3-79bc-815f-6c3b32dfac91",
         ),
@@ -2734,6 +2743,7 @@ fn older_records_are_repaired_and_settle_by_identity() {
         &store,
         E::BackgroundExecutionCommitted {
             execution_id: execution.clone(),
+            job_id: crate::runtime::identity::JobId::FIRST,
             invocation_id: crate::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("background-call"),
             },
@@ -2779,6 +2789,7 @@ fn older_records_are_repaired_and_settle_by_identity() {
     snapshot.jobs.push(RuntimeClientJob {
         deferred_fields: Vec::new(),
         bash: None,
+        handle: crate::runtime::identity::JobId::FIRST,
         job_id: execution.clone(),
         tool_id: Some(ToolId::new("tool")),
         tool_name: "tool".into(),
@@ -4013,6 +4024,7 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
     append(
         &store,
         E::BackgroundExecutionCommitted {
+            job_id: crate::runtime::identity::JobId::FIRST,
             execution_id: crate::runtime::identity::ToolExecutionId::new(
                 "exec_6600d36f-a2f9-7057-8735-85a8c316b8af",
             ),
@@ -4029,6 +4041,7 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
     let mut ownership = event(
         &store,
         E::SubagentOwnershipCommitted {
+            task_name: None,
             subagent_id: subagent.clone(),
             child_agent_id: crate::runtime::identity::AgentId::new("agent-child"),
             child_conversation_id: ConversationId::new("conv_1d5e2a90-7b41-7c38-8a02-64f0be93c175"),
@@ -4247,6 +4260,7 @@ fn tool_correlation_survives_paging_and_lifecycle_refresh() {
     append(
         &store,
         E::BackgroundExecutionCommitted {
+            job_id: crate::runtime::identity::JobId::FIRST,
             execution_id: crate::runtime::identity::ToolExecutionId::new(
                 "exec_6600d36f-a2f9-7057-8735-85a8c316b8af",
             ),

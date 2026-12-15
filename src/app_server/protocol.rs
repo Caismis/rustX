@@ -1,4 +1,4 @@
-//! Rust authority for the App Server v92 envelope and method vocabulary.
+//! Rust authority for the App Server v93 envelope and method vocabulary.
 //!
 //! Request identities correlate responses on a connection. They carry no
 //! execution identity, persistence, or exactly-once guarantee.
@@ -12,7 +12,7 @@ use crate::runtime_client::types::{AttachmentId, RuntimeClientCursor};
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 92;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 93;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -645,7 +645,7 @@ pub enum Method {
     #[serde(rename = "job/output")]
     JobOutput {
         target: AttachmentTarget,
-        job_id: crate::runtime::identity::ToolExecutionId,
+        job_id: crate::runtime::identity::JobId,
         #[serde(default)]
         wait: bool,
         #[schemars(range(min = 1))]
@@ -655,7 +655,7 @@ pub enum Method {
     #[serde(rename = "job/kill")]
     JobKill {
         target: AttachmentTarget,
-        job_id: crate::runtime::identity::ToolExecutionId,
+        job_id: crate::runtime::identity::JobId,
         reason: Option<String>,
     },
     #[serde(rename = "job/status")]
@@ -1663,14 +1663,16 @@ pub enum ErrorData {
         reason: crate::session_archive::SessionArchivePrepareError,
     },
 
+    /// `job_id` echoes the requested Job handle or background execution.
     UnknownJob {
-        job_id: crate::runtime::identity::ToolExecutionId,
+        job_id: String,
     },
     JobSettlementUnconfirmed {
-        job_id: crate::runtime::identity::ToolExecutionId,
+        job_id: crate::runtime::identity::JobId,
     },
+    /// `job_id` echoes the requested Job handle or background execution.
     JobPublicationAbandoned {
-        job_id: crate::runtime::identity::ToolExecutionId,
+        job_id: String,
     },
     /// The input frame was provably not written; no input was delivered.
     AgentNotDelivered {

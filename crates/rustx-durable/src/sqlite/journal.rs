@@ -105,6 +105,12 @@ fn decode_journal_row(
 }
 
 impl JournalStore for SqliteConversationStore {
+    fn inherited_addresses(
+        &self,
+    ) -> Result<crate::reading::InheritedAddresses, ConversationStoreError> {
+        let connection = self.lock()?;
+        super::lineage::inherited_addresses(&connection, &self.conversation_id)
+    }
     fn load_agent_authority(
         &self,
         agent_id: &rustx_types::runtime::identity::AgentId,
@@ -151,6 +157,12 @@ impl JournalStore for SqliteConversationStore {
             ));
         }
         self.append_event_internal(event, None)
+    }
+    fn append_background_ownership(
+        &self,
+        ownership: crate::store::journal::BackgroundOwnership,
+    ) -> Result<RuntimeEventEnvelope, ConversationStoreError> {
+        self.allocate_background_ownership(ownership)
     }
     fn commit_attempt_first_turn(
         &self,
@@ -1642,6 +1654,7 @@ pub fn requires_specialized_transition(event: &RuntimeEvent) -> bool {
             | RuntimeEvent::AuxiliaryCallSettled { .. }
             | RuntimeEvent::AuxiliaryRetryScheduled { .. }
             | RuntimeEvent::ContextContributionEmitted { .. }
+            | RuntimeEvent::BackgroundExecutionCommitted { .. }
             | RuntimeEvent::BackgroundTerminalPublished { .. }
             | RuntimeEvent::SubagentTerminalPublished { .. }
             | RuntimeEvent::SubagentTerminalSettled { .. }

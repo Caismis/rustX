@@ -112,6 +112,10 @@ pub struct LocalExecutionEndpoint {
     user_skill_flights: skill_sync::SyncFlights,
     plugins: Mutex<std::collections::BTreeMap<String, std::sync::Weak<RetainedPlugin>>>,
     plugin_pair_revision: Mutex<uuid::Uuid>,
+    /// Client-verified Bash logs of this admission, by published path. The
+    /// compact random path carries no identity; only this binding resolves it.
+    bash_outputs:
+        Mutex<std::collections::HashMap<PathBuf, rustx_execution_protocol::process::OperationId>>,
     #[cfg(test)]
     pub(crate) plugin_io: package_sync::PluginIo,
     recovery_fence: Option<rustx_execution_server::RecoveryFence>,
@@ -463,6 +467,7 @@ impl LocalExecutionEndpoint {
             user_skill_flights: skill_sync::SyncFlights::default(),
             plugins: Mutex::default(),
             plugin_pair_revision: Mutex::new(uuid::Uuid::nil()),
+            bash_outputs: Mutex::default(),
             #[cfg(test)]
             plugin_io: package_sync::PluginIo::default(),
             recovery_fence: None,
@@ -807,6 +812,45 @@ impl LocalExecutionEndpoint {
         self.with_bounded_data_connection(deadline, |connection| {
             connection.process_until(request, deadline)
         })
+    }
+
+    /// Bind a Client-verified log to its operation. A path never rebinds.
+    pub(crate) fn bind_bash_output(
+        &self,
+        path: &Path,
+        operation: rustx_execution_protocol::process::OperationId,
+    ) -> io::Result<()> {
+        let mut outputs = self.bash_outputs.lock().expect("Bash output bindings");
+        match outputs.entry(path.to_owned()) {
+            std::collections::hash_map::Entry::Occupied(bound) if *bound.get() != operation => Err(
+                io::Error::other("the Client published one Bash log for two operations"),
+            ),
+            std::collections::hash_map::Entry::Occupied(_) => Ok(()),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(operation);
+                Ok(())
+            }
+        }
+    }
+
+    /// The operation of a log this binding published, never one derived from the path.
+    pub(crate) fn bash_output_key(
+        &self,
+        path: &Path,
+    ) -> io::Result<rustx_execution_protocol::process::ProcessOperationKey> {
+        let operation = self
+            .bash_outputs
+            .lock()
+            .expect("Bash output bindings")
+            .get(path)
+            .copied()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Bash output was not published by the current Execution Client binding",
+                )
+            })?;
+        self.process_key(operation)
     }
 
     pub(crate) fn process_key(

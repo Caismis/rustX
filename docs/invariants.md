@@ -2613,6 +2613,18 @@ and zero or one current finite activation (`SubagentId`). `subagent` creates it;
 `list_agents`, `send_message`, `wait_agent` and `interrupt_agent` are distinct
 Agent-domain controls. They are not Job operations or action-tagged execution
 routing. [Jobs and continuable Agents](jobs-and-agents.md) is the current contract.
+
+Resource owners resolve model references by type. A parent owns its children's
+names. Job handles increase across the Session starting at `"1000"`. Each
+committed reference identifies one resource for the Session lifetime. A proven
+rollback releases a provisional reservation. An uncertain outcome keeps the
+reservation until recovery determines ownership. Replay preserves the binding.
+A fork reserves inherited addresses without copying live control rights.
+
+Targeted waits and interrupts bind once at admission. If a user resumes a child
+before admission, an interrupt selects that new run. If the user resumes it after
+admission, an earlier interrupt cannot stop the new run. Short activation labels
+identify runs in reports and never authorize a control operation.
 Physical allocation ownership begins before an Agent activation's Reserved journal
 fact. A pre-Reserved failure transfers the consumed allocation to registry recovery
 before releasing admission; native proof, never handle drop, releases the resulting
@@ -3350,7 +3362,7 @@ Runtime Client snapshot identity is never a configuration invalidation signal.
 Ordinary streaming Runtime Client deltas cause no Session-configuration RPC.
 ```
 
-See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v92).
+See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v93).
 
 Session/Node/Conversation/ToolExecution identities are typed UUIDv7, allocated with
 collision/no-overwrite checks. Semantic order uses explicit metadata. The fixed

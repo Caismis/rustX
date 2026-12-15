@@ -1783,6 +1783,7 @@ async fn runtime_shutdown_waits_for_workflow_child_native_quiescence() {
     let prepared = subagents
         .prepare(
             &crate::runtime::subagent::SubagentStartSpec {
+                task_name: None,
                 authority: crate::runtime::subagent::DurableAgentAuthority {
                     title: "Explore task".into(),
                     execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),
@@ -1924,6 +1925,7 @@ async fn abandoned_subagent_publication_cannot_hide_unproven_physical_settlement
     let prepared = subagents
         .prepare(
             &SubagentStartSpec {
+                task_name: None,
                 authority: DurableAgentAuthority {
                     title: "Explore task".into(),
                     resolved: test_resolved_subagent("reviewer"),
@@ -2039,6 +2041,7 @@ async fn runtime_shutdown_rejects_unproven_child_physical_settlement() {
     let prepared = subagents
         .prepare(
             &SubagentStartSpec {
+                task_name: None,
                 authority: DurableAgentAuthority {
                     title: "Explore task".into(),
                     resolved: test_resolved_subagent("reviewer"),
@@ -2827,6 +2830,7 @@ async fn shutdown_waits_for_reserved_resume_physical_and_durable_rollback() {
     });
     runtime.activate();
     let spec = SubagentStartSpec {
+        task_name: None,
         authority: DurableAgentAuthority {
             title: "Explore task".into(),
             execution_policy: InheritedExecutionPolicy::default(),

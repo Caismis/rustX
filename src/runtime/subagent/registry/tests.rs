@@ -10,6 +10,7 @@ mod archive_ownership;
 mod capacity_wait;
 mod control;
 mod deadline;
+mod inherited_names;
 mod input_admission;
 #[cfg(target_os = "linux")]
 mod job_custody;
@@ -279,6 +280,7 @@ fn resolved(agent: &str) -> ResolvedSubagentSpec {
 
 fn spec(task: &str) -> SubagentStartSpec {
     SubagentStartSpec {
+        task_name: None,
         authority: crate::runtime::subagent::DurableAgentAuthority {
             title: "Explore task".into(),
             execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),

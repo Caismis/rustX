@@ -367,6 +367,7 @@ async fn rolled_back_owned_child_is_retired_from_the_session() {
         &prepared.subagent_id,
         &prepared.child_agent_id,
         &child_id,
+        Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
         &prepared.origin,
         &prepared.agent,
         &prepared.definition_digest,

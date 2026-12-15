@@ -379,7 +379,10 @@ impl InboxStore for SqliteConversationStore {
                 return Err(storage("fault injected: accept/event journal commit"));
             }
             if let Some(output) = output {
-                if output.job.id != *execution_id || output.timed_out {
+                if super::jobs::execution_of(transaction, output.job.id)?.as_ref()
+                    != Some(execution_id)
+                    || output.timed_out
+                {
                     return Err(ConversationStoreError::InvalidReference(
                         "terminal Job snapshot differs from its publication".into(),
                     ));

@@ -144,7 +144,8 @@ pub use registry::{
     SubagentTerminalMode,
 };
 pub(crate) use registry::{
-    AgentObservationValue, AgentWaitEvent, ChildPendingHeadProof, InteractionPublicationAuthority,
+    AgentObservationValue, AgentOperation, AgentWaitEvent, BoundAgentTarget, ChildPendingHeadProof,
+    InteractionPublicationAuthority,
 };
 #[cfg(test)]
 pub(crate) use registry::{CommitBoundaryHook, ResumeTestGates, TerminalAuthorityHook};
@@ -384,6 +385,12 @@ impl NativeExecutionContext {
     pub fn with_agent_registry(mut self, registry: Arc<SubagentRegistry>) -> Self {
         self.agent_registry = Some(registry);
         self
+    }
+
+    /// The live Agent registry of the caller, when it owns Agent controls.
+    #[must_use]
+    pub fn agent_registry(&self) -> Option<&SubagentRegistry> {
+        self.agent_registry.as_deref()
     }
 
     /// Resolves a durable Agent identity to its frozen named profile, when known.
@@ -738,28 +745,20 @@ mod tests {
     /// internal child identity (Issue #192).
     #[test]
     fn the_terminal_notice_correlates_the_exact_execution_handle() {
-        let subagent_id = SubagentId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18-subagent-2");
-        let plain = super::terminal_notice_text(
-            &AgentId::new("agent-child"),
-            &subagent_id,
-            "explore",
-            None,
-        );
+        let name = rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap();
+        let conversation = crate::runtime::identity::ConversationId::generate();
+        let subagent_id = SubagentId::for_conversation(&conversation, 2);
+        let plain = super::terminal_notice_text(&name, "a2", "explore", None);
         assert_eq!(
             plain,
-            "Agent agent-child activation conv_36524fd8-f674-7fc2-8125-06d01fee0e18-subagent-2 \
+            "Agent explore_1 activation a2 \
              (profile \"explore\") completed; the message that follows is its final report."
         );
 
         let agent = SubagentName::parse("explore").expect("name");
         let timestamp = chrono::Utc::now();
-        let draft = super::terminal_notice(
-            &AgentId::new("agent-child"),
-            &subagent_id,
-            &agent,
-            None,
-            timestamp,
-        );
+        let draft =
+            super::terminal_notice(&name, &conversation, &subagent_id, &agent, None, timestamp);
         assert_eq!(draft.source, UserSource::Runtime);
         assert_eq!(draft.kind, InboundKind::Message);
         assert_eq!(

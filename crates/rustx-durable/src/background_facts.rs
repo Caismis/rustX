@@ -14,6 +14,7 @@ use rustx_types::{
 pub fn recovery_terminal_publication(
     conversation_id: &ConversationId,
     execution_id: &ToolExecutionId,
+    job_id: rustx_types::runtime::identity::JobId,
     tool_name: &str,
     timestamp: chrono::DateTime<chrono::Utc>,
 ) -> (crate::inbox::InboundDraft, RuntimeEventEnvelope) {
@@ -30,9 +31,8 @@ pub fn recovery_terminal_publication(
         id: MessageId::new(format!("background-{}-terminal", execution_id.as_str())),
         content: vec![UserContentBlock::Text(TextBlock {
             text: format!(
-                "Background execution {} ({tool_name}) was interrupted by a runtime restart: \
-                 its actual outcome is unknown and it was not restarted.",
-                execution_id.as_str()
+                "Job {job_id} ({tool_name}) was interrupted by a runtime restart: \
+                 its actual outcome is unknown and it was not restarted."
             ),
         })],
         source: UserSource::Runtime,

@@ -226,6 +226,20 @@ pub(super) async fn invoke(
             return Ok(confirmed(result));
         }
     };
+    match crate::tools::native::agents::resolve_agent_target(
+        &prepared,
+        options.parent.and_then(|(p, _)| p.subagent.as_ref()),
+    ) {
+        Ok(target) => prepared.agent_target = target,
+        Err(error) => {
+            let result = terminal(ToolExecutionStatus::Failed { error });
+            emit(LeafInvocationEvent::Fact(NativeInvocationFact::Completed {
+                status: bounded_status(&result.status),
+                result: options.parent.map(|_| Box::new(result.clone())),
+            }))?;
+            return Ok(confirmed(result));
+        }
+    }
     let resource_permission = super::resource_permission(
         &prepared,
         options.parent.and_then(|(p, _)| p.subagent.as_ref()),
@@ -334,6 +348,7 @@ pub(super) async fn invoke(
                         code.capability,
                     )
                 });
+            context.bound_agent = prepared.agent_target.clone();
             context.bound_mutation = prepared.mutation_target;
             context.registered_origin = Some(&prepared.origin);
             context.programmatic_output = options.programmatic_output;

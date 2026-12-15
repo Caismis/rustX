@@ -378,9 +378,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         .expect("bounded Tool protocol fixture"),
     );
     let job = crate::tools::background::JobSnapshot {
-        id: crate::runtime::identity::ToolExecutionId::new(
-            "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
-        ),
+        id: crate::runtime::identity::JobId::FIRST,
         owner_agent_id: crate::runtime::identity::AgentId::new("agent-fixture"),
         kind: "bash".into(),
         label: "Run checks".into(),
@@ -560,13 +558,13 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         },
         Method::JobOutput {
             target: target.clone(),
-            job_id: job.id.clone(),
+            job_id: job.id,
             wait: true,
             timeout_ms: Some(EXACT),
         },
         Method::JobKill {
             target: target.clone(),
-            job_id: job.id.clone(),
+            job_id: job.id,
             reason: Some("Stop checks".into()),
         },
         Method::AgentStatistics {
@@ -776,9 +774,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             code: -32000,
             message: "Job terminal publication was abandoned".into(),
             data: Some(super::protocol::ErrorData::JobPublicationAbandoned {
-                job_id: crate::runtime::identity::ToolExecutionId::new(
-                    "exec_0199c989-03a0-7000-8000-000000000001",
-                ),
+                job_id: "1000".into(),
             }),
         },
     })));
@@ -2167,9 +2163,9 @@ mod tests {
             })
             .collect();
         generations.sort();
-        assert_eq!(generations, ["v92.schema.json", "v92.ts"]);
+        assert_eq!(generations, ["v93.schema.json", "v93.ts"]);
         assert_eq!(
-            std::fs::read_to_string(root.join("v92.schema.json")).unwrap(),
+            std::fs::read_to_string(root.join("v93.schema.json")).unwrap(),
             format!(
                 "{}\n",
                 serde_json::to_string_pretty(&protocol_schema()).unwrap()

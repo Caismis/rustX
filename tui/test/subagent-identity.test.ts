@@ -150,7 +150,7 @@ describe("subagent identity", () => {
 
 it("incremental resync keeps Jobs and Agents at one cut and replay preserves earlier activation captures", () => {
   const original = subagent("worker", "digest");
-  const base = { ...snapshot(), agents: [original], jobs: [{ job_id: "job", tool_id: "bash", tool_name: "bash", state: "running" as const }] };
+  const base = { ...snapshot(), agents: [original], jobs: [{ handle: '1000', job_id: "job", tool_id: "bash", tool_name: "bash", state: "running" as const }] };
   const captured = replaceFromSnapshot(base, runtimeCursor(10));
   let live = replaceFromSnapshot(base, runtimeCursor(10));
   const transcript = live.transcript;

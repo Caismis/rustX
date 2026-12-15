@@ -432,6 +432,12 @@ pub fn own_normal_subagent(
     );
 }
 
+/// The task name of the canonical Normal-ownership test Agent.
+#[must_use]
+pub fn test_task_name() -> rustx_types::runtime::subagent::AgentTaskName {
+    rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").expect("canonical task name")
+}
+
 /// Commits the canonical Normal-ownership fact over an explicit frozen
 /// Session workspace binding.
 pub fn own_normal_subagent_with_workspace(
@@ -450,6 +456,7 @@ pub fn own_normal_subagent_with_workspace(
             subagent_id: subagent_id.clone(),
             child_agent_id: child_agent_id.clone(),
             child_conversation_id: child_conversation_id(subagent_id.as_str()),
+            task_name: Some(test_task_name()),
             origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-sub"),
@@ -522,7 +529,8 @@ pub fn success_publication(
         timestamp,
     );
     let notice = crate::subagent_facts::terminal_notice(
-        child_agent_id,
+        &test_task_name(),
+        store.conversation_id(),
         subagent_id,
         &rustx_types::runtime::subagent::SubagentName::parse("explore").expect("canonical name"),
         None,
@@ -585,6 +593,7 @@ pub fn workflow_terminal_fixture(
                     subagent_id: subagent_id.clone(),
                     child_agent_id: child_agent_id.clone(),
                     child_conversation_id: child_conversation_id(subagent_id.as_str()),
+                    task_name: None,
                     origin: rustx_types::runtime::subagent::AgentActivationOrigin::Workflow {
                         node_id: Box::new(node_instance.clone()),
                     },

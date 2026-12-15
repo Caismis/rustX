@@ -798,6 +798,7 @@ async fn bash_immediate_job_ignores_timeout_and_survives_attempt_cancellation() 
     let BackgroundDispatchOutcome::Accepted {
         execution_id,
         result,
+        ..
     } = registry
         .commit_dispatch_owned(prepared, &signal)
         .await

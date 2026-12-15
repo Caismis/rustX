@@ -1836,6 +1836,7 @@ mod tests {
 
     fn background_snapshot(index: usize, detail: &str) -> BackgroundExecutionSnapshot {
         BackgroundExecutionSnapshot {
+            job_id: crate::runtime::identity::JobId::new(1000 + index as u64).unwrap(),
             bash: None,
             execution_id: ToolExecutionId::new(format!(
                 "exec_00000000-0000-7000-8000-{index:012x}"

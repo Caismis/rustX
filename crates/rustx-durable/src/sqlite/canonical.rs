@@ -359,6 +359,7 @@ impl CanonicalStore for SqliteConversationStore {
                 .with_turns(seed.turns().to_vec())?
                 .with_adopted_batches(seed.adopted_batches().to_vec())?
                 .with_projections(seed.projections().clone())?
+                .with_addresses(seed.addresses())
                 .with_child_reports(seed.child_reports())?
                 .with_code_mode_history(seed.code_mode_history())?
                 .with_raw_tool_arguments(seed.raw_tool_arguments().to_vec())?;
@@ -392,6 +393,7 @@ impl CanonicalStore for SqliteConversationStore {
                     || bootstrap.history_digest != history_digest
                     || provenance::responses(transaction)? != seed.completed_responses()
                     || provenance::turns(transaction)? != seed.turns()
+                    || super::lineage::inherited_addresses(transaction, &store.conversation_id)? != *seed.addresses()
                     || super::lineage::child_reports(transaction, count)? != *seed.child_reports()
                     || super::lineage::inherited_adopted_batches(transaction)?
                         != seed.adopted_batches()
@@ -422,6 +424,15 @@ impl CanonicalStore for SqliteConversationStore {
                     )
                     .map_err(|error| crate::sqlite::sqlite_error(&error, "read seed entry boundary"))?;
                 ensure_surface_head(transaction)?;
+                if let Some(job) = seed.addresses().last_job {
+                    super::jobs::reserve_through(transaction, job)?;
+                }
+                if seed.addresses() != &crate::reading::InheritedAddresses::default() {
+                    crate::records::documents::create_document_base(
+                        transaction, store.conversation_id.as_str(), "inherited_addresses", "root", None,
+                        &encode(seed.addresses(), "inherited addresses")?,
+                    )?;
+                }
                 let revision = ledger::seed_copy::copy(transaction, seed)?;
                 for item in seed.raw_tool_arguments() {
                     content::store_raw_arguments(transaction, item)?;

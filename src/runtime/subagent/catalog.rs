@@ -47,7 +47,9 @@ pub const MAX_SUBAGENT_INSTRUCTIONS_BYTES: usize = 64 * 1024;
 /// This is one domain field, not a generic timeout policy framework.
 pub const MAX_SUBAGENT_EXECUTION_DEADLINE_MS: u64 = 24 * 60 * 60 * 1000;
 
-pub use rustx_types::runtime::subagent::{SubagentName, SubagentNameError};
+pub use rustx_types::runtime::subagent::{
+    AgentTaskName, AgentTaskNameError, SubagentName, SubagentNameError,
+};
 
 /// The deterministic semantic identity of one named subagent definition.
 ///

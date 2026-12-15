@@ -390,17 +390,9 @@ impl ConversationStoreBinding {
 /// the right to start a detached side effect, and nothing else.
 fn commit_background_ownership_through(
     store: &(impl ConversationStore + ?Sized),
-    event: RuntimeEventEnvelope,
+    ownership: crate::store::journal::BackgroundOwnership,
 ) -> Result<RuntimeEventEnvelope, ConversationStoreError> {
-    if !matches!(
-        event.event,
-        rustx_types::events::types::RuntimeEvent::BackgroundExecutionCommitted { .. }
-    ) {
-        return Err(ConversationStoreError::InvalidReference(
-            "the background capability commits only a background ownership fact".to_owned(),
-        ));
-    }
-    store.append_event(event)
+    store.append_background_ownership(ownership)
 }
 
 /// Accepts one subagent terminal publication through a store handle,
@@ -690,7 +682,7 @@ pub trait ConversationInboundCapability: Send + Sync + 'static {
 
     fn published_job(
         &self,
-        id: &rustx_types::runtime::identity::ToolExecutionId,
+        job: rustx_types::runtime::identity::JobId,
         agent: &rustx_types::runtime::identity::AgentId,
     ) -> Result<Option<rustx_types::tools::background::JobOutput>, ConversationStoreError>;
 
@@ -745,13 +737,13 @@ pub trait ConversationInboundCapability: Send + Sync + 'static {
     ///
     /// The commit happens strictly **before** the detached runner's start
     /// gate is released, so no external background side effect can begin
-    /// without durable evidence of the owning `ToolExecutionId`. The payload
-    /// must be a
-    /// [`RuntimeEvent::BackgroundExecutionCommitted`];
-    /// every other event is rejected.
+    /// without durable evidence of the owning `ToolExecutionId`. The store
+    /// allocates the Session-wide Job handle in the same transaction and
+    /// builds the [`RuntimeEvent::BackgroundExecutionCommitted`] payload for
+    /// it; every other payload is rejected.
     fn commit_background_ownership(
         &self,
-        event: RuntimeEventEnvelope,
+        ownership: crate::store::journal::BackgroundOwnership,
     ) -> Result<RuntimeEventEnvelope, ConversationStoreError>;
 
     /// Commits only a durable precommit Agent activation staging fact.
@@ -863,10 +855,10 @@ impl<T: ConversationStore + ?Sized> ConversationInboundCapability for T {
 
     fn published_job(
         &self,
-        id: &rustx_types::runtime::identity::ToolExecutionId,
+        job: rustx_types::runtime::identity::JobId,
         agent: &rustx_types::runtime::identity::AgentId,
     ) -> Result<Option<rustx_types::tools::background::JobOutput>, ConversationStoreError> {
-        crate::wait::NativeWaitStore::published_job(self, id, agent)
+        crate::wait::NativeWaitStore::published_job(self, job, agent)
     }
 
     fn accept_subagent_terminal(
@@ -887,9 +879,9 @@ impl<T: ConversationStore + ?Sized> ConversationInboundCapability for T {
 
     fn commit_background_ownership(
         &self,
-        event: RuntimeEventEnvelope,
+        ownership: crate::store::journal::BackgroundOwnership,
     ) -> Result<RuntimeEventEnvelope, ConversationStoreError> {
-        commit_background_ownership_through(self, event)
+        commit_background_ownership_through(self, ownership)
     }
 
     fn commit_agent_activation_admission(
@@ -1076,10 +1068,10 @@ impl ConversationInboundCapability for StoreInboundCapability {
 
     fn published_job(
         &self,
-        id: &rustx_types::runtime::identity::ToolExecutionId,
+        job: rustx_types::runtime::identity::JobId,
         agent: &rustx_types::runtime::identity::AgentId,
     ) -> Result<Option<rustx_types::tools::background::JobOutput>, ConversationStoreError> {
-        self.store.published_job(id, agent)
+        self.store.published_job(job, agent)
     }
 
     fn accept_subagent_terminal(
@@ -1100,9 +1092,9 @@ impl ConversationInboundCapability for StoreInboundCapability {
 
     fn commit_background_ownership(
         &self,
-        event: RuntimeEventEnvelope,
+        ownership: crate::store::journal::BackgroundOwnership,
     ) -> Result<RuntimeEventEnvelope, ConversationStoreError> {
-        commit_background_ownership_through(self.store.as_ref(), event)
+        commit_background_ownership_through(self.store.as_ref(), ownership)
     }
 
     fn commit_agent_activation_admission(

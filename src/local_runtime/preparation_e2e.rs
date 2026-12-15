@@ -188,6 +188,7 @@ impl Lab {
         )
         .expect("the child plane implements read");
         SubagentStartSpec {
+            task_name: None,
             authority: crate::runtime::subagent::DurableAgentAuthority {
                 title: "Explore task".into(),
                 execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),
@@ -552,6 +553,7 @@ fn workspace_http_subagent_spec(endpoint: String) -> SubagentStartSpec {
     );
 
     SubagentStartSpec {
+        task_name: None,
         authority: crate::runtime::subagent::DurableAgentAuthority {
             title: "Workspace HTTP child".into(),
             execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),

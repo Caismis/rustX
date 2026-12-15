@@ -5,7 +5,7 @@ import { incrementalAgent } from './incremental-agent-fixture';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Server } from './fixture';
 import { tracePage, traceRecord } from './trace-fixture';
-import type { RuntimeClientEvent } from '../../protocol/app-server/v92';
+import type { RuntimeClientEvent } from '../../protocol/app-server/v93';
 const servers: Server[] = [];
 const create = async () => { const s = new Server(); servers.push(s); await s.attached('A'); expect(s.requests.filter(row=>row.request.method==='session/checkpoint')).toHaveLength(1);expect(s.requests.filter(row=>row.request.method==='session/subscribe')).toHaveLength(1);s.requests.splice(0,s.requests.length,...s.requests.filter(row=>!['session/checkpoint','session/subscribe'].includes(row.request.method))); return s; };
 afterEach(() => { for (const s of servers) s.client.disconnect(); servers.length = 0; });
@@ -366,7 +366,7 @@ it.each(['attachment replacement', 'disconnect'] as const)('failed dirty Trace o
 it('Agent and Job domains join cursor replay after resync without snapshot polling or Trace invalidation', async () => {
   const s = await create();
   emit(s, '1', { type: 'agent_updated', position:0, agent: incrementalAgent() });
-  emit(s, '2', { type: 'job_updated', position:0, job: { job_id: 'job-1', tool_id: 'bash', tool_name: 'bash', state: 'running' } });
+  emit(s, '2', { type: 'job_updated', position:0, job: { handle: '1000', job_id: 'job-1', tool_id: 'bash', tool_name: 'bash', state: 'running' } });
   const captured = s.client.getSnapshot().views.A.snapshot!;
   s.held.add('agent/wait');
   const waiting = s.client.request({ method: 'agent/wait', params: { target: s.target('A'), agent_id: 'durable-child' } }, 'agent_wait');
@@ -379,7 +379,7 @@ it('Agent and Job domains join cursor replay after resync without snapshot polli
   await s.waitFor('session/subscribe', 1);
   await new Promise<void>(resolve => { const ready = () => s.client.getSnapshot().views.A.attachment === 'attached'; if (ready()) return resolve(); const stop = s.client.subscribe(() => { if (ready()) { stop(); resolve(); } }); });
   const installed = s.client.getSnapshot().views.A.snapshot!;
-  emit(s, '3', { type: 'job_updated', position:0, job: { job_id: 'job-1', tool_id: 'bash', tool_name: 'bash', state: 'succeeded' } });
+  emit(s, '3', { type: 'job_updated', position:0, job: { handle: '1000', job_id: 'job-1', tool_id: 'bash', tool_name: 'bash', state: 'succeeded' } });
   emit(s, '4', { type: 'agent_updated', position:0, agent: incrementalAgent('activation-2') });
   emit(s, '4', { type: 'agent_updated', position:0, agent: incrementalAgent() }); // duplicate cannot retarget
   s.socket.success(waitRequest, { type: 'agent_wait', agent_id: 'durable-child', activation_id: 'activation-1', outcome: 'succeeded' });

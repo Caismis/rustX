@@ -1009,7 +1009,7 @@ async fn crash_during_output(cut: CrashCut) {
                 let path = path.unwrap();
                 path.file_name()
                     .to_string_lossy()
-                    .starts_with("rustx-save-")
+                    .starts_with(rustx_execution_protocol::output_name::DIRECTORY_PREFIX)
                     .then(|| path.path())
             })
             .collect::<Vec<_>>();

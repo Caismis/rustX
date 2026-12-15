@@ -832,7 +832,8 @@ async fn an_ambiguous_publication_commit_resolves_exactly_once() {
         committed_at,
     );
     let notice = super::super::super::terminal_notice(
-        &accepted.child_agent_id,
+        accepted.task_name.as_ref().unwrap(),
+        &plane.conversation_id,
         &accepted.subagent_id,
         &SubagentName::parse("explore").expect("canonical name"),
         None,

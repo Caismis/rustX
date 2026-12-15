@@ -554,6 +554,7 @@ mod tests {
                     programmatic_output: None,
                     bash_route: crate::capabilities::selection::SourceExposure::Direct,
                     bound_mutation: None,
+                    bound_agent: None,
                 },
             )
         };
@@ -802,6 +803,7 @@ mod tests {
                 programmatic_output: None,
                 bash_route: crate::capabilities::selection::SourceExposure::Direct,
                 bound_mutation: None,
+                bound_agent: None,
             };
             ReadTool.start(invocation, context).completion
         }

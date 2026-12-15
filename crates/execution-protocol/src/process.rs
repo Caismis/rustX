@@ -137,30 +137,6 @@ pub struct ProcessOperationKey {
     pub operation: OperationId,
 }
 
-impl ProcessOperationKey {
-    /// Name of the Client-owned log within its binding's capture directory.
-    #[must_use]
-    pub fn bash_output_name(&self) -> String {
-        format!("{:032x}.output", self.operation.as_u128())
-    }
-
-    /// Keep logs from different Client bindings distinct even for a reused operation ID.
-    ///
-    /// # Panics
-    /// Panics if the fixed process identity cannot be serialized to JSON.
-    #[must_use]
-    pub fn bash_output_prefix(&self) -> String {
-        let binding = (
-            self.incarnation,
-            &self.session,
-            &self.instance,
-            self.generation,
-        );
-        let tag = Sha256::digest(serde_json::to_vec(&binding).expect("encoding binding identity"));
-        format!("rustx-bash-{tag:x}-")
-    }
-}
-
 /// Execution Client evidence for a command target before a hook may claim START.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

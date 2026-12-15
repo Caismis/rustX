@@ -941,6 +941,7 @@ async fn launch_wired_child_full(
         .registry
         .prepare(
             &SubagentStartSpec {
+                task_name: None,
                 authority: crate::runtime::subagent::DurableAgentAuthority {
                     title: "Explore task".into(),
                     execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),

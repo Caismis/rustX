@@ -71,7 +71,8 @@ use crate::runtime::interaction::{InteractionRef, InteractionResponse};
 /// Version 93 carries model retry recovery and Code Mode child observations.
 /// Version 95 exposes supervised Jobs, Goal activation and whole-list Todo replacements.
 /// Version 96 carries Code Mode directory edits and reset provenance.
-pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 96;
+/// Version 97 adds Session handles to Job observations and supervised controls.
+pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 97;
 
 /// The external cursor of the Runtime Client observation stream.
 ///
@@ -365,14 +366,14 @@ pub enum RuntimeClientRequest {
     },
     JobOutput {
         id: RequestId,
-        job_id: ToolExecutionId,
+        job_id: crate::runtime::identity::JobId,
         #[serde(default)]
         wait: bool,
         timeout_ms: Option<u64>,
     },
     JobKill {
         id: RequestId,
-        job_id: ToolExecutionId,
+        job_id: crate::runtime::identity::JobId,
         reason: Option<String>,
     },
     JobStatus {
@@ -933,10 +934,18 @@ pub enum RuntimeClientError {
         /// The referenced execution identity.
         execution_id: ToolExecutionId,
     },
+    /// The handle names no Job in the supervision scope.
+    UnknownJob {
+        job_id: crate::runtime::identity::JobId,
+    },
     /// The owner still holds the Job and could not confirm physical settlement.
     JobSettlementUnconfirmed {
-        job_id: ToolExecutionId,
+        job_id: crate::runtime::identity::JobId,
         message: String,
+    },
+    /// The supervised Job's owner exhausted terminal publication.
+    SupervisedJobPublicationAbandoned {
+        job_id: crate::runtime::identity::JobId,
     },
     /// The captured Job owner exhausted terminal publication and cannot make
     /// further lifecycle progress. Its candidate is not a durable terminal.

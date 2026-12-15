@@ -131,7 +131,7 @@ export function renderBackground(
     } ${role.meta(execution.job_id)}`,
   ];
   if (isBackgroundExecutionExpanded(preferences, execution.job_id)) {
-    lines.push(`  /job-output ${execution.job_id}${terminal ? "" : ` · /job-kill ${execution.job_id}`}`);
+    lines.push(`  /job-output ${execution.handle}${terminal ? "" : ` · /job-kill ${execution.handle}`}`);
   }
   if (execution.bash) {
     const safe = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");

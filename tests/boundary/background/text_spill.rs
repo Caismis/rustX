@@ -172,6 +172,7 @@ async fn dispatch_big_background_bash(
         .expect("dispatch committed");
     let rustx::tools::background::BackgroundDispatchOutcome::Accepted {
         execution_id,
+        job_id,
         result,
     } = committed
     else {
@@ -198,6 +199,7 @@ async fn dispatch_big_background_bash(
         terminal.state,
         rustx::tools::background::BackgroundLifecycle::Succeeded
     );
+    assert_eq!(job_id, rustx::runtime::identity::JobId::FIRST);
     (execution_id, advertised)
 }
 
@@ -291,9 +293,7 @@ async fn oversized_background_bash_publishes_a_text_only_terminal_inbound() {
             panic!("textual overflow must never publish a non-text block: {block:?}");
         };
         assert!(
-            text.text.contains(&format!(
-                "Background execution {execution_id} (bash) settled: succeeded"
-            )),
+            text.text.contains("Job 1000 (bash) settled: succeeded"),
             "the compact terminal summary: {}",
             text.text
         );
@@ -690,7 +690,7 @@ async fn bash_handoff_survives_a_hard_deadline_during_promotion() {
     let receipt = assert_background_launch_receipt(&result, &request);
     assert_eq!(receipt["background_reason"], "foreground_timeout");
     let job = &background.active_snapshot()[0];
-    assert_eq!(receipt["job_id"], job.execution_id.as_str());
+    assert_eq!(receipt["job_id"], job.job_id.to_string());
     background.cancel(&job.execution_id).unwrap();
     background
         .wait_until_terminal(&job.execution_id)
@@ -761,8 +761,7 @@ async fn bash_preserves_background_only_policy_for_an_omitted_or_false_flag() {
         assert_eq!(receipt["background_reason"], "requested");
         let id = serde_json::from_value(receipt["job_id"].clone()).unwrap();
         let background = fixture.runtime.background();
-        background.cancel(&id).unwrap();
-        background.wait_until_terminal(&id).await.unwrap();
+        background.job_kill(id, None).await.unwrap();
     }
 }
 

@@ -2468,20 +2468,24 @@ fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
 // ---------------------------------------------------------------------------
 
 fn commit_background_ownership(store: &SqliteConversationStore, execution: &ToolExecutionId) {
+    let execution = execution.clone();
     store
-        .append_event(envelope(
-            &format!("background-committed-event:{execution}"),
-            None,
-            None,
-            RuntimeEvent::BackgroundExecutionCommitted {
-                execution_id: execution.clone(),
-                invocation_id: rustx::tools::types::ToolInvocationId::Agent {
-                    call_id: ToolCallId::new("call-bg"),
+        .append_background_ownership(Box::new(move |job_id| {
+            envelope(
+                &format!("background-committed-event:{execution}"),
+                None,
+                None,
+                RuntimeEvent::BackgroundExecutionCommitted {
+                    execution_id: execution,
+                    job_id,
+                    invocation_id: rustx::tools::types::ToolInvocationId::Agent {
+                        call_id: ToolCallId::new("call-bg"),
+                    },
+                    tool_id: ToolId::new("tool-bg"),
+                    tool_name: "bash".to_owned(),
                 },
-                tool_id: ToolId::new("tool-bg"),
-                tool_name: "bash".to_owned(),
-            },
-        ))
+            )
+        }))
         .expect("background ownership");
 }
 
@@ -3360,6 +3364,9 @@ fn commit_subagent_ownership(store: &SqliteConversationStore, subagent: &Subagen
         None,
         None,
         RuntimeEvent::SubagentOwnershipCommitted {
+            task_name: Some(
+                rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
+            ),
             parent_agent_id: rustx::runtime::identity::AgentId::new("agent-parent"),
             admitted_authority: None,
             subagent_id: subagent.clone(),
@@ -3392,6 +3399,7 @@ fn commit_workflow_ownership(store: &SqliteConversationStore, subagent: &Subagen
             None,
             None,
             RuntimeEvent::SubagentOwnershipCommitted {
+                task_name: None,
                 parent_agent_id: rustx::runtime::identity::AgentId::new("agent-parent"),
                 admitted_authority: None,
                 subagent_id: subagent.clone(),

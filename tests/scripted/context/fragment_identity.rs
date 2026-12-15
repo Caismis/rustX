@@ -71,7 +71,7 @@ fn every_fragment_identifies_its_source_after_a_lossy_summary() {
             canonical(UserSource::Agent {
                 agent_id: AgentId::new("agent-123"),
             }),
-            "Agent agent-123".into(),
+            "Agent".into(),
         ),
         (
             canonical(UserSource::ExternalSystem),

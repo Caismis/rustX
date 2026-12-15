@@ -221,11 +221,9 @@ async fn programmatic_bash_returns_a_mebibyte_of_head_and_tail_and_a_complete_lo
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn read_and_grep_disclose_partial_capture_after_client_shutdown() {
     let (_dir, artifacts, tool_output, workspace) = fixture();
-    let path = workspace.root().join(format!(
-        "rustx-bash-{}-log/{}.output",
-        "a".repeat(64),
-        "b".repeat(32)
-    ));
+    let path = workspace
+        .root()
+        .join("rx-aaaaaaaaaaaaaaaa/e-bbbbbbbbbbbbbbbb.output");
     let mut publication = crate::tools::capture::Publication::start(artifacts.clone()).unwrap();
     publication.append(b"first line\n").unwrap();
     publication.finish(&path, None, false).unwrap();
@@ -466,6 +464,7 @@ async fn run_with_control(
     let tool = FixtureBashTool::with_test_control(control);
     let reporter = NoopProgress;
     let context = ToolExecutionContext {
+        bound_agent: None,
         stdout_capture: None,
         workspace_changes: None,
         model_invocation: None,

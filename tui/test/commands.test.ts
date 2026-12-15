@@ -101,7 +101,7 @@ it('streams selected binary content to a new file and removes partial exports on
   const { tmpdir } = await import('node:os');
   const dir = await mkdtemp(`${tmpdir()}/original-`);
   const h = await harness();
-  const ref: import('../../protocol/app-server/v92.ts').ContentRef = {
+  const ref: import('../../protocol/app-server/v93.ts').ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: 'canonical_message_block', component: 'payload', locator:{type:'by_message_id',message_id:'binary-source'}, block_index: 0 },
     representation: 'binary_bytes', content_revision: 1, readable_end: 65537,
@@ -132,7 +132,7 @@ it('streams selected binary content to a new file and removes partial exports on
 
 it("T19 bounded binary content remains exact bytes with an explicit Base64 view", async () => {
   const h = await harness();
-  const ref: import("../../protocol/app-server/v92.ts").ContentRef = {
+  const ref: import("../../protocol/app-server/v93.ts").ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: "canonical_message_block", component: "payload", locator:{type:"by_message_id",message_id:"binary-source"}, block_index: 0 },
     representation: "binary_bytes", content_revision: 1, readable_end: 3,
@@ -158,7 +158,7 @@ it("T19 bounded binary content remains exact bytes with an explicit Base64 view"
 
 it('keeps a supervised Job alive on observation timeout and waits for a native kill receipt', async () => {
   const h = await harness();
-  const job = { id: 'exec_05cd92d5-1932-7bdc-beaf-0d97db6118c5', owner_agent_id: 'agent_01900000-0000-7000-8000-000000000001',
+  const job = { id: '1000', owner_agent_id: 'agent_01900000-0000-7000-8000-000000000001',
     kind: 'bash', label: 'Watch revisions', status: 'running', started_at: '2026-10-24T10:00:00Z' } as const;
   const listing = h.dispatcher.submit('/jobs supervised 20');
   const list = await nextRequest(h, 'job/supervised');
@@ -1675,7 +1675,7 @@ describe("CommandDispatcher", () => {
     const cancelling = h.dispatcher.submit("/job-cancel exec_05cd92d5-1932-7bdc-beaf-0d97db6118c5");
     const cancel = await nextRequest(h, "job/cancel");
     assert.equal(paramsOf(cancel, "job/cancel").job_id, "exec_05cd92d5-1932-7bdc-beaf-0d97db6118c5");
-    const job = {job_id:"exec_05cd92d5-1932-7bdc-beaf-0d97db6118c5",tool_id:"tool-background",tool_name:"bash",state:"cancelled" as const};
+    const job = {handle: '1000', job_id:"exec_05cd92d5-1932-7bdc-beaf-0d97db6118c5",tool_id:"tool-background",tool_name:"bash",state:"cancelled" as const};
     h.transport.respond(cancel.id,{ type: "job_cancellation_accepted", job_id: job.job_id });
     const outcome = await cancelling;
     assert.equal(h.transport.log.count("job/status"), 0, "intent acknowledgement needs no ordinary read capacity");
@@ -1686,7 +1686,7 @@ describe("CommandDispatcher", () => {
     const h = await harness();
     const work = h.dispatcher.submit("/job-cancel exec_05cd92d5-1932-7bdc-beaf-0d97db6118c5");
     const cancel = await nextRequest(h, "job/cancel");
-    const job = {job_id:"exec_05cd92d5-1932-7bdc-beaf-0d97db6118c5",tool_id:null,tool_name:"bash",state:"cancelled" as const,deferred_fields:[["tool_id"]]};
+    const job = {handle: '1000', job_id:"exec_05cd92d5-1932-7bdc-beaf-0d97db6118c5",tool_id:null,tool_name:"bash",state:"cancelled" as const,deferred_fields:[["tool_id"]]};
     h.transport.respond(cancel.id,{ type: "job_cancellation_accepted", job_id: job.job_id });
     const accepted = await work;
     assert.equal(accepted.kind, "inspect");

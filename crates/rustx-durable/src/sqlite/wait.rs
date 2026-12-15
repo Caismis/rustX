@@ -75,7 +75,7 @@ fn claims(conn: &Connection, id: &ConversationId) -> Result<ObservationClaims, E
 impl NativeWaitStore for SqliteConversationStore {
     fn published_job(
         &self,
-        id: &rustx_types::runtime::identity::ToolExecutionId,
+        job: rustx_types::runtime::identity::JobId,
         agent: &rustx_types::runtime::identity::AgentId,
     ) -> Result<Option<rustx_types::tools::background::JobOutput>, Error> {
         use rustx_types::{
@@ -84,11 +84,15 @@ impl NativeWaitStore for SqliteConversationStore {
             tools::background::{JobOutput, JobSnapshot, JobStatus},
         };
         self.read_transaction(|tx| {
+            let Some(id) = super::jobs::execution_of(tx, job)? else {
+                return Ok(None);
+            };
+            let id = &id;
             if let Some(task) =
                 tasks::read_task(tx, &self.conversation_id, "job_output", id.as_str())?
             {
                 let output: JobOutput = decode(&task.record, "job output")?;
-                if output.job.id != *id || output.job.owner_agent_id != *agent {
+                if output.job.id != job || output.job.owner_agent_id != *agent {
                     return Err(mismatch());
                 }
                 return Ok(Some(output));
@@ -109,13 +113,14 @@ impl NativeWaitStore for SqliteConversationStore {
             let owned = journal::find_event_by_id(tx, &event)?.ok_or_else(mismatch)?;
             let RuntimeEvent::BackgroundExecutionCommitted {
                 execution_id: committed,
+                job_id,
                 tool_name,
                 ..
             } = owned.event
             else {
                 return Err(mismatch());
             };
-            if execution_id != *id || committed != *id {
+            if execution_id != *id || committed != *id || job_id != job {
                 return Err(mismatch());
             }
             let detail =
@@ -123,7 +128,7 @@ impl NativeWaitStore for SqliteConversationStore {
                     .to_owned();
             Ok(Some(JobOutput {
                 job: JobSnapshot {
-                    id: id.clone(),
+                    id: job,
                     owner_agent_id: agent.clone(),
                     label: tool_name.clone(),
                     kind: tool_name,

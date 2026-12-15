@@ -14,9 +14,8 @@ use rustx_execution_protocol::{
     Admission, MAX_RAW_CHUNK_BYTES,
     process::OperationId,
     save::{
-        CandidateId, Cleanup, ConversationId, Locator, MAX_ACTIVE_SAVES, Readability,
-        SAVE_DIRECTORY_PREFIX, SaveCapture, SaveCode, SaveKey, SaveOwner, SaveReply, SaveRequest,
-        SaveStorage, SealRecord,
+        CandidateId, Cleanup, ConversationId, Locator, MAX_ACTIVE_SAVES, Readability, SaveCapture,
+        SaveCode, SaveKey, SaveOwner, SaveReply, SaveRequest, SaveStorage, SealRecord,
     },
 };
 use sha2::{Digest, Sha256};
@@ -173,7 +172,7 @@ impl Saves {
     pub(crate) fn new(admission: Admission) -> Self {
         Self {
             admission,
-            files: Captures::with_capacity(SAVE_DIRECTORY_PREFIX, MAX_ACTIVE_SAVES),
+            files: Captures::with_capacity(MAX_ACTIVE_SAVES),
             entries: HashMap::new(),
             retired: Retired::new()
                 .map_err(|error| tracing::error!(%error, "Save identity index unavailable"))
@@ -524,15 +523,18 @@ impl Saves {
             .published(locator)?;
         let SaveReply::Published {
             key,
+            locator: indexed,
             length,
             sha256,
             extent,
-            ..
         } = reply
         else {
             return Err(io::ErrorKind::InvalidData.into());
         };
-        if key.owner.conversation != *conversation || !locator.belongs_to(key.owner.operation) {
+        if key.owner.conversation != *conversation
+            || indexed != *locator
+            || !locator.belongs_to(key.owner.operation)
+        {
             return Err(io::ErrorKind::NotFound.into());
         }
         self.files
@@ -1027,10 +1029,10 @@ mod tests {
     fn repeated_close_retries_only_unconfirmed_published_outputs() {
         let mut saves = Saves::new(fixture_admission());
         let now = Instant::now();
-        let (first, _) = publish(&mut saves, now);
-        let (second, _) = publish(&mut saves, now);
+        let (_, first) = publish(&mut saves, now);
+        let (_, second) = publish(&mut saves, now);
         let root = saves.files.path().unwrap();
-        let path = |key: &SaveKey| root.join(format!("{:032x}.txt", key.owner.operation.as_u128()));
+        let path = |locator: &Locator| std::path::PathBuf::from(locator.as_str());
         let outside = tempfile::tempdir().unwrap();
         let moved = outside.path().join("moved");
         std::fs::rename(path(&first), &moved).unwrap();

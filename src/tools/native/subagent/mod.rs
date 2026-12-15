@@ -3,7 +3,7 @@
 //! This adapter resolves creation authority once; it never decides whether a
 //! later message steers or resumes. Final reports use canonical parent inbound.
 
-use crate::runtime::subagent::catalog::{AgentCatalog, SubagentName};
+use crate::runtime::subagent::catalog::{AgentCatalog, AgentTaskName, SubagentName};
 use crate::runtime::subagent::resolver::render_agent_routing;
 use crate::runtime::subagent::{
     SubagentAccepted, SubagentRegistry, SubagentStartError, SubagentStartOutcome,
@@ -20,20 +20,16 @@ use crate::tools::types::{
 use super::input::decode;
 use super::support::{failed_result, success_json};
 
-/// Stable Agent identity and distinct first activation correlation. Reports are
-/// published canonically later, never returned through a parallel result channel.
-fn accepted_result(accepted: &SubagentAccepted, description: Option<&str>) -> ToolExecutionResult {
-    let mut value = serde_json::json!({
-        "agent_id": accepted.child_agent_id,
-        "activation_id": accepted.subagent_id,
+/// The model-facing Agent reference is its task name. Reports are published
+/// canonically later, never returned through a parallel result channel.
+fn accepted_result(accepted: &SubagentAccepted) -> ToolExecutionResult {
+    success_json(serde_json::json!({
+        "agent_id": accepted
+            .task_name
+            .as_ref()
+            .expect("an accepted durable Agent owns a task name"),
         "status": "running",
-        "agent": accepted.agent,
-        "background_job_ids": [],
-    });
-    if let Some(description) = description {
-        value["description"] = description.into();
-    }
-    success_json(value)
+    }))
 }
 
 /// The model-facing projection of a failed subagent start: its own bounded
@@ -75,14 +71,16 @@ pub(super) fn registration(
 pub(super) fn definition(catalog: &AgentCatalog) -> ToolDefinition {
     debug_assert!(!catalog.is_empty(), "an empty catalog composes no controls");
     ToolDefinition {
-        output_schema: Some(serde_json::json!({"type":"object","properties":{
-            "agent_id":{"type":"string"},"activation_id":{"type":"string"},"agent":{"type":"string"},"status":{"const":"running"},
-            "background_job_ids":{"type":"array","items":{"type":"string"}},"description":{"type":"string"}
-        },"required":["agent_id","activation_id","agent","status","background_job_ids"]}).into()),
+        output_schema: Some(
+            serde_json::json!({"type":"object","properties":{
+            "agent_id":{"type":"string"},"status":{"const":"running"}
+        },"required":["agent_id","status"]})
+            .into(),
+        ),
         id: tool_id(),
         name: SUBAGENT_TOOL_NAME.to_owned(),
         description: format!(
-            "Start a durable child Agent in the shared workspace. Choose a Named Agent Profile by name and give it a complete prompt. The Profile fixes its instructions, model and capabilities. The result confirms admission. Use agent_id to send_message, wait_agent or interrupt_agent. Each activation_id identifies one run. The final report arrives in this conversation. Ask the child to finish Jobs whose results it needs.\n\n{}",
+            "Start a durable child Agent in the shared workspace. Choose a Named Agent Profile by name and give it a complete prompt. The Profile fixes its instructions, model and capabilities. Optionally name it with task_name; otherwise it is named <agent>_<n>. The result confirms admission. Use the returned agent_id to send_message, wait_agent or interrupt_agent. The final report arrives in this conversation. Ask the child to finish Jobs whose results it needs.\n\n{}",
             render_agent_routing(catalog)
         ),
         input_schema: input_schema::<SubagentInput>(),
@@ -101,6 +99,11 @@ pub(super) fn definition(catalog: &AgentCatalog) -> ToolDefinition {
 pub(super) struct SubagentInput {
     /// Name of an admitted Named Agent Profile.
     pub agent: String,
+    /// Unique name for this Agent: lowercase letters, digits and underscores.
+    /// Defaults to `<agent>_<n>`.
+    #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
+    #[schemars(regex(pattern = r"^[a-z0-9_]{1,64}$"))]
+    pub task_name: Option<AgentTaskName>,
     /// Complete task text or a sealed UTF-8 artifact from this conversation.
     pub prompt: crate::tools::text_input::TextInput<String>,
     /// Additional text or a sealed UTF-8 artifact for the child.
@@ -190,6 +193,7 @@ impl ToolExecutor for SubagentExecutor {
                     Err(error) => return failed_result(error.to_string()),
                 };
                 let description = input.description.take();
+                let task_name = input.task_name.take();
                 let spec = SubagentStartSpec {
                     authority: crate::runtime::subagent::DurableAgentAuthority {
                         title: description.as_deref().unwrap_or_default().into(),
@@ -201,6 +205,7 @@ impl ToolExecutor for SubagentExecutor {
                         invocation.id,
                         subagent_context.approval_mode(),
                     ),
+                    task_name,
                 };
                 // One attempt-derived cancellation authority owns the whole
                 // pre-commit lifecycle: preparation (identity, spawn, startup
@@ -238,9 +243,7 @@ impl ToolExecutor for SubagentExecutor {
                     .capability()
                     .native_route("read");
                 match self.subagents.commit(prepared, &child_cancellation).await {
-                    Ok(SubagentStartOutcome::Accepted(accepted)) => {
-                        accepted_result(&accepted, description.as_deref())
-                    }
+                    Ok(SubagentStartOutcome::Accepted(accepted)) => accepted_result(&accepted),
                     // The attempt cancellation won the race against the
                     // ownership commit: nothing was published, the staged child
                     // is already torn down, and the tool result is the
@@ -381,6 +384,9 @@ mod tests {
     fn the_accepted_creation_result_returns_only_the_minimal_control_facts() {
         use crate::runtime::subagent::SubagentAccepted;
         let accepted = SubagentAccepted {
+            task_name: Some(
+                rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
+            ),
             subagent_id: crate::runtime::identity::SubagentId::new("conversation-1-subagent-2"),
             child_agent_id: crate::runtime::identity::AgentId::new("agent-child"),
             child_conversation_id: crate::runtime::identity::ConversationId::new(
@@ -389,7 +395,7 @@ mod tests {
             agent: "explore".to_owned(),
             definition_digest: "sha256:d1".to_owned(),
         };
-        let result = super::accepted_result(&accepted, Some("Inspect workspace"));
+        let result = super::accepted_result(&accepted);
         assert_eq!(result.status, ToolExecutionStatus::Success);
         let value = match &result.content[0] {
             ToolResultContent::Json { value } => value.clone(),
@@ -398,14 +404,10 @@ mod tests {
         assert_eq!(
             value,
             serde_json::json!({
-                "agent_id": accepted.child_agent_id,
-                "activation_id": "conversation-1-subagent-2",
+                "agent_id": "explore_1",
                 "status": "running",
-                "description": "Inspect workspace",
-                "background_job_ids": [],
-                "agent": "explore",
             }),
-            "the creation result separates durable Agent and activation identities"
+            "the creation receipt identifies the durable task"
         );
     }
 

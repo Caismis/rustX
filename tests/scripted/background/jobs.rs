@@ -60,6 +60,7 @@ async fn job_output_wait_is_finite_repeatable_and_does_not_cancel() {
     let fixture = job_fixture();
     let registry = fixture.runtime.background();
     let mut ids = Vec::new();
+    let mut handles = Vec::new();
     let mut releases = Vec::new();
     for _ in 0..2 {
         let (tool, release) = support::fake::FakeTool::parking(
@@ -75,7 +76,11 @@ async fn job_output_wait_is_finite_repeatable_and_does_not_cancel() {
                 rustx::tools::environment::ToolEnvironment::new(),
             )
             .unwrap();
-        let BackgroundDispatchOutcome::Accepted { execution_id, .. } = registry
+        let BackgroundDispatchOutcome::Accepted {
+            execution_id,
+            job_id,
+            ..
+        } = registry
             .commit_dispatch(prepared, &CancellationSignal::new())
             .unwrap()
         else {
@@ -83,10 +88,11 @@ async fn job_output_wait_is_finite_repeatable_and_does_not_cancel() {
         };
         started.wait_for(|started| *started).await.unwrap();
         ids.push(execution_id);
+        handles.push(job_id);
         releases.push(release);
     }
 
-    let target = serde_json::json!({"job_id": ids[0]});
+    let target = serde_json::json!({"job_id": handles[0]});
     let immediate = json_content(&common::run_tool(&fixture, "job_output", target.clone()).await);
     assert_eq!(immediate["job"]["status"], "running");
     assert!(immediate["job"]["started_at"].is_string());
@@ -96,7 +102,7 @@ async fn job_output_wait_is_finite_repeatable_and_does_not_cancel() {
         &fixture,
         "job_output",
         serde_json::json!({
-            "job_id": ids[0], "wait": true, "timeout_ms": 1,
+            "job_id": handles[0], "wait": true, "timeout_ms": 1,
         }),
     )
     .await;
@@ -107,7 +113,7 @@ async fn job_output_wait_is_finite_repeatable_and_does_not_cancel() {
     let wait = common::run_tool(
         &fixture,
         "job_output",
-        serde_json::json!({"job_id":ids[0],"wait":true}),
+        serde_json::json!({"job_id":handles[0],"wait":true}),
     );
     tokio::pin!(wait);
     assert!(futures_util::poll!(&mut wait).is_pending());
@@ -119,7 +125,7 @@ async fn job_output_wait_is_finite_repeatable_and_does_not_cancel() {
     );
     releases[0].send_replace(true);
     let terminal = json_content(&wait.await);
-    assert_eq!(terminal["job"]["id"], ids[0].as_str());
+    assert_eq!(terminal["job"]["id"], handles[0].to_string());
     assert_eq!(terminal["job"]["status"], "completed");
     assert!(terminal["job"]["finished_at"].is_string());
     assert_eq!(terminal["output"], "done");
@@ -132,14 +138,15 @@ async fn job_output_wait_is_finite_repeatable_and_does_not_cancel() {
     assert_eq!(receipt["job"], terminal["job"]);
     assert_eq!(receipt["outcome"], "already_finished");
     let list = json_content(&common::run_tool(&fixture, "job_list", serde_json::json!({})).await);
-    assert_eq!(list["jobs"][0]["id"], ids[1].as_str());
+    assert_eq!(list["jobs"][0]["id"], handles[1].to_string());
     assert_eq!(list["jobs"][1], terminal["job"]);
     assert_eq!(list["jobs"][0]["owner_agent_id"], "jobs-owner");
     assert!(list["jobs"][0].get("result").is_none());
 
     let foreign = job_fixture();
     for name in ["job_output", "job_kill"] {
-        let result = common::run_tool(&foreign, name, serde_json::json!({"job_id": ids[0]})).await;
+        let result =
+            common::run_tool(&foreign, name, serde_json::json!({"job_id": handles[0]})).await;
         assert_eq!(failure_json(&result)["error"]["kind"], "unknown_job");
     }
 }
@@ -191,10 +198,7 @@ async fn supervised_programmatic_job_keeps_its_exact_owner_and_caller() {
             rustx::tools::environment::ToolEnvironment::new(),
         )
         .unwrap();
-    let BackgroundDispatchOutcome::Accepted {
-        execution_id,
-        result,
-    } = owner
+    let BackgroundDispatchOutcome::Accepted { job_id, result, .. } = owner
         .commit_dispatch(prepared, &CancellationSignal::new())
         .unwrap()
     else {
@@ -210,21 +214,21 @@ async fn supervised_programmatic_job_keeps_its_exact_owner_and_caller() {
         rustx::events::RuntimeEvent::BackgroundExecutionCommitted { invocation_id, .. } if invocation_id == &invocation.id)));
     assert_eq!(peer.job_list().unwrap().jobs.len(), 0);
     assert_eq!(
-        peer.job_output(&execution_id, None).await,
+        peer.job_output(job_id, None).await,
         Err(JobControlError::UnknownJob)
     );
     assert_eq!(
-        peer.job_kill(&execution_id, None).await,
+        peer.job_kill(job_id, None).await,
         Err(JobControlError::UnknownJob)
     );
     let list = parent.job_list().unwrap();
     assert_eq!(list, owner.job_list().unwrap());
     assert_eq!(list.jobs[0].owner_agent_id, AgentId::new("jobs-owner"));
     assert_eq!(
-        parent.job_output(&execution_id, None).await.unwrap().job,
+        parent.job_output(job_id, None).await.unwrap().job,
         list.jobs[0]
     );
-    let kill = parent.job_kill(&execution_id, None);
+    let kill = parent.job_kill(job_id, None);
     tokio::pin!(kill);
     assert!(futures_util::poll!(&mut kill).is_pending());
     release.send_replace(true);
@@ -267,14 +271,18 @@ async fn job_kill_waits_for_physical_settlement_and_preserves_one_notification()
             rustx::tools::environment::ToolEnvironment::new(),
         )
         .unwrap();
-    let BackgroundDispatchOutcome::Accepted { execution_id, .. } = registry
+    let BackgroundDispatchOutcome::Accepted {
+        execution_id,
+        job_id,
+        ..
+    } = registry
         .commit_dispatch(prepared, &CancellationSignal::new())
         .unwrap()
     else {
         panic!("admission must commit")
     };
     starts.wait_for(|started| *started).await.unwrap();
-    let target = serde_json::json!({"job_id":execution_id,"reason":"stop after validation"});
+    let target = serde_json::json!({"job_id":job_id,"reason":"stop after validation"});
     {
         let cancel = common::run_tool(&fixture, "job_kill", target.clone());
         tokio::pin!(cancel);
@@ -304,12 +312,8 @@ async fn job_kill_waits_for_physical_settlement_and_preserves_one_notification()
     let batch = mailbox.select_pending_batch().unwrap().unwrap();
     assert_eq!(batch.items().len(), 1);
     let _ = mailbox.adopt_pending_batch(&batch, None).unwrap();
-    let repeated = common::run_tool(
-        &fixture,
-        "job_kill",
-        serde_json::json!({"job_id": execution_id}),
-    )
-    .await;
+    let repeated =
+        common::run_tool(&fixture, "job_kill", serde_json::json!({"job_id": job_id})).await;
     assert_eq!(json_content(&repeated)["job"], receipt["job"]);
     assert_eq!(json_content(&repeated)["outcome"], "already_finished");
     assert!(mailbox.select_pending_batch().unwrap().is_none());
@@ -332,7 +336,11 @@ async fn abandoned_publication_fails_job_output_and_kill_with_typed_failure() {
             rustx::tools::environment::ToolEnvironment::new(),
         )
         .unwrap();
-    let BackgroundDispatchOutcome::Accepted { execution_id, .. } = registry
+    let BackgroundDispatchOutcome::Accepted {
+        execution_id,
+        job_id,
+        ..
+    } = registry
         .commit_dispatch(prepared, &CancellationSignal::new())
         .unwrap()
     else {
@@ -340,11 +348,11 @@ async fn abandoned_publication_fails_job_output_and_kill_with_typed_failure() {
     };
     starts.wait_for(|started| *started).await.unwrap();
 
-    let input = serde_json::json!({ "job_id": execution_id });
+    let input = serde_json::json!({ "job_id": job_id });
     let wait = common::run_tool(
         &fixture,
         "job_output",
-        serde_json::json!({ "job_id": execution_id, "wait": true }),
+        serde_json::json!({ "job_id": job_id, "wait": true }),
     );
     let cancel = common::run_tool(&fixture, "job_kill", input.clone());
     tokio::pin!(wait, cancel);
@@ -364,7 +372,7 @@ async fn abandoned_publication_fails_job_output_and_kill_with_typed_failure() {
         assert_eq!(
             failure_json(&result)["error"],
             serde_json::json!({
-                "kind": "job_publication_abandoned", "job_id": execution_id,
+                "kind": "job_publication_abandoned", "job_id": job_id,
             })
         );
     }
@@ -432,7 +440,11 @@ async fn job_list_preserves_membership_beyond_one_native_page_and_spills() {
                 rustx::tools::environment::ToolEnvironment::new(),
             )
             .unwrap();
-        let BackgroundDispatchOutcome::Accepted { execution_id, .. } = registry
+        let BackgroundDispatchOutcome::Accepted {
+            execution_id,
+            job_id,
+            ..
+        } = registry
             .commit_dispatch(prepared, &CancellationSignal::new())
             .unwrap()
         else {
@@ -440,7 +452,7 @@ async fn job_list_preserves_membership_beyond_one_native_page_and_spills() {
         };
         release.send_replace(true);
         registry.wait_until_terminal(&execution_id).await.unwrap();
-        ids.push(execution_id);
+        ids.push(job_id);
     }
     let list = registry.job_list().unwrap();
     assert_eq!(list.jobs.len(), ids.len());

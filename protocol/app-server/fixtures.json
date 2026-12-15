@@ -265,7 +265,7 @@
     "id": "initialize-fixture",
     "method": "initialize",
     "params": {
-      "protocol_version": 92,
+      "protocol_version": 93,
       "client": {
         "name": "fixture-client",
         "version": "1"
@@ -283,7 +283,7 @@
     "result": {
       "type": "initialized",
       "authority_id": "fixture-app-server-authority",
-      "protocol_version": 92,
+      "protocol_version": 93,
       "capabilities": {
         "upload_policy": {
           "max_concurrent_transfers": 2,
@@ -868,7 +868,7 @@
         "runtime_incarnation": "9007199254740993",
         "attachment_id": "attachment-fixture"
       },
-      "job_id": "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
+      "job_id": "1000",
       "wait": true,
       "timeout_ms": "9007199254740993"
     }
@@ -884,7 +884,7 @@
         "runtime_incarnation": "9007199254740993",
         "attachment_id": "attachment-fixture"
       },
-      "job_id": "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
+      "job_id": "1000",
       "reason": "Stop checks"
     }
   },
@@ -1073,7 +1073,7 @@
       "type": "supervised_jobs",
       "jobs": [
         {
-          "id": "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
+          "id": "1000",
           "owner_agent_id": "agent-fixture",
           "kind": "bash",
           "label": "Run checks",
@@ -1091,7 +1091,7 @@
       "type": "job_output",
       "result": {
         "job": {
-          "id": "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
+          "id": "1000",
           "owner_agent_id": "agent-fixture",
           "kind": "bash",
           "label": "Run checks",
@@ -1111,7 +1111,7 @@
       "type": "job_kill",
       "result": {
         "job": {
-          "id": "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
+          "id": "1000",
           "owner_agent_id": "agent-fixture",
           "kind": "bash",
           "label": "Run checks",
@@ -1268,7 +1268,7 @@
       "message": "Job terminal publication was abandoned",
       "data": {
         "kind": "job_publication_abandoned",
-        "job_id": "exec_0199c989-03a0-7000-8000-000000000001"
+        "job_id": "1000"
       }
     }
   },

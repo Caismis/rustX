@@ -624,6 +624,7 @@ impl RecoveryFrontier {
             }
             RuntimeEvent::BackgroundExecutionCommitted {
                 execution_id,
+                job_id,
                 invocation_id,
                 tool_id,
                 tool_name,
@@ -633,6 +634,7 @@ impl RecoveryFrontier {
                     BackgroundEvidence {
                         sequence: envelope.sequence,
                         execution_id: execution_id.clone(),
+                        job_id: *job_id,
                         invocation_id: invocation_id.clone(),
                         tool_id: tool_id.clone(),
                         tool_name: tool_name.clone(),
@@ -650,6 +652,7 @@ impl RecoveryFrontier {
             }
             RuntimeEvent::SubagentOwnershipCommitted {
                 admitted_authority: _,
+                task_name: _,
                 parent_agent_id: _,
                 subagent_id,
                 child_agent_id,
@@ -860,6 +863,8 @@ pub struct BackgroundEvidence {
     pub sequence: u64,
     /// The detached execution identity.
     pub execution_id: ToolExecutionId,
+    /// The model-facing Job handle.
+    pub job_id: rustx_types::runtime::identity::JobId,
     /// The native invocation that transferred ownership to this Job.
     pub invocation_id: rustx_types::tools::types::ToolInvocationId,
     /// The executed tool.

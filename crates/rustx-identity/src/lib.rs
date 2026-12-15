@@ -296,6 +296,15 @@ impl SubagentId {
         let prefix = format!("{conversation}{}", Self::SUBAGENT_INFIX);
         self.as_str().strip_prefix(&prefix)?.parse().ok()
     }
+
+    /// The short model-facing activation reference `a<ordinal>` within
+    /// `conversation`'s subagent domain. An identity minted elsewhere keeps
+    /// its canonical text, so two domains can never share one reference.
+    #[must_use]
+    pub fn activation_ref(&self, conversation: &ConversationId) -> String {
+        self.conversation_ordinal(conversation)
+            .map_or_else(|| self.as_str().to_owned(), |ordinal| format!("a{ordinal}"))
+    }
 }
 
 id_type! {
@@ -337,6 +346,81 @@ uuid_id_type! {
     /// attempt that created it. Allocation is Conversation-owned `UUIDv7`;
     /// execution ordering is independent durable metadata.
     ToolExecutionId, "exec_"
+}
+
+/// The model-facing handle of one background Job.
+///
+/// The durable Session store allocates it at the Job's ownership commit as a
+/// Session-wide decimal string starting at `"1000"`. It never wraps and is
+/// never reassigned. A handle grants no authority: each owner resolves it
+/// only within its own supervision scope. `ToolExecutionId` remains the
+/// canonical runtime identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct JobId(u64);
+
+impl JobId {
+    /// The first handle of a fresh Session.
+    pub const FIRST: Self = Self(1000);
+    /// The largest handle the durable allocator can represent.
+    pub const MAX: Self = Self(i64::MAX as u64);
+
+    /// # Errors
+    /// Rejects values outside `FIRST..=MAX`.
+    pub fn new(value: u64) -> Result<Self, String> {
+        if (Self::FIRST.0..=Self::MAX.0).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err(format!(
+                "Job handles range from {} to {}",
+                Self::FIRST,
+                Self::MAX
+            ))
+        }
+    }
+
+    /// # Errors
+    /// Rejects anything but a canonical decimal handle.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        if value.starts_with('0') || value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err("a Job handle is a decimal string such as \"1000\"".into());
+        }
+        Self::new(
+            value
+                .parse()
+                .map_err(|_| format!("Job handles end at {}", Self::MAX))?,
+        )
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl TryFrom<String> for JobId {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+impl From<JobId> for String {
+    fn from(value: JobId) -> Self {
+        value.0.to_string()
+    }
+}
+impl core::fmt::Display for JobId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl schemars::JsonSchema for JobId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "JobId".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "type": "string", "pattern": "^[1-9][0-9]{3,18}$" })
+    }
 }
 
 id_type! {
@@ -734,6 +818,30 @@ impl RuntimeResourceRevision {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn job_handles_are_canonical_decimal_strings_in_the_allocator_range() {
+        use super::JobId;
+        let first: JobId = serde_json::from_str("\"1000\"").unwrap();
+        assert_eq!(first, JobId::FIRST);
+        assert_eq!(serde_json::to_string(&first).unwrap(), "\"1000\"");
+        let large = JobId::parse("100000").unwrap();
+        assert_eq!(large.to_string(), "100000");
+        assert_eq!(JobId::parse(&JobId::MAX.to_string()).unwrap(), JobId::MAX);
+        for invalid in [
+            "",
+            "999",
+            "01000",
+            "+1000",
+            "1000 ",
+            "1e4",
+            "9223372036854775808",
+            "exec_01900000-0000-7000-8000-000000000009",
+        ] {
+            assert!(JobId::parse(invalid).is_err(), "{invalid}");
+        }
+        assert!(serde_json::from_str::<JobId>("1000").is_err());
+    }
+
     #[test]
     fn t20_large_provider_identity_clones_share_the_original_allocation() {
         let original = super::ToolCallId::new("provider-id".repeat(400_000));

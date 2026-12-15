@@ -1,7 +1,7 @@
 import { useTranslation } from '../../../locale/react';
 import type {
   AgentStatusExtensionDocument, SourceScope, SourceSettings, ToolExtensionDocument,
-} from '../../../../../protocol/app-server/v92';
+} from '../../../../../protocol/app-server/v93';
 import { ExposurePreference } from '../tools/ToolFields';
 import { UnitForm } from '../forms/bridge';
 import { TextField } from '../forms/controls';

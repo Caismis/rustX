@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rustx_confined_fs::PackageDirectory;
+use rustx_execution_protocol::output_name::{
+    DIRECTORY_PREFIX, LOG_SUFFIX, OutputOwner, RANDOM_HEX_DIGITS,
+};
 use rustx_execution_protocol::process::{
     BASH_PREVIEW_BYTES, BashCaptureResult, BashCaptureState, MAX_BASH_CAPTURE_BYTES,
     MAX_BASH_CAPTURES, OperationId, ProcessOperationKey, ProcessStream,
@@ -26,8 +29,10 @@ type AllocationHold = (
     std::sync::mpsc::Receiver<()>,
 );
 
+/// Exclusive creation attempts for one random directory or file name.
+const NAME_ATTEMPTS: usize = 16;
+
 pub(crate) struct Captures {
-    prefix: &'static str,
     directory: Mutex<Option<Arc<Directory>>>,
     slots: Arc<Semaphore>,
     #[cfg(test)]
@@ -61,12 +66,11 @@ pub(crate) struct CaptureFile {
 
 impl Captures {
     pub(crate) fn new() -> Self {
-        Self::with_capacity("rustx-bash-", MAX_BASH_CAPTURES)
+        Self::with_capacity(MAX_BASH_CAPTURES)
     }
 
-    pub(crate) fn with_capacity(prefix: &'static str, slots: usize) -> Self {
+    pub(crate) fn with_capacity(slots: usize) -> Self {
         Self {
-            prefix,
             directory: Mutex::new(None),
             slots: Arc::new(Semaphore::new(slots)),
             #[cfg(test)]
@@ -165,7 +169,7 @@ impl Captures {
 
     #[cfg(test)]
     pub(crate) fn create(&self, operation: OperationId) -> io::Result<Arc<CaptureFile>> {
-        self.allocate(operation, false, None)
+        self.allocate_file(OutputOwner::Save(operation), false, LOG_SUFFIX)
     }
 
     pub(crate) fn allocate_bash(
@@ -173,7 +177,7 @@ impl Captures {
         key: &ProcessOperationKey,
         raw_stdout: bool,
     ) -> io::Result<Arc<CaptureFile>> {
-        self.allocate(key.operation, raw_stdout, Some(&key.bash_output_prefix()))
+        self.allocate_file(OutputOwner::Bash(key), raw_stdout, LOG_SUFFIX)
     }
 
     pub(crate) fn allocate_save(
@@ -181,25 +185,17 @@ impl Captures {
         operation: OperationId,
         format: ContentFormat,
     ) -> io::Result<Arc<CaptureFile>> {
-        self.allocate_file(operation, false, format.suffix(), None)
-    }
-
-    fn allocate(
-        &self,
-        operation: OperationId,
-        raw_stdout: bool,
-        bash_prefix: Option<&str>,
-    ) -> io::Result<Arc<CaptureFile>> {
-        self.allocate_file(operation, raw_stdout, ".output", bash_prefix)
+        self.allocate_file(OutputOwner::Save(operation), false, format.suffix())
     }
 
     fn allocate_file(
         &self,
-        operation: OperationId,
+        owner: OutputOwner<'_>,
         raw_stdout: bool,
         suffix: &str,
-        bash_prefix: Option<&str>,
     ) -> io::Result<Arc<CaptureFile>> {
+        #[cfg(test)]
+        let operation = owner.operation();
         let slot = self.slots.clone().try_acquire_owned().map_err(|_| {
             io::Error::new(io::ErrorKind::WouldBlock, "capture file capacity exhausted")
         })?;
@@ -222,10 +218,13 @@ impl Captures {
         let directory = if let Some(retained) = retained {
             retained
         } else {
-            let mut temporary = tempfile::Builder::new()
-                .prefix(bash_prefix.unwrap_or(self.prefix))
-                .permissions(std::fs::Permissions::from_mode(0o700))
-                .tempdir()?;
+            let mut temporary = exclusive((0..NAME_ATTEMPTS).map(|_| directory_name()), |name| {
+                tempfile::Builder::new()
+                    .prefix(name)
+                    .rand_bytes(0)
+                    .permissions(std::fs::Permissions::from_mode(0o700))
+                    .tempdir()
+            })?;
             let canonical = temporary.path().canonicalize()?;
             let root = PackageDirectory::open(&canonical)?;
             let mut directory = self.directory.lock().expect("capture directory");
@@ -242,14 +241,19 @@ impl Captures {
                     .clone()
             }
         };
-        let text_log = bash_prefix.is_some() && !raw_stdout;
-        let name = format!("{:032x}", operation.as_u128());
-        let file = tempfile::Builder::new()
-            .prefix(&name)
-            .rand_bytes(0)
-            .suffix(suffix)
-            .tempfile_in(&directory.canonical)?;
-        if text_log {
+        let parent = directory
+            .canonical
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let file = exclusive(owner.stems(parent).map(Ok), |name| {
+            tempfile::Builder::new()
+                .prefix(name)
+                .rand_bytes(0)
+                .suffix(suffix)
+                .tempfile_in(&directory.canonical)
+        })?;
+        if matches!(owner, OutputOwner::Bash(_)) && !raw_stdout {
             // The already-open descriptor remains writable by the capture owner.
             file.as_file()
                 .set_permissions(std::fs::Permissions::from_mode(0o400))?;
@@ -283,7 +287,37 @@ impl Captures {
     }
 }
 
+fn directory_name() -> io::Result<String> {
+    let mut random = [0; RANDOM_HEX_DIGITS / 2];
+    getrandom::fill(&mut random).map_err(io::Error::other)?;
+    Ok(format!(
+        "{DIRECTORY_PREFIX}{:016x}",
+        u64::from_be_bytes(random)
+    ))
+}
+
+fn exclusive<T>(
+    names: impl Iterator<Item = io::Result<String>>,
+    create: impl Fn(&str) -> io::Result<T>,
+) -> io::Result<T> {
+    for name in names {
+        match create(&name?) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            created => return created,
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "capture name collision budget exhausted",
+    ))
+}
+
 impl CaptureFile {
+    #[cfg(test)]
+    pub(crate) fn name(&self) -> &std::ffi::OsStr {
+        &self.name
+    }
+
     /// The exact absolute name under the descriptor-verified Client directory.
     /// Call only after verifying the seal and the named inode.
     pub(crate) fn save_locator(&self) -> Option<Locator> {
@@ -681,9 +715,78 @@ mod tests {
     }
 
     #[test]
+    fn capture_and_save_names_are_compact_random_and_private() {
+        use rustx_execution_protocol::output_name::is_log_path;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let captures = Captures::new();
+        let operation = OperationId::new();
+        let first = captures.create(operation).unwrap();
+        let second = captures.create(OperationId::new()).unwrap();
+        let directory = captures.path().unwrap();
+        let log = directory.join(first.name());
+        assert!(is_log_path(&log), "{log:?}");
+        assert_ne!(first.name(), second.name());
+        let operation_hex = format!("{:032x}", operation.as_u128());
+        assert!(!log.to_str().unwrap().contains(&operation_hex));
+        assert_eq!(
+            std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        first.append_at(0, "héllo".as_bytes()).unwrap();
+        assert_eq!(std::fs::read(&log).unwrap(), "héllo".as_bytes());
+
+        let saves = Captures::with_capacity(1);
+        let saved = saves
+            .allocate_save(OperationId::new(), ContentFormat::Png)
+            .unwrap();
+        let locator = saved.save_locator().unwrap();
+        assert!(locator.file_name().starts_with("r-") && locator.as_str().ends_with(".png"));
+        assert_ne!(saves.path(), captures.path());
+        for file in [first, second, saved] {
+            file.discard().unwrap();
+        }
+        captures.close().unwrap();
+        saves.close().unwrap();
+    }
+
+    #[test]
+    fn name_collisions_retry_within_a_bound_and_never_reuse_an_existing_name() {
+        let attempts = std::cell::RefCell::new(Vec::new());
+        let created = exclusive("e-", |name| {
+            attempts.borrow_mut().push(name.to_owned());
+            if attempts.borrow().len() < 3 {
+                Err(io::ErrorKind::AlreadyExists.into())
+            } else {
+                Ok(name.to_owned())
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts.borrow().last(), Some(&created));
+        assert!(rustx_execution_protocol::output_name::is_random_name(
+            &created, "e-"
+        ));
+        attempts.borrow_mut().clear();
+        let exhausted = exclusive("e-", |name| -> io::Result<()> {
+            attempts.borrow_mut().push(name.to_owned());
+            Err(io::ErrorKind::AlreadyExists.into())
+        })
+        .unwrap_err();
+        assert_eq!(exhausted.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(attempts.borrow().len(), NAME_ATTEMPTS);
+        let other = exclusive("e-", |_| -> io::Result<()> {
+            Err(io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap_err();
+        assert_eq!(other.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
     fn workflow_stdout_capture_limit_is_physical_and_overflow_cannot_seal() {
         let captures = Captures::new();
-        let file = captures.allocate(OperationId::new(), true, None).unwrap();
+        let file = captures
+            .allocate_file(OutputOwner::Save(OperationId::new()), true, LOG_SUFFIX)
+            .unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

@@ -96,6 +96,7 @@ impl ChildExecutionGrant {
             user_skill_flights: super::skill_sync::SyncFlights::default(),
             plugins: Mutex::default(),
             plugin_pair_revision: Mutex::new(uuid::Uuid::new_v4()),
+            bash_outputs: Mutex::default(),
             #[cfg(test)]
             plugin_io: super::package_sync::PluginIo::default(),
             recovery_fence: None,

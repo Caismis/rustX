@@ -238,7 +238,12 @@ fn recovered_activation_constructors_preserve_domain_defaults() {
         SubagentOwnershipKind::Workflow,
     ] {
         evidence.ownership = ownership;
-        let record = SubagentRecord::recovered(AgentId::new("parent"), &evidence).unwrap();
+        let record = SubagentRecord::recovered(
+            AgentId::new("parent"),
+            &evidence,
+            Some(rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
+        )
+        .unwrap();
         assert_eq!(record.ownership, ownership);
         assert_eq!(
             record.delegate_delivery,

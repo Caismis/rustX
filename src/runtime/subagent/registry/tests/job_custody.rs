@@ -250,9 +250,9 @@ async fn inactive_job_survives_reactivation_and_only_its_owner_and_root_can_cont
     let ToolResultContent::Json { value } = &receipt.content[0] else {
         panic!("expected receipt")
     };
-    assert_eq!(value["job_id"], job.id.as_str());
+    assert_eq!(value["job_id"], job.id.to_string());
     assert_eq!(value["background_reason"], "foreground_timeout");
-    let log = root.job_output(&job.id, None).await.unwrap();
+    let log = root.job_output(job.id, None).await.unwrap();
     assert!(log.output.contains("agent-1"), "{log:?}");
     let (other, client) = activate(&plane, &sibling).await;
     assert_eq!(client.supervised().len(), 0);
@@ -263,7 +263,7 @@ async fn inactive_job_survives_reactivation_and_only_its_owner_and_root_can_cont
     other.settle().await.unwrap();
 
     let (resumed, client) = activate(&plane, &spec).await;
-    assert_eq!(client.supervised(), std::slice::from_ref(&job.id));
+    assert_eq!(client.supervised().len(), 1);
     let plan = &plane.registry.config.spawn;
     let database = session_store_path(plan.product_root.root(), &plan.session_id);
     let store = crate::durable::SqliteConversationStore::open(
@@ -284,7 +284,7 @@ async fn inactive_job_survives_reactivation_and_only_its_owner_and_root_can_cont
     resumed.settle().await.unwrap();
     let mailbox = &plane.registry.config.mailbox;
     let mut notification = mailbox.subscribe_pending();
-    let killed = timeout(GUARD, root.job_kill(&job.id, None))
+    let killed = timeout(GUARD, root.job_kill(job.id, None))
         .await
         .unwrap()
         .unwrap();

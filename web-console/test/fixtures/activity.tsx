@@ -15,7 +15,7 @@ import { SessionPanel } from '../../src/app/agent/SessionPanel';
 import { SessionPanelToggle } from '../../src/app/agent/SessionPanelToggle';
 import { SessionPanelProvider } from '../../src/app/agent/session-panel-state';
 import { InboundMessage } from '../../src/app/agent/InboundMessage';
-import type { RuntimeClientAgent, RuntimeClientJob } from '../../../protocol/app-server/v92';
+import type { RuntimeClientAgent, RuntimeClientJob } from '../../../protocol/app-server/v93';
 import { Server, snapshot, childConversation } from '../fixture';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
@@ -33,7 +33,7 @@ const agent: RuntimeClientAgent = { title: 'Worker',
   workspace: '/workspace',
 };
 s.agents = [agent];
-s.jobs = [{ job_id: 'job-build', tool_id: 'tool-bash', tool_name: 'Build', state: 'running', bash: { command: 'printf authoritative-command', description: 'Check the build <safely>' } }];
+s.jobs = [{ handle: '1000', job_id: 'job-build', tool_id: 'tool-bash', tool_name: 'Build', state: 'running', bash: { command: 'printf authoritative-command', description: 'Check the build <safely>' } }];
 s.trace.records = [traceRecord(90, { kind: 'background', native_id: 'job-build', timing: { started_at: new Date(Date.now() - 27000).toISOString() } })];
 server.snapshots.set('A', s);
 server.handlers.set('agent/observe', () => childConversation( { entries: [{ cursor: '1', item: { type: 'message', message: { role: 'assistant', id: 'report', content: [{ type: 'text', text: '## Final report\nCanonical child output.' }] } } }] }, agent.agent_id, agent.activation_id, agent.child_conversation_id));
@@ -107,14 +107,14 @@ function ImageTrace() {
 }
 declare global { interface Window { activityFixture: { jobs(count: number): Promise<void>; settle(id: string): Promise<void>; output(id: string, text: string, truncated?: boolean): void } } }
 window.activityFixture = {
-  async jobs(count) { s.jobs = Array.from({ length: count }, (_, i): RuntimeClientJob => ({ job_id: `job-${i}`, tool_id: 'tool-bash', tool_name: `Task ${i + 1}`, state: 'running', bash: { command: `printf 'task ${i + 1}'`, description: `Background task ${i + 1}` } })); await server.update('A', structuredClone(s)); },
+  async jobs(count) { s.jobs = Array.from({ length: count }, (_, i): RuntimeClientJob => ({ handle: '1000', job_id: `job-${i}`, tool_id: 'tool-bash', tool_name: `Task ${i + 1}`, state: 'running', bash: { command: `printf 'task ${i + 1}'`, description: `Background task ${i + 1}` } })); await server.update('A', structuredClone(s)); },
   async settle(id) { s.jobs = s.jobs!.map(job => job.job_id === id ? { ...job, state: 'succeeded', result: { status: { type: 'success' }, duration_ms: '2500', content: [{ type: 'text', text: `Final output ${job.job_id}` }] } } : job); await server.update('A', structuredClone(s)); },
   output(id, text, truncated = false) { liveOutputs.set(id, { text, truncated }); },
 };
 function Fixture() {
   const state = useSyncExternalStore(server.client.subscribe, server.client.getSnapshot);
   const backgroundChat = <><section aria-label="Background launch in chat"><Tool tool={{ committed_result_deferred: false, occurrence: { locator: { type: 'by_message_id', message_id: 'background-launch' }, block_index: 0 }, assembly_complete: true, message_id: 'background-launch', block_index: 0, call_id: 'launch-call', tool_id: 'tool-bash', name: 'bash', state: { type: 'settled', arguments: '{"command":"sleep 5","run_in_background":true}', result: { status: { type: 'success' }, duration_ms: '0', content: [{ type: 'json', value: { job_id: 'job-launched', background_reason: 'requested', status: 'starting', full_output_path: '/workspace/output.txt' } }] } } }}/></section>
-    <section aria-label="Background completion in chat"><InboundMessage message={{ role: 'user', id: 'background-job-finished-terminal', source: 'runtime', kind: 'message', content: [{ type: 'text', text: 'Background execution job-finished (bash) settled: failed\n\nResult:\nBuild output failed verification' }] }}/></section></>;
+    <section aria-label="Background completion in chat"><InboundMessage message={{ role: 'user', id: 'background-exec_01900000-0000-7000-8000-000000000001-terminal', source: 'runtime', kind: 'message', content: [{ type: 'text', text: 'Job 1000 (bash) settled: failed\n\nResult:\nBuild output failed verification' }] }}/></section></>;
   return <SessionPanelProvider><div style={{ display: 'flex', flexDirection: 'column', height: '100dvh' }}><header style={{ position: 'sticky', top: 0, zIndex: 10, display: 'flex', alignItems: 'center', gap: 16, maxWidth: 760, margin: '24px auto 0', padding: '0 16px', background: 'var(--background)' }}><h1 style={{ fontSize: 14, minWidth: 0, flex: 1 }}>Jobs and Agents</h1><SessionPanelToggle client={server.client} sessionId="A"/><button type="button">Session actions</button></header><div style={{ position: 'relative', flex: 1, minHeight: 0, ['--dsh-chat-content-width' as string]: 'min(760px, calc(100% - 32px))' }}><SessionPanel client={server.client} sessionId="A"/><div data-fixture-transcript="" style={{ maxWidth: 760, margin: '0 auto', height: '100%', overflowY: 'auto', boxSizing: 'border-box', padding: 16 }}><div id="subagent-header-actions"/>{backgroundChat}<ArtifactContext.Provider value={artifacts}><Tool tool={{committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:"image-message"},block_index:0},assembly_complete:true, message_id: "image-message", block_index: 0, call_id: "read-image", tool_id: "tool-read", name: "read", state: { type: "settled", arguments: JSON.stringify({ path: imagePath }), result: { status: { type: "success" }, duration_ms: "1", content: [{ type: 'text', text: imageReceipt }, { type: "image", artifact_id: "artifact_1" }] } } }}/></ArtifactContext.Provider><AgentCard agent={state.views.A.snapshot!.agents![0]} client={server.client} sessionId="A"/><RuntimeFacts snapshot={state.views.A.snapshot!}/><div style={{ height: 1600 }} aria-label="Long conversation"/></div></div></div></SessionPanelProvider>;
 }
 createRoot(document.getElementById('root')!).render(new URLSearchParams(location.search).has('image-trace') ? <ImageTrace/> : <Fixture/>);

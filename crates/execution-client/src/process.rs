@@ -4393,7 +4393,9 @@ mod tests {
     }
 
     fn capture_path(ops: &Operations, key: &ProcessOperationKey) -> std::path::PathBuf {
-        ops.captures.path().unwrap().join(key.bash_output_name())
+        let inner = ops.inner.lock().unwrap();
+        let file = inner.records[&key.operation].capture_file().unwrap();
+        ops.captures.path().unwrap().join(file.name())
     }
 
     fn fail_capture_unlink(ops: &Arc<Operations>, key: &ProcessOperationKey) {
@@ -5764,7 +5766,12 @@ mod tests {
                             state: OperationState::Settled(snapshot)
                         }
                     );
-                    assert!(!capture_path(&ops, &key).exists());
+                    assert!(
+                        std::fs::read_dir(ops.captures.path().unwrap())
+                            .unwrap()
+                            .next()
+                            .is_none()
+                    );
                     assert_eq!(ops.captures.available(), MAX_BASH_CAPTURES);
                 }
                 Outcome::Revoked => {

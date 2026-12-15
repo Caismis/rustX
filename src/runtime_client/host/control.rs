@@ -12,22 +12,17 @@ type JobTail =
     futures_util::future::BoxFuture<'static, Result<RuntimeClientResult, RuntimeClientError>>;
 
 fn job_control_error(
-    id: &ToolExecutionId,
+    job_id: crate::runtime::identity::JobId,
     error: crate::tools::background::JobControlError,
 ) -> RuntimeClientError {
     use crate::tools::background::JobControlError;
     match error {
-        JobControlError::UnknownJob => RuntimeClientError::UnknownBackgroundExecution {
-            execution_id: id.clone(),
-        },
+        JobControlError::UnknownJob => RuntimeClientError::UnknownJob { job_id },
         JobControlError::PublicationAbandoned => {
-            RuntimeClientError::JobPublicationAbandoned { job_id: id.clone() }
+            RuntimeClientError::SupervisedJobPublicationAbandoned { job_id }
         }
         JobControlError::SettlementUnconfirmed(message) => {
-            RuntimeClientError::JobSettlementUnconfirmed {
-                job_id: id.clone(),
-                message,
-            }
+            RuntimeClientError::JobSettlementUnconfirmed { job_id, message }
         }
         JobControlError::Unavailable(message) => {
             RuntimeClientError::ObservationUnavailable { message }
@@ -894,7 +889,7 @@ impl ClientInner {
 
     pub(crate) fn admit_job_output(
         &self,
-        id: &ToolExecutionId,
+        id: crate::runtime::identity::JobId,
         wait: bool,
         timeout_ms: Option<u64>,
     ) -> Result<JobTail, RuntimeClientError> {
@@ -906,12 +901,11 @@ impl ClientInner {
                 message: "Job timeout_ms must be positive and fit the clock range".into(),
             })?;
         let registry = self.job_registry()?.clone();
-        let id = id.clone();
         Ok(Box::pin(async move {
             let result = registry
-                .job_output(&id, wait.then_some(deadline))
+                .job_output(id, wait.then_some(deadline))
                 .await
-                .map_err(|error| job_control_error(&id, error))?;
+                .map_err(|error| job_control_error(id, error))?;
             Ok(RuntimeClientResult::JobOutput {
                 result: Box::new(result),
             })
@@ -920,17 +914,16 @@ impl ClientInner {
 
     pub(crate) fn admit_job_kill(
         &self,
-        id: &ToolExecutionId,
+        id: crate::runtime::identity::JobId,
         reason: Option<String>,
     ) -> Result<JobTail, RuntimeClientError> {
         self.ensure_writable_runtime()?;
         let registry = self.job_registry()?.clone();
-        let id = id.clone();
         Ok(Box::pin(async move {
             let result = registry
-                .job_kill(&id, reason.as_deref())
+                .job_kill(id, reason.as_deref())
                 .await
-                .map_err(|error| job_control_error(&id, error))?;
+                .map_err(|error| job_control_error(id, error))?;
             Ok(RuntimeClientResult::JobKill {
                 result: Box::new(result),
             })

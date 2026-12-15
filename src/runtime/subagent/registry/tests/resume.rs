@@ -500,6 +500,10 @@ async fn agent_resume_preserves_identity_and_wait_captures_only_one_activation()
         plane.registry.agent_snapshot(&agent_id).unwrap().state,
         AgentState::Active
     );
+    let name = plane.registry.agent_task_name(&agent_id).unwrap();
+    let bind = |operation| plane.registry.bind_agent(name.as_str(), operation).unwrap();
+    let delayed_interrupt = bind(crate::runtime::subagent::AgentOperation::Interrupt);
+    let delayed_wait = bind(crate::runtime::subagent::AgentOperation::Wait);
     let mut waiting = Box::pin(plane.registry.wait_agent(&agent_id));
     assert!(futures_util::poll!(&mut waiting).is_pending());
     let mut model_wait = Box::pin(
@@ -565,6 +569,19 @@ async fn agent_resume_preserves_identity_and_wait_captures_only_one_activation()
     assert!(
         matches!(model_wait.await.unwrap(), AgentWaitEvent::Completed(snapshot)
         if snapshot.subagent_id == accepted.subagent_id && snapshot.state == SubagentState::Succeeded)
+    );
+    let stopped = plane
+        .registry
+        .interrupt_bound(delayed_interrupt)
+        .await
+        .unwrap();
+    assert_eq!(stopped.activation_id.as_ref(), Some(&accepted.subagent_id));
+    assert!(
+        matches!(plane.registry.wait_bound(Some(&delayed_wait), std::time::Duration::from_secs(1)).await.unwrap(), AgentWaitEvent::Completed(snapshot) if snapshot.subagent_id == accepted.subagent_id)
+    );
+    assert_eq!(
+        plane.registry.agent_snapshot(&agent_id).unwrap().state,
+        AgentState::Active
     );
     assert_eq!(delegate.task, WireText::Inline("second activation".into()));
     second

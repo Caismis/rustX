@@ -7,6 +7,7 @@ use crate::runtime::subagent::{
     AgentControlError, AgentState, AgentWaitEvent, AgentWaitResult, SubagentRegistry,
     SubagentSnapshot, SubagentState,
 };
+use crate::runtime::subagent::{AgentOperation, BoundAgentTarget};
 use crate::runtime::types::CancellationReason;
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
@@ -33,9 +34,10 @@ struct ListInput {}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct WaitInput {
-    /// Omit to wait for an inbox message, a completion notice or user input.
+    /// Agent name or `/root/<name>` path. Omit to wait for an inbox message,
+    /// a completion notice or user input.
     #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
-    agent_id: Option<AgentId>,
+    agent_id: Option<String>,
     /// Positive milliseconds. Defaults to 30000. Expiry only releases this wait.
     #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
     #[schemars(range(min = 1))]
@@ -45,18 +47,87 @@ struct WaitInput {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct TargetInput {
-    agent_id: AgentId,
+    /// Agent name or `/root/<name>` path.
+    agent_id: String,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct MessageInput {
-    agent_id: AgentId,
+    /// Agent name or `/root/<name>` path.
+    agent_id: String,
     message: String,
+}
+
+/// Resolves the model-supplied Agent address of one control invocation once,
+/// before authorization, so permission review and execution act on the same
+/// durable Agent. A name is bound to one Agent for the Session lifetime.
+///
+/// # Errors
+///
+/// Returns the model-facing diagnostic of an unknown or malformed address.
+pub(crate) fn resolve_agent_target(
+    prepared: &crate::tools::executor::PreparedInvocation,
+    subagent: Option<&crate::runtime::subagent::NativeExecutionContext>,
+) -> Result<Option<BoundAgentTarget>, String> {
+    if !matches!(prepared.origin, ToolOrigin::Builtin)
+        || !NAMES[1..].contains(&prepared.invocation.tool_name.as_str())
+    {
+        return Ok(None);
+    }
+    let Some(address) = prepared
+        .invocation
+        .arguments
+        .get("agent_id")
+        .and_then(Value::as_str)
+    else {
+        return Ok(None);
+    };
+    let registry = subagent
+        .and_then(crate::runtime::subagent::NativeExecutionContext::agent_registry)
+        .ok_or_else(|| {
+            format!(
+                "{} requires an admitted Agent context",
+                prepared.invocation.tool_name
+            )
+        })?;
+    registry
+        .bind_agent(
+            address,
+            match prepared.invocation.tool_name.as_str() {
+                name if name == NAMES[1] => AgentOperation::Message,
+                name if name == NAMES[2] => AgentOperation::Wait,
+                _ => AgentOperation::Interrupt,
+            },
+        )
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+/// The bound target of an invocation that names one. Execution never
+/// re-resolves the model's address.
+fn bound_target(
+    bound: Option<&BoundAgentTarget>,
+    address: Option<&str>,
+) -> Result<Option<BoundAgentTarget>, ToolExecutionResult> {
+    match (address, bound) {
+        (None, _) => Ok(None),
+        (Some(_), Some(id)) => Ok(Some(id.clone())),
+        (Some(_), None) => Err(failed_result(
+            "the Agent target was not bound before authorization",
+        )),
+    }
+}
+
+/// The model-facing reference of a durable Agent: its task name.
+fn agent_ref(registry: &SubagentRegistry, id: &AgentId) -> Value {
+    registry
+        .agent_task_name(id)
+        .map_or_else(|| json!(id), |name| json!(name))
 }
 
 pub(super) fn definitions() -> Vec<ToolDefinition> {
     [
-        (NAMES[0], "List all child Agents, newest first, with their current activation, last confirmed result and outstanding Jobs. Use the stable agent_id for controls.", input_schema::<ListInput>(),
+        (NAMES[0], "List all child Agents, newest first, with their current activation, last confirmed result and outstanding Jobs. Use agent_id for controls.", input_schema::<ListInput>(),
             json!({
                 "type": "object",
                 "properties": {
@@ -85,7 +156,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
                                 "description": {"type": "string"},
                                 "error": {"type": "object"}
                             },
-                            "required": ["agent_id", "agent", "status", "background_job_ids"]
+                            "required": ["agent_id", "agent", "status"]
                         }
                     }
                 },
@@ -97,10 +168,9 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "agent_id": {"type": "string"},
                     "activation_id": {"type": "string"},
-                    "message_id": {"type": "string"},
                     "activation_started": {"type": "boolean"}
                 },
-                "required": ["agent_id", "activation_id", "message_id", "activation_started"]
+                "required": ["agent_id", "activation_id", "activation_started"]
             })),
         (NAMES[2], "Wait for the target's exact current or latest activation, or omit agent_id to await inbox messages and completion notices. New user input can end either wait. On user_input, return promptly to process the user's request. A timeout leaves the child running.", input_schema::<WaitInput>(),
             json!({
@@ -111,7 +181,6 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
                     },
                     "agent_id": {"type": "string"},
                     "activation_id": {"type": "string"},
-                    "message_id": {"type": "string"},
                     "summary": {"type": "string"},
                     "state": {"type": "string"},
                     "status": {"type": "string"}
@@ -178,6 +247,7 @@ impl ToolExecutor for AgentExecutor {
     ) -> ToolExecutionHandle<'a> {
         let cancellation = context.cancellation.clone();
         let caller = context.subagent_context().cloned();
+        let bound = context.bound_agent.clone();
         let save = crate::tools::managed_import::BufferedImport::new(&context);
         ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
@@ -210,6 +280,10 @@ impl ToolExecutor for AgentExecutor {
                     let Some(caller) = caller else {
                         return failed_result("send_message requires an admitted Agent context");
                     };
+                    let target = match bound_target(bound.as_ref(), Some(&input.agent_id)) {
+                        Ok(target) => target.expect("an addressed control has a target"),
+                        Err(result) => return result,
+                    };
                     let permissions = crate::runtime::subagent::ActivationPermissions::capture(
                         caller.approval_mode(),
                         caller.resources().capability(),
@@ -221,16 +295,15 @@ impl ToolExecutor for AgentExecutor {
                     return tokio::select! {
                         biased;
                         result = self.0.send_message(
-                            &input.agent_id,
+                            &target.agent,
                             &input.message,
                             origin,
                             permissions,
                             input_cancellation,
                         ) => match result {
                             Ok(accepted) => success_json(json!({
-                                "agent_id": accepted.agent_id,
-                                "message_id": accepted.message_id,
-                                "activation_id": accepted.activation_id,
+                                "agent_id": agent_ref(&self.0, &accepted.agent_id),
+                                "activation_id": self.0.activation_ref(&accepted.activation_id),
                                 "activation_started": accepted.resumed,
                             })),
                             Err(error) => message_error(&error),
@@ -239,14 +312,19 @@ impl ToolExecutor for AgentExecutor {
                     };
                 }
                 if invocation.tool_name == NAMES[2] {
-                    return observe_agent(&self.0, &invocation, &cancellation).await;
+                    return observe_agent(&self.0, &invocation, bound.as_ref(), &cancellation)
+                        .await;
                 }
                 let input = match decode::<TargetInput>(NAMES[3], &invocation.arguments) {
                     Ok(input) => input,
                     Err(error) => return failed_result(error),
                 };
+                let target = match bound_target(bound.as_ref(), Some(&input.agent_id)) {
+                    Ok(target) => target.expect("an addressed control has a target"),
+                    Err(result) => return result,
+                };
                 tokio::select! {
-                    result = self.0.interrupt_agent(&input.agent_id) => match result {
+                    result = self.0.interrupt_bound(target) => match result {
                         Ok(result) => interrupt_result(&self.0, &result),
                         Err(error) => failed_result(error.to_string()),
                     },
@@ -261,31 +339,31 @@ impl ToolExecutor for AgentExecutor {
 async fn observe_agent(
     registry: &SubagentRegistry,
     invocation: &ToolInvocation,
+    bound: Option<&BoundAgentTarget>,
     cancellation: &crate::runtime::cancellation::ExecutionCancellation,
 ) -> ToolExecutionResult {
     let input = match decode::<WaitInput>(NAMES[2], &invocation.arguments) {
         Ok(input) => input,
         Err(error) => return failed_result(error),
     };
+    let target = match bound_target(bound, input.agent_id.as_deref()) {
+        Ok(target) => target,
+        Err(result) => return result,
+    };
+    let target = target.as_ref();
     let timeout = Duration::from_millis(input.timeout_ms.unwrap_or(30_000));
     if timeout.is_zero() {
         return failed_result("wait_agent timeout_ms must be a positive integer");
     }
     if let Some(wait) = crate::runtime::wait::NativeWait::current(&invocation.id) {
         return registry
-            .observe_agent(
-                input.agent_id.as_ref(),
-                timeout,
-                wait,
-                cancellation,
-                wait_outcome,
-            )
+            .observe_agent(target, timeout, wait, cancellation, wait_outcome)
             .await;
     }
     tokio::select! {
         biased;
         () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
-        result = registry.wait_agent_event(input.agent_id.as_ref(), timeout) => wait_outcome(result),
+        result = registry.wait_bound(target, timeout) => wait_outcome(registry, result),
     }
 }
 
@@ -299,7 +377,7 @@ fn status(state: AgentState) -> &'static str {
     }
 }
 
-fn confirmed_result(snapshot: &SubagentSnapshot) -> Option<Value> {
+fn confirmed_result(registry: &SubagentRegistry, snapshot: &SubagentSnapshot) -> Option<Value> {
     if !snapshot.is_settled() {
         return None;
     }
@@ -317,7 +395,10 @@ fn confirmed_result(snapshot: &SubagentSnapshot) -> Option<Value> {
         SubagentState::LimitExceeded => "limit_exceeded",
         _ => return None,
     };
-    let mut result = json!({ "activation_id": snapshot.subagent_id, "status": status });
+    let mut result = json!({
+        "activation_id": registry.activation_ref(&snapshot.subagent_id),
+        "status": status,
+    });
     if let Some(detail) = &snapshot.detail {
         result["summary"] = detail.chars().take(256).collect::<String>().into();
     }
@@ -325,6 +406,7 @@ fn confirmed_result(snapshot: &SubagentSnapshot) -> Option<Value> {
 }
 
 pub(crate) fn wait_outcome(
+    registry: &SubagentRegistry,
     event: Result<AgentWaitEvent, AgentControlError>,
 ) -> ToolExecutionResult {
     let event = match event {
@@ -335,45 +417,45 @@ pub(crate) fn wait_outcome(
         AgentWaitEvent::Completed(snapshot) if snapshot.state == SubagentState::Interrupted => {
             json!({
                 "reason":"agent_completed", "status":"interrupted",
-                "agent_id":snapshot.child_agent_id,"activation_id":snapshot.subagent_id,
+                "agent_id":agent_ref(registry, &snapshot.child_agent_id),
+                "activation_id":registry.activation_ref(&snapshot.subagent_id),
             })
         }
         AgentWaitEvent::Completed(snapshot) => {
-            let Some(mut result) = confirmed_result(&snapshot) else {
+            let Some(mut result) = confirmed_result(registry, &snapshot) else {
                 return failed_result(AgentControlError::Settlement.to_string());
             };
             result["reason"] = "agent_completed".into();
-            result["agent_id"] = json!(snapshot.child_agent_id);
+            result["agent_id"] = agent_ref(registry, &snapshot.child_agent_id);
             result
         }
         AgentWaitEvent::NoActivation(agent_id) => {
-            json!({"reason":"no_activation", "agent_id":agent_id})
+            json!({"reason":"no_activation", "agent_id":agent_ref(registry, &agent_id)})
         }
-        AgentWaitEvent::Message {
-            agent_id,
-            message_id,
-            summary,
-        } => {
-            let mut result =
-                json!({"reason":"message", "message_id":message_id, "summary":summary});
+        AgentWaitEvent::Message { agent_id, summary } => {
+            let mut result = json!({"reason":"message", "summary":summary});
             if let Some(id) = agent_id {
-                result["agent_id"] = json!(id);
+                result["agent_id"] = agent_ref(registry, &id);
             }
             result
         }
-        AgentWaitEvent::UserInput(target) => early_wait_result("user_input", target),
-        AgentWaitEvent::TimedOut(target) => early_wait_result("timed_out", target),
+        AgentWaitEvent::UserInput(target) => early_wait_result(registry, "user_input", target),
+        AgentWaitEvent::TimedOut(target) => early_wait_result(registry, "timed_out", target),
     };
     success_json(value)
 }
 
 fn early_wait_result(
+    registry: &SubagentRegistry,
     reason: &str,
     target: Option<(AgentId, crate::runtime::identity::SubagentId, AgentState)>,
 ) -> Value {
     match target {
         Some((agent_id, activation_id, state)) => json!({
-            "reason": reason, "agent_id": agent_id, "activation_id": activation_id, "state": status(state),
+            "reason": reason,
+            "agent_id": agent_ref(registry, &agent_id),
+            "activation_id": registry.activation_ref(&activation_id),
+            "state": status(state),
         }),
         None => json!({ "reason": reason }),
     }
@@ -386,7 +468,7 @@ fn interrupt_result(registry: &SubagentRegistry, result: &AgentWaitResult) -> To
     let outcome = match (&result.activation_id, &result.outcome) {
         (None, _) => "already_inactive",
         (Some(_), None) => "no_activation",
-        (Some(_), Some(snapshot)) if confirmed_result(snapshot).is_some() => "stopped",
+        (Some(_), Some(snapshot)) if confirmed_result(registry, snapshot).is_some() => "stopped",
         _ => return failed_result(AgentControlError::Settlement.to_string()),
     };
     let jobs = match registry.agent_background_job_ids(
@@ -400,8 +482,10 @@ fn interrupt_result(registry: &SubagentRegistry, result: &AgentWaitResult) -> To
         Err(error) => return failed_result(error.to_string()),
     };
     success_json(json!({
-        "agent_id":result.agent_id, "activation_id":result.activation_id,
-        "outcome":outcome, "background_job_ids":jobs,
+        "agent_id": agent_ref(registry, &result.agent_id),
+        "activation_id": result.activation_id.as_ref().map(|id| registry.activation_ref(id)),
+        "outcome": outcome,
+        "background_job_ids": jobs,
     }))
 }
 
@@ -412,12 +496,15 @@ pub(crate) fn list_agents(registry: &SubagentRegistry, arguments: &Value) -> Res
     for (agent, activation) in registry.list_agents(usize::MAX).agents {
         let jobs = registry.agent_background_job_ids(&agent.latest_activation);
         let unavailable = agent.state == AgentState::Unavailable || jobs.is_err();
+        let jobs = jobs.unwrap_or_default();
         let mut row = json!({
-            "agent_id": agent.agent_id,
+            "agent_id": agent.task_name,
             "agent": agent.agent,
             "status": if unavailable {"unavailable"} else {status(agent.state)},
-            "background_job_ids": jobs.unwrap_or_default(),
         });
+        if !jobs.is_empty() {
+            row["background_job_ids"] = json!(jobs);
+        }
         if unavailable {
             row["error"] = json!({"code":"agent_unavailable", "message":AgentControlError::Settlement.to_string()});
         } else if agent.state == AgentState::Active {
@@ -427,9 +514,9 @@ pub(crate) fn list_agents(registry: &SubagentRegistry, arguments: &Value) -> Res
             row["description"] = json!(agent.title);
         }
         if let Some(current) = &agent.current_activation {
-            row["activation_id"] = json!(current);
+            row["activation_id"] = json!(registry.activation_ref(current));
         }
-        if let Some(result) = confirmed_result(&activation) {
+        if let Some(result) = confirmed_result(registry, &activation) {
             row["last_result"] = result;
         }
         agents.push(row);

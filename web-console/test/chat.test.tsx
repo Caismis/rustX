@@ -69,7 +69,7 @@ it('durable user/assistant order and tool artifact galleries follow only transcr
 });
 it('Job result galleries retain finite identities, including duplicate tool names', () => {
   const s = snapshot();
-  s.jobs = ['exec-1', 'exec-2'].map(job_id => ({ job_id, tool_id: 'native', tool_name: 'Same name', state: 'succeeded', result: { status: { type: 'success' }, duration_ms: '1', artifacts: [{ artifact_id: `artifact-${job_id}`, name: `${job_id}.png`, mime_type: 'image/png' }, { artifact_id: `file-${job_id}`, name: `${job_id}.txt`, mime_type: 'text/plain' }] } }));
+  s.jobs = ['exec-1', 'exec-2'].map(job_id => ({ handle: job_id, job_id, tool_id: 'native', tool_name: 'Same name', state: 'succeeded', result: { status: { type: 'success' }, duration_ms: '1', artifacts: [{ artifact_id: `artifact-${job_id}`, name: `${job_id}.png`, mime_type: 'image/png' }, { artifact_id: `file-${job_id}`, name: `${job_id}.txt`, mime_type: 'text/plain' }] } }));
   const ui = render(<RuntimeFacts snapshot={s} />);
   for (const button of ui.getAllByRole('button', { name: /Same name/ })) fireEvent.click(button);
   for (const id of ['exec-1', 'exec-2']) {
@@ -146,7 +146,7 @@ it('one Agent row survives inactive settlement and a later activation, including
 
 it('a finite Job retains its expanded output across proactive terminal snapshot replacement', () => {
   const s = snapshot();
-  const job = { job_id: 'finite-job', tool_id: 'native.bash', tool_name: 'bash', state: 'running' as const };
+  const job = { handle: '1000', job_id: 'finite-job', tool_id: 'native.bash', tool_name: 'bash', state: 'running' as const };
   s.jobs = [job];
   const ui = render(<RuntimeFacts snapshot={s}/>);
   fireEvent.click(ui.getByRole('button', { name: /bash/ }));

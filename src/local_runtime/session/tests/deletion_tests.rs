@@ -93,6 +93,7 @@ pub(crate) fn child(
             &subagent,
             &AgentId::new(format!("agent-{id}")),
             &id,
+            Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
             &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new(format!("call-{id}")),
@@ -468,6 +469,7 @@ fn deletion_duplicate_and_cyclic_child_identity_fail_closed() {
             &subagent,
             &AgentId::new("agent-cycle"),
             &node.conversation_id,
+            Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
             &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("cycle"),
@@ -809,6 +811,7 @@ fn deletion_snapshot_freezes_native_ownership_commits_but_not_ordinary_events() 
             &id,
             &AgentId::new("agent"),
             &ConversationId::generate(),
+            Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
             &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call"),
@@ -860,6 +863,7 @@ fn deletion_cross_session_child_claim_is_ambiguous_not_a_revision_change() {
             &id,
             &AgentId::new("agent"),
             &owned_child,
+            Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
             &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call"),

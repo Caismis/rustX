@@ -234,6 +234,7 @@ impl SubagentRegistry {
             subagent_id,
             child_agent_id,
             child_conversation_id,
+            task_name: requested_name,
             origin,
             agent,
             definition_digest,
@@ -244,6 +245,7 @@ impl SubagentRegistry {
             profile,
             staged,
         } = prepared;
+        let mut admitted_name = None;
         let ordinal = subagent_id
             .conversation_ordinal(&self.config.conversation_id)
             .expect("prepared child has a native conversation ordinal");
@@ -306,19 +308,37 @@ impl SubagentRegistry {
                     } else {
                         let first = matches!(terminal, SubagentTerminalMode::Normal)
                             && !state.agents.contains_key(&child_agent_id);
-                        assert!(
-                            state
-                                .ownership_committing
-                                .insert(subagent_id.clone(), (attempt_cancellation.clone(), None))
-                                .is_none()
-                        );
-                        Ok((first, state.durability_gate.clone()))
+                        let task_name = match (&terminal, state.agents.get(&child_agent_id)) {
+                            (SubagentTerminalMode::WorkflowOutput { .. }, _) => Ok(None),
+                            (SubagentTerminalMode::Normal, Some(existing)) => {
+                                Ok(Some(existing.task_name.clone()))
+                            }
+                            (SubagentTerminalMode::Normal, None) => state
+                                .reserve_task_name(requested_name.as_ref(), &agent, &subagent_id)
+                                .map(Some),
+                        };
+                        match task_name {
+                            Err(error) => Err(Decision::Failed(error)),
+                            Ok(task_name) => {
+                                assert!(
+                                    state
+                                        .ownership_committing
+                                        .insert(
+                                            subagent_id.clone(),
+                                            (attempt_cancellation.clone(), None)
+                                        )
+                                        .is_none()
+                                );
+                                admitted_name.clone_from(&task_name);
+                                Ok((first, task_name, state.durability_gate.clone()))
+                            }
+                        }
                     }
                 }
             };
             let decision = match selection {
                 Err(decision) => decision,
-                Ok((first_admission, durability_gate)) => {
+                Ok((first_admission, task_name, durability_gate)) => {
                     let ownership_permission = match durability_gate.as_ref() {
                         Some(gate) => tokio::select! {
                             biased;
@@ -368,7 +388,8 @@ impl SubagentRegistry {
                                 let started_at = config.clock.now();
                                 let mut ownership = ownership_event(
                                     &config.agent_id, &config.conversation_id, &subagent_id,
-                                    &child_agent_id, &child_conversation_id, &origin, &agent,
+                                    &child_agent_id, &child_conversation_id, task_name.as_ref(),
+                                    &origin, &agent,
                                     &definition_digest, &profile_digest,
                                     match &terminal {
                                         SubagentTerminalMode::Normal => SubagentOwnershipKind::Normal,
@@ -393,6 +414,21 @@ impl SubagentRegistry {
                             .ownership_committing
                             .remove(&subagent_id)
                             .expect("exact ownership committer retains its capacity reservation");
+                        // A first commit turns its name reservation into the
+                        // permanent binding. An unknown durable outcome keeps
+                        // the name quarantined; every other failure frees it.
+                        if first_admission && let Some(name) = &task_name {
+                            match &decision {
+                                Decision::Accepted { .. } => {
+                                    state.task_name_reservations.remove(name);
+                                    state.agent_names.insert(name.clone(), child_agent_id.clone());
+                                }
+                                Decision::Failed(SubagentStartError::Durability { .. }) => {}
+                                _ => {
+                                    state.task_name_reservations.remove(name);
+                                }
+                            }
+                        }
                         if let Decision::Accepted {
                             started_at,
                             committed,
@@ -414,6 +450,9 @@ impl SubagentRegistry {
                                         authority: Arc::new(authority.clone()),
                                         workspace: workspace.clone(),
                                         conversation_id: child_conversation_id.clone(),
+                                        task_name: task_name
+                                            .clone()
+                                            .expect("a normal Agent owns a task name"),
                                         latest_activation: subagent_id.clone(),
                                         resuming: None,
                                     });
@@ -431,6 +470,7 @@ impl SubagentRegistry {
                                 subagent_id: subagent_id.clone(),
                                 child_agent_id: child_agent_id.clone(),
                                 child_conversation_id: child_conversation_id.clone(),
+                                task_name: task_name.clone(),
                                 origin: origin.clone(),
                                 agent: agent.clone(),
                                 definition_digest: definition_digest.clone(),
@@ -695,6 +735,7 @@ impl SubagentRegistry {
                     subagent_id,
                     child_agent_id,
                     child_conversation_id,
+                    task_name: admitted_name,
                     agent: agent.as_str().to_owned(),
                     definition_digest: definition_digest.as_str().to_owned(),
                 }))

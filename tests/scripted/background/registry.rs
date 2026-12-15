@@ -393,6 +393,7 @@ async fn ownership_commit_wins_over_later_attempt_cancellation() {
         .expect("dispatch commits");
     let BackgroundDispatchOutcome::Accepted {
         execution_id,
+        job_id,
         result,
     } = outcome
     else {
@@ -410,7 +411,7 @@ async fn ownership_commit_wins_over_later_attempt_cancellation() {
     // Issue #162: the accepted result returns the finite Job identity.
     assert_eq!(
         accepted["job_id"],
-        serde_json::json!(execution_id.as_str()),
+        serde_json::json!(job_id),
         "the creation result returns the Job identity"
     );
     assert!(
@@ -1191,6 +1192,7 @@ fn agent_status_background_section_rendering() {
     };
     let background = vec![
         BackgroundExecutionSnapshot {
+            job_id: crate::runtime::identity::JobId::new(1000).unwrap(),
             bash: None,
             execution_id: ToolExecutionId::new("exec_215a03ee-2332-70b6-8e2d-634da8066f98"),
             tool_id: std::sync::Arc::new(ToolId::new("tool-bash")),
@@ -1200,6 +1202,7 @@ fn agent_status_background_section_rendering() {
             result: None,
         },
         BackgroundExecutionSnapshot {
+            job_id: crate::runtime::identity::JobId::new(1001).unwrap(),
             bash: None,
             execution_id: ToolExecutionId::new("exec_20eb7fc0-b69d-7476-8553-c156fdc879c3"),
             tool_id: std::sync::Arc::new(ToolId::new("tool-bash")),
@@ -1213,6 +1216,7 @@ fn agent_status_background_section_rendering() {
             result: None,
         },
         BackgroundExecutionSnapshot {
+            job_id: crate::runtime::identity::JobId::new(1002).unwrap(),
             bash: None,
             execution_id: ToolExecutionId::new("exec_478f38a9-b143-721b-8cd7-16660b763e95"),
             tool_id: std::sync::Arc::new(ToolId::new("tool-grep")),
@@ -1265,13 +1269,9 @@ fn agent_status_background_section_rendering() {
     assert!(rendered.contains("Background jobs:"));
     // Issue #162: the identity vocabulary is kind + id, the same handle the
     // model passes to Job controls.
-    assert!(rendered.contains("- job exec_215a03ee-2332-70b6-8e2d-634da8066f98 | bash | starting"));
-    assert!(rendered.contains(
-        "- job exec_20eb7fc0-b69d-7476-8553-c156fdc879c3 | bash | running | compiling workspace"
-    ));
-    assert!(
-        rendered.contains("- job exec_478f38a9-b143-721b-8cd7-16660b763e95 | grep | cancelling")
-    );
+    assert!(rendered.contains("- job 1000 | bash | starting"));
+    assert!(rendered.contains("- job 1001 | bash | running | compiling workspace"));
+    assert!(rendered.contains("- job 1002 | grep | cancelling"));
     // Full output never appears: the rendered status carries identities and
     // states only.
     assert!(!rendered.contains("BackgroundExecutionSnapshot"));
@@ -1663,6 +1663,7 @@ fn background_status_accounting() {
                 id: AgentStatusSectionId::new("background_execution"),
                 data: AgentStatusSectionData::BackgroundExecution {
                     executions: vec![BackgroundExecutionSnapshot {
+                        job_id: crate::runtime::identity::JobId::new(1003).unwrap(),
                         bash: None,
                         execution_id: ToolExecutionId::new(
                             "exec_215a03ee-2332-70b6-8e2d-634da8066f98",

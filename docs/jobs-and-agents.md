@@ -7,9 +7,9 @@ physical settlement, bounded output, watches and Event Journal primitives.
 
 | Domain | Identity | Owner | Lifecycle | Model tools |
 | --- | --- | --- | --- | --- |
-| Job | `ToolExecutionId`, exposed as `job_id` | Conversation's `ConversationBackgroundRegistry` | Active → terminal, permanently | `job_list`, `job_output`, `job_kill` |
-| Agent | `AgentId`, exposed as `agent_id` | Parent Conversation's `SubagentRegistry` | Inactive → Admitting → Active → Stopping → Inactive; unresolved authority → Unavailable | `subagent`, `list_agents`, `send_message`, `wait_agent`, `interrupt_agent`, composed automatically as one Root-only group when `agent.agents` is nonempty |
-| Activation | Internal `SubagentId`, exposed as `activation_id` | One Agent and the shared finite child supervisor | Admission → running → stopping/settlement → terminal | Controlled through its owning Agent |
+| Job | `ToolExecutionId` with a Session-wide decimal `job_id` | Conversation's `ConversationBackgroundRegistry` | Active → terminal, permanently | `job_list`, `job_output`, `job_kill` |
+| Agent | `AgentId` with a task name or path in `agent_id` | Parent Conversation's `SubagentRegistry` | Inactive → Admitting → Active → Stopping → Inactive; unresolved authority → Unavailable | `subagent`, `list_agents`, `send_message`, `wait_agent`, `interrupt_agent`, composed automatically as one Root-only group when `agent.agents` is nonempty |
+| Activation | `SubagentId` with a short `activation_id` for attribution | One Agent and the shared finite child supervisor | Admission → running → stopping/settlement → terminal | Controlled through its owning Agent |
 
 An ordinary foreground Tool invocation is not a Job. One Job ID identifies one
 admitted detached invocation and is never reused. An Agent owns a stable child
@@ -17,6 +17,24 @@ ConversationId, parent lineage, immutable resolved profile/resources and its
 workspace authority. Each activation has a fresh identity and process incarnation.
 The same Agent can complete, be interrupted and resume without replacing its
 conversation, history, selection identity or admitted authority.
+
+## Names and ownership
+
+The model can copy a tool's returned address into the next call. A parent can
+name two instances of the `explore` profile `settings_review` and `tests`.
+The name `settings_review` under `/root` and the path `/root/settings_review`
+select the same child. Two parents can each have a child named `tests`, even
+in a shared workspace. The existing supervision rules apply to both forms.
+
+Job numbers start at `"1000"` and increase across Conversations in one Session.
+After `"99999"` the next number is `"100000"`. The number stays with the Job
+when an authorized parent takes over monitoring. Use `job_list` to find jobs
+within your scope. The `id` in each row is the `job_id` for reads and stops.
+
+A committed address stays reserved for the Session lifetime. Completion,
+cleanup, restart and compaction cannot reassign it. A fork reserves inherited
+addresses without gaining access to the original Jobs, Agents or files.
+Unrelated Sessions allocate independently.
 
 ## Job boundaries
 
@@ -45,12 +63,12 @@ Use the returned ID on the available route. For example, with script-only Jobs,
 the following script reads a snapshot and waits at most 30 seconds.
 
 ```js
-return await tools.job_output({job_id: "job-123", wait: true, timeout_ms: 30000})
+return await tools.job_output({job_id: "1000", wait: true, timeout_ms: 30000})
 ```
 
 Substitute the receipt's ID. Omit `wait` for an immediate snapshot. Repeated
 reads leave the log intact. A timeout affects only the waiter. For an intentional
-stop, `await tools.job_kill({job_id:"job-123",reason:"Superseded by a new run"})`
+stop, `await tools.job_kill({job_id:"1000",reason:"Superseded by a new run"})`
 waits for physical settlement. Cancelling that wait cannot undo a committed
 stop. A terminal Job keeps its actual outcome. See [Job results](tool-reference.md#bash-and-jobs).
 
@@ -73,11 +91,11 @@ The registry mutex owns current-activation selection, message admission, closing
 admission, cancellation intent and activation transitions. There is zero or one
 active activation per Agent; no tool, transport or client makes that decision.
 
-`subagent({agent:"reviewer",prompt:"Check the diff",description:"Review"})`
-selects an admitted Profile and starts a fresh Conversation in the shared
-Workspace. The prompt carries the task and relevant context. The receipt gives
-`agent_id` and `activation_id` at admission. Use the instance ID for subsequent
-controls. `send_message({agent_id,message})` performs one operation under the
+`subagent({agent:"explore",task_name:"settings_review",prompt:"Check the diff"})`
+selects a Profile and starts a fresh Conversation in the shared Workspace.
+If you omit `task_name`, the registry chooses an available name such as
+`explore_1`. An explicit duplicate fails. Use the returned `agent_id` for
+subsequent controls. `send_message({agent_id,message})` performs one operation under the
 registry mutex.
 
 - **Active:** admit the message to this activation's ordered guidance lane. The
