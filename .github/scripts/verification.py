@@ -396,8 +396,15 @@ def comparison(pull):
 
 def current_comparison(pull):
     current = comparison(github(f"pulls/{pull['number']}"))
-    if current != comparison(pull):
-        sys.exit(f"::error::superseded PR comparison: expected {comparison(pull)}, found {current}")
+    expected = comparison(pull)
+    if current != expected:
+        message = f"superseded PR comparison: expected {expected}, found {current}"
+        if current["ref"] == expected["ref"] and current["base"] != expected["base"]:
+            message += (". The base branch advanced. Update the PR branch from its base "
+                        "(Update branch or merge/rebase and push) to trigger a fresh check. "
+                        "Rerunning this workflow keeps the old merge candidate.")
+        summary(f"### Verification superseded\n\n{message}")
+        sys.exit(f"::error::{message}")
     return current
 
 

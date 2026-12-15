@@ -266,6 +266,16 @@ class Planning(unittest.TestCase):
         with patch.object(v, "github", side_effect=[target, rust, target]):
             self.assertEqual(v.pull_plan(target)["profile"], "full")
 
+    def test_same_branch_new_base_tip_requires_a_fresh_pr_head(self):
+        pull = {"number": 1, "head": {"sha": "abc"}, "base": {"sha": "def", "ref": "main"}}
+        advanced = dict(pull, base={"sha": "123", "ref": "main"})
+        planned = dict(v.plan("pull_request", modified("README.md")), comparison=v.comparison(pull))
+        with patch.object(v, "github", return_value=advanced):
+            with self.assertRaisesRegex(SystemExit, "Update the PR branch"):
+                v.pull_plan(pull)
+            with self.assertRaisesRegex(SystemExit, "Rerunning this workflow keeps the old merge candidate"):
+                v.check_comparison(planned, pull)
+
     def test_main_schedule_and_dispatch_run_full(self):
         for event in ("push", "schedule", "workflow_dispatch"):
             with self.subTest(event=event):

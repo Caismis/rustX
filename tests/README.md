@@ -426,6 +426,12 @@ and fails unless:
 The run's summary names the pull request head, base and tested merge commit
 separately; the browser inventory records the merge commit it checked out.
 
+**When the base advances.** A new commit on the same base branch makes
+the tested merge stale, even if the PR head is unchanged. Use GitHub’s
+**Update branch** or merge or rebase onto the current base and push the
+updated PR branch. This triggers a new comparison and check. Rerunning
+the old workflow retains the old merge candidate.
+
 **Capacity tests.** A test whose value comes from its scale — a thousand
 turns, thousands of requests, 2,048 tool calls, 4,097 releases, a thousand
 sessions — lives in a `scale` module beside the code it measures, so its
