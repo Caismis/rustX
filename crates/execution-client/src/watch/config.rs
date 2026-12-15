@@ -861,8 +861,24 @@ impl ConfigWatcherState {
             if let Some(entry) = self.installed.get_mut(&other) {
                 entry.needs_repair = !restored;
             }
-            if !restored {
+            if restored {
+                should_wake |= self.mark_subscribers_resync(&other);
+            } else {
                 should_wake |= self.mark_subscribers_coverage_lost(&other);
+            }
+        }
+        should_wake
+    }
+
+    fn mark_subscribers_resync(&mut self, path: &Path) -> bool {
+        let mut should_wake = false;
+        for subscriber in self.subscribers.values_mut() {
+            if subscriber
+                .watched
+                .values()
+                .any(|watch_state| watch_state.actual.path == path)
+            {
+                should_wake |= subscriber.pending.mark_resync();
             }
         }
         should_wake
@@ -1333,12 +1349,15 @@ mod tests {
         Unwatch(PathBuf),
     }
 
+    type UnwatchHook = Arc<Mutex<Option<Box<dyn FnMut(&Path) + Send>>>>;
+
     struct RecordingBackend {
         calls: Arc<Mutex<Vec<BackendCall>>>,
         active_watches: Arc<Mutex<HashMap<PathBuf, RecursiveMode>>>,
         fail_watches: Arc<Mutex<HashSet<PathBuf>>>,
         partial_fail_roots: Arc<Mutex<HashMap<PathBuf, Vec<PathBuf>>>>,
         failed_watch_attempts: Arc<Mutex<Vec<(PathBuf, RecursiveMode)>>>,
+        on_unwatch: UnwatchHook,
     }
 
     struct RecordingRig {
@@ -1348,6 +1367,7 @@ mod tests {
         fail_watches: Arc<Mutex<HashSet<PathBuf>>>,
         partial_fail_roots: Arc<Mutex<HashMap<PathBuf, Vec<PathBuf>>>>,
         failed_watch_attempts: Arc<Mutex<Vec<(PathBuf, RecursiveMode)>>>,
+        on_unwatch: UnwatchHook,
     }
 
     impl RecordingRig {
@@ -1357,12 +1377,14 @@ mod tests {
             let fail_watches = Arc::new(Mutex::new(HashSet::new()));
             let partial_fail_roots = Arc::new(Mutex::new(HashMap::new()));
             let failed_watch_attempts = Arc::new(Mutex::new(Vec::new()));
+            let on_unwatch = Arc::new(Mutex::new(None));
             let backend = Box::new(RecordingBackend {
                 calls: Arc::clone(&calls),
                 active_watches: Arc::clone(&active_watches),
                 fail_watches: Arc::clone(&fail_watches),
                 partial_fail_roots: Arc::clone(&partial_fail_roots),
                 failed_watch_attempts: Arc::clone(&failed_watch_attempts),
+                on_unwatch: Arc::clone(&on_unwatch),
             });
             Self {
                 watcher: ConfigWatcher::with_backend_for_test(backend),
@@ -1371,6 +1393,7 @@ mod tests {
                 fail_watches,
                 partial_fail_roots,
                 failed_watch_attempts,
+                on_unwatch,
             }
         }
     }
@@ -1424,6 +1447,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(BackendCall::Unwatch(path.to_path_buf()));
+            if let Some(hook) = self.on_unwatch.lock().unwrap().as_mut() {
+                hook(path);
+            }
             Ok(())
         }
     }
@@ -2352,10 +2378,14 @@ mod tests {
         let beta = skills.join("beta");
         fs::create_dir_all(&alpha).unwrap();
         fs::create_dir_all(&beta).unwrap();
+        let alpha_skill = alpha.join("SKILL.md");
+        fs::write(&alpha_skill, b"initial").unwrap();
         let root = PackageDirectory::open(&workspace).unwrap();
 
         let rig = RecordingRig::create();
         let watcher = &rig.watcher;
+        let arbitration = Arc::new(mutation::Arbitration::new());
+        watcher.attach_wake(&arbitration);
         let c1 = context("s1", 1);
         let c2 = context("s2", 2);
 
@@ -2373,6 +2403,13 @@ mod tests {
             HashMap::from([(alpha.clone(), RecursiveMode::Recursive)])
         );
 
+        let gap_file = alpha_skill.clone();
+        let expected_parent = skills.clone();
+        *rig.on_unwatch.lock().unwrap() = Some(Box::new(move |unwatched| {
+            if unwatched == expected_parent {
+                fs::write(&gap_file, b"edited during rollback gap").unwrap();
+            }
+        }));
         rig.partial_fail_roots
             .lock()
             .unwrap()
@@ -2386,6 +2423,12 @@ mod tests {
             ),
             ConfigWatchReply::Synced { complete: false }
         );
+        *rig.on_unwatch.lock().unwrap() = None;
+
+        assert_eq!(
+            fs::read_to_string(&alpha_skill).unwrap(),
+            "edited during rollback gap"
+        );
         assert_eq!(
             *rig.active_watches.lock().unwrap(),
             HashMap::from([(alpha.clone(), RecursiveMode::Recursive)])
@@ -2397,11 +2440,23 @@ mod tests {
                 needs_repair: false,
             })
         );
+        let wake_start = Instant::now();
+        assert!(!arbitration.wait_worker(Duration::from_secs(1)));
+        assert!(wake_start.elapsed() < Duration::from_millis(200));
+        assert_eq!(watcher.take_ready_contexts(), vec![c1.clone()]);
+        assert_eq!(
+            watcher.drain(&c1),
+            ConfigWatchReply::Drained(ConfigWatchBatch {
+                changed_paths: Vec::new(),
+                resync_required: true,
+                coverage_lost: false,
+            })
+        );
 
         watcher.handle_event_for_test(Ok(Event::new(EventKind::Modify(ModifyKind::Data(
             DataChange::Content,
         )))
-        .add_path(alpha.join("SKILL.md"))));
+        .add_path(alpha_skill)));
         assert_eq!(watcher.take_ready_contexts(), vec![c1.clone()]);
         assert_eq!(
             watcher.drain(&c1),
