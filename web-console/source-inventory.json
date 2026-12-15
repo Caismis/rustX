@@ -2176,7 +2176,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "8f5300371a34f0ed0f9ba5401b3132970a89f3c40aa79cc292a2aeb309832537"
+      "local_sha256": "eaee5a12eb5b196864628920d7363739169e783d9f50c1415074eb94df608c5a"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2413,7 +2413,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "95db5d41db2e61dd7157ce0ed8d3ce83856c7120f6d7e46833fa18940e59f30a"
+      "local_sha256": "4bea51d9b9236208cca23579329a248f4b70cbaf7becb59cefad24910dc2c4c2"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2469,7 +2469,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "7a00099753873c91f76967d80b0f9e09de0b932dfb98148f2f5058075362a1e9"
+      "local_sha256": "62a82d5cdafbec859aa4b41df5f10503ff92c5eb007d994d91e79bed4831dee1"
     },
     {
       "upstream": "packages/client/ui-settings-models/src/client/ProviderEditor.tsx",
@@ -3327,7 +3327,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "13fc8aa9064740901ea238d0a11d21cecf5fdc7f76a79f2d17f77660a742fa2d"
+      "local_sha256": "c62e1cbeb791639d573ca167c702173e89743e2ed770b8b5306f5b9374c82496"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",
