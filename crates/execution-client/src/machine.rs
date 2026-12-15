@@ -146,9 +146,7 @@ impl Context {
             mcp: mcp::Sessions::with_packages(plugin_access),
             python: managed_python::Catalog::new(workspace),
             changes: changes::Changes::default(),
-            workspace_observation: changes::WorkspaceObservation::default(),
         };
-        data.workspace_observation.poll(&operations);
         let mcp = data.mcp.bind_lane(operations.auxiliary_signal());
         let control = Arc::new(ContextControl {
             operations,
@@ -207,12 +205,14 @@ impl Context {
 
     fn dispatch(
         &mut self,
+        context_id: &ContextId,
         request: ClientRequest,
         lane: &mut DataLane<'_>,
     ) -> io::Result<ClientReply> {
         let control = &self.control;
         let operations = &control.operations;
         super::dispatch_session(
+            context_id,
             request,
             operations.workspace_root(),
             &control.arbitration,
@@ -229,6 +229,7 @@ impl Context {
 
 pub(super) struct Machine {
     pub(super) controls: Arc<Contexts>,
+    pub(super) config_watches: Arc<watch::ConfigWatcher>,
     contexts: HashMap<ContextId, Context>,
     active_generations: HashMap<SessionId, Generation>,
     /// A machine-wide high-water mark rejects retired IDs without tombstones.
@@ -248,6 +249,7 @@ pub(super) struct DataLane<'a> {
     pub(super) skills: &'a Arc<Mutex<skills::UserSkills>>,
     pub(super) tree_progress: &'a mut dyn FnMut(TreeProgress) -> io::Result<()>,
     pub(super) grants: &'a mcp_environment::Grants,
+    pub(super) config_watches: &'a Arc<watch::ConfigWatcher>,
 }
 
 impl Machine {
@@ -260,6 +262,7 @@ impl Machine {
     ) -> Self {
         Self {
             controls: Arc::default(),
+            config_watches: Arc::new(watch::ConfigWatcher::new()),
             contexts: HashMap::new(),
             active_generations: HashMap::new(),
             latest_generation: None,
@@ -338,6 +341,7 @@ impl Machine {
     fn close(&mut self, id: &ContextId, cutoff: Instant) -> Result<(), ReadError> {
         let context = self.contexts.get_mut(id).ok_or(ReadError::UnknownContext)?;
         context.control.stop();
+        self.config_watches.unsubscribe(id);
         drop(context.writes.take());
         if !context.control.settle(cutoff) {
             return Err(ReadError::Unavailable);
@@ -353,6 +357,7 @@ impl Machine {
     }
 
     pub(super) fn reset_lane(&mut self, cutoff: Instant) -> bool {
+        self.config_watches.clear();
         let mut closing = Vec::new();
         for (id, context) in &mut self.contexts {
             if context.control.closing.load(Ordering::Acquire)
@@ -381,6 +386,7 @@ impl Machine {
     }
 
     pub(super) fn shutdown(self) -> io::Result<()> {
+        self.config_watches.shutdown();
         let mut result = Ok(());
         for (_, context) in self.contexts {
             context.control.stop();
@@ -495,6 +501,7 @@ impl Machine {
                 .close(&context, Instant::now() + CLIENT_TEARDOWN_BUDGET)
                 .map_or_else(context_error, |()| ClientReply::ContextClosed),
             MachineRequest::Session { context, request } => {
+                let context_id = context.clone();
                 let Some(context) = self
                     .contexts
                     .get_mut(&context)
@@ -503,6 +510,7 @@ impl Machine {
                     return encode_record(&context_error(ReadError::UnknownContext));
                 };
                 context.dispatch(
+                    &context_id,
                     request,
                     &mut DataLane {
                         tree_progress,
@@ -511,6 +519,7 @@ impl Machine {
                         revocation,
                         skills: &self.skills,
                         grants: &self.grants,
+                        config_watches: &self.config_watches,
                     },
                 )?
             }
@@ -672,6 +681,7 @@ pub(super) fn control_worker_for_test(
         arbitration,
         shutdown,
         contexts,
+        Arc::new(watch::ConfigWatcher::new()),
         skill_lane,
         skills,
         revocation,

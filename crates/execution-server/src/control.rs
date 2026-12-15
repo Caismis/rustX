@@ -1,11 +1,54 @@
 //! Bounded control queues, validated receipts, and independent lane workers.
 
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
 use super::*;
+
+type ConfigWatchWaker = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct ConfigWatchWakers {
+    next_id: u64,
+    subscribers: HashMap<ContextId, Vec<(u64, ConfigWatchWaker)>>,
+    pending_before_subscribe: HashSet<ContextId>,
+}
+
+/// Unregisters a configuration watch wakeup callback when dropped.
+pub struct ConfigWatchWakeGuard {
+    shared: Arc<ControlShared>,
+    context: ContextId,
+    id: u64,
+}
+
+impl fmt::Debug for ConfigWatchWakeGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfigWatchWakeGuard")
+            .field("context", &self.context)
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for ConfigWatchWakeGuard {
+    fn drop(&mut self) {
+        let mut state = self.shared.lock();
+        if let Some(entries) = state.config_watch_wakers.subscribers.get_mut(&self.context) {
+            entries.retain(|(id, _)| *id != self.id);
+            if entries.is_empty() {
+                state.config_watch_wakers.subscribers.remove(&self.context);
+            }
+        }
+    }
+}
+
+static NEXT_PAIR_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// The shared state behind the cloneable [`ControlHandle`]: the bounded
 /// command queue, the one in-flight command awaiting its receipt, and
 /// the terminal error every orphan waiter is resolved with.
 pub(super) struct ControlShared {
+    pair_id: u64,
     state: Mutex<ControlState>,
     ready: Condvar,
     capacity: Condvar,
@@ -31,6 +74,7 @@ pub(super) struct ControlState {
     /// The terminal error new and orphan waiters resolve to once the
     /// lane is dead.
     closed: Option<io::Error>,
+    config_watch_wakers: ConfigWatchWakers,
 }
 
 /// One queued or in-flight server command and its private waiter.
@@ -43,12 +87,14 @@ pub(super) struct ControlCommand {
 impl ControlShared {
     pub(super) fn new() -> Self {
         Self {
+            pair_id: NEXT_PAIR_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             state: Mutex::new(ControlState {
                 queue: VecDeque::new(),
                 inflight: None,
                 stop: None,
                 stop_requested: false,
                 closed: None,
+                config_watch_wakers: ConfigWatchWakers::default(),
             }),
             ready: Condvar::new(),
             capacity: Condvar::new(),
@@ -233,13 +279,19 @@ impl ControlShared {
     /// the pair's own teardown is the caller's. Every waiter resolves
     /// closed and the worker's read wakes.
     fn close(&self, error: io::Error) {
-        let mut state = self.lock();
-        state.stop_requested = true;
-        Self::drain(&mut state, error);
-        self.capacity.notify_all();
-        self.ready.notify_one();
-        if let Some(stop) = state.stop.take() {
+        let (stop, wakers) = {
+            let mut state = self.lock();
+            state.stop_requested = true;
+            let wakers = Self::drain(&mut state, error);
+            self.capacity.notify_all();
+            self.ready.notify_one();
+            (state.stop.take(), wakers)
+        };
+        if let Some(stop) = stop {
             stop.shutdown();
+        }
+        for wake in wakers {
+            wake();
         }
     }
 
@@ -249,20 +301,91 @@ impl ControlShared {
     /// is never an orderly stop: the pair's fate is decided by the
     /// caller that observes the lane ended.
     pub(super) fn terminate(&self, error: io::Error) {
-        let mut state = self.lock();
-        Self::drain(&mut state, error);
-        self.capacity.notify_all();
+        let wakers = {
+            let mut state = self.lock();
+            let wakers = Self::drain(&mut state, error);
+            self.capacity.notify_all();
+            wakers
+        };
+        for wake in wakers {
+            wake();
+        }
     }
 
-    /// Resolves every outstanding waiter with `error` and marks the
-    /// lane closed — under the caller's existing hold.
-    fn drain(state: &mut ControlState, error: io::Error) {
+    fn drain(state: &mut ControlState, error: io::Error) -> Vec<ConfigWatchWaker> {
         state.closed.get_or_insert(error);
         for command in state.queue.drain(..).chain(state.inflight.take()) {
             let _ = command.responder.send(Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "control lane is closed",
             )));
+        }
+        state.config_watch_wakers.pending_before_subscribe.clear();
+        state
+            .config_watch_wakers
+            .subscribers
+            .drain()
+            .flat_map(|(_, entries)| entries.into_iter().map(|(_, wake)| wake))
+            .collect()
+    }
+
+    fn subscribe_config_watch_wake(
+        self: &Arc<Self>,
+        context: ContextId,
+        wake: ConfigWatchWaker,
+    ) -> io::Result<ConfigWatchWakeGuard> {
+        let (id, immediate) = {
+            let mut state = self.lock();
+            if let Some(closed) = &state.closed {
+                return Err(io::Error::new(closed.kind(), "control lane is closed"));
+            }
+            let id = state.config_watch_wakers.next_id;
+            state.config_watch_wakers.next_id = id.wrapping_add(1);
+            let immediate = state
+                .config_watch_wakers
+                .pending_before_subscribe
+                .remove(&context)
+                .then(|| Arc::clone(&wake));
+            state
+                .config_watch_wakers
+                .subscribers
+                .entry(context.clone())
+                .or_default()
+                .push((id, wake));
+            (id, immediate)
+        };
+        if let Some(wake) = immediate {
+            wake();
+        }
+        Ok(ConfigWatchWakeGuard {
+            shared: Arc::clone(self),
+            context,
+            id,
+        })
+    }
+
+    fn notify_ready_config_watches(&self, ready_watches: &[ContextId]) {
+        let wakers = {
+            let mut state = self.lock();
+            let mut to_wake = Vec::new();
+            for context in ready_watches {
+                if let Some(entries) = state.config_watch_wakers.subscribers.get(context)
+                    && !entries.is_empty()
+                {
+                    to_wake.extend(entries.iter().map(|(_, wake)| Arc::clone(wake)));
+                } else if state.config_watch_wakers.pending_before_subscribe.len()
+                    < MAX_READY_CONFIG_WATCHES
+                {
+                    state
+                        .config_watch_wakers
+                        .pending_before_subscribe
+                        .insert(context.clone());
+                }
+            }
+            to_wake
+        };
+        for wake in wakers {
+            wake();
         }
     }
 
@@ -500,6 +623,72 @@ impl ControlHandle {
         }
     }
 
+    /// Subscribes `wake` to configuration watch readiness notifications for
+    /// this context on the control lane.
+    ///
+    /// If a readiness signal already arrived before subscribing, `wake` fires
+    /// immediately. Dropping the returned [`ConfigWatchWakeGuard`] unregisters
+    /// the callback. Closing or terminating the control lane also invokes all
+    /// registered callbacks so async waiters never hang.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::NotFound`] if this handle is not scoped to a
+    /// context, or the closed lane's error if the lane has already ended.
+    pub fn subscribe_config_watch_wake(
+        &self,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> io::Result<ConfigWatchWakeGuard> {
+        let context = self
+            .context
+            .clone()
+            .ok_or_else(connection::unknown_context)?;
+        self.shared.subscribe_config_watch_wake(context, wake)
+    }
+
+    /// Unsubscribes this Session context's event-driven configuration watch on
+    /// the Client without acquiring the data lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same admission, context, and receipt errors as
+    /// [`Self::stop_watch`].
+    pub fn cancel_config_watch(&self) -> io::Result<()> {
+        self.cancel_config_watch_by(Instant::now() + CONTROL_COMMAND_TIMEOUT)
+    }
+
+    /// Unsubscribes this Session context's event-driven configuration watch
+    /// under `deadline`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same admission, context, and receipt errors as
+    /// [`Self::stop_watch_by`].
+    pub fn cancel_config_watch_by(&self, deadline: Instant) -> io::Result<()> {
+        let context = self
+            .context
+            .clone()
+            .ok_or_else(connection::unknown_context)?;
+        let receipt = self.enqueue_until(
+            &ControlRequest::CancelConfigWatch {
+                context: context.clone(),
+            },
+            deadline,
+        )?;
+        match receipt.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Ok(ControlReply::ConfigWatchCancelled { context: echoed })) if echoed == context => {
+                Ok(())
+            }
+            Ok(Ok(ControlReply::UnknownContext { .. })) => Err(connection::unknown_context()),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(_)) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "configuration watch cancel receipt answered a foreign context",
+            )),
+            Err(_) => Err(io::ErrorKind::TimedOut.into()),
+        }
+    }
+
     /// Requests terminal revocation from the Client. Its local commits
     /// are fenced before `Revoked` is echoed. The connection owner
     /// applies the local binding fence and closes the data transport.
@@ -545,6 +734,12 @@ impl ControlHandle {
         Arc::ptr_eq(&self.shared, &other.shared)
     }
 
+    /// Stable monotonic identifier for the underlying paired control lane.
+    #[must_use]
+    pub fn pair_id(&self) -> u64 {
+        self.shared.pair_id
+    }
+
     /// Orderly stop: waiters resolve closed and the worker's read wakes.
     /// The pair's teardown is the connection's.
     pub(super) fn stop(&self) {
@@ -570,6 +765,7 @@ impl ControlWorker {
     /// runs under a per-frame deadline. An in-flight Revoke uses its
     /// original command deadline for the receipt. The lane's own
     /// shutdown handle wakes a blocked read on stop or fence.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn spawn(
         mut channel: RecordChannel,
         owner: Arc<ConnectionOwner>,
@@ -610,7 +806,9 @@ impl ControlWorker {
                     // The client's own sequence must advance exactly:
                     // a skip or replay is a protocol violation, not a
                     // dropped frame to tolerate.
-                    if poll.sequence.get() != next_sequence {
+                    if poll.sequence.get() != next_sequence
+                        || poll.ready_watches.len() > MAX_READY_CONFIG_WATCHES
+                    {
                         break false;
                     }
                     next_sequence = next_sequence.saturating_add(1);
@@ -638,6 +836,9 @@ impl ControlWorker {
                         Some(true) => continue,
                         Some(false) => break false,
                         None => (),
+                    }
+                    if !poll.ready_watches.is_empty() {
+                        shared.notify_ready_config_watches(&poll.ready_watches);
                     }
                     turn.request = shared.next_command();
                     #[cfg(test)]
@@ -711,8 +912,13 @@ pub(super) fn receipt_matches(request: &ControlRequest, reply: &ControlReply) ->
         (ControlRequest::Revoke, ControlReply::Revoked) => true,
         (
             ControlRequest::CancelMutation { context, .. }
-            | ControlRequest::StopWatch { context, .. },
+            | ControlRequest::StopWatch { context, .. }
+            | ControlRequest::CancelConfigWatch { context },
             ControlReply::UnknownContext { context: echoed },
+        )
+        | (
+            ControlRequest::CancelConfigWatch { context },
+            ControlReply::ConfigWatchCancelled { context: echoed },
         ) => context == echoed,
         (ControlRequest::CancelProcess { key }, ControlReply::UnknownContext { context }) => {
             ContextId::from(key) == *context

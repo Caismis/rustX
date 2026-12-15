@@ -2054,6 +2054,102 @@ impl LocalConnection {
         }
     }
 
+    /// Synchronizes this Session's event-driven configuration watch set on the
+    /// admitted Client. An empty `watches` slice unsubscribes and releases all
+    /// native registrations for this Session.
+    ///
+    /// Returns `Ok(true)` when every requested path achieved native coverage, or
+    /// `Ok(false)` when coverage is incomplete.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a missing capability, invalid watch specifications, a pre-wire
+    /// authorization denial, or a typed physical refusal. A malformed reply
+    /// retires the pair.
+    pub fn sync_config_watch(
+        &mut self,
+        watches: &[ConfigWatchSpec],
+        authorize: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<bool> {
+        if !self.capabilities.contains(&Capability::FileWatches) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        if watches.len() > MAX_CONFIG_WATCH_SPECS
+            || !watches
+                .iter()
+                .all(|spec| valid_relative_watch_path(&spec.path))
+        {
+            return Err(invalid_input("invalid configuration watch specification"));
+        }
+        let reply = self.exchange_admitted(
+            &ClientRequest::ConfigWatch(ConfigWatchRequest::Sync {
+                watches: watches.to_vec(),
+            }),
+            Some(Instant::now() + PAGE_REQUEST_TIMEOUT),
+            authorize,
+            || (),
+        )?;
+        match reply {
+            ClientReply::ConfigWatch(ConfigWatchReply::Synced { complete }) => Ok(complete),
+            ClientReply::ConfigWatch(ConfigWatchReply::Refused { kind })
+            | ClientReply::Error { kind } => Err(read_error(kind)),
+            _ => Err(self.retire(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "configuration watch sync receipt was malformed",
+            ))),
+        }
+    }
+
+    /// Atomically drains coalesced configuration watch changes for this Session
+    /// and rearms future control-lane wakeups on the Client.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a missing capability or a typed physical refusal. A malformed or
+    /// out-of-bounds batch retires the pair.
+    pub fn drain_config_watch(&mut self) -> io::Result<ConfigWatchBatch> {
+        if !self.capabilities.contains(&Capability::FileWatches) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let reply = self.exchange_admitted(
+            &ClientRequest::ConfigWatch(ConfigWatchRequest::Drain),
+            Some(Instant::now() + PAGE_REQUEST_TIMEOUT),
+            || Ok(()),
+            || (),
+        )?;
+        let batch = match reply {
+            ClientReply::ConfigWatch(ConfigWatchReply::Drained(batch)) => batch,
+            ClientReply::ConfigWatch(ConfigWatchReply::Refused { kind })
+            | ClientReply::Error { kind } => return Err(read_error(kind)),
+            _ => {
+                return Err(self.retire(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "configuration watch drain receipt was malformed",
+                )));
+            }
+        };
+        let valid = batch.changed_paths.len() <= MAX_CONFIG_WATCH_PATHS
+            && (!batch.resync_required || batch.changed_paths.is_empty())
+            && batch
+                .changed_paths
+                .iter()
+                .all(|path| valid_relative_watch_path(path))
+            && batch
+                .changed_paths
+                .iter()
+                .map(|p| p.as_os_str().len().saturating_mul(6).saturating_add(8))
+                .sum::<usize>()
+                <= MAX_CONFIG_WATCH_BYTES;
+        if valid {
+            Ok(batch)
+        } else {
+            Err(self.retire(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "configuration watch batch exceeded its bounds or authority",
+            )))
+        }
+    }
+
     /// Schedules Workspace Python preparation on the admitted Client.
     ///
     /// # Errors
@@ -4208,6 +4304,15 @@ fn read_error(kind: ReadError) -> io::Error {
         ReadError::Busy => io::ErrorKind::ResourceBusy,
     };
     io::Error::new(error_kind, PhysicalError(kind))
+}
+
+fn valid_relative_watch_path(path: &Path) -> bool {
+    !path.is_absolute()
+        && path.as_os_str().len() <= 4096
+        && path.to_str().is_some_and(|path| {
+            !path.bytes().any(|byte| byte == 0)
+                && !path.split('/').any(|part| part == "." || part == "..")
+        })
 }
 
 /// The small absolute budget a still-healthy connection gets to send its

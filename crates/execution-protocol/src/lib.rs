@@ -31,7 +31,7 @@ pub mod watch;
 
 /// The only protocol revision this implementation speaks. Incompatible
 /// versions are explicitly rejected; there is no implicit downgrade.
-pub const PROTOCOL_VERSION: u16 = 16;
+pub const PROTOCOL_VERSION: u16 = 17;
 
 /// WebSocket path for this wire revision.
 pub const EXECUTION_PATH: &str = "/execution/v11";
@@ -908,6 +908,11 @@ pub enum ControlRequest {
         /// The complete operation identity to cancel.
         key: crate::process::ProcessOperationKey,
     },
+    /// Unsubscribes a Session context from event-driven configuration watches.
+    CancelConfigWatch {
+        /// Context whose configuration watch subscription should be released.
+        context: machine::ContextId,
+    },
 }
 
 /// What the Client reports for a [`ControlRequest::CancelMutation`].
@@ -982,6 +987,11 @@ pub enum ControlReply {
         /// What arbitration proved.
         disposition: ProcessCancelDisposition,
     },
+    /// Configuration watch subscription for `context` has been released.
+    ConfigWatchCancelled {
+        /// Context whose configuration watch subscription was cancelled.
+        context: machine::ContextId,
+    },
 }
 
 /// The Client's turn on the control lane: one continuous poll that
@@ -1002,6 +1012,9 @@ pub struct ControlPoll {
     pub receipt: Option<ControlReply>,
     /// The fresh client nonce the `ControlTurn` must echo.
     pub health: DecimalU64,
+    /// Contexts with pending configuration watch changes ready to drain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ready_watches: Vec<machine::ContextId>,
 }
 
 /// The Server's answer to one [`ControlPoll`].
@@ -1276,6 +1289,8 @@ pub enum ClientRequest {
     WorkspacePythonStatus,
     /// Register a native observer or receive its bounded coalesced hints.
     Watch(crate::watch::WatchRequest),
+    /// Synchronize or drain event-driven configuration watches.
+    ConfigWatch(crate::watch::ConfigWatchRequest),
     /// First phase of one conditional write: retain the exact named target
     /// on the Client filesystem, verify the expected original, and stage
     /// the payload privately. Nothing named by `relative_path` mutates until
@@ -1694,6 +1709,8 @@ pub enum ClientReply {
     },
     /// Registration receipt or coalesced hints from one native observer.
     Watch(crate::watch::WatchReply),
+    /// Synchronization receipt or drained batch from event-driven configuration watches.
+    ConfigWatch(crate::watch::ConfigWatchReply),
     /// The verified logical-text page the Client physically scanned.
     Lines {
         /// The source-descriptor stamp of the file the page came from.
@@ -2194,6 +2211,81 @@ mod tests {
             "/..",
         ] {
             assert!(!is_normalized_absolute_path(Path::new(bad)), "{bad}");
+        }
+    }
+
+    #[test]
+    fn config_watch_wire_types_roundtrip_and_omit_empty_ready_watches() {
+        let context = machine::ContextId {
+            session: SessionId::new("session-1"),
+            generation: Generation::try_from(2).unwrap(),
+        };
+        let idle_poll = ControlPoll {
+            sequence: DecimalU64::new(1),
+            receipt: None,
+            health: DecimalU64::new(7),
+            ready_watches: Vec::new(),
+        };
+        let idle_json = serde_json::to_value(&idle_poll).unwrap();
+        assert!(idle_json.get("ready_watches").is_none());
+        assert_eq!(
+            serde_json::from_value::<ControlPoll>(idle_json).unwrap(),
+            idle_poll
+        );
+
+        let awake_poll = ControlPoll {
+            sequence: DecimalU64::new(2),
+            receipt: Some(ControlReply::ConfigWatchCancelled {
+                context: context.clone(),
+            }),
+            health: DecimalU64::new(8),
+            ready_watches: vec![context.clone()],
+        };
+        let awake_json = serde_json::to_value(&awake_poll).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ControlPoll>(awake_json).unwrap(),
+            awake_poll
+        );
+
+        let cancel = ControlRequest::CancelConfigWatch { context };
+        let cancel_json = serde_json::to_value(&cancel).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ControlRequest>(cancel_json).unwrap(),
+            cancel
+        );
+
+        let sync = ClientRequest::ConfigWatch(watch::ConfigWatchRequest::Sync {
+            watches: vec![watch::ConfigWatchSpec {
+                path: PathBuf::from(".agents/skills"),
+                recursive: true,
+            }],
+        });
+        assert_eq!(
+            serde_json::from_value::<ClientRequest>(serde_json::to_value(&sync).unwrap()).unwrap(),
+            sync
+        );
+
+        let drain = ClientRequest::ConfigWatch(watch::ConfigWatchRequest::Drain);
+        assert_eq!(
+            serde_json::from_value::<ClientRequest>(serde_json::to_value(&drain).unwrap()).unwrap(),
+            drain
+        );
+
+        for reply in [
+            ClientReply::ConfigWatch(watch::ConfigWatchReply::Synced { complete: true }),
+            ClientReply::ConfigWatch(watch::ConfigWatchReply::Drained(watch::ConfigWatchBatch {
+                changed_paths: vec![PathBuf::from("AGENTS.md")],
+                resync_required: false,
+            })),
+            ClientReply::ConfigWatch(watch::ConfigWatchReply::Refused {
+                kind: ReadError::Invalid,
+            }),
+        ] {
+            let encoded = serde_json::to_value(&reply).unwrap();
+            assert_eq!(
+                serde_json::from_value::<ClientReply>(encoded).unwrap(),
+                reply
+            );
         }
     }
 }

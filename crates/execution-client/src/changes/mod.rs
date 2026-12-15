@@ -5,8 +5,6 @@ mod command;
 mod comparison;
 use comparison::FileContents;
 use rustx_execution_protocol::changes::FileComparison;
-mod fingerprint;
-pub(super) use fingerprint::WorkspaceObservation;
 mod git;
 mod manifest;
 use manifest::Manifest;

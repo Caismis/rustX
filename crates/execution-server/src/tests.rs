@@ -524,6 +524,7 @@ fn control_peer_loop(channel: &mut rustx_execution_transport::RecordChannel) {
             sequence: DecimalU64::new(sequence),
             receipt: receipt.take(),
             health: DecimalU64::new(sequence),
+            ready_watches: Vec::new(),
         };
         if channel
             .send(&encode_record(&poll).unwrap(), Some(deadline))
@@ -557,12 +558,16 @@ fn control_peer_loop(channel: &mut rustx_execution_transport::RecordChannel) {
                 key,
                 disposition: rustx_execution_protocol::ProcessCancelDisposition::Unknown,
             },
+            ControlRequest::CancelConfigWatch { context } => {
+                ControlReply::ConfigWatchCancelled { context }
+            }
         });
         if done {
             let poll = ControlPoll {
                 sequence: DecimalU64::new(sequence),
                 receipt,
                 health: DecimalU64::new(sequence),
+                ready_watches: Vec::new(),
             };
             let _ = channel.send(
                 &encode_record(&poll).unwrap(),
@@ -752,7 +757,7 @@ fn admission_retains_the_physical_spelling_of_an_aliased_user_root() {
 fn previous_wire_revision_cannot_admit_either_lane() {
     use rustx_execution_protocol::process::{OperationId, ProcessOperationKey, ProcessRequest};
 
-    assert_eq!(PROTOCOL_VERSION, 16);
+    assert_eq!(PROTOCOL_VERSION, 17);
     let (binding, credential) = Binding::reserve(reservation()).unwrap();
     let hello = valid_hello(&credential);
     let mut old = hello.clone();
@@ -3587,6 +3592,7 @@ fn control_peer_loop_gated(
             sequence: DecimalU64::new(sequence),
             receipt: receipt.take(),
             health: DecimalU64::new(sequence),
+            ready_watches: Vec::new(),
         };
         if channel
             .send(&encode_record(&poll).unwrap(), Some(deadline))
@@ -3624,12 +3630,16 @@ fn control_peer_loop_gated(
                 key,
                 disposition: rustx_execution_protocol::ProcessCancelDisposition::Unknown,
             },
+            ControlRequest::CancelConfigWatch { context } => {
+                ControlReply::ConfigWatchCancelled { context }
+            }
         });
         if done {
             let poll = ControlPoll {
                 sequence: DecimalU64::new(sequence),
                 receipt,
                 health: DecimalU64::new(sequence),
+                ready_watches: Vec::new(),
             };
             let _ = channel.send(
                 &encode_record(&poll).unwrap(),
@@ -4420,6 +4430,7 @@ fn revoke_lane_cuts_keep_only_the_original_cleanup_authority() {
                         sequence: 1.into(),
                         receipt: None,
                         health: 91.into(),
+                        ready_watches: Vec::new(),
                     },
                 )
                 .unwrap();
@@ -4627,6 +4638,7 @@ fn host_cutoff_rejects_an_already_delivered_revoke_receipt() {
                 sequence: 1.into(),
                 receipt: None,
                 health: 11.into(),
+                ready_watches: Vec::new(),
             },
         )
         .unwrap();
@@ -4638,6 +4650,7 @@ fn host_cutoff_rejects_an_already_delivered_revoke_receipt() {
                 sequence: 2.into(),
                 receipt: Some(ControlReply::Revoked),
                 health: 12.into(),
+                ready_watches: Vec::new(),
             },
         )
         .unwrap();
@@ -4803,4 +4816,191 @@ fn mcp_environment_refused_by_admit_sends_nothing_and_keeps_connection_live() {
         peer.read(&mut probe).unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
+}
+
+#[test]
+fn config_watch_sync_drain_and_malformed_batch_validation() {
+    let (binding, credential) = Binding::reserve(reservation()).unwrap();
+    let mut hello = valid_hello(&credential);
+    hello.capabilities.insert(Capability::FileWatches);
+    let (mut connection, mut peer) = live(&binding, &hello);
+
+    let err = connection
+        .sync_config_watch(
+            &[ConfigWatchSpec {
+                path: PathBuf::from("../escape"),
+                recursive: true,
+            }],
+            || Ok(()),
+        )
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(binding.status().phase, BindingPhase::Live);
+
+    let specs = vec![
+        ConfigWatchSpec {
+            path: PathBuf::from("AGENTS.md"),
+            recursive: false,
+        },
+        ConfigWatchSpec {
+            path: PathBuf::from(".agents/skills"),
+            recursive: true,
+        },
+    ];
+    let expected_specs = specs.clone();
+    let server_side = thread::spawn(move || {
+        let sync: ClientRequest = read_request(&mut peer).unwrap();
+        assert_eq!(
+            sync,
+            ClientRequest::ConfigWatch(ConfigWatchRequest::Sync {
+                watches: expected_specs
+            })
+        );
+        write_record(
+            &mut peer,
+            &ClientReply::ConfigWatch(ConfigWatchReply::Synced { complete: true }),
+        )
+        .unwrap();
+
+        let drain: ClientRequest = read_request(&mut peer).unwrap();
+        assert_eq!(drain, ClientRequest::ConfigWatch(ConfigWatchRequest::Drain));
+        write_record(
+            &mut peer,
+            &ClientReply::ConfigWatch(ConfigWatchReply::Drained(ConfigWatchBatch {
+                changed_paths: vec![PathBuf::from("AGENTS.md")],
+                resync_required: false,
+            })),
+        )
+        .unwrap();
+
+        let drain_bad: ClientRequest = read_request(&mut peer).unwrap();
+        assert_eq!(
+            drain_bad,
+            ClientRequest::ConfigWatch(ConfigWatchRequest::Drain)
+        );
+        write_record(
+            &mut peer,
+            &ClientReply::ConfigWatch(ConfigWatchReply::Drained(ConfigWatchBatch {
+                changed_paths: vec![PathBuf::from("/etc/passwd")],
+                resync_required: false,
+            })),
+        )
+        .unwrap();
+    });
+
+    assert!(connection.sync_config_watch(&specs, || Ok(())).unwrap());
+    assert_eq!(
+        connection.drain_config_watch().unwrap(),
+        ConfigWatchBatch {
+            changed_paths: vec![PathBuf::from("AGENTS.md")],
+            resync_required: false,
+        }
+    );
+    let malformed = connection.drain_config_watch().unwrap_err();
+    assert_eq!(malformed.kind(), io::ErrorKind::InvalidData);
+    assert_ne!(binding.status().phase, BindingPhase::Live);
+    server_side.join().unwrap();
+}
+
+#[test]
+fn config_watch_control_wakers_and_cancel_handle_pre_subscribe_live_drop_and_disconnect() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let poll = |peer: &mut UnixStream,
+                sequence: u64,
+                receipt: Option<ControlReply>,
+                ready_watches: Vec<ContextId>|
+     -> ControlTurn {
+        write_record(
+            peer,
+            &ControlPoll {
+                sequence: sequence.into(),
+                receipt,
+                health: (100 + sequence).into(),
+                ready_watches,
+            },
+        )
+        .unwrap();
+        read_record(peer).unwrap()
+    };
+
+    let (binding, hello) = reserved(BTreeSet::from([
+        Capability::Connection,
+        Capability::FileWatches,
+    ]));
+    let (mut data, data_server) = UnixStream::pair().unwrap();
+    write_record(&mut data, &PeerHello::Data(hello.clone())).unwrap();
+    assert!(matches!(
+        binding.accept_local(data_server).unwrap(),
+        ChannelAccept::Pending
+    ));
+    let challenge = read_record::<DataHelloReply>(&mut data)
+        .unwrap()
+        .unwrap()
+        .challenge;
+    let (mut control_peer, control_server) = UnixStream::pair().unwrap();
+    control_peer
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write_record(&mut control_peer, &control_hello(&hello, challenge)).unwrap();
+    let ChannelAccept::Live(_connection) = binding.accept_local(control_server).unwrap() else {
+        panic!("expected live connection");
+    };
+    read_record::<ControlHelloReply>(&mut control_peer)
+        .unwrap()
+        .unwrap();
+
+    let ctx = test_context();
+    let handle = binding.control().unwrap().for_context(ctx.clone());
+
+    let turn1 = poll(&mut control_peer, 1, None, vec![ctx.clone()]);
+    assert_eq!(turn1.sequence, 1.into());
+    assert!(turn1.request.is_none());
+
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wakes_cb = Arc::clone(&wakes);
+    let guard = handle
+        .subscribe_config_watch_wake(Arc::new(move || {
+            wakes_cb.fetch_add(1, Ordering::SeqCst);
+        }))
+        .unwrap();
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+
+    let turn2 = poll(&mut control_peer, 2, None, vec![ctx.clone()]);
+    assert_eq!(turn2.sequence, 2.into());
+    assert_eq!(wakes.load(Ordering::SeqCst), 2);
+
+    drop(guard);
+
+    let cancel_handle = handle.clone();
+    let cancelling = thread::spawn(move || cancel_handle.cancel_config_watch());
+    while handle.shared.lock().queue.is_empty() {
+        thread::yield_now();
+    }
+    let turn3 = poll(&mut control_peer, 3, None, Vec::new());
+    assert_eq!(
+        turn3.request,
+        Some(ControlRequest::CancelConfigWatch {
+            context: ctx.clone()
+        })
+    );
+    let _turn4 = poll(
+        &mut control_peer,
+        4,
+        Some(ControlReply::ConfigWatchCancelled { context: ctx }),
+        Vec::new(),
+    );
+    cancelling.join().unwrap().unwrap();
+    assert_eq!(wakes.load(Ordering::SeqCst), 2);
+
+    let (disconnect_tx, disconnect_rx) = mpsc::channel();
+    let _disconnect_guard = handle
+        .subscribe_config_watch_wake(Arc::new(move || {
+            let _ = disconnect_tx.send(());
+        }))
+        .unwrap();
+    drop(control_peer);
+    disconnect_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("control lane disconnect must wake configuration watch waiters");
 }

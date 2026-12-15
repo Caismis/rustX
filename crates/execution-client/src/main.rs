@@ -467,6 +467,7 @@ fn serve_machine_with_cleanup(
             .map_err(|error| handshake_error(&error))?;
         let result = loop {
             let arbitration = Arc::new(mutation::Arbitration::new());
+            machine.config_watches.attach_wake(&arbitration);
             let skill_lane: Arc<skill_worker::Lane> = Arc::default();
             let shutdown = pair
                 .data
@@ -477,6 +478,7 @@ fn serve_machine_with_cleanup(
                 arbitration.clone(),
                 shutdown,
                 machine.controls.clone(),
+                machine.config_watches.clone(),
                 skill_lane.clone(),
                 skills.clone(),
                 revocation.clone(),
@@ -484,6 +486,7 @@ fn serve_machine_with_cleanup(
             let outcome = machine.serve(&mut pair.data, &arbitration, &skill_lane, revocation);
             let cutoff = skill_lane.disconnect(&arbitration) + recovery_retention;
             let control_end = control.stop();
+            machine.config_watches.detach_wake();
             pair.data.shutdown();
             let cutoff = if revocation.started() {
                 *recovery_cutoff.get_or_insert(cutoff)
@@ -737,6 +740,7 @@ impl Drop for LaneFence {
 fn settle_revocation(
     arbitration: &mutation::Arbitration,
     contexts: &machine::Contexts,
+    config_watches: &watch::ConfigWatcher,
     skills: &Arc<Mutex<skills::UserSkills>>,
     revocation: &ClientRevocation,
 ) -> bool {
@@ -748,6 +752,7 @@ fn settle_revocation(
         .store(ClientRevocation::CLOSING, Ordering::Release);
     let cutoff = Instant::now() + CLIENT_TEARDOWN_BUDGET;
     arbitration.request_revoke();
+    config_watches.shutdown();
     let _ = revocation
         .skills
         .start_by(skills.clone(), &revocation.skill_worker, cutoff);
@@ -782,12 +787,13 @@ fn with_context_control(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn client_control_worker(
     mut channel: RecordChannel,
     arbitration: std::sync::Arc<mutation::Arbitration>,
     data_shutdown: rustx_execution_transport::ChannelShutdown,
     contexts: Arc<machine::Contexts>,
+    config_watches: Arc<watch::ConfigWatcher>,
     skill_lane: Arc<skill_worker::Lane>,
     skills: Arc<Mutex<skills::UserSkills>>,
     revocation: Arc<ClientRevocation>,
@@ -817,10 +823,16 @@ fn client_control_worker(
                     return ControlEnd::Invalid;
                 };
                 let final_receipt = matches!(&receipt, Some(ControlReply::Revoked));
+                let ready_watches = if final_receipt {
+                    Vec::new()
+                } else {
+                    config_watches.take_ready_contexts()
+                };
                 let poll = ControlPoll {
                     sequence: DecimalU64::new(sequence),
                     receipt: receipt.take(),
                     health,
+                    ready_watches,
                 };
                 let Ok(encoded) = encode_record(&poll) else {
                     return ControlEnd::Invalid;
@@ -866,8 +878,13 @@ fn client_control_worker(
                         })
                     }
                     ControlRequest::Revoke => {
-                        if !settle_revocation(&worker_arbitration, &contexts, &skills, &revocation)
-                        {
+                        if !settle_revocation(
+                            &worker_arbitration,
+                            &contexts,
+                            &config_watches,
+                            &skills,
+                            &revocation,
+                        ) {
                             return ControlEnd::Detached;
                         }
                         ControlReply::Revoked
@@ -886,6 +903,12 @@ fn client_control_worker(
                                 disposition: owner.operations.cancel(&key),
                                 key,
                             }
+                        })
+                    }
+                    ControlRequest::CancelConfigWatch { context } => {
+                        with_context_control(&contexts, context.clone(), |_| {
+                            config_watches.unsubscribe(&context);
+                            ControlReply::ConfigWatchCancelled { context }
                         })
                     }
                 };
@@ -1018,11 +1041,11 @@ struct DataState {
     mcp: mcp::Sessions,
     python: managed_python::Catalog,
     changes: changes::Changes,
-    workspace_observation: changes::WorkspaceObservation,
 }
 
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // One typed Session dispatch.
 fn dispatch_session(
+    context_id: &ContextId,
     request: ClientRequest,
     root: &PackageDirectory,
     arbitration: &mutation::Arbitration,
@@ -1291,14 +1314,12 @@ fn dispatch_session(
             },
         },
         ClientRequest::Watch(request) => {
-            let mut reply = watches.dispatch(root, workspace, request);
-            if let rustx_execution_protocol::watch::WatchReply::Changed(change) = &mut reply
-                && change.id.is_configuration()
-            {
-                change.resync_required |= state.workspace_observation.poll(operations);
-            }
-            ClientReply::Watch(reply)
+            ClientReply::Watch(watches.dispatch(root, workspace, request))
         }
+        ClientRequest::ConfigWatch(request) => ClientReply::ConfigWatch(
+            lane.config_watches
+                .dispatch(context_id, root, workspace, request),
+        ),
         ClientRequest::ReadResourceDirectory {
             relative_path,
             extension,
