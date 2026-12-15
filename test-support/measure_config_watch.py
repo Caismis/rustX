@@ -385,7 +385,7 @@ def run_benchmark(args: argparse.Namespace) -> dict:
         rpc.call(
             "initialize",
             {
-                "protocol_version": APP_SERVER_PROTOCOL_VERSION,
+                "protocol_version": args.protocol_version,
                 "client": {"name": "measure-config-watch", "version": "1.0"},
                 "presentation": {
                     "images": False,
@@ -514,6 +514,7 @@ def run_benchmark(args: argparse.Namespace) -> dict:
 
         result: dict = {
             "commit": git_head(repo),
+            "protocol_version": args.protocol_version,
             "kernel": platform.release(),
             "cpus_host": os.cpu_count(),
             "docker": args.docker,
@@ -696,6 +697,9 @@ def main() -> None:
     parser.add_argument("--repo", default=".")
     parser.add_argument("--rustx-bin", default="target/release/rustx")
     parser.add_argument("--client-bin", default="target/release/rustx-execution-client")
+    parser.add_argument(
+        "--protocol-version", type=int, default=APP_SERVER_PROTOCOL_VERSION
+    )
     parser.add_argument("--dirs", type=int, default=118)
     parser.add_argument("--idle-seconds", type=float, default=60.0)
     parser.add_argument("--settle-seconds", type=float, default=2.0)

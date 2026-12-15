@@ -32,7 +32,7 @@ pub mod watch;
 
 /// The only protocol revision this implementation speaks. Incompatible
 /// versions are explicitly rejected; there is no implicit downgrade.
-pub const PROTOCOL_VERSION: u16 = 18;
+pub const PROTOCOL_VERSION: u16 = 19;
 
 /// WebSocket path for this wire revision.
 pub const EXECUTION_PATH: &str = "/execution/v11";
@@ -2292,6 +2292,12 @@ mod tests {
             ClientReply::ConfigWatch(watch::ConfigWatchReply::Drained(watch::ConfigWatchBatch {
                 changed_paths: vec![PathBuf::from("AGENTS.md")],
                 resync_required: false,
+                coverage_lost: false,
+            })),
+            ClientReply::ConfigWatch(watch::ConfigWatchReply::Drained(watch::ConfigWatchBatch {
+                changed_paths: Vec::new(),
+                resync_required: true,
+                coverage_lost: true,
             })),
             ClientReply::ConfigWatch(watch::ConfigWatchReply::Refused {
                 kind: ReadError::Invalid,
