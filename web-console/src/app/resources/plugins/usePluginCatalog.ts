@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import type { PluginInventoryPage, PluginList, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v91';
 import type { AppServerClient } from '../../../client/app-server';
 import { isOutcomeUncertain, RpcFailure } from '../../../client/errors';
-import { WorkspaceHostError } from '../../../../shared/workspaces/host';
+import { WorkspaceHostError, type PluginSourceMutation } from '../../../../shared/workspaces/host';
 
 type Query = Omit<PluginList, 'target'>;
 type Read = (query: Query, current: () => boolean, signal: AbortSignal) => Promise<PluginInventoryPage>;
@@ -116,7 +116,125 @@ export function usePluginCatalog(client: AppServerClient, read: Read | undefined
   };
   const held = read && last?.read === read ? last : undefined;
   const page = fresh?.page ?? held?.page;
-  return { page, details: fresh?.details ?? (held?.binding === binding ? held?.details : undefined), error: failure?.message ?? fresh?.error, uncertain: failure?.uncertain, readError: fresh?.error,
+  return { page, observation: result?.observation, details: fresh?.details ?? (held?.binding === binding ? held?.details : undefined), error: failure?.message ?? fresh?.error, uncertain: failure?.uncertain, readError: fresh?.error,
     connected, busy, editable: live && !busy, loading: connected && !!read && !fresh,
     stale: !!page && (!fresh?.page || page.authority === 'last_observed'), refresh, run };
+}
+
+type Activation = Extract<Extract<PluginSourceMutation, { kind: 'config' }>['mutation'], { unit: 'plugin_package' }>;
+type ActivationState = {
+  desired: Map<string, boolean>;
+  saving: boolean;
+  observation?: { generation: number; revision?: string };
+  failures: Map<string, { message: string; uncertain: boolean }>;
+};
+
+type ActivationQueue = { pending: Map<string, Activation>; saved: Map<string, boolean> };
+
+function waitForConnection(client: AppServerClient, sameAuthority: () => boolean) {
+  return new Promise<void>(resolve => {
+    const unsubscribe = client.subscribe(() => {
+      if (sameAuthority() && client.getSnapshot().connection !== 'connected') return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+async function reconcileActivations(queue: ActivationQueue, failures: ActivationState['failures'], read: Read,
+  current: () => boolean) {
+  const page = await readPages(read, { limit: 32 }, current, new AbortController().signal).catch(error => {
+    if (!current()) return;
+    const uncertain = [...failures.values()].some(failure => failure.uncertain);
+    const message = error instanceof Error ? error.message : String(error);
+    for (const id of queue.pending.keys()) failures.set(id, { message, uncertain });
+  });
+  if (!current() || !page?.document_revision || (page.authority !== 'client' && page.authority !== 'server')) return;
+  for (const [id, intent] of queue.pending) {
+    const row = page.data.find(row => row.kind === 'entry' && row.item.binding === id);
+    if (row?.kind !== 'entry' || !intent.authored) {
+      queue.pending.delete(id);
+      continue;
+    }
+    failures.delete(id);
+    queue.saved.set(id, row.item.desired_enabled);
+    queue.pending.set(id, { ...intent, authored: { ...row.item.authored, enabled: intent.authored.enabled,
+      reference: row.item.authored?.reference ?? intent.authored.reference } });
+  }
+  return page.document_revision;
+}
+
+/** The queue lives above the keyed inventory so changing scope cannot strand a later click. */
+export function useActivations(key: string, client: AppServerClient, read?: Read) {
+  const queues = useRef(new Map<string, ActivationQueue>());
+  const [states, setStates] = useState(new Map<string, ActivationState>());
+  const state = states.get(key);
+  const { generation, endpoint, authorityRevision, authorityId } = client.getSnapshot();
+  const enqueue = async (edit: Activation, initial: boolean, revision: string,
+    send: (mutation: PluginSourceMutation, revision: string, current: () => boolean) => Promise<{ revision: string }>, continuing: boolean) => {
+    let activeGeneration = generation;
+    const sameAuthority = () => {
+      const snapshot = client.getSnapshot();
+      return snapshot.authorityId === authorityId && snapshot.endpoint === endpoint && snapshot.authorityRevision === authorityRevision;
+    };
+    const current = () => {
+      const snapshot = client.getSnapshot();
+      return snapshot.connection === 'connected' && sameAuthority() && snapshot.generation === activeGeneration;
+    };
+    if (!read || !current() || !edit.authored) return;
+    const existing = queues.current.get(key);
+    const queue = existing ?? { pending: new Map<string, Activation>(), saved: new Map<string, boolean>() };
+    if (!queue.saved.has(edit.binding)) queue.saved.set(edit.binding, initial);
+    queue.pending.set(edit.binding, edit);
+    const enabled = edit.authored.enabled;
+    setStates(previous => {
+      const last = previous.get(key);
+      const failures = new Map(last?.failures);
+      failures.delete(edit.binding);
+      return new Map(previous).set(key, {
+        saving: true, observation: last?.observation, failures,
+        desired: new Map(last?.saving || continuing ? last?.desired : []).set(edit.binding, enabled),
+      });
+    });
+    if (existing) return;
+    queues.current.set(key, queue);
+    const failures: ActivationState['failures'] = new Map();
+    try {
+      let reconcile = false;
+      while (queue.pending.size && sameAuthority()) {
+        if (reconcile || !current()) {
+          if (client.getSnapshot().connection !== 'connected') await waitForConnection(client, sameAuthority);
+          activeGeneration = client.getSnapshot().generation;
+          if (!current()) continue;
+          const fresh = await reconcileActivations(queue, failures, read, current);
+          if (!current()) continue;
+          if (!fresh) break;
+          revision = fresh;
+          reconcile = false;
+          continue;
+        }
+        const [binding, next] = queue.pending.entries().next().value!;
+        queue.pending.delete(binding);
+        if (!next.authored || queue.saved.get(binding) === next.authored.enabled) continue;
+        try {
+          const receipt = await send({ kind: 'config', mutation: next }, revision, current);
+          revision = receipt.revision;
+          queue.saved.set(binding, next.authored.enabled);
+        } catch (cause) {
+          const failure = { message: cause instanceof Error ? cause.message : String(cause), uncertain: pluginOutcomeUncertain(cause) };
+          failures.set(binding, failure);
+          // Only newer clicks remain. Never replay the write with a lost reply.
+          reconcile = true;
+        }
+      }
+    } finally {
+      queues.current.delete(key);
+      setStates(previous => {
+        const last = previous.get(key)!;
+        return new Map(previous).set(key, { ...last, saving: false, observation: { generation: activeGeneration, revision: failures.size ? undefined : revision },
+          failures: new Map([...last.failures, ...failures]) });
+      });
+    }
+  };
+  return { state, enqueue };
 }

@@ -712,6 +712,22 @@ it('keeps a confirmed Workspace save when the post-write authoritative reread fa
   expect(screen.queryByRole('button', { name: 'Use latest setting' })).toBeNull();
 });
 
+it('updates consecutive built-in switches locally and cancels the entire selection', async () => {
+  const subject = cfg3Client();
+  subject.source.workspace!.authored = { agent: { tools: { builtin: { read: 'code_mode' } } } };
+  await open(subject, 'Tools & Permissions');
+  const tool = (name: string) => screen.getByRole('switch', { name });
+  fireEvent.click(tool('read'));
+  fireEvent.click(tool('present'));
+  expect(tool('read').getAttribute('aria-checked')).toBe('false');
+  expect(tool('present').getAttribute('aria-checked')).toBe('true');
+  await expectNoWriteBeforeSave(subject);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(tool('read').getAttribute('aria-checked')).toBe('true');
+  expect(tool('present').getAttribute('aria-checked')).toBe('false');
+  expect(sourceWrites(subject)).toHaveLength(0);
+});
+
 it('authors present through the native selection, rereads it, and excludes fixed policy editing', async () => {
   const subject = cfg3Client(async (operation, source) => {
     if (operation.method === 'configuration/sourceWrite' && operation.params.mutation.kind === 'config') {

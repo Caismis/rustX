@@ -867,7 +867,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     // dispatch, validate the authority before mapping the registration.
     const resolve = async () => {
       this.mutationScope(scope);
-      try { return await this.resolveExpectedDirectory(id, scope.endpoint, operation.kind === 'tool_catalog' ? operation.expected_directory : undefined); }
+      try { return await this.resolveExpectedDirectory(id, scope.endpoint, operation.kind === 'tool_catalog' || operation.kind === 'enable' ? operation.expected_directory : undefined); }
       catch (cause) { throw new WorkspaceHostError(cause instanceof Error ? cause.message : String(cause), 'workspace_unavailable'); }
     };
     const run = async (client: AppServerClient, cwd: string, current: () => Promise<boolean>): Promise<WorkflowHostResult> => {
@@ -893,9 +893,9 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
           return { kind: 'model_choices', choices };
         }
         case 'enable': {
-          await client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision,
+          const { revision } = await client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision,
             mutation: { kind: 'config', mutation: { unit: 'workflow_enabled', id: operation.id, enabled: operation.enabled } } }, 'sources_written');
-          return { kind: 'enable' };
+          return { kind: 'enable', revision };
         }
         case 'tool_catalog': {
           const execution_session = operation.execution_session?.cwd === cwd ? operation.execution_session.id : undefined;
@@ -978,7 +978,7 @@ function validateWorkflowOperation(operation: WorkflowHostOperation) {
   };
   const valid = object(value) && (
     value!.kind === 'list' ? fields(['kind'])
-      : value!.kind === 'enable' ? fields(['kind', 'id', 'expected_revision', 'enabled']) && id() && typeof value!.expected_revision === 'string' && typeof value!.enabled === 'boolean'
+      : value!.kind === 'enable' ? fields(['kind', 'id', 'expected_revision', 'enabled', 'expected_directory']) && typeof value!.expected_directory === 'string' && value!.expected_directory.length > 0 && id() && typeof value!.expected_revision === 'string' && typeof value!.enabled === 'boolean'
       : value!.kind === 'read' ? fields(['kind', 'id']) && id()
         : value!.kind === 'tool_catalog' ? fields(['kind', 'source', 'cursor', 'expected_scope', 'refresh', 'expected_directory', 'execution_session'])
           && (value!.source == null || typeof value!.source === 'string' && value!.source.length > 0 && value!.source.length <= 256)

@@ -50,8 +50,9 @@ export function PluginDiagnostics({ diagnostics }: { diagnostics: readonly Plugi
   </section>;
 }
 
-export function PluginDetail({ entry, page, details, enabled, scope, scopeLabel, edit, refresh, remove, back, global, toolCatalog, children }: {
+export function PluginDetail({ saving, canActivate, activate, entry, page, details, enabled, scope, scopeLabel, edit, refresh, remove, back, global, toolCatalog, children }: {
   entry: PluginInventoryEntry; page: PluginInventoryPage; details?: PluginInventoryPage['data']; enabled: boolean; scope: 'user' | 'workspace';
+  saving?: boolean; canActivate: boolean; activate: (mutation: Extract<ConfigEdit, { unit: 'plugin_package' }>) => void;
   scopeLabel: string; edit: Edit; refresh: (force: boolean) => void; remove: () => Promise<boolean>; back: () => void;
   global: (binding: string) => void; toolCatalog?: CatalogScope; children?: ReactNode;
 }) {
@@ -83,7 +84,7 @@ export function PluginDetail({ entry, page, details, enabled, scope, scopeLabel,
   const toggleReference = entry.desired_enabled
     ? entry.authored?.reference ?? (entry.installation || inheritedSource?.binding !== entry.binding ? inheritedSource : undefined)
     : reference;
-  const canToggle = canEdit && (entry.desired_enabled || !!entry.installation || !!reference);
+  const canToggle = canActivate && !!page.document_revision && (entry.desired_enabled || !!entry.installation || !!reference);
   const components = details?.flatMap(row => row.kind === 'component' ? [row.item] : []) ?? [];
   const diagnostics = details?.flatMap(row => row.kind === 'diagnostic' ? [row.item] : []) ?? entry.diagnostics;
   const skills = components.filter(row => row.kind === 'skill');
@@ -99,12 +100,13 @@ export function PluginDetail({ entry, page, details, enabled, scope, scopeLabel,
         <PluginFacts entry={entry} scope={scope} />
       </div>
       <div className={actionRow}>
-        <Button variant="default" size="sm" disabled={!canToggle} onClick={() => void edit({ unit: 'plugin_package', binding: entry.binding,
+        <Button variant="default" size="sm" disabled={!canToggle} onClick={() => activate({ unit: 'plugin_package', binding: entry.binding,
           authored: { ...entry.authored, enabled: !entry.desired_enabled,
             ...(toggleReference ? { reference: toggleReference } : {}) } })}>
           {tx(entry.desired_enabled ? scope === 'workspace' ? 'resources:plugins.disable-workspace' : 'resources:plugins.disable-global'
             : scope === 'workspace' ? 'resources:plugins.enable-workspace' : 'resources:plugins.enable-global')}
         </Button>
+        {saving && <span role="status">{tx('settings:catalog.saving')}</span>}
         <Button variant="outline" size="sm" disabled={!canRefresh} onClick={() => refresh(false)}>{tx('resources:plugins.check-version')}</Button>
         <Menu open={menu} autoFocus items={items} onClose={() => setMenu(false)} onSelect={action => {
           setMenu(false);
