@@ -718,7 +718,10 @@ pub(super) fn reserved_log_target(
         | ClientRequest::BeginWrite { relative_path, .. }
         | ClientRequest::BeginEdit { relative_path, .. }
         | ClientRequest::PrepareEdit { relative_path, .. } => relative_path,
-        ClientRequest::ReadDeliveryRange { path, .. } => path,
+        ClientRequest::ReadDeliveryRange {
+            source: rustx_execution_protocol::DeliverySource::File(path),
+            ..
+        } => path,
         ClientRequest::Search { relative_root, .. } => relative_root,
         _ => return false,
     };

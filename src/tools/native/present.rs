@@ -151,12 +151,13 @@ async fn prepare(
             sources.push((path, entry.description));
         }
     }
-    let endpoint = context
+    let execution = context
         .workspace
         .execution_scope()
         .ok_or("present requires an admitted Execution Client")?
-        .endpoint()
+        .pin()
         .map_err(|error| error.to_string())?;
+    let endpoint = execution.endpoint().map_err(|error| error.to_string())?;
     if endpoint.workspace() != root {
         return Err("present requires the bound Execution Client working directory".into());
     }
@@ -172,7 +173,7 @@ async fn prepare(
     let mut files = Vec::with_capacity(sources.len());
     let mut business = Vec::with_capacity(sources.len());
     for (source, description) in sources {
-        let artifact_id = endpoint
+        let artifact_id = execution
             .snapshot_delivery(&source, &snapshots, &context.cancellation)
             .await
             .map_err(|error| format!("Cannot present {}: {error}", source.display()))?;

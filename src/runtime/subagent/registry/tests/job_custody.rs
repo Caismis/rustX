@@ -409,6 +409,26 @@ async fn assert_delegated_log(
         .await
         .unwrap();
     assert!(page.text.contains("agent-1"));
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        crate::tools::ArtifactStore::new(owner.clone(), dir.path().join("delivery")).unwrap();
+    let snapshot = child
+        .snapshot_delivery(path, &store, &cancellation())
+        .await
+        .unwrap();
+    assert!(
+        String::from_utf8(store.read_bounded(&snapshot).unwrap())
+            .unwrap()
+            .contains("agent-1")
+    );
+    let other_store =
+        crate::tools::ArtifactStore::new(sibling.clone(), dir.path().join("other")).unwrap();
+    assert!(
+        child
+            .snapshot_delivery(path, &other_store, &cancellation())
+            .await
+            .is_err()
+    );
     cleanup.after_child_reaped().await.unwrap();
     let (other, cleanup) = ChildExecutionRelay::reader_for_test(scope, workspace, sibling).await;
     assert!(

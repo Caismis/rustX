@@ -32,7 +32,7 @@ pub mod watch;
 
 /// The only protocol revision this implementation speaks. Incompatible
 /// versions are explicitly rejected; there is no implicit downgrade.
-pub const PROTOCOL_VERSION: u16 = 16;
+pub const PROTOCOL_VERSION: u16 = 17;
 
 /// WebSocket path for this wire revision.
 pub const EXECUTION_PATH: &str = "/execution/v11";
@@ -1210,8 +1210,8 @@ pub enum ClientRequest {
     },
     /// One revision-pinned chunk of a Present source on the bound Client.
     ReadDeliveryRange {
-        /// Workspace-relative or an absolute Client file path.
-        path: PathBuf,
+        /// An ordinary path or a Conversation-owned Bash capture.
+        source: DeliverySource,
         /// First byte to read, starting at zero.
         offset: DecimalU64,
         /// Required after the first chunk.
@@ -2003,6 +2003,21 @@ pub fn is_normalized_absolute_path(path: &Path) -> bool {
     // `Path` equality is component-wise, so the comparison must be on the
     // exact lexical form to reject redundant separators and trailing `/`.
     normalized.as_os_str() == path.as_os_str()
+}
+
+/// Source pinned for every chunk of one Present snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum DeliverySource {
+    /// Ordinary workspace-relative or absolute Client file.
+    File(PathBuf),
+    /// A published capture, checked against its owning Conversation.
+    Bash {
+        /// The exact operation under the current binding.
+        key: crate::process::ProcessOperationKey,
+        /// Conversation requesting delivery.
+        conversation: String,
+    },
 }
 
 #[cfg(test)]

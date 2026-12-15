@@ -1263,7 +1263,7 @@ impl LocalConnection {
     /// Returns a dispatch failure, a Client refusal, or an invalid range reply.
     pub fn read_delivery_range(
         &mut self,
-        path: &Path,
+        source: rustx_execution_protocol::DeliverySource,
         offset: u64,
         expected_revision: Option<&str>,
         deadline: Instant,
@@ -1274,7 +1274,7 @@ impl LocalConnection {
         }
         let reply = self.exchange_admitted(
             &ClientRequest::ReadDeliveryRange {
-                path: path.to_owned(),
+                source,
                 offset: DecimalU64::new(offset),
                 expected_revision: expected_revision.map(str::to_owned),
             },

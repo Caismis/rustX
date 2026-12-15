@@ -177,10 +177,11 @@ impl ChildExecutionRelay {
         conversation: &crate::runtime::identity::ConversationId,
     ) -> (SessionExecutionScope, ChildExecutionSettlement) {
         let mut relay = Self::create(scope, workspace, conversation, &[], None).unwrap();
-        Arc::get_mut(&mut relay.authority)
-            .unwrap()
-            .tools
-            .extend(["read".to_owned(), "grep".to_owned()]);
+        Arc::get_mut(&mut relay.authority).unwrap().tools.extend([
+            "read".to_owned(),
+            "grep".to_owned(),
+            "present".to_owned(),
+        ]);
         let (parent, child) = tokio::net::UnixStream::pair().unwrap();
         relay.transfer(&parent).await.unwrap();
         let child = relay
@@ -342,7 +343,15 @@ impl Authority {
             ClientRequest::ReadLines { .. }
             | ClientRequest::ReadDocument { .. }
             | ClientRequest::ReadRange { .. } => tool("read"),
-            ClientRequest::ReadDeliveryRange { .. } => tool("present"),
+            ClientRequest::ReadDeliveryRange { source, .. } => {
+                tool("present")
+                    && match source {
+                        rustx_execution_protocol::DeliverySource::File(_) => true,
+                        rustx_execution_protocol::DeliverySource::Bash { conversation, .. } => {
+                            *conversation == self.conversation
+                        }
+                    }
+            }
             ClientRequest::GetMetadata { relative_path }
                 if relative_path.as_os_str().is_empty() && tool("present") =>
             {

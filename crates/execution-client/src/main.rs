@@ -1247,18 +1247,32 @@ fn dispatch_session(
             read_range(root, path, offset, max_bytes, expected_revision.as_deref())
         }),
         ClientRequest::ReadDeliveryRange {
-            path,
+            source,
             offset,
             expected_revision,
-        } => with_file_target(root, &path, |root, path| {
-            read_range(
-                root,
-                path,
-                offset,
-                u32::try_from(MAX_RAW_CHUNK_BYTES).expect("wire chunk size"),
-                expected_revision.as_deref(),
-            )
-        }),
+        } => {
+            use rustx_execution_protocol::DeliverySource;
+            let page = |root: &PackageDirectory, path: &Path| {
+                read_range(
+                    root,
+                    path,
+                    offset,
+                    u32::try_from(MAX_RAW_CHUNK_BYTES).expect("wire chunk size"),
+                    expected_revision.as_deref(),
+                )
+            };
+            match source {
+                DeliverySource::File(path) => with_file_target(root, &path, page),
+                DeliverySource::Bash { key, conversation } => operations
+                    .with_bash_file(&key, &conversation, |file| {
+                        file.read_verified(|root, name, _| page(root, name))
+                    })
+                    .and_then(Result::ok)
+                    .unwrap_or(ClientReply::Error {
+                        kind: ReadError::NotFound,
+                    }),
+            }
+        }
         ClientRequest::GetMetadata { relative_path } => get_metadata(root, &relative_path),
         ClientRequest::ResolveResourceEntry {
             relative_path,

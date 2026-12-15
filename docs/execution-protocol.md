@@ -7,13 +7,18 @@ recovery, Client-owned storage and stdio MCP, and streamed Hosted reception.
 See [the installation guide](installation.md) for
 package contents and startup commands.
 
-## Machine admission in v16
+## Machine admission in v17
 
 The paired Client authenticates as an execution environment. Its data Hello
 reports the Client instance, environment, generation, capabilities, startup
 cwd, HOME, browse roots, and User resource root. The private bootstrap names
 the machine pair and carries its credentials. The WebSocket route is
 `/execution/v11`. Both Unix handshake lanes explicitly reject older revisions.
+
+Each `ReadDeliveryRange` request names either an ordinary file or a Bash
+capture. For a live capture, the Client checks the operation key and owning
+Conversation on every chunk. Present requires a consistent source revision
+throughout the snapshot.
 
 The Server opens a Session context on the pair using a Session ID, generation,
 and physical Workspace path. Every production `OpenContext` supplies
