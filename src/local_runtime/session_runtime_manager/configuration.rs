@@ -771,12 +771,24 @@ impl SessionRuntimeManager {
 
     /// A watch hint belongs to the exact endpoint that observed it. A
     /// replacement cannot be captured or published through a retired owner.
+    #[cfg(test)]
     pub(super) fn observe_bound_source(
         &self,
         session: &SessionId,
         endpoint: &Arc<super::LocalExecutionEndpoint>,
         watch: rustx_execution_server::ControlHandle,
         native_change: bool,
+    ) -> bool {
+        self.observe_bound_source_selective(session, endpoint, watch, native_change, false)
+    }
+
+    pub(super) fn observe_bound_source_selective(
+        &self,
+        session: &SessionId,
+        endpoint: &Arc<super::LocalExecutionEndpoint>,
+        watch: rustx_execution_server::ControlHandle,
+        native_change: bool,
+        preserve_python: bool,
     ) -> bool {
         let mut application = self.applications.lock();
         if !self
@@ -793,8 +805,23 @@ impl SessionRuntimeManager {
         {
             return false;
         }
-        let Some(input) = self.bound_watch_input(session) else {
+        let Some((input, settings_revision)) = self.bound_watch_input_with_revision(session) else {
             return false;
+        };
+        let prefetched_python = if preserve_python {
+            application
+                .latest_bound_source(session.as_str())
+                .filter(|(source, _)| {
+                    source.input.authoring == input.authoring
+                        && source.managed_python.discovery_diagnostics.is_empty()
+                })
+                .map(|(source, source_attempt)| PrefetchedPython {
+                    catalog: source.managed_python.clone(),
+                    source_attempt,
+                    settings_revision,
+                })
+        } else {
+            None
         };
         if native_change && endpoint.workspace_registration_id().is_some() {
             self.configuration.repair_bound_source(endpoint);
@@ -814,7 +841,7 @@ impl SessionRuntimeManager {
                 BoundObservationMode::Recheck
             },
             ticket,
-            prefetched_python: None,
+            prefetched_python,
         }])
         .retained
     }
@@ -823,6 +850,14 @@ impl SessionRuntimeManager {
         &self,
         session: &SessionId,
     ) -> Option<super::super::configuration::SessionConfigInput> {
+        self.bound_watch_input_with_revision(session)
+            .map(|(input, _)| input)
+    }
+
+    fn bound_watch_input_with_revision(
+        &self,
+        session: &SessionId,
+    ) -> Option<(super::super::configuration::SessionConfigInput, u64)> {
         let mut input = self
             .sessions
             .configuration_bindings
@@ -833,8 +868,9 @@ impl SessionRuntimeManager {
             .clone();
         let catalog = self.sessions.catalog.blocking_lock();
         let (_, settings) = catalog.lineage(session, None).ok()?;
+        let revision = catalog.settings_revision(session).ok()?;
         input.authoring = settings.input().authoring;
-        Some(input)
+        Some((input, revision))
     }
 
     pub(super) fn observe_incomplete_bound_python(

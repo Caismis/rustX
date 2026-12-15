@@ -40,7 +40,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
-use rustx_execution_protocol::watch::{WatchChange, WatchId};
+use rustx_execution_protocol::watch::{ConfigWatchBatch, ConfigWatchSpec, WatchChange, WatchId};
 use rustx_execution_protocol::{
     Capability, ClientInstanceId, EntryKind, EntryStamp, EnvironmentId, FileStamp, Generation,
     MAX_DATA_RECORDS_PER_CONNECTION, Reject, TreeMutation,
@@ -725,6 +725,10 @@ impl LocalExecutionEndpoint {
 
     pub(crate) fn workspace_lifetime(&self) -> crate::runtime::CancellationSignal {
         self.lifetime.clone()
+    }
+
+    pub(crate) fn connection_released(self: &Arc<Self>) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.machine_pair_owner().connection_released)
     }
 
     /// The committed pair's admission — the complete identity source
@@ -1562,6 +1566,68 @@ impl LocalExecutionEndpoint {
                 if control.same_pair(lane) {
                     control
                         .stop_watch_by(id, cutoff)
+                        .map_err(|error| error.kind())
+                } else {
+                    Ok(())
+                }
+            });
+        if result.is_err() && self.revocation_confirmed() {
+            return Ok(());
+        }
+        if result.is_err()
+            && let Some(current) = self.control()
+        {
+            if current.same_pair(lane) {
+                self.cut_pair_if_open();
+            } else {
+                return Ok(());
+            }
+        }
+        result.map_err(Into::into)
+    }
+
+    pub(crate) fn sync_config_watch(
+        &self,
+        watches: &[ConfigWatchSpec],
+        authorize: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<(bool, rustx_execution_server::ControlHandle)> {
+        self.with_connection(None, false, |connection| {
+            let lane = connection.control().ok_or(io::ErrorKind::NotConnected)?;
+            let complete = connection.sync_config_watch(watches, authorize)?;
+            Ok((complete, lane))
+        })
+    }
+
+    pub(crate) fn drain_config_watch(
+        &self,
+        lane: &rustx_execution_server::ControlHandle,
+    ) -> io::Result<ConfigWatchBatch> {
+        self.with_connection(None, false, |connection| {
+            if connection
+                .control()
+                .is_some_and(|current| current.same_pair(lane))
+            {
+                return connection.drain_config_watch();
+            }
+            Err(io::ErrorKind::NotConnected.into())
+        })
+    }
+
+    pub(crate) fn cancel_config_watch(
+        &self,
+        lane: &rustx_execution_server::ControlHandle,
+    ) -> io::Result<()> {
+        if self.revocation_confirmed() {
+            return Ok(());
+        }
+        let cutoff = Instant::now() + rustx_execution_protocol::transport::CONTROL_COMMAND_TIMEOUT;
+        let result = self
+            .await_cancellation_lane(cutoff)
+            .ok_or(io::ErrorKind::NotConnected)
+            .and_then(|control| {
+                if control.same_pair(lane) {
+                    control
+                        .cancel_config_watch_by(cutoff)
                         .map_err(|error| error.kind())
                 } else {
                     Ok(())
@@ -4990,6 +5056,7 @@ mod tests {
                     sequence: DecimalU64::new(sequence),
                     receipt: receipt.take(),
                     health,
+                    ready_watches: Vec::new(),
                 },
             )
             .is_err()
@@ -5019,6 +5086,9 @@ mod tests {
                 ControlRequest::StopWatch { id, .. } => {
                     ControlReply::WatchStopped { id, settled: true }
                 }
+                ControlRequest::CancelConfigWatch { context } => {
+                    ControlReply::ConfigWatchCancelled { context }
+                }
                 ControlRequest::CancelProcess { key } => ControlReply::ProcessCancelled {
                     key,
                     disposition: rustx_execution_protocol::ProcessCancelDisposition::Unknown,
@@ -5031,6 +5101,7 @@ mod tests {
                         sequence: DecimalU64::new(sequence),
                         receipt,
                         health: DecimalU64::new(sequence),
+                        ready_watches: Vec::new(),
                     },
                 );
                 return;
@@ -5715,6 +5786,7 @@ mod tests {
                     sequence: DecimalU64::new(sequence),
                     receipt: receipt.take(),
                     health,
+                    ready_watches: Vec::new(),
                 },
             )
             .is_err()
@@ -5748,6 +5820,9 @@ mod tests {
                 ControlRequest::Revoke => ControlReply::Revoked,
                 ControlRequest::StopWatch { id, .. } => {
                     ControlReply::WatchStopped { id, settled: true }
+                }
+                ControlRequest::CancelConfigWatch { context } => {
+                    ControlReply::ConfigWatchCancelled { context }
                 }
             });
         }

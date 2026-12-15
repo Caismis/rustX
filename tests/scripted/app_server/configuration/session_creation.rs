@@ -3326,87 +3326,81 @@ async fn a_bound_source_rechecks_after_its_final_document_read_fails() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "opt-in bwrap proof; run test-support/prove_execution_mount_view.sh"]
-async fn replacing_a_skill_refreshes_the_catalog_while_native_watch_retirement_is_held() {
-    use std::os::unix::fs::PermissionsExt as _;
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
+async fn replacing_a_skill_directory_atomically_refreshes_the_catalog() {
     Box::pin(bounded(async {
-        let test_client = std::env::var_os("RUSTX_WATCH_RETIREMENT_PROOF_CLIENT").unwrap();
         let fixture = Fixture::with_session_count(None, 1).await;
-        let workspace = &fixture.workspaces[0];
-        let mount = tempfile::tempdir().unwrap();
-        let physical = mount.path().join("physical");
-        std::fs::rename(workspace, &physical).unwrap();
-        let skills = physical.join(".agents/skills");
+        let workspace = fixture.workspaces[0].clone();
+        let skills = workspace.join(".agents/skills");
         std::fs::create_dir_all(&skills).unwrap();
-        let target = physical.join("physical-skill");
-        let replacement = physical.join("replacement-skill");
+        let target = workspace.join("physical-skill");
+        let replacement = workspace.join("replacement-skill");
         for (folder, description) in [(&target, "Original"), (&replacement, "Replacement")] {
             std::fs::create_dir(folder).unwrap();
-            std::fs::write(folder.join("SKILL.md"), format!("---\nname: watched\ndescription: {description}\n---\nBody\n")).unwrap();
+            std::fs::write(
+                folder.join("SKILL.md"),
+                format!("---\nname: watched\ndescription: {description}\n---\nBody\n"),
+            )
+            .unwrap();
         }
         std::os::unix::fs::symlink("../../physical-skill", skills.join("watched")).unwrap();
-        std::os::unix::fs::symlink(test_client, mount.path().join("fixture-client")).unwrap();
-        std::os::unix::fs::symlink(workspace, mount.path().join("workspace")).unwrap();
-        let retirement = tokio::net::UnixListener::bind(mount.path().join("retirement")).unwrap();
-        let launcher = mount.path().join("client");
-        std::fs::write(&launcher, r#"#!/bin/sh
-set -eu
-bin=${0%/*}
-workspace=$(readlink "$bin/workspace")
-unset RUSTX_CLIENT_DOMAIN_STAGING
-export RUSTX_TEST_WATCH_RETIREMENT_PATH=physical-skill
-export RUSTX_TEST_WATCH_RETIREMENT_SOCKET="$bin/retirement"
-exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${workspace%/*}" --dir "$HOME" --bind "$bin/physical" "$workspace" -- "$bin/fixture-client" "$@"
-"#).unwrap();
-        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
+
+        let mut client = fixture.start_execution(0).await;
         fixture.load(0).await.unwrap().unwrap();
-        let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
-        let description = || runtime.runtime_resources().capability().skills().packages()[0].description().to_owned();
+        let id = &fixture.sessions[0].id;
+        let runtime = fixture.manager.configuration_runtime(id).unwrap();
+        let description = || {
+            runtime.runtime_resources().capability().skills().packages()[0]
+                .description()
+                .to_owned()
+        };
         assert_eq!(description(), "Original");
+
         let (registered, ready) = tokio::sync::oneshot::channel();
-        fixture.manager.configuration.test_hooks.insert("bound_configuration_watch_resynced", move || registered.send(()).unwrap());
+        fixture.manager.configuration.test_hooks.insert(
+            "bound_configuration_watch_resynced",
+            move || {
+                registered.send(()).unwrap();
+            },
+        );
         let stop = tokio_util::sync::CancellationToken::new();
         let watcher = tokio::spawn({
             let manager = fixture.manager.clone();
             let stop = stop.clone();
-            async move { manager.run_source_watch(stop).await }
+            async move { manager.run_bound_source_watch(stop).await }
         });
         ready.await.unwrap();
-        let (invalidated, noticed) = tokio::sync::oneshot::channel();
-        fixture.manager.configuration.test_hooks.insert("bound_watch_retiring", move || invalidated.send(()).unwrap());
+
         let mut changes = fixture.manager.configuration_changes();
         // Both the Skills collection and its symbolic link stay unchanged.
-        rustix::fs::renameat_with(rustix::fs::CWD, &target, rustix::fs::CWD,
-            &replacement, rustix::fs::RenameFlags::EXCHANGE).unwrap();
-        let (mut held, _) = retirement.accept().await.unwrap();
-        let mut marker = [0; 8];
-        held.read_exact(&mut marker).await.unwrap();
-        assert_eq!(&marker, b"retiring");
-        noticed.await.unwrap();
+        rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            &target,
+            rustix::fs::CWD,
+            &replacement,
+            rustix::fs::RenameFlags::EXCHANGE,
+        )
+        .unwrap();
         while description() != "Replacement" {
             changes.changed().await.unwrap();
         }
-        let endpoint = fixture.manager.execution_endpoint(&fixture.sessions[0].id).unwrap();
+
+        std::fs::write(
+            target.join("SKILL.md"),
+            "---\nname: watched\ndescription: Updated after swap\n---\nBody\n",
+        )
+        .unwrap();
+        while description() != "Updated after swap" {
+            changes.changed().await.unwrap();
+        }
+
+        let endpoint = fixture.manager.execution_endpoint(id).unwrap();
         endpoint.control().unwrap().health().unwrap();
-        assert_eq!(held.try_read(&mut [0]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
-        held.write_all(b"r").await.unwrap();
-        drop(held);
-        // The refreshed catalog can register another watcher of the same path.
-        let retirements = tokio::spawn(async move {
-            while let Ok((mut gate, _)) = retirement.accept().await {
-                let _ = gate.write_all(b"r").await;
-            }
-        });
         stop.cancel();
-        watcher.await.unwrap().unwrap();
-        assert!(!workspace.exists());
+        watcher.await.unwrap();
         assert_eq!(fixture.host.drain().await, [] as [String; 0]);
         assert!(client.wait().await.unwrap().success());
-        retirements.abort();
-    })).await;
+    }))
+    .await;
 }
 
 #[cfg(all(target_os = "linux", feature = "mcp-fixture"))]
@@ -4076,12 +4070,16 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
                         // independent capture while the injected read fails.
                         (
                             _,
-                            ClientReply::Watch(rustx_execution_protocol::watch::WatchReply::Changed(change)),
-                        ) if fail_configuration_read && !change.retired => {
-                            let mut change = change.clone();
-                            change.changed_paths.clear();
-                            change.resync_required = false;
-                            reply = ClientReply::Watch(rustx_execution_protocol::watch::WatchReply::Changed(change));
+                            ClientReply::ConfigWatch(
+                                rustx_execution_protocol::watch::ConfigWatchReply::Drained(batch),
+                            ),
+                        ) if fail_configuration_read => {
+                            let mut batch = batch.clone();
+                            batch.changed_paths.clear();
+                            batch.resync_required = false;
+                            reply = ClientReply::ConfigWatch(
+                                rustx_execution_protocol::watch::ConfigWatchReply::Drained(batch),
+                            );
                         }
                         (
                             ClientRequest::PythonSource(
@@ -4695,6 +4693,748 @@ async fn session_input_commit_fences_a_parked_python_fallback() {
         assert_eq!(fixture.provider.request_bodies().len(), 0);
         assert_eq!(fixture.host.drain().await, [] as [String; 0]);
         assert!(client.wait().await.unwrap().success());
+    }))
+    .await;
+}
+
+struct ConfigWatchWireTelemetry {
+    sync_count: std::sync::atomic::AtomicUsize,
+    drain_count: std::sync::atomic::AtomicUsize,
+    legacy_poll_count: std::sync::atomic::AtomicUsize,
+    python_inspect_count: std::sync::atomic::AtomicUsize,
+    cancelled_contexts: std::sync::Mutex<Vec<rustx_execution_protocol::machine::ContextId>>,
+}
+
+impl ConfigWatchWireTelemetry {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            sync_count: std::sync::atomic::AtomicUsize::new(0),
+            drain_count: std::sync::atomic::AtomicUsize::new(0),
+            legacy_poll_count: std::sync::atomic::AtomicUsize::new(0),
+            python_inspect_count: std::sync::atomic::AtomicUsize::new(0),
+            cancelled_contexts: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn syncs(&self) -> usize {
+        self.sync_count.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn drains(&self) -> usize {
+        self.drain_count.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn legacy_polls(&self) -> usize {
+        self.legacy_poll_count
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn python_inspects(&self) -> usize {
+        self.python_inspect_count
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn cancelled_count(&self) -> usize {
+        self.cancelled_contexts.lock().unwrap().len()
+    }
+}
+
+async fn start_proxied_execution_machine(
+    fixture: &Fixture,
+) -> (
+    tokio::process::Child,
+    Arc<ConfigWatchWireTelemetry>,
+    std::thread::JoinHandle<()>,
+    tempfile::TempDir,
+) {
+    use rustx_execution_protocol::{
+        Bootstrap, BootstrapEndpoint, ClientReply, ClientRequest, ControlHelloReply, ControlPoll,
+        ControlRequest, ControlTurn, DataHelloReply, PeerHello,
+        machine::MachineRequest,
+        mcp::PythonSourceRequest,
+        transport::{read_record, write_record},
+        watch::{ConfigWatchRequest, WatchRequest},
+    };
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+    let telemetry = ConfigWatchWireTelemetry::new();
+    let machine = fixture.reserve_execution_machine().await;
+    let scratch = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let proxy_path = scratch.path().canonicalize().unwrap().join("proxy.sock");
+    let proxy = std::os::unix::net::UnixListener::bind(&proxy_path).unwrap();
+    let mut bootstrap: Bootstrap =
+        read_record(&mut std::fs::File::open(machine.bootstrap_path()).unwrap()).unwrap();
+    let BootstrapEndpoint::Unix {
+        socket_path: server_socket,
+    } = bootstrap.endpoint
+    else {
+        panic!("local execution endpoint");
+    };
+    bootstrap.endpoint = BootstrapEndpoint::Unix {
+        socket_path: proxy_path,
+    };
+    let bundle = scratch.path().join("binding");
+    let mut bundle_file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&bundle)
+        .unwrap();
+    write_record(&mut bundle_file, &bootstrap).unwrap();
+    drop(bundle_file);
+
+    let binary = std::env::current_exe()
+        .unwrap()
+        .with_file_name("rustx-execution-client");
+    let client = tokio::process::Command::new(binary)
+        .arg("--binding-file")
+        .arg(bundle.canonicalize().unwrap())
+        .current_dir("/")
+        .env_clear()
+        .env(
+            "HOME",
+            &fixture
+                .manager
+                .configuration
+                .source_bindings()
+                .home_directory,
+        )
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let crate::local_runtime::session_runtime_manager::ExecutionListener::Unix(server_listener) =
+        machine.listener()
+    else {
+        panic!("unix listener");
+    };
+    let server_listener = server_listener.try_clone().unwrap();
+    let (live_tx, live_rx) = tokio::sync::oneshot::channel();
+    let endpoint_ref = machine.clone();
+    let wire_telemetry = telemetry.clone();
+    let proxy_join = std::thread::spawn(move || {
+        let (mut data_peer, _) = proxy.accept().unwrap();
+        let mut data_server = std::os::unix::net::UnixStream::connect(&server_socket).unwrap();
+        let (server_data_accepted, _) = server_listener.accept().unwrap();
+        let endpoint_data = endpoint_ref.clone();
+        let admit_data =
+            std::thread::spawn(move || endpoint_data.admit_local_stream(server_data_accepted));
+        let hello: PeerHello = read_record(&mut data_peer).unwrap();
+        write_record(&mut data_server, &hello).unwrap();
+        let reply: DataHelloReply = read_record(&mut data_server).unwrap();
+        write_record(&mut data_peer, &reply).unwrap();
+        admit_data.join().unwrap().unwrap();
+
+        let (mut ctrl_peer, _) = proxy.accept().unwrap();
+        let mut ctrl_server = std::os::unix::net::UnixStream::connect(&server_socket).unwrap();
+        let (server_ctrl_accepted, _) = server_listener.accept().unwrap();
+        let endpoint_ctrl = endpoint_ref.clone();
+        let admit_ctrl =
+            std::thread::spawn(move || endpoint_ctrl.admit_local_stream(server_ctrl_accepted));
+        let hello: PeerHello = read_record(&mut ctrl_peer).unwrap();
+        write_record(&mut ctrl_server, &hello).unwrap();
+        let reply: ControlHelloReply = read_record(&mut ctrl_server).unwrap();
+        write_record(&mut ctrl_peer, &reply).unwrap();
+        admit_ctrl.join().unwrap().unwrap();
+        let _ = live_tx.send(());
+
+        let data_telemetry = wire_telemetry.clone();
+        let exchange_data = std::thread::spawn(move || {
+            while let Ok(wire) = read_record::<MachineRequest>(&mut data_server) {
+                if let MachineRequest::Session { request, .. } = &wire {
+                    match request {
+                        ClientRequest::ConfigWatch(ConfigWatchRequest::Sync { .. }) => {
+                            data_telemetry
+                                .sync_count
+                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        ClientRequest::ConfigWatch(ConfigWatchRequest::Drain) => {
+                            data_telemetry
+                                .drain_count
+                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        ClientRequest::Watch(WatchRequest::Poll { .. }) => {
+                            data_telemetry
+                                .legacy_poll_count
+                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        ClientRequest::PythonSource(PythonSourceRequest::Inspect { .. }) => {
+                            data_telemetry
+                                .python_inspect_count
+                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        _ => {}
+                    }
+                }
+                if write_record(&mut data_peer, &wire).is_err() {
+                    break;
+                }
+                let Ok(reply) = read_record::<ClientReply>(&mut data_peer) else {
+                    break;
+                };
+                if write_record(&mut data_server, &reply).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut ctrl_peer_rx = ctrl_peer.try_clone().unwrap();
+        let mut ctrl_server_tx = ctrl_server.try_clone().unwrap();
+        let ctrl_telemetry = wire_telemetry;
+        let ctrl_s2c = std::thread::spawn(move || {
+            while let Ok(turn) = read_record::<ControlTurn>(&mut ctrl_server) {
+                if let Some(ControlRequest::CancelConfigWatch { context }) = &turn.request {
+                    ctrl_telemetry
+                        .cancelled_contexts
+                        .lock()
+                        .unwrap()
+                        .push(context.clone());
+                }
+                if write_record(&mut ctrl_peer, &turn).is_err() {
+                    break;
+                }
+            }
+        });
+        let ctrl_c2s = std::thread::spawn(move || {
+            while let Ok(poll) = read_record::<ControlPoll>(&mut ctrl_peer_rx) {
+                if write_record(&mut ctrl_server_tx, &poll).is_err() {
+                    break;
+                }
+            }
+        });
+        let _ = exchange_data.join();
+        let _ = ctrl_s2c.join();
+        let _ = ctrl_c2s.join();
+    });
+
+    live_rx.await.unwrap();
+    (client, telemetry, proxy_join, scratch)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn config_watch_idle_with_complete_coverage_performs_zero_drains_and_polls() {
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        std::fs::write(fixture.workspaces[0].join("AGENTS.md"), "Initial guidance").unwrap();
+        let (mut client, telemetry, proxy_join, _scratch) =
+            start_proxied_execution_machine(&fixture).await;
+        fixture
+            .manager
+            .bind_existing_session_workspace(&fixture.sessions[0].id)
+            .await
+            .unwrap();
+        fixture.load(0).await.unwrap().unwrap();
+        let id = &fixture.sessions[0].id;
+        let runtime = fixture.manager.configuration_runtime(id).unwrap();
+
+        let (registered, ready) = tokio::sync::oneshot::channel();
+        fixture.manager.configuration.test_hooks.insert(
+            "bound_configuration_watch_resynced",
+            move || {
+                registered.send(()).unwrap();
+            },
+        );
+        let stop = tokio_util::sync::CancellationToken::new();
+        let watcher = tokio::spawn({
+            let manager = fixture.manager.clone();
+            let stop = stop.clone();
+            async move { manager.run_bound_source_watch(stop).await }
+        });
+        ready.await.unwrap();
+
+        let syncs_after_ready = telemetry.syncs();
+        assert!(syncs_after_ready >= 1);
+        assert_eq!(telemetry.drains(), 0);
+        assert_eq!(telemetry.legacy_polls(), 0);
+
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        assert_eq!(telemetry.drains(), 0, "idle watcher performed a drain");
+        assert_eq!(
+            telemetry.legacy_polls(),
+            0,
+            "idle watcher performed a legacy poll"
+        );
+        assert_eq!(
+            telemetry.syncs(),
+            syncs_after_ready,
+            "idle watcher re-synced unnecessarily"
+        );
+
+        let mut changes = fixture.manager.configuration_changes();
+        std::fs::write(fixture.workspaces[0].join("AGENTS.md"), "Updated guidance").unwrap();
+        while !runtime
+            .runtime_resources()
+            .project_context_files()
+            .iter()
+            .any(|file| file.content == "Updated guidance")
+        {
+            changes.changed().await.unwrap();
+        }
+        assert!(telemetry.drains() >= 1);
+        assert_eq!(telemetry.legacy_polls(), 0);
+
+        stop.cancel();
+        watcher.await.unwrap();
+        assert_eq!(telemetry.cancelled_count(), 1);
+        assert_eq!(fixture.host.drain().await, [] as [String; 0]);
+        assert!(client.wait().await.unwrap().success());
+        proxy_join.join().unwrap();
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn missing_skills_root_created_after_startup_becomes_visible_automatically() {
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let workspace = fixture.workspaces[0].clone();
+        assert!(!workspace.join(".agents").exists());
+        let mut client = fixture.start_execution(0).await;
+        fixture.load(0).await.unwrap().unwrap();
+        let id = &fixture.sessions[0].id;
+        let runtime = fixture.manager.configuration_runtime(id).unwrap();
+        assert_eq!(
+            runtime.runtime_resources().capability().skills().packages(),
+            []
+        );
+
+        let (registered, ready) = tokio::sync::oneshot::channel();
+        fixture.manager.configuration.test_hooks.insert(
+            "bound_configuration_watch_resynced",
+            move || {
+                registered.send(()).unwrap();
+            },
+        );
+        let stop = tokio_util::sync::CancellationToken::new();
+        let watcher = tokio::spawn({
+            let manager = fixture.manager.clone();
+            let stop = stop.clone();
+            async move { manager.run_bound_source_watch(stop).await }
+        });
+        ready.await.unwrap();
+
+        let mut changes = fixture.manager.configuration_changes();
+        let skill_dir = workspace.join(".agents/skills/late-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: late-skill\ndescription: Created after startup\n---\nBody\n",
+        )
+        .unwrap();
+        while !runtime
+            .runtime_resources()
+            .capability()
+            .skills()
+            .packages()
+            .iter()
+            .any(|skill| {
+                skill.name() == "late-skill" && skill.description() == "Created after startup"
+            })
+        {
+            changes.changed().await.unwrap();
+        }
+
+        stop.cancel();
+        watcher.await.unwrap();
+        assert_eq!(fixture.host.drain().await, [] as [String; 0]);
+        assert!(client.wait().await.unwrap().success());
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn burst_edits_and_atomic_saves_coalesce_and_converge_two_sessions_on_one_workspace() {
+    use super::super::protocol::{call, initialize};
+    use crate::app_server::{
+        connection::AppServerConnection,
+        protocol::{Method, MethodResult},
+    };
+
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let workspace = fixture.workspaces[0].clone();
+        let skill_dir = workspace.join(".agents/skills/burst");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: burst\ndescription: Version 0\n---\nBody\n",
+        )
+        .unwrap();
+        std::fs::write(workspace.join("AGENTS.md"), "Guidance 0").unwrap();
+
+        let (mut client, telemetry, proxy_join, _scratch) =
+            start_proxied_execution_machine(&fixture).await;
+        fixture
+            .manager
+            .bind_existing_session_workspace(&fixture.sessions[0].id)
+            .await
+            .unwrap();
+        fixture.load(0).await.unwrap().unwrap();
+
+        let connection = AppServerConnection::new(fixture.host.clone());
+        initialize(&connection).await;
+        let MethodResult::SessionTransition {
+            session: second, ..
+        } = call(
+            &connection,
+            1,
+            Method::SessionCreate {
+                settings: crate::local_runtime::session::SessionPersistentState {
+                    cwd: workspace.clone(),
+                    model: None,
+                    session_config: None,
+                    session_resources: None,
+                },
+                input_references: None,
+                submission: false,
+                dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
+            },
+        )
+        .await
+        else {
+            panic!("expected SessionCreate transition");
+        };
+        fixture.manager.load(&second.id, None).await.unwrap();
+
+        let runtime_a = fixture
+            .manager
+            .configuration_runtime(&fixture.sessions[0].id)
+            .unwrap();
+        let runtime_b = fixture.manager.configuration_runtime(&second.id).unwrap();
+
+        let stop = tokio_util::sync::CancellationToken::new();
+        let watcher = tokio::spawn({
+            let manager = fixture.manager.clone();
+            let stop = stop.clone();
+            async move { manager.run_bound_source_watch(stop).await }
+        });
+        while telemetry.syncs() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let drains_before_burst = telemetry.drains();
+
+        let mut changes = fixture.manager.configuration_changes();
+        for version in 1..=25u32 {
+            if version % 2 == 0 {
+                let staged = skill_dir.join(".SKILL.md.tmp");
+                std::fs::write(
+                    &staged,
+                    format!("---\nname: burst\ndescription: Version {version}\n---\nBody\n"),
+                )
+                .unwrap();
+                std::fs::rename(&staged, skill_dir.join("SKILL.md")).unwrap();
+            } else {
+                std::fs::write(
+                    skill_dir.join("SKILL.md"),
+                    format!("---\nname: burst\ndescription: Version {version}\n---\nBody\n"),
+                )
+                .unwrap();
+            }
+            std::fs::write(workspace.join("AGENTS.md"), format!("Guidance {version}")).unwrap();
+        }
+
+        let converged = |runtime: &crate::runtime::conversation_runtime::ConversationRuntime| {
+            let resources = runtime.runtime_resources();
+            resources
+                .capability()
+                .skills()
+                .packages()
+                .iter()
+                .any(|skill| skill.description() == "Version 25")
+                && resources
+                    .project_context_files()
+                    .iter()
+                    .any(|file| file.content == "Guidance 25")
+        };
+        while !converged(&runtime_a) || !converged(&runtime_b) {
+            changes.changed().await.unwrap();
+        }
+        let burst_drains = telemetry.drains() - drains_before_burst;
+        assert!(
+            (2..=16).contains(&burst_drains),
+            "expected bounded coalesced drains for 50 rapid edits across 2 sessions, got {burst_drains}"
+        );
+
+        stop.cancel();
+        watcher.await.unwrap();
+        assert_eq!(fixture.host.drain().await, [] as [String; 0]);
+        assert!(client.wait().await.unwrap().success());
+        proxy_join.join().unwrap();
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn skill_edit_preserves_managed_python_and_unrelated_workspace_caches() {
+    use crate::capabilities::ToolSourceId;
+
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 2).await;
+        let ws0 = fixture.workspaces[0].clone();
+        let ws1 = fixture.workspaces[1].clone();
+
+        let py_dir = ws0.join(".agents/tools/my-py");
+        std::fs::create_dir_all(&py_dir).unwrap();
+        std::fs::write(py_dir.join("server.py"), "VERSION = 1\n").unwrap();
+        std::fs::write(py_dir.join("requirements.txt"), []).unwrap();
+
+        let skill0 = ws0.join(".agents/skills/alpha");
+        std::fs::create_dir_all(&skill0).unwrap();
+        std::fs::write(
+            skill0.join("SKILL.md"),
+            "---\nname: alpha\ndescription: Alpha Initial\n---\nBody\n",
+        )
+        .unwrap();
+
+        let skill1 = ws1.join(".agents/skills/beta");
+        std::fs::create_dir_all(&skill1).unwrap();
+        std::fs::write(
+            skill1.join("SKILL.md"),
+            "---\nname: beta\ndescription: Beta Initial\n---\nBody\n",
+        )
+        .unwrap();
+
+        let (mut client, telemetry, proxy_join, _scratch) =
+            start_proxied_execution_machine(&fixture).await;
+        fixture
+            .manager
+            .bind_existing_session_workspace(&fixture.sessions[0].id)
+            .await
+            .unwrap();
+        fixture
+            .manager
+            .bind_existing_session_workspace(&fixture.sessions[1].id)
+            .await
+            .unwrap();
+        fixture.load(0).await.unwrap().unwrap();
+        fixture.load(1).await.unwrap().unwrap();
+
+        let runtime0 = fixture
+            .manager
+            .configuration_runtime(&fixture.sessions[0].id)
+            .unwrap();
+        let py_source = ToolSourceId::ManagedPython("my-py".into());
+        let py_digest = || {
+            runtime0
+                .runtime_resources()
+                .managed_python_catalog()
+                .packages()[&py_source]
+                .as_ref()
+                .unwrap()
+                .source_digest()
+                .to_owned()
+        };
+
+        let stop = tokio_util::sync::CancellationToken::new();
+        let watcher = tokio::spawn({
+            let manager = fixture.manager.clone();
+            let stop = stop.clone();
+            async move { manager.run_bound_source_watch(stop).await }
+        });
+        while telemetry.syncs() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        while telemetry.python_inspects() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let ws0_settled = settled(&fixture, 0).await;
+        let ws1_settled = settled(&fixture, 1).await;
+        let python_inspects_before = telemetry.python_inspects();
+        let python_digest_before = py_digest();
+
+        let mut changes = fixture.manager.configuration_changes();
+        std::fs::write(
+            skill0.join("SKILL.md"),
+            "---\nname: alpha\ndescription: Alpha Updated\n---\nBody\n",
+        )
+        .unwrap();
+        while !runtime0
+            .runtime_resources()
+            .capability()
+            .skills()
+            .packages()
+            .iter()
+            .any(|skill| skill.description() == "Alpha Updated")
+        {
+            changes.changed().await.unwrap();
+        }
+        let ws0_after_skill = settled(&fixture, 0).await;
+        assert_ne!(ws0_after_skill.desired, ws0_settled.desired);
+        assert_eq!(
+            telemetry.python_inspects(),
+            python_inspects_before,
+            "skill edit unnecessarily re-inspected managed Python"
+        );
+        assert_eq!(py_digest(), python_digest_before);
+        assert_eq!(
+            fixture
+                .manager
+                .configuration_application(&fixture.sessions[1].id)
+                .unwrap()
+                .desired,
+            ws1_settled.desired,
+            "unrelated workspace 1 was refreshed by workspace 0 edit"
+        );
+
+        std::fs::write(py_dir.join("server.py"), "VERSION = 2\n").unwrap();
+        while py_digest() == python_digest_before {
+            changes.changed().await.unwrap();
+        }
+        assert!(telemetry.python_inspects() > python_inspects_before);
+
+        stop.cancel();
+        watcher.await.unwrap();
+        assert_eq!(fixture.host.drain().await, [] as [String; 0]);
+        assert!(client.wait().await.unwrap().success());
+        proxy_join.join().unwrap();
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_sessions_on_one_workspace_deliver_independently_and_release_on_close() {
+    use super::super::protocol::{call, initialize};
+    use crate::app_server::{
+        connection::AppServerConnection,
+        protocol::{Method, MethodResult},
+    };
+
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let workspace = fixture.workspaces[0].clone();
+        std::fs::write(workspace.join("AGENTS.md"), "Shared v0").unwrap();
+
+        let (mut client, telemetry, proxy_join, _scratch) =
+            start_proxied_execution_machine(&fixture).await;
+        let session_a = fixture.sessions[0].id.clone();
+        fixture
+            .manager
+            .bind_existing_session_workspace(&session_a)
+            .await
+            .unwrap();
+        fixture.load(0).await.unwrap().unwrap();
+
+        let connection = AppServerConnection::new(fixture.host.clone());
+        initialize(&connection).await;
+        let MethodResult::SessionTransition {
+            session: second, ..
+        } = call(
+            &connection,
+            1,
+            Method::SessionCreate {
+                settings: crate::local_runtime::session::SessionPersistentState {
+                    cwd: workspace.clone(),
+                    model: None,
+                    session_config: None,
+                    session_resources: None,
+                },
+                input_references: None,
+                submission: false,
+                dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
+            },
+        )
+        .await
+        else {
+            panic!("expected SessionCreate transition");
+        };
+        let session_b = second.id;
+        fixture.manager.load(&session_b, None).await.unwrap();
+
+        let runtime_a = fixture.manager.configuration_runtime(&session_a).unwrap();
+        let runtime_b = fixture.manager.configuration_runtime(&session_b).unwrap();
+
+        let stop = tokio_util::sync::CancellationToken::new();
+        let watcher = tokio::spawn({
+            let manager = fixture.manager.clone();
+            let stop = stop.clone();
+            async move { manager.run_bound_source_watch(stop).await }
+        });
+        while telemetry.syncs() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let has_guidance = |runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+                            expected: &str| {
+            runtime
+                .runtime_resources()
+                .project_context_files()
+                .iter()
+                .any(|file| file.content == expected)
+        };
+
+        let mut changes = fixture.manager.configuration_changes();
+        std::fs::write(workspace.join("AGENTS.md"), "Shared v1").unwrap();
+        while !has_guidance(&runtime_a, "Shared v1") || !has_guidance(&runtime_b, "Shared v1") {
+            changes.changed().await.unwrap();
+        }
+
+        fixture
+            .manager
+            .sessions
+            .configuration_bindings
+            .lock()
+            .unwrap()
+            .remove(&session_a);
+        while telemetry.cancelled_count() < 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(telemetry.cancelled_count(), 1);
+
+        std::fs::write(workspace.join("AGENTS.md"), "Shared v2").unwrap();
+        while !has_guidance(&runtime_b, "Shared v2") {
+            changes.changed().await.unwrap();
+        }
+
+        stop.cancel();
+        watcher.await.unwrap();
+        assert_eq!(telemetry.cancelled_count(), 2);
+        assert_eq!(fixture.host.drain().await, [] as [String; 0]);
+        assert!(client.wait().await.unwrap().success());
+        proxy_join.join().unwrap();
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn config_watch_disconnect_exits_promptly_without_hanging() {
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let mut client = fixture.start_execution(0).await;
+        fixture.load(0).await.unwrap().unwrap();
+        let id = &fixture.sessions[0].id;
+        let endpoint = fixture.manager.execution_endpoint(id).unwrap();
+
+        let (registered, ready) = tokio::sync::oneshot::channel();
+        fixture.manager.configuration.test_hooks.insert(
+            "bound_configuration_watch_resynced",
+            move || {
+                registered.send(()).unwrap();
+            },
+        );
+        let stop = tokio_util::sync::CancellationToken::new();
+        let watcher = tokio::spawn({
+            let manager = fixture.manager.clone();
+            let stop = stop.clone();
+            async move { manager.run_bound_source_watch(stop).await }
+        });
+        ready.await.unwrap();
+
+        endpoint.detach_live_pair_for_test();
+        assert!(endpoint.control().is_none());
+
+        stop.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(2), watcher)
+            .await
+            .expect("watcher exited promptly after disconnect")
+            .unwrap();
+        let _ = client.kill().await;
+        let _ = client.wait().await;
+        let _ = fixture.host.drain().await;
     }))
     .await;
 }
