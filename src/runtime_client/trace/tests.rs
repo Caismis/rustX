@@ -4041,7 +4041,9 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
     let mut ownership = event(
         &store,
         E::SubagentOwnershipCommitted {
-            task_name: None,
+            task_name: Some(
+                rustx_types::runtime::subagent::AgentTaskName::parse("shared_1").unwrap(),
+            ),
             subagent_id: subagent.clone(),
             child_agent_id: crate::runtime::identity::AgentId::new("agent-child"),
             child_conversation_id: ConversationId::new("conv_1d5e2a90-7b41-7c38-8a02-64f0be93c175"),
