@@ -884,4 +884,34 @@ mod tests {
         assert_eq!(captures.available(), MAX_BASH_CAPTURES);
         captures.close().unwrap();
     }
+
+    #[test]
+    fn delivery_rejects_a_replaced_capture_after_descriptor_verification() {
+        use rustx_execution_protocol::{ClientReply, ReadError};
+        let captures = Captures::new();
+        let file = captures.create(OperationId::new()).unwrap();
+        file.append_at(0, b"owned").unwrap();
+        let path = captures.path().unwrap().join(file.name());
+        let reply = file
+            .read_verified(|root, name, verified| {
+                std::fs::rename(&path, path.with_extension("old")).unwrap();
+                std::fs::write(&path, b"other").unwrap();
+                crate::capture_range(root, name, verified, 0.into(), None)
+            })
+            .unwrap();
+        assert!(
+            matches!(
+                reply,
+                ClientReply::Error {
+                    kind: ReadError::Conflict
+                }
+            ),
+            "{reply:?}"
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(path.with_extension("old"), &path).unwrap();
+        file.discard().unwrap();
+        drop(file);
+        captures.close().unwrap();
+    }
 }

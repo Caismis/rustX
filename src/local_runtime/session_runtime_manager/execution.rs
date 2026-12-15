@@ -3195,15 +3195,10 @@ impl SessionExecutionScope {
         {
             return Ok(Some(locator));
         }
-        // Only ordinary workspace files can share the compact log syntax.
-        // An external log must have a binding, including after delegation.
-        let unbound = if path.starts_with(endpoint.workspace()) {
-            Ok(None)
-        } else {
-            Err(io::Error::from(io::ErrorKind::PermissionDenied))
-        };
+        // Only the Client knows its private temporary root. An unbound path
+        // may be an ordinary copy, even outside the workspace.
         if !matches!(endpoint.authority, EndpointAuthority::Delegated { .. }) {
-            return unbound;
+            return Ok(None);
         }
         let path = path.to_owned();
         Self::dispatch_data_on(
@@ -3219,7 +3214,7 @@ impl SessionExecutionScope {
                     endpoint.bind_bash_output(&path, operation, &conversation)?;
                     Ok(Some(locator))
                 } else {
-                    unbound
+                    Ok(None)
                 }
             },
         )

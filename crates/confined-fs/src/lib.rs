@@ -752,7 +752,27 @@ pub fn read_range(
     if !(1..=limit).contains(&max_bytes) {
         return Err(invalid("file read exceeds chunk limit"));
     }
-    let mut file = open(relative)?;
+    read_open_range(open(relative)?, offset, max_bytes, limit, expected, || {
+        open(relative)
+    })
+}
+
+/// Read the verified descriptor itself. Reopen the name only to confirm
+/// that it still denotes the same file after reading.
+///
+/// # Errors
+/// Returns the same range, revision and identity errors as [`read_range`].
+pub fn read_open_range(
+    mut file: File,
+    offset: u64,
+    max_bytes: usize,
+    limit: usize,
+    expected: Option<&str>,
+    reopen: impl FnOnce() -> io::Result<File>,
+) -> io::Result<FileChunk> {
+    if !(1..=limit).contains(&max_bytes) {
+        return Err(invalid("file read exceeds chunk limit"));
+    }
     let before = FileMetadata::of(&file)?;
     if offset > before.size {
         return Err(invalid("file offset exceeds source"));
@@ -766,7 +786,7 @@ pub fn read_range(
     if before != FileMetadata::of(&file)? {
         return Err(conflict());
     }
-    let current = open(relative).map_err(|error| {
+    let current = reopen().map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             conflict()
         } else {

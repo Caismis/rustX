@@ -452,4 +452,30 @@ mod tests {
             b"ORIGINAL"
         );
     }
+
+    #[tokio::test]
+    async fn presents_an_external_archive_with_a_compact_log_name() {
+        let fixture = common::native_fixture_with_execution(Vec::new());
+        let archive = tempfile::tempdir().unwrap();
+        let path = archive
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("rx-aaaaaaaaaaaaaaaa/e-bbbbbbbbbbbbbbbb.output");
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "archived").unwrap();
+        let result = run(
+            &fixture,
+            serde_json::json!({"files":[{"path":path}]}),
+            false,
+        )
+        .await;
+        assert_eq!(result.status, ToolExecutionStatus::Success, "{result:?}");
+        let snapshot = result.deliveries[0].snapshot.as_ref().unwrap();
+        let store = fixture.runtime.artifacts().delivery_store().unwrap();
+        assert_eq!(
+            store.read_bounded(&snapshot.artifact_id).unwrap(),
+            b"archived"
+        );
+    }
 }

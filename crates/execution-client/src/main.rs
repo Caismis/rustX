@@ -1113,14 +1113,8 @@ fn dispatch_session(
             offset,
         } => operations
             .with_sealed_bash_file(&key, &conversation, |file| {
-                file.read_verified(|root, name, _| {
-                    read_range(
-                        root,
-                        name,
-                        offset,
-                        u32::try_from(MAX_RAW_CHUNK_BYTES).expect("bounded Bash page"),
-                        None,
-                    )
+                file.read_verified(|root, name, verified| {
+                    capture_range(root, name, verified, offset, None)
                 })
             })
             .and_then(Result::ok)
@@ -1265,7 +1259,15 @@ fn dispatch_session(
                 DeliverySource::File(path) => with_file_target(root, &path, page),
                 DeliverySource::Bash { key, conversation } => operations
                     .with_bash_file(&key, &conversation, |file| {
-                        file.read_verified(|root, name, _| page(root, name))
+                        file.read_verified(|root, name, verified| {
+                            capture_range(
+                                root,
+                                name,
+                                verified,
+                                offset,
+                                expected_revision.as_deref(),
+                            )
+                        })
                     })
                     .and_then(Result::ok)
                     .unwrap_or(ClientReply::Error {
@@ -1492,14 +1494,37 @@ fn read_range(
             kind: ReadError::Invalid,
         };
     }
-    match rustx_confined_fs::read_range(
+    let chunk = rustx_confined_fs::read_range(
         relative_path,
         offset.get(),
         bound,
         MAX_RAW_CHUNK_BYTES,
         expected_revision,
         |relative| root.file(relative),
-    ) {
+    );
+    range_reply(chunk, offset)
+}
+
+fn capture_range(
+    root: &PackageDirectory,
+    name: &Path,
+    verified: fs::File,
+    offset: DecimalU64,
+    expected: Option<&str>,
+) -> ClientReply {
+    let chunk = rustx_confined_fs::read_open_range(
+        verified,
+        offset.get(),
+        MAX_RAW_CHUNK_BYTES,
+        MAX_RAW_CHUNK_BYTES,
+        expected,
+        || root.file(name),
+    );
+    range_reply(chunk, offset)
+}
+
+fn range_reply(chunk: io::Result<rustx_confined_fs::FileChunk>, offset: DecimalU64) -> ClientReply {
+    match chunk {
         Ok(chunk) => {
             // The wire file type is implicitly regular: the same stamp that
             // verified the read projects it — never a fresh stat.
