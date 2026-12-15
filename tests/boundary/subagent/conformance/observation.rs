@@ -229,40 +229,21 @@ async fn closing_inspection_case(settle: bool, following: bool, trace_detail: bo
             after,
         }
     };
-    let read = attachment.handle_request_async(request);
-    let close = async {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut stream = tokio::io::BufReader::new(stream);
-        let mut line = String::new();
-        stream.read_line(&mut line).await.unwrap();
-        let request: RuntimeClientRequest = serde_json::from_str(&line).unwrap();
-        assert!(matches!(request, RuntimeClientRequest::Initialize { .. }));
-        let response = crate::runtime_client::RuntimeClientResponse {
-            id: request.id(),
-            error: None,
-            result: Some(RuntimeClientResult::Initialized {
-                attachment_id: crate::runtime_client::types::AttachmentId::new(
-                    "closing-inspection",
-                ),
-                conversation_id: conversation.clone(),
-                agent_id: agent.clone(),
-                activation_id: Some(activation.clone()),
-                protocol_version: crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION,
-                read_only: true,
-                capabilities: vec!["checkpoint".into()],
-            }),
+    let (response, ()) = if trace_detail {
+        let live_response =
+            tokio::time::timeout(LIVENESS, attachment.handle_request_async(request))
+                .await
+                .unwrap();
+        let Some(RuntimeClientResult::DomainPage { page }) = &live_response.result else {
+            panic!(
+                "Trace detail must read from durable storage while child is live: {live_response:?}"
+            )
         };
-        let mut bytes = serde_json::to_vec(&response).unwrap();
-        bytes.push(b'\n');
-        stream.get_mut().write_all(&bytes).await.unwrap();
-        line.clear();
-        stream.read_line(&mut line).await.unwrap();
-        let request: RuntimeClientRequest = serde_json::from_str(&line).unwrap();
-        assert!(if following {
-            matches!(request, RuntimeClientRequest::ObserveEvents { .. })
-        } else {
-            matches!(request, RuntimeClientRequest::CheckpointGet { .. })
-        });
+        assert_eq!(page.read_cut.conversation_id, conversation);
+        assert_eq!(page.read_cut.activation_id.as_ref(), Some(&activation));
+        assert_eq!(page.read_cut.revision, 0, "detail uses the retained source");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].identity, record_id);
         if settle {
             release.take().unwrap().send(true).unwrap();
             await_serve(serve.take().unwrap()).await;
@@ -273,12 +254,70 @@ async fn closing_inspection_case(settle: bool, following: bool, trace_detail: bo
                 .await
                 .unwrap();
         }
-        // This is a physical IPC failure, not a fabricated Runtime Client error.
-        drop(stream);
-    };
-    let (response, ()) = tokio::time::timeout(LIVENESS, async { tokio::join!(read, close) })
+        drop(listener);
+        let settled_response = tokio::time::timeout(
+            LIVENESS,
+            attachment.handle_request_async(RuntimeClientRequest::AgentTraceDetail {
+                id: crate::runtime_client::RequestId::new(462),
+                agent_id: agent.clone(),
+                record_id: record_id.clone(),
+            }),
+        )
         .await
         .unwrap();
+        (settled_response, ())
+    } else {
+        let read = attachment.handle_request_async(request);
+        let close = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = tokio::io::BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            let request: RuntimeClientRequest = serde_json::from_str(&line).unwrap();
+            assert!(matches!(request, RuntimeClientRequest::Initialize { .. }));
+            let response = crate::runtime_client::RuntimeClientResponse {
+                id: request.id(),
+                error: None,
+                result: Some(RuntimeClientResult::Initialized {
+                    attachment_id: crate::runtime_client::types::AttachmentId::new(
+                        "closing-inspection",
+                    ),
+                    conversation_id: conversation.clone(),
+                    agent_id: agent.clone(),
+                    activation_id: Some(activation.clone()),
+                    protocol_version: crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION,
+                    read_only: true,
+                    capabilities: vec!["checkpoint".into()],
+                }),
+            };
+            let mut bytes = serde_json::to_vec(&response).unwrap();
+            bytes.push(b'\n');
+            stream.get_mut().write_all(&bytes).await.unwrap();
+            line.clear();
+            stream.read_line(&mut line).await.unwrap();
+            let request: RuntimeClientRequest = serde_json::from_str(&line).unwrap();
+            assert!(if following {
+                matches!(request, RuntimeClientRequest::ObserveEvents { .. })
+            } else {
+                matches!(request, RuntimeClientRequest::CheckpointGet { .. })
+            });
+            if settle {
+                release.take().unwrap().send(true).unwrap();
+                await_serve(serve.take().unwrap()).await;
+                parent
+                    .plane
+                    .registry
+                    .wait_until_settled(&activation)
+                    .await
+                    .unwrap();
+            }
+            // This is a physical IPC failure, not a fabricated Runtime Client error.
+            drop(stream);
+        };
+        tokio::time::timeout(LIVENESS, async { tokio::join!(read, close) })
+            .await
+            .unwrap()
+    };
     if trace_detail && settle {
         let Some(RuntimeClientResult::DomainPage { page }) = &response.result else {
             panic!("Trace detail must consume the terminal handoff: {response:?}")
