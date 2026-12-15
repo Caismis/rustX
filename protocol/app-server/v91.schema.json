@@ -3061,6 +3061,7 @@
     "SemanticTransformation": {
       "type": "string",
       "enum": [
+        "code_mode_reset",
         "summary",
         "image_downgrade",
         "upload_rendering"
@@ -4075,6 +4076,11 @@
           "description": "The conversation-owned Todo module.",
           "type": "string",
           "const": "todo"
+        },
+        {
+          "description": "Visible Code Mode directory changes.",
+          "type": "string",
+          "const": "code_mode"
         }
       ]
     },
@@ -4336,6 +4342,27 @@
           ]
         },
         {
+          "description": "The exact directory changes communicated to the model.",
+          "type": "object",
+          "properties": {
+            "changes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CodeModeChange"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "code_mode"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "changes"
+          ]
+        },
+        {
           "description": "The bounded conversation-owned Todo reminder.",
           "type": "object",
           "properties": {
@@ -4512,6 +4539,121 @@
           "format": "double"
         }
       }
+    },
+    "CodeModeChange": {
+      "description": "One model-visible edit to the bounded Code Mode directory.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "added_namespace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name",
+            "summary"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "updated_namespace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name",
+            "summary"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "removed_namespace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "added_tool"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "removed_tool"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "omitted": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "omitted"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "omitted"
+          ]
+        }
+      ]
     },
     "TodoTask": {
       "type": "object",

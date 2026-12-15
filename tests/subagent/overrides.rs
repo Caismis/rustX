@@ -533,9 +533,6 @@ async fn cfg3_named_agent_and_invocation_tools_are_independent_of_root_visibilit
     product.shutdown().await.unwrap();
 }
 
-/// Skill delegation is its own authorization domain, gated by the #234
-/// visibility rule: a parent with no Read sees no Skills and can delegate
-/// none, while the role's own Skills stay delegable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cfg3_child_skill_and_plugin_selection_is_independent_of_root_visibility() {
     let lab = Lab::new();
@@ -544,10 +541,9 @@ async fn cfg3_child_skill_and_plugin_selection_is_independent_of_root_visibility
     lab.write_config(&reviewer_roles(), &[]);
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
-    assert!(
-        resources.skill_catalog().is_none(),
-        "the root has no file-reading tool"
-    );
+    let prompt = resources.skill_catalog().unwrap();
+    assert!(prompt.contains("Use api() in codemode"));
+    assert!(!prompt.contains("Use the read tool"));
     assert_eq!(
         skill_names(&delegate(&resources, "reviewer", None).unwrap()),
         ["review-guidance"]

@@ -1636,6 +1636,85 @@ async fn runtime_constructs_a_fresh_status_engine_for_each_attempt() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn code_mode_directory_survives_restart_and_resets_at_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut initial = None;
+    let mut direct = None;
+    for (step, read) in [false, true, true, false, true].into_iter().enumerate() {
+        let mut scripts = vec![one_turn_script()];
+        if step == 2 {
+            scripts.push(summary_turn_script("directory reset"));
+        }
+        let (runtime, model) = headless_runtime_with_options(
+            &dir,
+            scripts,
+            read.then(|| with_native_read(ToolRegistry::new())),
+            None,
+            HeadlessRuntimeOptions {
+                script_builtins: if read { vec!["read".into()] } else { vec![] },
+                ..HeadlessRuntimeOptions::default()
+            },
+        )
+        .await;
+        runtime.activate();
+        runtime
+            .submit_inbound(text_content(&"directory lifecycle test ".repeat(64)))
+            .await
+            .unwrap();
+        await_settled_ledger(&runtime, 0).await;
+        let requests = model.requests();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(
+            &request.tools,
+            direct.get_or_insert_with(|| request.tools.clone())
+        );
+        if step <= 2 {
+            assert_eq!(
+                &request.effective_system_prompt,
+                initial.get_or_insert_with(|| request.effective_system_prompt.clone())
+            );
+            assert!(!request.effective_system_prompt.contains("- read"));
+        } else {
+            assert!(request.effective_system_prompt.contains("- read"));
+        }
+        let snapshots = request_snapshots(&runtime.request_history());
+        let snapshot = snapshots.last().unwrap();
+        assert_eq!(
+            snapshot.effective_system_prompt,
+            request.effective_system_prompt
+        );
+        let edits = snapshot
+            .contributions
+            .iter()
+            .flat_map(|entry| &entry.emissions)
+            .filter(|emission| emission.key == "code_mode")
+            .count();
+        assert_eq!(edits, usize::from(matches!(step, 1 | 3 | 4)), "step {step}");
+        let visible = request
+            .messages
+            .iter()
+            .map(|message| serde_json::to_string(message).unwrap())
+            .collect::<String>();
+        assert_eq!(
+            visible.matches("Added script tool read").count(),
+            usize::from(matches!(step, 1 | 2 | 4))
+        );
+        assert_eq!(
+            visible.matches("Removed script tool read").count(),
+            usize::from(step >= 3)
+        );
+        if step == 2 {
+            runtime
+                .compact_context(None, None)
+                .await
+                .expect("reset directory");
+        }
+        runtime.shutdown().await.unwrap();
+    }
+}
+
 /// A cold reopen publishes current resource authority for a new attempt,
 /// while the old compaction summary and old `RequestSnapshot` remain exact
 /// historical values. Reopen does not synthesize a resource-change fact.
@@ -2084,9 +2163,10 @@ async fn default_system_prompt_is_frozen_without_optional_instructions() {
     let guidance = runtime
         .capability()
         .current_snapshot()
-        .model_guidance(None)
-        .unwrap();
-    assert!(guidance.contains("tools.todo_write"));
+        .code_mode_directory()
+        .unwrap()
+        .render();
+    assert!(guidance.contains("- todo —"));
     let expected = format!("{expected}\n\n{guidance}");
     for (index, (request, snapshot)) in requests.iter().zip(&snapshots).enumerate() {
         assert_eq!(request.effective_system_prompt, expected);
@@ -2163,9 +2243,10 @@ async fn agent_and_project_instructions_extend_default_system_authority() {
     let guidance = runtime
         .capability()
         .current_snapshot()
-        .model_guidance(None)
-        .unwrap();
-    assert!(guidance.contains("tools.todo_write"));
+        .code_mode_directory()
+        .unwrap()
+        .render();
+    assert!(guidance.contains("- todo —"));
     let expected = format!("{expected}\n\n{guidance}");
     assert_eq!(model.requests()[0].effective_system_prompt, expected);
     let snapshots = request_snapshots(&runtime.request_history());

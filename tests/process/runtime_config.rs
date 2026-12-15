@@ -308,10 +308,9 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
             .any(|tool| tool.name == "todo_write"),
         "and it is not an ordinary available capability, so no selector can name it"
     );
-    assert!(
-        snapshot.skill_catalog().is_none(),
-        "discovered Skills are advertised only when the model can read their instructions"
-    );
+    let prompt = snapshot.skill_catalog().unwrap();
+    assert!(prompt.contains("Use api() in codemode"));
+    assert!(prompt.contains("<name>new-skill</name>"));
     assert_ne!(snapshot.available_tools().tools(), []);
 
     let resumed_endpoint = resumed.endpoint();

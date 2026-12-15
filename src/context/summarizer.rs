@@ -193,6 +193,25 @@ pub(super) fn write_summary_message(
     };
     match message.view() {
         ModelMessageView::User(content) => {
+            let mut stripped;
+            let content = if let Some(crate::message::types::MessageBlock::User(user)) =
+                message.as_canonical()
+                && let crate::message::types::InboundKind::Context(
+                    crate::message::types::ContextKind::AgentStatus(metadata),
+                ) = &user.kind
+                && metadata.contains(crate::message::types::AgentStatusModuleId::CodeMode)
+            {
+                stripped = content.to_vec();
+                if !rustx_types::context::status::strip_code_mode(
+                    &mut stripped,
+                    &mut metadata.clone(),
+                ) {
+                    return Ok(());
+                }
+                &stripped[..]
+            } else {
+                content
+            };
             let mut first = true;
             for block in content {
                 if first {

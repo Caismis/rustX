@@ -31,6 +31,17 @@ pub fn register_integrity_function(connection: &Connection) -> Result<(), Conver
         | FunctionFlags::SQLITE_DETERMINISTIC
         | FunctionFlags::SQLITE_INNOCUOUS;
     connection
+        .create_scalar_function("rustx_inherited_context", 1, flags, |context| {
+            let json = context.get::<String>(0)?;
+            let error = |e: serde_json::Error| rusqlite::Error::UserFunctionError(e.into());
+            let message = serde_json::from_str(&json).map_err(error)?;
+            match crate::lineage_remap::reset_directory(&message) {
+                Some(reset) => serde_json::to_string(&reset).map_err(error),
+                None => Ok(json),
+            }
+        })
+        .map_err(|e| storage(e.to_string()))?;
+    connection
         .create_scalar_function("rustx_content_digest", 1, flags, |context| {
             use sha2::{Digest, Sha256};
             let bytes = context

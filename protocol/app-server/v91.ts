@@ -4964,7 +4964,7 @@ export type GoalOrigin =
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "AgentStatusModuleId".
  */
-export type AgentStatusModuleId = 'time' | 'background' | 'todo';
+export type AgentStatusModuleId = 'time' | 'background' | 'todo' | 'code_mode';
 /**
  * A content block inside an `AssistantMessageBlock`.
  *
@@ -5520,6 +5520,10 @@ export type RuntimeClientStatusSection =
       type: 'background_executions';
     }
   | {
+      changes: CodeModeChange[];
+      type: 'code_mode';
+    }
+  | {
       /**
        * The first committed in-progress task, when any.
        */
@@ -5541,6 +5545,39 @@ export type RuntimeClientStatusSection =
        */
       omitted_count: number;
       type: 'todo';
+    };
+/**
+ * One model-visible edit to the bounded Code Mode directory.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CodeModeChange".
+ */
+export type CodeModeChange =
+  | {
+      name: string;
+      summary: string;
+      kind: 'added_namespace';
+    }
+  | {
+      name: string;
+      summary: string;
+      kind: 'updated_namespace';
+    }
+  | {
+      name: string;
+      kind: 'removed_namespace';
+    }
+  | {
+      name: string;
+      kind: 'added_tool';
+    }
+  | {
+      name: string;
+      kind: 'removed_tool';
+    }
+  | {
+      omitted: boolean;
+      kind: 'omitted';
     };
 /**
  * Model-visible role of one projected source occurrence.
@@ -8593,7 +8630,8 @@ export type TraceInputProvenance =
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SemanticTransformation".
  */
-export type SemanticTransformation = 'summary' | 'image_downgrade' | 'upload_rendering';
+export type SemanticTransformation =
+  'code_mode_reset' | 'summary' | 'image_downgrade' | 'upload_rendering';
 /**
  * The role of one reconstructed request item.
  *

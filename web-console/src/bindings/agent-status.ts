@@ -143,7 +143,7 @@ function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatu
     if (hidden > 0) values.push(tx('agent:copy.and-value-more', { p0: hidden }));
     return { kind: 'background_executions', compact: tx('agent:status.background', { n: total }), label: tx('agent:agent-status.background'), values };
   }
-  if (!section.active_count) return undefined;
+  if (section.type !== 'todo' || !section.active_count) return undefined;
   const values: string[] = [];
   if (section.current) values.push(clip(section.current.content, DETAIL_LIMIT));
   // Counts restate the runtime's committed totals; they are never recomputed from

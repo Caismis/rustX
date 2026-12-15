@@ -24,6 +24,15 @@ pub(super) struct CompactionInput<'a> {
     pub(super) estimated_input: u64,
 }
 
+impl CompactionInput<'_> {
+    fn replacement(&self, context: &crate::context::AcceptedContext) -> crate::model::ModelRequest {
+        let mut request = self.request.clone();
+        request.effective_system_prompt =
+            crate::context::render_effective_system_prompt(&context.system_sections);
+        request
+    }
+}
+
 /// Native evidence from one committed compaction; missing occupancy is not a
 /// zero measurement and cannot establish a rapid refill.
 struct CompletedCompaction {
@@ -241,6 +250,49 @@ impl AgentExecution<'_> {
                 "compaction has no accepted primary context",
             )
         })?;
+        context.system_sections = self
+            .context_runtime
+            .assembly
+            .system_sections(&self.context_runtime.native_system)
+            .map_err(|error| ContextError::new(ContextErrorKind::Internal, error.to_string()))?;
+        context.code_mode = self
+            .context_runtime
+            .native_system
+            .code_mode
+            .clone()
+            .map(|initial| crate::durable::CodeModeState {
+                communicated: initial.clone(),
+                initial,
+            });
+        context.user_messages.retain_mut(|entry| {
+            if entry
+                .message_id
+                .as_ref()
+                .is_some_and(|id| self.conversation.ledger().contains(id))
+            {
+                return true;
+            }
+            let Some(crate::context::contribution::ContributionPresentation::AgentStatus(status)) =
+                &mut entry.presentation
+            else {
+                return true;
+            };
+            status.strip_code_mode();
+            if status.sections.is_empty() {
+                return false;
+            }
+            entry.kind =
+                crate::message::types::ContextKind::AgentStatus(status.generation_metadata());
+            entry
+                .emissions
+                .retain(|emission| emission.key != crate::context::AgentStatusSectionId::CODE_MODE);
+            entry.content = vec![crate::message::UserContentBlock::Text(
+                crate::message::content::TextBlock {
+                    text: crate::context::status::render_agent_status(status),
+                },
+            )];
+            true
+        });
         let owner = crate::runtime::identity::ContextContributorIdentity::Native(
             crate::runtime::identity::NativeContextContributor::PermissionReminder,
         );
@@ -312,7 +364,8 @@ impl AgentExecution<'_> {
         let Some(coordinator) = self.asynchronous.clone() else {
             return Ok(false);
         };
-        let (_, staged_request_context) = match self.compaction_installation_input() {
+        let (activated_context, staged_request_context) = match self.compaction_installation_input()
+        {
             Ok(input) => input,
             Err(error) => return self.background_error(CompactionExecutionError::Context(error)),
         };
@@ -350,7 +403,7 @@ impl AgentExecution<'_> {
             self.store.as_ref(),
             input.tools,
             observed.as_ref(),
-            &input.request.effective_system_prompt,
+            &crate::context::render_effective_system_prompt(&activated_context.system_sections),
             &CompactionConstraints {
                 must_cover_through: must_cover.as_ref(),
                 fresh_inbound: fresh.as_ref(),
@@ -517,7 +570,7 @@ impl AgentExecution<'_> {
         let compaction_attempt = self.compaction_attempt().cloned();
         let current = CurrentInstallation {
             context: &self.context_runtime,
-            request: input.request,
+            request: &input.replacement(&activated_context),
             constraints: &constraints,
             attempt_id: compaction_attempt.as_ref(),
             turn_id: compaction_attempt
@@ -657,7 +710,8 @@ impl AgentExecution<'_> {
         }) else {
             return Ok(false);
         };
-        let (_, staged_request_context) = match self.compaction_installation_input() {
+        let (activated_context, staged_request_context) = match self.compaction_installation_input()
+        {
             Ok(input) => input,
             Err(error) if deferrable_proactive_failure(error.kind) => return Ok(false),
             Err(error) => return Err(Self::context_failure_terminal(&error)),
@@ -675,7 +729,7 @@ impl AgentExecution<'_> {
         match coordinator.can_join(
             &admission,
             &self.context_runtime,
-            input.request,
+            &input.replacement(&activated_context),
             &constraints,
         ) {
             Ok(true) => {}
@@ -960,7 +1014,7 @@ impl AgentExecution<'_> {
             self.store.as_ref(),
             input.tools,
             observed.as_ref(),
-            &input.request.effective_system_prompt,
+            &crate::context::render_effective_system_prompt(&activated_context.system_sections),
             &CompactionConstraints {
                 must_cover_through,
                 fresh_inbound,
@@ -1066,7 +1120,7 @@ impl AgentExecution<'_> {
             store.as_ref(),
             input.tools,
             observed.as_ref(),
-            &input.request.effective_system_prompt,
+            &crate::context::render_effective_system_prompt(&activated_context.system_sections),
             &constraints,
             blocking_cancellation,
             CompactionAttribution {
@@ -1126,7 +1180,7 @@ impl AgentExecution<'_> {
             CompetitionWinner::Background(Some(CompactionDelivery::Ready(ready))) => {
                 let current = CurrentInstallation {
                     context: &self.context_runtime,
-                    request: input.request,
+                    request: &input.replacement(&activated_context),
                     constraints: &constraints,
                     attempt_id: compaction_attempt.as_ref(),
                     turn_id: compaction_turn.clone(),

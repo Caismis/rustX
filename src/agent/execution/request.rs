@@ -233,7 +233,7 @@ impl AgentExecution<'_> {
                 created: false,
             });
         }
-        let input = match self.contributor_input_snapshot() {
+        let mut input = match self.contributor_input_snapshot() {
             Ok(input) => input,
             Err(terminal) => return Err(terminal),
         };
@@ -245,9 +245,29 @@ impl AgentExecution<'_> {
         // privileged committer role and cannot bypass the policy below.
         let deferred = core::mem::take(&mut self.deferred_context);
         let mut native = self.context_runtime.native_system.clone();
+        let code_mode = if let Some(current) = &native.code_mode {
+            let state = self
+                .store
+                .code_mode_state()
+                .map_err(|error| {
+                    Self::context_failure_terminal(&ContextError::new(
+                        ContextErrorKind::Internal,
+                        error.to_string(),
+                    ))
+                })?
+                .unwrap_or_else(|| crate::durable::CodeModeState {
+                    initial: current.clone(),
+                    communicated: current.clone(),
+                });
+            input.code_mode = Some((state.communicated.clone(), current.clone()));
+            native.code_mode = Some(state.initial.clone());
+            Some(state)
+        } else {
+            None
+        };
         native.permission_reminder = self.permission_reminder.pending_text();
         self.pending_post_tool_batch = None;
-        let accepted = self
+        let mut accepted = self
             .context_runtime
             .assembly
             .assemble(&input, &native, &deferred)
@@ -258,6 +278,7 @@ impl AgentExecution<'_> {
                     error.to_string(),
                 ))
             })?;
+        accepted.code_mode = code_mode;
         // The typed pre-step policy boundary (Issue #56). It observes the
         // complete final proposal batch and returns Enter/Reject only. It
         // owns no cancellation, allocates no identity, and commits nothing;
@@ -774,9 +795,29 @@ impl AgentExecution<'_> {
             .current_input
             .as_ref()
             .map_or_else(Vec::new, |input| input.snapshot.contributions.clone());
-        snapshot
-            .contributions
-            .extend(accepted.request_contributions(staged_context));
+        let contributions = accepted.request_contributions(staged_context);
+        snapshot.code_mode = self
+            .logical_step
+            .current_input
+            .as_ref()
+            .filter(|input| {
+                input.snapshot.history_cut.activation == snapshot.history_cut.activation
+            })
+            .map_or_else(
+                || accepted.code_mode.clone(),
+                |input| input.snapshot.code_mode.clone(),
+            );
+        if let Some(state) = &mut snapshot.code_mode {
+            for contribution in &contributions {
+                if let Some(crate::context::contribution::ContributionPresentation::AgentStatus(
+                    status,
+                )) = &contribution.presentation
+                {
+                    status.apply_code_mode(&mut state.communicated);
+                }
+            }
+        }
+        snapshot.contributions.extend(contributions);
         if staged.retire_continuation {
             self.retire_continuation();
             self.measurements.withdraw();
@@ -909,6 +950,7 @@ impl AgentExecution<'_> {
                 .append(Arc::new(ModelInputMessage::Canonical(block)));
         }
         Ok(ContributorInputSnapshot {
+            code_mode: None,
             surface,
             opportunities: ContributionOpportunities {
                 fresh_inbound: self.pending_fresh_inbound.as_ref().map(|fresh| {

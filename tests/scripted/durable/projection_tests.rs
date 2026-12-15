@@ -447,6 +447,7 @@ fn commit_input(
 ) -> ProjectionCommitInput {
     let operation_id = CompactionOperationId::new(operation);
     ProjectionCommitInput {
+        code_mode: None,
         prefix_proof: None,
         grant: signal
             .authorize_compaction_commit(operation_id.clone())
@@ -2722,6 +2723,7 @@ fn summary_generation_dependency_accepts_success_after_resource_capture_and_pres
     );
     let receipt = store
         .commit_projection(ProjectionCommitInput {
+            code_mode: None,
             prefix_proof: None,
             grant: CancellationSignal::new()
                 .authorize_compaction_commit(operation.clone())
@@ -3504,6 +3506,7 @@ fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites(
     assert!(
         store
             .commit_projection(ProjectionCommitInput {
+                code_mode: None,
                 prefix_proof: None,
                 grant: CancellationSignal::new()
                     .authorize_compaction_commit(operation.clone())
@@ -3548,6 +3551,7 @@ fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites(
     assert!(
         store
             .commit_projection(ProjectionCommitInput {
+                code_mode: None,
                 prefix_proof: None,
                 grant: CancellationSignal::new()
                     .authorize_compaction_commit(wrong_operation.clone())
@@ -3579,6 +3583,7 @@ fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites(
     assert!(
         store
             .commit_projection(ProjectionCommitInput {
+                code_mode: None,
                 prefix_proof: None,
                 grant: CancellationSignal::new()
                     .authorize_compaction_commit(future_operation.clone())
@@ -3628,6 +3633,7 @@ fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites(
     assert!(
         store
             .commit_projection(ProjectionCommitInput {
+                code_mode: None,
                 prefix_proof: None,
                 grant: CancellationSignal::new()
                     .authorize_compaction_commit(wrong_purpose_operation.clone())

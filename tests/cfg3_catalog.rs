@@ -833,7 +833,7 @@ fn config_and_runtime_root_are_absolute_process_bindings() {
 }
 
 #[tokio::test]
-async fn skill_prompt_requires_an_available_reader() {
+async fn skill_prompt_uses_discovery_when_only_the_wrapper_is_available() {
     use rustx::local_runtime::composition::{LocalConversationCore, LocalRuntimeDependencies};
     let root = tempfile::tempdir().unwrap();
     let (host, request) = sources(
@@ -869,7 +869,9 @@ async fn skill_prompt_requires_an_available_reader() {
         generation.capability().model_skill_entries()[0].name,
         "review"
     );
-    assert!(generation.skill_catalog().is_none());
+    let prompt = generation.skill_catalog().unwrap();
+    assert!(prompt.contains("Use api() in codemode"));
+    assert!(!prompt.contains("PRIVATE_BODY_SENTINEL"));
     runtime.shutdown().await.unwrap();
 }
 

@@ -311,13 +311,12 @@ fn roots_from_entries<'a>(
     roots.into_iter().collect()
 }
 
-/// The native tool that can open a Skill's instructions on demand.
+/// How to find a reader for Skill instructions.
 #[derive(Debug, Clone, Copy)]
 pub enum SkillReadTool {
     Read,
     Bash,
-    ScriptRead,
-    ScriptBash,
+    Discovery,
 }
 
 /// Progressive disclosure: advertise metadata and the exact instruction path.
@@ -330,8 +329,9 @@ pub fn render_skill_catalog(entries: &[SkillCatalogEntry], reader: SkillReadTool
     let tool = match reader {
         SkillReadTool::Read => "the read tool",
         SkillReadTool::Bash => "bash",
-        SkillReadTool::ScriptRead => "tools.read in codemode",
-        SkillReadTool::ScriptBash => "tools.bash in codemode",
+        SkillReadTool::Discovery => {
+            "api() in codemode to find an available file reader. If one is available, use it"
+        }
     };
     let mut out = format!(
         "## Skills\n\nThe following skills provide specialized instructions for specific tasks.\nUse {tool} to load a skill's file when the task matches its description.\nWhen a skill file references a relative path, resolve it against the skill file's parent directory and use that absolute path in tool commands.\n\n<available_skills>\n"

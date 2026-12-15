@@ -14,6 +14,7 @@ use futures_util::future::BoxFuture;
 pub use rustx_types::context::assembly::{
     AcceptedSystemSection, ContextGeneration, ContributorGeneration, SystemSectionLane,
 };
+use rustx_types::context::code_mode::CodeModeDirectory;
 use serde::{Deserialize, Serialize};
 
 use crate::conversation::SurfaceRevision;
@@ -42,6 +43,7 @@ impl ContextProposalKind {
 /// The finite immutable input visible to one contributor invocation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContributorInputSnapshot {
+    pub(crate) code_mode: Option<(CodeModeDirectory, CodeModeDirectory)>,
     /// Finite canonical read facts, captured once before contributor evaluation.
     pub surface: crate::conversation::ConversationSurfaceSnapshot,
     pub opportunities: ContributionOpportunities,
@@ -66,6 +68,7 @@ pub struct ContributorInputSnapshot {
 /// Native values already sampled by rustX before assembly.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NativeContextInput {
+    pub code_mode: Option<CodeModeDirectory>,
     /// Workspace/project instructions, when the native workspace owner has
     /// one for this request.
     pub workspace_instructions: Option<String>,
@@ -317,6 +320,7 @@ pub struct AcceptedUserContext {
 /// until the Agent Loop crosses its admission boundary.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcceptedContext {
+    pub(crate) code_mode: Option<crate::durable::CodeModeState>,
     pub opportunities: ContributionOpportunities,
     pub post_tool_batch_anchor: Option<crate::durable::TranscriptCursor>,
     /// Canonical User context facts awaiting core `MessageId` allocation.
@@ -980,6 +984,7 @@ impl ContextAssembly {
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(AcceptedContext {
+            code_mode: None,
             opportunities: input.opportunities.clone(),
             post_tool_batch_anchor: input.post_tool_batch_anchor,
             user_messages: entries
@@ -1162,12 +1167,19 @@ pub(crate) fn native_system_sections(
             text.clone(),
         ));
     }
-    if let Some(text) = &native.skill_guidance {
-        validate_text(text, "native Skill capability guidance")?;
+    let guidance = native
+        .skill_guidance
+        .iter()
+        .cloned()
+        .chain(native.code_mode.as_ref().map(CodeModeDirectory::render))
+        .collect::<Vec<_>>();
+    if !guidance.is_empty() {
+        let text = guidance.join("\n");
+        validate_text(&text, "native Skill capability guidance")?;
         sections.push(native_section(
             SystemSectionLane::NativeCapabilityGuidance,
             NativeContextContributor::SkillGuidance,
-            text.clone(),
+            text,
         ));
     }
     if let Some(text) = &native.core_runtime_identity {
@@ -1266,6 +1278,7 @@ mod tests {
 
     fn input() -> ContributorInputSnapshot {
         ContributorInputSnapshot {
+            code_mode: None,
             attempt_id: AttemptId::new("attempt-1"),
             conversation_id: ConversationId::new("conv_413055e0-cb3a-7c6d-89b6-b446a98e0ad1"),
             turn: 1,
@@ -1508,6 +1521,7 @@ mod tests {
             let native = NativeContextInput {
                 workspace_instructions: Some("workspace".into()),
                 skill_guidance: Some("skills".into()),
+                code_mode: None,
                 core_runtime_identity: Some("core".into()),
                 agent_profile: Some("profile".into()),
                 permission_reminder: None,
@@ -1775,6 +1789,7 @@ mod tests {
                     agent_profile: Some("agent profile".to_owned()),
                     workspace_instructions: Some("workspace".to_owned()),
                     skill_guidance: Some("skill catalog".to_owned()),
+                    code_mode: None,
                     permission_reminder: None,
                 },
                 &[],

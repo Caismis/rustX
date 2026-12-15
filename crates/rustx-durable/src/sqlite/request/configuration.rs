@@ -50,6 +50,7 @@ impl Serialize for MetadataRef<'_> {
         let s = self.snapshot;
         // Every frozen fact must have an explicit storage decision.
         let RequestSnapshot {
+            code_mode: _,
             response_schema: _,
             tool_associations: _,
             history_cut: _,
@@ -83,6 +84,7 @@ impl Serialize for MetadataRef<'_> {
             permission_task_message: _,
         } = s;
         let fields = 29
+            + usize::from(s.code_mode.is_some())
             + usize::from(s.continuation.is_some())
             + usize::from(s.unresolved_output_carryover_source.is_some())
             + usize::from(s.unresolved_output_carryover.is_some())
@@ -94,6 +96,9 @@ impl Serialize for MetadataRef<'_> {
             ($field:ident) => {
                 state.serialize_field(stringify!($field), &s.$field)?
             };
+        }
+        if s.code_mode.is_some() {
+            field!(code_mode);
         }
         field!(tool_associations);
         field!(history_cut);

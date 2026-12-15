@@ -636,7 +636,8 @@ impl ConversationRuntime {
                     &resources,
                     summary_backend,
                 )
-                .map_err(ManualCompactionError::Context)?;
+                .map_err(ManualCompactionError::Context)?
+                .with_runtime_resources(&resources);
             // Manual maintenance has no attempt lease, but it still freezes
             // the exact capability definitions used for planning at the
             // same admission boundary as the model/context snapshot.

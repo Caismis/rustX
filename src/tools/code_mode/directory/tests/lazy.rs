@@ -67,7 +67,7 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
         Arc::new(Semaphore::new(1)),
     );
     let prompt = directory.guidance(&std::collections::BTreeSet::new());
-    assert!(prompt.contains("Pending namespace: mcp__docs"));
+    assert!(prompt.render().contains("- mcp__docs — Pending connection"));
     let path = ["MCP".into(), "Docs".into(), identifier(&echo)];
     assert!(
         matches!(directory.resolve_plan(&path), Ok(Some(PlanTarget::PendingMcp(Some(policy)))) if policy == permissions)

@@ -175,9 +175,16 @@ fn validate_current_suffix(
             "native coverage candidate omits or duplicates retained history",
         ));
     }
-    for (actual, existing) in candidate.items.iter().skip(1).zip(current_items) {
+    for (index, (actual, existing)) in candidate
+        .items
+        .iter()
+        .skip(1)
+        .zip(current_items)
+        .enumerate()
+    {
         let actual = actual?;
         let mut expected = existing?;
+        current_history.reset_directory(index + offset, &mut expected);
         if expected.result_call.is_some() {
             let call = expected
                 .to_mut()

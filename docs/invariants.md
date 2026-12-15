@@ -5281,12 +5281,18 @@ message role, history shape, or timestamps:
   order, and the same placement, past the bound as well as below it. A
   replayed observation admits nothing and evicts nothing, so replay stays
   idempotent in a full window.
-- Time, Background, and Todo are compile-time-owned modules represented by a
-  closed rustX engine in semantic source order `Time -> Background -> Todo`.
+- Time, Background, Todo, and Code Mode are compile-time-owned modules represented by a
+  closed rustX engine in semantic source order `Time -> Background -> Todo -> CodeMode`.
   There is no provider registration API, dynamic plugin boundary, provider
   listing, or lexical ordering contract. The engine validates the code-owned
-  typed mapping `Time <-> Temporal`, `Background <-> BackgroundExecution`, and
-  `Todo <-> Todo`.
+  typed mapping `Time <-> Temporal`, `Background <-> BackgroundExecution`,
+  `Todo <-> Todo` and `CodeMode <-> CodeMode`.
+- With Code Mode enabled, script-only changes leave the leading system prompt
+  byte-identical until successful context replacement. The first request start
+  commits the initial directory. Subsequent starts advance the communicated
+  directory only by the whole edits admitted in that request. Both views
+  survive ordinary resume. A replacement atomically resets both, and a branch
+  starts independently. Discovery and execution use live admitted grants.
 - Time contributes when no visible typed Time membership exists, or when the
   latest visible Time generation is at least 30 minutes old. The threshold is
   inclusive. It renders only the configured IANA timezone (or deterministic
@@ -5347,7 +5353,7 @@ message role, history shape, or timestamps:
   executions are retained, and each dynamic tool/progress text field is at
   most 256 UTF-8 bytes; omitted active entries are reported structurally.
   The final Agent Status renderer applies its defensive 4,096 UTF-8-byte cap
-  by admitting whole sections in `Time -> Background -> Todo` order, re-rendering
+  by admitting whole sections in `Time -> Background -> Todo -> CodeMode` order, re-rendering
   every retained set and continuing after an omitted section; it never slices
   wrappers or strings.
 - Fresh inbound that has not been observed by a successful model invocation
@@ -6388,9 +6394,9 @@ semantic normalization boundary. The frozen invariants:
 - **One accepted contribution freeze per primary step.** Generic preparation
   supplies a finite Surface and `ContributionOpportunities`. Registered producers
   capture their own read-only domain inputs. Agent Status captures one clock,
-  Background projection, and committed Todo presentation within that lifecycle. Its independent
+  Background projection, committed Todo presentation and directory views within that lifecycle. Its independent
   FreshInbound and PostToolBatch members may coexist. The closed Agent Status
-  engine traverses its code-owned `Time -> Background -> Todo` modules once:
+  engine traverses its code-owned `Time -> Background -> Todo -> CodeMode` modules once:
   each interested module captures at most one module snapshot and evaluates it
   at most once against those shared values. A complete tool batch establishes
   PostToolBatch only after canonical ToolResult batch settlement; the marker is

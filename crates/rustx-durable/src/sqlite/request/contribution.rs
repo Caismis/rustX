@@ -200,6 +200,7 @@ pub fn verify_frozen_contributions_tx(
                                 t,
                                 SemanticTransformation::ImageDowngrade
                                     | SemanticTransformation::UploadRendering
+                                    | SemanticTransformation::CodeModeReset
                             )
                         })
                         && derived

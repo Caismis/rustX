@@ -670,7 +670,8 @@ impl RuntimeResourceSnapshot {
             )),
             agent_profile: self.agent_profile().map(str::to_owned),
             workspace_instructions: self.project_instructions().map(str::to_owned),
-            skill_guidance: self.capability.model_guidance(self.skill_catalog()),
+            skill_guidance: self.skill_catalog().map(str::to_owned),
+            code_mode: self.capability.code_mode_directory(),
             permission_reminder: None,
         }
     }

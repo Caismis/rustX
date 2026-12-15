@@ -2702,6 +2702,15 @@ and `codemode` determine which definitions go to the model and which appear
 in the script directory. Connection timing follows source demand independently.
 See [routes and preparation](tool-source-selection.md).
 
+The [Code Mode directory](agent-loop.md#code-mode-directory) is a bounded
+description of the admitted snapshot. Request assembly keeps its first
+committed rendering at the head of the active context. Agent Status compares
+visible entries against the last communicated view, including pending sources
+without connecting them. The conversation store owns both views and updates
+them in the existing request-start and projection transactions. When no Direct
+file reader is available, Skill guidance asks the model to discover a reader
+before attempting to load a file.
+
 ```json
 {"command":"git status","elevation_reason":"Inspect the working tree"}
 ```
@@ -2886,7 +2895,7 @@ Agent Status owns the runtime `background_execution` built-in section:
 executing attempt captures one read-only active snapshot from the background
 registry, the closed Background module bounds and evaluates it, and the
 renderer shows retained active executions in allocation order with an
-`omitted_count` when necessary. Time, Background, and Todo are compile-time-
+`omitted_count` when necessary. Time, Background, Todo, and Code Mode are compile-time-
 owned contributors; there is no extension provider registration seam.
 
 The native tool plane implements Read, Write, Edit, Find, Ls, Grep, and Bash as
@@ -5746,7 +5755,7 @@ transcript or execution-history authority.
   active field.
 - **Agent Status projection: one frozen generation.** One primary-step
   preparation traverses the closed engine's source-owned `Time -> Background ->
-  Todo` modules once against one finite opportunity set. Each interested module
+  Todo -> CodeMode` modules once against one finite opportunity set. Each interested module
   captures one immutable snapshot and evaluates it once; the accepted typed
   sections feed both `render_agent_status` for the canonical Runtime context
   UserMessageBlock and, after successful model-turn-start commit,

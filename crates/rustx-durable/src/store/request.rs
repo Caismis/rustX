@@ -182,6 +182,9 @@ pub struct ModelStartCommit {
 /// the attempt terminal that replaces pending carryover.
 #[allow(clippy::missing_errors_doc)]
 pub trait RequestStore: Send + Sync + 'static {
+    /// Current context only. A fork owns its own request starts and directory.
+    fn code_mode_state(&self) -> Result<Option<crate::CodeModeState>, ConversationStoreError>;
+
     /// Reads the ownership recorded by the exact request-start Journal fact.
     /// Missing or inconsistent ownership for an existing request is an error.
     fn load_request_owner(
