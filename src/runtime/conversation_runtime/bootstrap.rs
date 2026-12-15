@@ -1126,6 +1126,7 @@ impl ConversationRuntime {
             unrecorded_configuration: Arc::default(),
             initialization_cancellation: std::sync::OnceLock::new(),
             activity,
+            membership_gate: std::sync::OnceLock::new(),
             runtime_catalog_preparer: std::sync::OnceLock::new(),
             runtime_catalog_publication: tokio::sync::watch::channel(0).0,
             #[cfg(test)]

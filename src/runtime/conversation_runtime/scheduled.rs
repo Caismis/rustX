@@ -114,6 +114,13 @@ impl RuntimeInner {
         if next.binding != binding {
             return None;
         }
+        if matches!(next.state, ScheduledWorkflowState::Accepted { .. })
+            && let Some(gate) = self.membership_gate.get()
+            && gate.pending()
+        {
+            gate.requested.notify_one();
+            return None;
+        }
         let start = self
             .tool_runtime
             .sqlite_store()

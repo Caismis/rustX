@@ -159,13 +159,22 @@ impl SessionRuntimeManager {
         expected: &str,
         mutation: ConfigMutation,
     ) -> Result<SourceWriteReceipt, SettingsError> {
-        if endpoint.is_some() {
-            let result = self.commit_plugin_config(target, endpoint, expected, mutation);
-            return self.finish_plugin_transaction(target, true, self.applications.lock(), result);
+        let membership = matches!(
+            mutation,
+            ConfigMutation::PluginPackage { .. } | ConfigMutation::PluginSkillSelected { .. }
+        );
+        let lock = (membership || endpoint.is_none()).then(|| self.applications.lock());
+        let result = self.commit_plugin_config(target, endpoint, expected, mutation);
+        let mut application = lock.unwrap_or_else(|| self.applications.lock());
+        if membership && let Ok((revision, document)) = result {
+            return Ok(self.publish_membership(&mut application, target, revision, document));
         }
-        let application = self.applications.lock();
-        let result = self.commit_plugin_config(target, None, expected, mutation);
-        self.finish_plugin_transaction(target, false, application, result)
+        self.finish_plugin_transaction(
+            target,
+            endpoint.is_some(),
+            application,
+            result.map(|(revision, _)| revision),
+        )
     }
 
     fn commit_plugin_config(
@@ -174,7 +183,7 @@ impl SessionRuntimeManager {
         endpoint: Option<&LocalExecutionEndpoint>,
         expected: &str,
         mut mutation: ConfigMutation,
-    ) -> Result<String, SettingsError> {
+    ) -> Result<(String, String), SettingsError> {
         if target.workspace().is_some()
             && let ConfigMutation::PluginPackage {
                 authored: Some(policy),
@@ -190,11 +199,10 @@ impl SessionRuntimeManager {
             if target.workspace().is_some() {
                 return Err(SettingsError::ExecutionUnavailable);
             }
-            return self.configuration.write_source_settings(
-                target,
-                expected,
-                SourceMutation::Config { mutation },
-            );
+            return self
+                .configuration
+                .write_source_settings(target, expected, SourceMutation::Config { mutation })
+                .map(|revision| (revision.clone(), revision));
         };
         if matches!(mutation, ConfigMutation::AppServer { .. }) {
             return Err(SettingsError::Invalid);
@@ -212,7 +220,7 @@ impl SessionRuntimeManager {
             None
         };
         if !settings::apply(&mut document.layer, mutation, inherited.as_ref())? {
-            return Ok(document.revision);
+            return Ok((document.revision, document.content_revision));
         }
         let candidate = settings::encode(document.layer)?;
         let path = endpoint.workspace().join("rustx.toml");
@@ -232,10 +240,15 @@ impl SessionRuntimeManager {
             }
             return Err(directory::source_io(error));
         }
-        self.configuration
+        let current = self
+            .configuration
             .plugin_document(target, Some(endpoint))
-            .map(|document| document.revision)
-            .map_err(|_| SettingsError::Committed)
+            .map_err(|_| SettingsError::Committed)?;
+        let revision = crate::local_runtime::settings::revision(Some(&candidate));
+        if current.content_revision != revision {
+            return Err(SettingsError::Committed);
+        }
+        Ok((current.revision, revision))
     }
 
     #[allow(clippy::too_many_lines)]

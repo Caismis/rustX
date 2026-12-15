@@ -3916,3 +3916,75 @@ async fn an_unrecorded_live_commit_is_uncertain_and_fences_admission() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workflow_membership_is_resolved_only_at_the_next_attempt() {
+    use crate::local_runtime::configuration::settings::SourceTarget;
+    Box::pin(bounded(async {
+        let fixture = Fixture::new().await;
+        fixture.install_scheduled_workflow("Membership test");
+        let id = &fixture.sessions[0].id;
+        let live = fixture
+            .manager
+            .load(id, None)
+            .await
+            .unwrap()
+            .inspect_runtime()
+            .unwrap();
+        let other = &fixture.sessions[1].id;
+        fixture.manager.load(other, None).await.unwrap();
+        let target = SourceTarget::Workspace {
+            directory: fixture.workspaces[0].clone(),
+        };
+        let revision = fixture
+            .manager
+            .workflow_library(target.clone())
+            .await
+            .unwrap()
+            .configuration_revision
+            .unwrap();
+        let mut done = SettlementReceiptWait::capture(&live);
+        live.submit_inbound(input("request-A before toggle"))
+            .await
+            .unwrap();
+        fixture.gates[0].wait_entered().await;
+        let before = fixture.manager.configuration_application(id);
+        let idle = fixture.manager.configuration_application(other);
+        let receipt = fixture
+            .manager
+            .write_source_settings(
+                &target,
+                revision.clone(),
+                SourceMutation::Config {
+                    mutation: ConfigMutation::WorkflowEnabled {
+                        id: crate::runtime::workflow::WorkflowId::parse("scheduled").unwrap(),
+                        enabled: false,
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        assert_ne!(receipt.revision, revision);
+        assert_eq!(fixture.manager.configuration_application(id), before);
+        assert_eq!(fixture.manager.configuration_application(other), idle);
+        fixture.gates[0].release();
+        done.wait().await;
+        live.submit_inbound(input("request-A after toggle"))
+            .await
+            .unwrap();
+        done.wait().await;
+        let requests = fixture.provider.request_bodies();
+        let declares = |body: &str| {
+            serde_json::from_str::<serde_json::Value>(body).unwrap()["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["function"]["name"] == "scheduled")
+        };
+        assert!(declares(&requests[0]));
+        assert!(!declares(requests.last().unwrap()));
+        assert_eq!(fixture.manager.configuration_application(other), idle);
+        fixture.close().await;
+    }))
+    .await;
+}

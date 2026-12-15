@@ -999,6 +999,7 @@ pub(crate) struct RuntimeInner {
     unrecorded_configuration: Arc<std::sync::OnceLock<String>>,
     initialization_cancellation:
         std::sync::OnceLock<crate::runtime::cancellation::CancellationSignal>,
+    membership_gate: std::sync::OnceLock<Arc<crate::runtime::configuration_commit::MembershipGate>>,
     runtime_catalog_preparer:
         std::sync::OnceLock<Arc<crate::runtime::configuration_commit::RuntimeCatalogPreparer>>,
     runtime_catalog_publication: tokio::sync::watch::Sender<u64>,
