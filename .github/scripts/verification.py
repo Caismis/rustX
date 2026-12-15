@@ -16,10 +16,6 @@ import subprocess
 import sys
 import urllib.request
 
-# A label on the pull request promotes its current and every later head to
-# FULL. Adding it starts a run (the `labeled` event); removing it does not.
-PROMOTION_LABEL = "full-verification"
-
 # Risk is an explicit allowlist. Only the paths below are low risk: changes
 # that cannot alter runtime, persistence, Source, recovery, authorization,
 # admission, transport, connection or client ownership, CI, test
@@ -109,10 +105,6 @@ def paths_of(changes):
 def risk_reasons(change):
     """Why one changed file is high risk (empty = low risk)."""
     status, path = change.get("status"), change["path"]
-    if status not in STATUSES:
-        return [f"{path}: unknown change status {status!r}"]
-    if status in ("renamed", "copied") and not change.get("previous"):
-        return [f"{path}: {status} without its original path"]
     paths = [path] + ([change["previous"]] if change.get("previous") else [])
     reasons = [f"{name}: high risk" for name in paths if risk_of(name) == "high"]
     if status not in TEST_PRESERVING and any(matches(name, LEAF_TESTS) for name in paths):
@@ -121,12 +113,35 @@ def risk_reasons(change):
     return reasons
 
 
+def valid_path(path):
+    return (isinstance(path, str) and bool(path.strip()) and "\0" not in path
+            and all(part not in ("", ".", "..") for part in path.split("/")))
+
+
+def unreadable(reason):
+    return {"risk": "high", "surfaces": sorted(SURFACES), "reasons": [reason], "incomplete": True}
+
+
 def classify(changes):
     """Risk, affected surfaces and the reasons, for a pull request's changes:
     each {"path", "status", "previous"?} as GitHub lists it."""
-    if not changes:
-        # An empty or unreadable diff cannot be classified confidently.
-        return {"risk": "high", "surfaces": sorted(SURFACES), "reasons": ["no changed paths could be read"]}
+    if not isinstance(changes, list) or not changes or len(changes) >= LISTED_FILES_LIMIT:
+        return unreadable("no complete changed paths could be read")
+    seen = set()
+    for change in changes:
+        if not isinstance(change, dict) or not valid_path(change.get("path")):
+            return unreadable("invalid changed path")
+        status, path = change.get("status"), change["path"]
+        if path in seen:
+            return unreadable("duplicate changed path")
+        seen.add(path)
+        if status not in STATUSES:
+            return unreadable(f"{path}: unknown change status {status!r}")
+        if status in ("renamed", "copied"):
+            if not valid_path(change.get("previous")):
+                return unreadable(f"{path}: {status} without its original path")
+        elif "previous" in change:
+            return unreadable(f"{path}: unexpected original path")
     reasons = [reason for change in changes for reason in risk_reasons(change)]
     surfaces = set().union(*(surfaces_of(path) for path in paths_of(changes)))
     return {"risk": "high" if reasons else "low", "surfaces": sorted(surfaces), "reasons": reasons}
@@ -152,16 +167,11 @@ NATIVE_STEP = (
 )
 
 
-# Every gated job and when it runs. FULL runs everything once: the complete
-# Rust lanes replace the FAST Rust lane and macOS full replaces macOS core.
-def selected_jobs(profile, surfaces, paths=()):
+def selected_jobs(profile, surfaces, native_step=True):
     full = profile == "full"
     s = set(surfaces)
-    rust = "rust" in s or "protocol" in s
-    native_step = not paths or any(matches(path, NATIVE_STEP) for path in paths)
     return {
-        "quality": full or rust,
-        "rust-fast": not full and rust,
+        "quality": full,
         # FULL's rust-contracts lane already runs the `contracts` target.
         "documentation-contracts": not full and "documentation" in s,
         "rust-contracts": full,
@@ -177,33 +187,15 @@ def selected_jobs(profile, surfaces, paths=()):
         # job definitions stay in ci.yml; re-enable by restoring these keys.
         "rust-platform-core": False,
         "rust-platform-boundaries": False,
-        "tui": full or bool(s & {"tui", "rust", "protocol"}),
-        "app-server-protocol": full or rust,
+        "tui": full or "tui" in s,
+        "app-server-protocol": full,
         "desktop-macos": False,
-        "browser-prepare": native_step or full or bool(s & {"web", "dev", "rust", "protocol"}),
-        "web-client": full or bool(s & {"web", "dev", "rust", "protocol"}),
+        "browser-prepare": native_step or full or "web" in s,
+        "web-client": full or "web" in s,
         "native-step": native_step,
-        "browser-shard": full or bool(s & {"web", "dev", "rust", "protocol"}),
-        "browser-report": full or bool(s & {"web", "dev", "rust", "protocol"}),
+        "browser-shard": full or "web" in s,
+        "browser-report": full or "web" in s,
     }
-
-
-# Heavy Rust contract groups that FAST runs only for the change's affected
-# components (FULL always runs them), as `<job>:<component>` step keys. The
-# extracted workspace crates' tests (crates/rustx-*, including rustx-durable's
-# SQLite store contracts) are not a component: rust-fast runs every member lib
-# unconditionally.
-COMPONENTS = {
-    "rust-fast:app-server": ("src/app_server/**", "src/local_runtime/**", "tests/scripted/app_server/**",
-                             "tests/support/**"),
-    "rust-fast:runtime-client": ("src/runtime_client/**",),
-}
-
-
-def selected_steps(profile, paths):
-    # FULL has no conditional steps; an unreadable diff affects everything.
-    return {key: profile == "fast" and (not paths or any(matches(path, patterns) for path in paths))
-            for key, patterns in COMPONENTS.items()}
 
 
 # Jobs every run requires besides the selected ones.
@@ -212,7 +204,7 @@ FULL_JOBS = tuple(job for job, selected in selected_jobs("full", SURFACES).items
 
 
 # Browser acceptance uses two selections over one discovered inventory
-# (web-console/scripts/browser-shards.ts). FULL runs every discovered test in three
+# (web-console/scripts/browser-shards.ts). FULL runs every discovered test in six
 # shards. FAST runs smoke tests and every test of a changed spec, including specs
 # whose screenshot references changed, in one shard. Web presentation changes add
 # the presentation contracts and use two shards: every spec holding screenshot
@@ -235,29 +227,37 @@ def browser_selection(profile, changes):
                 name = name[: -len("-snapshots")]
             if name.endswith(".spec.ts"):
                 specs.add(name)
-    # A low-risk presentation change merges on FAST, so FAST must also hold
-    # it to the presentation contracts (and spreads them over both shards). A
-    # high-risk Web change needs FULL anyway; its FAST run is smoke feedback.
-    # An unreadable diff cannot name its specs: it runs every contract.
-    presentation = not changes or any(matches(path, PRESENTATION) for path in paths_of(changes))
+    presentation = any(matches(path, PRESENTATION) for path in paths_of(changes))
     return {"selection": "fast", "shards": [1, 2] if presentation else [1], "specs": sorted(specs),
             "presentation": presentation}
 
 
-def plan(event_name, labels, changes):
-    """The profile and job selection for one run.
-
-    main, the nightly schedule and manual dispatch run FULL. A pull request
-    runs FAST unless it carries the promotion label.
-    """
-    if event_name != "pull_request":
-        profile, classified = "full", {"risk": "high", "surfaces": sorted(SURFACES), "reasons": [f"{event_name} runs FULL"]}
-    else:
+def plan(event_name, changes):
+    if event_name == "pull_request":
         classified = classify(changes)
-        profile = "full" if PROMOTION_LABEL in labels else "fast"
-    run = selected_jobs(profile, classified["surfaces"], paths_of(changes))
-    return {**classified, "profile": profile, "run": run,
-            "steps": selected_steps(profile, paths_of(changes)), "browser": browser_selection(profile, changes)}
+    else:
+        classified = unreadable(f"{event_name} runs FULL")
+    profile = "full" if classified["risk"] == "high" else "fast"
+    paths = [] if classified.pop("incomplete", False) else paths_of(changes)
+    native = not paths or any(matches(path, NATIVE_STEP) for path in paths)
+    return {**classified, "profile": profile, "native_step": native,
+            "run": selected_jobs(profile, classified["surfaces"], native),
+            "browser": browser_selection(profile, changes)}
+
+
+def valid_plan(planned):
+    if not isinstance(planned, dict):
+        return False
+    profile, surfaces = planned.get("profile"), planned.get("surfaces")
+    native = planned.get("native_step")
+    browser = planned.get("browser")
+    return (isinstance(browser, dict) and browser.get("selection") == profile
+            and profile in ("fast", "full") and planned.get("risk") in ("low", "high")
+            and isinstance(surfaces, list) and all(isinstance(s, str) and s in SURFACES for s in surfaces)
+            and isinstance(native, bool) and isinstance(planned.get("reasons"), list)
+            and all(isinstance(r, str) for r in planned["reasons"])
+            and planned.get("run") == selected_jobs(profile, surfaces, native)
+            and all(isinstance(flag, bool) for flag in planned["run"].values()))
 
 
 def git_tree(commit):
@@ -331,8 +331,12 @@ def gate(planned, results, tested_head, current_head, tested=None, same_tree=sam
     merge that keeps head as the second parent and whose merge tree equals
     the independent base+head integration).
     """
+    if not valid_plan(planned):
+        return ["missing or invalid verification plan"]
     errors = [f"{job}: required by every run but {results.get(job) or 'missing'}"
               for job in ALWAYS if results.get(job) != "success"]
+    for job in results.keys() - planned["run"].keys() - set(ALWAYS) - {"plan"}:
+        errors.append(f"unexpected job {job}")
     for job, selected in planned["run"].items():
         result = results.get(job)
         if selected and result != "success":
@@ -342,7 +346,7 @@ def gate(planned, results, tested_head, current_head, tested=None, same_tree=sam
     if planned["risk"] == "high" and planned["profile"] != "full":
         errors.append(
             "high-risk change verified only by FAST; FULL is required on the exact head "
-            f"before merge (add the `{PROMOTION_LABEL}` label): " + "; ".join(planned["reasons"][:5])
+            "before merge: " + "; ".join(planned["reasons"][:5])
         )
     if tested is not None and not tested_merge_matches(
             tested, tested_head, same_tree=same_tree, merge_tree_fn=merge_tree_fn, tree_of=tree_of):
@@ -374,14 +378,51 @@ def changed_files(number):
     changes, page = [], 1
     while True:
         files = github(f"pulls/{number}/files?per_page=100&page={page}")
+        if not isinstance(files, list) or len(files) > 100 or len(changes) + len(files) >= LISTED_FILES_LIMIT:
+            return []
         for item in files:
-            if not isinstance(item.get("filename"), str):
+            if not isinstance(item, dict) or not valid_path(item.get("filename")):
                 return []
             changes.append({"path": item["filename"], "status": item.get("status"),
-                            **({"previous": item["previous_filename"]} if item.get("previous_filename") else {})})
+                            **({"previous": item["previous_filename"]} if "previous_filename" in item else {})})
         if len(files) < 100:
-            return [] if len(changes) >= LISTED_FILES_LIMIT else changes
+            return changes
         page += 1
+
+
+def comparison(pull):
+    return {"head": pull["head"]["sha"], "base": pull["base"]["sha"], "ref": pull["base"]["ref"]}
+
+
+def current_comparison(pull):
+    current = comparison(github(f"pulls/{pull['number']}"))
+    expected = comparison(pull)
+    if current != expected:
+        message = f"superseded PR comparison: expected {expected}, found {current}"
+        if current["ref"] == expected["ref"] and current["base"] != expected["base"]:
+            message += (". The base branch advanced. Update the PR branch from its base "
+                        "(Update branch or merge/rebase and push) to trigger a fresh check. "
+                        "Rerunning this workflow keeps the old merge candidate.")
+        summary(f"### Verification superseded\n\n{message}")
+        sys.exit(f"::error::{message}")
+    return current
+
+
+def pull_plan(pull):
+    # The files endpoint follows the live PR. Check both sides of pagination
+    # so a retarget or push cannot silently change the comparison we classify.
+    expected = current_comparison(pull)
+    changes = changed_files(pull["number"])
+    current_comparison(pull)
+    if len(changes) != pull.get("changed_files", len(changes)):
+        changes = []
+    return {**plan("pull_request", changes), "comparison": expected}
+
+
+def check_comparison(planned, pull):
+    if planned.get("comparison") != comparison(pull):
+        sys.exit("::error::verification plan belongs to a different PR comparison")
+    return current_comparison(pull)
 
 
 def output(name, value):
@@ -396,25 +437,36 @@ def summary(text):
 
 
 def main(command):
-    event = json.load(open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8"))
+    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
+        event = json.load(stream)
     pull = event.get("pull_request")
     if command == "plan":
-        labels = [label["name"] for label in pull["labels"]] if pull else []
-        changes = changed_files(pull["number"]) if pull else []
-        planned = plan(os.environ["GITHUB_EVENT_NAME"], labels, changes)
+        event_name = os.environ["GITHUB_EVENT_NAME"]
+        planned = pull_plan(pull) if event_name == "pull_request" else plan(event_name, [])
+        head = pull["head"]["sha"] if pull else os.environ["GITHUB_SHA"]
+        selected = [job for job, enabled in planned["run"].items() if enabled]
+        planned["reasons"] = [reason[:500] for reason in planned["reasons"][:20]]
         output("plan", json.dumps(planned, separators=(",", ":")))
         output("run", json.dumps(planned["run"], separators=(",", ":")))
-        output("steps", json.dumps(planned["steps"], separators=(",", ":")))
         output("browser", json.dumps(planned["browser"], separators=(",", ":")))
         summary(f"### {planned['profile'].upper()} verification, {planned['risk']} risk\n\n"
+                f"Head: `{head}`\n\nJobs: {', '.join((*ALWAYS, *selected))}\n\n"
                 f"Surfaces: {', '.join(planned['surfaces']) or 'none'}\n\n"
                 + "\n".join(f"- {reason}" for reason in planned["reasons"][:20]))
         print(json.dumps(planned, indent=2))
     elif command == "gate":
-        planned = json.loads(os.environ["PLAN"])
+        try:
+            planned = json.loads(os.environ.get("PLAN", ""))
+        except ValueError:
+            planned = None
+        if not valid_plan(planned):
+            summary("### Merge verification failed — missing or invalid verification plan")
+            sys.exit("::error::missing or invalid verification plan")
         results = {job: need["result"] for job, need in json.loads(os.environ["NEEDS"]).items()}
+        if results.get("plan") != "success":
+            sys.exit("::error::verification plan job failed")
         head = pull["head"]["sha"] if pull else None
-        current = github(f"pulls/{pull['number']}")["head"]["sha"] if pull else None
+        current = check_comparison(planned, pull)["head"] if pull else None
         merge = None
         if pull:
             parents = subprocess.run(["git", "rev-list", "--parents", "-n", "1", "HEAD"], check=True,

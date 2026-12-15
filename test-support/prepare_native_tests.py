@@ -19,6 +19,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 
 
 VALUE_FLAGS_FOR_METADATA = ("--manifest-path",)
@@ -295,11 +296,28 @@ def _relay_diagnostic(row: dict) -> None:
         sys.stderr.flush()
 
 
-def run_cargo_json(cmd: list[str], cwd: Path) -> list[dict]:
+def write_receipt(records: list[dict]) -> None:
+    """Bind raw Cargo evidence to the exact executable before handing it off."""
+    path = Path(os.environ["RUSTX_PREPARED_JSON_OUT"])
+    with path.open("w", encoding="utf-8") as stream:
+        for row in records:
+            if (row.get("reason") == "compiler-artifact" and row.get("executable")
+                    and row["profile"]["test"]):
+                row = {**row, "rustx_sha256": sha256_file(Path(row["executable"]))}
+            print(json.dumps(row), file=stream)
+
+
+def run_cargo_json(cmd: list[str], cwd: Path, *, running_tests: bool = False) -> list[dict]:
     """Execute Cargo with ``--message-format=json``, relaying diagnostics cleanly."""
+    start = time.monotonic()
     proc = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=None, text=True, check=False)
+    print(f"{time.monotonic() - start:.2f}s {' '.join(cmd)}")
     records: list[dict] = []
     for line_no, raw in enumerate(proc.stdout.splitlines(), start=1):
+        # Cargo switches from JSON to ordinary libtest output after build-finished.
+        if running_tests and records and records[-1].get("reason") == "build-finished":
+            print(raw)
+            continue
         stripped = raw.strip()
         if not stripped:
             continue
@@ -567,11 +585,8 @@ def prepare(argv: list[str], cwd: Path | None = None) -> tuple[dict[str, Path], 
     has_lib = any(kind == ("lib",) or "rlib" in kind for kind, _ in all_targets)
 
     test_records = run_cargo_json(test_cmd, work_dir)
-    json_out = os.environ.get("RUSTX_PREPARED_JSON_OUT")
-    if json_out:
-        Path(json_out).write_text(
-            "".join(json.dumps(row) + "\n" for row in test_records)
-        )
+    if os.environ.get("RUSTX_PREPARED_JSON_OUT"):
+        write_receipt(test_records)
     libraries, binaries, harnesses = collect_package_artifacts(
         test_records, pkg_id, manifest_path, all_targets
     )
