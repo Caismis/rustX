@@ -7332,12 +7332,12 @@ mod tests {
         .unwrap();
         assert_eq!(page.text, "line-A\nline-B\n");
         let path = std::path::Path::new(&output_path);
-        let published = execution
+        let denied = execution
             .scope
             .read_page(path, 1, None, false, &cancellation)
             .await
-            .expect("settled log remains a readable Client file");
-        assert_eq!(published.text, page.text);
+            .expect_err("private logs require the session receipt");
+        assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
         if private.is_some() {
             assert!(
                 !path.exists(),

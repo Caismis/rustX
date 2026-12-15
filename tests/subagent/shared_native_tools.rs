@@ -65,14 +65,7 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
                     .expect("Chat tool content is plain text"),
             )
             .expect("the creation result retains its exact business JSON");
-            assert_eq!(receipt.as_object().unwrap().len(), 6);
-            assert_eq!(receipt["agent"], "explore");
-            assert_eq!(receipt["status"], "running");
-            assert_eq!(receipt["description"], "Exercise native file tools");
-            assert_eq!(receipt["background_job_ids"], json!([]));
-            for identity in ["agent_id", "activation_id"] {
-                assert!(receipt[identity].as_str().is_some_and(|id| !id.is_empty()));
-            }
+            assert_eq!(receipt, json!({"agent_id":"explore_1", "status":"running"}));
             match results.as_slice() {
                 [_] => tool_reply("read", &json!({"path":"root.txt"})),
                 [_, root] => {

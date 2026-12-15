@@ -850,7 +850,7 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
     assert_eq!(status.activation_id, subagent.activation_id);
     assert_eq!(status.agent_id, subagent.agent_id);
 
-    // The tool result of the `subagent` call carries the accepted identity.
+    // The model receives the task name. The native status above retains both IDs.
     let tool_message = snapshot
         .messages
         .iter()
@@ -859,11 +859,11 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
             _ => None,
         })
         .expect("the subagent tool result is committed");
-    let tool_text = serde_json::to_string(&tool_message).expect("tool message json");
-    assert!(
-        tool_text.contains(subagent.activation_id.as_str()),
-        "the accepted tool result carries the subagent identity: {tool_text}"
-    );
+    let tool_result = serde_json::to_value(&tool_message.result).unwrap();
+    assert_eq!(tool_result["content"][0]["value"]["agent_id"], "explore_1");
+    let text = tool_result.to_string();
+    assert!(!text.contains(subagent.activation_id.as_str()));
+    assert!(!text.contains(subagent.agent_id.as_str()));
 
     // The child really called the provider: its request carried the task and
     // the child's own requests never saw the parent's tool definitions. The

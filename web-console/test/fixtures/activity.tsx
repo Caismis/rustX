@@ -107,7 +107,7 @@ function ImageTrace() {
 }
 declare global { interface Window { activityFixture: { jobs(count: number): Promise<void>; settle(id: string): Promise<void>; output(id: string, text: string, truncated?: boolean): void } } }
 window.activityFixture = {
-  async jobs(count) { s.jobs = Array.from({ length: count }, (_, i): RuntimeClientJob => ({ handle: '1000', job_id: `job-${i}`, tool_id: 'tool-bash', tool_name: `Task ${i + 1}`, state: 'running', bash: { command: `printf 'task ${i + 1}'`, description: `Background task ${i + 1}` } })); await server.update('A', structuredClone(s)); },
+  async jobs(count) { s.jobs = Array.from({ length: count }, (_, i): RuntimeClientJob => ({ handle: String(1000 + i), job_id: `job-${i}`, tool_id: 'tool-bash', tool_name: `Task ${i + 1}`, state: 'running', bash: { command: `printf 'task ${i + 1}'`, description: `Background task ${i + 1}` } })); await server.update('A', structuredClone(s)); },
   async settle(id) { s.jobs = s.jobs!.map(job => job.job_id === id ? { ...job, state: 'succeeded', result: { status: { type: 'success' }, duration_ms: '2500', content: [{ type: 'text', text: `Final output ${job.job_id}` }] } } : job); await server.update('A', structuredClone(s)); },
   output(id, text, truncated = false) { liveOutputs.set(id, { text, truncated }); },
 };
