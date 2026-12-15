@@ -338,7 +338,10 @@ cancellation assertions remain in force.
 ## Verification profiles
 
 CI selects a mergeable profile on open, reopen and each new PR head.
-A new head cancels the preceding PR run. Labels, authors and draft status
+A new head or change of base branch supersedes the preceding PR run.
+Title and description edits produce no merge verdict. The planner checks
+the head SHA, base SHA and base branch before and after listing files.
+The gate requires the same comparison to remain current. Labels, authors and draft status
 have no effect.
 
 - **FAST** runs the relevant suites for allowlisted low-risk PRs.

@@ -390,6 +390,34 @@ def changed_files(number):
         page += 1
 
 
+def comparison(pull):
+    return {"head": pull["head"]["sha"], "base": pull["base"]["sha"], "ref": pull["base"]["ref"]}
+
+
+def current_comparison(pull):
+    current = comparison(github(f"pulls/{pull['number']}"))
+    if current != comparison(pull):
+        sys.exit(f"::error::superseded PR comparison: expected {comparison(pull)}, found {current}")
+    return current
+
+
+def pull_plan(pull):
+    # The files endpoint follows the live PR. Check both sides of pagination
+    # so a retarget or push cannot silently change the comparison we classify.
+    expected = current_comparison(pull)
+    changes = changed_files(pull["number"])
+    current_comparison(pull)
+    if len(changes) != pull.get("changed_files", len(changes)):
+        changes = []
+    return {**plan("pull_request", changes), "comparison": expected}
+
+
+def check_comparison(planned, pull):
+    if planned.get("comparison") != comparison(pull):
+        sys.exit("::error::verification plan belongs to a different PR comparison")
+    return current_comparison(pull)
+
+
 def output(name, value):
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
         stream.write(f"{name}={value}\n")
@@ -406,10 +434,8 @@ def main(command):
         event = json.load(stream)
     pull = event.get("pull_request")
     if command == "plan":
-        changes = changed_files(pull["number"]) if pull else []
-        if pull and len(changes) != pull.get("changed_files", len(changes)):
-            changes = []
-        planned = plan(os.environ["GITHUB_EVENT_NAME"], changes)
+        event_name = os.environ["GITHUB_EVENT_NAME"]
+        planned = pull_plan(pull) if event_name == "pull_request" else plan(event_name, [])
         head = pull["head"]["sha"] if pull else os.environ["GITHUB_SHA"]
         selected = [job for job, enabled in planned["run"].items() if enabled]
         planned["reasons"] = [reason[:500] for reason in planned["reasons"][:20]]
@@ -433,7 +459,7 @@ def main(command):
         if results.get("plan") != "success":
             sys.exit("::error::verification plan job failed")
         head = pull["head"]["sha"] if pull else None
-        current = github(f"pulls/{pull['number']}")["head"]["sha"] if pull else None
+        current = check_comparison(planned, pull)["head"] if pull else None
         merge = None
         if pull:
             parents = subprocess.run(["git", "rev-list", "--parents", "-n", "1", "HEAD"], check=True,

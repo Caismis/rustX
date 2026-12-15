@@ -1,4 +1,3 @@
-import json
 import os
 import pathlib
 import re
@@ -239,19 +238,33 @@ class ChangeStatus(unittest.TestCase):
 
 class Planning(unittest.TestCase):
     def test_event_ignores_labels_author_and_draft_and_checks_count(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            event = pathlib.Path(tmp) / "event"
-            output = pathlib.Path(tmp) / "output"
-            with patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request", GITHUB_EVENT_PATH=str(event),
-                            GITHUB_OUTPUT=str(output)), patch.object(v, "github", return_value=[
-                                {"filename": "README.md", "status": "modified"}]), patch("builtins.print"):
-                for count, expected in ((1, "fast"), (2, "full")):
-                    event.write_text(json.dumps({"pull_request": {"number": 1, "head": {"sha": "abc"},
-                        "labels": [{"name": "full-verification"}], "draft": True, "changed_files": count}}))
-                    output.write_text("")
-                    v.main("plan")
-                    plan = json.loads(output.read_text().splitlines()[0].split("=", 1)[1])
-                    self.assertEqual(plan["profile"], expected)
+        pull = {"number": 1, "head": {"sha": "abc"}, "base": {"sha": "def", "ref": "main"},
+                "user": {"login": "bot"}, "labels": [{"name": "full-verification"}], "draft": True}
+        files = [{"filename": "README.md", "status": "modified"}]
+        for count, expected in ((1, "fast"), (2, "full")):
+            with patch.object(v, "github", side_effect=[pull, files, pull]):
+                planned = v.pull_plan(dict(pull, changed_files=count))
+                self.assertEqual(planned["profile"], expected)
+                self.assertEqual(planned["comparison"], v.comparison(pull))
+
+    def test_same_head_retarget_with_equal_counts_invalidates_plan_and_gate(self):
+        pull = {"number": 1, "head": {"sha": "abc"}, "base": {"sha": "def", "ref": "main"},
+                "changed_files": 1}
+        target = dict(pull, base={"sha": "123", "ref": "release"})
+        docs = [{"filename": "README.md", "status": "modified"}]
+        rust = [{"filename": "src/lib.rs", "status": "modified"}]
+        with patch.object(v, "github", side_effect=[pull, docs, pull]):
+            planned = v.pull_plan(pull)
+        self.assertEqual(planned["profile"], "fast")
+        for responses in ([target], [pull, rust, target]):
+            with patch.object(v, "github", side_effect=responses), self.assertRaisesRegex(SystemExit, "superseded"):
+                v.pull_plan(pull)
+        with patch.object(v, "github", return_value=target), self.assertRaisesRegex(SystemExit, "superseded"):
+            v.check_comparison(planned, pull)
+        with self.assertRaisesRegex(SystemExit, "different PR comparison"):
+            v.check_comparison(planned, target)
+        with patch.object(v, "github", side_effect=[target, rust, target]):
+            self.assertEqual(v.pull_plan(target)["profile"], "full")
 
     def test_main_schedule_and_dispatch_run_full(self):
         for event in ("push", "schedule", "workflow_dispatch"):
@@ -508,7 +521,10 @@ class Workflow(unittest.TestCase):
     def test_rust_profiles_match_the_lane_check_declarations(self):
         jobs = self.jobs()
         self.assertNotIn("rust-fast", jobs)
-        self.assertIn("types: [opened, synchronize, reopened]", WORKFLOW.read_text())
+        self.assertIn("types: [opened, synchronize, reopened, edited]", WORKFLOW.read_text())
+        self.assertIn("github.event.changes.base", jobs["plan"])
+        self.assertIn("github.event.changes.base", jobs["verification"])
+        self.assertIn("'Merge verification' || 'Metadata edit'", jobs["verification"])
         self.assertIn("VERIFICATION_PROFILE: fast\n", jobs["rust-platform-core"])
         for job in ("rust-contracts", "rust-boundaries", "rust-platform-boundaries"):
             self.assertIn("VERIFICATION_PROFILE: full", jobs[job])

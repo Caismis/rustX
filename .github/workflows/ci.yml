@@ -12,7 +12,7 @@ name: CI
 # the verified head is still the pull request's head.
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, edited]
   push:
     branches:
       - main
@@ -35,16 +35,19 @@ permissions:
 env:
   NODE_VERSION: "24.22.0"
 
+# Only base edits change the comparison. Title/body edits get a separate
+# group and no merge verdict so they cannot cancel or satisfy verification.
 # A newer run for the same pull request supersedes its
 # unfinished predecessor. main, scheduled and dispatched runs each form their
 # own group and are never cancelled; another pull request never shares one.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base) && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
     name: Verification plan
+    if: &verify-event github.event.action != 'edited' || github.event.changes.base
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -106,6 +109,7 @@ jobs:
 
   notifications:
     name: Notification metadata and signing
+    if: *verify-event
     runs-on: ubuntu-26.04
     timeout-minutes: 2
     steps:
@@ -522,7 +526,7 @@ jobs:
   rust-contracts-report:
     name: Deterministic contracts coverage
     needs: [plan, rust-contracts, rust-contracts-shard]
-    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.run)['rust-contracts-report'] }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.run)['rust-contracts-report'] }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -705,7 +709,7 @@ jobs:
   rust-boundaries-report:
     name: Boundary suites coverage
     needs: [plan, rust-boundaries, rust-boundaries-shard]
-    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.run)['rust-boundaries-report'] }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.run)['rust-boundaries-report'] }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -1566,7 +1570,7 @@ jobs:
   browser-report:
     name: Browser acceptance coverage
     needs: [plan, browser-prepare, browser-shard]
-    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.run)['browser-report'] }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.run)['browser-report'] }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -1635,7 +1639,7 @@ jobs:
   # The merge verdict: require this check ("Merge verification") in branch
   # protection. It runs after everything, whatever happened, and fails closed.
   verification:
-    name: Merge verification
+    name: ${{ (github.event.action != 'edited' || github.event.changes.base) && 'Merge verification' || 'Metadata edit' }}
     needs:
       - plan
       - notifications
@@ -1658,7 +1662,7 @@ jobs:
       - native-step
       - browser-shard
       - browser-report
-    if: always()
+    if: always() && (github.event.action != 'edited' || github.event.changes.base)
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
