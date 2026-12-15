@@ -148,3 +148,36 @@ it('keeps resident values during same-source refresh and rejects a late response
   expect(screen.queryByText('LATE OLD PROVIDER')).toBeNull();
   expect(screen.getByText('replacement-provider')).toBeTruthy();
 });
+
+it('resets Load more Calls and restarts physical request reads when reader is replaced at the same scope and cut', async () => {
+  const first = call('A', '10');
+  const second = call('B', '20');
+  const initial = calls([first], '2', '10');
+  const pendingMore = deferred<CheckpointPage>();
+  const firstReader = reader('same-scope', vi.fn(async (_cut, target) => {
+    if (target === domain) return pendingMore.promise;
+    return requestPage(cut, first, 'first-provider');
+  }));
+  const view = render(<CompactionInspection initial={initial} cut={cut} reader={firstReader}/>);
+  expect(await screen.findByText('first-provider')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Load more Calls' }));
+  expect(screen.getByRole('button', { name: 'Reading native evidence…' }).hasAttribute('disabled')).toBe(true);
+
+  const replacementReader = reader('same-scope', vi.fn(async (_cut, target) => {
+    if (target === domain) {
+      return page(cut, domain, [{ id: second.call_id, offset: second.started_sequence, value: second }], '2');
+    }
+    return requestPage(cut, first, 'rebound-provider');
+  }));
+  view.rerender(<CompactionInspection initial={initial} cut={cut} reader={replacementReader}/>);
+
+  expect(await screen.findByText('rebound-provider')).toBeTruthy();
+  const loadMore = screen.getByRole('button', { name: 'Load more Calls' });
+  expect(loadMore.hasAttribute('disabled')).toBe(false);
+
+  fireEvent.click(loadMore);
+  await waitFor(() => expect(screen.getByLabelText('Select Summary Call').querySelectorAll('option')).toHaveLength(2));
+  await act(async () => pendingMore.resolve(page(cut, domain, [{ id: second.call_id, offset: second.started_sequence, value: second }], '2')));
+  expect(screen.getByLabelText('Select Summary Call').querySelectorAll('option')).toHaveLength(2);
+});

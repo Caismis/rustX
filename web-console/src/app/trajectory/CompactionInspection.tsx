@@ -4,7 +4,7 @@ import type { CheckpointReadCut, TraceInspectionCompactionCall, TraceInspectionC
 import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
 import { compactionCallsPage, compactionPageOffset, compactionRequestsPage, type CompactionPhysicalRequest } from '../../client/compaction-inspection';
 import { runWithCutRecovery } from '../../client/trace-content';
-import { traceReaderScope, type TraceFieldReader } from '../../client/trace';
+import { traceReaderIdentity, traceReaderScope, type TraceFieldReader } from '../../client/trace';
 import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
 import { useTranslation } from '../../locale/react';
 import { Button } from '@/components/ui/button';
@@ -20,7 +20,7 @@ export function CompactionInspection({ initial, checkpoint, cut, reader, accepte
   onRetryDetail?: () => void;
 }) {
   const tx = useTranslation();
-  const identity = JSON.stringify([traceReaderScope(reader), checkpointReadCutKey(cut), initial]);
+  const identity = JSON.stringify([traceReaderIdentity(reader), checkpointReadCutKey(cut), initial]);
   const owner = JSON.stringify([traceReaderScope(reader), cut.conversation_id, cut.activation_id, initial.domain]);
   const [selection, select] = useState<{ owner: string; call: TraceInspectionCompactionCall }>();
   const [more, setMore] = useState<CallView>();
@@ -85,9 +85,12 @@ export function CompactionInspection({ initial, checkpoint, cut, reader, accepte
       );
       if (current()) setMore({ identity, items: [...collection.items, ...next.items], next: next.next_offset });
     } catch (error) {
-      if (current() && !isReplacedScopeError(error)) {
-        setMore({ ...collection, busy: false, error: rawTraceErrorDetail(error), errorKind: classifyTraceError(error) });
+      if (!current()) return;
+      if (isReplacedScopeError(error)) {
+        setMore({ ...collection, busy: false });
+        return;
       }
+      setMore({ ...collection, busy: false, error: rawTraceErrorDetail(error), errorKind: classifyTraceError(error) });
     }
   };
 
@@ -183,21 +186,24 @@ function PhysicalRequests({ call, cut, reader, owner, onRetryDetail }: {
         next: requests.next,
       });
     }).catch(error => {
-      if (current() && !isReplacedScopeError(error)) {
-        publish({
-          identity,
-          owner: requestOwner,
-          items: priorItems,
-          failure: {
-            message: rawTraceErrorDetail(error) ?? '',
-            kind: classifyTraceError(error),
-            offset: activePage.offset,
-            append: activePage.append,
-          },
-        });
+      if (!current()) return;
+      if (isReplacedScopeError(error)) {
+        publish({ identity, owner: requestOwner, items: priorItems });
+        return;
       }
+      publish({
+        identity,
+        owner: requestOwner,
+        items: priorItems,
+        failure: {
+          message: rawTraceErrorDetail(error) ?? '',
+          kind: classifyTraceError(error),
+          offset: activePage.offset,
+          append: activePage.append,
+        },
+      });
     });
-  }, [requestOwner], true, `${identity}:${traceReaderScope(reader)}:${activePage.offset}:${activePage.append}:${activePage.seq}`);
+  }, [requestOwner], true, `${identity}:${traceReaderIdentity(reader)}:${activePage.offset}:${activePage.append}:${activePage.seq}`);
 
   const shown = state?.owner === requestOwner ? state : undefined;
   const busy = shown?.identity !== identity || shown.busy;
