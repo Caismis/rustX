@@ -100,7 +100,9 @@ test('native interrupt and wait capture one activation; the same Agent resumes w
     await call.click();
     await expect(call).toHaveAttribute('aria-selected', 'true');
     await inspector.getByRole('tab', { name: 'Result', exact: true }).click();
-    await expect(inspector.getByRole('tabpanel')).toContainText(agentId!);
+    const result = inspector.getByRole('tabpanel');
+    await expect(result).toContainText('reviewer_1');
+    await expect(result).not.toContainText(agentId!);
     await page.screenshot({ path: '/tmp/rustx-agent-native-trajectory.png' });
     expect(errors).toEqual([]);
     passed = true;
