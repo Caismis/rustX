@@ -330,8 +330,8 @@ server.handlers.set('session/workflowTraceNode', request => {
   return { type: 'workflow_trace_node' as const, node };
 });
 
-server.handlers.set('conversation/checkpointValueRead', request => {
-  if (request.method !== 'conversation/checkpointValueRead') throw Error('Unexpected value method');
+server.handlers.set('session/traceValueRead', request => {
+  if (request.method !== 'session/traceValueRead') throw Error('Unexpected value method');
   const { domain, item_offset, path, cut: readCut } = request.params;
   valueReads.push(domain);
   const json = JSON.stringify({ domain, result: 'lazy-output-e2e' });
@@ -351,7 +351,7 @@ server.handlers.set('conversation/checkpointValueRead', request => {
   return { type: 'checkpoint_value_chunk' as const, chunk };
 });
 
-server.handlers.set('conversation/contentRead', request => {
+server.handlers.set('session/traceContentRead', request => {
   const { content_ref } = request.params as { content_ref: ContentRef };
   const chunk: ContentChunk = {
     content_ref,
