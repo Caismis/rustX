@@ -1138,7 +1138,9 @@ fn dispatch_session(
             {
                 let selection = operations
                     .with_bash_file(&key, &conversation, |file| {
-                        file.read(|root, name| search::search(root, name, None, &spec))
+                        file.read(|root, name| {
+                            search::search(root, name, search::Source::Managed(None), &spec)
+                        })
                     })
                     .flatten()
                     .unwrap_or(Err(ReadError::NotFound));
@@ -1221,7 +1223,12 @@ fn dispatch_session(
                     .lock()
                     .expect("managed output")
                     .with_published(&locator, &conversation, |root, path| {
-                        search::search(root, path, Some(locator.file_name()), &spec)
+                        search::search(
+                            root,
+                            path,
+                            search::Source::Managed(Some(locator.file_name())),
+                            &spec,
+                        )
                     })
                     .unwrap_or_else(|error| Err(read_error(&error)));
                 search::reply(selection, &spec, saves, arbitration)
@@ -1388,7 +1395,15 @@ fn dispatch_session(
             spec,
         } => with_file_target(root, &relative_root, |root, path| {
             search::reply(
-                search::search(root, path, None, &spec),
+                search::search(
+                    root,
+                    path,
+                    search::Source::Ordinary {
+                        target: &workspace.join(&relative_root),
+                        temporary: std::env::temp_dir().canonicalize().ok().as_deref(),
+                    },
+                    &spec,
+                ),
                 &spec,
                 saves,
                 arbitration,

@@ -725,11 +725,15 @@ pub(super) fn reserved_log_target(
     if path.extension().is_none_or(|ext| ext != "output") {
         return false;
     }
-    let target = workspace.join(path);
-    rustx_execution_protocol::output_name::is_log_path(&target)
-        && std::env::temp_dir().canonicalize().map_or(true, |root| {
-            target.parent().and_then(Path::parent) == Some(root.as_path())
-        })
+    private_log(
+        &workspace.join(path),
+        std::env::temp_dir().canonicalize().ok().as_deref(),
+    )
+}
+
+pub(super) fn private_log(target: &Path, temporary: Option<&Path>) -> bool {
+    rustx_execution_protocol::output_name::is_log_path(target)
+        && temporary.is_none_or(|root| target.parent().and_then(Path::parent) == Some(root))
 }
 
 #[cfg(test)]
