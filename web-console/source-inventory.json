@@ -2425,10 +2425,10 @@
         "../../../locale/react",
         "../../../presentation/settings/SettingsPageShell",
         "../../../presentation/settings/settingsContentCss",
-        "../../resources/shared/AvailabilityDetail",
         "../../resources/shared/inventory",
         "../SettingsFeedback",
-        "../machines/navigation"
+        "../machines/navigation",
+        "@/components/ui/button"
       ],
       "excluded_dependencies": [
         "Cordis and dynamic plugin runtime",
