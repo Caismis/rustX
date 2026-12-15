@@ -23,6 +23,23 @@ impl SharedWatcher {
         >::new()));
         let handlers = registry.clone();
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            match &event {
+                Ok(event)
+                    if !event.need_rescan()
+                        && !matches!(
+                            event.kind,
+                            notify::EventKind::Create(_)
+                                | notify::EventKind::Modify(_)
+                                | notify::EventKind::Remove(_)
+                        ) =>
+                {
+                    return;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "native file watcher error");
+                }
+                Ok(_) => {}
+            }
             let handlers = handlers.lock().expect("shared watch registry");
             let mut matched = std::collections::HashSet::new();
             if let Ok(event) = &event {

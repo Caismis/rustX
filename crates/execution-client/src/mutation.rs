@@ -41,11 +41,14 @@ pub(crate) struct Arbitration {
     /// keep physical settlement separate from a nonblocking disconnect.
     grants: Mutex<GrantState>,
     grant_idle: std::sync::Condvar,
-    /// Wakes the control worker when a crossing is queued or the worker
-    /// should stop.
     wake: std::sync::Condvar,
-    /// The worker stop flag — set once on teardown, polled per turn.
-    stopped: Mutex<bool>,
+    worker: Mutex<WorkerSignal>,
+}
+
+#[derive(Default)]
+struct WorkerSignal {
+    stopped: bool,
+    woken: bool,
 }
 
 #[derive(Default)]
@@ -108,7 +111,7 @@ impl Arbitration {
             grants: Mutex::new(GrantState::default()),
             grant_idle: std::sync::Condvar::new(),
             wake: std::sync::Condvar::new(),
-            stopped: Mutex::new(false),
+            worker: Mutex::new(WorkerSignal::default()),
         }
     }
 
@@ -187,7 +190,7 @@ impl Arbitration {
                 *state = TicketState::Crossed;
                 drop(state);
                 drop(grant);
-                self.wake.notify_one();
+                self.wake_worker();
                 PublishGate::Crossed
             }
             Err(source) => PublishGate::Failed(source),
@@ -281,7 +284,7 @@ impl Arbitration {
 
     /// Whether the control worker was asked to stop.
     pub(crate) fn worker_stopped(&self) -> bool {
-        *self.stopped.lock().expect("worker stop")
+        self.worker.lock().expect("worker stop").stopped
     }
 
     /// Removes a terminal ticket cell — after `WriteAborted`,
@@ -293,21 +296,27 @@ impl Arbitration {
             .remove(&ticket.get());
     }
 
-    /// The worker's stop request: idempotent, wakes the wait.
-    pub(crate) fn stop_worker(&self) {
-        *self.stopped.lock().expect("worker stop") = true;
-        self.wake.notify_one();
+    pub(crate) fn wake_worker(&self) {
+        let mut worker = self.worker.lock().expect("worker stop");
+        worker.woken = true;
+        self.wake.notify_all();
     }
 
-    /// Bounded wait for a worker wake — a queued `Committed`, the stop
-    /// flag, or the poll deadline.
+    /// The worker's stop request: idempotent, wakes the wait.
+    pub(crate) fn stop_worker(&self) {
+        let mut worker = self.worker.lock().expect("worker stop");
+        worker.stopped = true;
+        self.wake.notify_all();
+    }
+
     pub(crate) fn wait_worker(&self, timeout: std::time::Duration) -> bool {
-        let stopped = self.stopped.lock().expect("worker stop");
-        let (stopped, _) = self
+        let worker = self.worker.lock().expect("worker stop");
+        let (mut worker, _) = self
             .wake
-            .wait_timeout_while(stopped, timeout, |stopped| !*stopped)
+            .wait_timeout_while(worker, timeout, |worker| !worker.stopped && !worker.woken)
             .expect("worker stop");
-        *stopped
+        worker.woken = false;
+        worker.stopped
     }
 }
 

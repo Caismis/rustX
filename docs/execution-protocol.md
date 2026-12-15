@@ -7,7 +7,7 @@ recovery, Client-owned storage and stdio MCP, and streamed Hosted reception.
 See [the installation guide](installation.md) for
 package contents and startup commands.
 
-## Machine admission in v17
+## Machine admission in v18
 
 The paired Client authenticates as an execution environment. Its data Hello
 reports the Client instance, environment, generation, capabilities, startup
@@ -31,8 +31,9 @@ execution generation. Unknown and closed contexts are rejected. Scoped
 requests carry the context ID. The context owns processes, stdin and output, mutation tickets, watches,
 and MCP and Python state.
 The same pair can host multiple contexts. Closing a context cancels and settles
-its resources. The control lane continues to carry process and mutation
-cancellation independently of data delivery.
+its resources. The control lane continues to carry process, mutation, and
+configuration-watch cancellation alongside configuration-watch wakeups
+independently of data delivery.
 
 `ListDirectory` and `CreateDirectory` take absolute paths in the authenticated
 Client's filesystem and require only the machine pair. Listings contain up to
@@ -286,16 +287,21 @@ Control}`.
 The control lane is an independently authenticated physical channel —
 not tunneled over the data wire, and never a second dispatch owner. The
 Client paces a continuous turn loop: each `ControlPoll{sequence,
-receipt, health}` carries a fresh nonce and acknowledges the previously
-delivered request; the Server's `ControlTurn{sequence, health,
-request}` must echo both before its request counts. Idle polls pace by
-a bounded period under per-frame deadlines — no busy-spin, and a
-delivered command's receipt arrives on the very next poll.
+receipt, health, ready_watches}` carries a fresh nonce, acknowledges the
+previously delivered request, and optionally reports up to
+`MAX_READY_CONFIG_WATCHES` (256) contexts with pending configuration-watch
+events (`ready_watches` is omitted on the wire when empty); the Server's
+`ControlTurn{sequence, health, request}` must echo both before its request
+counts. Idle polls pace by a bounded period under per-frame deadlines without
+busy-spinning. A configuration-watch event wakes the control worker immediately,
+and a delivered command's receipt arrives on the very next poll.
 
-- `ControlRequest::{Health{nonce}, CancelMutation{context, ticket}, Revoke}` map
-  to exact `ControlReply` receipts — `Healthy{nonce}`,
-  `MutationCancelled{ticket, disposition}`, `Revoked` — each verified
-  for the exact echo by the `ControlHandle` caller.
+- `ControlRequest::{Health{nonce}, CancelMutation{context, ticket},
+  StopWatch{context, id}, CancelConfigWatch{context}, Revoke}` map to exact
+  `ControlReply` receipts (`Healthy{nonce}`,
+  `MutationCancelled{ticket, disposition}`, `WatchStopped{id, disposition}`,
+  `ConfigWatchCancelled{context}`, `Revoked`), each verified for the exact
+  echo by the `ControlHandle` caller.
 - `CancelDisposition::{CancelledBeforeCommit, AlreadyCrossed, Unknown}`
   is the Client's own arbitration: `CancelledBeforeCommit` proves the
   publish never crossed; `AlreadyCrossed` that it had; `Unknown` that
@@ -303,10 +309,11 @@ delivered command's receipt arrives on the very next poll.
   never retried.
 - The command budget is four queued plus in-flight commands. Health
   probes receive `WouldBlock` immediately when full. Cancellation,
-  StopWatch, and Revoke can wait for a slot within the original absolute
-  command deadline. A delivered Revoke uses that same deadline for its
-  physical settlement receipt. A lost lane leaves an admitted Client's
-  settlement unconfirmed unless the binding recorded a valid receipt.
+  StopWatch, CancelConfigWatch, and Revoke can wait for a slot within the
+  original absolute command deadline. A delivered Revoke uses that same
+  deadline for its physical settlement receipt. A lost lane leaves an
+  admitted Client's settlement unconfirmed unless the binding recorded a
+  valid receipt.
 - The `ControlHandle` is cloneable and independent of the data
   connection's dispatch lock: health and cancel progress while a data
   write is physically blocked mid-send (proven on both transports with
@@ -342,10 +349,11 @@ any phase, and `Live` always means a *committed pair* of lanes.
   lane identities. The launch bundle alone cannot reconnect. A revoked
   owner, protocol violation or expired window cannot re-admit work.
 - The Client retains process records, output cursors, stdin receipts and
-  published output across this exchange. Per-lane mutation arbitration and
-  watcher registrations are retired before reattachment; ticket numbers
-  continue monotonically, and automatic Workspace watches register and
-  rescan on the recovered lane. Old-lane watch hints cannot publish. An
+  published output across this exchange. Per-lane mutation arbitration,
+  descriptor watcher registrations, and configuration-watch subscriptions are
+  retired before reattachment; ticket numbers continue monotonically, and
+  automatic Workspace configuration watches re-sync and rescan on the
+  recovered lane. Old-lane watch hints cannot publish. An
   idempotent release can address an already admitted context on the recovered
   pair. The Client verifies the original context and directory identity before
   accepting cleanup.
@@ -1062,25 +1070,54 @@ Partial changes or a failed post-publication check answer
 `TreeOutcomeUnknown`. A lost or invalid receipt after admission also
 returns `OutcomeUnknown` to the App Server caller and retires the pair.
 
-### Session-bound file observers
+### Session-bound file observers (UI `fs/watch`)
 
-With `FileWatches`, `Watch::Register` retains a file or directory descriptor
-under the authenticated Session's confined Workspace. Registration has a
-Server-created incarnation and checks the native source identity before
-and after attaching. `Watch::Poll` returns a coalesced, source-relative
-delta of at most 16 paths and 16 KiB of escaped path bytes. Each Client
-binding holds at most 32 observers. An unavailable or changed identity
-starts retirement. A poll that has yet to obtain native cleanup proof
-returns `Retiring` for the exact watch identity. The Client retains its
-slot while native cleanup is pending. A bound configuration observer
-resyncs on the first retirement notice and periodically while coverage
-remains incomplete. The final retired resync hint confirms slot release.
+With `FileWatches`, `WatchRequest::Register` retains a file or directory
+descriptor under the authenticated Session's confined Workspace for UI
+`fs/watch` subscriptions. Registration has a Server-created incarnation and
+checks the native source identity before and after attaching.
+`WatchRequest::Poll` returns a coalesced, source-relative delta of at most
+`MAX_WATCH_HINT_PATHS` (16) paths and `MAX_WATCH_HINT_BYTES` (16 KiB) of
+escaped path bytes. Each Client binding holds at most `MAX_WATCHES` (32)
+descriptor observers. An unavailable or changed identity starts retirement. A
+poll that has yet to obtain native cleanup proof returns `Retiring` for the
+exact watch identity. The Client retains its slot while native cleanup is
+pending, and the final retired resync hint confirms slot release.
 
 `StopWatch` uses the independent control lane. Its exact keyed receipt
 distinguishes physical cleanup from an unknown result. A detached or
 revoked Client stops its native observers before reporting clean exit.
 The App Server retains connection-local notification ownership and fences
 stale hints from a prior incarnation when a UI ID is reused.
+
+### Event-driven configuration watches (v18)
+
+Bound workspace configuration watching uses the separate `ConfigWatch`
+contract rather than descriptor-pinned `WatchRequest` slots. `Machine` owns
+one shared `ConfigWatcher` backed by a single native `notify` watcher. It
+filters non-mutating events before acquiring registry locks, matches events
+against both requested and canonical paths, falls back to the nearest existing
+ancestor for missing roots with component promotion as directories appear, and
+shares native registrations across eligible sessions by reference count keyed
+on `(AuthorizationScope, actual_path)` and effective recursion mode.
+
+- `ConfigWatchRequest::Sync { watches }` idempotently reconciles a Session
+  context's watched `ConfigWatchSpec { path, recursive }` list up to
+  `MAX_CONFIG_WATCH_SPECS` (256) workspace-relative entries. An empty list
+  unsubscribes the context and releases its registrations. The Client replies
+  with `ConfigWatchReply::Synced { complete }` or `ConfigWatchReply::Refused { kind }`.
+- `ConfigWatchRequest::Drain` atomically drains the context's coalesced
+  `ConfigWatchBatch { changed_paths, resync_required }` (at most
+  `MAX_CONFIG_WATCH_PATHS` (64) paths and `MAX_CONFIG_WATCH_BYTES` (16 KiB) of
+  escaped path bytes) and rearms future control-lane wakeups. Overflow or
+  backend rescan sets `resync_required = true`.
+- `ControlPoll.ready_watches` delivers up to `MAX_READY_CONFIG_WATCHES` (256)
+  context IDs per control poll to wake subscribed `SessionRuntimeManager`
+  observers through `ControlHandle` without blocking the control lane.
+- `ControlRequest::CancelConfigWatch { context }` tears down the context's
+  configuration-watch subscription on the control lane and returns
+  `ControlReply::ConfigWatchCancelled { context }`. Disconnect clears all
+  active subscriptions.
 
 ### Authenticated connection is not readiness (frozen)
 
@@ -1122,6 +1159,10 @@ no second set may exist.
 | Grep searcher working buffer | `MAX_SEARCH_BUFFER_BYTES` = 8 MiB |
 | Edit source and result | Streamed in 64 KiB chunks with request-bounded lookbehind |
 | Edit request | Chunked transfer. Commit covers all replacements together |
+| Configuration watch specs per Session sync | `watch::MAX_CONFIG_WATCH_SPECS` = 256 |
+| Configuration watch changed paths per drained batch | `watch::MAX_CONFIG_WATCH_PATHS` = 64 |
+| Configuration watch escaped path bytes per drained batch | `watch::MAX_CONFIG_WATCH_BYTES` = 16 KiB |
+| Ready configuration-watch contexts per `ControlPoll` | `watch::MAX_READY_CONFIG_WATCHES` = 256 |
 
 The encoded-frame bound is enforced on the final serialized bytes —
 envelope, metadata, and escape expansion included — at the read/parse
@@ -1594,10 +1635,13 @@ and body in item order, independent of page boundaries.
   the same physical fence before composing a live runtime. Cold history
   and settings reads continue to use Server-owned records.
   The Server still owns its User sources and the path-keyed Session-creation
-  catalog. Bound Workspace observation uses Client descriptor watches
-  with a separate 128-slot budget. The observed paths come from the
-  configuration layout and Skill discovery. Coalesced hints and coverage
-  loss cause a fresh capture fenced by the endpoint and application ticket.
+  catalog. Bound Workspace observation uses v18 event-driven
+  `ConfigWatchRequest::{Sync, Drain}` (up to `MAX_CONFIG_WATCH_SPECS` = 256
+  specs per Session) with control-lane `ControlPoll.ready_watches` wakeups and
+  `ControlRequest::CancelConfigWatch` teardown. The observed paths come from
+  the configuration layout and Skill discovery. Drained batches and incomplete
+  coverage cause a fresh capture fenced by the endpoint and application ticket,
+  while complete native coverage requires no periodic polling timer.
 - Agent tools resolve the binding through a non-owning
   `SessionExecutionScope`. The physical side performs bounded line,
   search and document work and returns the verified projection. Artifact

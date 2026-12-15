@@ -68,9 +68,12 @@ package's filesystem objects or when the Client's existing instruction digest
 matches. A changed instruction publishes a whole replacement package. Discarding
 a Client releases its staging area and leases and preserves the standing User root.
 
-Workspace fingerprints are hints. A changed sample requests exact resource
-observation. The first sample establishes a baseline, and a failed sample
-preserves it.
+## Bound workspace configuration watching (Issue #673)
+
+- **Events invalidate caches only.** Bound workspace configuration watching follows the Codex Skills watcher contract. Native filesystem events invalidate cached configuration, and the existing configuration loader performs all authoritative reads.
+- **Explicit guarantee boundary.** Replacing the polling configuration watch removes five guarantees that bound configuration watching no longer requires. Configuration watching does not keep retained file descriptors for inode or identity tracking, does not run per-event identity verification, does not perform continuous ancestor validation, does not run periodic recovery scans when native coverage is complete, and does not guarantee full resynchronization on backend queue overflow.
+- **Scoped routing and release.** `ConfigWatcher` routes change batches only to registered subscribers within their `AuthorizationScope`. Cancellation (`ControlRequest::CancelConfigWatch` or an empty `ConfigWatchRequest::Sync`) and connection disconnect release every registration owned by the context.
+- **Separate UI `fs/watch` contract.** UI `fs/watch` keeps its descriptor-pinned `WatchRequest::{Register, Poll}` and `StopWatch` contract with per-connection incarnation retirement, independent of bound configuration watching.
 
 ## Bounded conversation observation (Issue #467, RFC v3)
 

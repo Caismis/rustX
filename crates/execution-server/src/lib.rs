@@ -24,6 +24,11 @@ use rustx_execution_protocol::machine::{
 use rustx_execution_protocol::process::ServerIncarnation;
 #[cfg(test)]
 use rustx_execution_protocol::transport::{read_record, write_record};
+pub use rustx_execution_protocol::watch::{
+    ConfigWatchBatch, ConfigWatchReply, ConfigWatchRequest, ConfigWatchSpec,
+    MAX_CONFIG_WATCH_BYTES, MAX_CONFIG_WATCH_PATHS, MAX_CONFIG_WATCH_SPECS,
+    MAX_READY_CONFIG_WATCHES,
+};
 use rustx_execution_protocol::watch::{
     MAX_WATCH_HINT_BYTES, MAX_WATCH_HINT_PATHS, WatchChange, WatchId, WatchReply, WatchRequest,
 };
@@ -74,7 +79,7 @@ pub use connection::{
     ResourceResolution, SearchResult, SessionUploadCleanup, UnsentMcpExchange, WatchOutcomeUnknown,
     WatchRetiring, WriteOutcomeUnknown,
 };
-pub use control::ControlHandle;
+pub use control::{ConfigWatchWakeGuard, ControlHandle};
 
 use binding::ConnectionOwner;
 use bootstrap::{publish_bootstrap, require_private_child};

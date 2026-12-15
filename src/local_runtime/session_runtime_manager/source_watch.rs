@@ -672,6 +672,7 @@ fn watch_plan(sources: &KnownSources) -> WatchPlan {
     }
     if user.resources.is_dir() {
         resource_watches(&user.resources, watches);
+        extend_user_guidance_watches(&user.resources, watches, &mut plan.linked_inputs);
     } else if let Some(parent) = user.resources.parent().filter(|parent| parent.is_dir()) {
         watches
             .entry(parent.to_path_buf())
@@ -755,6 +756,24 @@ fn watch_plan(sources: &KnownSources) -> WatchPlan {
     }
     watches.retain(|path, _| path.is_dir());
     plan
+}
+
+fn extend_user_guidance_watches(
+    user_resources: &Path,
+    watches: &mut BTreeMap<PathBuf, RecursiveMode>,
+    linked_inputs: &mut Vec<(SourceTarget, PathBuf)>,
+) {
+    let guidance = user_resources.join(crate::runtime::resources::PROJECT_CONTEXT_FILENAME);
+    if std::fs::symlink_metadata(&guidance).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        for entry in resolution(user_resources, &guidance) {
+            if let Some(parent) = entry.parent().filter(|parent| parent.is_dir()) {
+                watches
+                    .entry(parent.to_path_buf())
+                    .or_insert(RecursiveMode::NonRecursive);
+            }
+            linked_inputs.push((SourceTarget::User, entry));
+        }
+    }
 }
 
 fn extend_plugin_watches(

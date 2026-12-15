@@ -1,12 +1,15 @@
 //! Session-owned descriptor watchers and bounded change hints.
+pub(crate) mod config;
 mod native;
+
+pub(crate) use config::ConfigWatcher;
 
 use crate::{read_error, relative_entry};
 use rustx_confined_fs::{FileMetadata, PackageDirectory};
 use rustx_execution_protocol::ReadError;
 use rustx_execution_protocol::watch::{
-    MAX_CONFIGURATION_WATCHES, MAX_WATCH_HINT_BYTES, MAX_WATCH_HINT_PATHS, MAX_WATCHES,
-    WatchChange, WatchId, WatchReply, WatchRequest,
+    MAX_WATCH_HINT_BYTES, MAX_WATCH_HINT_PATHS, MAX_WATCHES, WatchChange, WatchId, WatchReply,
+    WatchRequest,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -42,30 +45,10 @@ struct Entry {
 
 struct Finished {
     receipt: mpsc::Sender<()>,
-    #[cfg(all(target_os = "linux", feature = "test-support"))]
-    retirement_gate: Option<(File, PathBuf)>,
 }
 
 impl Drop for Finished {
     fn drop(&mut self) {
-        #[cfg(all(target_os = "linux", feature = "test-support"))]
-        if let Some((descriptor, socket)) = self.retirement_gate.take() {
-            // Linux drops the handler on the polling thread. Only the cleanup receipt may wait.
-            let receipt = self.receipt.clone();
-            std::thread::spawn(move || {
-                use std::io::{Read as _, Write as _};
-                if let Ok(mut gate) = std::os::unix::net::UnixStream::connect(socket) {
-                    let _ = gate.set_read_timeout(Some(Duration::from_secs(10)));
-                    let _ = gate.set_write_timeout(Some(Duration::from_secs(10)));
-                    if gate.write_all(b"retiring").is_ok() {
-                        let _ = gate.read_exact(&mut [0]);
-                    }
-                }
-                drop(descriptor);
-                let _ = receipt.send(());
-            });
-            return;
-        }
         let _ = self.receipt.send(());
     }
 }
@@ -228,35 +211,16 @@ impl Watches {
         let delta = Arc::new(Mutex::new(Pending::default()));
         let pending = delta.clone();
         let (sender, finished) = mpsc::channel();
-        let finished_sender = Finished {
-            receipt: sender,
-            #[cfg(all(target_os = "linux", feature = "test-support"))]
-            retirement_gate: if id.is_configuration()
-                && std::env::var_os("RUSTX_TEST_WATCH_RETIREMENT_PATH").as_deref()
-                    == Some(path.as_os_str())
-                && let Some(socket) = std::env::var_os("RUSTX_TEST_WATCH_RETIREMENT_SOCKET")
-            {
-                Some((file.try_clone()?, PathBuf::from(socket)))
-            } else {
-                None
-            },
-        };
+        let finished_sender = Finished { receipt: sender };
         let mut state = self.active.lock().expect("watch registry");
         if state.closed {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let used = state
-            .entries
-            .keys()
-            .chain(state.stopping.keys())
-            .filter(|key| key.is_configuration() == id.is_configuration())
-            .count();
-        let limit = if id.is_configuration() {
-            MAX_CONFIGURATION_WATCHES
-        } else {
-            MAX_WATCHES
-        };
-        if used >= limit || state.entries.contains_key(&id) || state.stopping.contains_key(&id) {
+        let used = state.entries.len() + state.stopping.len();
+        if used >= MAX_WATCHES
+            || state.entries.contains_key(&id)
+            || state.stopping.contains_key(&id)
+        {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
 
