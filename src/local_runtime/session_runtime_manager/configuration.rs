@@ -984,6 +984,16 @@ impl SessionRuntimeManager {
             let watched = watch.is_some();
             let lane = watch.or_else(|| endpoint.control());
             let mut reads = super::super::configuration::application::BoundSourceReads::default();
+            let membership = self
+                .applications
+                .lock()
+                .membership_clocks(endpoint.workspace());
+            let membership_cut = || {
+                membership
+                    .each_ref()
+                    .map(|clock| clock.load(std::sync::atomic::Ordering::Acquire))
+            };
+            let before = membership_cut();
             let mut capture = if matches!(mode, BoundObservationMode::Membership) {
                 let previous = self
                     .sessions
@@ -1013,9 +1023,14 @@ impl SessionRuntimeManager {
                 self.configuration.test_hooks.reach("bound_watch_captured");
             }
             let mut application = self.applications.lock();
-            if !application.finish_bound_capture(&session, ticket) {
+            if !application.finish_bound_capture(&session, ticket) || before != membership_cut() {
                 continue;
             }
+            self.observe_membership_documents(
+                &mut application,
+                endpoint.workspace(),
+                &reads.documents,
+            );
             if !self.bound_capture_baseline_current(&application, &session, baseline) {
                 continue;
             }

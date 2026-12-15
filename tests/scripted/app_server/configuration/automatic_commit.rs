@@ -4031,3 +4031,66 @@ async fn membership_after_save(fail: bool) {
     }))
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restoring_saved_membership_after_an_external_edit_is_not_a_write_echo() {
+    use crate::local_runtime::configuration::settings::SourceTarget;
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let id = &fixture.sessions[0].id;
+        fixture.manager.load(id, None).await.unwrap();
+        let endpoint = fixture.manager.configuration_endpoint(id).unwrap().unwrap();
+        let user = fixture
+            .manager
+            .source_settings(&SourceTarget::User)
+            .await
+            .unwrap()
+            .user
+            .path;
+        for (target, path, client) in [
+            (SourceTarget::User, user, None),
+            (
+                SourceTarget::Workspace {
+                    directory: fixture.workspaces[0].clone(),
+                },
+                fixture.workspaces[0].join("rustx.toml"),
+                Some(endpoint.as_ref()),
+            ),
+        ] {
+            let original = std::fs::read(&path).unwrap();
+            let revision = fixture
+                .manager
+                .workflow_library(target.clone())
+                .await
+                .unwrap()
+                .configuration_revision
+                .unwrap();
+            fixture
+                .manager
+                .write_source_settings(
+                    &target,
+                    revision,
+                    SourceMutation::Config {
+                        mutation: ConfigMutation::WorkflowEnabled {
+                            id: crate::runtime::workflow::WorkflowId::parse("review").unwrap(),
+                            enabled: true,
+                        },
+                    },
+                )
+                .await
+                .unwrap();
+            let saved = std::fs::read(&path).unwrap();
+            assert_ne!(saved, original);
+            let echo = || {
+                tokio::task::block_in_place(|| fixture.manager.is_membership_echo(&target, client))
+            };
+            assert!(echo());
+            std::fs::write(&path, original).unwrap();
+            assert!(!echo());
+            std::fs::write(&path, saved).unwrap();
+            assert!(!echo());
+        }
+        fixture.close().await;
+    }))
+    .await;
+}

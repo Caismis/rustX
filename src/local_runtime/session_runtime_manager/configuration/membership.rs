@@ -40,7 +40,34 @@ impl SessionRuntimeManager {
                 .ok(),
             None => settings::read_source(&self.configuration.sources.config_path).ok(),
         };
-        bytes.is_some_and(|bytes| settings::revision(bytes.as_deref()) == expected)
+        let observed = bytes.map(|bytes| settings::revision(bytes.as_deref()));
+        let mut application = self.applications.lock();
+        application.membership_document(target) == Some(&expected)
+            && application.observe_membership_document(target, observed.as_deref())
+    }
+
+    pub(super) fn observe_membership_documents(
+        &self,
+        application: &mut ApplicationState,
+        workspace: &std::path::Path,
+        documents: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) {
+        for (target, path) in [
+            (
+                SourceTarget::User,
+                self.configuration.sources.config_path.clone(),
+            ),
+            (
+                SourceTarget::Workspace {
+                    directory: workspace.into(),
+                },
+                workspace.join("rustx.toml"),
+            ),
+        ] {
+            if let Some(observed) = documents.get(&path) {
+                application.observe_membership_document(&target, Some(observed));
+            }
+        }
     }
 
     pub(super) fn publish_membership(

@@ -380,6 +380,21 @@ impl ApplicationState {
             .map(String::as_str)
     }
 
+    pub(crate) fn observe_membership_document(
+        &mut self,
+        target: &super::settings::SourceTarget,
+        observed: Option<&str>,
+    ) -> bool {
+        let scope = target.application_scope();
+        if let Some(expected) = self.membership_documents.get(&scope) {
+            if Some(expected.as_str()) == observed {
+                return true;
+            }
+            self.membership_documents.remove(&scope);
+        }
+        false
+    }
+
     pub(crate) fn publish_membership(
         &mut self,
         target: &super::settings::SourceTarget,
@@ -389,6 +404,11 @@ impl ApplicationState {
         let scope = target.application_scope();
         if let Some(directory) = target.workspace() {
             self.own_scope(&scope, directory);
+            self.available.remove(directory);
+            self.desired_sources.remove(directory);
+        } else {
+            self.available.clear();
+            self.desired_sources.clear();
         }
         let identity = self.desire(scope.clone(), Some(revision));
         self.pending.remove(&scope);
@@ -867,6 +887,7 @@ impl ApplicationState {
         scope: String,
         input_revision: Option<String>,
     ) -> ApplicationIdentity {
+        self.membership_documents.remove(&scope);
         self.next_attempt = self
             .next_attempt
             .checked_add(1)
