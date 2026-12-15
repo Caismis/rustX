@@ -100,6 +100,8 @@ pub(crate) struct ConfigurationApplications {
 pub(crate) struct ApplicationState {
     // Source authority survives Session retirement and runtime eviction. Keys
     // are canonical execution/configuration directories within this User owner.
+    membership: BTreeMap<String, Arc<AtomicU64>>,
+    membership_documents: BTreeMap<String, String>,
     registered_sources: BTreeMap<std::path::PathBuf, uuid::Uuid>,
     available: BTreeMap<std::path::PathBuf, super::ProspectiveSessionConfig>,
     desired_sources: BTreeMap<std::path::PathBuf, Result<CapturedApplication, String>>,
@@ -184,6 +186,7 @@ struct BoundSourceObservation {
 
 #[derive(Clone, Copy)]
 pub(crate) enum BoundObservationMode {
+    Membership,
     Explicit,
     NativeHint,
     Recheck,
@@ -352,6 +355,76 @@ impl ConfigurationApplications {
 }
 
 impl ApplicationState {
+    pub(crate) fn membership_clocks(&mut self, workspace: &std::path::Path) -> [Arc<AtomicU64>; 2] {
+        use super::settings::SourceTarget;
+        [
+            SourceTarget::User,
+            SourceTarget::Workspace {
+                directory: workspace.into(),
+            },
+        ]
+        .map(|target| {
+            self.membership
+                .entry(target.application_scope())
+                .or_default()
+                .clone()
+        })
+    }
+
+    pub(crate) fn membership_document(
+        &self,
+        target: &super::settings::SourceTarget,
+    ) -> Option<&str> {
+        self.membership_documents
+            .get(&target.application_scope())
+            .map(String::as_str)
+    }
+
+    pub(crate) fn observe_membership_document(
+        &mut self,
+        target: &super::settings::SourceTarget,
+        observed: Option<&str>,
+    ) -> bool {
+        let scope = target.application_scope();
+        if let Some(expected) = self.membership_documents.get(&scope) {
+            if Some(expected.as_str()) == observed {
+                return true;
+            }
+            self.membership_documents.remove(&scope);
+        }
+        false
+    }
+
+    pub(crate) fn publish_membership(
+        &mut self,
+        target: &super::settings::SourceTarget,
+        revision: String,
+        document: String,
+    ) -> u64 {
+        let scope = target.application_scope();
+        if let Some(directory) = target.workspace() {
+            self.own_scope(&scope, directory);
+            self.available.remove(directory);
+            self.desired_sources.remove(directory);
+        } else {
+            self.available.clear();
+            self.desired_sources.clear();
+        }
+        let identity = self.desire(scope.clone(), Some(revision));
+        self.pending.remove(&scope);
+        self.scopes
+            .get_mut(&scope)
+            .expect("membership source")
+            .units
+            .clear();
+        self.membership_documents.insert(scope.clone(), document);
+        self.membership
+            .entry(scope)
+            .or_default()
+            .store(identity.attempt, Ordering::Release);
+        self.version
+    }
+
     pub(crate) fn source_cut(&self, workspace: &std::path::Path) -> [u64; 2] {
         use super::settings::SourceTarget;
         [
@@ -814,6 +887,7 @@ impl ApplicationState {
         scope: String,
         input_revision: Option<String>,
     ) -> ApplicationIdentity {
+        self.membership_documents.remove(&scope);
         self.next_attempt = self
             .next_attempt
             .checked_add(1)

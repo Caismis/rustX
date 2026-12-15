@@ -3916,3 +3916,181 @@ async fn an_unrecorded_live_commit_is_uncertain_and_fences_admission() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workflow_membership_is_resolved_only_at_the_next_attempt() {
+    membership_after_save(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workflow_membership_failure_fences_admission_until_reconciliation() {
+    membership_after_save(true).await;
+}
+
+async fn membership_after_save(fail: bool) {
+    use crate::local_runtime::configuration::settings::SourceTarget;
+    Box::pin(bounded(async {
+        let fixture = Fixture::new().await;
+        fixture.install_scheduled_workflow("Membership test");
+        let id = &fixture.sessions[0].id;
+        let live = fixture
+            .manager
+            .load(id, None)
+            .await
+            .unwrap()
+            .inspect_runtime()
+            .unwrap();
+        let other = &fixture.sessions[1].id;
+        fixture.manager.load(other, None).await.unwrap();
+        let target = SourceTarget::Workspace {
+            directory: fixture.workspaces[0].clone(),
+        };
+        let revision = fixture
+            .manager
+            .workflow_library(target.clone())
+            .await
+            .unwrap()
+            .configuration_revision
+            .unwrap();
+        let mut done = SettlementReceiptWait::capture(&live);
+        live.submit_inbound(input("request-A before toggle"))
+            .await
+            .unwrap();
+        fixture.gates[0].wait_entered().await;
+        let before = fixture.manager.configuration_application(id);
+        let idle = fixture.manager.configuration_application(other);
+        let receipt = fixture
+            .manager
+            .write_source_settings(
+                &target,
+                revision.clone(),
+                SourceMutation::Config {
+                    mutation: ConfigMutation::WorkflowEnabled {
+                        id: crate::runtime::workflow::WorkflowId::parse("scheduled").unwrap(),
+                        enabled: false,
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        assert_ne!(receipt.revision, revision);
+        assert_eq!(fixture.manager.configuration_application(id), before);
+        assert_eq!(fixture.manager.configuration_application(other), idle);
+        fixture.gates[0].release();
+        done.wait().await;
+        if fail {
+            fixture
+                .manager
+                .probe(&fixture.sessions[0].active_conversation_id)
+                .fail_configuration_once
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let mut changes = fixture.manager.configuration_changes();
+        let count = fixture.provider.request_bodies().len();
+        live.submit_inbound(input("request-A after toggle"))
+            .await
+            .unwrap();
+        if fail {
+            let failed = loop {
+                if let Some(view) = fixture.manager.configuration_application(id)
+                    && matches!(
+                        view.units.get(&ApplyUnit::Capabilities),
+                        Some(UnitApplication::Failed { .. })
+                    )
+                {
+                    break view.desired;
+                }
+                changes.changed().await.unwrap();
+            };
+            assert_eq!(fixture.provider.request_bodies().len(), count);
+            fixture
+                .manager
+                .reconcile_configuration(&target)
+                .await
+                .unwrap();
+            let recovered = applied(&fixture, 0).await;
+            assert_ne!(recovered.desired, failed);
+            assert_eq!(
+                recovered.units[&ApplyUnit::Capabilities],
+                UnitApplication::Applied
+            );
+        }
+        done.wait().await;
+        let requests = fixture.provider.request_bodies();
+        let declares = |body: &str| {
+            serde_json::from_str::<serde_json::Value>(body).unwrap()["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["function"]["name"] == "scheduled")
+        };
+        assert!(declares(&requests[0]));
+        assert!(!declares(requests.last().unwrap()));
+        assert_eq!(fixture.manager.configuration_application(other), idle);
+        fixture.close().await;
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restoring_saved_membership_after_an_external_edit_is_not_a_write_echo() {
+    use crate::local_runtime::configuration::settings::SourceTarget;
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let id = &fixture.sessions[0].id;
+        fixture.manager.load(id, None).await.unwrap();
+        let endpoint = fixture.manager.configuration_endpoint(id).unwrap().unwrap();
+        let user = fixture
+            .manager
+            .source_settings(&SourceTarget::User)
+            .await
+            .unwrap()
+            .user
+            .path;
+        for (target, path, client) in [
+            (SourceTarget::User, user, None),
+            (
+                SourceTarget::Workspace {
+                    directory: fixture.workspaces[0].clone(),
+                },
+                fixture.workspaces[0].join("rustx.toml"),
+                Some(endpoint.as_ref()),
+            ),
+        ] {
+            let original = std::fs::read(&path).unwrap();
+            let revision = fixture
+                .manager
+                .workflow_library(target.clone())
+                .await
+                .unwrap()
+                .configuration_revision
+                .unwrap();
+            fixture
+                .manager
+                .write_source_settings(
+                    &target,
+                    revision,
+                    SourceMutation::Config {
+                        mutation: ConfigMutation::WorkflowEnabled {
+                            id: crate::runtime::workflow::WorkflowId::parse("review").unwrap(),
+                            enabled: true,
+                        },
+                    },
+                )
+                .await
+                .unwrap();
+            let saved = std::fs::read(&path).unwrap();
+            assert_ne!(saved, original);
+            let echo = || {
+                tokio::task::block_in_place(|| fixture.manager.is_membership_echo(&target, client))
+            };
+            assert!(echo());
+            std::fs::write(&path, original).unwrap();
+            assert!(!echo());
+            std::fs::write(&path, saved).unwrap();
+            assert!(!echo());
+        }
+        fixture.close().await;
+    }))
+    .await;
+}

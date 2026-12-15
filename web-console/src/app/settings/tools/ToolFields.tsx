@@ -1,4 +1,4 @@
-import { useContext } from 'react';
+import { memo, useCallback, useContext, useLayoutEffect, useRef } from 'react';
 import { FollowingGlobalContext } from '../primitives/following-global';
 import type { SourceExposure, ToolSelectionDocument } from '../../../../../protocol/app-server/v91';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -32,30 +32,36 @@ export function ExposurePreference({ label, value, change, fallback, description
 export function BuiltinFields({ value, change, child = false }: {
   value: Builtins; change: (next: Builtins) => void; child?: boolean;
 }) {
+  const latest = useRef({ value, change });
+  useLayoutEffect(() => { latest.current = { value, change }; }, [value, change]);
+  const update = useCallback((name: string, exposure?: Preference) => {
+    const next = { ...latest.current.value };
+    if (exposure) next[name] = exposure;
+    else delete next[name];
+    latest.current.change(next);
+  }, []);
+  return <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-2">
+    {builtins.map(name => <BuiltinRow key={name} name={name} exposure={value[name]} child={child} update={update} />)}
+  </div>;
+}
+
+const BuiltinRow = memo(function BuiltinRow({ name, exposure, child, update }: {
+  name: string; exposure: Builtins[string]; child: boolean; update: (name: string, exposure?: Preference) => void;
+}) {
   const tx = useTranslation();
   const following = useContext(FollowingGlobalContext);
   const Control = child ? Checkbox : Switch;
-  return <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-2">
-    {builtins.map(name => {
-      const exposure = value[name];
-      const enabled = exposure === 'direct' || exposure === 'code_mode';
-      return <div key={name} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 border border-border rounded-lg bg-card">
-        <code className="text-[13px] text-foreground">{name}</code>
-        <div className="flex items-center gap-2">
-          {enabled && <Choice<Preference> hideLabel label={tx('settings:tools-page.exposure', { name })} value={exposure}
-            options={[['direct', tx('resources:source-policy.direct')], ['code_mode', tx('resources:source-policy.code_mode')]]}
-            onChange={next => change({ ...value, [name]: next })} />}
-          <Control disabled={following} aria-label={name} checked={enabled} onCheckedChange={on => {
-            const next = { ...value };
-            if (on) next[name] = 'direct';
-            else delete next[name];
-            change(next);
-          }} />
-        </div>
-      </div>;
-    })}
+  const enabled = exposure === 'direct' || exposure === 'code_mode';
+  return <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 border border-border rounded-lg bg-card">
+    <code className="text-[13px] text-foreground">{name}</code>
+    <div className="flex items-center gap-2">
+      {enabled && <Choice<Preference> hideLabel label={tx('settings:tools-page.exposure', { name })} value={exposure}
+        options={[['direct', tx('resources:source-policy.direct')], ['code_mode', tx('resources:source-policy.code_mode')]]}
+        onChange={next => update(name, next)} />}
+      <Control disabled={following} aria-label={name} checked={enabled} onCheckedChange={on => update(name, on ? 'direct' : undefined)} />
+    </div>
   </div>;
-}
+});
 
 export function DerivedFields({ value, change, child = false, inherited }: {
   value: Derived; change: (next: Derived) => void; child?: boolean; inherited?: Derived;

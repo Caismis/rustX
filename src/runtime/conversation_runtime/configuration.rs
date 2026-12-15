@@ -598,6 +598,17 @@ impl RuntimeInner {
 }
 
 impl ConversationRuntime {
+    pub(crate) fn install_membership_gate(
+        &self,
+        gate: Arc<crate::runtime::configuration_commit::MembershipGate>,
+    ) {
+        assert!(self.inner.membership_gate.set(gate).is_ok());
+    }
+
+    pub(crate) fn resume_membership_admission(&self) {
+        self.inner.wake.notify.notify_one();
+    }
+
     pub(crate) fn install_runtime_catalog_preparer(
         &self,
         prepare: Arc<crate::runtime::configuration_commit::RuntimeCatalogPreparer>,

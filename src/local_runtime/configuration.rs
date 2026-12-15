@@ -173,6 +173,7 @@ struct LayerCapture {
 
 /// Canonical source/configuration capture before any launch resource preparation.
 pub(crate) struct SourceCapture {
+    user_workflow_revision: super::resource_directory::WorkflowRevision,
     definitions: Vec<crate::runtime::capability_inspection::ResourceDefinition>,
     diagnostics: Vec<crate::runtime::capability_inspection::ResourceDiagnostic>,
     revisions: BTreeMap<PathBuf, String>,
@@ -205,6 +206,8 @@ pub(crate) enum WorkspaceResourceAuthority {
 /// Admission adds credentials; native composition owns external preparation.
 #[derive(Clone)]
 pub struct ProspectiveSessionConfig {
+    workflow_client: Option<uuid::Uuid>,
+    user_workflow_revision: super::resource_directory::WorkflowRevision,
     pub(crate) component_revisions: BTreeMap<application::ApplyUnit, String>,
     pub(crate) source_revisions: BTreeMap<PathBuf, String>,
     pub(crate) effective: RuntimeLayer,

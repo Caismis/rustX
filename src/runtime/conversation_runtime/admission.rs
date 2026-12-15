@@ -553,7 +553,7 @@ impl RuntimeInner {
             contended.notify_one();
         }
         let mut state = self.lock_state();
-        if !self.ready_for_attempt(&mut state) {
+        if !self.ready_for_attempt(&mut state, false) {
             return;
         }
         if let Some(retained) = state.foreground.retained_inbox {
@@ -897,7 +897,7 @@ impl RuntimeInner {
         self.publish_attempt(state, conversation, None, provenance, None, None);
     }
 
-    fn ready_for_attempt(&self, state: &mut CoordinatorState) -> bool {
+    fn ready_for_attempt(&self, state: &mut CoordinatorState, submitting: bool) -> bool {
         if !self.lifecycle.is_running()
             || state.foreground.slot.is_foreground_active()
             || state.foreground.manual_tail.is_unreaped()
@@ -906,6 +906,22 @@ impl RuntimeInner {
                 .and_then(|child| child.parent_turn_permits)
                 .is_some_and(|permits| state.foreground.admitted_attempts >= permits)
         {
+            return false;
+        }
+        if let Some(gate) = self.membership_gate.get()
+            && gate.pending()
+            && (submitting
+                || state.foreground.recovered_continuation.is_some()
+                || self.goal_owns_future_work(state).unwrap_or(true)
+                || self.mailbox.has_pending().unwrap_or(true))
+        {
+            if submitting
+                && gate.failed.swap(0, std::sync::atomic::Ordering::AcqRel) == gate.desired()
+            {
+                gate.retry.notify_one();
+            } else {
+                gate.requested.notify_one();
+            }
             return false;
         }
         self.publish_runtime_catalogs_locked(state);
@@ -1352,7 +1368,7 @@ impl ConversationRuntime {
             || state.config.staged_configuration.is_some()
             || state.config.pending_runtime_catalog.is_some()
             || state.foreground.recovered_continuation.is_some()
-            || !self.inner.ready_for_attempt(&mut state)
+            || !self.inner.ready_for_attempt(&mut state, true)
         {
             return self.accept_permitted_inbound_locked(
                 source,

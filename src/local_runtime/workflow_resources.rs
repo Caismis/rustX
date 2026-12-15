@@ -97,17 +97,20 @@ pub(super) fn load_sources_with_policy(
             candidates.insert(id, (path, boundary.to_path_buf(), bound));
         }
     }
+    let mut invalid_revisions = std::collections::BTreeMap::new();
     let mut invalid = std::collections::BTreeMap::new();
     let mut presentation = std::collections::BTreeMap::new();
 
     for (id, (path, boundary, bound)) in candidates {
         let limit = MAX_WORKFLOW_FILE_BYTES as u64;
+        let mut revision = None;
         let result = match bound {
             Some(bound) => bound.read(&path, limit),
             None => super::resource_directory::read_resource(&boundary, &path, limit),
         }
         .and_then(|bytes| {
             let source_revision = super::settings::revision(Some(&bytes));
+            revision = Some(source_revision.clone());
             parse_source(&id, &path, &bytes).map(|document| (source_revision, document))
         })
         .and_then(|(source_revision, document)| {
@@ -132,6 +135,9 @@ pub(super) fn load_sources_with_policy(
         match result {
             Ok(program) => programs.push(program),
             Err(error) => {
+                if let Some(revision) = revision {
+                    invalid_revisions.insert(id.clone(), revision);
+                }
                 invalid.insert(id, error);
             }
         }
@@ -140,10 +146,65 @@ pub(super) fn load_sources_with_policy(
         RuntimeResourceLoadError::new(format!("cannot admit Workflow catalog: {error}"))
     })?;
     catalog.set_invalid(invalid);
+    catalog.invalid_revisions = invalid_revisions;
     catalog.locations = locations;
     catalog.discovery_diagnostics = diagnostics;
     catalog.presentation_diagnostics = presentation;
     Ok(catalog)
+}
+
+pub(super) fn selection_unchanged(
+    catalog: &WorkflowCatalog,
+    selected: &[WorkflowId],
+    endpoint: &super::session_runtime_manager::LocalExecutionEndpoint,
+    user_root: &Path,
+) -> bool {
+    selection_matches(catalog, selected, user_root, |relative| {
+        endpoint
+            .workspace_document_with_limit(relative, MAX_WORKFLOW_FILE_BYTES as u64)
+            .map(|snapshot| snapshot.document.map(|(bytes, _)| bytes))
+    })
+}
+
+fn selection_matches(
+    catalog: &WorkflowCatalog,
+    selected: &[WorkflowId],
+    user_root: &Path,
+    mut workspace: impl FnMut(&Path) -> std::io::Result<Option<Vec<u8>>>,
+) -> bool {
+    selected.iter().all(|id| {
+        let relative = format!(".agents/workflows/{id}.yaml");
+        let Some(location) = catalog.locations.get(id) else {
+            let path = user_root.join("workflows").join(format!("{id}.yaml"));
+            return matches!(workspace(Path::new(&relative)), Ok(None))
+                && crate::runtime::resources::validate_project_resource_path(user_root, &path)
+                    .is_ok()
+                && std::fs::symlink_metadata(path)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        };
+        if location.scope == SourceScope::Session {
+            return true;
+        }
+        let expected = catalog
+            .get(id)
+            .map(|program| program.run_snapshot().source_revision.clone())
+            .or_else(|| catalog.invalid_revisions.get(id).cloned());
+        let bytes = match (location.scope, workspace(Path::new(&relative))) {
+            (SourceScope::Workspace, Ok(Some(bytes))) => bytes,
+            (SourceScope::User, Ok(None)) => {
+                let Ok(bytes) = super::resource_directory::read_resource(
+                    user_root,
+                    &location.path,
+                    MAX_WORKFLOW_FILE_BYTES as u64,
+                ) else {
+                    return false;
+                };
+                bytes
+            }
+            _ => return false,
+        };
+        expected.is_some_and(|revision| super::settings::revision(Some(&bytes)) == revision)
+    })
 }
 
 pub(super) fn apply_session(
@@ -191,6 +252,7 @@ pub(super) fn apply_session(
             .map(|(id, error)| (id.clone(), error.clone()))
             .collect(),
     );
+    effective.invalid_revisions = catalog.invalid_revisions;
     effective.locations = locations;
     effective.discovery_diagnostics = catalog.discovery_diagnostics;
     effective.presentation_diagnostics = catalog
@@ -395,6 +457,72 @@ fn safe_parser_path(path: &serde_path_to_error::Path) -> String {
 mod tests {
     use super::*;
     const PROGRAM: &str = "description: Return a literal\nblock:\n  input: {type: object, properties: {}, additionalProperties: false}\n  edges:\n  - from: workflow_start\n    to: done\n  nodes:\n    workflow_start:\n      type: start\n    done:\n      type: return\n      outputs: []\n";
+    #[test]
+    fn membership_checks_only_selected_sources_and_rejects_changed_winners() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let user = root.join("user");
+        let workflows = user.join("workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        for index in 0..100 {
+            std::fs::write(workflows.join(format!("task{index}.yaml")), PROGRAM).unwrap();
+        }
+        let selected = [WorkflowId::parse("task7").unwrap()];
+        let path = workflows.join("task7.yaml");
+        let catalog = load(None, &user).unwrap();
+        assert_eq!(catalog.entries().len(), 100);
+        let (unchanged, reads) = rustx_bounded_file::recording_reads(|| {
+            selection_matches(&catalog, &selected, &user, |relative| {
+                assert_eq!(relative, Path::new(".agents/workflows/task7.yaml"));
+                Ok(None)
+            })
+        });
+        assert!(unchanged);
+        assert_eq!(reads, [path.clone()].into());
+        assert!(selection_matches(&catalog, &[], &user, |_| panic!(
+            "disabled"
+        )));
+        assert!(!selection_matches(&catalog, &selected, &user, |_| Ok(
+            Some(PROGRAM.as_bytes().to_vec())
+        )));
+        std::fs::write(&path, format!("{PROGRAM}# edited\n")).unwrap();
+        assert!(!selection_matches(&catalog, &selected, &user, |_| Ok(None)));
+
+        let workspace = root.join(".agents/workflows");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("task7.yaml"), PROGRAM).unwrap();
+        let shadow = load(Some(&root), &user).unwrap();
+        assert!(selection_matches(&shadow, &selected, &user, |_| Ok(Some(
+            PROGRAM.as_bytes().to_vec()
+        ))));
+        assert!(!selection_matches(&shadow, &selected, &user, |_| Ok(None)));
+        assert!(!selection_matches(&shadow, &selected, &user, |_| Ok(Some(
+            vec![]
+        ))));
+        assert!(!selection_matches(&shadow, &selected, &user, |_| Err(
+            std::io::ErrorKind::NotConnected.into()
+        )));
+    }
+
+    #[test]
+    fn unchanged_missing_and_invalid_selections_do_not_invalidate_the_catalog() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let workflows = root.join("workflows");
+        std::fs::create_dir(&workflows).unwrap();
+        let invalid = workflows.join("broken.yaml");
+        std::fs::write(&invalid, "not a workflow").unwrap();
+        let catalog = load(None, &root).unwrap();
+        let selected = ["missing", "broken"].map(|name| WorkflowId::parse(name).unwrap());
+        let unchanged = || selection_matches(&catalog, &selected, &root, |_| Ok(None));
+        assert!(unchanged());
+        std::fs::write(&invalid, PROGRAM).unwrap();
+        assert!(!unchanged());
+        std::fs::write(&invalid, "not a workflow").unwrap();
+        std::fs::write(workflows.join("missing.yaml"), PROGRAM).unwrap();
+        assert!(!unchanged());
+    }
+
     #[test]
     fn compiler_capacity_and_run_policy_follow_discovery_and_session_overlays() {
         let temp = tempfile::tempdir().unwrap();

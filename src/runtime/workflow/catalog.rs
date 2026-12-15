@@ -72,6 +72,7 @@ pub struct WorkflowCatalog {
         BTreeMap<WorkflowId, Vec<crate::runtime::resources::RuntimeResourceLoadError>>,
     pub(super) entries: BTreeMap<WorkflowId, WorkflowEntry>,
     pub(super) session_grants: BTreeSet<WorkflowId>,
+    pub(crate) invalid_revisions: BTreeMap<WorkflowId, String>,
     invalid: BTreeMap<WorkflowId, crate::runtime::resources::RuntimeResourceLoadError>,
 }
 
@@ -134,6 +135,7 @@ impl WorkflowCatalog {
             session_grants: BTreeSet::new(),
             locations: BTreeMap::new(),
             invalid: BTreeMap::new(),
+            invalid_revisions: BTreeMap::new(),
             discovery_diagnostics: Vec::new(),
             presentation_diagnostics: BTreeMap::new(),
         })

@@ -335,6 +335,7 @@ pub(crate) struct PluginSessionCut {
 }
 
 pub(crate) struct PluginDocument {
+    pub content_revision: String,
     pub layer: RuntimeLayer,
     pub revision: String,
     pub wire_revision: Option<String>,
@@ -392,7 +393,10 @@ impl UserConfigManager {
         };
         let bytes = document.as_ref().map(|(bytes, _)| bytes.as_slice());
         let revision = super::settings::revision(bytes);
-        let revision = root.map_or(revision.clone(), |root| evidence(&(root, &revision)));
+        let content_revision = revision;
+        let revision = root.map_or(content_revision.clone(), |root| {
+            evidence(&(root, &content_revision))
+        });
         let layer = parse_layer(
             &path,
             bytes.unwrap_or_default(),
@@ -402,6 +406,7 @@ impl UserConfigManager {
         super::configuration::semantics::source_semantics(&layer)
             .map_err(|_| SettingsError::Invalid)?;
         Ok(PluginDocument {
+            content_revision,
             layer,
             revision,
             wire_revision: document.map(|(_, stamp)| stamp),

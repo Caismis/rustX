@@ -3254,6 +3254,12 @@ the launch-boundary policy inheritance.
   committed output. Workflow terminal settlement waits for all owned child
   work to reach native quiescence, and runtime drain proves zero owned active
   work.
+- **Membership changes take effect at admission.** A durable membership receipt
+  advances its source revision without visiting retained Sessions. Idle and
+  unrelated Sessions need no preparation. An independent Attempt waits for
+  pending membership changes in its own scopes. A later edit during preparation
+  requires another check before admission. Existing Attempts retain their frozen
+  tools and history. A displayed switch confers no execution permission.
 - **Tool exposure is per Workflow.** Every `agent.workflows` id is one
   independent concrete Tool named by the configured id, with its description
   and input schema. There is no generic dispatcher and no implicit exposure

@@ -1,5 +1,5 @@
 import { presentationWarning } from '../../document/diagnostics';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
 import { AlertTriangleIcon, ChevronDownIcon, FolderIcon, PlusIcon, RefreshCwIcon, SearchIcon } from 'lucide-react';
@@ -8,6 +8,7 @@ import { useTranslation } from '../../../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
+import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { CatalogHeader } from '../../../../presentation/catalog/CatalogHeader';
 import { CardMenu } from '../../../../presentation/catalog/CardMenu';
@@ -19,7 +20,7 @@ import { IconCopyOutline16, IconEditOutline16, IconTrashOutline16 } from '../../
 import type { WorkspaceAuthority } from '../../../../workspaces/authority';
 import type { LibraryOperation, WorkflowLibraryActor, WorkflowLibrarySnapshot } from '../../machines/library';
 import type { WorkflowSurfaceActor } from '../../machines/surface';
-import { USER_SCOPE, type WorkflowScope } from '../../port';
+import { USER_SCOPE, type WorkflowFailure, type WorkflowScope } from '../../port';
 import { IconFile } from '../icons';
 import { WorkflowIcon } from '../WorkflowIcon';
 import { FailureText } from '../notices';
@@ -78,17 +79,20 @@ export function WorkflowLibrary({ surface, authority }: { surface: WorkflowSurfa
   const globalListing = globalState.context.observation?.listing;
   const transferAvailable = showingWorkspace && workspace && transfer && workspaceDirectory;
   const transferDisabled = !settled || !globalState.matches('ready') || !!listing?.diagnostic || !!globalListing?.diagnostic;
-  const startTransfer = (from: WorkflowScope['kind'], file: WorkflowFileSummary, operation: TransferIntent['operation']) => {
+  const globalLabel = tx('resources:scope.global');
+  const startTransfer = useCallback((from: WorkflowScope['kind'], file: WorkflowFileSummary, operation: TransferIntent['operation']) => {
     if (!transferAvailable || !file.id || transferDisabled) return;
+    const listing = library.getSnapshot().context.observation?.listing;
+    const globalListing = globalLibrary.getSnapshot().context.observation?.listing;
     const [source, destination] = from === 'user' ? [globalListing, listing] : [listing, globalListing];
     const ids = (rows: typeof listing) => rows?.files.flatMap(row => row.id ? [row.id] : []) ?? [];
     setTransferIntent({
       operation, family: 'workflow', from, name: file.id, revision: file.revision,
-      directory: workspaceDirectory, destinationLabel: from === 'user' ? workspace.displayName : tx('resources:scope.global'),
+      directory: workspaceDirectory, destinationLabel: from === 'user' ? workspace.displayName : globalLabel,
       taken: new Set([...ids(source).filter(id => id !== file.id), ...ids(destination)]),
       transfer,
     });
-  };
+  }, [transferAvailable, transferDisabled, workspaceDirectory, workspace, globalLabel, transfer, library, globalLibrary]);
   const onTransfer = transferAvailable ? startTransfer : undefined;
   const context = listing && !(showingWorkspace && !workspace) && <p className={catalogCss.context}>{scopeLabel}<span aria-hidden> · </span>{listing.files.length === 1 ? tx('workflows:library.count-one') : tx('workflows:library.count', { p0: listing.files.length })}</p>;
 
@@ -138,51 +142,22 @@ export function WorkflowLibrary({ surface, authority }: { surface: WorkflowSurfa
   </section>;
 }
 
+type StartTransfer = (scope: WorkflowScope['kind'], file: WorkflowFileSummary, operation: TransferIntent['operation']) => void;
+
 function WorkflowFiles({ library, state, scopeLabel, query, view, revoked, onTransfer, transferDisabled }: {
   library: WorkflowLibraryActor; state: WorkflowLibrarySnapshot; scopeLabel: string; query: string; view: CatalogView; revoked?: boolean;
-  onTransfer?: (scope: WorkflowScope['kind'], file: WorkflowFileSummary, operation: TransferIntent['operation']) => void;
+  onTransfer?: StartTransfer;
   transferDisabled: boolean;
 }) {
   const tx = useTranslation();
-  const { scope, observation, listFailure, operationFailure, confirmation } = state.context;
+  const { scope, observation, listFailure, operationFailure, confirmation, switches } = state.context;
   const listing = observation?.listing;
   const settled = state.matches('ready');
   const modified = useModified();
-  const operationName = (operation: LibraryOperation) => operation.kind === 'enable' ? tx(operation.enabled ? 'workflows:library.operation-enable' : 'workflows:library.operation-disable')
-    : tx(`workflows:library.${operation.kind === 'create' ? 'new' : operation.kind}`);
+  const operationName = (operation: LibraryOperation) => tx(`workflows:library.${operation.kind === 'create' ? 'new' : operation.kind}`);
   const needle = query.trim().toLowerCase();
   const rows = listing?.files ?? [];
   const files = needle ? rows.filter(file => [file.file_name, file.description ?? '', file.relative_path, file.display?.title ?? '', file.display?.description ?? ''].some(text => text.toLowerCase().includes(needle))) : rows;
-  // The library machine binds a confirmation or an opened editor to the
-  // accepted observation it starts from; the UI only names the file.
-  const open = (file: WorkflowFileSummary) => library.send({ type: 'OPEN', file: file.file_name });
-  const confirm = (kind: 'create' | 'edit' | 'copy' | 'delete', file?: WorkflowFileSummary) => library.send({ type: 'CONFIRM', kind, file: file?.file_name });
-  // As a Dify draft, an unfinished workflow is still edited and copied;
-  // only a file that cannot be read is not.
-  const actions = (file: WorkflowFileSummary) => [
-    { id: 'edit', label: tx('workflows:library.edit'), icon: <IconEditOutline16 />, disabled: !settled || !file.id || !file.revision || unreadable(file) },
-    { id: 'copy', label: tx('workflows:library.copy'), icon: <IconCopyOutline16 />, disabled: !settled || !file.id || !file.revision || unreadable(file) },
-    ...(onTransfer ? transferActions(tx, scope.kind, transferDisabled || !file.id || !file.revision || unreadable(file)) : []),
-    { type: 'separator' as const, id: 'separator' },
-    { id: 'delete', label: tx('workflows:library.delete'), icon: <IconTrashOutline16 />, danger: true, disabled: !settled || !file.id || !file.revision },
-  ];
-  // Enabled for Sessions: a Global file in every Workspace, a Workspace file
-  // in its own. A file that fails its check is off and cannot be switched.
-  const toggle = (file: WorkflowFileSummary) => {
-    const name = file.display?.title ?? file.id ?? file.file_name, off = failing(file);
-    const unconfigurable = !listing?.configuration_revision;
-    return <Switch aria-label={tx('workflows:library.enable', { p0: name })} checked={file.enabled && !off}
-      disabled={!settled || !file.id || off || unconfigurable} className={catalogCss.enable}
-      title={tx(off ? 'workflows:library.enable-failing' : unconfigurable ? 'workflows:library.enable-unconfigurable' : scope.kind === 'user' ? 'workflows:library.enable-global' : 'workflows:library.enable-workspace')}
-      onCheckedChange={enabled => library.send({ type: 'ENABLE', file: file.file_name, enabled })} />;
-  };
-  const act = (file: WorkflowFileSummary, action: string) => {
-    if (action === 'edit') confirm('edit', file);
-    else if (action === 'copy') confirm('copy', file);
-    else if (action === 'delete') confirm('delete', file);
-    else onTransfer?.(scope.kind, file, action === 'copy-scope' ? 'copy' : 'move');
-  };
-
   let body;
   if (revoked || listFailure?.kind === 'unavailable') body = <div className={catalogCss.state} role="alert"><p className="m-0">{tx('workflows:library.unavailable')}</p><Button variant="outline" size="sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button></div>;
   else if (state.matches('failed') && listFailure) body = <div className={catalogCss.state} role="alert"><p className="m-0">{tx('workflows:library.read-failed', { p0: listFailure.kind === 'failed' ? listFailure.message : listFailure.kind })}</p><Button variant="outline" size="sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button></div>;
@@ -190,31 +165,18 @@ function WorkflowFiles({ library, state, scopeLabel, query, view, revoked, onTra
   else if (listing.diagnostic) body = <p className={catalogCss.state} role="alert">{tx('workflows:library.directory-invalid', { p0: listing.diagnostic.reason })}</p>;
   else if (!files.length) body = <p className={catalogCss.state}>{query.trim() ? tx('workflows:library.empty-search') : tx('workflows:library.empty')}</p>;
   else body = <ul className={view === 'cards' ? catalogCss.cards : catalogCss.list} aria-label={tx('workflows:library.title')}>
-    {files.map(file => <li key={file.file_name} className={clsx(view === 'cards' ? catalogCss.card : catalogCss.listCard, unreadable(file) && catalogCss.invalidCard)}>
-      <div className={catalogCss.cardHead}>
-        <button type="button" className={catalogCss.cardOpen} onClick={() => open(file)} disabled={!settled || !file.id || !file.revision} aria-label={file.display?.title ?? file.id ?? file.file_name}>
-          <span className={catalogCss.fileTile}>{unreadable(file) ? <IconFile size={20} /> : <WorkflowIcon icon={file.display?.icon} size={20} />}</span>
-          <span className={catalogCss.cardName}>
-            <span className={catalogCss.cardTitle}>{file.display?.title ?? file.id ?? file.file_name}</span>
-            {file.display && <span className={catalogCss.cardId}>{file.id}</span>}
-          </span>
-        </button>
-        <div className="flex items-center gap-1.5 shrink-0 relative z-1">
-          {toggle(file)}
-          <CardMenu label={tx('workflows:library.actions', { p0: file.file_name })} items={actions(file)} onSelect={action => act(file, action)} />
-        </div>
-      </div>
-      <div className={catalogCss.cardBody}>
-        <FileFacts file={file} />
-        <div className={catalogCss.cardFoot}>
-          <span className={catalogCss.path}><IconFile size={13} /><span className={catalogCss.pathText}>{file.relative_path}</span></span>
-          <span className={catalogCss.time}>{modified(file.modified_ms)}</span>
-        </div>
-      </div>
-    </li>)}
+    {files.map(file => <WorkflowRow key={file.file_name} file={file} library={library} scope={scope}
+      view={view} settled={settled} modified={modified} onTransfer={onTransfer} transferDisabled={transferDisabled}
+      unconfigurable={!listing.configuration_revision} blocked={!!switches?.readFailure}
+      desired={file.id ? switches?.desired.get(file.id)?.enabled : undefined}
+      failure={file.id ? switches?.failures.get(file.id) : undefined} />)}
   </ul>;
 
   return <>
+    {switches?.readFailure && <div className={catalogCss.banner} role="alert">
+      <FailureText failure={switches.readFailure} />
+      <Button variant="outline" size="sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button>
+    </div>}
     {operationFailure && <div className={catalogCss.banner} role="alert">
       <span>
         {operationFailure.failure.kind === 'uncertain'
@@ -227,6 +189,64 @@ function WorkflowFiles({ library, state, scopeLabel, query, view, revoked, onTra
     {confirmation && <LibraryDialog key={confirmation.seq} confirmation={confirmation} scopeLabel={scopeLabel} library={library} />}
   </>;
 }
+
+const WorkflowRow = memo(function WorkflowRow({ file, library, scope, view, settled, modified, onTransfer, transferDisabled, unconfigurable, blocked, desired, failure }: {
+  file: WorkflowFileSummary; library: WorkflowLibraryActor; scope: WorkflowScope; view: CatalogView;
+  settled: boolean; modified: ReturnType<typeof useModified>; onTransfer?: StartTransfer; transferDisabled: boolean;
+  unconfigurable: boolean; blocked: boolean; desired?: boolean; failure?: WorkflowFailure;
+}) {
+  const tx = useTranslation();
+  const name = file.display?.title ?? file.id ?? file.file_name, off = failing(file);
+  // The library machine binds a confirmation or an opened editor to the
+  // accepted observation it starts from; the UI only names the file.
+  const open = () => library.send({ type: 'OPEN', file: file.file_name });
+  const confirm = (kind: 'edit' | 'copy' | 'delete') => library.send({ type: 'CONFIRM', kind, file: file.file_name });
+  // As a Dify draft, an unfinished workflow is still edited and copied;
+  // only a file that cannot be read is not.
+  const actions = [
+    { id: 'edit', label: tx('workflows:library.edit'), icon: <IconEditOutline16 />, disabled: !settled || !file.id || !file.revision || unreadable(file) },
+    { id: 'copy', label: tx('workflows:library.copy'), icon: <IconCopyOutline16 />, disabled: !settled || !file.id || !file.revision || unreadable(file) },
+    ...(onTransfer ? transferActions(tx, scope.kind, transferDisabled || !file.id || !file.revision || unreadable(file)) : []),
+    { type: 'separator' as const, id: 'separator' },
+    { id: 'delete', label: tx('workflows:library.delete'), icon: <IconTrashOutline16 />, danger: true, disabled: !settled || !file.id || !file.revision },
+  ];
+  const act = (action: string) => {
+    if (action === 'edit') confirm('edit');
+    else if (action === 'copy') confirm('copy');
+    else if (action === 'delete') confirm('delete');
+    else onTransfer?.(scope.kind, file, action === 'copy-scope' ? 'copy' : 'move');
+  };
+
+  return <li className={clsx(view === 'cards' ? catalogCss.card : catalogCss.listCard, unreadable(file) && catalogCss.invalidCard)}>
+    <div className={catalogCss.cardHead}>
+      <button type="button" className={catalogCss.cardOpen} onClick={open} disabled={!settled || !file.id || !file.revision} aria-label={file.display?.title ?? file.id ?? file.file_name}>
+        <span className={catalogCss.fileTile}>{unreadable(file) ? <IconFile size={20} /> : <WorkflowIcon icon={file.display?.icon} size={20} />}</span>
+        <span className={catalogCss.cardName}>
+          <span className={catalogCss.cardTitle}>{file.display?.title ?? file.id ?? file.file_name}</span>
+          {file.display && <span className={catalogCss.cardId}>{file.id}</span>}
+        </span>
+      </button>
+      <div className="flex items-center gap-1.5 shrink-0 relative z-1">
+        {desired !== undefined && !blocked && <Spinner className="size-3.5" aria-label={tx('workflows:dialog.saving')} />}
+        <Switch aria-label={tx('workflows:library.enable', { p0: name })} checked={(desired ?? file.enabled) && !off}
+          disabled={!settled || !file.id || off || unconfigurable || blocked} className={catalogCss.enable}
+          title={tx(off ? 'workflows:library.enable-failing' : unconfigurable ? 'workflows:library.enable-unconfigurable' : scope.kind === 'user' ? 'workflows:library.enable-global' : 'workflows:library.enable-workspace')}
+          onCheckedChange={enabled => library.send({ type: 'ENABLE', file: file.file_name, enabled })} />
+        <CardMenu label={tx('workflows:library.actions', { p0: file.file_name })} items={actions} onSelect={act} />
+      </div>
+    </div>
+    <div className={catalogCss.cardBody}>
+      <FileFacts file={file} />
+      {failure && <p className={catalogCss.invalid} role="alert">
+        <FailureText failure={failure} operation={tx(file.enabled ? 'workflows:library.operation-disable' : 'workflows:library.operation-enable')} />
+      </p>}
+      <div className={catalogCss.cardFoot}>
+        <span className={catalogCss.path}><IconFile size={13} /><span className={catalogCss.pathText}>{file.relative_path}</span></span>
+        <span className={catalogCss.time}>{modified(file.modified_ms)}</span>
+      </div>
+    </div>
+  </li>;
+});
 
 /** A file the editor cannot open: unparseable, or not a Workflow at all.
  * A parsed file the check rejects is an unfinished workflow instead. */

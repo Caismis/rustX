@@ -1136,8 +1136,21 @@ its exact bytes, so a name that is not UTF-8 — where the operating system and
 filesystem allow one — is written like any other. The App Server process
 bindings still require a lossless UTF-8 representation for the JSON protocol.
 
-After persistence, native configuration coordination captures a finite immutable
-input manifest and owns reconciliation independently of the RPC. Save requires no
+Workflow and plugin membership switches show the latest choice while a save is
+pending. The Web Console starts the first write immediately and keeps the last
+choice for each item. Concurrent edits to the same document wait for the previous
+receipt. A missing receipt requires a fresh observation before another write.
+Built-in tool settings remain local until Save. Cancel discards those drafts.
+
+A successful membership write publishes a User or Workspace revision. Each
+Session checks those revisions when it next has work to admit. An application
+failure belongs to the Session and leaves the saved source intact. Queued work
+stays blocked until the capabilities apply. Correct the source or retry with
+`configuration/reconcile`. A new submission can also retry a failed preparation.
+Running Attempts keep their tools.
+
+For other changes, native configuration coordination captures a finite immutable
+input manifest after persistence and owns reconciliation independently of the RPC. Save requires no
 second action. Saved source is desired state; it is not proof of effective state.
 The application attempt identity distinguishes retries of the same input revision.
 The source/application mutex orders commits against final candidate publication.

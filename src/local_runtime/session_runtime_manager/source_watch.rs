@@ -1046,6 +1046,11 @@ impl SessionRuntimeManager {
                 }));
             } else {
                 for path in paths {
+                    if path == sources.user.document
+                        && self.is_membership_echo(&SourceTarget::User, None)
+                    {
+                        continue;
+                    }
                     for target in notified(&path, &sources, &same, &mut active)
                         .into_iter()
                         .chain(plan.skill_owners(&path, &same))
