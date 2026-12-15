@@ -611,10 +611,13 @@ impl ConfigWatcherState {
             };
             if let Some(previous) = retained.remove(key) {
                 if previous.actual == next_state.actual {
-                    if !self.is_installed_at_desired(&next_state.actual.path)
-                        && !self.reconcile_physical_watch(&next_state.actual.path, false)
-                    {
-                        complete = false;
+                    if !self.is_installed_at_desired(&next_state.actual.path) {
+                        let (reconciled, wake) =
+                            self.reconcile_physical_watch(&next_state.actual.path, false);
+                        should_wake |= wake;
+                        if !reconciled {
+                            complete = false;
+                        }
                     }
                     new_watched.insert(key.clone(), next_state);
                     continue;
@@ -675,17 +678,20 @@ impl ConfigWatcherState {
             .add(actual.recursive);
 
         let attempted_mode = self.desired_mode(&actual.path);
-        if self.reconcile_physical_watch(&actual.path, false) {
-            return (true, false);
+        let (acquired, mut should_wake) = self.reconcile_physical_watch(&actual.path, false);
+        if acquired {
+            return (true, should_wake);
         }
 
         self.decrement_counts(scope, actual);
-        let mut should_wake = false;
         if let Some(restored_mode) = self.desired_mode(&actual.path)
             && Some(restored_mode) != attempted_mode
-            && !self.reconcile_physical_watch(&actual.path, false)
         {
-            should_wake |= self.mark_subscribers_coverage_lost(&actual.path);
+            let (restored, restore_wake) = self.reconcile_physical_watch(&actual.path, false);
+            should_wake |= restore_wake;
+            if !restored {
+                should_wake |= self.mark_subscribers_coverage_lost(&actual.path);
+            }
         }
         (false, should_wake)
     }
@@ -698,10 +704,11 @@ impl ConfigWatcherState {
         if self.desired_mode(&actual.path) == previous_desired {
             return false;
         }
-        if !self.reconcile_physical_watch(&actual.path, false) {
-            return self.mark_subscribers_coverage_lost(&actual.path);
+        let (reconciled, mut should_wake) = self.reconcile_physical_watch(&actual.path, false);
+        if !reconciled {
+            should_wake |= self.mark_subscribers_coverage_lost(&actual.path);
         }
-        false
+        should_wake
     }
 
     fn decrement_counts(&mut self, scope: &AuthorizationScope, actual: &WatchPath) -> bool {
@@ -723,52 +730,51 @@ impl ConfigWatcherState {
         true
     }
 
-    fn reconcile_physical_watch(&mut self, path: &Path, force_rebind: bool) -> bool {
+    fn reconcile_physical_watch(&mut self, path: &Path, force_rebind: bool) -> (bool, bool) {
         let desired = self.desired_mode(path);
-        let Some(backend) = self.backend.as_mut() else {
+        if self.backend.is_none() {
             self.installed.remove(path);
-            return desired.is_none();
-        };
+            return (desired.is_none(), false);
+        }
         match desired {
             None => {
-                if self.installed.remove(path).is_some()
-                    && let Err(error) = backend.unwatch(path)
-                {
-                    tracing::warn!(
-                        %error,
-                        path = %path.display(),
-                        "failed to remove native configuration watch"
-                    );
-                }
-                true
+                let should_wake = self.installed.remove(path).is_some_and(|removed| {
+                    self.unwatch_path(
+                        path,
+                        removed.mode == RecursiveMode::Recursive,
+                        "failed to remove native configuration watch",
+                    )
+                });
+                (true, should_wake)
             }
             Some(mode) => {
-                if force_rebind
-                    && self.installed.remove(path).is_some()
-                    && let Err(error) = backend.unwatch(path)
-                {
-                    tracing::warn!(
-                        %error,
-                        path = %path.display(),
-                        "failed to unwatch replaced native configuration watch"
+                let mut should_wake = false;
+                if force_rebind && let Some(removed) = self.installed.remove(path) {
+                    should_wake |= self.unwatch_path(
+                        path,
+                        removed.mode == RecursiveMode::Recursive,
+                        "failed to unwatch replaced native configuration watch",
                     );
                 }
                 if let Some(current) = self.installed.get(path).copied() {
                     if current.mode == mode && !current.needs_repair {
-                        return true;
+                        return (true, should_wake);
                     }
                     if current.mode != mode {
                         self.installed.remove(path);
-                        if let Err(error) = backend.unwatch(path) {
-                            tracing::warn!(
-                                %error,
-                                path = %path.display(),
-                                "failed to unwatch reconfigured native configuration watch"
-                            );
-                        }
+                        should_wake |= self.unwatch_path(
+                            path,
+                            current.mode == RecursiveMode::Recursive,
+                            "failed to unwatch reconfigured native configuration watch",
+                        );
                     }
                 }
-                match backend.watch(path, mode) {
+                let watch_result = self
+                    .backend
+                    .as_mut()
+                    .expect("checked config watch backend")
+                    .watch(path, mode);
+                match watch_result {
                     Ok(()) => {
                         self.installed.insert(
                             path.to_path_buf(),
@@ -777,7 +783,7 @@ impl ConfigWatcherState {
                                 needs_repair: false,
                             },
                         );
-                        true
+                        (true, should_wake)
                     }
                     Err(error) => {
                         tracing::warn!(
@@ -786,11 +792,80 @@ impl ConfigWatcherState {
                             ?mode,
                             "failed to register native configuration watch"
                         );
-                        false
+                        if !self.installed.contains_key(path) && mode == RecursiveMode::Recursive {
+                            should_wake |= self.rollback_partial_recursive_watch(path);
+                        }
+                        (false, should_wake)
                     }
                 }
             }
         }
+    }
+
+    fn unwatch_path(&mut self, path: &Path, recursive: bool, warning: &str) -> bool {
+        if let Some(backend) = self.backend.as_mut()
+            && let Err(error) = backend.unwatch(path)
+        {
+            tracing::warn!(%error, path = %path.display(), "{warning}");
+        }
+        self.restore_installed_overlaps(path, recursive)
+    }
+
+    fn rollback_partial_recursive_watch(&mut self, path: &Path) -> bool {
+        let recursive_ancestors: Vec<PathBuf> = self
+            .installed
+            .iter()
+            .filter(|(other, watch)| {
+                other.as_path() != path
+                    && path.starts_with(other)
+                    && watch.mode == RecursiveMode::Recursive
+            })
+            .map(|(other, _)| other.clone())
+            .collect();
+        if !recursive_ancestors.is_empty() {
+            let mut should_wake = false;
+            for ancestor in recursive_ancestors {
+                if let Some(entry) = self.installed.get_mut(&ancestor) {
+                    entry.needs_repair = true;
+                }
+                should_wake |= self.mark_subscribers_coverage_lost(&ancestor);
+            }
+            return should_wake;
+        }
+        if let Some(backend) = self.backend.as_mut() {
+            let _ = backend.unwatch(path);
+        }
+        self.restore_installed_overlaps(path, true)
+    }
+
+    fn restore_installed_overlaps(&mut self, path: &Path, include_descendants: bool) -> bool {
+        let affected: Vec<(PathBuf, RecursiveMode)> = self
+            .installed
+            .iter()
+            .filter(|(other, watch)| {
+                other.as_path() != path
+                    && ((include_descendants && other.starts_with(path))
+                        || (path.starts_with(other) && watch.mode == RecursiveMode::Recursive))
+            })
+            .map(|(other, watch)| (other.clone(), watch.mode))
+            .collect();
+        if affected.is_empty() {
+            return false;
+        }
+        let mut should_wake = false;
+        for (other, mode) in affected {
+            let restored = self
+                .backend
+                .as_mut()
+                .is_some_and(|backend| backend.watch(&other, mode).is_ok());
+            if let Some(entry) = self.installed.get_mut(&other) {
+                entry.needs_repair = !restored;
+            }
+            if !restored {
+                should_wake |= self.mark_subscribers_coverage_lost(&other);
+            }
+        }
+        should_wake
     }
 
     fn mark_subscribers_coverage_lost(&mut self, path: &Path) -> bool {
@@ -1066,7 +1141,9 @@ fn rebind_replaced_watches(
         if replaced_paths.contains(&path) {
             continue;
         }
-        if !state.reconcile_physical_watch(&path, true) {
+        let (rebound, wake) = state.reconcile_physical_watch(&path, true);
+        should_wake |= wake;
+        if !rebound {
             should_wake |= state.mark_subscribers_coverage_lost(&path);
         }
     }
@@ -1258,31 +1335,41 @@ mod tests {
 
     struct RecordingBackend {
         calls: Arc<Mutex<Vec<BackendCall>>>,
+        active_watches: Arc<Mutex<HashMap<PathBuf, RecursiveMode>>>,
         fail_watches: Arc<Mutex<HashSet<PathBuf>>>,
+        partial_fail_roots: Arc<Mutex<HashMap<PathBuf, Vec<PathBuf>>>>,
         failed_watch_attempts: Arc<Mutex<Vec<(PathBuf, RecursiveMode)>>>,
     }
 
     struct RecordingRig {
         watcher: ConfigWatcher,
         calls: Arc<Mutex<Vec<BackendCall>>>,
+        active_watches: Arc<Mutex<HashMap<PathBuf, RecursiveMode>>>,
         fail_watches: Arc<Mutex<HashSet<PathBuf>>>,
+        partial_fail_roots: Arc<Mutex<HashMap<PathBuf, Vec<PathBuf>>>>,
         failed_watch_attempts: Arc<Mutex<Vec<(PathBuf, RecursiveMode)>>>,
     }
 
     impl RecordingRig {
         fn create() -> Self {
             let calls = Arc::new(Mutex::new(Vec::new()));
+            let active_watches = Arc::new(Mutex::new(HashMap::new()));
             let fail_watches = Arc::new(Mutex::new(HashSet::new()));
+            let partial_fail_roots = Arc::new(Mutex::new(HashMap::new()));
             let failed_watch_attempts = Arc::new(Mutex::new(Vec::new()));
             let backend = Box::new(RecordingBackend {
                 calls: Arc::clone(&calls),
+                active_watches: Arc::clone(&active_watches),
                 fail_watches: Arc::clone(&fail_watches),
+                partial_fail_roots: Arc::clone(&partial_fail_roots),
                 failed_watch_attempts: Arc::clone(&failed_watch_attempts),
             });
             Self {
                 watcher: ConfigWatcher::with_backend_for_test(backend),
                 calls,
+                active_watches,
                 fail_watches,
+                partial_fail_roots,
                 failed_watch_attempts,
             }
         }
@@ -1290,6 +1377,21 @@ mod tests {
 
     impl WatchBackend for RecordingBackend {
         fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
+            if let Some(partial_children) =
+                self.partial_fail_roots.lock().unwrap().get(path).cloned()
+            {
+                let mut active = self.active_watches.lock().unwrap();
+                active.insert(path.to_path_buf(), mode);
+                for child in partial_children {
+                    active.insert(child, mode);
+                }
+                self.failed_watch_attempts
+                    .lock()
+                    .unwrap()
+                    .push((path.to_path_buf(), mode));
+                return Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch)
+                    .add_path(path.join("failing_child")));
+            }
             if self.fail_watches.lock().unwrap().contains(path) {
                 self.failed_watch_attempts
                     .lock()
@@ -1298,6 +1400,10 @@ mod tests {
                 return Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch)
                     .add_path(path.to_path_buf()));
             }
+            self.active_watches
+                .lock()
+                .unwrap()
+                .insert(path.to_path_buf(), mode);
             self.calls
                 .lock()
                 .unwrap()
@@ -1306,6 +1412,14 @@ mod tests {
         }
 
         fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+            let mut active = self.active_watches.lock().unwrap();
+            let Some(removed_mode) = active.remove(path) else {
+                return Err(notify::Error::watch_not_found().add_path(path.to_path_buf()));
+            };
+            if removed_mode == RecursiveMode::Recursive {
+                active.retain(|watched, _| !watched.starts_with(path));
+            }
+            drop(active);
             self.calls
                 .lock()
                 .unwrap()
@@ -2182,6 +2296,129 @@ mod tests {
             vec![BackendCall::Unwatch(skills.clone())]
         );
         assert_eq!(watcher.installed_watch_for_test(&skills), None);
+    }
+
+    #[test]
+    fn partial_initial_recursive_registration_rolls_back_to_baseline_on_cancel() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().canonicalize().unwrap();
+        let skills = workspace.join(".agents/skills");
+        let child_ok = skills.join("alpha");
+        let child_fail = skills.join("beta");
+        fs::create_dir_all(&child_ok).unwrap();
+        fs::create_dir_all(&child_fail).unwrap();
+        let root = PackageDirectory::open(&workspace).unwrap();
+
+        let rig = RecordingRig::create();
+        let watcher = &rig.watcher;
+        let c1 = context("s1", 1);
+        let specs = [spec(".agents/skills", true)];
+
+        rig.partial_fail_roots
+            .lock()
+            .unwrap()
+            .insert(skills.clone(), vec![child_ok.clone()]);
+
+        assert_eq!(
+            watcher.sync(c1.clone(), &root, &workspace, &specs),
+            ConfigWatchReply::Synced { complete: false }
+        );
+        assert!(rig.active_watches.lock().unwrap().is_empty());
+        assert_eq!(watcher.installed_watch_for_test(&skills), None);
+
+        watcher.unsubscribe(&c1);
+        assert!(rig.active_watches.lock().unwrap().is_empty());
+        assert_eq!(watcher.installed_watch_for_test(&skills), None);
+
+        rig.partial_fail_roots.lock().unwrap().clear();
+        assert_eq!(
+            watcher.sync(c1.clone(), &root, &workspace, &specs),
+            ConfigWatchReply::Synced { complete: true }
+        );
+        assert_eq!(
+            rig.active_watches.lock().unwrap().get(&skills).copied(),
+            Some(RecursiveMode::Recursive)
+        );
+        watcher.unsubscribe(&c1);
+        assert!(rig.active_watches.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn partial_recursive_rollback_preserves_other_subscribers_descendant_watch() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().canonicalize().unwrap();
+        let skills = workspace.join(".agents/skills");
+        let alpha = skills.join("alpha");
+        let beta = skills.join("beta");
+        fs::create_dir_all(&alpha).unwrap();
+        fs::create_dir_all(&beta).unwrap();
+        let root = PackageDirectory::open(&workspace).unwrap();
+
+        let rig = RecordingRig::create();
+        let watcher = &rig.watcher;
+        let c1 = context("s1", 1);
+        let c2 = context("s2", 2);
+
+        assert_eq!(
+            watcher.sync(
+                c1.clone(),
+                &root,
+                &workspace,
+                &[spec(".agents/skills/alpha", true)]
+            ),
+            ConfigWatchReply::Synced { complete: true }
+        );
+        assert_eq!(
+            *rig.active_watches.lock().unwrap(),
+            HashMap::from([(alpha.clone(), RecursiveMode::Recursive)])
+        );
+
+        rig.partial_fail_roots
+            .lock()
+            .unwrap()
+            .insert(skills.clone(), vec![beta.clone()]);
+        assert_eq!(
+            watcher.sync(
+                c2.clone(),
+                &root,
+                &workspace,
+                &[spec(".agents/skills", true)]
+            ),
+            ConfigWatchReply::Synced { complete: false }
+        );
+        assert_eq!(
+            *rig.active_watches.lock().unwrap(),
+            HashMap::from([(alpha.clone(), RecursiveMode::Recursive)])
+        );
+        assert_eq!(
+            watcher.installed_watch_for_test(&alpha),
+            Some(InstalledWatch {
+                mode: RecursiveMode::Recursive,
+                needs_repair: false,
+            })
+        );
+
+        watcher.handle_event_for_test(Ok(Event::new(EventKind::Modify(ModifyKind::Data(
+            DataChange::Content,
+        )))
+        .add_path(alpha.join("SKILL.md"))));
+        assert_eq!(watcher.take_ready_contexts(), vec![c1.clone()]);
+        assert_eq!(
+            watcher.drain(&c1),
+            ConfigWatchReply::Drained(ConfigWatchBatch {
+                changed_paths: vec![PathBuf::from(".agents/skills/alpha/SKILL.md")],
+                resync_required: false,
+                coverage_lost: false,
+            })
+        );
+
+        watcher.unsubscribe(&c2);
+        assert_eq!(
+            *rig.active_watches.lock().unwrap(),
+            HashMap::from([(alpha.clone(), RecursiveMode::Recursive)])
+        );
+        watcher.unsubscribe(&c1);
+        assert!(rig.active_watches.lock().unwrap().is_empty());
     }
 
     #[test]
