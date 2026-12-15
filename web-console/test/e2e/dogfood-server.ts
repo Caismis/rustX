@@ -154,7 +154,7 @@ timezone = "UTC"
     const extensions = scenario === 'web_scripted_tools' ? ', todo = "direct"'
       : scenario === 'web_goal_schedule_cas' ? ', goal = "direct", scheduler = "direct"'
       : ['web_composer_context', 'web_harness_convergence'].includes(scenario) ? ', todo = "direct", goal = "direct"' : '';
-    const builtins = scenario === 'web_reading_surface' ? '{}'
+    const builtins = ['web_reading_surface', 'web_removed_capability_history', 'mcp_startup', 'mcp_submission_refused'].includes(scenario) ? '{}'
       : `{ read = "direct", write = "direct", edit = "direct", find = "direct", ls = "direct", grep = "direct", bash = "direct", present = "direct", ask_user_question = "direct"${extensions} }`;
     const writeSettings = (model = primaryModel, modelFields = '') => writeFileSync(settings, `approval_mode = "${rootApprovalMode}"\n` + catalog + `[model_timeout_policy]\nresponse_start_timeout_ms = 600000\nstream_idle_timeout_ms = ${streamIdleTimeoutMs}\n[agent.tools]\nmode = "${mode}"\nnative = ${builtins}\n[agent.model]\nmodel = "fixture/${model}"\n${modelFields}` + toolSources);
     writeSettings(primaryModel, chunked ? compactionModelFields : '');
