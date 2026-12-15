@@ -148,3 +148,73 @@ it('keeps resident values during same-source refresh and rejects a late response
   expect(screen.queryByText('LATE OLD PROVIDER')).toBeNull();
   expect(screen.getByText('replacement-provider')).toBeTruthy();
 });
+
+it('resets Load more Calls and restarts physical request reads when reader is replaced at the same scope and cut', async () => {
+  const first = call('A', '10');
+  const second = call('B', '20');
+  const initial = calls([first], '2', '10');
+  const pendingMore = deferred<CheckpointPage>();
+  const firstReader = reader('same-scope', vi.fn(async (_cut, target) => {
+    if (target === domain) return pendingMore.promise;
+    return requestPage(cut, first, 'first-provider');
+  }));
+  const view = render(<CompactionInspection initial={initial} cut={cut} reader={firstReader}/>);
+  expect(await screen.findByText('first-provider')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Load more Calls' }));
+  expect(screen.getByRole('button', { name: 'Reading native evidence…' }).hasAttribute('disabled')).toBe(true);
+
+  const replacementReader = reader('same-scope', vi.fn(async (_cut, target) => {
+    if (target === domain) {
+      return page(cut, domain, [{ id: second.call_id, offset: second.started_sequence, value: second }], '2');
+    }
+    return requestPage(cut, first, 'rebound-provider');
+  }));
+  view.rerender(<CompactionInspection initial={initial} cut={cut} reader={replacementReader}/>);
+
+  expect(await screen.findByText('rebound-provider')).toBeTruthy();
+  const loadMore = screen.getByRole('button', { name: 'Load more Calls' });
+  expect(loadMore.hasAttribute('disabled')).toBe(false);
+
+  fireEvent.click(loadMore);
+  await waitFor(() => expect(screen.getByLabelText('Select Summary Call').querySelectorAll('option')).toHaveLength(2));
+  await act(async () => pendingMore.resolve(page(cut, domain, [{ id: second.call_id, offset: second.started_sequence, value: second }], '2')));
+  expect(screen.getByLabelText('Select Summary Call').querySelectorAll('option')).toHaveLength(2);
+});
+
+it('replaces a committed physical request continuation range without duplicating rows on same-cut reader replacement', async () => {
+  const selected: TraceInspectionCompactionCall = { ...call('A', '10'), request_count: '2' };
+  const initial = calls([selected]);
+  const makeReq = (ordinal: number, provider: string) => ({
+    ...request(selected, provider),
+    ordinal,
+    request_id: `request-${selected.call_id}-${ordinal}`,
+  });
+  const makeReader = (providerPrefix: string) => reader('same-scope', vi.fn(async (_cut, target, offset) => {
+    expect(target).toBe(selected.requests_domain);
+    if (offset === 0) {
+      return page(cut, selected.requests_domain, [{ id: `request-${selected.call_id}-0`, offset: '0', value: makeReq(0, `${providerPrefix}-p0`) }], '2', '1');
+    }
+    return page(cut, selected.requests_domain, [{ id: `request-${selected.call_id}-1`, offset: '1', value: makeReq(1, `${providerPrefix}-p1`) }], '2');
+  }));
+
+  const view = render(<CompactionInspection initial={initial} cut={cut} reader={makeReader('initial')}/>);
+  expect(await screen.findByText('initial-p0')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Load more physical requests' }));
+  expect(await screen.findByText('initial-p1')).toBeTruthy();
+  expect(view.container.querySelectorAll('[data-compaction-request]')).toHaveLength(2);
+
+  view.rerender(<CompactionInspection initial={initial} cut={cut} reader={makeReader('refreshed')}/>);
+  expect(await screen.findByText('refreshed-p1')).toBeTruthy();
+
+  const cards = [...view.container.querySelectorAll('[data-compaction-request]')];
+  expect(cards.map(el => el.getAttribute('data-compaction-request'))).toEqual([
+    'request-A-0',
+    'request-A-1',
+  ]);
+  expect(cards.map(el => el.querySelector('h4')?.textContent)).toEqual([
+    'Physical request 1',
+    'Physical request 2',
+  ]);
+});

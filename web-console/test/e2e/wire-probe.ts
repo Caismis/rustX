@@ -29,7 +29,7 @@ export async function wireProbe(page: Page, observer?: {
   let hold = new Set<string>();
   const held: { method: string; send: () => void }[] = [];
   let currentAttachedTarget: ((sessionId: string) => Promise<AttachmentTarget>) | undefined;
-  let nativeRead: ((method: NativeRead | 'session/effectiveConfigurationValueRead' | 'conversation/checkpointValueRead', params: object) => Promise<MethodResult>) | undefined;
+  let nativeRead: ((method: NativeRead | 'session/effectiveConfigurationValueRead' | 'conversation/checkpointValueRead' | 'session/traceValueRead', params: object) => Promise<MethodResult>) | undefined;
   await page.routeWebSocket(/^wss?:\/\/[^/]+\/?$/, socket => {
     const server = socket.connectToServer();
     const methods = new Map<string | number, string>();
@@ -241,15 +241,21 @@ export async function wireProbe(page: Page, observer?: {
       if (result.type !== 'configuration_value_chunk') throw new Error(`Unexpected native field result: ${JSON.stringify(result)}`);
       return result.chunk;
     },
-    async traceDetail(target: AttachmentTarget, page: CheckpointPage) {
+    async traceDetail(target: AttachmentTarget | { session_id: string; node_id?: string | null }, page: CheckpointPage) {
       return domainOriginalValue<TraceDetail>(page, {
         current: () => true,
         page: async () => { throw new Error('An exact Trace detail must contain one native item.'); },
         value: async (cut, item, offset) => {
           if (!nativeRead) throw new Error('Native read requires a browser transport.');
-          const result = await nativeRead('conversation/checkpointValueRead', {
-            target, agent_id: null, cut: cut.read_cut, domain: cut.domain,
-            item_offset: Number(item.offset), path: [], offset, max_bytes: 65_536,
+          const result = await nativeRead('session/traceValueRead', {
+            session_id: target.session_id,
+            node_id: 'node_id' in target ? target.node_id ?? null : null,
+            cut: cut.read_cut,
+            domain: cut.domain,
+            item_offset: Number(item.offset),
+            path: [],
+            offset,
+            max_bytes: 65_536,
           });
           if (result.type !== 'checkpoint_value_chunk') throw new Error(`Unexpected native Trace range result: ${JSON.stringify(result)}`);
           return result.chunk;

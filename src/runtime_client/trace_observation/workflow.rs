@@ -122,8 +122,9 @@ pub(crate) fn history_workflow_node(
     cut: &CheckpointReadCut,
     instance: &crate::runtime::workflow::WorkflowNodeInstance,
 ) -> Result<Option<WorkflowTraceNode>, RuntimeClientError> {
-    super::validate_history_cut(store, cut)?;
-    workflow_node(store, cut, instance, None)
+    super::with_immutable_history_cut(store, cut, |effective| {
+        workflow_node(store, effective, instance, None)
+    })
 }
 
 fn validate_snapshot_source_cut<'a>(
@@ -143,10 +144,17 @@ pub(crate) fn history_workflow_run_snapshot_header(
     cut: &CheckpointReadCut,
     run_id: &crate::runtime::workflow::WorkflowRunId,
 ) -> Result<Option<crate::runtime::workflow::WorkflowRunSnapshotHeader>, RuntimeClientError> {
-    let native = validate_snapshot_source_cut(cut, run_id)?;
-    store
-        .observation_workflow_run_snapshot_header(native, run_id)
-        .map_err(RuntimeClientError::observation_store_error)
+    if run_id.conversation_id != cut.conversation_id {
+        return Err(RuntimeClientError::InvalidRequest {
+            message: "workflow run belongs to another conversation".into(),
+        });
+    }
+    super::with_immutable_history_cut(store, cut, |effective| {
+        let native = validate_snapshot_source_cut(effective, run_id)?;
+        store
+            .observation_workflow_run_snapshot_header(native, run_id)
+            .map_err(RuntimeClientError::observation_store_error)
+    })
 }
 
 pub(crate) fn history_workflow_run_snapshot_document(
@@ -160,10 +168,17 @@ pub(crate) fn history_workflow_run_snapshot_document(
     )>,
     RuntimeClientError,
 > {
-    let native = validate_snapshot_source_cut(cut, run_id)?;
-    store
-        .observation_workflow_run_snapshot_document(native, run_id)
-        .map_err(RuntimeClientError::observation_store_error)
+    if run_id.conversation_id != cut.conversation_id {
+        return Err(RuntimeClientError::InvalidRequest {
+            message: "workflow run belongs to another conversation".into(),
+        });
+    }
+    super::with_immutable_history_cut(store, cut, |effective| {
+        let native = validate_snapshot_source_cut(effective, run_id)?;
+        store
+            .observation_workflow_run_snapshot_document(native, run_id)
+            .map_err(RuntimeClientError::observation_store_error)
+    })
 }
 
 #[cfg(test)]

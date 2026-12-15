@@ -446,6 +446,19 @@ export function ConversationRunCanvasHost({
         && current(),
     ) as Promise<TResponse>;
 
+    const historySnapshotCut = resolvedTarget.traceCut
+      ?? historyCut
+      ?? traceCache?.page.read_cut
+      ?? (resolvedTarget.traceRoot ? traceCache?.readCuts?.[resolvedTarget.traceRoot.id] : undefined);
+    if (!agentId && sessionId && resolvedTarget.sourceMode === 'history' && historySnapshotCut && !historySnapshotCut.activation_id) {
+      return createHistorySnapshotTransport(invoker, {
+        sessionId,
+        nodeId: historyNodeId ?? null,
+        cut: historySnapshotCut,
+        runId: resolvedTarget.runId,
+      });
+    }
+
     if (attachmentTarget) {
       return createLiveSnapshotTransport(invoker, {
         target: attachmentTarget,
@@ -455,18 +468,17 @@ export function ConversationRunCanvasHost({
       });
     }
 
-    const cut = resolvedTarget.traceCut ?? historyCut;
-    if (sessionId && cut) {
+    if (sessionId && historySnapshotCut) {
       return createHistorySnapshotTransport(invoker, {
         sessionId,
         nodeId: historyNodeId ?? null,
-        cut,
+        cut: historySnapshotCut,
         runId: resolvedTarget.runId,
       });
     }
 
     return null;
-  }, [client, currentScope, attachmentTarget, agentId, liveCheckpointCut, sessionId, historyNodeId, historyCut]);
+  }, [client, currentScope, attachmentTarget, agentId, liveCheckpointCut, sessionId, historyNodeId, historyCut, traceCache]);
 
   const isSourceLiveAttached = Boolean(attachmentTarget) && scopeValidNow;
   const authoritativeLiveRuns = useMemo(() => {

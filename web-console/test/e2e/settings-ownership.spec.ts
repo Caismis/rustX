@@ -119,10 +119,10 @@ test('C13 C15 real native automatic commit waits for Session work and preserves 
    const recordId = await requestBoundary.getAttribute('data-request-owner');
    await requestBoundary.click();
    const traceDomain = `trace.records.${recordId!.slice('trace:'.length)}.detail`;
-   const traceResponses = () => wire.responses.filter(row => row.method === 'session/traceDetail' && row.result?.type === 'domain_page' && row.result.page.domain === traceDomain);
+   const traceResponses = () => wire.responses.filter(row => row.method === 'session/traceHistoryDetail' && row.result?.type === 'session_trace_history_detail' && row.result.page.domain === traceDomain);
    const readTrace = () => {
-     const request = wire.requests.filter(row => row.method === 'session/traceDetail' && row.params.record_id === recordId).at(-1)!;
-     return wire.traceDetail(request.params.target, traceResponses().at(-1)!.result.page);
+     const request = wire.requests.filter(row => row.method === 'session/traceHistoryDetail' && row.params.record_id === recordId).at(-1)!;
+     return wire.traceDetail({ session_id: request.params.session_id, node_id: request.params.node_id }, traceResponses().at(-1)!.result.page);
    };
    await expect.poll(() => traceResponses().length).toBe(1);
    const oldTrace = await readTrace();

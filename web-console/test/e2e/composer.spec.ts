@@ -375,9 +375,10 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await inspector.getByRole('tab', { name: 'Options', exact: true }).click();
     await expect(inspector).toContainText(requestModel);
     await expect(inspector.getByRole('tabpanel')).toContainText(JSON.stringify(requestModel));
-    await expect.poll(() => wire.responses.filter(row => row.method === 'session/traceDetail').length).toBeGreaterThan(0);
-    const read = wire.responses.filter(row => row.method === 'session/traceDetail').at(-1)!;
-    const detail = (await wire.traceDetail(wire.requests.filter(row => row.method === 'session/traceDetail').at(-1)!.params.target, read.result.page)).request!;
+    await expect.poll(() => wire.responses.filter(row => row.method === 'session/traceHistoryDetail').length).toBeGreaterThan(0);
+    const read = wire.responses.filter(row => row.method === 'session/traceHistoryDetail').at(-1)!;
+    const reqParams = wire.requests.filter(row => row.method === 'session/traceHistoryDetail').at(-1)!.params;
+    const detail = (await wire.traceDetail({ session_id: reqParams.session_id, node_id: reqParams.node_id }, read.result.page)).request!;
     const status = detail.contributions.find((entry: any) => entry.producer.Native === 'agent_status');
     if (!status?.presentation?.AgentStatus) throw new Error('Native request detail lacks its typed Agent Status contribution.');
     expect(status.presentation.AgentStatus.status_message_id).toBe(status.message_id);

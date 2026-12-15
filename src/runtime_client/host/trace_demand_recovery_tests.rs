@@ -228,6 +228,71 @@ async fn admitted_detail_does_not_bypass_a_later_pending_mutation_epoch() {
     inner.drain_projection().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn content_read_survives_unobserved_pending_mutation_advance() {
+    let (fixture, checkpoint, _, original) = completed_trace_fixture().await;
+    let reference = original_content_reference(&checkpoint, &original);
+    let inner = Arc::clone(&fixture.host.inner);
+    let published_mutation = inner
+        .lock_published_state()
+        .projection
+        .checkpoint_read_cut()
+        .source_cut
+        .unwrap()
+        .read
+        .mutation_revision;
+
+    let pending = inner
+        .store
+        .accept_inbound(crate::durable::InboundDraft {
+            message_id: Some(MessageId::new("unobserved-pending-mutation")),
+            source: crate::message::types::UserSource::Human,
+            kind: crate::message::types::InboundKind::Message,
+            content: vec![crate::message::types::UserContentBlock::Text(
+                crate::message::TextBlock {
+                    text: "steering mutation".into(),
+                },
+            )],
+            timestamp: chrono::Utc::now(),
+            correlation: None,
+        })
+        .unwrap();
+    inner
+        .store
+        .remove_pending(&crate::durable::PendingInboundRef {
+            sequence: pending.sequence,
+            revision: 0,
+        })
+        .unwrap();
+    assert!(
+        inner
+            .store
+            .observation_read_cut()
+            .unwrap()
+            .read
+            .mutation_revision
+            > published_mutation
+    );
+
+    assert_original_content(&inner, &reference, &original);
+
+    let mut missing = reference;
+    missing.source = crate::observation::content::ContentSource::CanonicalMessageBlock {
+        component: crate::observation::content::CanonicalContentComponent::Payload,
+        locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+            message_id: MessageId::new("does-not-exist"),
+        },
+        block_index: crate::message::types::ContentBlockIndex::new(0),
+    };
+    assert_eq!(
+        inner.content_read(&missing, 0, 65_536).unwrap_err(),
+        RuntimeClientError::ContentSourceUnavailable
+    );
+
+    fixture.runtime.shutdown().await.unwrap();
+    inner.drain_projection().await.unwrap();
+}
+
 mod scale {
     use super::*;
 

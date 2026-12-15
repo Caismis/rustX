@@ -28,8 +28,8 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
         const request = JSON.parse(String(message));
         methods.set(request.id, request.method);
         const domain = request.params?.domain ?? '';
-        if (failInput === 'messages' && request.method === 'conversation/checkpointPage' && domain.endsWith('.detail.request.messages')
-          || failInput === 'block' && request.method === 'conversation/checkpointValueRead' && /\.detail\.request\.messages\.\d+\.blocks$/.test(domain)) {
+        if (failInput === 'messages' && (request.method === 'session/tracePage' || request.method === 'conversation/checkpointPage') && domain.endsWith('.detail.request.messages')
+          || failInput === 'block' && (request.method === 'session/traceValueRead' || request.method === 'conversation/checkpointValueRead') && /\.detail\.request\.messages\.\d+\.blocks$/.test(domain)) {
           failInput = undefined;
           socket.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message: 'Fixture input range unavailable' } }));
         } else if (holdCompact && request.method === 'context/compact') {

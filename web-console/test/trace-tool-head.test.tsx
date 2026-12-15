@@ -59,7 +59,7 @@ async function selected(kind:'root'|'child'|'historical') {
  if(kind==='root'){
   server.snapshots.set('A',{...snapshot(),trace:{records:[record],next_cursor:null}});await server.attached('A');
   cut={...checkpoint(snapshot()).read_cut,revision:'9',through:'300'};
-  server.handlers.set('session/traceDetail',()=>({type:'domain_page',page:toolPage(cut,record,definition)}));await server.client.loadTraceDetail('A',record.id);
+  server.handlers.set('session/traceHistoryDetail',()=>({type:'session_trace_history_detail',conversation_id:cut.conversation_id,page:toolPage(cut,record,definition)}));await server.client.loadTraceDetail('A',record.id);
   entry=server.client.getSnapshot().views.A.trace!.details[record.id];server.held.add('session/detach');retire=async()=>{const release=server.client.release('A');const detach=await server.waitFor('session/detach',1);server.reply(detach);await release;await waitFor(()=>expect(server.client.getSnapshot().views.A.attachment).toBe('detached'));};
  }else if(kind==='child'){
   await server.attached('A');cut={...checkpoint(snapshot('child')).read_cut,activation_id:'activation-child',revision:'12',through:'300'};
@@ -77,7 +77,7 @@ async function selected(kind:'root'|'child'|'historical') {
 }
 it.each(['root','child','historical'] as const)('%s opens only the original selected frozen Tool definition at its retained cut',async kind=>{
  const {server,record,cut,entry,retire}=await selected(kind);expect(entry.error).toBeUndefined();expect(entry.detail).toBeUndefined();expect(entry.page).toBeTruthy();
- const method=kind==='historical'?'session/traceValueRead':'conversation/checkpointValueRead';
+ const method=kind==='child'?'conversation/checkpointValueRead':'session/traceValueRead';
  server.handlers.set(method,request=>{if(request.method!=='conversation/checkpointValueRead'&&request.method!=='session/traceValueRead')throw Error('field method');return {type:'checkpoint_value_chunk',chunk:{cut:request.params.cut,domain:request.params.domain,item_offset:request.params.item_offset,path:request.params.path,offset:0,readable_end:new TextEncoder().encode(schemaOriginal).length,next_offset:null,representation:'canonical_json_v1',bytes_base64:btoa(schemaOriginal)}};});
  render(<TrajectoryInspector {...props(record)} facet="schema" detailPage={entry.page} detailReader={entry.reader}/>);
  await screen.findByText('ORIGINAL_FROZEN_SCHEMA');expect(screen.getByRole('tree',{name:'render_image parameters JSON'})).toBeTruthy();expect(screen.getByText('18446744073709551615')).toBeTruthy();
@@ -87,7 +87,7 @@ it.each(['root','child','historical'] as const)('%s opens only the original sele
  if(kind==='historical')await act(retire);
 });
 it.each(['root','child','historical'] as const)('%s rejects a late frozen-schema reply after its real read owner retires',async kind=>{
- const {server,record,cut,entry,retire}=await selected(kind),method=kind==='historical'?'session/traceValueRead':'conversation/checkpointValueRead';server.held.add(method);
+ const {server,record,cut,entry,retire}=await selected(kind),method=kind==='child'?'conversation/checkpointValueRead':'session/traceValueRead';server.held.add(method);
  render(<TrajectoryInspector {...props(record)} facet="schema" detailPage={entry.page} detailReader={entry.reader}/>);const read=await server.waitFor(method,1);
  await act(retire);await act(async()=>server.socket.success(read,{type:'checkpoint_value_chunk',chunk:{cut,domain:'trace.records.2.detail.request.tools',item_offset:3,path:[],offset:0,readable_end:schemaOriginal.length,next_offset:null,representation:'canonical_json_v1',bytes_base64:btoa(schemaOriginal)}}));
  expect(screen.queryByText('ORIGINAL_FROZEN_SCHEMA')).toBeNull();expect(server.requests.filter(row=>row.request.method===method)).toHaveLength(1);
@@ -113,14 +113,14 @@ it('Tool Payload reads bounded original RawJsonUtf8 windows without parsing opaq
  const reference={conversation_id:cut.conversation_id,source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:2},block_index:0},representation:'raw_json_utf8' as const,content_revision:1,readable_end:bytes.length};
  record.tool!.fields=[{type:'content',field:'arguments',binding:{path:['tool','arguments'],source_path:[],content_ref:reference,deferred:true}}];
  server.snapshots.set('A',{...snapshot(),trace:{records:[record],next_cursor:null}});await server.attached('A');
- server.handlers.set('session/traceDetail',()=>({type:'domain_page',page:toolPage(cut,record,{type:'absent'})}));
- server.handlers.set('conversation/contentRead',request=>{if(request.method!=='conversation/contentRead')throw Error('content');const start=request.params.offset,end=Math.min(start+request.params.max_bytes,bytes.length);return {type:'content_chunk',chunk:{content_ref:reference,offset:start,data_base64:btoa(String.fromCharCode(...bytes.slice(start,end))),end_offset:end,readable_end:bytes.length,next_offset:end<bytes.length?end:null,complete:end===bytes.length}};});
+ server.handlers.set('session/traceHistoryDetail',()=>({type:'session_trace_history_detail',conversation_id:cut.conversation_id,page:toolPage(cut,record,{type:'absent'})}));
+ server.handlers.set('session/traceContentRead',request=>{if(request.method!=='session/traceContentRead')throw Error('content');const start=request.params.offset,end=Math.min(start+request.params.max_bytes,bytes.length);return {type:'content_chunk',chunk:{content_ref:reference,offset:start,data_base64:btoa(String.fromCharCode(...bytes.slice(start,end))),end_offset:end,readable_end:bytes.length,next_offset:end<bytes.length?end:null,complete:end===bytes.length}};});
  await server.client.loadTraceDetail('A',record.id);const entry=server.client.getSnapshot().views.A.trace!.details[record.id];
  render(<TrajectoryInspector {...props(record)} facet="input" detailPage={entry.page} detailReader={entry.reader}/>);
  await screen.findByText('18446744073709551615');expect(screen.getByRole('tree',{name:'Payload JSON'})).toBeTruthy();expect(document.body.textContent).toContain('🙂');
  expect(screen.queryByRole('button',{name:/Read content|Read next chunk/})).toBeNull();expect(document.body.textContent).not.toContain('18446744073709552000');
- const reads=server.requests.filter(row=>row.request.method==='conversation/contentRead');expect(reads).toHaveLength(2);expect(reads.map(row=>'offset' in row.request.params?row.request.params.offset:null)).toEqual([0,65536]);
- for(const {request} of reads)expect(request.params).toMatchObject({target:server.client.target('A'),content_ref:reference,max_bytes:65536});
+ const reads=server.requests.filter(row=>row.request.method==='session/traceContentRead');expect(reads).toHaveLength(2);expect(reads.map(row=>'offset' in row.request.params?row.request.params.offset:null)).toEqual([0,65536]);
+ for(const {request} of reads)expect(request.params).toMatchObject({session_id:'A',cut,content_ref:reference,max_bytes:65536});
 });
 
 it('inline detail accepts only the current complete Request family',()=>{

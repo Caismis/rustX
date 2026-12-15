@@ -913,9 +913,16 @@ replaying input. Residency reports `Unloaded` because no runtime exists; failure
 receipts consume neither physical capacity nor the Session's node claim. TUI
 reselection passes its exact resolved node; Web default navigation uses the catalog.
 Explicit historical-node recovery never changes the durable active-node selection.
-Committed history and trace detail use the ordinary cold Store read while that
-WriterAbsent receipt remains retained. Reading neither retries initialization nor
-clears the failure; Loading, Unloading and invalid live cuts remain fenced.
+Committed history uses the ordinary cold Store read while that WriterAbsent
+receipt remains retained. Retained Trajectory inspection (`session/traceHistoryDetail`,
+`session/tracePage`, `session/traceValueRead`, `session/traceContentRead`,
+`session/workflowTraceNode`, `session/workflowRunSnapshotHeader`, and
+`session/workflowRunSnapshotChunk`) resolves directly from the durable store
+through `with_immutable_history_cut` across unloaded, loading, loaded, detached,
+restarted, and forked states without activating a closed session. Mutable
+transcript windows (`session/history`) still fence `Loading`, `Unloading`, and
+invalid live cuts. Reading neither retries initialization nor clears a
+WriterAbsent failure.
 Loading, loaded and unproven unloading owners remain counted, including pending
 creation reservations. Explicit retry, submission intent and replacement reserve
 capacity again under the registry lock before replacing a retained failure with

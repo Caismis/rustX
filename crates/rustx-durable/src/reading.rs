@@ -69,6 +69,21 @@ impl ConversationReadCut {
             && self.pending_through <= current.pending_through
             && self.mutation_revision == current.mutation_revision
     }
+
+    /// Append-only growth preserves an immutable committed cut across mutable
+    /// pending-queue revisions; foreign or future cuts fail.
+    #[must_use]
+    pub fn reconstructible_immutable_from(&self, current: &Self) -> bool {
+        self.conversation_id == current.conversation_id
+            && self.through <= current.through
+            && self.journal <= current.journal
+            && self.transcript <= current.transcript
+            && self.ledger_through <= current.ledger_through
+            && self.surface_revision <= current.surface_revision
+            && self.transcript_total <= current.transcript_total
+            && self.pending_through <= current.pending_through
+            && self.mutation_revision <= current.mutation_revision
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -277,4 +292,80 @@ pub(crate) fn whole_adoption_prefix(
         .get(index)
         .filter(|batch| batch.contains(&through))
         .map_or(through, |batch| batch.start() - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_cut() -> ConversationReadCut {
+        ConversationReadCut {
+            conversation_id: ConversationId::new("conv_01900000-0000-7000-8000-000000000668"),
+            through: 10,
+            journal: 8,
+            transcript: 6,
+            mutation_revision: 3,
+            ledger_through: 4,
+            surface_revision: rustx_conversation::SurfaceRevision::new(4),
+            transcript_total: 5,
+            pending_through: 2,
+            pending_total: 1,
+        }
+    }
+
+    #[test]
+    fn immutable_cut_allows_monotonic_mutation_revision_advance_and_rejects_future_or_foreign() {
+        let base = sample_cut();
+        let mut advanced = base.clone();
+        advanced.through += 3;
+        advanced.journal += 2;
+        advanced.transcript += 2;
+        advanced.ledger_through += 1;
+        advanced.surface_revision = rustx_conversation::SurfaceRevision::new(5);
+        advanced.transcript_total += 1;
+        advanced.pending_through += 1;
+        advanced.pending_total = 0;
+        advanced.mutation_revision += 2;
+
+        assert!(!base.reconstructible_from(&advanced));
+        assert!(base.reconstructible_immutable_from(&advanced));
+        assert!(base.reconstructible_immutable_from(&base));
+
+        let mut future_mutation = base.clone();
+        future_mutation.mutation_revision += 1;
+        assert!(!future_mutation.reconstructible_from(&base));
+        assert!(!future_mutation.reconstructible_immutable_from(&base));
+
+        let mut foreign = base.clone();
+        foreign.conversation_id = ConversationId::new("conv_01900000-0000-7000-8000-000000000669");
+        assert!(!foreign.reconstructible_immutable_from(&advanced));
+
+        let mut future_journal = base.clone();
+        future_journal.journal = advanced.journal + 1;
+        assert!(!future_journal.reconstructible_immutable_from(&advanced));
+
+        let mut future_ledger = base.clone();
+        future_ledger.ledger_through = advanced.ledger_through + 1;
+        assert!(!future_ledger.reconstructible_immutable_from(&advanced));
+
+        let mut future_through = base.clone();
+        future_through.through = advanced.through + 1;
+        assert!(!future_through.reconstructible_immutable_from(&advanced));
+
+        let mut future_transcript = base.clone();
+        future_transcript.transcript = advanced.transcript + 1;
+        assert!(!future_transcript.reconstructible_immutable_from(&advanced));
+
+        let mut future_surface = base.clone();
+        future_surface.surface_revision = rustx_conversation::SurfaceRevision::new(9);
+        assert!(!future_surface.reconstructible_immutable_from(&advanced));
+
+        let mut future_total = base.clone();
+        future_total.transcript_total = advanced.transcript_total + 1;
+        assert!(!future_total.reconstructible_immutable_from(&advanced));
+
+        let mut future_pending = base;
+        future_pending.pending_through = advanced.pending_through + 1;
+        assert!(!future_pending.reconstructible_immutable_from(&advanced));
+    }
 }

@@ -3760,11 +3760,14 @@ fn stdio_combined_shell_flags_allow_a_new_output_but_reject_missing_inputs() {
                 .unwrap(),
             Reply::Opening
         ));
-        while !output.exists() {
-            assert!(Instant::now() < deadline, "shell did not create its output");
+        while fs::read(&output).ok().as_deref() != Some(b"ready".as_slice()) {
+            assert!(
+                Instant::now() < deadline,
+                "shell did not write its output (observed: {:?})",
+                fs::read(&output)
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(fs::read(&output).unwrap(), b"ready");
         let missing = Launch {
             program: std::fs::canonicalize("/bin/sh").unwrap(),
             args: vec![

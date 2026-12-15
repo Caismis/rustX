@@ -17,7 +17,7 @@ import { SessionCatalog } from './session-catalog';
 import { SessionReads } from './session-reads';
 import { ReadingNavigation } from './reading';
 import { ColdReads, isDurableColdRead } from './cold-reads';
-import { TraceReads } from './trace-reads';
+import { TraceReads, type LoadTraceDetailOptions } from './trace-reads';
 import { SessionControls } from './session-controls';
 import { observeCompactionNotices } from './compaction-notices';
 import { observeRetrySchedules } from './model-retry-timing';
@@ -27,7 +27,7 @@ import { SessionUploads, uploadFileRefKey, uploadReceiptKey, type UploadAttachme
 import { ConfigurationObservations } from './configuration-observations';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { SessionExportController } from "./session-export";
-import { refreshTrace, replaceTrace, traceInterestBatches, traceInterests } from './trace';
+import { detachTraceTransport, refreshTrace, replaceTrace, selectTrace, traceInterestBatches, traceInterests } from './trace';
 import type {
   TraceToolLocator, PendingInboundRef, AttachmentTarget, GoalMutation, GoalRef, InteractionRef, InteractionResponse, MethodResult, Notification,
   Request1, Response, RuntimeClientSnapshot, RuntimeClientEvent,
@@ -239,7 +239,7 @@ export class AppServerClient {
     const projection: SessionView = { ...view, ...facts, lifecycle: lifecycleAvailability(context),
       ...(revoked ? {
         history:view.history?.loading?{...view.history,loading:false}:view.history,
-        trace: view.trace && { ...view.trace, loading: false, details: Object.fromEntries(Object.entries(view.trace.details).filter(([, detail]) => !detail.loading)) },
+        trace: view.trace && detachTraceTransport(view.trace),
         turnOutline: view.turnOutline && { ...view.turnOutline, loading: false },
         turnNavigation: view.turnNavigation && { intent: view.turnNavigation.intent },
       } : {}),
@@ -337,10 +337,22 @@ export class AppServerClient {
         const chain=new ObservationChain<RuntimeClientEvent>();
         chain.installCheckpoint(checkpoint.cursor);
         this.observationChains.set(id,chain);
+        const priorTrace = this.state.views[id]?.trace;
+        const sameTraceConversation = !!priorTrace && (
+          this.state.views[id]?.snapshot?.conversation_id === result.target.conversation_id
+          || Object.values(priorTrace.readCuts ?? {}).some(cut => cut.conversation_id === result.target.conversation_id)
+        );
+        const offlineDetails = sameTraceConversation
+          ? Object.entries(priorTrace.details).filter(([, entry]) => entry.errorKind === 'offline').map(([record]) => record)
+          : [];
+        const baseTrace = { ...replaceTrace(observed.trace, priorTrace, checkpoint.read_cut), fields: this.traces.rootFields(result.target) };
+        const nextTrace = sameTraceConversation && priorTrace.selection
+          ? selectTrace(baseTrace, priorTrace.selection.id)
+          : baseTrace;
         this.setSession(id,{snapshot:observed,statisticsPreview:undefined,checkpoint,cursor:checkpoint.cursor,observationState:'subscribePending',
           ...(!resumable&&this.state.views[id]?.modelMutation?.generation!==this.state.generation?{modelMutation:undefined}:{}),
           history:refreshTranscript(this.state.views[id]?.history,observed.transcript),
-          trace:this.traces.supersede(id,({...replaceTrace(observed.trace,this.state.views[id]?.trace,checkpoint.read_cut),fields:this.traces.liveFields(result.target)}))});
+          trace:this.traces.supersede(id,nextTrace)});
         chain.beginSubscription(checkpoint.cursor);
         try {
           const receipt=await this.request({method:'session/subscribe',params:{target:result.target,after_cursor:chain.applied!}},'subscribed',undefined,current);
@@ -372,6 +384,7 @@ export class AppServerClient {
         // remain scoped to that claim but cannot hold its lifecycle operation open:
         // the now-ready reader can immediately switch lineage or retry.
         ready();
+        for (const record of offlineDetails) void this.traces.loadTraceDetail(id, record, { force: true });
         void this.reads.readSettings(id,current).then(settings=>{
           if(!current())return;
           this.setSession(id,{settings:settings.settings});
@@ -432,7 +445,7 @@ export class AppServerClient {
     // model/cancellation continuations only update already-reserved Session rows.
     const detached = [...(this.state.detached ?? [])];
     if (this.state.uncertain.length || sessions.length) detached.push({ authority: this.state.endpoint!, authorityId: this.state.authorityId, operations: this.state.uncertain, sessions });
-    this.lifecycles.replaceAuthority(); this.reading.retireAuthority(); this.catalog.retireAuthority(); this.traces.disconnect();
+    this.lifecycles.replaceAuthority(); this.reading.retireAuthority(); this.catalog.retireAuthority(); this.traces.retireAuthority();
     this.inputAcknowledgements.clear();
     this.statusNotifications.clear();
     this.publish({ threadStatusSynchronized:false, authorityId: undefined, views: {}, sessions: [], nextOffset: undefined, uncertain: [], interactionOperations: {}, detached,
@@ -576,8 +589,8 @@ export class AppServerClient {
       views: Object.fromEntries(Object.entries(this.state.views).map(([id, view]) => [id, {
         ...view,threadStatus:undefined,summary:view.summary&&{...view.summary,thread_status:undefined},modelIntent:undefined,history:view.history,
         preview: view.preview?.history.loading ? { ...view.preview, history: { ...view.preview.history, loading: false, initialLoading: false } } : view.preview,
-        // Cold detail readers and field reads close over the retired scope; page, epoch and selection survive for explicit reacquisition.
-        tracePreview: view.tracePreview ? { ...view.tracePreview, cache: { ...view.tracePreview.cache, loading: false, fields: undefined, details: {} } } : undefined,
+        trace: view.trace ? detachTraceTransport(view.trace) : undefined,
+        tracePreview: view.tracePreview ? { ...view.tracePreview, cache: detachTraceTransport(view.tracePreview.cache) } : undefined,
         turnOutline: undefined, turnNavigation: undefined, submissions: undefined, sendingSubmissions: undefined, inboundRequests: undefined,
       }])),
     });
@@ -767,7 +780,7 @@ export class AppServerClient {
   selectTrace(id: string, record?: string) { this.traces.selectTrace(id, record); }
   searchTrace(id: string, query: string, before: string | null, current: () => boolean) { return this.traces.search(id, query, before, current); }
   readTraceLive(...args: Parameters<TraceReads['readLive']>) { return this.traces.readLive(...args); }
-  loadTraceDetail(id: string, record: string) { return this.traces.loadTraceDetail(id, record); }
+  loadTraceDetail(id: string, record: string, options?: LoadTraceDetailOptions) { return this.traces.loadTraceDetail(id, record, options); }
   projections(id: string, after?: string) { return this.traces.projections(id, after); }
   private readonly controls = new SessionControls({
     request: (...args) => this.request(...args),
@@ -1030,7 +1043,7 @@ export class AppServerClient {
         this.setSession(id, { snapshot: checkpointSnapshot(checkpoint), checkpoint, preview: undefined, statisticsPreview: undefined, tracePreview: undefined,
           cursor:checkpoint.cursor,observationState:'subscribePending',
           ...(this.state.views[id]?.modelMutation?.generation!==this.state.generation?{modelMutation:undefined}:{}),history: refreshTranscript(this.state.views[id]?.history, checkpoint.snapshot.transcript),
-          trace: this.traces.supersede(id, ({...refreshTrace(this.state.views[id]?.trace, checkpoint.snapshot.trace, checkpoint.snapshot.trace_updates,checkpoint.read_cut),fields:this.traces.liveFields(target)})), error: undefined });
+          trace: this.traces.supersede(id, ({...refreshTrace(this.state.views[id]?.trace, checkpoint.snapshot.trace, checkpoint.snapshot.trace_updates,checkpoint.read_cut),fields:this.traces.rootFields(target)})), error: undefined });
         this.reconcile(id); this.settleSubmissions(id);
         this.acquiring.delete(id);
         this.resubscribe.delete(id);

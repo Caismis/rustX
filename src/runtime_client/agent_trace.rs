@@ -1,7 +1,6 @@
 //! Child-owned Trace reads use the same durable projection as the root.
 //! Registry identity chooses the store; callers never supply a child path or
 //! substitute the parent's observation cursor. Reads remain valid after exit.
-use super::agent_observation::{AgentObservation, ObservationSource};
 use super::{RuntimeClientError, RuntimeClientResult, host::ClientInner};
 use crate::observation::trace::TraceCursor;
 use crate::runtime::identity::AgentId;
@@ -46,54 +45,37 @@ impl ClientInner {
                 message: "Trace record identity is too long".into(),
             });
         }
+        let _ = super::trace_observation::detail_domain(&record_id)?;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
-        let mut observed = self.agent_observe_with_deadline(id, None, deadline).await?;
-        // Only the native owner's terminal handoff authorizes a retained read.
-        // The second observation shares the original deadline and must still
-        // describe the same child activation; reactivation is a different view.
-        if let RuntimeClientResult::AgentObserve {
-            observation:
-                AgentObservation::ResyncRequired {
-                    conversation_id,
-                    activation_id,
-                    source: ObservationSource::DurableOnly,
-                    ..
-                },
-        } = &observed
-        {
-            let retained = self.agent_observe_with_deadline(id, None, deadline).await?;
-            if !matches!(&retained, RuntimeClientResult::AgentObserve {
-                observation: AgentObservation::Checkpoint {
-                    conversation_id: current_conversation,
-                    activation_id: current_activation,
-                    source: ObservationSource::DurableOnly,
-                    ..
+        tokio::time::timeout_at(deadline, async {
+            let permit = self.reserve_inspection()?;
+            let agent = self.child_view(id)?;
+            let registry = self.agent_registry()?.clone();
+            let activation = agent.activation_id.clone();
+            let expected_conversation = agent.child_conversation_id.clone();
+            let mut page = super::agent_observation::physical_read(permit, move || {
+                let store = registry
+                    .transcript_store(&activation)
+                    .map_err(|_| RuntimeClientError::ContentSourceUnavailable)?;
+                let cut = super::trace_observation::history_cut(&store)?;
+                if cut.conversation_id != expected_conversation || cut.activation_id.is_some() {
+                    return Err(RuntimeClientError::ReadCutExpired);
                 }
-            } if current_conversation == conversation_id && current_activation == activation_id)
+                super::trace_observation::history_detail(&store, &cut, &record_id)
+            })
+            .await?;
+            let current = self.child_view(id)?;
+            if current.activation_id != agent.activation_id
+                || current.child_conversation_id != agent.child_conversation_id
             {
-                return Err(RuntimeClientError::ObservationUnavailable {
-                    message: "child activation changed during Trace inspection".into(),
-                });
+                return Err(RuntimeClientError::ReadCutExpired);
             }
-            observed = retained;
-        }
-        let RuntimeClientResult::AgentObserve {
-            observation: AgentObservation::Checkpoint { checkpoint, .. },
-        } = observed
-        else {
-            return Err(RuntimeClientError::ObservationUnavailable {
-                message: "native child checkpoint is required for Trace inspection".into(),
-            });
-        };
-        let domain = super::trace_observation::detail_domain(&record_id)?;
-        let page = tokio::time::timeout_at(
-            deadline,
-            self.agent_checkpoint_page(id, &checkpoint.read_cut, &domain, 0, 32),
-        )
+            page.read_cut.activation_id = Some(agent.activation_id);
+            Ok(RuntimeClientResult::DomainPage { page })
+        })
         .await
         .map_err(|_| RuntimeClientError::ObservationUnavailable {
             message: "total child Trace inspection deadline exhausted".into(),
-        })??;
-        Ok(RuntimeClientResult::DomainPage { page })
+        })?
     }
 }

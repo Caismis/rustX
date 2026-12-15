@@ -6,7 +6,55 @@ import { readTraceFieldWindow, readTraceSelectedWindow, type TraceValueField, ty
 import { validateCanonicalInspectionPage, traceInspectionMessage } from '../../../protocol/app-server/trace-inspection';
 import { parseJson } from '../presentation/primitives/json';
 import { PagedOriginal, readContentText, STRUCTURED_BYTES, textPage } from './content-text';
+import { TraceScopeReplacedError } from './errors';
+import { isReadCutExpiredError } from './trace-errors';
 import type { TraceFieldReader } from './trace';
+
+export const MAX_CUT_RECOVERY_ATTEMPTS = 2;
+
+export interface CutReadState {
+  readonly cut: CheckpointReadCut;
+  readonly reader: TraceFieldReader;
+  readonly page?: CheckpointPage;
+}
+
+/**
+ * Runs a trace read against one coherent cut. If the server reports
+ * `read_cut_expired` at any page, value, chunk offset, or content read,
+ * discards all partial state from the expired cut, recovers a fresh cut
+ * through the reader, and restarts cleanly from offset 0 (bounded by
+ * {@link MAX_CUT_RECOVERY_ATTEMPTS}).
+ */
+export async function runWithCutRecovery<T>(
+  initial: CutReadState,
+  current: () => boolean,
+  read: (state: CutReadState) => Promise<T>,
+  recordId?: string,
+): Promise<{ result: T; state: CutReadState }> {
+  let state = initial;
+  for (let attempt = 0; ; attempt++) {
+    if (!current()) throw new TraceScopeReplacedError('Trace content view was replaced.');
+    try {
+      const result = await read(state);
+      return { result, state };
+    } catch (error) {
+      if (!isReadCutExpiredError(error) || attempt >= MAX_CUT_RECOVERY_ATTEMPTS || !current()) {
+        throw error;
+      }
+      const recovered = state.reader.recover
+        ? await state.reader.recover(state.cut, current)
+        : recordId && state.reader.recoverRecord
+          ? await state.reader.recoverRecord(recordId, state.cut, current)
+          : undefined;
+      if (!recovered || !current()) throw error;
+      state = {
+        cut: recovered.cut,
+        reader: recovered.reader,
+        page: recovered.page ?? state.page,
+      };
+    }
+  }
+}
 
 export async function readTraceValue(reader: Pick<TraceFieldReader, 'value'>, cut: CheckpointReadCut, field: TraceValueField | TraceValueSelector, current: () => boolean) {
   const range = (at: number, owns: () => boolean, end?: number) => {
@@ -87,9 +135,9 @@ export class CollectionView {
 export async function readTraceCollection(reader: Pick<TraceFieldReader, 'page'>, cut: CheckpointReadCut, frontier: Pick<CollectionFrontier, 'domain' | 'total'>, current: () => boolean, first?: CheckpointPage, start = 0, view?: CollectionView) {
   const items: CheckpointPageItem[] = []; let offset = start;
   do {
-    if (!current()) throw Error('Trace content view was replaced.');
+    if (!current()) throw new TraceScopeReplacedError('Trace content view was replaced.');
     const page = offset === start && first ? first : await reader.page(cut, frontier.domain, offset, current);
-    if (!current()) throw Error('Trace content view was replaced.');
+    if (!current()) throw new TraceScopeReplacedError('Trace content view was replaced.');
     checkPage(page, cut, frontier.domain); validateCanonicalInspectionPage(page, offset, frontier.total, offset !== 0 && BigInt(offset) < BigInt(frontier.total));
     items.push(...page.items);
     if (BigInt(frontier.total) > 32n && (view || frontier.domain.startsWith('messages.') || frontier.domain.startsWith('trace.'))) {
@@ -99,7 +147,7 @@ export async function readTraceCollection(reader: Pick<TraceFieldReader, 'page'>
     if (page.next_offset == null) return items;
     offset = Number(page.next_offset);
   } while (current());
-  throw Error('Trace content view was replaced.');
+  throw new TraceScopeReplacedError('Trace content view was replaced.');
 }
 /** Read the original canonical blocks once; a tools frontier is an index of the same calls. */
 export async function readTraceBlocks(reader: TraceFieldReader, cut: CheckpointReadCut, collections: readonly CollectionFrontier[], current: () => boolean, first?: CheckpointPage, owner?: CanonicalContentLocator, view = new CollectionView()): Promise<TraceDisplayBlock[] | undefined> {
@@ -143,7 +191,7 @@ export async function readTraceMessages(reader: TraceFieldReader, cut: Checkpoin
   const messages: TraceInspectionMessage[] = start ? [] : [...head.items]; let next = start || head.next_offset;
   while (next != null && (!messages.length || BigInt(head.total) <= 32n)) {
     const page = await reader.page(cut, head.domain, next, current);
-    if (!current()) throw Error('Trace content view was replaced.');
+    if (!current()) throw new TraceScopeReplacedError('Trace content view was replaced.');
     checkPage(page, cut, head.domain); validateCanonicalInspectionPage(page, next, head.total, true);
     messages.push(...page.items.map(item => {
       if (!item.deferred || item.body_complete !== false) throw Error('Original Trace message descriptor changed.');
@@ -164,7 +212,7 @@ export async function readRequestField(reader: TraceFieldReader, cut: Checkpoint
   let offset = start, total: string | undefined; const rows: CheckpointPageItem[] = [];
   do {
     const page = await reader.page(cut, domain, offset, current);
-    if (!current()) throw Error('Trace content view was replaced.');
+    if (!current()) throw new TraceScopeReplacedError('Trace content view was replaced.');
     checkPage(page, cut, domain); total ??= page.total; validateCanonicalInspectionPage(page, offset, total, offset !== 0);
     if (page.total === '0') {
       const value = await readTraceValue(reader, cut, { domain, item_offset: 0, path: [] }, current);
