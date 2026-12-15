@@ -23,6 +23,27 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::model::session::SessionModelState;
 use crate::runtime::resources::RuntimeResourceSnapshot;
 
+#[derive(Default)]
+pub(crate) struct MembershipGate {
+    pub(crate) clocks: [Arc<AtomicU64>; 2],
+    pub(crate) applied: AtomicU64,
+    pub(crate) requested: tokio::sync::Notify,
+    pub(crate) failed: AtomicU64,
+    pub(crate) retry: tokio::sync::Notify,
+}
+
+impl MembershipGate {
+    pub(crate) fn pending(&self) -> bool {
+        self.applied.load(Ordering::Acquire) < self.desired()
+    }
+
+    pub(crate) fn desired(&self) -> u64 {
+        let [user, workspace] = &self.clocks;
+        user.load(Ordering::Acquire)
+            .max(workspace.load(Ordering::Acquire))
+    }
+}
+
 /// Compose a live catalog observation over one exact committed resource binding.
 /// This synchronous seam cannot read authored sources or start discovery.
 pub(crate) type RuntimeCatalogPreparer = dyn Fn(

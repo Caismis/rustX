@@ -306,6 +306,30 @@ impl Watches {
             })
     }
 
+    fn poll_source(
+        &mut self,
+        manager: &SessionRuntimeManager,
+        endpoint: &LocalExecutionEndpoint,
+        lane: &ControlHandle,
+    ) -> io::Result<bool> {
+        use crate::local_runtime::configuration::settings::SourceTarget;
+        self.poll(|id, path| {
+            let mut notice = endpoint.poll_watch(id, path, lane)?;
+            let config = Path::new("rustx.toml");
+            if notice.changed_paths.iter().any(|path| path == config)
+                && manager.is_membership_echo(
+                    &SourceTarget::Workspace {
+                        directory: endpoint.workspace().into(),
+                    },
+                    Some(endpoint),
+                )
+            {
+                notice.changed_paths.retain(|path| path != config);
+            }
+            Ok(notice)
+        })
+    }
+
     fn poll(
         &mut self,
         mut next: impl FnMut(WatchId, &Path) -> io::Result<rustx_execution_protocol::watch::WatchChange>,
@@ -416,7 +440,7 @@ async fn watch_session(
                 {
                     return Err(io::ErrorKind::NotConnected.into());
                 }
-                let native_change = watches.poll(|id, path| binding.poll_watch(id, path, &turn))?;
+                let native_change = watches.poll_source(&worker, &binding, &turn)?;
                 let mut changed = native_change;
                 #[cfg(test)]
                 if !watches.retiring.is_empty() {

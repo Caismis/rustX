@@ -2,6 +2,7 @@
 //! gates, process limits, configuration hosts and applications,
 //! reconciliation, and source repair/read/write.
 
+mod membership;
 pub(crate) mod plugins;
 
 use super::super::{configuration::application::BoundObservationMode, session::SessionId};
@@ -80,6 +81,7 @@ impl SessionRuntimeManager {
                 composition.runtime().lifecycle(),
             )
         };
+        let membership = self.membership_gate(&session, &runtime);
         let mut publications = runtime.runtime_catalog_publications();
         let admission = lifecycle
             .try_enter_preparation()
@@ -103,6 +105,8 @@ impl SessionRuntimeManager {
             if let Some(gate) = start_gate {
                 tokio::task::block_in_place(|| gate.enter());
             }
+            let prepare = owner.observe_membership(&session, incarnation, runtime, &membership);
+            tokio::pin!(prepare);
             let mut observed = 0;
             loop {
                 let changed = lifecycle.changed();
@@ -128,6 +132,7 @@ impl SessionRuntimeManager {
                 }
                 tokio::select! {
                     () = &mut changed => {},
+                    () = &mut prepare => return,
                     result = publications.changed() => if result.is_err() { return; },
                 }
             }
@@ -979,21 +984,53 @@ impl SessionRuntimeManager {
             let watched = watch.is_some();
             let lane = watch.or_else(|| endpoint.control());
             let mut reads = super::super::configuration::application::BoundSourceReads::default();
-            let mut capture = self.configuration.capture_session_application_with_python(
-                &input,
-                &self.credentials,
-                Some(&endpoint),
-                python,
-                &mut reads,
-            );
+            let membership = self
+                .applications
+                .lock()
+                .membership_clocks(endpoint.workspace());
+            let membership_cut = || {
+                membership
+                    .each_ref()
+                    .map(|clock| clock.load(std::sync::atomic::Ordering::Acquire))
+            };
+            let before = membership_cut();
+            let mut capture = if matches!(mode, BoundObservationMode::Membership) {
+                let previous = self
+                    .sessions
+                    .configuration_bindings
+                    .lock()
+                    .expect("Session configuration bindings")
+                    .get(&session)
+                    .cloned();
+                self.configuration.capture_session_membership(
+                    &input,
+                    &self.credentials,
+                    &endpoint,
+                    previous.as_deref(),
+                    &mut reads,
+                )
+            } else {
+                self.configuration.capture_session_application_with_python(
+                    &input,
+                    &self.credentials,
+                    Some(&endpoint),
+                    python,
+                    &mut reads,
+                )
+            };
             #[cfg(all(test, target_os = "linux"))]
             if watched {
                 self.configuration.test_hooks.reach("bound_watch_captured");
             }
             let mut application = self.applications.lock();
-            if !application.finish_bound_capture(&session, ticket) {
+            if !application.finish_bound_capture(&session, ticket) || before != membership_cut() {
                 continue;
             }
+            self.observe_membership_documents(
+                &mut application,
+                endpoint.workspace(),
+                &reads.documents,
+            );
             if !self.bound_capture_baseline_current(&application, &session, baseline) {
                 continue;
             }
@@ -1389,6 +1426,7 @@ impl SessionRuntimeManager {
             if current != expected {
                 return Err(directory::conflict(&target, &expected, &current));
             }
+            let membership = membership::is_membership(&mutation);
             let publish_catalog = creation_catalog_change(&mutation);
             let authors_config = file == Path::new("rustx.toml");
             let mcp_id = match &mutation {
@@ -1410,6 +1448,14 @@ impl SessionRuntimeManager {
                         .layer
                         .agent;
                     if !settings::apply(&mut layer, mutation, inherited.as_ref())? {
+                        if membership {
+                            return Ok(owner.publish_membership(
+                                &mut owner.applications.lock(),
+                                &target,
+                                current.clone(),
+                                current,
+                            ));
+                        }
                         return owner.finish_plugin_transaction(
                             &target,
                             true,
@@ -1474,6 +1520,7 @@ impl SessionRuntimeManager {
                 .map(|(_, stamp)| stamp.revision.as_str());
             #[cfg(test)]
             owner.configuration.test_hooks.reach("before_publication");
+            let membership_lock = membership.then(|| owner.applications.lock());
             let write = match (candidate.as_deref(), original) {
                 (Some(bytes), _) => endpoint
                     .write_workspace_document(&path, bytes, original)
@@ -1497,7 +1544,15 @@ impl SessionRuntimeManager {
                 }
                 Err(directory::source_io(error))
             });
-            let mut application = owner.applications.lock();
+            let mut application = membership_lock.unwrap_or_else(|| owner.applications.lock());
+            if membership && let Ok(revision) = &write {
+                return Ok(owner.publish_membership(
+                    &mut application,
+                    &target,
+                    revision.clone(),
+                    revision.clone(),
+                ));
+            }
             if write.is_ok() || matches!(write, Err(SettingsError::Committed)) {
                 if let Some(id) = &mcp_id
                     && candidate.as_deref() != bytes
@@ -1785,6 +1840,7 @@ impl SessionRuntimeManager {
                 .prepare_skill_content(&target, &expected, &mutation)
                 .map_err(SourceSettingsError::Source)?;
             let mut application = owner.applications.lock();
+            let membership = membership::is_membership(&mutation);
             let display_only = matches!(&mutation, SourceMutation::SkillDisplay { .. });
             let transfer = match &mutation {
                 SourceMutation::ResourceTransfer {
@@ -1800,6 +1856,14 @@ impl SessionRuntimeManager {
                     .configuration
                     .write_source_settings(&target, &expected, mutation)
             };
+            if membership && let Ok(revision) = &result {
+                return Ok(owner.publish_membership(
+                    &mut application,
+                    &target,
+                    revision.clone(),
+                    revision.clone(),
+                ));
+            }
             let bound = if !display_only
                 && (result.is_ok()
                     || matches!(

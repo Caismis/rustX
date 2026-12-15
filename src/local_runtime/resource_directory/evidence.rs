@@ -38,6 +38,7 @@ pub(super) fn capture(
     root: &Path,
     scope: crate::runtime::resources::SourceScope,
     signal: &CancellationSignal,
+    workflow_revision: Option<&mut super::WorkflowRevision>,
 ) -> Result<String, String> {
     crate::package_io::check_cancelled(signal).map_err(|error| error.to_string())?;
     let mut hash = Sha256::new();
@@ -65,27 +66,15 @@ pub(super) fn capture(
         &root.join("AGENTS.md"),
         rustx_bounded_file::MAX_RESOURCE_BYTES,
     )?;
-    let workflows =
-        super::super::workflow_resources::load(None, root).map_err(|error| error.to_string())?;
-    include(&mut hash, &workflows.locations)?;
-    include_diagnostics(&mut hash, &workflows.discovery_diagnostics)?;
-    include(
-        &mut hash,
-        &workflows
-            .invalid()
-            .iter()
-            .map(|(id, error)| (id, error.to_string()))
-            .collect::<Vec<_>>(),
-    )?;
-    // A Workflow's source also includes presentation/formatting bytes. Read it
-    // under its actual source policy, rather than hashing only compiled nodes.
-    for location in workflows.locations.values() {
-        include_source(
-            &mut hash,
-            root,
-            &location.path,
-            crate::workflow_file::MAX_WORKFLOW_FILE_BYTES as u64,
-        )?;
+    if let Some(digest) = workflow_revision {
+        if matches!(digest, super::WorkflowRevision::Unobserved) {
+            let mut workflow_hash = Sha256::new();
+            include_workflows(&mut workflow_hash, root)?;
+            *digest = super::WorkflowRevision::Domain(workflow_hash.finalize().into());
+        }
+        include(&mut hash, digest)?;
+    } else {
+        include_workflows(&mut hash, root)?;
     }
     include_source(
         &mut hash,
@@ -110,6 +99,32 @@ pub(super) fn capture(
     }
     crate::package_io::check_cancelled(signal).map_err(|error| error.to_string())?;
     Ok(format!("accepted-{:x}", hash.finalize()))
+}
+
+fn include_workflows(hash: &mut Sha256, root: &Path) -> Result<(), String> {
+    let workflows =
+        super::super::workflow_resources::load(None, root).map_err(|error| error.to_string())?;
+    include(hash, &workflows.locations)?;
+    include_diagnostics(hash, &workflows.discovery_diagnostics)?;
+    include(
+        hash,
+        &workflows
+            .invalid()
+            .iter()
+            .map(|(id, error)| (id, error.to_string()))
+            .collect::<Vec<_>>(),
+    )?;
+    // A Workflow's source also includes presentation/formatting bytes. Read it
+    // under its actual source policy, rather than hashing only compiled nodes.
+    for location in workflows.locations.values() {
+        include_source(
+            hash,
+            root,
+            &location.path,
+            crate::workflow_file::MAX_WORKFLOW_FILE_BYTES as u64,
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn include_python(

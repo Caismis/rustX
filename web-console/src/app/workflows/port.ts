@@ -5,6 +5,7 @@ import type { WorkflowEdit, WorkflowSource } from '../../../../protocol/app-serv
 import { analysisMatches } from '../../../../protocol/app-server/workflow-analysis';
 import type { AppServerClient } from '../../client/app-server';
 import type { CatalogScope } from '../../client/tool-catalog';
+import { writeMembership } from '../membership-write';
 import { bindToolCatalog } from '../tool-catalog';
 import { isOutcomeUncertain, RequestNotDispatched, RpcFailure } from '../../client/errors';
 import type { WorkspaceAuthorityObservation } from '../../workspaces/authority';
@@ -88,6 +89,7 @@ export function classifyFailure(cause: unknown, write: boolean): WorkflowFailure
  * machines invoke this port and nothing else, so tests drive real
  * transition graphs with controlled promises. */
 export interface WorkflowScopePort {
+  readonly authority?: string;
   readonly endpoint: string;
   readonly scope: WorkflowScope;
   list(): Promise<WorkflowLibrary>;
@@ -106,7 +108,7 @@ export interface WorkflowScopePort {
   write(id: string, expectedRevision: string, edit: WorkflowEdit): Promise<WorkflowCommit>;
   /** Enable or disable one file for this scope's Sessions, against the
    * revision of the scope's `rustx.toml` its listing was read at. */
-  enable(id: string, expectedRevision: string, enabled: boolean): Promise<void>;
+  enable(id: string, expectedRevision: string, enabled: boolean, target: WorkflowLibrary['target']): Promise<string>;
 }
 
 const replaced = (write: boolean) => new WorkflowOperationError(write ? { kind: 'uncertain', message: 'server_replaced' } : { kind: 'unavailable', message: 'server_replaced' });
@@ -139,6 +141,7 @@ export function createWorkflowPort({ client, host, hostAuthority, scope, expecte
   // The native authority is the `initialize` identity already observed;
   // it is never filled in later from another connection.
   const { endpoint = '', authorityRevision, authorityId: native } = client.getSnapshot();
+  const authority = JSON.stringify([authorityRevision, native, scope.kind === 'workspace' && hostAuthority?.scope.authorityId]);
   const current = () => client.getSnapshot().authorityRevision === authorityRevision && client.getSnapshot().endpoint === endpoint;
   const attempt = async <T>(write: boolean, operation: () => Promise<T>): Promise<T> => {
     if (!current()) throw new WorkflowOperationError({ kind: 'unavailable', message: 'server_replaced' });
@@ -175,12 +178,23 @@ export function createWorkflowPort({ client, host, hostAuthority, scope, expecte
     return withWorkflowOperation(client, dispatch, owns);
   };
   const toolCatalog: ToolCatalogPage = (...query) => read(() => toolPage(...query));
+  const enable = async (target: WorkflowLibrary['target'], expected: string, list: WorkflowScopePort['list'],
+    dispatch: (revision: string) => Promise<{ revision: string }>) => {
+    const receipt = await writeMembership(client, target, 'workflow', expected, async () => {
+      const observed = await list();
+      if (!observed.configuration_revision || (target.kind === 'workspace' &&
+        (observed.target.kind !== 'workspace' || observed.target.directory !== target.directory))) throw replaced(false);
+      return observed.configuration_revision;
+    }, revision => attempt(true, () => dispatch(revision)));
+    return receipt.revision;
+  };
   if (scope.kind === 'workspace') {
     const { workspaceId } = scope;
+    const list = () => read(async () => (await viaHost(workspaceId, { kind: 'list' })).library);
     return {
-      endpoint, scope, catalog, toolCatalog,
+      endpoint, authority, scope, catalog, toolCatalog,
       transferResource: bindResourceTransfer(client, host, hostAuthority, workspaceId),
-      list: () => read(async () => (await viaHost(workspaceId, { kind: 'list' })).library),
+      list,
       read: id => read(async () => (await viaHost(workspaceId, { kind: 'read', id })).source),
       modelChoices: (query, expected_revision) => read(async () => (await viaHost(workspaceId, { kind: 'model_choices', query, expected_revision })).choices),
       analyze: (id, document, generation, query, owns) => read(async () => {
@@ -189,12 +203,14 @@ export function createWorkflowPort({ client, host, hostAuthority, scope, expecte
       }),
       check: (id, document) => read(async () => (await viaHost(workspaceId, { kind: 'check', id, document })).report),
       write: (id, expected_revision, edit) => write(async () => (await viaHost(workspaceId, { kind: 'write', id, expected_revision, edit })).commit),
-      enable: (id, expected_revision, enabled) => attempt(true, async () => {
-        await viaHost(workspaceId, { kind: 'enable', id, expected_revision, enabled });
-      }),
+      enable: async (id, expected, enabled, target) => {
+        if (target.kind !== 'workspace') throw replaced(false);
+        return enable(target, expected, list, expected_revision => viaHost(workspaceId, { kind: 'enable', id, expected_revision, enabled, expected_directory: target.directory }));
+      },
     };
   }
   const target = { kind: 'user' as const };
+  const list = () => read(async () => (await client.request({ method: 'workflow/list', params: { target } }, 'workflow_library')).library);
   const request: WorkflowRequest = async (operation, expected) => {
     if (!current()) throw replaced(false);
     const result = await client.request(operation, expected, undefined, current);
@@ -202,8 +218,8 @@ export function createWorkflowPort({ client, host, hostAuthority, scope, expecte
     return result;
   };
   return {
-    endpoint, scope, catalog, toolCatalog,
-    list: () => read(async () => (await client.request({ method: 'workflow/list', params: { target } }, 'workflow_library')).library),
+    endpoint, authority, scope, catalog, toolCatalog,
+    list,
     read: id => read(() => readWorkflowSource(client, request, target, id)),
     modelChoices: (query, expected_revision) => read(async () => (await client.request({ method: 'workflow/modelChoices', params: { target, query, expected_revision } }, 'workflow_model_choices')).choices),
     analyze: (id, document, generation, query, owns) => read(async () => {
@@ -221,9 +237,8 @@ export function createWorkflowPort({ client, host, hostAuthority, scope, expecte
       catch (error) { reread = { status: 'failed', error: error instanceof Error ? error.message : String(error) }; }
       return { acknowledgement: { revision: acknowledgement.revision, configuration_revision: acknowledgement.configuration_revision ?? null }, reread };
     }),
-    enable: (id, expected_revision, enabled) => attempt(true, async () => {
-      await client.request({ method: 'configuration/sourceWrite', params: { target, expected_revision, mutation: enabling(id, enabled) } }, 'sources_written');
-    }),
+    enable: (id, expected, enabled) => enable(target, expected, list, expected_revision =>
+      client.request({ method: 'configuration/sourceWrite', params: { target, expected_revision, mutation: enabling(id, enabled) } }, 'sources_written', undefined, current)),
   };
 }
 

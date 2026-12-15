@@ -6032,6 +6032,16 @@ invalid resources warn; selected invalid resources fail admission. A Workflow's
 static dependencies do not grant Root direct Tool capability. A run freezes its
 admitted configuration generation and complete bounded compiled program.
 
+A Workflow or plugin membership edit publishes a revision on the owning
+configuration scope. The native runtime compares the User and Workspace
+revisions with its applied revision before admitting new work. Only a stale
+consumer requests resolution through its resident observer. The configuration
+owner combines current sources with Session overrides and stages any changed
+capabilities through the existing commit boundary. It can reuse the validated
+Workflow catalog after checking the execution binding, selected files, and
+shadowing. Ordinary file notifications still invalidate definitions. A matching
+notification for the committed configuration document needs no second capture.
+
 
 ### Program vocabulary and typed values
 

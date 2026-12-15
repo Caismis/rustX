@@ -123,6 +123,65 @@ pub(crate) fn revision(root: &Path) -> String {
     )
 }
 
+#[derive(Clone, Copy, Default, serde::Serialize)]
+pub(super) enum WorkflowRevision {
+    #[default]
+    Unobserved,
+    Tree([u8; 32]),
+    Domain([u8; 32]),
+}
+
+fn root_revision(
+    path: &Path,
+    hash: &mut Sha256,
+    remaining: &mut usize,
+    bytes_left: &mut u64,
+    cancellation: &crate::runtime::CancellationSignal,
+    mut workflows: Option<&mut WorkflowRevision>,
+) -> Result<(), String> {
+    for name in source_entry_names() {
+        hash.update(name.len().to_le_bytes());
+        hash.update(name);
+        if name == "workflows"
+            && let Some(revision) = workflows.as_deref_mut()
+        {
+            let digest = match *revision {
+                WorkflowRevision::Domain(_) => {
+                    return Err("Workflow subtree requires domain observation".into());
+                }
+                WorkflowRevision::Tree(digest) => digest,
+                WorkflowRevision::Unobserved => {
+                    let mut digest = Sha256::new();
+                    revision_walk(
+                        &path.join(name),
+                        &mut digest,
+                        remaining,
+                        bytes_left,
+                        1,
+                        cancellation,
+                        None,
+                    )?;
+                    let digest = digest.finalize().into();
+                    *revision = WorkflowRevision::Tree(digest);
+                    digest
+                }
+            };
+            hash.update(digest);
+            continue;
+        }
+        revision_walk(
+            &path.join(name),
+            hash,
+            remaining,
+            bytes_left,
+            1,
+            cancellation,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
 fn revision_walk(
     path: &Path,
     hash: &mut Sha256,
@@ -130,6 +189,7 @@ fn revision_walk(
     bytes_left: &mut u64,
     depth: usize,
     cancellation: &crate::runtime::CancellationSignal,
+    workflows: Option<&mut WorkflowRevision>,
 ) -> Result<(), String> {
     crate::package_io::check_cancelled(cancellation).map_err(|e| e.to_string())?;
     if *remaining == 0 || depth > 68 {
@@ -155,19 +215,7 @@ fn revision_walk(
     } else if metadata.is_dir() {
         hash.update(b"directory:");
         if depth == 0 {
-            for name in source_entry_names() {
-                hash.update(name.len().to_le_bytes());
-                hash.update(name);
-                revision_walk(
-                    &path.join(name),
-                    hash,
-                    remaining,
-                    bytes_left,
-                    1,
-                    cancellation,
-                )?;
-            }
-            return Ok(());
+            return root_revision(path, hash, remaining, bytes_left, cancellation, workflows);
         }
         let directory =
             crate::package_io::PackageDirectory::open(path).map_err(|e| e.to_string())?;
@@ -190,6 +238,7 @@ fn revision_walk(
                 bytes_left,
                 depth + 1,
                 cancellation,
+                None,
             )?;
         }
     } else if metadata.is_file() {
@@ -225,6 +274,15 @@ pub(crate) fn revision_with_cancellation(
     scope: crate::runtime::resources::SourceScope,
     cancellation: &crate::runtime::CancellationSignal,
 ) -> String {
+    resource_revision(root, scope, cancellation, None)
+}
+
+pub(super) fn resource_revision(
+    root: &Path,
+    scope: crate::runtime::resources::SourceScope,
+    cancellation: &crate::runtime::CancellationSignal,
+    mut workflows: Option<&mut WorkflowRevision>,
+) -> String {
     let mut hash = Sha256::new();
     // Bound arbitrary unused/malformed tree observation. Overflow is not an
     // admission refusal: accepted domain readers still inspect every accepted
@@ -236,12 +294,13 @@ pub(crate) fn revision_with_cancellation(
         &mut (64 * 1024 * 1024),
         0,
         cancellation,
+        workflows.as_deref_mut(),
     ) {
         Ok(()) => format!("sha256:{:x}", hash.finalize()),
         // An incomplete inspection is explicitly not evidence of equality.
         // A later verification cannot certify an unchanged tree from a marker.
         Err(reason) => {
-            let fence = evidence::capture(root, scope, cancellation)
+            let fence = evidence::capture(root, scope, cancellation, workflows)
                 .unwrap_or_else(|_| "unavailable".into());
             format!("incomplete:{}:{fence}:{reason}", uuid::Uuid::now_v7())
         }
@@ -252,6 +311,31 @@ pub(crate) fn revision_with_cancellation(
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn retained_workflow_revision_skips_only_that_subtree() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let observe = |digest: &mut WorkflowRevision| {
+            resource_revision(
+                root,
+                crate::runtime::resources::SourceScope::User,
+                &crate::runtime::CancellationSignal::new(),
+                Some(digest),
+            )
+        };
+        let mut digest = WorkflowRevision::Unobserved;
+        std::fs::create_dir(root.join("workflows")).unwrap();
+        let workflow = root.join("workflows/task.yaml");
+        std::fs::write(&workflow, b"first").unwrap();
+        let initial = observe(&mut digest);
+        assert!(matches!(digest, WorkflowRevision::Tree(_)));
+        std::fs::write(&workflow, b"second").unwrap();
+        assert_eq!(initial, observe(&mut digest));
+        assert_ne!(initial, observe(&mut WorkflowRevision::Unobserved));
+        std::fs::write(root.join("mcp.toml"), b"changed").unwrap();
+        assert_ne!(initial, observe(&mut digest));
+    }
 
     /// Session uploads and other entries configuration never reads leave the
     /// revision alone; a source entry or a guidance file changes it.
@@ -465,6 +549,7 @@ mod revision_tests {
                 &workspace.join(".agents"),
                 SourceScope::Workspace,
                 &crate::runtime::CancellationSignal::new(),
+                None,
             )
             .unwrap();
             crate::package_io::STREAMED_FILE_BYTES.with(|count| assert_eq!(count.get(), 0));

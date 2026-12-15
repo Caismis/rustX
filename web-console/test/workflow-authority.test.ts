@@ -68,7 +68,7 @@ const endpoint = 'ws://127.0.0.1:8080/';
 const document = exampleSource('parallel_review').document as unknown as WorkflowFileDocument;
 const operations: WorkflowHostOperation[] = [
   { kind: 'list' },
-  { kind: 'enable', id: 'flow', expected_revision: 'missing', enabled: true },
+  { kind: 'enable', expected_directory: '/old', id: 'flow', expected_revision: 'missing', enabled: true },
   { kind: 'tool_catalog', source: 'fast' },
   { kind: 'tool_catalog', source: 'fast', cursor: { offset: 16, version: '1', domain: 'a'.repeat(64) } },
   { kind: 'read', id: 'flow' },
@@ -132,7 +132,7 @@ describe('Workflow operations and Product Host authority (R1)', () => {
     host = h2;
     // Before the browser observes the replacement, the Host refuses it.
     await expect(port.write('flow', 'missing', { operation: 'create', description: 'x' })).rejects.toMatchObject({ failure: { kind: 'unavailable' } });
-    await expect(port.enable('flow', 'missing', true)).rejects.toMatchObject({ failure: { kind: 'unavailable' } });
+    await expect(port.enable('flow', 'missing', true, { kind: 'workspace', directory: '/old' })).rejects.toMatchObject({ failure: { kind: 'unavailable' } });
     // After it does, the port refuses before calling the Host at all.
     await authority.observe();
     await expect(port.list()).rejects.toMatchObject({ failure: { kind: 'unavailable', message: 'product_host_replaced' } });
@@ -179,9 +179,9 @@ describe('Workflow operations and native App Server authority', () => {
   });
   // A missing-target create and an unchanged-revision replace would both
   // pass CAS on a replacement server; identity, not revision, refuses them.
-  const portOperations: [string, (port: ReturnType<typeof createWorkflowPort>) => Promise<unknown>][] = [
+  const portOperations: [string, (port: ReturnType<typeof createWorkflowPort>, directory: string) => Promise<unknown>][] = [
     ['list', port => port.list()],
-    ['enable', port => port.enable('flow', 'missing', true)],
+    ['enable', (port, directory) => port.enable('flow', 'missing', true, { kind: 'workspace', directory })],
     ['tool catalog', port => port.toolCatalog('fast')],
     ['read', port => port.read('flow')],
     ['model choices', port => port.modelChoices({ type: 'models', offset: 0 })],
@@ -191,15 +191,24 @@ describe('Workflow operations and native App Server authority', () => {
   ];
 
   it.each(portOperations)('refuses %s through an unchanged Host once native A was replaced by B, before any Workflow RPC', async (_name, run) => {
-    const { h, registration, authority } = await host();
+    const { h, registration, authority, directory } = await host();
     const port = createWorkflowPort({ client: browser().client, host: () => h, hostAuthority: authority.capture(), scope: { kind: 'workspace', workspaceId: registration } });
     native.state.native = 'native-b';
-    const outcome = await run(port).then(() => undefined, error => error);
+    const outcome = await run(port, directory).then(() => undefined, error => error);
     expect(outcome).toBeInstanceOf(WorkflowOperationError);
     // Known and unavailable: never an uncertain write.
     expect((outcome as WorkflowOperationError).failure).toMatchObject({ kind: 'unavailable', message: 'App Server authority replaced' });
     expect(native.state.connects).toBe(1);
     expect(dispatched()).toEqual([]);
+  });
+
+  it('checks the observed directory and returns the native source revision for a Workspace switch', async () => {
+    const { h, registration, authority, directory } = await host();
+    const port = createWorkflowPort({ client: browser().client, host: () => h, hostAuthority: authority.capture(), scope: { kind: 'workspace', workspaceId: registration } });
+    await expect(port.enable('flow', 'missing', true, { kind: 'workspace', directory: '/different' })).rejects.toMatchObject({ failure: { kind: 'unavailable' } });
+    expect(dispatched()).toEqual([]);
+    await expect(port.enable('flow', 'missing', true, { kind: 'workspace', directory })).resolves.toBe('sha256:created');
+    expect(dispatched().map(request => request.method)).toEqual(['configuration/sourceWrite']);
   });
 
   it('refuses a write whose native authority is replaced while the Host is initializing its connection', async () => {

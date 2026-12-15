@@ -1129,3 +1129,47 @@ async fn plug641_p4_saved_pending_applied_and_partial_failure_have_distinct_fact
         assert!(client.wait().await.unwrap().success());
     })).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_session_does_not_prepare_a_disabled_plugin_from_the_creation_cache() {
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 0).await;
+        register_workspace(&fixture).await;
+        let connection = connection(&fixture).await;
+        let user = json!({"kind":"user"});
+        let workspace = json!({"kind":"workspace","directory":fixture.workspaces[0]});
+        plugin(&user_root(&fixture), "demo");
+        let registration = crate::tools::mcp::plugin_registration("demo", "fixture");
+        for (target, enabled) in [
+            (&user, true),
+            (&user, false),
+            (&user, true),
+            (&workspace, false),
+        ] {
+            binding(&connection, target, "demo", json!({"enabled":enabled})).await;
+            let session = fixture
+                .manager
+                .create_session(SessionPersistentState {
+                    session_config: None,
+                    session_resources: None,
+                    cwd: fixture.workspaces[0].clone(),
+                    model: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            fixture.manager.load(&session.id, None).await.unwrap();
+            let runtime = fixture.manager.configuration_runtime(&session.id).unwrap();
+            assert_eq!(
+                runtime
+                    .runtime_resources()
+                    .capability()
+                    .mcp_servers()
+                    .contains_key(&registration),
+                enabled
+            );
+        }
+        fixture.close().await;
+    }))
+    .await;
+}

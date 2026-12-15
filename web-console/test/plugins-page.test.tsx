@@ -2,6 +2,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { PluginInventoryEntry, PluginInventoryPage, PluginRef, SourcePolicyDocument } from '../../protocol/app-server/v91';
+import { OutcomeUncertain } from '../src/client/errors';
+import { createWorkflowPort } from '../src/app/workflows/port';
+import { writeMembership } from '../src/app/membership-write';
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';
 import { WorkspaceAssociations } from '../src/workspaces/associations';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
@@ -17,21 +20,33 @@ const installed: PluginInventoryEntry = {
   installation_revision: 'install-1', refresh_revision: 'release-1', owner: 'user', relationship: 'owned', desired_enabled: true,
   effective_ref: reference, authored: { enabled: true }, shadowed_scopes: [], skill_count: 1, mcp_count: 1, diagnostics: [],
 };
-const open = async (globalEnabled = true, preparationDiagnostic?: string) => {
+const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?: Promise<void>, second = false,
+  delays?: { reply?: Promise<void>; refresh?: Promise<void> }) => {
   let entry: PluginInventoryEntry | undefined = globalEnabled ? installed : {
     ...installed, authored: undefined, effective_ref: undefined, owner: undefined,
     relationship: 'unbound', desired_enabled: false,
   };
+  let other = { ...installed, binding: 'drawing', metadata: { name: 'Drawing' } };
   let revision = 1;
   let selection: SourcePolicyDocument | null = { exposure: 'direct', selection: ['measure'] };
   let skillSelected = true;
   let authored: PluginInventoryEntry['authored'];
   const subject = cfg3Client(async op => {
+    if (op.method === 'plugin/list' && revision > 1) await delays?.refresh;
     if (op.method === 'plugin/list') return { type: 'plugins', page: page('user', op.params.section) };
     if (op.method === 'plugin/refresh') return { type: 'plugin_refreshed', result: { revision: 'release-2', changed: op.params.force ?? false } };
     if (op.method !== 'configuration/sourceWrite') return;
     const { mutation } = op.params;
+    if (mutation.kind === 'config' && mutation.mutation.unit === 'plugin_package' && entry) {
+      const change = { desired_enabled: mutation.mutation.authored?.enabled ?? false, authored: mutation.mutation.authored };
+      if (mutation.mutation.binding === 'drawing') other = { ...other, ...change };
+      else {
+        await hold;
+        entry = { ...entry, ...change };
+      }
+    }
     ++revision;
+    if (revision === 2) await delays?.reply;
     if (mutation.kind === 'plugin_directory') entry = mutation.operation.kind === 'remove' ? undefined : installed;
     if (mutation.kind === 'config' && mutation.mutation.unit === 'plugin_skill_selected') skillSelected = mutation.mutation.selected;
     if (mutation.kind === 'config' && mutation.mutation.unit === 'source_tools') selection = mutation.mutation.authored ?? null;
@@ -55,6 +70,7 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string) => {
       selection, selection_mode: selection?.exposure === 'disabled' ? 'disabled' : selection ? 'exact' : 'absent', preparation: preparationDiagnostic ? 'unavailable' : 'unprepared',
       preparation_diagnostic: preparationDiagnostic, tool_count: 0, provenance,
     }}] : !section && row ? [{ kind: 'entry', item: row }] : [];
+    if (second && !section && scope === 'user') data.push({ kind: 'entry', item: other });
     return { target: scope === 'user' ? { kind: 'user' } : { kind: 'workspace', directory: '/workspace/B' }, authority: 'server',
       revision: `cut-${revision}`, document_revision: `doc-${revision}`, directory_revision: `directory-${revision}`,
       skill_selection_mode: 'exact', diagnostics: [], data };
@@ -85,6 +101,132 @@ const action = async (name: string) => {
   fireEvent.click(button('More actions'));
   fireEvent.click(await screen.findByRole('menuitem', { name }));
 };
+
+it('holds a Global Workflow switch behind a plugin edit and reuses its acknowledged document revision', async () => {
+  let release!: () => void;
+  const { client, request } = await open(true, undefined, new Promise<void>(resolve => { release = resolve; }));
+  await detail();
+  const scope = { kind: 'user' } as const;
+  const port = createWorkflowPort({ client, scope, host: () => undefined, hostAuthority: undefined });
+  fireEvent.click(button('Disable globally'));
+  const switching = port.enable('review', 'doc-1', true, scope);
+  const writes = () => request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []);
+  expect(writes()).toHaveLength(1);
+  await act(async () => { release(); await switching; });
+  expect(writes()).toMatchObject([
+    { expected_revision: 'doc-1', mutation: { mutation: { unit: 'plugin_package' } } },
+    { expected_revision: 'doc-2', mutation: { mutation: { unit: 'workflow_enabled' } } },
+  ]);
+  expect(request.mock.calls.some(([op]) => op.method === 'workflow/list')).toBe(false);
+});
+
+it.each([true, false])('reads the Workspace plugin stamp after an overlapping Workflow write (accepted %s)', async accepted => {
+  const { client, workspace } = await open();
+  fireEvent.click(screen.getByRole('tab', { name: 'Workspace' }));
+  fireEvent.click(button('Choose Workspace'));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'B' }));
+  await screen.findByText('Inherited', { exact: true });
+  await detail();
+  const target = { kind: 'workspace', directory: '/workspace/B' } as const;
+  let settle!: () => void;
+  const held = writeMembership(client, target, 'workflow', 'raw-1', async () => 'unused',
+    () => new Promise<{ revision: string }>((resolve, reject) => {
+      settle = () => accepted ? resolve({ revision: 'raw-2' }) : reject(new OutcomeUncertain());
+    }));
+  fireEvent.click(button('Disable in this workspace'));
+  const writes = () => workspace.mock.calls.filter(([, , op]) => op.kind === 'plugin_write');
+  expect(writes()).toHaveLength(0);
+  const reads = workspace.mock.calls.length;
+  await act(async () => { settle(); await held.catch(() => undefined); });
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expect(workspace.mock.calls[reads][2]).toMatchObject({ kind: 'plugin_list' });
+  expect(writes()[0][2]).toMatchObject({ expected_revision: 'doc-1' });
+});
+
+it.each([false, true])('projects the last plugin click while the first receipt is held (third click %s)', async third => {
+  let release!: () => void;
+  const { request } = await open(true, undefined, new Promise<void>(resolve => { release = resolve; }));
+  await detail();
+  const writes = () => request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []);
+  fireEvent.click(button('Disable globally'));
+  expect(screen.getByText('Disabled')).toBeTruthy();
+  fireEvent.click(button('Enable globally'));
+  if (third) fireEvent.click(button('Disable globally'));
+  expect(screen.getByText(third ? 'Disabled' : 'Enabled')).toBeTruthy();
+  expect(writes()).toHaveLength(1);
+  release();
+  await waitFor(() => expect((button('Check version') as HTMLButtonElement).disabled).toBe(false));
+  expect(writes()).toMatchObject([
+    { expected_revision: 'doc-1', mutation: { mutation: { authored: { enabled: false } } } },
+    ...third ? [] : [{ expected_revision: 'doc-2', mutation: { mutation: { authored: { enabled: true } } } }],
+  ]);
+  expect(screen.getByText(third ? 'Disabled' : 'Enabled')).toBeTruthy();
+});
+
+it.each([true, false])('serializes a second plugin on the shared revision after a held write (accepted %s)', async accepted => {
+  let settle!: () => void;
+  const hold = new Promise<void>((resolve, reject) => { settle = () => accepted ? resolve() : reject(new OutcomeUncertain()); });
+  const { request } = await open(true, undefined, hold, true);
+  await detail();
+  fireEvent.click(button('Disable globally'));
+  fireEvent.click(button('Plugins'));
+  fireEvent.click(button('Drawing'));
+  await screen.findByRole('checkbox', { name: 'cad:check' });
+  fireEvent.click(button('Disable globally'));
+  expect(screen.getByText('Disabled')).toBeTruthy();
+  const writes = () => request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []);
+  expect(writes()).toHaveLength(1);
+  settle();
+  await waitFor(() => expect((button('Check version') as HTMLButtonElement).disabled).toBe(false));
+  expect(writes()).toMatchObject([
+    { expected_revision: 'doc-1', mutation: { mutation: { binding: 'cad' } } },
+    { expected_revision: accepted ? 'doc-2' : 'doc-1', mutation: { mutation: { binding: 'drawing' } } },
+  ]);
+  expect(screen.getByText('Disabled')).toBeTruthy();
+});
+
+it('keeps queued Global edits bound to Global while the same plugin is open in Workspace', async () => {
+  let release!: () => void;
+  const { request, workspace } = await open(true, undefined, new Promise<void>(resolve => { release = resolve; }));
+  await detail();
+  fireEvent.click(button('Disable globally'));
+  fireEvent.click(button('Enable globally'));
+  fireEvent.click(button('Plugins'));
+  fireEvent.click(screen.getByRole('tab', { name: 'Workspace' }));
+  fireEvent.click(button('Choose Workspace'));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'B' }));
+  await screen.findByRole('button', { name: 'CAD helper' });
+  await detail();
+  await act(async () => { release(); });
+  expect(request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params.target.kind] : [])).toEqual(['user', 'user']);
+  expect(workspace.mock.calls.some(([, , op]) => op.kind === 'plugin_write')).toBe(false);
+  expect(button('Disable in this workspace')).toBeTruthy();
+});
+
+it('does not dispatch a queued edit under a replacement authority', async () => {
+  let release!: () => void;
+  const subject = await open(true, undefined, new Promise<void>(resolve => { release = resolve; }));
+  await detail();
+  fireEvent.click(button('Disable globally'));
+  fireEvent.click(button('Enable globally'));
+  act(() => subject.publish({ authorityId: 'new-authority', generation: subject.state.generation + 1 }));
+  await screen.findByRole('checkbox', { name: 'cad:check' });
+  await act(async () => { release(); });
+  expect(subject.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite')).toHaveLength(1);
+  expect(button('Disable globally')).toBeTruthy();
+});
+
+it.each([new Error('rejected'), new OutcomeUncertain()])('refreshes after $message without repeating the plugin write', async cause => {
+  let reject!: (reason: Error) => void;
+  const { request } = await open(true, undefined, new Promise<void>((_, fail) => { reject = fail; }));
+  await detail();
+  fireEvent.click(button('Disable globally'));
+  expect(screen.getByText('Disabled')).toBeTruthy();
+  reject(cause);
+  await screen.findByText(/rejected|Could not confirm the change/);
+  await waitFor(() => expect((button('Disable globally') as HTMLButtonElement).disabled).toBe(false));
+  expect(request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite')).toHaveLength(1);
+});
 
 it('asks for a Workspace instead of silently choosing the first one', async () => {
   const { workspace } = await open();
@@ -229,4 +371,46 @@ it('confirms server directory changes and restores focus after removal', async (
     { target: { kind: 'user' }, expected_revision: 'directory-1', mutation: { kind: 'plugin_directory', operation: { kind: 'remove', binding: 'cad', expected_installation: 'install-1' } } },
     { target: { kind: 'user' }, expected_revision: 'directory-2', mutation: { kind: 'plugin_directory', operation: { kind: 'import', binding: 'cad', source: { kind: 'server', directory: '/home/user/cad' } } } },
   ]);
+});
+
+it.each([false, true])('reconciles a committed disable before sending the queued enable after reconnect (interrupted read %s)', async interrupted => {
+  let reject!: (reason: Error) => void;
+  const reply = new Promise<void>((_, fail) => { reject = fail; });
+  const subject = await open(true, undefined, undefined, false, { reply });
+  await detail();
+  await act(async () => { fireEvent.click(button('Disable globally')); });
+  fireEvent.click(button('Enable globally'));
+  await act(async () => {
+    subject.publish({ connection: 'disconnected' });
+    reject(new OutcomeUncertain());
+  });
+  if (interrupted) {
+    await act(async () => {
+      subject.publish({ connection: 'connected', generation: subject.state.generation + 1 });
+      await Promise.resolve();
+      subject.publish({ connection: 'disconnected' });
+    });
+  }
+  act(() => subject.publish({ connection: 'connected', generation: subject.state.generation + 1 }));
+  await waitFor(() => expect((button('Check version') as HTMLButtonElement).disabled).toBe(false));
+  expect(subject.request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : [])).toMatchObject([
+    { expected_revision: 'doc-1', mutation: { mutation: { authored: { enabled: false } } } },
+    { expected_revision: 'doc-2', mutation: { mutation: { authored: { enabled: true } } } },
+  ]);
+});
+
+it('accepts another toggle on the acknowledged revision during a slow catalog refresh', async () => {
+  let release!: () => void;
+  const refresh = new Promise<void>(resolve => { release = resolve; });
+  const { request } = await open(true, undefined, undefined, false, { refresh });
+  await detail();
+  await act(async () => { fireEvent.click(button('Disable globally')); });
+  expect((button('Enable globally') as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(button('Enable globally'));
+  expect(request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : [])).toMatchObject([
+    { expected_revision: 'doc-1', mutation: { mutation: { authored: { enabled: false } } } },
+    { expected_revision: 'doc-2', mutation: { mutation: { authored: { enabled: true } } } },
+  ]);
+  await act(async () => { release(); });
+  expect(button('Disable globally')).toBeTruthy();
 });
