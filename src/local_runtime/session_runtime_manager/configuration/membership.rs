@@ -82,16 +82,61 @@ impl SessionRuntimeManager {
         gate
     }
 
-    pub(super) async fn apply_membership(
+    pub(super) async fn observe_membership(
         &self,
         session: &SessionId,
         incarnation: super::super::RuntimeIncarnationId,
         runtime: &ConversationRuntime,
         gate: &MembershipGate,
     ) {
+        let mut changes = self.applications.subscribe();
+        let mut failure = None;
+        loop {
+            if let Some((revision, attempt)) = failure {
+                // A failed attempt is final. Only a new edit, explicit submission
+                // or successful reconciliation may unblock its queued work.
+                if gate.desired() != revision {
+                    failure = None;
+                    runtime.resume_membership_admission();
+                    continue;
+                }
+                if self.configuration_application(session).is_some_and(|view| {
+                    view.desired.attempt > attempt
+                        && view.units.get(&ApplyUnit::Capabilities)
+                            == Some(&UnitApplication::Applied)
+                }) {
+                    gate.applied.store(revision, Ordering::Release);
+                    failure = None;
+                    runtime.resume_membership_admission();
+                    continue;
+                }
+                tokio::select! {
+                    () = gate.retry.notified() => {},
+                    result = changes.changed() => {
+                        if result.is_err() { return; }
+                        continue;
+                    }
+                }
+            } else {
+                gate.requested.notified().await;
+            }
+            failure = self
+                .apply_membership(session, incarnation, runtime, gate, failure.is_some())
+                .await;
+        }
+    }
+
+    async fn apply_membership(
+        &self,
+        session: &SessionId,
+        incarnation: super::super::RuntimeIncarnationId,
+        runtime: &ConversationRuntime,
+        gate: &MembershipGate,
+        retry: bool,
+    ) -> Option<(u64, u64)> {
         let desired = gate.desired();
         if gate.applied.load(Ordering::Acquire) >= desired {
-            return;
+            return None;
         }
         let owner = self.clone();
         let id = session.clone();
@@ -114,7 +159,11 @@ impl SessionRuntimeManager {
                     input,
                     endpoint,
                     watch: None,
-                    mode: BoundObservationMode::Membership,
+                    mode: if retry {
+                        BoundObservationMode::Explicit
+                    } else {
+                        BoundObservationMode::Membership
+                    },
                     ticket,
                     prefetched_python: None,
                 }])
@@ -125,23 +174,27 @@ impl SessionRuntimeManager {
             if self.is_current_resident(session, incarnation) {
                 runtime.resume_membership_admission();
             }
-            return;
+            return None;
         }
         let mut changes = self.applications.subscribe();
         while gate.desired() == desired {
-            let view = self.applications.lock().view(session.as_str());
-            if view
-                .as_ref()
-                .and_then(|view| view.units.get(&ApplyUnit::Capabilities))
-                == Some(&UnitApplication::Applied)
-            {
-                gate.applied.store(desired, Ordering::Release);
-                break;
+            let view = self.configuration_application(session)?;
+            match view.units.get(&ApplyUnit::Capabilities)? {
+                UnitApplication::Applied => {
+                    gate.applied.store(desired, Ordering::Release);
+                    break;
+                }
+                UnitApplication::Preparing | UnitApplication::Ready => {}
+                UnitApplication::Failed { .. }
+                | UnitApplication::Uncertain { .. }
+                | UnitApplication::ProcessRestart => {
+                    gate.failed.store(desired, Ordering::Release);
+                    return Some((desired, view.desired.attempt));
+                }
             }
-            if changes.changed().await.is_err() {
-                return;
-            }
+            changes.changed().await.ok()?;
         }
         runtime.resume_membership_admission();
+        None
     }
 }

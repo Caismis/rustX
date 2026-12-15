@@ -915,7 +915,13 @@ impl RuntimeInner {
                 || self.goal_owns_future_work(state).unwrap_or(true)
                 || self.mailbox.has_pending().unwrap_or(true))
         {
-            gate.requested.notify_one();
+            if submitting
+                && gate.failed.swap(0, std::sync::atomic::Ordering::AcqRel) == gate.desired()
+            {
+                gate.retry.notify_one();
+            } else {
+                gate.requested.notify_one();
+            }
             return false;
         }
         self.publish_runtime_catalogs_locked(state);

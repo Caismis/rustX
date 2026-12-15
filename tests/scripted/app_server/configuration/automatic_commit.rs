@@ -3919,6 +3919,15 @@ async fn an_unrecorded_live_commit_is_uncertain_and_fences_admission() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workflow_membership_is_resolved_only_at_the_next_attempt() {
+    membership_after_save(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workflow_membership_failure_fences_admission_until_reconciliation() {
+    membership_after_save(true).await;
+}
+
+async fn membership_after_save(fail: bool) {
     use crate::local_runtime::configuration::settings::SourceTarget;
     Box::pin(bounded(async {
         let fixture = Fixture::new().await;
@@ -3969,9 +3978,43 @@ async fn workflow_membership_is_resolved_only_at_the_next_attempt() {
         assert_eq!(fixture.manager.configuration_application(other), idle);
         fixture.gates[0].release();
         done.wait().await;
+        if fail {
+            fixture
+                .manager
+                .probe(&fixture.sessions[0].active_conversation_id)
+                .fail_configuration_once
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let mut changes = fixture.manager.configuration_changes();
+        let count = fixture.provider.request_bodies().len();
         live.submit_inbound(input("request-A after toggle"))
             .await
             .unwrap();
+        if fail {
+            let failed = loop {
+                if let Some(view) = fixture.manager.configuration_application(id)
+                    && matches!(
+                        view.units.get(&ApplyUnit::Capabilities),
+                        Some(UnitApplication::Failed { .. })
+                    )
+                {
+                    break view.desired;
+                }
+                changes.changed().await.unwrap();
+            };
+            assert_eq!(fixture.provider.request_bodies().len(), count);
+            fixture
+                .manager
+                .reconcile_configuration(&target)
+                .await
+                .unwrap();
+            let recovered = applied(&fixture, 0).await;
+            assert_ne!(recovered.desired, failed);
+            assert_eq!(
+                recovered.units[&ApplyUnit::Capabilities],
+                UnitApplication::Applied
+            );
+        }
         done.wait().await;
         let requests = fixture.provider.request_bodies();
         let declares = |body: &str| {

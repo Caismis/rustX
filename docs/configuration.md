@@ -1144,8 +1144,10 @@ Built-in tool settings remain local until Save. Cancel discards those drafts.
 
 A successful membership write publishes a User or Workspace revision. Each
 Session checks those revisions when it next has work to admit. An application
-failure belongs to the Session and leaves the saved source intact. Correct the
-source or reconcile it to resume admission. Running Attempts keep their tools.
+failure belongs to the Session and leaves the saved source intact. Queued work
+stays blocked until the capabilities apply. Correct the source or retry with
+`configuration/reconcile`. A new submission can also retry a failed preparation.
+Running Attempts keep their tools.
 
 For other changes, native configuration coordination captures a finite immutable
 input manifest after persistence and owns reconciliation independently of the RPC. Save requires no

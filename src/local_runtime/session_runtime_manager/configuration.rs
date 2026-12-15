@@ -105,14 +105,7 @@ impl SessionRuntimeManager {
             if let Some(gate) = start_gate {
                 tokio::task::block_in_place(|| gate.enter());
             }
-            let prepare = async {
-                loop {
-                    membership.requested.notified().await;
-                    owner
-                        .apply_membership(&session, incarnation, runtime, &membership)
-                        .await;
-                }
-            };
+            let prepare = owner.observe_membership(&session, incarnation, runtime, &membership);
             tokio::pin!(prepare);
             let mut observed = 0;
             loop {

@@ -28,6 +28,8 @@ pub(crate) struct MembershipGate {
     pub(crate) clocks: [Arc<AtomicU64>; 2],
     pub(crate) applied: AtomicU64,
     pub(crate) requested: tokio::sync::Notify,
+    pub(crate) failed: AtomicU64,
+    pub(crate) retry: tokio::sync::Notify,
 }
 
 impl MembershipGate {
