@@ -425,7 +425,7 @@ impl SubagentRegistry {
                                 }
                                 Decision::Failed(SubagentStartError::Durability { .. }) => {}
                                 _ => {
-                                    state.task_name_reservations.remove(name);
+                                    state.release_name(name);
                                 }
                             }
                         }

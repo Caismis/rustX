@@ -197,8 +197,66 @@ impl RegistryState {
             || self.task_name_reservations.contains_key(name)
     }
 
+    fn ordinal(name: &AgentTaskName) -> Option<(&str, u64)> {
+        let (prefix, suffix) = name.as_str().rsplit_once('_')?;
+        if suffix.starts_with('0') {
+            return None;
+        }
+        Some((prefix, suffix.parse().ok()?))
+    }
+
+    fn occupy_name(&mut self, name: &AgentTaskName) {
+        if let Some((prefix, n)) = Self::ordinal(name) {
+            self.occupied_ordinals
+                .entry(prefix.to_owned())
+                .or_default()
+                .insert(n..=n);
+        }
+    }
+
+    pub(super) fn release_name(&mut self, name: &AgentTaskName) {
+        self.task_name_reservations.remove(name);
+        if let Some((prefix, n)) = Self::ordinal(name) {
+            let ranges = self
+                .occupied_ordinals
+                .get_mut(prefix)
+                .expect("reserved ordinal");
+            ranges.remove(n..=n);
+            if ranges.is_empty() {
+                self.occupied_ordinals.remove(prefix);
+            }
+        }
+    }
+
+    fn default_name(
+        &self,
+        profile: &super::SubagentName,
+    ) -> Result<AgentTaskName, SubagentStartError> {
+        let mut next = 1_u64;
+        loop {
+            let name = AgentTaskName::fallback(profile, next);
+            let (prefix, _) = Self::ordinal(&name).expect("generated numeric suffix");
+            let Some(range) = self
+                .occupied_ordinals
+                .get(prefix)
+                .and_then(|ranges| ranges.get(&next))
+            else {
+                return Ok(name);
+            };
+            // A longer suffix can shorten the normalized prefix. Recheck at
+            // each digit boundary, at most 20 widths even for a full u64.
+            let boundary = 10_u64.checked_pow(next.ilog10() + 1);
+            next = match (range.end().checked_add(1), boundary) {
+                (Some(free), Some(limit)) => free.min(limit),
+                (Some(free), None) => free,
+                (None, Some(limit)) => limit,
+                (None, None) => return Err(SubagentStartError::NameConflict { name }),
+            };
+        }
+    }
+
     /// Reserves the task name of a new Agent: the requested one, or the
-    /// next available default in a bounded window above the sibling count.
+    /// first available default for the normalized profile.
     pub(super) fn reserve_task_name(
         &mut self,
         requested: Option<&AgentTaskName>,
@@ -210,22 +268,9 @@ impl RegistryState {
                 return Err(SubagentStartError::NameConflict { name: name.clone() });
             }
             Some(name) => name.clone(),
-            None => {
-                // Count all three disjoint namespaces so replay and lineage copies
-                // skip dense prefixes without probing every previous sibling.
-                let used = self.inherited_names.len()
-                    + self.agent_names.len()
-                    + self.task_name_reservations.len();
-                let first = used as u64 + 1;
-                let last = first + 63;
-                (first..=last)
-                    .map(|ordinal| AgentTaskName::fallback(profile, ordinal))
-                    .find(|name| !self.task_name_taken(name))
-                    .ok_or_else(|| SubagentStartError::NameConflict {
-                        name: AgentTaskName::fallback(profile, last),
-                    })?
-            }
+            None => self.default_name(profile)?,
         };
+        self.occupy_name(&name);
         self.task_name_reservations
             .insert(name.clone(), activation.clone());
         Ok(name)
@@ -1455,6 +1500,9 @@ impl SubagentRegistry {
         let inherited = store.inherited_addresses()?;
         // The I/O phase above finishes before this startup-only replay cut.
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        for name in &inherited.agent_names {
+            state.occupy_name(name);
+        }
         state.inherited_names = inherited.agent_names;
         state.next_ordinal = state.next_ordinal.max(next_ordinal);
         for envelope in events {
@@ -1527,6 +1575,7 @@ impl SubagentRegistry {
                         let authority = authorities
                             .remove(&child_agent_id)
                             .expect("referenced Agent authority loaded before registry replay");
+                        state.occupy_name(&task_name);
                         state.index_agent_creation(&child_agent_id, envelope.sequence);
                         state
                             .agent_names

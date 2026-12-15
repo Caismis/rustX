@@ -558,6 +558,7 @@ struct RegistryState {
     /// Permanent task-name bindings of committed Agents (Session lifetime).
     agent_names: BTreeMap<super::catalog::AgentTaskName, AgentId>,
     inherited_names: std::collections::BTreeSet<super::catalog::AgentTaskName>,
+    occupied_ordinals: BTreeMap<String, rangemap::RangeInclusiveSet<u64>>,
     /// Names held by an in-flight first ownership commit. A commit whose
     /// durable outcome is unknown keeps its name quarantined.
     task_name_reservations: BTreeMap<super::catalog::AgentTaskName, SubagentId>,
@@ -760,6 +761,7 @@ impl SubagentRegistry {
                 agents: BTreeMap::new(),
                 agent_names: BTreeMap::new(),
                 inherited_names: std::collections::BTreeSet::new(),
+                occupied_ordinals: BTreeMap::new(),
                 task_name_reservations: BTreeMap::new(),
                 agent_creation_order: std::collections::BTreeSet::new(),
                 agent_observation_order: Vec::new(),

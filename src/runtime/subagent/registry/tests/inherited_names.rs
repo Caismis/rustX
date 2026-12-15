@@ -108,31 +108,64 @@ async fn inherited_task_names_block_rebinding_without_importing_control() {
         .unwrap();
 }
 
-#[tokio::test]
-async fn default_names_skip_dense_reservations_and_bound_sparse_collisions() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_names_skip_occupied_ranges_and_replay_the_same_binding() {
     use rustx_types::runtime::subagent::AgentTaskName;
     let plane = plane(2);
     let profile = SubagentName::parse("explore").unwrap();
-    let activation = SubagentId::new("conv_5d71cacf-35af-790f-8022-fe16cd1b9fe0-subagent-99");
-    let mut state = plane.registry.state.lock().unwrap();
     let name = |n| AgentTaskName::fallback(&profile, n);
-    state.inherited_names.extend((1..=2048).map(name));
-    for n in 2049..=4096 {
-        state
-            .reserve_task_name(Some(&name(n)), &profile, &activation)
-            .unwrap();
+    let addresses = rustx_durable::reading::InheritedAddresses {
+        agent_names: (1..=4096).chain(4162..=4225).map(name).collect(),
+        last_job: None,
+    };
+    plane
+        .store
+        .initialize_lineage(&LineageSeed::history(vec![]).with_addresses(&addresses))
+        .unwrap();
+    plane.registry.restore_agents(plane.store.as_ref()).unwrap();
+    let activation = SubagentId::for_conversation(&plane.conversation_id, 99);
+    {
+        let mut state = plane.registry.state.lock().unwrap();
+        for n in 4097..=4161 {
+            state
+                .reserve_task_name(Some(&name(n)), &profile, &activation)
+                .unwrap();
+        }
+        assert_eq!(
+            state
+                .reserve_task_name(None, &profile, &activation)
+                .unwrap(),
+            name(4226)
+        );
+        state.release_name(&name(4097));
     }
+    let child = stage_exit0(&plane);
+    let accepted = start(&plane, &spec("inspect")).await;
     assert_eq!(
-        state
+        plane.registry.resolve_agent("explore_4097").unwrap(),
+        accepted.child_agent_id
+    );
+    child
+        .complete(ChildResultStatus::Succeeded, Some("done"))
+        .await;
+    plane
+        .registry
+        .wait_agent(&accepted.child_agent_id)
+        .await
+        .unwrap();
+    let recovered = SubagentRegistry::new(plane.registry.config.clone());
+    recovered.restore_agents(plane.store.as_ref()).unwrap();
+    assert_eq!(
+        recovered.resolve_agent("explore_4097").unwrap(),
+        accepted.child_agent_id
+    );
+    assert_eq!(
+        recovered
+            .state
+            .lock()
+            .unwrap()
             .reserve_task_name(None, &profile, &activation)
             .unwrap(),
-        name(4097)
+        name(4098)
     );
-    // With 4161 names occupied the next 64 candidates are all reserved.
-    state.inherited_names.extend((4162..=4225).map(name));
-    assert!(
-        matches!(state.reserve_task_name(None, &profile, &activation),
-        Err(SubagentStartError::NameConflict { name: last }) if last == name(4225))
-    );
-    assert_eq!(state.task_name_reservations.len(), 2049);
 }
