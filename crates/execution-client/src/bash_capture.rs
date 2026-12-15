@@ -169,7 +169,19 @@ impl Captures {
 
     #[cfg(test)]
     pub(crate) fn create(&self, operation: OperationId) -> io::Result<Arc<CaptureFile>> {
-        self.allocate_file(OutputOwner::Save(operation), false, LOG_SUFFIX)
+        use rustx_execution_protocol::{
+            ClientInstanceId, Generation, SessionId, process::ServerIncarnation,
+        };
+        self.allocate_bash(
+            &ProcessOperationKey {
+                incarnation: ServerIncarnation::generate(),
+                session: SessionId::new("session-1"),
+                instance: ClientInstanceId::new("client-1"),
+                generation: Generation::try_from(1u64).unwrap(),
+                operation,
+            },
+            false,
+        )
     }
 
     pub(crate) fn allocate_bash(
