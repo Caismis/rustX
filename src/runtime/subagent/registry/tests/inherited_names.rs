@@ -107,3 +107,32 @@ async fn inherited_task_names_block_rebinding_without_importing_control() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn default_names_skip_dense_reservations_and_bound_sparse_collisions() {
+    use rustx_types::runtime::subagent::AgentTaskName;
+    let plane = plane(2);
+    let profile = SubagentName::parse("explore").unwrap();
+    let activation = SubagentId::new("conv_5d71cacf-35af-790f-8022-fe16cd1b9fe0-subagent-99");
+    let mut state = plane.registry.state.lock().unwrap();
+    let name = |n| AgentTaskName::fallback(&profile, n);
+    state.inherited_names.extend((1..=2048).map(name));
+    for n in 2049..=4096 {
+        state
+            .reserve_task_name(Some(&name(n)), &profile, &activation)
+            .unwrap();
+    }
+    assert_eq!(
+        state
+            .reserve_task_name(None, &profile, &activation)
+            .unwrap(),
+        name(4097)
+    );
+    // With 4161 names occupied the next 64 candidates are all reserved.
+    state.inherited_names.extend((4162..=4225).map(name));
+    assert!(
+        matches!(state.reserve_task_name(None, &profile, &activation),
+        Err(SubagentStartError::NameConflict { name: last }) if last == name(4225))
+    );
+    assert_eq!(state.task_name_reservations.len(), 2049);
+}

@@ -198,7 +198,7 @@ impl RegistryState {
     }
 
     /// Reserves the task name of a new Agent: the requested one, or the
-    /// first free `<profile>_<n>` default.
+    /// next available default in a bounded window above the sibling count.
     pub(super) fn reserve_task_name(
         &mut self,
         requested: Option<&AgentTaskName>,
@@ -210,10 +210,21 @@ impl RegistryState {
                 return Err(SubagentStartError::NameConflict { name: name.clone() });
             }
             Some(name) => name.clone(),
-            None => (1..=u64::MAX)
-                .map(|ordinal| AgentTaskName::fallback(profile, ordinal))
-                .find(|name| !self.task_name_taken(name))
-                .expect("a free default name exists within the Session capacity"),
+            None => {
+                // Count all three disjoint namespaces so replay and lineage copies
+                // skip dense prefixes without probing every previous sibling.
+                let used = self.inherited_names.len()
+                    + self.agent_names.len()
+                    + self.task_name_reservations.len();
+                let first = used as u64 + 1;
+                let last = first + 63;
+                (first..=last)
+                    .map(|ordinal| AgentTaskName::fallback(profile, ordinal))
+                    .find(|name| !self.task_name_taken(name))
+                    .ok_or_else(|| SubagentStartError::NameConflict {
+                        name: AgentTaskName::fallback(profile, last),
+                    })?
+            }
         };
         self.task_name_reservations
             .insert(name.clone(), activation.clone());
