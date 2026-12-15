@@ -393,6 +393,11 @@ async fn assert_delegated_log(
     path: &std::path::Path,
 ) {
     use crate::local_runtime::session_runtime_manager::ChildExecutionRelay;
+    let foreign = ExecutionFixture::new(workspace);
+    assert!(
+        matches!(foreign.scope.resolve_bash_output(path, &cancellation()).await, Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
+    );
+    foreign.settle().await;
     let (child, cleanup) = ChildExecutionRelay::reader_for_test(scope, workspace, owner).await;
     let locator = child
         .resolve_bash_output(path, &cancellation())

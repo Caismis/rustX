@@ -702,6 +702,36 @@ impl Capture {
     }
 }
 
+/// Even a workspace containing the Client's temporary root cannot use an
+/// ordinary file request for the private log namespace. Managed requests
+/// instead carry the operation key and Conversation.
+pub(super) fn reserved_log_target(
+    request: &rustx_execution_protocol::ClientRequest,
+    workspace: &Path,
+) -> bool {
+    use rustx_execution_protocol::ClientRequest;
+    let path = match request {
+        ClientRequest::ReadLines { relative_path, .. }
+        | ClientRequest::ReadRange { relative_path, .. }
+        | ClientRequest::ReadDocument { relative_path, .. }
+        | ClientRequest::PrepareWrite { relative_path, .. }
+        | ClientRequest::BeginWrite { relative_path, .. }
+        | ClientRequest::BeginEdit { relative_path, .. }
+        | ClientRequest::PrepareEdit { relative_path, .. } => relative_path,
+        ClientRequest::ReadDeliveryRange { path, .. } => path,
+        ClientRequest::Search { relative_root, .. } => relative_root,
+        _ => return false,
+    };
+    if path.extension().is_none_or(|ext| ext != "output") {
+        return false;
+    }
+    let target = workspace.join(path);
+    rustx_execution_protocol::output_name::is_log_path(&target)
+        && std::env::temp_dir().canonicalize().map_or(true, |root| {
+            target.parent().and_then(Path::parent) == Some(root.as_path())
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -738,6 +768,20 @@ mod tests {
         let directory = captures.path().unwrap();
         let log = directory.join(first.name());
         assert!(is_log_path(&log), "{log:?}");
+        let read = |relative_path| rustx_execution_protocol::ClientRequest::ReadLines {
+            relative_path,
+            offset: 1.into(),
+            limit: None,
+            expected_revision: None,
+        };
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let relative = log.strip_prefix(&temp).unwrap().to_owned();
+        assert!(super::reserved_log_target(&read(log.clone()), &temp));
+        assert!(super::reserved_log_target(&read(relative.clone()), &temp));
+        assert!(!super::reserved_log_target(
+            &read(relative),
+            &temp.join("workspace")
+        ));
         assert_ne!(first.name(), second.name());
         let operation_hex = format!("{:032x}", operation.as_u128());
         assert!(!log.to_str().unwrap().contains(&operation_hex));

@@ -1034,6 +1034,11 @@ fn dispatch_session(
     writes: &mut mutation::Writes,
     lane: &mut machine::DataLane<'_>,
 ) -> io::Result<ClientReply> {
+    if bash_capture::reserved_log_target(&request, workspace) {
+        return Ok(ClientReply::Error {
+            kind: ReadError::Denied,
+        });
+    }
     let reply = match request {
         ClientRequest::Ping => ClientReply::Pong,
         ClientRequest::UserSkills(request) => lane.skill_lane.dispatch(
