@@ -160,6 +160,14 @@ async fn run_read(
     // writer wait under the absolute page deadline, and the blocking
     // exchange awaited to physical settlement even when cancellation
     // wins — a cancelled read never detaches the wire.
+    let bash = match scope
+        .resolve_bash_output(&target, &context.cancellation)
+        .await
+    {
+        Ok(value) => value,
+        Err(error) => return failed_result(read_failure(&target, format, &error)),
+    };
+    let managed = bash.is_some() || crate::tools::managed_import::locator_at(&target).is_some();
     let page = if let Some(locator) = crate::tools::managed_import::locator_at(&target) {
         let Some(conversation) =
             rustx_execution_protocol::save::ConversationId::parse(context.conversation_id.as_str())
@@ -175,7 +183,7 @@ async fn run_read(
                 &context.cancellation,
             )
             .await
-    } else if let Some(operation) = crate::tools::native::bash_operation_at(&target) {
+    } else if let Some(operation) = bash {
         scope
             .read_bash_output(
                 operation,
@@ -209,7 +217,7 @@ async fn run_read(
             return failed_result(read_failure(&target, format, &error));
         }
     };
-    project_page(&page, &input, context.bash_route)
+    project_page(&page, &input, context.bash_route, managed)
 }
 
 async fn read_published(
@@ -231,7 +239,7 @@ async fn read_published(
     } else {
         match result {
             Ok(Ok(page)) => super::support::capture_result(
-                project_page(&page, input, context.bash_route),
+                project_page(&page, input, context.bash_route, true),
                 complete,
             ),
             Ok(Err(error)) => failed_result(read_failure(target, None, &error)),
@@ -299,6 +307,7 @@ fn project_page(
     page: &rustx_confined_fs::TextPage,
     input: &ReadInput,
     bash_route: crate::capabilities::selection::SourceExposure,
+    managed: bool,
 ) -> ToolExecutionResult {
     let offset = input.offset();
     let total_lines = page.total_lines;
@@ -310,7 +319,7 @@ fn project_page(
             ));
         }
         rustx_confined_fs::PageEnd::FirstLineTooLarge { bytes } => {
-            let text = oversized_line(&input.path, offset, bytes, bash_route);
+            let text = oversized_line(&input.path, offset, bytes, bash_route, managed);
             return success_text(
                 text,
                 Some(TruncationState {
@@ -366,16 +375,14 @@ fn oversized_line(
     offset: u64,
     bytes: u64,
     bash_route: crate::capabilities::selection::SourceExposure,
+    managed: bool,
 ) -> String {
     use crate::capabilities::selection::SourceExposure;
     let size = format_size(bytes);
-    let target = std::path::Path::new(path);
     let reason = format!(
         "Line {offset} is {size}, exceeds 50.0KB limit ({bytes} bytes in this line). A line offset cannot split a single line."
     );
-    if crate::tools::managed_import::locator_at(target).is_some()
-        || crate::tools::native::bash_operation_at(target).is_some()
-    {
+    if managed {
         return format!("[{reason} Download the saved output and reformat it into shorter lines.]");
     }
     let via = match bash_route {
@@ -391,7 +398,7 @@ fn oversized_line(
     // also treats a leading dash as filename data.
     let quoted = path.replace('\'', "'\\''");
     if matches!(
-        rustx_execution_protocol::classify_source(target),
+        rustx_execution_protocol::classify_source(std::path::Path::new(path)),
         rustx_execution_protocol::SourceKind::Document(_)
     ) {
         return format!(

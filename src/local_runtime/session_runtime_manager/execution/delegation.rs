@@ -170,6 +170,27 @@ struct ChildMcpOperation {
 }
 
 impl ChildExecutionRelay {
+    #[cfg(test)]
+    pub(crate) async fn reader_for_test(
+        scope: &SessionExecutionScope,
+        workspace: &Path,
+        conversation: &crate::runtime::identity::ConversationId,
+    ) -> (SessionExecutionScope, ChildExecutionSettlement) {
+        let mut relay = Self::create(scope, workspace, conversation, &[], None).unwrap();
+        Arc::get_mut(&mut relay.authority)
+            .unwrap()
+            .tools
+            .insert("read".into());
+        let (parent, child) = tokio::net::UnixStream::pair().unwrap();
+        relay.transfer(&parent).await.unwrap();
+        let child = relay
+            .grant()
+            .open(&scope.session, workspace, &child)
+            .await
+            .unwrap();
+        (child, relay.start().unwrap())
+    }
+
     pub(crate) fn create(
         scope: &SessionExecutionScope,
         workspace: &Path,
@@ -704,11 +725,25 @@ fn run_data(
     authority: &Authority,
 ) -> bool {
     let mut unconfirmed = false;
-    while let Ok(Some(DataRequest {
-        request,
-        remaining_ms,
-    })) = channel.receive_optional(None)
-    {
+    while let Ok(Some(message)) = channel.receive_optional(None) {
+        let (request, remaining_ms) = match message {
+            DataRequest::Client {
+                request,
+                remaining_ms,
+            } => (*request, remaining_ms),
+            DataRequest::BashOutput(path) => {
+                let reply = owner.delegated_log(&path, &authority.conversation);
+                if encode_record(&reply)
+                    .and_then(|encoded| {
+                        channel.send(&encoded, Some(Instant::now() + PAGE_REQUEST_TIMEOUT))
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                continue;
+            }
+        };
         let budget = Duration::from_millis(u64::from(remaining_ms)).min(PAGE_REQUEST_TIMEOUT);
         let deadline = Instant::now() + budget;
         #[cfg(test)]

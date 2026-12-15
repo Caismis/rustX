@@ -114,8 +114,12 @@ pub struct LocalExecutionEndpoint {
     plugin_pair_revision: Mutex<uuid::Uuid>,
     /// Client-verified Bash logs of this admission, by published path. The
     /// compact random path carries no identity; only this binding resolves it.
-    bash_outputs:
-        Mutex<std::collections::HashMap<PathBuf, rustx_execution_protocol::process::OperationId>>,
+    bash_outputs: Mutex<
+        std::collections::HashMap<
+            PathBuf,
+            (rustx_execution_protocol::process::OperationId, String),
+        >,
+    >,
     #[cfg(test)]
     pub(crate) plugin_io: package_sync::PluginIo,
     recovery_fence: Option<rustx_execution_server::RecoveryFence>,
@@ -819,17 +823,41 @@ impl LocalExecutionEndpoint {
         &self,
         path: &Path,
         operation: rustx_execution_protocol::process::OperationId,
+        conversation: &str,
     ) -> io::Result<()> {
+        let binding = (operation, conversation.to_owned());
         let mut outputs = self.bash_outputs.lock().expect("Bash output bindings");
         match outputs.entry(path.to_owned()) {
-            std::collections::hash_map::Entry::Occupied(bound) if *bound.get() != operation => Err(
+            std::collections::hash_map::Entry::Occupied(bound) if *bound.get() != binding => Err(
                 io::Error::other("the Client published one Bash log for two operations"),
             ),
             std::collections::hash_map::Entry::Occupied(_) => Ok(()),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(operation);
+                entry.insert(binding);
                 Ok(())
             }
+        }
+    }
+
+    fn delegated_log(
+        &self,
+        path: &Path,
+        conversation: &str,
+    ) -> Result<
+        Option<(rustx_execution_protocol::process::OperationId, String)>,
+        rustx_execution_server::delegation::Refusal,
+    > {
+        match self
+            .bash_outputs
+            .lock()
+            .expect("Bash output bindings")
+            .get(path)
+        {
+            Some((operation, owner)) if owner == conversation => {
+                Ok(Some((*operation, owner.clone())))
+            }
+            Some(_) => Err(rustx_execution_server::delegation::Refusal::Denied),
+            None => Ok(None),
         }
     }
 
@@ -843,7 +871,7 @@ impl LocalExecutionEndpoint {
             .lock()
             .expect("Bash output bindings")
             .get(path)
-            .copied()
+            .map(|(operation, _)| *operation)
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
@@ -3148,6 +3176,47 @@ impl SessionExecutionScope {
                 .map_err(|_| unavailable()),
             ExecutionRoute::Fixed(endpoint) => Ok(Arc::clone(endpoint)),
         }
+    }
+
+    pub(crate) async fn resolve_bash_output(
+        &self,
+        path: &Path,
+        cancellation: &ExecutionCancellation,
+    ) -> io::Result<Option<crate::tools::native::BashOutputLocator>> {
+        let Some(locator) = crate::tools::native::bash_operation_at(path) else {
+            return Ok(None);
+        };
+        let endpoint = self.endpoint()?;
+        if endpoint
+            .bash_outputs
+            .lock()
+            .expect("Bash output bindings")
+            .contains_key(path)
+        {
+            return Ok(Some(locator));
+        }
+        if !matches!(endpoint.authority, EndpointAuthority::Delegated { .. }) {
+            return Ok(None);
+        }
+        let path = path.to_owned();
+        Self::dispatch_data_on(
+            endpoint,
+            cancellation,
+            DataCapacity::Immediate,
+            Instant::now() + PAGE_REQUEST_TIMEOUT,
+            move |endpoint, data, _writer, deadline, _cancel| {
+                let operation = endpoint.with_connection(Some(data), true, |connection| {
+                    connection.delegated_bash_output(path.clone(), deadline)
+                })?;
+                if let Some((operation, conversation)) = operation {
+                    endpoint.bind_bash_output(&path, operation, &conversation)?;
+                    Ok(Some(locator))
+                } else {
+                    Ok(None)
+                }
+            },
+        )
+        .await
     }
 
     pub(crate) async fn read_bash_output(

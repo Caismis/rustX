@@ -251,6 +251,15 @@ async fn inactive_job_survives_reactivation_and_only_its_owner_and_root_can_cont
     assert_eq!(value["background_reason"], "foreground_timeout");
     let log = root.job_output(job.id, None).await.unwrap();
     assert!(log.output.contains("agent-1"), "{log:?}");
+    let path = std::path::Path::new(value["full_output_path"].as_str().unwrap());
+    assert_delegated_log(
+        &execution.scope,
+        &workspace,
+        &spec.child_conversation_id,
+        &sibling.child_conversation_id,
+        path,
+    )
+    .await;
     let (other, client) = activate(&plane, &sibling).await;
     assert_eq!(client.supervised().len(), 0);
     let kill = invocation("job_kill", serde_json::json!({"job_id": job.id}));
@@ -261,19 +270,7 @@ async fn inactive_job_survives_reactivation_and_only_its_owner_and_root_can_cont
 
     let (resumed, client) = activate(&plane, &spec).await;
     assert_eq!(client.supervised().len(), 1);
-    let plan = &plane.registry.config.spawn;
-    let database = session_store_path(plan.product_root.root(), &plan.session_id);
-    let store = crate::durable::SqliteConversationStore::open(
-        spec.child_conversation_id.clone(),
-        &database,
-    )
-    .unwrap();
-    crate::runtime::recovery::recover_with_supervised_jobs(
-        &store,
-        &SystemClock,
-        client.supervised(),
-    )
-    .unwrap();
+    let store = recover_child_jobs(&plane, &spec, &client);
     let read = invocation("job_output", serde_json::json!({"job_id": job.id}));
     let result = client.invoke(&read, None, &cancellation()).await;
     assert_eq!(result.status, ToolExecutionStatus::Success);
@@ -386,4 +383,55 @@ async fn activation_shutdown_stops_only_foreground_work_and_session_drain_stops_
     assert!(plane.registry.config.mailbox.has_pending().unwrap());
     assert!(lifecycle.mark_quiescent());
     execution.settle().await;
+}
+
+async fn assert_delegated_log(
+    scope: &crate::local_runtime::session_runtime_manager::SessionExecutionScope,
+    workspace: &std::path::Path,
+    owner: &ConversationId,
+    sibling: &ConversationId,
+    path: &std::path::Path,
+) {
+    use crate::local_runtime::session_runtime_manager::ChildExecutionRelay;
+    let (child, cleanup) = ChildExecutionRelay::reader_for_test(scope, workspace, owner).await;
+    let locator = child
+        .resolve_bash_output(path, &cancellation())
+        .await
+        .unwrap()
+        .unwrap();
+    let page = child
+        .read_bash_output(locator, owner.as_str().to_owned(), 1, None, &cancellation())
+        .await
+        .unwrap();
+    assert!(page.text.contains("agent-1"));
+    cleanup.after_child_reaped().await.unwrap();
+    let (other, cleanup) = ChildExecutionRelay::reader_for_test(scope, workspace, sibling).await;
+    assert!(
+        other
+            .resolve_bash_output(path, &cancellation())
+            .await
+            .is_err()
+    );
+    cleanup.after_child_reaped().await.unwrap();
+}
+
+fn recover_child_jobs(
+    plane: &TestPlane,
+    spec: &SubagentChildSpec,
+    client: &Client,
+) -> crate::durable::SqliteConversationStore {
+    let plan = &plane.registry.config.spawn;
+    let database = session_store_path(plan.product_root.root(), &plan.session_id);
+    let store = crate::durable::SqliteConversationStore::open(
+        spec.child_conversation_id.clone(),
+        &database,
+    )
+    .unwrap();
+    crate::runtime::recovery::recover_with_supervised_jobs(
+        &store,
+        &SystemClock,
+        client.supervised(),
+    )
+    .unwrap();
+    store
 }

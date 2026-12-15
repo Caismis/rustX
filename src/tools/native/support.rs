@@ -123,11 +123,6 @@ pub async fn bind_invocation_mutation_target(
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| "write/edit invocation is missing a path".to_owned())?;
     let interpreted = interpret_file_path(workspace.root(), requested)?;
-    if crate::tools::native::bash_operation_at(&interpreted).is_some() {
-        return Err(format!(
-            "the Bash continuation path {requested:?} is read-only"
-        ));
-    }
     tool_output
         .ensure_model_mutation_allowed(&interpreted)
         .map_err(|error| error.to_string())?;
@@ -139,6 +134,21 @@ pub async fn bind_invocation_mutation_target(
             verb(tool_name),
         ));
     };
+    if crate::tools::native::bash_operation_at(&interpreted).is_some()
+        && (crate::tools::capture::open(artifacts, &interpreted, cancellation)
+            .await
+            .map_err(|error| error.to_string())?
+            .is_some()
+            || scope
+                .resolve_bash_output(&interpreted, cancellation)
+                .await
+                .map_err(|error| error.to_string())?
+                .is_some())
+    {
+        return Err(format!(
+            "the Bash continuation path {requested:?} is read-only"
+        ));
+    }
     let mut review = None;
     let prepared = match tool_name {
         "write" => {

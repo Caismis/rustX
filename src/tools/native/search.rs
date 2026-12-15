@@ -85,6 +85,17 @@ impl SearchTool {
         let Some(scope) = context.workspace.execution_scope().cloned() else {
             return failed_result("Session execution unavailable: no admitted Execution Client");
         };
+        let bash = if continuation {
+            match scope
+                .resolve_bash_output(&root, &context.cancellation)
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => return failed_result(error.to_string()),
+            }
+        } else {
+            None
+        };
         let retry = continuation.then(|| spec.clone());
         let result = if self == Self::Grep
             && let Some(locator) = crate::tools::managed_import::locator_at(&root)
@@ -97,9 +108,7 @@ impl SearchTool {
                     &context.cancellation,
                 )
                 .await
-        } else if self == Self::Grep
-            && let Some(operation) = super::bash_operation_at(&root)
-        {
+        } else if let Some(operation) = bash {
             let conversation = context.conversation_id.as_str().to_owned();
             scope
                 .inspect_bash_output(

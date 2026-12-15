@@ -82,7 +82,8 @@ impl BashCaptureOwner {
         .await?
         {
             ProcessReply::BashOutputPath { path, .. } => {
-                self.endpoint.bind_bash_output(&path, self.key.operation)?;
+                self.endpoint
+                    .bind_bash_output(&path, self.key.operation, conversation.as_str())?;
                 Ok(path)
             }
             _ => Err(io::Error::other("the Client could not verify the Bash log")),

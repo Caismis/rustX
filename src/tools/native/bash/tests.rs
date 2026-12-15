@@ -3488,3 +3488,76 @@ async fn cancellation_waits_for_pipe_gated_term_trap_before_physical_terminal() 
     assert_eq!(signals.first().unwrap().signal, "SIGTERM");
     assert!(signals.first().unwrap().emitted);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_workspace_file_with_log_syntax_stays_readable_and_writable() {
+    let (_dir, artifacts, tool_output, mut workspace) = fixture();
+    let execution = crate::session_execution_support::ExecutionFixture::new(workspace.root());
+    workspace.bind_execution_scope(Some(execution.scope.clone()));
+    let path = workspace
+        .root()
+        .join("rx-aaaaaaaaaaaaaaaa/e-bbbbbbbbbbbbbbbb.output");
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "ordinary file\n").unwrap();
+    let cancel = crate::runtime::ExecutionCancellation::detached(
+        CancellationSignal::new(),
+        CancellationReason::UserRequested,
+    );
+    let environment = ToolEnvironment::new();
+    for (tool, name, arguments) in [
+        (
+            &super::super::read::ReadTool as &dyn ToolExecutor,
+            "read",
+            serde_json::json!({"path":path}),
+        ),
+        (
+            &super::super::grep::GrepTool,
+            "grep",
+            serde_json::json!({"path":path,"pattern":"ordinary"}),
+        ),
+    ] {
+        let context = ToolExecutionContext::new(
+            artifacts.conversation_id(),
+            None,
+            cancel.clone(),
+            &workspace,
+            &NoopProgress,
+            &artifacts,
+            &tool_output,
+            &environment,
+        );
+        let result = tool
+            .start(
+                ToolInvocation {
+                    tool_id: ToolId::new(format!("tool-{name}")),
+                    tool_name: name.into(),
+                    arguments,
+                    ..invocation("")
+                },
+                context,
+            )
+            .completion
+            .await;
+        assert!(
+            result
+                .model_facing_projection()
+                .as_text()
+                .contains("ordinary file"),
+            "{result:?}"
+        );
+    }
+    let target = super::super::support::bind_invocation_mutation_target(
+        &crate::tools::types::ToolOrigin::Builtin,
+        "write",
+        &serde_json::json!({"path":path,"content":"updated"}),
+        &workspace,
+        &tool_output,
+        &artifacts,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert!(target.is_some());
+    drop(target);
+    execution.settle().await;
+}
