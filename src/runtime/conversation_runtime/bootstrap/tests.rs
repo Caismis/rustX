@@ -1639,6 +1639,13 @@ async fn runtime_constructs_a_fresh_status_engine_for_each_attempt() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn code_mode_directory_survives_restart_and_resets_at_compaction() {
     let dir = tempfile::tempdir().unwrap();
+    let skills = dir.path().join("workspace/.agents/skills");
+    std::fs::create_dir_all(skills.join("lazy")).unwrap();
+    std::fs::write(
+        skills.join("lazy/SKILL.md"),
+        "---\nname: lazy\ndescription: Lazy instructions\n---\nSECRET_SKILL_BODY\n",
+    )
+    .unwrap();
     let mut initial = None;
     let mut direct = None;
     for (step, read) in [false, true, true, false, true].into_iter().enumerate() {
@@ -1652,6 +1659,9 @@ async fn code_mode_directory_survives_restart_and_resets_at_compaction() {
             read.then(|| with_native_read(ToolRegistry::new())),
             None,
             HeadlessRuntimeOptions {
+                skill_discovery: crate::skills::SkillDiscoveryConfig::workspace_root(
+                    skills.clone(),
+                ),
                 script_builtins: if read { vec!["read".into()] } else { vec![] },
                 ..HeadlessRuntimeOptions::default()
             },
@@ -1670,6 +1680,10 @@ async fn code_mode_directory_survives_restart_and_resets_at_compaction() {
             &request.tools,
             direct.get_or_insert_with(|| request.tools.clone())
         );
+        let prompt = &request.effective_system_prompt;
+        assert!(prompt.contains("lazy/SKILL.md"));
+        assert!(prompt.contains("api() in codemode to find an available file reader"));
+        assert!(!prompt.contains("SECRET_SKILL_BODY"));
         if step <= 2 {
             assert_eq!(
                 &request.effective_system_prompt,

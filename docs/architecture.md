@@ -2714,9 +2714,12 @@ description of the admitted snapshot. Request assembly keeps its first
 committed rendering at the head of the active context. Agent Status compares
 visible entries against the last communicated view, including pending sources
 without connecting them. The conversation store owns both views and updates
-them in the existing request-start and projection transactions. When no Direct
-file reader is available, Skill guidance asks the model to discover a reader
-before attempting to load a file.
+them in the existing request-start and projection transactions. With Code Mode enabled and
+no Direct reader, selected Skill metadata and paths remain visible even when
+the script directory is empty. The prompt asks the model to check `api()`
+and load the file only if a reader is available. Adding a script reader
+changes Agent Status without changing the Skill catalog or revealing bodies.
+With Code Mode off and no Direct reader, the catalog is omitted.
 
 ```json
 {"command":"git status","elevation_reason":"Inspect the working tree"}

@@ -625,7 +625,9 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
             vec!["read", "bash", "job_list", "job_output", "job_kill"],
         ),
     ] {
-        let advertises_skills = selected.contains(&"read") || selected.contains(&"bash");
+        let direct_reader =
+            mode != CodeMode::Only && (selected.contains(&"read") || selected.contains(&"bash"));
+        let advertises_skills = direct_reader || mode != CodeMode::Off;
         let mut selection = Selection::default();
         selection.profile.tools.codemode = mode;
         selection.profile.tools.builtin = selected
@@ -777,6 +779,12 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
             "{selection:?}"
         );
 
+        assert_eq!(
+            requests[0]
+                .effective_system_prompt
+                .contains("api() in codemode to find an available file reader"),
+            mode != CodeMode::Off && !direct_reader
+        );
         assert_eq!(
             requests[0]
                 .effective_system_prompt
