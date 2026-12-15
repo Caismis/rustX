@@ -535,10 +535,12 @@ async fn host_fixture_before_activation(
                 let mut activation = crate::capabilities::AgentActivation::default();
                 activation.profile.skills =
                     Some(crate::runtime::agent_profile::AgentSkillSelection::All);
-                activation.profile.extensions =
-                    crate::scripted_suites::common::plugin_document(tool_runtime.extensions());
                 activation.profile.tools =
                     crate::scripted_suites::common::fixture_tool_selection(&tools);
+                crate::scripted_suites::common::select_extensions(
+                    &mut activation.profile,
+                    tool_runtime.extensions(),
+                );
                 activation
             },
             base_tool_registry: Arc::new(tools),
@@ -7409,10 +7411,12 @@ async fn host_fixture_probe_with_native_tools(
                 let mut activation = crate::capabilities::AgentActivation::default();
                 activation.profile.skills =
                     Some(crate::runtime::agent_profile::AgentSkillSelection::All);
-                activation.profile.extensions =
-                    crate::scripted_suites::common::plugin_document(tool_runtime.extensions());
                 activation.profile.tools =
                     crate::scripted_suites::common::fixture_tool_selection(&tools);
+                crate::scripted_suites::common::select_extensions(
+                    &mut activation.profile,
+                    tool_runtime.extensions(),
+                );
                 activation
             },
             base_tool_registry: Arc::new(tools),
@@ -7519,10 +7523,12 @@ async fn runtime_only_fixture(
                 let mut activation = crate::capabilities::AgentActivation::default();
                 activation.profile.skills =
                     Some(crate::runtime::agent_profile::AgentSkillSelection::All);
-                activation.profile.extensions =
-                    crate::scripted_suites::common::plugin_document(tool_runtime.extensions());
                 activation.profile.tools =
                     crate::scripted_suites::common::fixture_tool_selection(&tools);
+                crate::scripted_suites::common::select_extensions(
+                    &mut activation.profile,
+                    tool_runtime.extensions(),
+                );
                 activation
             },
             base_tool_registry: Arc::new(tools),
@@ -7924,10 +7930,12 @@ async fn ownership_fixture(scripts: Vec<Vec<GatedStep>>, tools: ToolRegistry) ->
                 let mut activation = crate::capabilities::AgentActivation::default();
                 activation.profile.skills =
                     Some(crate::runtime::agent_profile::AgentSkillSelection::All);
-                activation.profile.extensions =
-                    crate::scripted_suites::common::plugin_document(tool_runtime.extensions());
                 activation.profile.tools =
                     crate::scripted_suites::common::fixture_tool_selection(&tools);
+                crate::scripted_suites::common::select_extensions(
+                    &mut activation.profile,
+                    tool_runtime.extensions(),
+                );
                 activation
             },
             base_tool_registry: Arc::new(tools),

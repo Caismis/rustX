@@ -43,6 +43,8 @@ impl ContextProposalKind {
 /// The finite immutable input visible to one contributor invocation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContributorInputSnapshot {
+    /// Newly admitted tools without either a declaration or a script route.
+    pub(crate) pending_direct: Vec<String>,
     pub(crate) code_mode: Option<(CodeModeDirectory, CodeModeDirectory)>,
     /// Finite canonical read facts, captured once before contributor evaluation.
     pub surface: crate::conversation::ConversationSurfaceSnapshot,
@@ -68,6 +70,7 @@ pub struct ContributorInputSnapshot {
 /// Native values already sampled by rustX before assembly.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NativeContextInput {
+    pub tool_mode: rustx_types::capabilities::selection::CodeMode,
     pub code_mode: Option<CodeModeDirectory>,
     /// Workspace/project instructions, when the native workspace owner has
     /// one for this request.
@@ -320,6 +323,7 @@ pub struct AcceptedUserContext {
 /// until the Agent Loop crosses its admission boundary.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcceptedContext {
+    pub(crate) tools: Vec<crate::tools::types::ModelToolDefinition>,
     pub(crate) code_mode: Option<crate::durable::CodeModeState>,
     pub opportunities: ContributionOpportunities,
     pub post_tool_batch_anchor: Option<crate::durable::TranscriptCursor>,
@@ -984,6 +988,7 @@ impl ContextAssembly {
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(AcceptedContext {
+            tools: Vec::new(),
             code_mode: None,
             opportunities: input.opportunities.clone(),
             post_tool_batch_anchor: input.post_tool_batch_anchor,
@@ -1278,6 +1283,7 @@ mod tests {
 
     fn input() -> ContributorInputSnapshot {
         ContributorInputSnapshot {
+            pending_direct: Vec::new(),
             code_mode: None,
             attempt_id: AttemptId::new("attempt-1"),
             conversation_id: ConversationId::new("conv_413055e0-cb3a-7c6d-89b6-b446a98e0ad1"),
@@ -1521,6 +1527,7 @@ mod tests {
             let native = NativeContextInput {
                 workspace_instructions: Some("workspace".into()),
                 skill_guidance: Some("skills".into()),
+                tool_mode: rustx_types::capabilities::selection::CodeMode::default(),
                 code_mode: None,
                 core_runtime_identity: Some("core".into()),
                 agent_profile: Some("profile".into()),
@@ -1789,6 +1796,7 @@ mod tests {
                     agent_profile: Some("agent profile".to_owned()),
                     workspace_instructions: Some("workspace".to_owned()),
                     skill_guidance: Some("skill catalog".to_owned()),
+                    tool_mode: rustx_types::capabilities::selection::CodeMode::default(),
                     code_mode: None,
                     permission_reminder: None,
                 },

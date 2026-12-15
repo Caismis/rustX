@@ -11,8 +11,10 @@ pub(super) fn fixture_activation(
     runtime: &crate::tools::runtime::ConversationToolRuntime,
 ) -> crate::capabilities::AgentActivation {
     let mut activation = crate::capabilities::AgentActivation::default();
-    activation.profile.extensions =
-        crate::scripted_suites::common::plugin_document(runtime.extensions());
+    crate::scripted_suites::common::select_extensions(
+        &mut activation.profile,
+        runtime.extensions(),
+    );
     activation.profile.skills = Some(crate::runtime::agent_profile::AgentSkillSelection::All);
     activation
 }
@@ -45,7 +47,7 @@ pub(super) fn test_resolved_subagent(
         project_instructions: Vec::new(),
         materialization:
             crate::runtime::subagent::resolver::ResolvedSubagentMaterialization::default(),
-        extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
+        extensions: crate::extensions::NativeAgentExtensions::none(),
     }
 }
 
@@ -185,8 +187,9 @@ pub(super) async fn started_foreground_deadline_fixture(
             workspace: tool_runtime.workspace().clone(),
             agent_activation: {
                 let mut activation = fixture_activation(&tool_runtime);
-                activation.profile.tools =
-                    crate::scripted_suites::common::fixture_tool_selection(&registry);
+                activation.profile.tools.native.extend(
+                    crate::scripted_suites::common::fixture_tool_selection(&registry).native,
+                );
                 activation
             },
             base_tool_registry: Arc::new(registry),
@@ -324,6 +327,8 @@ pub(super) async fn headless_runtime(
 }
 
 pub(super) struct HeadlessRuntimeOptions {
+    pub(super) tool_mode: crate::capabilities::selection::CodeMode,
+    pub(super) source_policy: crate::capabilities::selection::SourcePolicyDocument,
     pub(super) script_builtins: Vec<String>,
     pub(super) execution_scope:
         Option<crate::local_runtime::session_runtime_manager::SessionExecutionScope>,
@@ -352,6 +357,8 @@ pub(super) struct HeadlessRuntimeOptions {
 impl Default for HeadlessRuntimeOptions {
     fn default() -> Self {
         Self {
+            tool_mode: rustx_types::capabilities::selection::CodeMode::default(),
+            source_policy: crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
             script_builtins: Vec::new(),
             execution_scope: None,
             approval_mode: ApprovalMode::FullAccess,
@@ -420,7 +427,7 @@ pub(super) async fn headless_runtime_with_options(
     .expect("tool runtime");
     let base_tool_registry = base_tool_registry.unwrap_or_default();
     let mut selected_builtin =
-        crate::scripted_suites::common::fixture_tool_selection(&base_tool_registry).builtin;
+        crate::scripted_suites::common::fixture_tool_selection(&base_tool_registry).native;
     for name in options.script_builtins {
         selected_builtin.insert(
             name,
@@ -438,19 +445,23 @@ pub(super) async fn headless_runtime_with_options(
                 .cloned()
                 .map(crate::capabilities::ToolSourceId::Mcp),
         )
-        .map(|source| {
-            (
-                source,
-                crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
-            )
-        })
+        .map(|source| (source, options.source_policy.clone()))
         .collect();
+    let mut activation = fixture_activation(&tool_runtime);
+    activation.profile.tools.mode = options.tool_mode;
+    activation.profile.tools.native.extend(selected_builtin);
+    activation.profile.tools.sources = source_selection;
     let coordinator = crate::capabilities::CapabilityCoordinator::new(
         crate::capabilities::CapabilityCoordinatorConfig {
             source_demand: crate::capabilities::source::ToolSourceDemand::new(
                 options
                     .mcp_servers
                     .keys()
+                    .filter(|_| {
+                        options
+                            .source_policy
+                            .demands(crate::capabilities::selection::SourceExposure::Direct)
+                    })
                     .cloned()
                     .map(crate::capabilities::ToolSourceId::Mcp),
                 crate::runtime::resources::ManagedPythonCatalog::default(),
@@ -459,17 +470,7 @@ pub(super) async fn headless_runtime_with_options(
             workspace: tool_runtime.workspace().clone(),
             base_tool_registry: Arc::new(base_tool_registry),
             extension_tools: tool_runtime.extension_tool_plane(),
-            agent_activation: crate::capabilities::AgentActivation {
-                profile: crate::local_runtime::config::AgentProfileDocument {
-                    tools: crate::capabilities::selection::ToolSelectionDocument {
-                        builtin: selected_builtin,
-                        sources: source_selection,
-                        ..Default::default()
-                    },
-                    ..fixture_activation(&tool_runtime).profile
-                },
-                ..Default::default()
-            },
+            agent_activation: activation,
             skill_discovery: options.skill_discovery,
             mcp_servers: options.mcp_servers.clone(),
             base_environment: tool_runtime.environment().clone(),

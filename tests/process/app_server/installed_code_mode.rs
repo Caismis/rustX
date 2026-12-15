@@ -106,8 +106,8 @@ impl InstalledRun {
             .unwrap()
             .insert("approval_mode".into(), "full_access".into());
         config["agent"]["tools"] = toml::Value::try_from(json!({
-            "codemode": "only",
-            "builtin": {"read": "direct", "write": "code_mode"},
+            "mode": "code_only",
+            "native": {"read": "direct", "write": "code_mode"},
             "sources": {"fixture": {"exposure": "code_mode", "selection": ["echo", "slow"]}}
         }))
         .unwrap();

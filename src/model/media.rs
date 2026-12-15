@@ -1211,6 +1211,7 @@ mod tests {
         let operation = crate::runtime::identity::CompactionOperationId::new("derived-media");
         store
             .commit_projection(crate::durable::projection::ProjectionCommitInput {
+                direct: crate::durable::DirectDeclarations::default(),
                 code_mode: None,
                 prefix_proof: None,
                 grant: CancellationSignal::new()

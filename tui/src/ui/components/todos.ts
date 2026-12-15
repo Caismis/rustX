@@ -106,7 +106,7 @@ export function renderTodoInspection(
   // tool, so "no tasks yet" would describe the wrong thing entirely: nothing
   // the agent could do would ever create one (Issue #259).
   if (!composed) {
-    return "The Todo Extension is off for this generation. Enable agent.plugins.todo for the next admission.";
+    return "The Todo Extension is off for this generation. Set agent.tools.native.todo to direct or code_mode for the next admission.";
   }
   if (deferredTasks && snapshot !== undefined && visibleTasks(snapshot).length === 0) {
     return deferredTodoNotice(deferredTasks);

@@ -43,6 +43,7 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 
 export interface SettingsProps {
+  openSubagents?: () => void;
   client: AppServerClient; host?: ProductHostWorkspaces; associations?: WorkspaceAssociations;
   theme?: Theme; setTheme?: (theme: Theme) => void;
   /** The client-owned connection, rendered only where navigation admits the
@@ -110,12 +111,13 @@ export function Settings(props: SettingsProps) {
 
 
 
-function SettingsPageContent({ client, host, theme = 'system', setTheme, connection, navigation, target, page: current, focus, visible = true }: SettingsProps & {
+function SettingsPageContent({ openSubagents, client, host, theme = 'system', setTheme, connection, navigation, target, page: current, focus, visible = true }: SettingsProps & {
   target: SettingsTarget; page: SettingsPage; focus: FocusMap;
 }) {
   const tx = useTranslation();
   const activeTarget = target;
   const guard = useNavigationGuard();
+  const [extensionQuery, setExtensionQuery] = useState('');
   const [extensionFilter, setExtensionFilter] = useState<ExtensionFilter>('all');
   // The navigation machine admits only pages and details this owner
   // authorizes, so the page and focus are rendered exactly as they are.
@@ -190,15 +192,18 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
         globalGuidance={scope === 'user' ? source.global_guidance : undefined} bodyDisabled={bodyDisabled} />
       : <MalformedPage title={tx('settings:page.agent')} config={config} bodyDisabled={bodyDisabled} />)}
     {current === 'tools' && (structured
-      ? <ToolsPage client={client} openExtensions={() => guard.guard(() => {
-        setExtensionFilter('native');
+      ? <ToolsPage openSubagents={openSubagents} client={client} focus={focus.tools?.name} openExtensions={() => guard.guard(() => {
         navigation.send({ type: 'SELECT', page: 'extensions' });
-        onFocus();
       })} source={source} document={config.document} scope={scope} revision={config.revision} bodyDisabled={bodyDisabled} />
       : <MalformedPage title={tx('settings:page.tools')} config={config} bodyDisabled={bodyDisabled} />)}
     {/* A malformed configuration closes extension grants, while the native
         managed-Python inventory remains available for inspection. */}
     {current === 'extensions' && <ExtensionsPage source={source} scope={scope}
+      query={extensionQuery} setQuery={setExtensionQuery} origin={focus.tools?.name}
+      configure={name => guard.guard(() => {
+        navigation.send({ type: 'SELECT', page: 'tools' });
+        onFocus({ kind: 'tool', name });
+      })}
       revision={structured ? config.revision : undefined} focus={focus.extensions} onFocus={next => guard.guard(() => onFocus(next))}
       filter={extensionFilter} onFilter={next => guard.guard(() => setExtensionFilter(next))} refresh={() => actor.send({type:'RECONCILE'})} refreshing={busy || reconciling}
       scopeControl={<PageScopeToolbar />} bodyDisabled={bodyDisabled} />}

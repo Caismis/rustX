@@ -1960,7 +1960,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
             let path = lab_paths(root).config;
             let mut document: toml::Value =
                 toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            document["agent"]["plugins"]["agent_status"]["enabled"] = toml::Value::Boolean(false);
+            document["agent"]["context"]["time"]["enabled"] = toml::Value::Boolean(false);
             crate::launch_fixture::write_document(
                 &path,
                 &toml::to_string_pretty(&document).unwrap(),

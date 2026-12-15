@@ -6,9 +6,7 @@ use super::super::authoring::{
 };
 use super::super::settings::{AdmittedSource, SourceDirectory, SourceReread};
 use super::{LaunchFailure, UserConfigManager};
-use crate::capabilities::selection::{
-    CodeMode, DerivedToolPreferences, SourceExposure, SourcePolicyDocument,
-};
+use crate::capabilities::selection::{CodeMode, SourceExposure, SourcePolicyDocument};
 use crate::model::authoring::{Model, Provider};
 use crate::model::catalog::{CredentialSource, CredentialSourceView};
 use crate::runtime::agent_profile::AgentSkillSelection;
@@ -269,11 +267,8 @@ pub enum ConfigMutation {
     NativeTools {
         authored: Option<BTreeMap<String, SourceExposure>>,
     },
-    CodeMode {
+    Mode {
         authored: Option<CodeMode>,
-    },
-    DerivedTools {
-        authored: Option<DerivedToolPreferences>,
     },
     SourceTools {
         id: crate::capabilities::ToolSourceId,
@@ -296,17 +291,8 @@ pub enum ConfigMutation {
     Skills {
         authored: Option<crate::runtime::agent_profile::AgentSkillSelection>,
     },
-    Todo {
-        authored: Option<crate::extensions::TodoExtensionDocument>,
-    },
-    Goal {
-        authored: Option<crate::extensions::GoalExtensionDocument>,
-    },
-    Scheduler {
-        authored: Option<crate::extensions::SchedulerExtensionDocument>,
-    },
-    AgentStatus {
-        authored: Option<crate::extensions::AgentStatusExtensionDocument>,
+    Time {
+        authored: Option<crate::extensions::TimePreference>,
     },
     Agents {
         authored: Option<Vec<crate::runtime::subagent::SubagentName>>,
@@ -536,6 +522,10 @@ pub(in crate::local_runtime) fn view(
             // A request_params failure names only its field path, category
             // and locations, so it can say why the source cannot be edited.
             // Other parser messages may quote authored text.
+            Err(super::super::authoring::RuntimeLayerParseFailure::ObsoleteTools) => (
+                None,
+                Some(super::super::authoring::OBSOLETE_TOOLS_DIAGNOSTIC.into()),
+            ),
             Err(super::super::authoring::RuntimeLayerParseFailure::RemovedContext) => (
                 None,
                 Some(super::super::authoring::REMOVED_CONTEXT_DIAGNOSTIC.into()),
@@ -863,23 +853,15 @@ pub(in crate::local_runtime) fn apply(
                 .get_or_insert_default()
                 .tools
                 .get_or_insert_default()
-                .builtin = authored;
+                .native = authored;
         }
-        M::CodeMode { authored } => {
+        M::Mode { authored } => {
             document
                 .agent
                 .get_or_insert_default()
                 .tools
                 .get_or_insert_default()
-                .codemode = authored;
-        }
-        M::DerivedTools { authored } => {
-            document
-                .agent
-                .get_or_insert_default()
-                .tools
-                .get_or_insert_default()
-                .derived = authored;
+                .mode = authored;
         }
         M::SourceTools { id, authored } => {
             let local = document
@@ -964,37 +946,13 @@ pub(in crate::local_runtime) fn apply(
         M::Skills { authored } => {
             document.agent.get_or_insert_default().skills = authored;
         }
-        M::Todo { authored } => {
+        M::Time { authored } => {
             document
                 .agent
                 .get_or_insert_default()
-                .plugins
+                .context
                 .get_or_insert_default()
-                .todo = authored;
-        }
-        M::Goal { authored } => {
-            document
-                .agent
-                .get_or_insert_default()
-                .plugins
-                .get_or_insert_default()
-                .goal = authored;
-        }
-        M::Scheduler { authored } => {
-            document
-                .agent
-                .get_or_insert_default()
-                .plugins
-                .get_or_insert_default()
-                .scheduler = authored;
-        }
-        M::AgentStatus { authored } => {
-            document
-                .agent
-                .get_or_insert_default()
-                .plugins
-                .get_or_insert_default()
-                .agent_status = authored;
+                .time = authored;
         }
         M::Agents { authored } => document.agent.get_or_insert_default().agents = authored,
         M::WorkflowEnabled { id, enabled } => {

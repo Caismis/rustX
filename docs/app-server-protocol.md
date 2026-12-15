@@ -1928,7 +1928,7 @@ authored keys, but reports a separate projection onto the source schema:
 as schema property names, `*` for an open-map identity (Provider, Model,
 Profile, MCP policy, Tool source and similar names) and `[n]` for an array
 position — never the removed key itself, which is authored text whatever it
-looks like. A removed `agent.tools.builtin` element is reported by its
+looks like. A removed `agent.tools.native` element is reported by its
 zero-based `position` and `reason`; `name` is present only when the element
 names a native Tool (a duplicate, an Agent control or a Plugin-owned Tool) and
 is `null` for `unknown`, since a name no native Tool has is authored text. So

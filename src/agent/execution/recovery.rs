@@ -341,17 +341,11 @@ impl AgentExecution<'_> {
                 failure: AttemptFailure::Runtime { error },
             });
         }
-        let (tools, estimated_input, request) = self
+        let (estimated_input, request) = self
             .logical_step
             .current_input
             .as_ref()
-            .map(|input| {
-                (
-                    input.request.input().tools.clone(),
-                    input.estimated_input,
-                    input.request.input().clone(),
-                )
-            })
+            .map(|input| (input.estimated_input, input.request.input().clone()))
             .ok_or_else(|| {
                 Self::context_failure_terminal(&ContextError::new(
                     ContextErrorKind::Internal,
@@ -391,7 +385,6 @@ impl AgentExecution<'_> {
             .unwrap_or(EstimateCorrection::UNQUANTIFIED);
         let compaction_input = CompactionInput {
             request: &request,
-            tools: &tools,
             estimated_input,
         };
         // The measured overflow establishes a new installation boundary.

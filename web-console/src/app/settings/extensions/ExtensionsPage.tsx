@@ -1,19 +1,16 @@
-import { useState, type ReactNode } from 'react';
+import { useLayoutEffect, type ReactNode } from 'react';
 import { ChevronRightIcon } from 'lucide-react';
 import { useTranslation } from '../../../locale/react';
-import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v93';
+import type { SourceScope, SourceSettings } from '../../../../../protocol/app-server/v93';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { extensionEntries } from '../../resources/shared/inventory';
 import { SettingsNotice } from '../SettingsFeedback';
-import { NativeExtensions } from './NativeExtensions';
+import { extensions, groups, matches } from '../tools/ToolFields';
 import { ExtensionDetail } from './ExtensionDetail';
 import type { PageFocus } from '../machines/navigation';
 import { FilterTabs, Search } from '../primitives/aria';
 import { SettingsPageShell, SettingsGroup } from '../../../presentation/settings/SettingsPageShell';
-import { sourceView } from '../projection';
-import { PageTransactionFooter } from '../forms/bridge';
-import { WorkspaceFollowGlobal } from '../WorkspaceFollowGlobal';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
 
 export type ExtensionFilter = 'all' | 'managed_python' | 'native';
@@ -29,7 +26,7 @@ export function ExtensionsPage({
   onFilter,
   refresh,
   refreshing,
-  scopeControl,
+  scopeControl, query, setQuery, origin, configure,
   bodyDisabled = false,
 }: {
   source: SourceSettings;
@@ -42,34 +39,27 @@ export function ExtensionsPage({
   refresh?: () => void;
   refreshing?: boolean;
   scopeControl?: ReactNode;
+  query: string; setQuery: (query: string) => void; origin?: string; configure: (name: string) => void;
   bodyDisabled?: boolean;
 }) {
   const tx = useTranslation();
-  const [query, setQuery] = useState('');
+  useLayoutEffect(() => {
+    if (origin && !bodyDisabled) document.getElementById(`configure-${origin}`)?.focus();
+  }, [origin, bodyDisabled]);
   if (focus) {
     return (
       <ExtensionDetail
         source={source}
         scope={scope}
         revision={revision}
-        name={focus.name}
+        name={focus.name} configure={configure}
         onFocus={onFocus}
         bodyDisabled={bodyDisabled}
       />
     );
   }
 
-  const plugins = scope === 'workspace' ? sourceView(source, 'workspace')?.authored?.agent?.plugins : undefined;
-  const hasWorkspaceOverrides = scope === 'workspace' && (
-    plugins?.todo != null || plugins?.goal != null || plugins?.scheduler != null || plugins?.agent_status != null
-  );
-  const workspaceRemovals: SourceMutation[] = scope === 'workspace' ? [
-    ...(plugins?.todo != null ? [{ kind: 'config', mutation: { unit: 'todo', authored: null } } as const] : []),
-    ...(plugins?.goal != null ? [{ kind: 'config', mutation: { unit: 'goal', authored: null } } as const] : []),
-    ...(plugins?.scheduler != null ? [{ kind: 'config', mutation: { unit: 'scheduler', authored: null } } as const] : []),
-    ...(plugins?.agent_status != null ? [{ kind: 'config', mutation: { unit: 'agent_status', authored: null } } as const] : []),
-  ] : [];
-
+  const native = extensions.filter(id => matches(query, id, tx(`settings:owner.${id}`), ...groups[id]));
   const entries = extensionEntries(source, scope, 'managed_python').filter(row =>
     row.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
   );
@@ -79,7 +69,6 @@ export function ExtensionsPage({
       className={`${settingsContentCss.settings} ${settingsContentCss.page}`}
       title={tx('settings:extensions-page.extensions')}
       bodyDisabled={bodyDisabled}
-      footer={filter !== 'managed_python' && <PageTransactionFooter />}
       toolbar={
         <>
           {scopeControl}
@@ -89,6 +78,8 @@ export function ExtensionsPage({
         </>
       }
     >
+      <Search label={tx('settings:extensions-page.find-an-extension')} value={query} onChange={setQuery} placeholder={tx('settings:extensions-page.find-an-extension')} />
+      {revision === undefined && <p role="status">{tx('settings:extension-detail.structured-editing-of-this-source-s-rustx-toml-is-unavailable-be')}</p>}
       <FilterTabs
         label={tx('settings:extensions-page.extension-kinds')}
         value={filter}
@@ -99,22 +90,18 @@ export function ExtensionsPage({
           ['native', tx('settings:copy.native')],
         ]}
       >
-        {filter !== 'managed_python' && (
-          revision !== undefined ? (
-            <WorkspaceFollowGlobal scope={scope} hasOverrides={hasWorkspaceOverrides} authoredRemovals={workspaceRemovals} units={['todo', 'goal', 'scheduler', 'agent_status']}>
-              <SettingsGroup title={tx('settings:native-extensions.native-extensions')}>
-                <NativeExtensions source={source} scope={scope} revision={revision} />
-              </SettingsGroup>
-            </WorkspaceFollowGlobal>
-          ) : (
-            <SettingsGroup title={tx('settings:native-extensions.native-extensions')}>
-              <NativeExtensions source={source} scope={scope} revision={revision} />
-            </SettingsGroup>
-          )
-        )}
+        {filter !== 'managed_python' && <SettingsGroup title={tx('settings:native-extensions.native-extensions')}>
+          {native.map(id => <div key={id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+            <strong className="text-sm font-medium">{tx(`settings:owner.${id}`)}</strong>
+            <Button id={`configure-${id}`} size="sm" variant="outline" disabled={revision === undefined}
+              aria-label={tx('settings:tools-page.configure-name', { name: tx(`settings:owner.${id}`) })} onClick={() => configure(id)}>
+              {tx('settings:tools-page.configure')}
+            </Button>
+          </div>)}
+          {!native.length && <p className={settingsContentCss.hintCls}>{tx('settings:catalog.empty')}</p>}
+        </SettingsGroup>}
         {filter !== 'native' && (
           <SettingsGroup plain title={tx('settings:extensions.managed-python')}>
-            <Search label={tx('settings:extensions-page.find-an-extension')} value={query} onChange={setQuery} placeholder={tx('settings:extensions-page.find-an-extension')} />
             {entries.length > 0 ? (
               <div className="flex flex-col divide-y divide-border/70 border-y border-border/70">
                 {entries.map(entry => {

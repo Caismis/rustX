@@ -5,12 +5,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub use rustx_types::capabilities::selection::{
-    BUILTIN_TOOL_NAMES, CodeMode, DerivedToolPreferences, ExactToolSelector, RouteStatus,
-    SourceDemand, SourceExposure, SourcePolicyDocument, SourceRoutes, SourceToolSelection,
-    ToolExposure, ToolOwner, ToolRoute, ToolRouteProjection, ToolSelectionDocument,
+    BUILTIN_TOOL_NAMES, CodeMode, ExactToolSelector, NATIVE_GROUPS, RouteStatus, SourceDemand,
+    SourceExposure, SourcePolicyDocument, SourceRoutes, SourceToolSelection, ToolExposure,
+    ToolOwner, ToolRoute, ToolRouteProjection, ToolSelectionDocument,
 };
 
-/// How the native Tool domain classifies one root `tools.builtin` entry.
+/// How the native Tool domain classifies one root `tools.native` entry.
 ///
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BuiltinSelectionClass {
@@ -19,13 +19,13 @@ pub(crate) enum BuiltinSelectionClass {
     /// Composed automatically when the Agent Profile admits agents.
     AgentControl,
     Derived,
-    /// Owned by the named Plugin; selected through `plugins.<name>.enabled`.
+    /// Owned by the named Plugin; selected through `tools.native.<group>`.
     PluginOwned(&'static str),
     /// No native Tool of the root selection plane has this name.
     Unknown,
 }
 
-/// Classify one root `tools.builtin` entry against the native Tool domain.
+/// Classify one root `tools.native` entry against the native Tool domain.
 pub(crate) fn classify_builtin_selection(name: &str) -> BuiltinSelectionClass {
     if crate::tools::native::is_agent_control(name) {
         return BuiltinSelectionClass::AgentControl;
@@ -39,7 +39,7 @@ pub(crate) fn classify_builtin_selection(name: &str) -> BuiltinSelectionClass {
     {
         return BuiltinSelectionClass::Derived;
     }
-    if BUILTIN_TOOL_NAMES.contains(&name) {
+    if BUILTIN_TOOL_NAMES.contains(&name) || NATIVE_GROUPS.contains(&name) {
         BuiltinSelectionClass::Ordinary
     } else {
         BuiltinSelectionClass::Unknown
@@ -257,7 +257,7 @@ pub fn definition_route<'a>(
 }
 
 pub(crate) fn automatic(mode: CodeMode) -> ToolExposure {
-    if mode == CodeMode::Off {
+    if mode == CodeMode::Direct {
         ToolExposure::Direct
     } else {
         ToolExposure::CodeMode
@@ -272,7 +272,7 @@ fn project_resources(
 ) -> ToolRoute {
     use RouteStatus::{Allowed, Pending, Unresolved};
     let policy = &selection.sources[source];
-    let configured = selection.derived.mcp_resources.map(Into::into);
+    let configured = None;
     let owner = ToolOwner::McpResources;
     if policy.selection != SourceToolSelection::All {
         return ToolRoute::blocked(owner, configured, RouteStatus::MissingDependency);
@@ -283,16 +283,13 @@ fn project_resources(
     if status == Allowed && !catalog.resource_sources().contains(source) {
         return ToolRoute::blocked(owner, configured, Unresolved);
     }
-    let group = selection
-        .derived
-        .mcp_resources
-        .unwrap_or_else(|| automatic(selection.codemode));
+    let group = automatic(selection.mode);
     let exposure = if policy.exposure == SourceExposure::Direct && group == ToolExposure::Direct {
         SourceExposure::Direct
     } else {
         SourceExposure::CodeMode
     };
-    ToolRoute::project(owner, configured, exposure, selection.codemode)
+    ToolRoute::project(owner, configured, exposure, selection.mode)
 }
 
 /// Resolve a single qualified grant without initiating discovery. A pending
@@ -354,7 +351,7 @@ pub(crate) fn project_source(
                             ToolOwner::Source,
                             policy.tool_exposure.get(raw).copied(),
                             policy.exposure_for(raw),
-                            selection.codemode,
+                            selection.mode,
                         ),
                     );
                 }
@@ -384,7 +381,7 @@ pub(crate) fn project_source(
         });
     }
     let resources = project_resources(source, selection, catalog, status);
-    let script = if status == Allowed && selection.codemode == CodeMode::Off {
+    let script = if status == Allowed && selection.mode == CodeMode::Direct {
         CodeModeOff
     } else {
         status
@@ -604,9 +601,9 @@ mod tests {
         assert_eq!(pending.script, RouteStatus::Pending);
         assert_eq!(pending.tools["edit"].script, RouteStatus::Disabled);
         assert_eq!(pending.resources.script, RouteStatus::MissingDependency);
-        selection.codemode = CodeMode::Off;
+        selection.mode = CodeMode::Direct;
         assert_eq!(selection.demand(&source), SourceDemand::None);
-        selection.codemode = CodeMode::Only;
+        selection.mode = CodeMode::CodeOnly;
         let mut policy = policy;
         policy.selection = SourceToolSelection::All;
         selection.sources.insert(source.clone(), policy.clone());
@@ -637,7 +634,6 @@ mod tests {
         ]
         .into();
         let mut selection = ToolSelectionDocument::default();
-        selection.derived.mcp_resources = Some(ToolExposure::Direct);
         selection
             .sources
             .insert(other.clone(), SourcePolicyDocument::DIRECT_ALL);
@@ -655,19 +651,22 @@ mod tests {
             },
         );
         let mut errors = Vec::new();
-        for mode in [CodeMode::On, CodeMode::Off, CodeMode::Only] {
-            selection.codemode = mode;
+        for mode in [CodeMode::Hybrid, CodeMode::Direct, CodeMode::CodeOnly] {
+            selection.mode = mode;
             let routes = project_source(&docs, &selection, &catalog, &available, &mut errors);
             let peer = project_source(&other, &selection, &catalog, &available, &mut errors);
             assert_eq!(routes.demand, SourceDemand::Prepare);
-            assert_eq!(routes.script == RouteStatus::Allowed, mode != CodeMode::Off);
+            assert_eq!(
+                routes.script == RouteStatus::Allowed,
+                mode != CodeMode::Direct
+            );
             assert_eq!(
                 routes.tools["read"].direct == RouteStatus::Allowed,
-                mode != CodeMode::Only
+                mode != CodeMode::CodeOnly
             );
             assert_eq!(
                 routes.tools["read"].script == RouteStatus::Allowed,
-                mode != CodeMode::Off
+                mode != CodeMode::Direct
             );
             assert!(!routes.tools["write"].reachable());
             assert_eq!(routes.tools["*"].direct, RouteStatus::UnmatchedOverride);
@@ -675,15 +674,14 @@ mod tests {
             assert_ne!(routes.resources.direct, RouteStatus::Allowed);
             assert_eq!(
                 routes.resources.script == RouteStatus::Allowed,
-                mode != CodeMode::Off
+                mode != CodeMode::Direct
             );
             assert_eq!(
                 peer.resources.direct == RouteStatus::Allowed,
-                mode != CodeMode::Only
+                mode == CodeMode::Direct
             );
         }
-        selection.codemode = CodeMode::On;
-        selection.derived.mcp_resources = Some(ToolExposure::CodeMode);
+        selection.mode = CodeMode::Hybrid;
         let peer = project_source(&other, &selection, &catalog, &available, &mut errors);
         assert_eq!(peer.resources.direct, RouteStatus::ScriptOnly);
         assert_eq!(peer.resources.script, RouteStatus::Allowed);
@@ -792,7 +790,7 @@ mod tests {
             tools: ToolSelectionDocument,
         }
         let valid = r#"[tools]
-builtin = {read = "direct", grep = "code_mode"}
+native = {read = "direct", grep = "code_mode"}
 
 [tools.sources.github]
 exposure = "direct"
@@ -845,7 +843,7 @@ selection = ["run_python", "inspect_dataframe"]
         );
         for bad in [
             "builtin = ['read']",
-            "builtin = {read = 'both'}",
+            "native = {read = 'both'}",
             "codemode = 'auto'",
             "derived = {jobs = 'disabled'}",
             "sources = { docs = {exposure='direct', selection=['read'], tool_exposure={write='direct'}} }",
@@ -856,9 +854,9 @@ selection = ["run_python", "inspect_dataframe"]
             );
         }
         for bad in [
-            "builtin = {todo_write = 'direct'}",
-            "builtin = {codemode = 'disabled'}",
-            "builtin = {workflow_output = 'code_mode'}",
+            "native = {todo_write = 'direct'}",
+            "native = {codemode = 'disabled'}",
+            "native = {workflow_output = 'code_mode'}",
         ] {
             let parsed: ToolSelectionDocument = toml::from_str(bad).unwrap();
             assert!(parsed.validate_spelling().is_err(), "{bad}");
@@ -924,7 +922,7 @@ selection = ["run_python", "inspect_dataframe"]
         let a = ToolSourceId::Mcp(McpServerId::new("a"));
         let b = ToolSourceId::ManagedPython("b".into());
         let make = |entries: Vec<_>| ToolSelectionDocument {
-            builtin: [("read".into(), SourceExposure::Direct)].into(),
+            native: [("read".into(), SourceExposure::Direct)].into(),
             sources: entries.into_iter().collect(),
             ..Default::default()
         };
@@ -1030,7 +1028,7 @@ selection = ["run_python", "inspect_dataframe"]
                 profile: crate::local_runtime::config::AgentProfileDocument {
                     tools: crate::capabilities::selection::ToolSelectionDocument {
                         sources: [(source, SourcePolicyDocument::DIRECT_ALL)].into(),
-                        codemode: CodeMode::Off,
+                        mode: CodeMode::Direct,
                         ..Default::default()
                     },
                     ..crate::local_runtime::config::builtin_root_profile()
@@ -1048,7 +1046,11 @@ selection = ["run_python", "inspect_dataframe"]
             .unwrap();
             assert_eq!(selected.definitions().len(), 1);
             let mut policy = policy;
-            policy.profile.extensions.todo.enabled = true;
+            policy
+                .profile
+                .tools
+                .native
+                .insert("todo".into(), SourceExposure::Direct);
             let extension = crate::tools::native::todo_tool_registration();
             let error = super::super::tools::select_tools(
                 &[registration],
@@ -1065,9 +1067,13 @@ selection = ["run_python", "inspect_dataframe"]
             );
             assert!(error.contains("todo"), "{error}");
         }
+    }
+
+    #[test]
+    fn todo_member_cannot_be_selected_as_a_native_group() {
         assert!(
             ToolSelectionDocument {
-                builtin: [("todo_write".into(), SourceExposure::Direct)].into(),
+                native: [("todo_write".into(), SourceExposure::Direct)].into(),
                 ..Default::default()
             }
             .validate_spelling()

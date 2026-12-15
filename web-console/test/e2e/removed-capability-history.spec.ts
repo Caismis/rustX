@@ -104,7 +104,7 @@ for (const width of [1440, 390]) {
         },
         edges: [{ from: 'start', to: 'render' }, { from: 'render', to: 'done' }],
       } }));
-      writeFileSync(source, 'approval_mode = "full_access"\n[agent]\nworkflows = ["history_flow"]\n[agent.tools]\ncodemode = "off"\nbuiltin = { read = "direct" }\n');
+      writeFileSync(source, 'approval_mode = "full_access"\n[agent]\nworkflows = ["history_flow"]\n[agent.tools]\nmode = "direct"\nnative = { read = "direct" }\n');
       await page.setViewportSize({ width, height: 1000 });
       await routeWorkspaceHost(page, fixture);
       const session = await createBoundSession(fixture);
@@ -117,7 +117,7 @@ for (const width of [1440, 390]) {
             const target = await wire.attachedTarget(session);
             const { projection } = await wire.read('session/effectiveConfiguration', target);
             const current = await materializeEffective(projection, (reference, offset) => wire.effectiveValueRead(target, reference, offset), () => true);
-            return { tools: current.root_agent.tools?.builtin, workflows: current.root_agent.workflows };
+            return { tools: current.root_agent.tools?.native, workflows: current.root_agent.workflows };
           } catch (error) {
             // Native configuration can retire a cut between its header and fields.
             // Request a fresh cut and propagate every other refusal.
@@ -136,7 +136,7 @@ for (const width of [1440, 390]) {
 
       // Remove the actual enabled capabilities and physically delete the YAML.
       // Change the read source too, so an accidental re-execution cannot pass.
-      writeFileSync(source, 'approval_mode = "full_access"\n[agent]\nworkflows = []\n[agent.tools]\ncodemode = "off"\nbuiltin = {}\n');
+      writeFileSync(source, 'approval_mode = "full_access"\n[agent]\nworkflows = []\n[agent.tools]\nmode = "direct"\nnative = {}\n');
       unlinkSync(workflowFile);
       writeFileSync(join(fixture.workspaceA, 'history-evidence.txt'), 'CHANGED_AFTER_EXECUTION');
       expect(existsSync(workflowFile)).toBe(false);

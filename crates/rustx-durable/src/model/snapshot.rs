@@ -35,9 +35,17 @@ pub struct CodeModeState {
     pub communicated: rustx_types::context::code_mode::CodeModeDirectory,
 }
 
+/// Ordered presentation only. Execution still requires a live registry binding.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DirectDeclarations {
+    pub mode: rustx_types::capabilities::selection::CodeMode,
+    pub tools: Vec<ModelToolDefinition>,
+}
+
 /// A provider-independent frozen request boundary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestSnapshot {
+    pub tool_mode: rustx_types::capabilities::selection::CodeMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code_mode: Option<CodeModeState>,
     /// Native execution mode frozen at this committed request start. Together
@@ -297,6 +305,7 @@ impl RequestSnapshot {
         let provisional_message_id = identity.provisional_message_id();
         Self {
             permission_mode,
+            tool_mode: rustx_types::capabilities::selection::CodeMode::default(),
             code_mode: None,
             permission_task_message: None,
             response_schema: input.response_schema,

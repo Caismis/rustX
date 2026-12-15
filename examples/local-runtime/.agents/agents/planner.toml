@@ -2,4 +2,4 @@ description = "Plan the fixed greeting implementation without tool access."
 instructions = "Plan the fixed greeting change from explicit inputs. Do not edit source. Use workflow_output for the declared structured plan.\n"
 
 [tools]
-builtin = {}
+native = {}

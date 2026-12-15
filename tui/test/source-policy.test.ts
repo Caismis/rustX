@@ -41,7 +41,7 @@ test('workspace inheritance submits removal instead of a disabled policy', async
 test('writes a Named policy with the profile CAS and preserves its unrelated fields', async t => {
   const source = sourceSettings();
   const id = 'plugin:cad:tools';
-  const tools = { builtin: { read: 'direct' as const }, sources: { notes: { exposure: 'direct' as const, selection: ['read_note'] as [string] } } };
+  const tools = { native: { read: 'direct' as const }, sources: { notes: { exposure: 'direct' as const, selection: ['read_note'] as [string] } } };
   const authored = { description: 'Reviewer', tools };
   source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/work/project/.agents/agents/reviewer.toml', revision: 'profile', authored } }];
   const write = t.mock.fn(async () => 'saved-profile');

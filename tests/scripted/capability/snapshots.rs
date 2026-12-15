@@ -91,7 +91,7 @@ fn node_deps(json: &str) -> (&'static str, &'static str) {
 /// This fixture explicitly admits Read and all eligible Skill metadata.
 fn fixture_activation() -> rustx::capabilities::AgentActivation {
     let mut selection = rustx::capabilities::AgentActivation::default();
-    selection.profile.tools.builtin = [(
+    selection.profile.tools.native = [(
         "read".into(),
         rustx::capabilities::selection::SourceExposure::Direct,
     )]
@@ -268,30 +268,30 @@ async fn skill_prompt_uses_the_available_reader() {
     };
     let discovery = Some("Use api() in codemode to find an available file reader");
     for (mode, tools, hint) in [
-        (CodeMode::Off, vec![], None),
-        (CodeMode::Off, vec![("write", Direct)], None),
-        (CodeMode::On, vec![], discovery),
-        (CodeMode::On, vec![("read", Script)], discovery),
-        (CodeMode::On, vec![("bash", Script)], discovery),
+        (CodeMode::Direct, vec![], None),
+        (CodeMode::Direct, vec![("write", Direct)], None),
+        (CodeMode::Hybrid, vec![], discovery),
+        (CodeMode::Hybrid, vec![("read", Script)], discovery),
+        (CodeMode::Hybrid, vec![("bash", Script)], discovery),
         (
-            CodeMode::On,
+            CodeMode::Hybrid,
             vec![("bash", Direct)],
             Some("Use bash to load"),
         ),
         (
-            CodeMode::On,
+            CodeMode::Hybrid,
             vec![("read", Script), ("bash", Direct)],
             Some("Use bash to load"),
         ),
         (
-            CodeMode::On,
+            CodeMode::Hybrid,
             vec![("read", Direct), ("bash", Direct)],
             Some("Use the read tool to load"),
         ),
     ] {
         let mut policy = fixture_activation();
-        policy.profile.tools.codemode = mode;
-        policy.profile.tools.builtin = tools
+        policy.profile.tools.mode = mode;
+        policy.profile.tools.native = tools
             .into_iter()
             .map(|(name, exposure)| (name.to_owned(), exposure))
             .collect();

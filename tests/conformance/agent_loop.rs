@@ -239,7 +239,7 @@ impl Driver {
             std::fs::create_dir_all(workspace.join(".agents/workflows")).unwrap();
             std::fs::write(
                 workspace.join(".agents/agents/image_reviewer.toml"),
-                "description = \"Text-only image history reviewer.\"\ninstructions = \"Review the delegated text.\"\n[model]\nmodel = \"emulator/chat-model\"\n[tools]\nbuiltin = {}\n",
+                "description = \"Text-only image history reviewer.\"\ninstructions = \"Review the delegated text.\"\n[model]\nmodel = \"emulator/chat-model\"\n[tools]\nnative = {}\n",
             ).unwrap();
             let workflow = serde_json::json!({
                 "description": "Delegate a text review to an independently frozen child.",
@@ -1060,7 +1060,7 @@ fn session_json(setup: &Setup) -> String {
     let document = serde_json::json!({
         "approval_mode": "full_access",
         "agent_id": "agent-issue47",
-        "agent": {"model": model, "skills": "all", "tools": {"builtin": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}}, "plugins": {"agent_status": {"enabled": true}, "todo": {"enabled": true}}},
+        "agent": {"model": model, "skills": "all", "tools": {"native": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct", "todo":"direct"}}, "context":{"time":{"enabled":true}}},
     });
     toml::to_string_pretty(&document).unwrap()
 }

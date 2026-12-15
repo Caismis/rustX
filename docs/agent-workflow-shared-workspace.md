@@ -11,7 +11,7 @@ automatically composed Root-only capability group.
 - **Agent controls.** `subagent`, `list_agents`, `send_message`, `wait_agent`
   and `interrupt_agent` are composed together, exactly once each, for the Root
   Agent when `agent.agents` admits at least one valid named Agent, and are absent
-  otherwise. They cannot be authored in `tools.builtin`, an invocation override
+  otherwise. They cannot be authored in `tools.native`, an invocation override
   or a native policy table. Named and Workflow children never receive them, and
   nested subagent delegation is unsupported. See
   [configuration](configuration.md#automatic-agent-controls-462).
@@ -126,7 +126,7 @@ that earlier builds created under the product root are no longer managed by
 rustX; inspect and remove them with ordinary Git commands if they are no longer
 wanted. Remove `[worktree]` tables from Agent profiles, `workspace:` keys from
 Workflows, `candidate` Review subjects, and the five Agent controls from any
-`tools.builtin` map.
+`tools.native` map.
 
 ## Regression map
 

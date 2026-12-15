@@ -85,7 +85,7 @@ class Fixture {
   workspace(name: string): string {
     const workspace = this.temp.path(name);
     mkdirSync(workspace, { recursive: true });
-    writeFileSync(join(workspace, "rustx.toml"), '[agent.tools]\nbuiltin = { read = "direct", write = "direct", present = "direct" }\n');
+    writeFileSync(join(workspace, "rustx.toml"), '[agent.tools]\nnative = { read = "direct", write = "direct", present = "direct" }\n');
     writeFileSync(join(workspace, REPORT), REPORT_BYTES);
     writeFileSync(join(workspace, "data set.csv"), LARGE_BYTES);
     return workspace;

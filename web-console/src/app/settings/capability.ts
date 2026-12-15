@@ -32,7 +32,7 @@ import type { ExtensionFamily } from './projection';
  * skill       native     none                            config/skills
  * workflow    native     none                            config/workflows
  * python      native     none                            config/source_tools
- * native      n/a        config/todo|goal|agent_status   (it is the config)
+ * native      n/a        config/native_tools   (it is the config)
  * ```
  *
  * `inventory` distinguishes where identities come from: `resolved` means the

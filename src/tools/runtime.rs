@@ -241,7 +241,7 @@ impl ConversationRuntimeConfig {
             // their launch's or their child specification's complete frozen
             // composition, so this default is never the product decision in
             // production.
-            extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
+            extensions: crate::extensions::NativeAgentExtensions::none(),
             execution_scope: None,
         }
     }

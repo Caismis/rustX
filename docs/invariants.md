@@ -1974,8 +1974,8 @@ RemoteTaskActive
 
 ### Plugins and Conversation state
 
-Plugins are closed Rust-owned capabilities configured by `agent.plugins` or a
-complete named Agent's `plugins` table. All default off. `NativeAgentExtensions`
+Native tool groups use `tools.native` and default to disabled. Agent Status
+contributes automatically. Time uses the independent `context.time` preference. `NativeAgentExtensions`
 is the internal typed representation; it is not a dynamic plugin API.
 
 Root composition belongs to the immutable configuration generation. A successful

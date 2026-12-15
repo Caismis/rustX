@@ -96,6 +96,7 @@ fn select_fixed_seed(store: &SqliteConversationStore) {
     };
     store
         .commit_projection(ProjectionCommitInput {
+            direct: crate::DirectDeclarations::default(),
             code_mode: None,
             prefix_proof: None,
             grant: CancellationSignal::new()

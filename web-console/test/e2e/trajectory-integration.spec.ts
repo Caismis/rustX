@@ -1,3 +1,4 @@
+import { choose } from './shell-actions';
 import { savePage } from './shell-actions';
 import{domainOriginalValue}from '../../../protocol/app-server/domain-observation';
 import { followRoot, readApplication, readEffective, readSource } from './source-reading';
@@ -62,12 +63,12 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     await settings.getByRole('textbox', { name: 'Global instructions', exact: true }).fill('TRACE_NEW_INSTRUCTIONS');
     await savePage(settings);
     await openSettingsPage(page, 'Tools & Permissions');
-    await settings.getByRole('switch', { name: 'read', exact: true }).uncheck();
+    await choose(settings, 'Exposure for read', 'Disabled');
     await savePage(settings);
     const source = await readSource(remote,{kind:'user'});
     expect(source.global_guidance?.authored).toBe('TRACE_NEW_INSTRUCTIONS');
     expect(readFileSync(source.global_guidance!.path, 'utf8')).toBe('TRACE_NEW_INSTRUCTIONS');
-    expect(source.user.authored?.agent?.tools?.builtin).not.toHaveProperty('read');
+    expect(source.user.authored?.agent?.tools?.native).toHaveProperty('read', 'disabled');
     const application = (id: string) => readApplication(remote, id);
     // A is busy: native keeps the prepared change waiting and never asks for consent.
     const waiting = async (id: string) => Object.values((await application(id)).units).some(unit => unit?.status === 'ready');

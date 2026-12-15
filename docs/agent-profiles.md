@@ -13,7 +13,7 @@ agents = ["reviewer"]
 workflows = []
 [agent.model]
 model = "review-model"
-[agent.tools.builtin]
+[agent.tools.native]
 read = "direct"
 ```
 
@@ -26,9 +26,10 @@ instructions = "Inspect the diff and report actionable findings."
 skills = ["review-guide"]
 timeout_ms = 120000
 [tools]
-codemode = "on"
+mode = "hybrid"
 
-[tools.builtin]
+[tools.native]
+todo = "direct"
 read = "direct"
 grep = "direct"
 find = "direct"
@@ -48,11 +49,7 @@ get_diff = "direct"
 exposure = "code_mode"
 selection = ["search"]
 
-[plugins.todo]
-enabled = true
-exposure = "direct"
-
-[plugins.agent_status]
+[context.time]
 enabled = true
 
 [agents_md]
@@ -62,10 +59,10 @@ inherit = true
 | Dimension | Owner and meaning |
 | --- | --- |
 | `model` | Root default or independent named selection. Omitted named selection inherits the invoking Attempt's complete frozen model. |
-| `tools.builtin` | Complete map of native names to `direct`, `code_mode`, or `disabled`. Omitted Named selections grant none. |
+| `tools.native` | Complete map of native names to `direct`, `code_mode`, or `disabled`. Omitted Named selections grant none. |
 | `tools.sources` | Complete policies keyed by MCP identity or `python:<package>`. Exposure is `direct`, `code_mode` or `disabled`. Selection is `"all"` or a nonempty array of raw Tool names. An enabled All policy with an admitted binding also grants Resources. |
 | `skills` | `"all"`, exact names, or `[]`, for both Root and named Agents; Root defaults to all, named Agents to none. Prompt visibility only. |
-| `plugins` | Agent Status and Todo in every scope. Goal and Scheduler only on Root. Each defaults off. |
+| `context.time` | Optional time injection and timezone. Todo reminders follow the native Todo grant. |
 | `agents` | Root-only delegation allowlist. A nonempty list composes the five Agent controls automatically. |
 | `workflows` | Root-only invocation allowlist. Child runtimes cannot invoke workflows or delegate another Agent. The child editor exposes neither capability. |
 | `description`, `instructions` | Agent prose. Named profiles can include task instructions. Root guidance lives in `AGENTS.md`. |
@@ -100,11 +97,9 @@ child reuses the admitted live SKILL.md location without copying its resources.
 Only Skills selected by Root or an admitted Named Agent/Workflow profile
 contribute shared Python/Node dependency preparation.
 
-Plugins are explicitly authored closed capabilities. Empty or omitted objects
-use their own product defaults, including `enabled = false`. No automatic Todo,
-Goal or Agent Status layer grants capabilities. Conversation Todo/Goal state is
-owned separately. Child scope restrictions on capabilities requiring ongoing
-Root coordination remain typed admission rules, not Root configuration ceilings.
+Native groups default to disabled. Todo includes its reminders. Goal and
+Scheduler require Root. Agent Status delivers eligible contributions without a
+separate switch. Conversation state survives removal of a tool grant.
 
 Global Tool execution, concurrency, approval, deadlines and child capacity belong
 to the runtime generation. Agent profiles select availability; they cannot alter
@@ -139,9 +134,9 @@ settings for a future admission.
 
 Copying tool settings from Root or another Profile changes the draft once.
 Review omitted fields and derived dependencies before saving. The copy leaves
-instructions, model, Skills, and extensions intact. It transfers no credentials,
+instructions, model, Skills, and time settings intact. It transfers no credentials,
 bindings, approval, or live state. Clearing tools removes builtin and external
-selections and resets derived preferences. The read-only builtin preset selects
+selections, including Todo. The read-only builtin preset selects
 only `read`, `grep`, `find`, and `ls` and clears external selections.
-Independent extensions and the wrapper can remain available. The preset does
+The wrapper follows the global mode. The preset does
 not sandbox the shared Workspace.

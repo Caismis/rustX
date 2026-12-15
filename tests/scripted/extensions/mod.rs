@@ -627,14 +627,11 @@ use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, fake_model, success_result, tool_call_events,
 };
 
-fn composition(document: serde_json::Value) -> NativeAgentExtensions {
-    serde_json::from_value::<rustx::extensions::NativeAgentExtensionsDocument>(document)
-        .expect("the closed extension document parses")
-        .resolve()
-}
-
 fn direct_goal() -> NativeAgentExtensions {
-    composition(serde_json::json!({"goal":{"enabled": true, "exposure":"direct"}}))
+    NativeAgentExtensions::resolve(
+        &serde_json::from_value(serde_json::json!({"native":{"goal":"direct"}})).unwrap(),
+        &crate::extensions::AgentContextDocument::default(),
+    )
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -949,11 +946,10 @@ async fn ext256_an_empty_extension_composition_changes_nothing_but_agent_status(
     let mut outcomes = Vec::new();
     let mut status_counts = Vec::new();
     let mut status_events = Vec::new();
-    for document in [
-        serde_json::json!({"agent_status": {"enabled": true}}),
-        serde_json::json!({"agent_status": {"enabled": false}}),
+    for extensions in [
+        NativeAgentExtensions::with_agent_status(crate::context::AgentStatusConfig::default()),
+        NativeAgentExtensions::none(),
     ] {
-        let extensions = composition(document);
         let fixture = common::native_fixture();
         let tool = FakeTool::new(
             common::tool_policies("worker", "ext256-tool", ToolExecutionPolicy::ForegroundOnly),
@@ -1009,7 +1005,7 @@ async fn ext256_an_empty_extension_composition_changes_nothing_but_agent_status(
 /// model request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext256_a_disabled_agent_status_extension_emits_nothing_anywhere() {
-    let extensions = composition(serde_json::json!({"agent_status": {"enabled": false}}));
+    let extensions = NativeAgentExtensions::none();
     assert!(
         extensions.agent_status().is_none(),
         "this regression is about the Agent Status extension only; Todo composes \
@@ -1059,36 +1055,10 @@ async fn ext256_a_disabled_agent_status_extension_emits_nothing_anywhere() {
 /// step. Nothing here waits on a clock.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ext256_a_composed_agent_status_extension_preserves_time_and_background_semantics() {
-    for (document, expect_time, expect_background) in [
-        (
-            serde_json::json!({"agent_status": {
-                "enabled": true,
-                "time": {"enabled": true, "timezone": "Asia/Shanghai"},
-                "background": {"enabled": true}
-            }}),
-            true,
-            true,
-        ),
-        (
-            serde_json::json!({"agent_status": {
-                "enabled": true,
-                "time": {"enabled": false},
-                "background": {"enabled": true}
-            }}),
-            false,
-            true,
-        ),
-        (
-            serde_json::json!({"agent_status": {
-                "enabled": true,
-                "time": {"enabled": true, "timezone": "Asia/Shanghai"},
-                "background": {"enabled": false}
-            }}),
-            true,
-            false,
-        ),
-    ] {
-        let extensions = composition(document);
+    for (expect_time, expect_background) in [(true, true), (false, true), (true, false)] {
+        let extensions = NativeAgentExtensions::with_agent_status(serde_json::from_value(serde_json::json!({
+            "time":{"enabled":expect_time,"timezone":"Asia/Shanghai"}, "background":{"enabled":expect_background}
+        })).unwrap());
         let fixture = common::native_fixture();
         let execution_id = seed_detached_execution(&fixture.runtime).await;
         let model = fake_model(vec![stop_turn()]);
@@ -1234,12 +1204,17 @@ async fn wait_for_running(registry: &ConversationBackgroundRegistry, id: &ToolEx
 // `super::tools::todo_transaction` and are deliberately not re-proven here.
 // ===========================================================================
 
-/// Both extension axes, spelled as the public authored document.
 fn todo_and_status(todo: bool, agent_status: bool) -> NativeAgentExtensions {
-    composition(serde_json::json!({
-        "todo": {"enabled": todo},
-        "agent_status": {"enabled": agent_status},
-    }))
+    let extensions = if todo {
+        NativeAgentExtensions::with_todo()
+    } else {
+        NativeAgentExtensions::none()
+    };
+    if agent_status {
+        extensions.and_agent_status(crate::context::AgentStatusConfig::default())
+    } else {
+        extensions
+    }
 }
 
 /// The model-facing Tool names one composition publishes under one ordinary
@@ -1266,7 +1241,7 @@ async fn published_tools(
         rustx::tools::NativeToolPolicies::default(),
     )
     .expect("ordinary native registration");
-    policy.profile.extensions = common::plugin_document(extensions);
+    common::select_extensions(&mut policy.profile, extensions);
     let capability = common::capability_lease_with(ordinary, &fixture.runtime, policy).await;
     let snapshot = capability.snapshot().clone();
     let active = snapshot
@@ -1295,29 +1270,31 @@ async fn extension_exposure_and_code_mode_control_both_routes() {
     use rustx::capabilities::selection::CodeMode;
     for (mode, exposure, direct, script) in [
         (
-            CodeMode::On,
+            CodeMode::Hybrid,
             "direct",
             vec!["todo_write", "codemode"],
             vec!["todo_write"],
         ),
         (
-            CodeMode::On,
+            CodeMode::Hybrid,
             "code_mode",
             vec!["codemode"],
             vec!["todo_write"],
         ),
         (
-            CodeMode::Only,
+            CodeMode::CodeOnly,
             "direct",
             vec!["codemode"],
             vec!["todo_write"],
         ),
-        (CodeMode::Off, "code_mode", vec![], vec![]),
+        (CodeMode::Direct, "code_mode", vec![], vec![]),
     ] {
-        let extensions =
-            composition(serde_json::json!({"todo":{"enabled":true,"exposure":exposure}}));
+        let extensions = NativeAgentExtensions::resolve(
+            &serde_json::from_value(serde_json::json!({"native":{"todo":exposure}})).unwrap(),
+            &crate::extensions::AgentContextDocument::default(),
+        );
         let mut policy = rustx::capabilities::AgentActivation::default();
-        policy.profile.tools.codemode = mode;
+        policy.profile.tools.mode = mode;
         let (declarations, _, callable) = published_tools(&extensions, policy).await;
         assert_eq!(declarations, direct, "{mode:?} {exposure}");
         assert_eq!(callable, script, "{mode:?} {exposure}");
@@ -1340,16 +1317,16 @@ async fn ext259_ordinary_tool_selection_neither_adds_nor_removes_the_extension_t
     let disabled = todo_and_status(false, true);
 
     for (mode, read) in [
-        (CodeMode::On, None),
-        (CodeMode::On, Some(SourceExposure::Direct)),
-        (CodeMode::On, Some(SourceExposure::CodeMode)),
-        (CodeMode::On, Some(SourceExposure::Disabled)),
-        (CodeMode::Off, None),
+        (CodeMode::Hybrid, None),
+        (CodeMode::Hybrid, Some(SourceExposure::Direct)),
+        (CodeMode::Hybrid, Some(SourceExposure::CodeMode)),
+        (CodeMode::Hybrid, Some(SourceExposure::Disabled)),
+        (CodeMode::Direct, None),
     ] {
         let mut policy = Selection::default();
-        policy.profile.tools.codemode = mode;
+        policy.profile.tools.mode = mode;
         if let Some(exposure) = read {
-            policy.profile.tools.builtin.insert("read".into(), exposure);
+            policy.profile.tools.native.insert("read".into(), exposure);
         }
         let (active, available, _) = published_tools(&enabled, policy.clone()).await;
         assert!(
@@ -1371,7 +1348,7 @@ async fn ext259_ordinary_tool_selection_neither_adds_nor_removes_the_extension_t
 
     // The exact shape of the two ends of the range.
     let mut empty = Selection::default();
-    empty.profile.tools.codemode = CodeMode::Off;
+    empty.profile.tools.mode = CodeMode::Direct;
     let (empty_selection_with_todo, _, _) = published_tools(&enabled, empty.clone()).await;
     assert_eq!(
         empty_selection_with_todo,
@@ -1408,15 +1385,15 @@ model = "local/model-a"
 
 
 [agent.tools]
-builtin = {read = 'direct', todo_write = 'direct'}
+native = {read = 'direct', todo_write = 'direct'}
 "#;
     let error = rustx::local_runtime::CurrentRuntimeConfig::from_toml_slice(config.as_bytes())
-        .expect_err("agent.tools.builtin may not name an extension Tool");
+        .expect_err("agent.tools.native may not name an extension Tool");
     let rendered = error.to_string();
     assert!(
-        rendered.contains("Plugin")
+        rendered.contains("todo")
             && rendered.contains("todo_write")
-            && rendered.contains("tools.builtin"),
+            && rendered.contains("tools.native"),
         "the refusal identifies the extension tool and the invalid selection surface: {rendered}"
     );
 
@@ -1430,7 +1407,7 @@ builtin = {read = 'direct', todo_write = 'direct'}
         policy
             .profile
             .tools
-            .builtin
+            .native
             .insert("todo_write".into(), exposure);
         let rendered = policy
             .validate()
@@ -1443,28 +1420,28 @@ builtin = {read = 'direct', todo_write = 'direct'}
 
     // The one shared trusted selection vocabulary.
     let document: rustx::capabilities::selection::ToolSelectionDocument = serde_json::from_value(
-        serde_json::json!({"builtin": {"read": "direct", "todo_write": "direct"}}),
+        serde_json::json!({"native": {"read": "direct", "todo_write": "direct"}}),
     )
     .expect("the selection document parses");
     let rendered = document
         .validate_spelling()
-        .expect_err("tools.builtin may not name an extension Tool");
+        .expect_err("tools.native may not name an extension Tool");
     assert!(
-        rendered.contains("Plugin")
+        rendered.contains("todo")
             && rendered.contains("todo_write")
-            && rendered.contains("tools.builtin"),
+            && rendered.contains("tools.native"),
         "the shared vocabulary refuses it too: {rendered}"
     );
 
     // And an ordinary Builtin name remains perfectly ordinary.
     let ordinary: rustx::capabilities::selection::ToolSelectionDocument =
-        serde_json::from_value(serde_json::json!({"builtin": {"read": "direct"}})).expect("parses");
+        serde_json::from_value(serde_json::json!({"native": {"read": "direct"}})).expect("parses");
     assert!(ordinary.validate_spelling().is_ok());
     assert!(
         Selection {
             profile: {
                 let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                profile.tools.builtin = [(
+                profile.tools.native = [(
                     "read".into(),
                     rustx::capabilities::selection::SourceExposure::Direct,
                 )]
@@ -1499,9 +1476,10 @@ async fn ext259_the_todo_tool_schema_is_stable_across_list_mutations() {
         rustx::tools::executor::ToolRegistry::new(),
         &fixture.runtime,
         rustx::capabilities::AgentActivation {
-            profile: rustx::local_runtime::config::AgentProfileDocument {
-                extensions: common::plugin_document(fixture.runtime.extensions()),
-                ..Default::default()
+            profile: {
+                let mut profile = crate::local_runtime::config::AgentProfileDocument::default();
+                common::select_extensions(&mut profile, fixture.runtime.extensions());
+                profile
             },
             ..Default::default()
         },
@@ -1884,7 +1862,12 @@ async fn cfg3_plugin_publication_changes_tools_without_replacing_domain_state() 
     drop(lease);
     for enabled in [false, true] {
         let mut activation = rustx::capabilities::AgentActivation::default();
-        activation.profile.extensions.todo.enabled = enabled;
+        if enabled {
+            activation.profile.tools.native.insert(
+                "todo".into(),
+                rustx::capabilities::selection::SourceExposure::Direct,
+            );
+        }
         let candidate = coordinator
             .prepare_candidate_with_inputs(rustx::capabilities::CapabilityResourceInputs {
                 source_demand: crate::capabilities::source::ToolSourceDemand::default(),
@@ -2004,9 +1987,10 @@ fn extension_capability(
             base_tool_registry: std::sync::Arc::new(rustx::tools::executor::ToolRegistry::new()),
             extension_tools,
             agent_activation: rustx::capabilities::AgentActivation {
-                profile: rustx::local_runtime::config::AgentProfileDocument {
-                    extensions: common::plugin_document(tool_runtime.extensions()),
-                    ..Default::default()
+                profile: {
+                    let mut profile = crate::local_runtime::config::AgentProfileDocument::default();
+                    common::select_extensions(&mut profile, tool_runtime.extensions());
+                    profile
                 },
                 ..Default::default()
             },
@@ -2191,7 +2175,10 @@ fn extension_tool_runtime_at(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_one_frozen_composition_decides_todo_state_tool_and_projection() {
     for composed in [true, false] {
-        let extensions = composition(serde_json::json!({"todo": {"enabled": composed}}));
+        let extensions = NativeAgentExtensions::resolve(
+            &serde_json::from_value(serde_json::json!({"native":{"todo": if composed { "direct" } else { "disabled" }}})).unwrap(),
+            &crate::extensions::AgentContextDocument::default(),
+        );
         let (_dir, runtime) =
             todo_tool_runtime("conv_cb8257ee-cdd7-7aed-b02b-c582225ce1b4", &extensions);
 
@@ -2512,10 +2499,10 @@ async fn ext259_a_refused_active_capability_check_consumes_no_ownership() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_the_effective_projection_cannot_disagree_with_the_tool_plane() {
     for composed in [true, false] {
-        let extensions = composition(serde_json::json!({
-            "todo": {"enabled": composed},
-            "agent_status": {"enabled": false},
-        }));
+        let extensions = NativeAgentExtensions::resolve(
+            &serde_json::from_value(serde_json::json!({"native":{"todo": if composed { "direct" } else { "disabled" }}})).unwrap(),
+            &crate::extensions::AgentContextDocument::default(),
+        );
         let (_dir, tool_runtime) =
             todo_tool_runtime("conv_48c9607b-57a2-726f-ae90-73fc36c4287f", &extensions);
         let composed_runtime = conversation_runtime_with_extension_plane(

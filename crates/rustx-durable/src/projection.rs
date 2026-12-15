@@ -65,6 +65,7 @@ pub struct CompactionRestartEvidence {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectionCommitInput {
+    pub direct: crate::DirectDeclarations,
     pub code_mode: Option<rustx_types::context::code_mode::CodeModeDirectory>,
     pub grant: rustx_types::runtime::cancellation::CompactionCommitGrant,
     pub operation_id: CompactionOperationId,

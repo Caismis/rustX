@@ -11,7 +11,7 @@ use super::{
     plugin_binding,
 };
 use crate::capabilities::selection::{
-    CodeMode, RouteStatus, SourceExposure, SourcePolicyDocument, SourceToolSelection, ToolExposure,
+    CodeMode, RouteStatus, SourceExposure, SourcePolicyDocument, SourceToolSelection,
 };
 use crate::capabilities::{CapabilityResourceInputs, CapabilitySnapshot, ToolSourceId};
 use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
@@ -35,9 +35,8 @@ use crate::tools::types::{ToolCall, ToolExecutionStatus};
 
 fn select(inputs: &mut CapabilityResourceInputs, mode: CodeMode) {
     let tools = &mut inputs.agent_activation.profile.tools;
-    tools.builtin.clear();
-    tools.codemode = mode;
-    tools.derived.mcp_resources = Some(ToolExposure::Direct);
+    tools.native.clear();
+    tools.mode = mode;
     inputs.source_demand.sources = tools.preparation_sources().cloned().collect();
 }
 
@@ -218,7 +217,7 @@ async fn check_tools(
             raw.clone()
         };
         let call = request(ToolId::new(mcp_tool_id(id, &raw)), name, json!({}));
-        let direct = eager && suffix == "echo" && mode != CodeMode::Only;
+        let direct = eager && suffix == "echo" && mode != CodeMode::CodeOnly;
         if direct {
             assert_eq!(
                 direct_call(registry, runtime, &call, ApprovalMode::FullAccess).await,
@@ -233,7 +232,7 @@ async fn check_tools(
                 "{mode:?} {id} {raw}"
             );
         }
-        let script = mode != CodeMode::Off
+        let script = mode != CodeMode::Direct
             && match suffix {
                 "echo" => !matches!(label, "disabled" | "resources"),
                 "mutate" => matches!(label, "direct" | "mixed" | "lazy"),
@@ -297,10 +296,11 @@ async fn check_resources(
 ) {
     let list = RESOURCE_TOOL_NAMES[0];
     let args = json!({"server": server.as_str()});
-    let direct = matches!(label, "direct" | "resources") && mode != CodeMode::Only;
+    let direct = matches!(label, "direct" | "resources") && mode == CodeMode::Direct;
     let script =
-        matches!(label, "direct" | "mixed" | "lazy" | "resources") && mode != CodeMode::Off;
-    if mode != CodeMode::Only {
+        matches!(label, "direct" | "mixed" | "lazy" | "resources") && mode != CodeMode::Direct;
+    assert_eq!(registry.names().contains(&list), mode == CodeMode::Direct);
+    if mode == CodeMode::Direct {
         let call = request(
             ToolId::new(format!("tool-{list}")),
             list.into(),
@@ -313,7 +313,7 @@ async fn check_resources(
         fixture.resource_state.lists.load(Ordering::Acquire),
         usize::from(direct)
     );
-    if mode != CodeMode::Off {
+    if mode != CodeMode::Direct {
         let (entry, _) = directory
             .resolve(&[list.into()], &context(runtime).cancellation)
             .await
@@ -411,15 +411,15 @@ async fn mixed_sources(mode: CodeMode, plugin: bool) {
     let declarations = registry.model_definitions();
     assert_eq!(
         registry.names().contains(&"codemode"),
-        mode != CodeMode::Off
+        mode != CodeMode::Direct
     );
     let listed = directory
         .discover(Discovery::AllTools, vec![], &cancellation)
         .await
         .unwrap();
-    if mode == CodeMode::Off {
+    if mode == CodeMode::Direct {
         assert_eq!(listed, json!([]));
-    } else if mode == CodeMode::Only {
+    } else if mode == CodeMode::CodeOnly {
         assert_eq!(registry.names(), ["codemode"]);
     }
     for (label, id, fixture) in peers {
@@ -441,7 +441,7 @@ async fn mixed_sources(mode: CodeMode, plugin: bool) {
         }
         check_tools(registry, &directory, &runtime, mode, &id, label, plugin).await;
         check_resources(registry, &directory, &runtime, mode, &id, label, &fixture).await;
-        let bound = eager || (matches!(label, "lazy" | "narrow") && mode != CodeMode::Off);
+        let bound = eager || (matches!(label, "lazy" | "narrow") && mode != CodeMode::Direct);
         assert_eq!(
             fixture.list_tools_calls.load(Ordering::Acquire),
             usize::from(bound),
@@ -459,7 +459,7 @@ async fn mixed_sources(mode: CodeMode, plugin: bool) {
 
 #[tokio::test]
 async fn mixed_mcp_routes_share_one_catalog_and_keep_resources_server_scoped() {
-    for mode in [CodeMode::Off, CodeMode::On, CodeMode::Only] {
+    for mode in [CodeMode::Direct, CodeMode::Hybrid, CodeMode::CodeOnly] {
         for plugin in [false, true] {
             mixed_sources(mode, plugin).await;
         }
@@ -490,7 +490,7 @@ async fn missing_exact_name_blocks_admission_or_first_use_without_partial_dispat
                     tool_exposure: std::collections::BTreeMap::default(),
                 },
             );
-            select(&mut inputs, CodeMode::Only);
+            select(&mut inputs, CodeMode::CodeOnly);
             let result = owner
                 .prepare_captured_inputs(
                     inputs.clone(),
@@ -650,7 +650,7 @@ async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_res
                     SourceExposure::Direct
                 };
             }
-            select(&mut inputs, CodeMode::On);
+            select(&mut inputs, CodeMode::Hybrid);
             let candidate = owner
                 .prepare_captured_inputs(
                     inputs.clone(),

@@ -2547,11 +2547,7 @@ export type ConfigMutation =
     }
   | {
       authored?: CodeMode | null;
-      unit: 'code_mode';
-    }
-  | {
-      authored?: DerivedToolPreferences | null;
-      unit: 'derived_tools';
+      unit: 'mode';
     }
   | {
       id: ToolSourceId;
@@ -2580,20 +2576,8 @@ export type ConfigMutation =
       unit: 'skills';
     }
   | {
-      authored?: ToolExtensionDocument | null;
-      unit: 'todo';
-    }
-  | {
-      authored?: ToolExtensionDocument | null;
-      unit: 'goal';
-    }
-  | {
-      authored?: ToolExtensionDocument | null;
-      unit: 'scheduler';
-    }
-  | {
-      authored?: AgentStatusExtensionDocument | null;
-      unit: 'agent_status';
+      authored?: TimePreference | null;
+      unit: 'time';
     }
   | {
       authored?: SubagentName[] | null;
@@ -2784,14 +2768,7 @@ export type SourceExposure = 'disabled' | 'direct' | 'code_mode';
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "CodeMode".
  */
-export type CodeMode = 'off' | 'on' | 'only';
-/**
- * A preference cannot enable or disable its owning group.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolExposure".
- */
-export type ToolExposure = 'direct' | 'code_mode';
+export type CodeMode = 'direct' | 'hybrid' | 'code_only';
 /**
  * A configured MCP source or a canonical Managed Python package.
  * Namespace parsing happens only at the authoring boundary; runtime dispatch
@@ -5206,6 +5183,13 @@ export type ObservationSource = 'live' | 'durable_only';
  */
 export type SettingsEvidence = ('live_session' | 'frozen_child') | 'historical_partial';
 /**
+ * A preference cannot enable or disable its owning group.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolExposure".
+ */
+export type ToolExposure = 'direct' | 'code_mode';
+/**
  * Identifies one immutable process-local runtime resource generation.
  *
  * This is deliberately separate from `ContextGeneration` (one context
@@ -5702,7 +5686,6 @@ export type RouteStatus =
   | 'disabled'
   | 'out_of_scope'
   | 'missing_dependency'
-  | 'jobs_unavailable'
   | 'code_mode_off'
   | 'hidden_by_only'
   | 'script_only'
@@ -8196,7 +8179,7 @@ export type WorkflowNodeDefinition =
       profile: string;
       tools?: ToolSelectionDocument3;
       skills?: string[];
-      plugins?: ChildPlugins;
+      context?: AgentContextDocument;
       /**
        * The task instruction for this `AgentRun`: fixed text and explicit
        * references, as a Model message's content.
@@ -11480,15 +11463,6 @@ export interface ModelLayer {
   auxiliary?: AuxiliaryModelAuthoring | null;
 }
 /**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "DerivedToolPreferences".
- */
-export interface DerivedToolPreferences {
-  jobs?: ToolExposure | null;
-  agents?: ToolExposure | null;
-  mcp_resources?: ToolExposure | null;
-}
-/**
  * One authored Agent policy. A higher layer replaces this value as a unit.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -11540,59 +11514,12 @@ export interface PluginToolPolicy {
   permissions: ResourcePermissionSet;
 }
 /**
- * A native tool extension owns a whole group. Exposure alone never composes it.
- *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolExtensionDocument".
+ * via the `definition` "TimePreference".
  */
-export interface ToolExtensionDocument {
+export interface TimePreference {
   enabled?: boolean;
-  exposure?: ToolExposure | null;
-}
-/**
- * The authored Agent Status extension.
- *
- * `enabled` composes the extension in or out of the runtime as a whole;
- * `time` and `background` remain the two bounded status contributors, with
- * exactly the semantics they had before the migration.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AgentStatusExtensionDocument".
- */
-export interface AgentStatusExtensionDocument {
-  /**
-   * Whether this composition includes the Agent Status extension at all.
-   *
-   * With `false` the runtime composes no status engine: the Agent Loop
-   * emits no Agent Status and is otherwise a completely ordinary
-   * `ConversationRuntime`.
-   */
-  enabled?: boolean;
-  time?: TimeStatusConfig;
-  background?: BackgroundStatusConfig;
-}
-/**
- * The Time contributor configuration.
- */
-export interface TimeStatusConfig {
-  /**
-   * Whether Time participates in an available Agent Status opportunity.
-   */
-  enabled?: boolean;
-  /**
-   * The optional IANA timezone used only by Time presentation. Omitting it
-   * renders UTC.
-   */
   timezone?: string | null;
-}
-/**
- * The Background contributor configuration.
- */
-export interface BackgroundStatusConfig {
-  /**
-   * Whether Background participates in an available Agent Status opportunity.
-   */
-  enabled?: boolean;
 }
 /**
  * Whether to include the automatically discovered AGENTS.md guidance chain.
@@ -11660,7 +11587,7 @@ export interface NamedAgentProfileDocument {
    * Presentation-only Iconify identifier (for example `lucide:shield-check`).
    */
   icon?: string | null;
-  plugins?: ChildPlugins;
+  context?: AgentContextDocument;
   /**
    * The bounded model-facing routing description. Empty defaults stay omitted
    * in native source projections and complete-resource serialization.
@@ -11692,48 +11619,20 @@ export interface NamedAgentProfileDocument {
   permissions?: ResourcePermissionSet | null;
 }
 /**
- * A child may replace exactly these native extensions.
- *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ChildPlugins".
+ * via the `definition` "AgentContextDocument".
  */
-export interface ChildPlugins {
-  agent_status?: ChildAgentStatus;
-  todo?: ToolExtensionDocument;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ChildAgentStatus".
- */
-export interface ChildAgentStatus {
-  enabled?: boolean;
-  time?: ChildTimeStatus;
-  background?: ChildBackgroundStatus;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ChildTimeStatus".
- */
-export interface ChildTimeStatus {
-  enabled?: boolean;
-  timezone?: string | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ChildBackgroundStatus".
- */
-export interface ChildBackgroundStatus {
-  enabled?: boolean;
+export interface AgentContextDocument {
+  time?: TimePreference;
 }
 /**
  * The exact source-qualified capability selection.
  */
 export interface ToolSelectionDocument {
-  codemode?: CodeMode;
-  builtin?: {
+  mode?: CodeMode;
+  native?: {
     [k: string]: SourceExposure;
   };
-  derived?: DerivedToolPreferences;
   sources?: {
     [k: string]: SourcePolicyDocument;
   };
@@ -17843,6 +17742,7 @@ export interface ResourceDiagnostic {
 export interface AgentInspection {
   identity: AgentIdentity;
   source?: string | null;
+  declared_direct?: string[] | null;
   tools: ToolInspection[];
   /**
    * The runtime-composed Agent control group. It is derived from the
@@ -17874,11 +17774,10 @@ export interface ToolInspection {
  * via the `definition` "ToolSelectionDocument".
  */
 export interface ToolSelectionDocument1 {
-  codemode?: CodeMode;
-  builtin?: {
+  mode?: CodeMode;
+  native?: {
     [k: string]: SourceExposure;
   };
-  derived?: DerivedToolPreferences;
   sources?: {
     [k: string]: SourcePolicyDocument;
   };
@@ -21587,7 +21486,7 @@ export interface AgentProfileLayer {
   model?: ModelLayer | null;
   tools?: ToolsLayer | null;
   skills?: AgentSkillSelection | null;
-  plugins?: PluginsLayer | null;
+  context?: ContextLayer | null;
   agents?: SubagentName[] | null;
   workflows?: WorkflowId[] | null;
   agents_md?: AgentProjectInstructionsDocument | null;
@@ -21597,9 +21496,8 @@ export interface AgentProfileLayer {
  * via the `definition` "ToolsLayer".
  */
 export interface ToolsLayer {
-  codemode?: CodeMode | null;
-  derived?: DerivedToolPreferences | null;
-  builtin?: {
+  mode?: CodeMode | null;
+  native?: {
     [k: string]: SourceExposure;
   } | null;
   sources?: {
@@ -21608,13 +21506,10 @@ export interface ToolsLayer {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PluginsLayer".
+ * via the `definition` "ContextLayer".
  */
-export interface PluginsLayer {
-  agent_status?: AgentStatusExtensionDocument | null;
-  todo?: ToolExtensionDocument | null;
-  goal?: ToolExtensionDocument | null;
-  scheduler?: ToolExtensionDocument | null;
+export interface ContextLayer {
+  time?: TimePreference | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -21632,7 +21527,7 @@ export interface McpStartupPolicyLayer {
 export interface AgentProfileDocument {
   agents?: SubagentName[];
   workflows?: WorkflowId[];
-  plugins?: NativeAgentExtensionsDocument;
+  context?: AgentContextDocument;
   /**
    * The bounded model-facing routing description. Empty defaults stay omitted
    * in native source projections and complete-resource serialization.
@@ -21664,64 +21559,13 @@ export interface AgentProfileDocument {
   permissions?: ResourcePermissionSet | null;
 }
 /**
- * The closed authored composition surface of native Agent Extensions.
- *
- * Every member is a concrete named extension in a closed record.
- * Unknown extension names are rejected. Runtime TOML layers use the separate
- * `snake_case` authoring boundary; resource and wire documents retain their
- * own serialization contract.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "NativeAgentExtensionsDocument".
- */
-export interface NativeAgentExtensionsDocument {
-  agent_status?: AgentStatusExtensionDocument1;
-  todo?: ToolExtensionDocument1;
-  goal?: ToolExtensionDocument2;
-  scheduler?: ToolExtensionDocument;
-}
-/**
- * The authored Agent Status extension.
- *
- * `enabled` composes the extension in or out of the runtime as a whole;
- * `time` and `background` remain the two bounded status contributors, with
- * exactly the semantics they had before the migration.
- */
-export interface AgentStatusExtensionDocument1 {
-  /**
-   * Whether this composition includes the Agent Status extension at all.
-   *
-   * With `false` the runtime composes no status engine: the Agent Loop
-   * emits no Agent Status and is otherwise a completely ordinary
-   * `ConversationRuntime`.
-   */
-  enabled?: boolean;
-  time?: TimeStatusConfig;
-  background?: BackgroundStatusConfig;
-}
-/**
- * A native tool extension owns a whole group. Exposure alone never composes it.
- */
-export interface ToolExtensionDocument1 {
-  enabled?: boolean;
-  exposure?: ToolExposure | null;
-}
-/**
- * A native tool extension owns a whole group. Exposure alone never composes it.
- */
-export interface ToolExtensionDocument2 {
-  enabled?: boolean;
-  exposure?: ToolExposure | null;
-}
-/**
  * Complete tool selection shared by Root, Named and Workflow Agents.
  */
 export interface ToolSelectionDocument2 {
-  codemode?: CodeMode;
-  builtin?: {
+  mode?: CodeMode;
+  native?: {
     [k: string]: SourceExposure;
   };
-  derived?: DerivedToolPreferences;
   sources?: {
     [k: string]: SourcePolicyDocument;
   };
@@ -23115,11 +22959,10 @@ export interface WorkflowReviewAction {
  * Complete tool selection shared by Root, Named and Workflow Agents.
  */
 export interface ToolSelectionDocument3 {
-  codemode?: CodeMode;
-  builtin?: {
+  mode?: CodeMode;
+  native?: {
     [k: string]: SourceExposure;
   };
-  derived?: DerivedToolPreferences;
   sources?: {
     [k: string]: SourcePolicyDocument;
   };
@@ -24458,35 +24301,6 @@ export interface RuntimeClientToolCall2 {
   name: string;
   arguments?: unknown;
   metadata_ref?: ContentRef | null;
-}
-/**
- * Configuration of the bounded Time status contributor.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TimeStatusConfig".
- */
-export interface TimeStatusConfig1 {
-  /**
-   * Whether Time participates in an available Agent Status opportunity.
-   */
-  enabled?: boolean;
-  /**
-   * The optional IANA timezone used only by Time presentation. Omitting it
-   * renders UTC.
-   */
-  timezone?: string | null;
-}
-/**
- * Configuration of the bounded Background status contributor.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "BackgroundStatusConfig".
- */
-export interface BackgroundStatusConfig1 {
-  /**
-   * Whether Background participates in an available Agent Status opportunity.
-   */
-  enabled?: boolean;
 }
 /**
  * The identity one upload candidate belongs to. The Server callback

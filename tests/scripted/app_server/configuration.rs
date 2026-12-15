@@ -428,7 +428,7 @@ fn issue459_admit_reviewer(document: &mut toml::Value) {
 }
 
 fn issue459_remove_builtin_tool(document: &mut toml::Value, tool: &str) {
-    document["agent"]["tools"]["builtin"]
+    document["agent"]["tools"]["native"]
         .as_table_mut()
         .unwrap()
         .remove(tool)

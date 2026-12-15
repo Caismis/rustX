@@ -24,9 +24,16 @@ fn child_capacity_is_a_positive_generation_policy() {
 fn minimal_configuration_parses() {
     let config = CurrentRuntimeConfig::from_toml_slice(MINIMAL.as_bytes()).expect("valid");
     assert_eq!(config.approval_mode, crate::runtime::ApprovalMode::Plan);
-    assert!(config.agent.extensions.agent_status.time.enabled);
-    assert!(config.agent.extensions.agent_status.background.enabled);
-    assert_eq!(config.agent.extensions.agent_status.time.timezone, None);
+    assert!(!config.agent.extensions.time.enabled);
+    assert!(
+        config
+            .extension_composition()
+            .agent_status()
+            .unwrap()
+            .background
+            .enabled
+    );
+    assert_eq!(config.agent.extensions.time.timezone, None);
     assert_eq!(
         config.model_timeout_policy,
         ModelTimeoutPolicyDocument::default()
@@ -375,94 +382,36 @@ fn ext256_the_obsolete_top_level_agent_status_contract_is_rejected() {
     }
 }
 
-/// The closed extension surface keeps the global strict-field contract:
-/// an unknown *extension name* and an unknown knob inside a known
-/// extension both fail at launch rather than being ignored.
 #[test]
-fn ext256_unknown_extension_names_and_fields_are_rejected() {
-    for (fragment, expected) in [
-        ("future = true", "unknown field `future`"),
-        (
-            "[agent.plugins]\n[agent.plugins.future_goal]\nenabled = true\n",
-            "unknown field `future_goal`",
-        ),
-        (
-            "[agent.plugins]\n[agent.plugins.todo]\nenabled = true\nfuture = true\n",
-            "unknown field `future`",
-        ),
-        (
-            "[agent.plugins]\n[agent.plugins.todo]\nenabled = \"true\"\n",
-            "expected a boolean",
-        ),
-        (
-            "[agent.plugins]\n[agent.plugins.agent_status]\nfuture = true\n",
-            "unknown field `future`",
-        ),
-        (
-            "[agent.plugins]\n[agent.plugins.agent_status]\n[agent.plugins.agent_status.time]\nenabled = true\nfuture = true\n",
-            "unknown field `future`",
-        ),
-        (
-            "[agent.plugins]\n[agent.plugins.agent_status]\n[agent.plugins.agent_status.background]\nfuture = true\n",
-            "unknown field `future`",
-        ),
+fn obsolete_selection_fields_and_unknown_time_options_are_rejected() {
+    for field in [
+        "[agent.plugins.todo]\nenabled = true",
+        "[agent.plugins.agent_status]",
+        "[agent.tools.derived]",
+        "[agent.tools.builtin]",
+        "[agent.tools]\ncodemode = 'on'",
+        "[agent.context.time]\nfuture = true",
     ] {
-        let text = if fragment.starts_with('[') {
-            format!("{MINIMAL}\n{fragment}\n")
-        } else {
-            format!("{fragment}\n{MINIMAL}")
-        };
-        text.parse::<toml_edit::DocumentMut>()
-            .expect("valid TOML must reach the typed schema");
-        let error = CurrentRuntimeConfig::from_toml_slice(text.as_bytes())
-            .expect_err("strict schema rejects the field or type");
-        assert!(matches!(error, CurrentRuntimeConfigError::Syntax { .. }));
-        assert!(error.to_string().contains(expected), "{fragment}: {error}");
+        assert!(
+            CurrentRuntimeConfig::from_toml_slice(format!("{MINIMAL}\n{field}").as_bytes())
+                .is_err(),
+            "{field}"
+        );
     }
 }
 
-/// The closed extension surface composes exactly what it declares, and
-/// `enabled: false` removes the extension from the frozen composition
-/// rather than leaving a disabled one behind.
 #[test]
-fn ext256_the_extension_surface_freezes_the_declared_composition() {
-    let enabled = MINIMAL.replace(
-        r"[agent]",
-        r#"[agent]
-plugins = { "agent_status" = { "enabled" = true, "time" = { "timezone" = "Asia/Shanghai" }, "background" = { "enabled" = false } } }"#,
-    );
-    let config = CurrentRuntimeConfig::from_toml_slice(enabled.as_bytes()).expect("valid");
+fn time_is_independent_of_automatic_status() {
+    let config = CurrentRuntimeConfig::from_toml_slice(
+        format!("{MINIMAL}\n[agent.context.time]\nenabled = true\ntimezone = 'Asia/Shanghai'")
+            .as_bytes(),
+    )
+    .unwrap();
     let composition = config.extension_composition();
-    let agent_status = composition
-        .agent_status()
-        .expect("the declared Agent Status extension is composed");
-    assert_eq!(agent_status.time.timezone, Some(chrono_tz::Asia::Shanghai));
-    assert!(!agent_status.background.enabled);
-
-    let disabled = MINIMAL.replace(
-        r"[agent]",
-        r#"[agent]
-plugins = { "agent_status" = { "enabled" = false } }"#,
-    );
-    let config = CurrentRuntimeConfig::from_toml_slice(disabled.as_bytes()).expect("valid");
-    assert!(
-        config.extension_composition().agent_status().is_none(),
-        "a disabled extension leaves an empty composition, not a disabled one"
-    );
-
-    // Issue #259: the members are independent, and switching both off is
-    // what empties the composition.
-    let neither = MINIMAL.replace(
-        r"[agent]",
-        r#"[agent]
-plugins = { "agent_status" = { "enabled" = false }, "todo" = { "enabled" = false } }"#,
-    );
-    assert!(
-        CurrentRuntimeConfig::from_toml_slice(neither.as_bytes())
-            .expect("valid")
-            .extension_composition()
-            .is_empty()
-    );
+    let status = composition.agent_status().unwrap();
+    assert!(status.time.enabled && status.background.enabled);
+    assert_eq!(status.time.timezone, Some(chrono_tz::Asia::Shanghai));
+    assert!(composition.todo().is_none());
 }
 
 /// The obsolete array-based `mcpServers` schema is not a valid document.

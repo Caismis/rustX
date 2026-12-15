@@ -90,7 +90,7 @@ fn kill_script(emulator: &ProviderEmulator, gate: &str) -> Lab {
     let mut doc: toml::Value = toml::from_str(&runtime_json(false, false)).unwrap();
     doc["providers"]["fixture"]["base_url"] = emulator.openai_base_url().into();
     doc["agent"]["tools"] = toml::Value::try_from(
-        serde_json::json!({"codemode":"only","builtin":{"write":"code_mode"}}),
+        serde_json::json!({"mode":"code_only","native":{"write":"code_mode"}}),
     )
     .unwrap();
     doc["agent"]["agents"] = toml::Value::Array(vec![]);

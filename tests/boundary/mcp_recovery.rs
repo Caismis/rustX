@@ -111,7 +111,7 @@ async fn recovery_capability(
         agent_activation: rustx::capabilities::AgentActivation {
             profile: rustx::local_runtime::config::AgentProfileDocument {
                 tools: rustx::capabilities::selection::ToolSelectionDocument {
-                    codemode: rustx::capabilities::selection::CodeMode::Off,
+                    mode: rustx::capabilities::selection::CodeMode::Direct,
                     sources: [(
                         rustx::capabilities::ToolSourceId::Mcp(server_id.clone()),
                         rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
@@ -1900,7 +1900,7 @@ async fn http_capability(
         agent_activation: rustx::capabilities::AgentActivation {
             profile: rustx::local_runtime::config::AgentProfileDocument {
                 tools: rustx::capabilities::selection::ToolSelectionDocument {
-                    codemode: rustx::capabilities::selection::CodeMode::Off,
+                    mode: rustx::capabilities::selection::CodeMode::Direct,
                     sources: [(
                         rustx::capabilities::ToolSourceId::Mcp(server_id.clone()),
                         rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
@@ -2248,7 +2248,7 @@ fn reload_inputs(
         agent_activation: rustx::capabilities::AgentActivation {
             profile: rustx::local_runtime::config::AgentProfileDocument {
                 tools: rustx::capabilities::selection::ToolSelectionDocument {
-                    codemode: rustx::capabilities::selection::CodeMode::Off,
+                    mode: rustx::capabilities::selection::CodeMode::Direct,
                     sources: [(
                         rustx::capabilities::ToolSourceId::Mcp(server_id.clone()),
                         rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,

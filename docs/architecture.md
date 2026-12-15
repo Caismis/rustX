@@ -1803,8 +1803,8 @@ are observed separately. See [package configuration](configuration.md#agent-plug
 
 ## Plugins and Conversation state
 
-Native Extensions are closed Rust-owned capabilities configured by `agent.plugins`
-or a complete named Agent's `plugins` table. All default off.
+Native tool groups use `tools.native` and default to disabled. Agent Status
+contributes automatically. Time uses the independent `context.time` preference.
 `NativeAgentExtensions` is their internal typed representation.
 
 Root composition belongs to the immutable configuration generation. A successful

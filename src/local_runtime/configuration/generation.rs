@@ -250,6 +250,15 @@ impl EffectiveConfiguration {
         let generation = resources.configuration()?;
         let config = &generation.config;
         let authored = &generation.authored;
+        let mut inspection = resources.inspection().clone();
+        if let Some(main) = &mut inspection.main {
+            main.declared_direct = runtime
+                .store()
+                .direct_declarations()
+                .ok()
+                .flatten()
+                .map(|boundary| boundary.tools.into_iter().map(|tool| tool.name).collect());
+        }
         Some(Self {
             process_bindings: None,
             application: None,
@@ -263,7 +272,7 @@ impl EffectiveConfiguration {
             child_capacity: config.subagents.clone(),
             approval_mode: cut.approval_mode,
             provenance: authored.provenance.clone(),
-            resources: resources.inspection().clone(),
+            resources: inspection,
             available_tools: resources
                 .capability()
                 .available_tools()

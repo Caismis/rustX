@@ -84,13 +84,18 @@ impl Fixture {
         let authored = config.join("rustx.toml");
         let mut source: toml::Value =
             toml::from_str(&std::fs::read_to_string(&authored).unwrap()).unwrap();
-        source["agent"].as_table_mut().unwrap().insert("tools".into(), toml::Value::try_from(serde_json::json!({"builtin": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "derived": {"jobs": "direct"}})).unwrap());
-        source["agent"].as_table_mut().unwrap().insert(
-            "plugins".into(),
-            toml::Value::try_from(
-                serde_json::json!({"todo": {"enabled": true}, "agent_status": {"enabled": true}}),
-            )
+        let agent = source["agent"].as_table_mut().unwrap();
+        agent.insert(
+            "tools".into(),
+            toml::Value::try_from(serde_json::json!({"native": {
+                "read":"direct", "write":"direct", "edit":"direct", "find":"direct",
+                "grep":"direct", "bash":"direct", "todo":"direct"
+            }}))
             .unwrap(),
+        );
+        agent.insert(
+            "context".into(),
+            toml::Value::try_from(serde_json::json!({"time":{"enabled":true}})).unwrap(),
         );
         std::fs::write(authored, toml::to_string_pretty(&source).unwrap()).unwrap();
         let controller = SessionController::open(&root.path().join("runtime")).unwrap();
@@ -579,7 +584,7 @@ async fn stdio_mcp_session_runs_and_publishes_from_the_client_mount_view() {
             "skills".into(), toml::Value::String("all".into())
         );
         authored["agent"]["tools"].as_table_mut().unwrap().insert(
-            "builtin".into(), toml::from_str("read = 'direct'\nbash = 'direct'").unwrap()
+            "native".into(), toml::from_str("read = 'direct'\nbash = 'direct'").unwrap()
         );
         std::fs::write(catalog, toml::to_string_pretty(&authored).unwrap()).unwrap();
         let (bin, rustx) = isolated_server_pair();
@@ -981,7 +986,7 @@ async fn managed_python_store_for_client(isolated_mount: bool) {
             .replace("http://127.0.0.1:9/v1", &provider.url("/v1"));
         let mut authored: toml::Value = toml::from_str(&raw).unwrap();
         authored.as_table_mut().unwrap().insert("approval_mode".into(), "full_access".into());
-        authored["agent"]["tools"].as_table_mut().unwrap().insert("codemode".into(), "on".into());
+        authored["agent"]["tools"].as_table_mut().unwrap().insert("mode".into(), "hybrid".into());
         authored["agent"]["tools"].as_table_mut().unwrap().insert(
             "sources".into(), toml::from_str("'python:echo' = { exposure = 'direct', selection = ['echo'] }").unwrap()
         );
@@ -5538,7 +5543,7 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
         initialize_client(&client).await;
         std::fs::write(
             f.root.path().join("b/rustx.toml"),
-            "[agent.plugins.todo]\nenabled = false\n",
+            "[agent.tools.native]\ntodo = 'disabled'\n",
         )
         .unwrap();
         let mut targets = Vec::new();
@@ -5765,10 +5770,7 @@ async fn app_server_current_sources_and_persisted_selection_survive_process_reco
         // One canonical current source edit; no alternate resolver or input path.
         std::fs::write(
             &source,
-            initial.replace(
-                "[agent.plugins.todo]\nenabled = true",
-                "[agent.plugins.todo]\nenabled = false",
-            ),
+            initial.replace("todo = \"direct\"", "todo = \"disabled\""),
         )
         .unwrap();
         assert_eq!(
@@ -6034,7 +6036,7 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
         let edit_a_source = || {
             let authored = users[0].1.root.path().join("home/rustx/rustx.toml");
             let mut source: toml::Value = toml::from_str(&std::fs::read_to_string(&authored).unwrap()).unwrap();
-            source["agent"]["plugins"]["todo"]["enabled"] = false.into();
+            source["agent"]["tools"]["native"]["todo"] = "disabled".into();
             std::fs::write(authored, toml::to_string_pretty(&source).unwrap()).unwrap();
         };
         #[cfg(target_os = "linux")]
@@ -6291,8 +6293,7 @@ async fn app_server_stdio_serves_a_real_conversation_from_host_defaults() {
 
 [agent]
 [agent.tools]
-builtin = {{read = 'direct', write = 'direct', bash = 'direct'}}
-derived = {{jobs = 'direct'}}
+native = {{read = 'direct', write = 'direct', bash = 'direct'}}
 [agent.model]
 model = "fixture/process-model"
 
@@ -6362,7 +6363,7 @@ chat_reasoning_replay = "omit"
         assert_eq!(model.configured.model.to_string(), "fixture/process-model");
         assert_eq!(model.effective.as_ref().unwrap().context_window, 128_000);
         let names: Vec<_> = tools.iter().map(|tool| tool.name.as_str()).collect();
-        for expected in ["job_output", "read", "write", "bash"] {
+        for expected in ["codemode", "read", "write", "bash"] {
             assert!(names.contains(&expected), "{expected} missing from {names:?}");
         }
         let MethodResult::DomainPage { page } = result(

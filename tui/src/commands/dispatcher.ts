@@ -390,9 +390,14 @@ export class CommandDispatcher {
           if (!argument) return inspect("Tools", renderTools(state));
           const match = /^effective(?:\s+(\S+))?$/.exec(argument);
           if (!match) return usage('/tools effective [agent-id]');
+          if (!match[1]) {
+            const active = await session.configuration();
+            if (!readCurrent()) return { kind: 'none' };
+            return inspect('Effective Tools', effectiveTools(active.resources.main, 'Frozen · Root', active.approval_mode));
+          }
           const frozen = await session.effectiveTools(match[1]);
           if (!readCurrent()) return { kind: 'none' };
-          const owner = match[1] ? `Agent ${match[1]} · activation ${frozen.activation}` : 'Root';
+          const owner = `Agent ${match[1]} · activation ${frozen.activation}`;
           return inspect('Effective Tools', effectiveTools(frozen.inspection, `Frozen · ${owner}`, frozen.mode));
         }
         case "/skills": {

@@ -20,7 +20,7 @@ test('Code Mode renders the native child tree and restores it from history', asy
     }] }));
     mkdirSync(join(fixture.workspaceA, '.agents'), { recursive: true });
     writeFileSync(join(fixture.workspaceA, '.agents/mcp.toml'), `[mcp_servers.startup]\nurl = "${peer.url}"\n`);
-    writeFileSync(join(fixture.workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent.tools]\ncodemode = "on"\nbuiltin = {}\n[agent.tools.sources.startup]\nexposure = "code_mode"\nselection = ["startup_echo"]\n');
+    writeFileSync(join(fixture.workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent.tools]\nmode = "hybrid"\nnative = {}\n[agent.tools.sources.startup]\nexposure = "code_mode"\nselection = ["startup_echo"]\n');
     const session = await createBoundSession(fixture);
     await routeWorkspaceHost(page, fixture);
     await page.goto('/');

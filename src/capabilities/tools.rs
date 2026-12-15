@@ -15,6 +15,8 @@ use crate::tools::types::ToolDefinition;
 pub struct AgentActivation {
     /// Complete root profile intent, independent of admitted catalogs.
     pub profile: crate::local_runtime::config::AgentProfileDocument,
+    pub running_jobs: bool,
+    pub running_delegates: bool,
     pub admitted_agents: BTreeSet<crate::runtime::subagent::SubagentName>,
     pub admitted_workflows: BTreeSet<crate::runtime::workflow::WorkflowId>,
     /// Skill selections of admitted Named Agents/Workflow nodes for capture
@@ -26,6 +28,8 @@ impl Default for AgentActivation {
     fn default() -> Self {
         Self {
             profile: crate::local_runtime::config::builtin_root_profile(),
+            running_jobs: false,
+            running_delegates: false,
             admitted_agents: BTreeSet::new(),
             admitted_workflows: BTreeSet::new(),
             delegated_skills: Vec::new(),
@@ -62,7 +66,7 @@ fn reject_extension_tool(name: &str, label: &str) -> Result<(), String> {
     match extension_provided_tool(name) {
         None => Ok(()),
         Some(extension) => Err(format!(
-            "Tool {label} entry {name:?} is provided by the {extension:?} Plugin; configure plugins.{extension}.enabled instead"
+            "Tool {label} entry {name:?} is provided by the {extension:?} Plugin; configure tools.native.{extension} instead"
         )),
     }
 }
@@ -87,7 +91,7 @@ impl AgentActivation {
     /// # Errors
     /// Rejects invalid selections and names owned by Plugins.
     pub fn validate(&self) -> Result<(), String> {
-        for name in self.profile.tools.builtin.keys() {
+        for name in self.profile.tools.native.keys() {
             reject_extension_tool(name, "profile selection")?;
         }
         self.profile.tools.validate_spelling()
@@ -447,14 +451,15 @@ fn resolve_profile(
             scope: AgentScope::Root,
         },
     )
-    .with_root_agents(&policy.profile.agents, &policy.admitted_agents))
+    .with_root_agents(&policy.profile.agents, &policy.admitted_agents)
+    .retain_supervision(policy.running_jobs, policy.running_delegates))
 }
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use super::AgentActivation;
-    use crate::capabilities::selection::{CodeMode, SourceExposure, ToolExposure};
+    use crate::capabilities::selection::{CodeMode, SourceExposure};
     use crate::tools::code_mode::NAME as WRAPPER;
     fn select_tools(
         available: &[ToolRegistration],
@@ -566,7 +571,7 @@ mod tests {
 
     fn profile(native: &[&str]) -> AgentActivation {
         let mut result = AgentActivation::default();
-        result.profile.tools.builtin = native
+        result.profile.tools.native = native
             .iter()
             .map(|name| ((*name).into(), SourceExposure::Direct))
             .collect();
@@ -587,14 +592,18 @@ mod tests {
         intent
             .profile
             .tools
-            .builtin
+            .native
             .insert("bash".into(), SourceExposure::CodeMode);
         for (mode, direct, script) in [
-            (CodeMode::Off, vec!["read"], vec![]),
-            (CodeMode::On, vec!["read", WRAPPER], vec!["read", "bash"]),
-            (CodeMode::Only, vec![WRAPPER], vec!["read", "bash"]),
+            (CodeMode::Direct, vec!["read"], vec![]),
+            (
+                CodeMode::Hybrid,
+                vec!["read", WRAPPER],
+                vec!["read", "bash"],
+            ),
+            (CodeMode::CodeOnly, vec![WRAPPER], vec!["read", "bash"]),
         ] {
-            intent.profile.tools.codemode = mode;
+            intent.profile.tools.mode = mode;
             let (catalog, active) = select_tools(&registrations(), &[], &intent).unwrap();
             assert_eq!(names(&active), direct);
             assert_eq!(names(&catalog.script_registry), script);
@@ -616,7 +625,7 @@ mod tests {
         let available =
             [host, workflow].map(|tool| ToolRegistration::plain(tool, Arc::new(NoopTool)));
         let mut intent = profile(&[]);
-        intent.profile.tools.codemode = CodeMode::Only;
+        intent.profile.tools.mode = CodeMode::CodeOnly;
         intent.profile.workflows = vec![id.clone()];
         let (pending, _) = select_tools(&available, &[], &intent).unwrap();
         assert_eq!(names(&pending.script_registry), ["lookup"]);
@@ -843,18 +852,26 @@ mod tests {
             ),
             [WRAPPER]
         );
-        intent.profile.extensions.todo.enabled = true;
+        intent
+            .profile
+            .tools
+            .native
+            .insert("todo".into(), SourceExposure::Direct);
         let (available, active) = select_tools(&registrations(), &extension, &intent).unwrap();
         assert_eq!(names(&active), [todo, WRAPPER]);
         assert!(!available.definition_refs().any(|tool| tool.name == todo));
-        intent.profile.extensions.todo.exposure = Some(ToolExposure::CodeMode);
+        intent
+            .profile
+            .tools
+            .native
+            .insert("todo".into(), SourceExposure::CodeMode);
         let (available, active) = select_tools(&registrations(), &extension, &intent).unwrap();
         assert_eq!(names(&active), [WRAPPER]);
         assert_eq!(names(&available.script_registry), [todo]);
         intent
             .profile
             .tools
-            .builtin
+            .native
             .insert(todo.into(), SourceExposure::Direct);
         assert!(intent.validate().unwrap_err().contains("Plugin"));
     }
@@ -879,7 +896,7 @@ mod tests {
             .map(|tool| ToolRegistration::plain(tool, Arc::new(NoopTool)))
             .collect::<Vec<_>>();
         let mut intent = profile(&[]);
-        intent.profile.tools.codemode = CodeMode::Off;
+        intent.profile.tools.mode = CodeMode::Direct;
         intent.admitted_agents.insert(agent.clone());
         intent.admitted_workflows.insert(workflow.clone());
         // Discovered and admissible, but not selected by `agents`.
@@ -896,7 +913,7 @@ mod tests {
                 .all(|tool| !crate::tools::native::is_agent_control(&tool.name))
         );
         intent.profile.agents = vec![agent];
-        assert!(intent.profile.tools.builtin.is_empty());
+        assert!(intent.profile.tools.native.is_empty());
         let (_, active) = select_tools(&available, &[], &intent).unwrap();
         assert_eq!(
             names(&active),
@@ -914,7 +931,7 @@ mod tests {
             authored
                 .profile
                 .tools
-                .builtin
+                .native
                 .insert(control.into(), SourceExposure::Direct);
             assert!(
                 authored

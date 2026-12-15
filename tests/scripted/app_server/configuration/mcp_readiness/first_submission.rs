@@ -64,8 +64,8 @@ fn only_mcp(fixture: &Fixture, workspace: usize) {
     let mut document: toml::Value =
         toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let tools = document["agent"]["tools"].as_table_mut().unwrap();
-    tools.insert("builtin".into(), toml::Value::Table(toml::Table::new()));
-    tools.insert("codemode".into(), "off".into());
+    tools.insert("native".into(), toml::Value::Table(toml::Table::new()));
+    tools.insert("mode".into(), "direct".into());
     std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
 }
 

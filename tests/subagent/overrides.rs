@@ -24,7 +24,6 @@
 use crate::launch_fixture::LaunchFixture;
 use std::sync::Arc;
 
-use rustx::extensions::{NativeAgentExtensionSelection, NativeAgentExtensions};
 use rustx::local_runtime::composition::{LocalConversationRuntime, LocalRuntimeDependencies};
 use rustx::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelRef};
 use rustx::model::invocation::ModelBindingRegistry;
@@ -42,8 +41,8 @@ async fn present_is_admitted_for_selected_named_child_and_invocation_override() 
     let lab = Lab::new();
     lab.write_config(
         &serde_json::json!({
-            "delivery_child": {"description": "Child delivery", "tools": {"builtin": {"present": "direct"}}},
-            "plain": {"description": "Ordinary child", "tools": {"builtin": {"read": "direct"}}}
+            "delivery_child": {"description": "Child delivery", "tools": {"native": {"present": "direct"}}},
+            "plain": {"description": "Ordinary child", "tools": {"native": {"read": "direct"}}}
         }),
         &["present"],
     );
@@ -63,8 +62,7 @@ async fn present_is_admitted_for_selected_named_child_and_invocation_override() 
             .contains(&"builtin:present".to_owned()),
         "the selected child owns its delivery tool"
     );
-    let override_ =
-        parse_override(serde_json::json!({"tools": {"builtin": {"present": "direct"}}}));
+    let override_ = parse_override(serde_json::json!({"tools": {"native": {"present": "direct"}}}));
     assert!(
         tool_names(&delegate(&resources, "plain", Some(&override_)).unwrap())
             .contains(&"builtin:present".to_owned()),
@@ -81,20 +79,20 @@ async fn present_is_admitted_for_selected_named_child_and_invocation_override() 
 async fn goal84_root_only_scope_is_enforced_for_definition_and_invocation_overrides() {
     let lab = Lab::new();
     lab.write_config(&serde_json::json!({
-        "goal_role": {"description": "Root-only extension in a named child", "tools": {"builtin": {}}, "plugins": {"goal": {"enabled": true}}},
-        "plain": {"description": "Ordinary child", "tools": {"builtin": {}}}
+        "goal_role": {"description": "Root-only extension in a named child", "tools": {"native": {"goal":"direct"}}},
+        "plain": {"description": "Ordinary child", "tools": {"native": {}}}
     }), &[]);
     let error = lab.paths().try_resolve().unwrap_err();
-    assert!(error.contains("unknown field `goal`"), "{error}");
+    assert!(error.contains("Root Agent"), "{error}");
     lab.write_config(
-        &serde_json::json!({"plain": {"description": "Ordinary child", "tools": {"builtin": {}}}}),
+        &serde_json::json!({"plain": {"description": "Ordinary child", "tools": {"native": {}}}}),
         &[],
     );
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
     for extension in ["goal", "scheduler"] {
         let invocation =
-            parse_override(serde_json::json!({"plugins": {(extension): {"enabled": true}}}));
+            parse_override(serde_json::json!({"tools":{"native":{(extension):"direct"}}}));
         assert!(matches!(
             delegate(&resources, "plain", Some(&invocation)),
             Err(SubagentResolutionError::InvalidOverride {
@@ -106,7 +104,7 @@ async fn goal84_root_only_scope_is_enforced_for_definition_and_invocation_overri
         delegate(
             &resources,
             "plain",
-            Some(&parse_override(serde_json::json!({"plugins": {}}))),
+            Some(&parse_override(serde_json::json!({"context": {}}))),
         )
         .is_ok()
     );
@@ -243,7 +241,7 @@ impl Lab {
             .collect::<Vec<_>>();
         let root_agents = serde_json::Value::Array(names);
         crate::launch_fixture::write_roles(&self.workspace(), &mut subagents);
-        let document = serde_json::json!({"agent_id": "agent-issue258", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "tools": {"builtin": builtin_tools.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}, "agents": root_agents, "workflows": []}});
+        let document = serde_json::json!({"agent_id": "agent-issue258", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "tools": {"native": builtin_tools.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}, "agents": root_agents, "workflows": []}});
         std::fs::write(
             self.root().join("rustx.toml"),
             format!(
@@ -274,7 +272,7 @@ impl Lab {
 /// The role every replacement test specializes: read-only, one Skill, and the
 /// authored extension defaults (which compose Agent Status).
 fn reviewer_roles() -> serde_json::Value {
-    serde_json::json!({"reviewer": {"description": "Review one bounded change.", "plugins": {"agent_status": {"enabled": true}, "todo": {"enabled": true}}, "tools": {"builtin": {"read": "direct"}}, "skills": ["review-guidance"]}})
+    serde_json::json!({"reviewer": {"description": "Review one bounded change.", "context":{"time":{"enabled":true}}, "tools": {"native": {"read": "direct"}}, "skills": ["review-guidance"]}})
 }
 
 // =====================================================================
@@ -331,7 +329,7 @@ async fn sub258_each_present_dimension_replaces_and_missing_dimensions_inherit()
         &resources,
         "reviewer",
         Some(&parse_override(
-            serde_json::json!({"tools": {"builtin": {"grep": "direct"}}}),
+            serde_json::json!({"tools": {"native": {"grep": "direct"}}}),
         )),
     )
     .expect("a parent-held capability is delegable");
@@ -371,15 +369,15 @@ async fn sub258_each_present_dimension_replaces_and_missing_dimensions_inherit()
         &resources,
         "reviewer",
         Some(&parse_override(serde_json::json!({
-            "tools": {"builtin": {"grep": "direct"}},
+            "tools": {"native": {"grep": "direct"}},
             "skills": ["security-review"],
-            "plugins": {},
+            "context": {},
         }))),
     )
     .expect("every dimension is independently authorized");
     assert_eq!(tool_names(&combined), vec!["builtin:grep".to_owned()]);
     assert_eq!(skill_names(&combined), vec!["security-review".to_owned()]);
-    assert_eq!(combined.extensions, NativeAgentExtensions::none());
+    assert!(!combined.extensions.agent_status().unwrap().time.enabled);
 }
 
 /// The documented empty meanings, including the extension-default trap: the
@@ -399,7 +397,7 @@ async fn sub258_explicit_empty_dimensions_have_their_documented_meaning() {
         Some(&parse_override(serde_json::json!({
             "tools": {},
             "skills": [],
-            "plugins": {},
+            "context": {},
         }))),
     )
     .expect("clearing every dimension is narrowing and always authorized");
@@ -411,11 +409,7 @@ async fn sub258_explicit_empty_dimensions_have_their_documented_meaning() {
         cleared.skills.is_empty(),
         "explicit empty skills means no Skills"
     );
-    assert_eq!(
-        cleared.extensions,
-        NativeAgentExtensions::none(),
-        "explicit empty extensions means no composed extension"
-    );
+    assert!(!cleared.extensions.agent_status().unwrap().time.enabled);
     assert!(
         cleared.materialization.is_empty(),
         "an empty selection requires no external materialization"
@@ -451,7 +445,7 @@ async fn sub258_concurrent_invocations_do_not_mutate_each_other_or_the_role() {
                     &resources,
                     "reviewer",
                     Some(&parse_override(
-                        serde_json::json!({"tools": {"builtin": {"grep": "direct"}}}),
+                        serde_json::json!({"tools": {"native": {"grep": "direct"}}}),
                     )),
                 )
                 .expect("first invocation")
@@ -510,7 +504,7 @@ async fn sub258_concurrent_invocations_do_not_mutate_each_other_or_the_role() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cfg3_named_agent_and_invocation_tools_are_independent_of_root_visibility() {
     let lab = Lab::new();
-    lab.write_config(&serde_json::json!({"reviewer":{"description":"Independent child", "tools":{"builtin": {"read": "direct"}}, "plugins":{"todo":{"enabled":true}}}}), &[]);
+    lab.write_config(&serde_json::json!({"reviewer":{"description":"Independent child", "tools":{"native": {"read": "direct", "todo":"direct"}}}}), &[]);
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
     assert!(
@@ -525,8 +519,7 @@ async fn cfg3_named_agent_and_invocation_tools_are_independent_of_root_visibilit
     assert_eq!(tool_names(&own), ["builtin:read"]);
     assert!(own.extensions.todo().is_some());
     for name in ["grep", "write", "bash"] {
-        let requested =
-            parse_override(serde_json::json!({"tools":{"builtin": {(name): "direct"}}}));
+        let requested = parse_override(serde_json::json!({"tools":{"native": {(name): "direct"}}}));
         let child = delegate(&resources, "reviewer", Some(&requested)).unwrap();
         assert_eq!(tool_names(&child), [format!("builtin:{name}")]);
     }
@@ -549,7 +542,7 @@ async fn cfg3_child_skill_and_plugin_selection_is_independent_of_root_visibility
         ["review-guidance"]
     );
     let requested = parse_override(
-        serde_json::json!({"skills":["security-review"], "plugins":{"agentStatus":{"enabled":true}}}),
+        serde_json::json!({"skills":["security-review"], "context":{"time":{"enabled":true}}}),
     );
     let child = delegate(&resources, "reviewer", Some(&requested)).unwrap();
     assert_eq!(skill_names(&child), ["security-review"]);
@@ -568,7 +561,7 @@ async fn sub258_unknown_references_keep_their_own_failure_class() {
     let resources = product.runtime().runtime_resources();
 
     assert!(matches!(
-        delegate(&resources, "reviewer", Some(&parse_override(serde_json::json!({"tools": {"builtin": {"definitely_not_a_capability": "direct"}}})))),
+        delegate(&resources, "reviewer", Some(&parse_override(serde_json::json!({"tools": {"native": {"definitely_not_a_capability": "direct"}}})))),
         Err(SubagentResolutionError::InvalidOverride { error }) if error.to_string().contains("definitely_not_a_capability")
     ));
     assert_eq!(
@@ -585,9 +578,9 @@ async fn sub258_unknown_references_keep_their_own_failure_class() {
     );
     // Structural child rules survive at the invocation boundary.
     for spelling in [
-        serde_json::json!({"tools": {"builtin": {"subagent": "direct"}}}),
-        serde_json::json!({"tools": {"builtin": {"send_message": "direct"}}}),
-        serde_json::json!({"tools": {"derived": {"agents": "direct"}}}),
+        serde_json::json!({"tools": {"native": {"subagent": "direct"}}}),
+        serde_json::json!({"tools": {"native": {"send_message": "direct"}}}),
+        serde_json::json!({"tools": {"native": {"goal": "direct"}}}),
     ] {
         assert!(
             matches!(
@@ -619,14 +612,14 @@ async fn sub258_equivalent_dynamic_overrides_have_one_frozen_identity() {
     let resources = product.runtime().runtime_resources();
 
     let requested = parse_override(serde_json::json!({
-        "tools": {"builtin": {"grep": "direct", "read": "direct"}},
+        "tools": {"native": {"grep": "direct", "read": "direct"}},
         "skills": ["review-guidance"],
     }));
     let from_tool = delegate(&resources, "reviewer", Some(&requested))
         .expect("the main model holds both capabilities");
     // A differently spelled but semantically identical request agrees too.
     let respelled = parse_override(serde_json::json!({
-        "tools": {"builtin": {"read": "direct", "grep": "direct"}},
+        "tools": {"native": {"read": "direct", "grep": "direct"}},
         "skills": ["review-guidance", "review-guidance"],
     }));
     assert_eq!(
@@ -703,14 +696,14 @@ async fn sub258_the_effective_profile_digest_follows_its_documented_contract() {
     let distinct = [
         defaults.clone(),
         profile(Some(
-            serde_json::json!({"tools": {"builtin": {"grep": "direct"}}}),
+            serde_json::json!({"tools": {"native": {"grep": "direct"}}}),
         )),
         profile(Some(serde_json::json!({"tools": {}}))),
         profile(Some(serde_json::json!({"skills": ["security-review"]}))),
         profile(Some(serde_json::json!({"skills": []}))),
-        profile(Some(serde_json::json!({"plugins": {}}))),
+        profile(Some(serde_json::json!({"context": {}}))),
         profile(Some(serde_json::json!({
-            "plugins": {"agentStatus": {"enabled": true, "time": {"enabled": false}}}
+            "context": {"time": {"enabled": true, "timezone":"Asia/Tokyo"}}
         }))),
     ];
     let mut unique = distinct.to_vec();
@@ -730,7 +723,7 @@ async fn sub258_the_effective_profile_digest_follows_its_documented_contract() {
         .expect("the role");
     let restated = SubagentInvocationOverride {
         tools: Some(rustx::capabilities::selection::ToolSelectionDocument {
-            builtin: [(
+            native: [(
                 "read".into(),
                 rustx::capabilities::selection::SourceExposure::Direct,
             )]
@@ -738,7 +731,7 @@ async fn sub258_the_effective_profile_digest_follows_its_documented_contract() {
             ..Default::default()
         }),
         skills: Some(vec!["review-guidance".to_owned()]),
-        extensions: Some(NativeAgentExtensionSelection::of(role.extensions())),
+        extensions: Some(role.extensions().context()),
     };
     assert_eq!(
         delegate(&resources, "reviewer", Some(&restated),)
@@ -805,7 +798,7 @@ async fn sub258_extension_composition_is_not_an_ordinary_tool_selection() {
         "reviewer",
         Some(&parse_override(serde_json::json!({
             "tools": {},
-            "plugins": {"agentStatus": {"enabled": true}},
+            "context": {"time": {"enabled": true}},
         }))),
     )
     .expect("the caller's own composition authorizes this");
@@ -833,9 +826,9 @@ async fn sub258_a_child_override_never_mutates_the_parent() {
         &resources,
         "reviewer",
         Some(&parse_override(serde_json::json!({
-            "tools": {"builtin": {"grep": "direct"}},
+            "tools": {"native": {"grep": "direct"}},
             "skills": [],
-            "plugins": {},
+            "context": {},
         }))),
     )
     .expect("resolution");
@@ -878,67 +871,39 @@ async fn ext259_a_role_todo_default_and_its_invocation_override_freeze_exactly()
         &serde_json::json!({
             "reviewer": {
                 "description": "Review one bounded change.",
-                "tools": {"builtin": {"read": "direct"}},
+                "tools": {"native": {"read": "direct", "todo":"direct"}},
                 "skills": ["review-guidance"],
-                // The role declares its own Todo default, and switches Agent
-                // Status off — proving the two dimensions are independent in
-                // role authoring as well.
-                "plugins": {
-                    "todo": {"enabled": true},
-                    "agent_status": {"enabled": false},
-                },
             }
         }),
         &["read"],
     );
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
-    // The invoking Agent composes Todo, which is what entitles it to ask for
-    // Todo at all under the delegation ceiling.
-
-    let role_default = delegate(&resources, "reviewer", None).expect("resolution");
-    assert_eq!(
-        role_default.extensions,
-        NativeAgentExtensions::with_todo(),
-        "the role's authored composition is the frozen child default, exactly"
-    );
-
-    // A present override on another dimension leaves extensions alone.
-    let tools_only = delegate(
-        &resources,
-        "reviewer",
-        Some(&parse_override(serde_json::json!({"tools": {}}))),
-    )
-    .expect("resolution");
-    assert_eq!(
-        tools_only.extensions, role_default.extensions,
-        "a missing extension dimension uses the role definition default"
-    );
-
-    // A present `extensions` dimension replaces it entirely.
+    let role_default = delegate(&resources, "reviewer", None).unwrap();
+    assert!(role_default.extensions.todo().is_some());
     let disabled = delegate(
         &resources,
         "reviewer",
         Some(&parse_override(
-            serde_json::json!({"plugins": {"todo": {"enabled": false}}}),
+            serde_json::json!({"tools":{"native":{"todo":"disabled"}}}),
         )),
     )
-    .expect("narrowing needs no authority");
-    assert!(
-        disabled.extensions.todo().is_none() && disabled.extensions.is_empty(),
-        "a present dimension replaces the role's composition rather than merging into it"
-    );
-    assert_eq!(
-        delegate(
-            &resources,
-            "reviewer",
-            Some(&parse_override(serde_json::json!({"plugins": {}}))),
-        )
-        .expect("resolution")
-        .extensions,
-        NativeAgentExtensions::none(),
-        "an explicitly empty dimension composes nothing at all"
-    );
+    .unwrap();
+    assert!(disabled.extensions.todo().is_none());
+    let cleared = delegate(
+        &resources,
+        "reviewer",
+        Some(&parse_override(serde_json::json!({"tools":{}}))),
+    )
+    .unwrap();
+    assert!(cleared.extensions.todo().is_none());
+    let reset_time = delegate(
+        &resources,
+        "reviewer",
+        Some(&parse_override(serde_json::json!({"context":{}}))),
+    )
+    .unwrap();
+    assert_eq!(reset_time.extensions, role_default.extensions);
 
     // The frozen set is part of the child's execution identity, and survives
     // the serialization contract that actually carries it to a child process.
@@ -955,9 +920,7 @@ async fn ext259_a_role_todo_default_and_its_invocation_override_freeze_exactly()
         &resources,
         "reviewer",
         Some(&parse_override(serde_json::json!({
-            "plugins": serde_json::to_value(NativeAgentExtensionSelection::of(
-                &role_default.extensions
-            ))
+            "context": serde_json::to_value(role_default.extensions.context())
             .expect("the selection serializes"),
         }))),
     )
@@ -982,7 +945,7 @@ async fn ext259_a_role_todo_default_and_its_invocation_override_freeze_exactly()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cfg3_child_todo_override_needs_no_root_plugin_ceiling() {
     let lab = Lab::new();
-    lab.write_config(&serde_json::json!({"reviewer":{"description":"No default Plugins", "tools":{"builtin": {}}}}), &[]);
+    lab.write_config(&serde_json::json!({"reviewer":{"description":"No default Plugins", "tools":{"native": {}}}}), &[]);
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
     assert!(
@@ -992,7 +955,7 @@ async fn cfg3_child_todo_override_needs_no_root_plugin_ceiling() {
             .todo()
             .is_none()
     );
-    let requested = parse_override(serde_json::json!({"plugins":{"todo":{"enabled":true}}}));
+    let requested = parse_override(serde_json::json!({"tools":{"native":{"todo":"direct"}}}));
     assert!(
         delegate(&resources, "reviewer", Some(&requested))
             .unwrap()

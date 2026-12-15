@@ -135,9 +135,9 @@ fn pending_bindings_follow_only_the_admitted_script_grant() {
     let restored: ResolvedSubagentSpec =
         serde_json::from_slice(&serde_json::to_vec(&pending).unwrap()).unwrap();
     assert_eq!(restored, pending);
-    tools.codemode = CodeMode::Off;
+    tools.mode = CodeMode::Direct;
     assert!(freeze(tools.clone()).materialization.is_empty());
-    tools.codemode = CodeMode::On;
+    tools.mode = CodeMode::Hybrid;
     tools.sources.get_mut(&source).unwrap().exposure = SourceExposure::Disabled;
     assert!(freeze(tools).materialization.is_empty());
 }

@@ -43,6 +43,8 @@ pub struct CapabilityInspection {
 pub struct AgentInspection {
     pub identity: AgentIdentity,
     pub source: Option<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub declared_direct: Option<Vec<String>>,
     pub tools: Vec<ToolInspection>,
     /// The runtime-composed Agent control group. It is derived from the
     /// admitted `agents` alone, never from `tool_selection`, and is either
@@ -137,6 +139,7 @@ pub struct ResourceDefinition {
 impl AgentInspection {
     pub(crate) fn from_resolved(profile: &ResolvedAgentProfile, skills: &SkillSnapshot) -> Self {
         Self {
+            declared_direct: None,
             tool_selection: profile.tool_selection.clone(),
             routes: (&profile.routes).into(),
             identity: AgentIdentity::Main,
@@ -156,7 +159,13 @@ impl AgentInspection {
                 .filter(|entry| profile.skills.contains(&entry.name))
                 .cloned()
                 .collect(),
-            agent_controls: Self::controls_for(&profile.agents),
+            agent_controls: Self::controls_for(|name| {
+                profile
+                    .routes
+                    .native
+                    .get(name)
+                    .is_some_and(|route| route.reachable())
+            }),
             agents: profile.agents.iter().cloned().collect(),
             workflows: profile.workflows.iter().cloned().collect(),
             extensions: vec![
@@ -193,10 +202,7 @@ impl AgentInspection {
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>();
         let bash = self.routes.native.get("bash").is_some_and(|route| {
-            matches!(
-                route.direct,
-                RouteStatus::Allowed | RouteStatus::JobsUnavailable
-            ) || route.script == RouteStatus::Allowed
+            route.direct == RouteStatus::Allowed || route.script == RouteStatus::Allowed
         });
         let (controls, jobs) = supervision_routes(
             bash,
@@ -210,16 +216,14 @@ impl AgentInspection {
         for name in crate::tools::native::jobs::NAMES {
             self.routes.native.insert(name.into(), (&jobs).into());
         }
-        self.agent_controls = Self::controls_for(&agents);
+        self.agent_controls = Self::controls_for(|_| controls.reachable());
         self.agents = agents.into_iter().collect();
     }
 
-    fn controls_for(agents: &std::collections::BTreeSet<SubagentName>) -> Vec<ToolInspection> {
-        if agents.is_empty() {
-            return Vec::new();
-        }
+    fn controls_for(allowed: impl Fn(&str) -> bool) -> Vec<ToolInspection> {
         crate::tools::native::AGENT_CONTROL_TOOL_NAMES
             .iter()
+            .filter(|name| allowed(name))
             .map(|name| ToolInspection {
                 id: crate::tools::native::agent_control_tool_id(name),
                 name: (*name).to_owned(),

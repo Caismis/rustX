@@ -303,15 +303,25 @@ impl CapabilitySnapshot {
     /// Effective System Prompt; it is not canonical conversation history.
     #[must_use]
     pub fn skill_catalog(&self) -> Option<String> {
+        self.skill_catalog_for(self.tool_registry().model_definition_refs())
+    }
+
+    pub(crate) fn skill_catalog_for(
+        &self,
+        tools: &[crate::tools::types::ModelToolDefinition],
+    ) -> Option<String> {
         use super::selection::SourceExposure::Direct;
         use crate::skills::SkillReadTool;
         let entries = self.model_skill_entries();
         if entries.is_empty() {
             return None;
         }
-        let reader = match (self.native_route("read"), self.native_route("bash")) {
-            (Direct, _) => SkillReadTool::Read,
-            (_, Direct) => SkillReadTool::Bash,
+        let declared = |name: &str| {
+            self.native_route(name) == Direct && tools.iter().any(|tool| tool.name == name)
+        };
+        let reader = match (declared("read"), declared("bash")) {
+            (true, _) => SkillReadTool::Read,
+            (_, true) => SkillReadTool::Bash,
             _ if self.code_mode_enabled() => SkillReadTool::Discovery,
             _ => return None,
         };
@@ -343,8 +353,12 @@ impl CapabilitySnapshot {
     pub(crate) fn code_mode_directory(
         &self,
     ) -> Option<rustx_types::context::code_mode::CodeModeDirectory> {
-        self.code_mode_enabled()
-            .then(|| crate::tools::code_mode::Directory::model_directory(self))
+        self.code_mode_enabled().then(|| {
+            crate::tools::code_mode::Directory::model_directory(
+                self,
+                self.tool_registry().model_definition_refs(),
+            )
+        })
     }
 
     /// Exact profile-selected Skill metadata, independent of Tool selection.

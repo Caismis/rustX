@@ -15,16 +15,38 @@ pub(super) const REMOVED_CONTEXT_DIAGNOSTIC: &str = "remove the obsolete [contex
 
 pub(super) enum RuntimeLayerParseFailure {
     RemovedContext,
+    ObsoleteTools,
     Invalid(crate::toml_authoring::ParseFailure),
 }
 
 impl RuntimeLayerParseFailure {
     pub(super) fn into_detail(self) -> String {
         match self {
+            Self::ObsoleteTools => OBSOLETE_TOOLS_DIAGNOSTIC.to_owned(),
             Self::RemovedContext => REMOVED_CONTEXT_DIAGNOSTIC.to_owned(),
             Self::Invalid(error) => error.into_detail(),
         }
     }
+}
+
+pub(super) const OBSOLETE_TOOLS_DIAGNOSTIC: &str = "replace agent.tools.codemode with agent.tools.mode (direct, hybrid or code_only). Move agent.tools.builtin and agent.plugins tool choices to agent.tools.native. Remove agent.tools.derived and configure time under agent.context.time";
+
+pub(super) fn has_obsolete_tools(document: &toml_edit::DocumentMut) -> bool {
+    let Some(agent) = document
+        .get("agent")
+        .and_then(toml_edit::Item::as_table_like)
+    else {
+        return false;
+    };
+    agent.contains_key("plugins")
+        || agent
+            .get("tools")
+            .and_then(toml_edit::Item::as_table_like)
+            .is_some_and(|tools| {
+                ["builtin", "derived", "codemode"]
+                    .iter()
+                    .any(|key| tools.contains_key(key))
+            })
 }
 
 /// Recognize any root context value using the TOML syntax tree, including
@@ -36,9 +58,13 @@ pub(super) fn has_removed_context(document: &toml_edit::DocumentMut) -> bool {
 pub(super) fn parse_runtime_layer(bytes: &[u8]) -> Result<RuntimeLayer, RuntimeLayerParseFailure> {
     if let Ok(text) = std::str::from_utf8(bytes)
         && let Ok(document) = text.parse::<toml_edit::DocumentMut>()
-        && has_removed_context(&document)
     {
-        return Err(RuntimeLayerParseFailure::RemovedContext);
+        if has_removed_context(&document) {
+            return Err(RuntimeLayerParseFailure::RemovedContext);
+        }
+        if has_obsolete_tools(&document) {
+            return Err(RuntimeLayerParseFailure::ObsoleteTools);
+        }
     }
     crate::toml_authoring::parse_detailed(bytes).map_err(RuntimeLayerParseFailure::Invalid)
 }
@@ -215,49 +241,25 @@ partial!(AgentProfileLayer {
     description: String, model: ModelLayer,
     tools: ToolsLayer,
     skills: crate::runtime::agent_profile::AgentSkillSelection,
-    plugins: PluginsLayer,
+    context: ContextLayer,
     agents: Vec<crate::runtime::subagent::SubagentName>,
     workflows: Vec<crate::runtime::workflow::WorkflowId>,
     agents_md: super::config::AgentProjectInstructionsDocument
 });
 partial!(ToolsLayer {
-    codemode: crate::capabilities::selection::CodeMode,
-    derived: crate::capabilities::selection::DerivedToolPreferences,
-    builtin: BTreeMap<String, crate::capabilities::selection::SourceExposure>,
+    mode: crate::capabilities::selection::CodeMode,
+    native: BTreeMap<String, crate::capabilities::selection::SourceExposure>,
     sources: BTreeMap<crate::capabilities::ToolSourceId, crate::capabilities::selection::SourcePolicyDocument>
 });
-partial!(PluginsLayer {
-    agent_status: crate::extensions::AgentStatusExtensionDocument,
-    todo: crate::extensions::TodoExtensionDocument,
-    goal: crate::extensions::GoalExtensionDocument,
-    scheduler: crate::extensions::SchedulerExtensionDocument
+partial!(ContextLayer {
+    time: crate::extensions::TimePreference
 });
-impl PluginsLayer {
-    #[must_use]
-    pub fn resolve(self) -> crate::extensions::NativeAgentExtensionsDocument {
-        let mut result = crate::extensions::NativeAgentExtensionsDocument::default();
-        if let Some(value) = self.agent_status {
-            result.agent_status = value;
-        }
-        if let Some(value) = self.todo {
-            result.todo = value;
-        }
-        if let Some(value) = self.goal {
-            result.goal = value;
-        }
-        if let Some(value) = self.scheduler {
-            result.scheduler = value;
-        }
-        result
-    }
-}
 impl ToolsLayer {
     #[must_use]
     pub fn resolve(self) -> crate::capabilities::selection::ToolSelectionDocument {
         crate::capabilities::selection::ToolSelectionDocument {
-            codemode: self.codemode.unwrap_or_default(),
-            derived: self.derived.unwrap_or_default(),
-            builtin: self.builtin.unwrap_or_default(),
+            mode: self.mode.unwrap_or_default(),
+            native: self.native.unwrap_or_default(),
             sources: self.sources.unwrap_or_default(),
         }
     }
@@ -503,11 +505,14 @@ impl AgentProfileLayer {
         }
         if let Some(tools) = layer.tools {
             let target = self.tools.get_or_insert_default();
-            replace_units!(target, tools, "agent.tools.", origin, origins; builtin, codemode);
-            if let Some(derived) = tools.derived {
-                let preferences = target.derived.get_or_insert_default();
-                replace_units!(preferences, derived, "agent.tools.derived.", origin, origins; jobs, agents, mcp_resources);
-            }
+            replace_units!(target, tools, "agent.tools.", origin, origins; mode);
+            named(
+                &mut target.native,
+                tools.native,
+                "agent.tools.native",
+                origin,
+                origins,
+            );
             named(
                 &mut target.sources,
                 tools.sources,
@@ -516,9 +521,9 @@ impl AgentProfileLayer {
                 origins,
             );
         }
-        if let Some(plugins) = layer.plugins {
-            let target = self.plugins.get_or_insert_default();
-            replace_units!(target, plugins, "agent.plugins.", origin, origins; agent_status, todo, goal, scheduler);
+        if let Some(context) = layer.context {
+            let target = self.context.get_or_insert_default();
+            replace_units!(target, context, "agent.context.", origin, origins; time);
         }
     }
 }
@@ -593,11 +598,8 @@ impl RuntimeLayer {
             "agent_id",
             "approval_mode",
             "agent.tools",
-            "agent.tools.builtin",
-            "agent.tools.codemode",
-            "agent.tools.derived.jobs",
-            "agent.tools.derived.agents",
-            "agent.tools.derived.mcp_resources",
+            "agent.tools.native",
+            "agent.tools.mode",
             "agent.skills",
             "agent.model.model",
             "agent.model.profile",
@@ -609,13 +611,7 @@ impl RuntimeLayer {
             "tool_deadline_policy.hard_deadline_ms",
             "tool_deadline_policy.idle_liveness_ms",
             "mcp_startup_policy.wait_timeout_ms",
-            "agent.plugins.agent_status.enabled",
-            "agent.plugins.agent_status.time.enabled",
-            "agent.plugins.agent_status.time.timezone",
-            "agent.plugins.agent_status.background.enabled",
-            "agent.plugins.todo",
-            "agent.plugins.goal",
-            "agent.plugins.scheduler",
+            "agent.context.time",
             "subagents.max_concurrent",
             "agent.agents",
             "agent.workflows",
@@ -741,8 +737,8 @@ impl RuntimeLayer {
             if let Some(tools) = layer.tools {
                 profile.tools = tools.resolve();
             }
-            if let Some(plugins) = layer.plugins {
-                profile.extensions = plugins.resolve();
+            if let Some(time) = layer.context.and_then(|context| context.time) {
+                profile.extensions.time = time;
             }
             // Explicit empty visibility replaces lower visibility; omission
             // was handled by the typed overlay before this final resolution.
@@ -816,9 +812,7 @@ profile = "custom"
 mode = "limit"
 tokens = 512
 
-[agent.plugins]
-[agent.plugins.agent_status]
-[agent.plugins.agent_status.time]
+[agent.context.time]
 timezone = "Asia/Shanghai"
 "#;
     #[test]
@@ -848,9 +842,7 @@ model = "p/m"
 [agent.model.max_output_tokens]
 mode = "catalog_default"
 
-[agent.plugins]
-[agent.plugins.agent_status]
-[agent.plugins.agent_status.time]
+[agent.context.time]
 timezone = "UTC"
 "#,
         );
@@ -858,19 +850,10 @@ timezone = "UTC"
         assert_eq!(reset.initial_model().clone().max_output_tokens, None);
         assert_eq!(reset.tool_deadline_policy.idle_liveness_ms, None);
         assert_eq!(
-            reset
-                .agent
-                .extensions
-                .agent_status
-                .time
-                .effective_timezone(),
+            reset.agent.extensions.time.timezone.unwrap(),
             chrono_tz::UTC
         );
-        for field in [
-            "agent.model",
-            "tool_deadline_policy",
-            "agent.plugins.agent_status",
-        ] {
+        for field in ["agent.model", "tool_deadline_policy", "agent.context.time"] {
             assert!(matches!(origins[field], Origin::Workspace { .. }));
         }
     }

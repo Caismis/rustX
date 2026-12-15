@@ -14,19 +14,17 @@ use crate::model::error::ModelError;
 use crate::runtime::identity::{MessageId, TurnId};
 use crate::runtime::inbound::FreshInboundTurn;
 use crate::runtime::types::RuntimeError;
-use crate::tools::types::ModelToolDefinition;
 
 /// The complete frozen primary request inputs relevant to compaction fit.
 pub(super) struct CompactionInput<'a> {
     pub(super) request: &'a crate::model::ModelRequest,
-
-    pub(super) tools: &'a [ModelToolDefinition],
     pub(super) estimated_input: u64,
 }
 
 impl CompactionInput<'_> {
     fn replacement(&self, context: &crate::context::AcceptedContext) -> crate::model::ModelRequest {
         let mut request = self.request.clone();
+        request.tools.clone_from(&context.tools);
         request.effective_system_prompt =
             crate::context::render_effective_system_prompt(&context.system_sections);
         request
@@ -255,6 +253,7 @@ impl AgentExecution<'_> {
             .assembly
             .system_sections(&self.context_runtime.native_system)
             .map_err(|error| ContextError::new(ContextErrorKind::Internal, error.to_string()))?;
+        context.tools = self.admitted_tools();
         context.code_mode = self
             .context_runtime
             .native_system
@@ -357,10 +356,7 @@ impl AgentExecution<'_> {
 
     /// Start a Session-owned proactive operation without retaining this Attempt
     /// as its cancellation parent or installation capability.
-    pub(super) async fn start_background_compaction(
-        &mut self,
-        input: &CompactionInput<'_>,
-    ) -> Result<bool, Terminal> {
+    pub(super) async fn start_background_compaction(&mut self) -> Result<bool, Terminal> {
         let Some(coordinator) = self.asynchronous.clone() else {
             return Ok(false);
         };
@@ -401,7 +397,7 @@ impl AgentExecution<'_> {
             self.conversation.revision(),
             &self.request.conversation_id,
             self.store.as_ref(),
-            input.tools,
+            &activated_context.tools,
             observed.as_ref(),
             &crate::context::render_effective_system_prompt(&activated_context.system_sections),
             &CompactionConstraints {
@@ -912,7 +908,6 @@ impl AgentExecution<'_> {
             self.run_compaction(
                 must_cover_through,
                 fresh_inbound,
-                input,
                 estimate_correction,
                 operation.as_ref(),
             )
@@ -973,7 +968,6 @@ impl AgentExecution<'_> {
         &mut self,
         must_cover_through: Option<&MessageId>,
         fresh_inbound: Option<&FreshInboundTurn>,
-        input: &CompactionInput<'_>,
         estimate_correction: Option<EstimateCorrection>,
         operation: &dyn crate::context::summarizer::SummaryOperation,
     ) -> Result<CompletedCompaction, ContextError> {
@@ -1012,7 +1006,7 @@ impl AgentExecution<'_> {
             &self.context_runtime,
             &self.request.conversation_id,
             self.store.as_ref(),
-            input.tools,
+            &activated_context.tools,
             observed.as_ref(),
             &crate::context::render_effective_system_prompt(&activated_context.system_sections),
             &CompactionConstraints {
@@ -1060,7 +1054,6 @@ impl AgentExecution<'_> {
                 .run_compaction(
                     must_cover_through,
                     fresh_inbound,
-                    input,
                     estimate_correction,
                     operation,
                 )
@@ -1074,7 +1067,6 @@ impl AgentExecution<'_> {
                 .run_compaction(
                     must_cover_through,
                     fresh_inbound,
-                    input,
                     estimate_correction,
                     operation,
                 )
@@ -1118,7 +1110,7 @@ impl AgentExecution<'_> {
             self.conversation.revision(),
             &self.request.conversation_id,
             store.as_ref(),
-            input.tools,
+            &activated_context.tools,
             observed.as_ref(),
             &crate::context::render_effective_system_prompt(&activated_context.system_sections),
             &constraints,

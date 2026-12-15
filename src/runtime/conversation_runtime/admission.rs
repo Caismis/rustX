@@ -324,7 +324,24 @@ impl RuntimeInner {
                     .config
                     .resources
                     .root_profile()
-                    .is_some_and(|profile| profile.extensions.goal().is_some())
+                    .is_some_and(|profile| {
+                        use crate::capabilities::selection::CodeMode;
+                        profile.extensions.goal().is_some()
+                            && (profile.tool_selection.mode != CodeMode::Direct
+                                || self.store.direct_declarations().is_ok_and(|previous| {
+                                    previous.is_none_or(|boundary| {
+                                        boundary.mode != CodeMode::Direct
+                                            || crate::tools::native::GOAL_TOOL_NAMES.iter().all(
+                                                |name| {
+                                                    boundary
+                                                        .tools
+                                                        .iter()
+                                                        .any(|tool| tool.name == *name)
+                                                },
+                                            )
+                                    })
+                                }))
+                    })
         })
     }
 

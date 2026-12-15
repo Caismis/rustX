@@ -971,6 +971,8 @@ impl LocalConversationCore {
                 extension_tools: tool_runtime.extension_tool_plane(),
                 agent_activation: AgentActivation {
                     profile: runtime_config.agent.clone(),
+                    running_jobs: false,
+                    running_delegates: false,
                     admitted_agents: subagent_catalog.names().into_iter().cloned().collect(),
                     admitted_workflows: workflows.entries().keys().cloned().collect(),
                     delegated_skills: delegated_skill_selections(

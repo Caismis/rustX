@@ -224,7 +224,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   }
   const changeCreationScope = (next: SettingsTarget, draft: AgentDraft) => {
     const { tools, skills: _skills, ...fields } = draft;
-    setNewAgent(tools ? { ...fields, tools: { builtin: tools.builtin, codemode: tools.codemode, derived: tools.derived } } : fields);
+    setNewAgent(tools ? { ...fields, tools: { native: tools.native, mode: tools.mode } } : fields);
     setQuery('');
     setTab(next.kind === 'user' ? 'global' : 'workspace');
     if (next.kind === 'workspace') setWorkspace(next.id);

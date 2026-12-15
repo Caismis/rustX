@@ -139,9 +139,8 @@ it('S2-03 each setting has exactly one primary editor across the six pages', asy
   expect(seen.get('Default model')).toBe('Models');
   expect(seen.get('Global instructions')).toBe('Agent');
   expect(seen.get('Built-in tools')).toBe('Tools & Permissions');
-  expect(seen.get('Todo extension')).toBe('Extensions');
-  expect(seen.get('Scheduler extension')).toBe('Extensions');
-  expect(seen.has('Context')).toBe(false);
+  expect(seen.get('Tool mode')).toBe('Tools & Permissions');
+  expect(seen.get('Context')).toBe('Agent');
 });
 
 // ── S2-04 Agent guidance and Tool permissions follow tasks ──────────────────
@@ -149,9 +148,9 @@ it('S2-03 each setting has exactly one primary editor across the six pages', asy
 it('S2-04 Agent holds guidance; Tools & Permissions holds what the Agent may do', async () => {
   const s = cfg3Client();
   await user(s, 'Agent');
-  expect(forms()).toEqual(['Global instructions', 'Project guidance']);
+  expect(forms()).toEqual(['Global instructions', 'Project guidance', 'Context']);
   await openSettingsPage('Tools & Permissions');
-  expect(forms()).toEqual(['Approval mode', 'Code Mode', 'Built-in tools', 'Derived tools']);
+  expect(forms()).toEqual(['Tool mode', 'Built-in tools', 'Approval mode']);
   // Issue #544 removed per-tool execution-policy authoring; mode is the
   // Tools & Permissions surface, not a nested Advanced disclosure.
   expect(screen.queryByRole('button', { name: 'Advanced Tool policies' })).toBeNull();
@@ -908,9 +907,8 @@ it('S2-08 Python offers inventory and root selection but no definition mutation'
   const s=cfg3Client();s.source.prospective_resources=inventory();await user(s,'Extensions');
   fireEvent.click(screen.getByRole('tab',{name:'Python'}));await openResourceRow('analysis');
   expect(forms()).toEqual([]);
-  const selection=screen.getByRole('region',{name:'Root Agent tool availability'});
-  expect(within(selection).getByRole('combobox', { name: 'Root Agent exposure for python:analysis' })).toBeTruthy();
-  expect(screen.queryAllByRole('button',{name:/^(Edit|Remove|Delete|Save|Author|Override) /}).filter(button=>!selection.contains(button))).toEqual([]);
+  expect(screen.getByRole('button', { name: 'Configure tools' })).toBeTruthy();
+  expect(screen.queryAllByRole('button',{name:/^(Edit|Remove|Delete|Save|Author|Override) /})).toEqual([]);
   expect(writes(s)).toHaveLength(0);
 });
 it('S2-08 Workflows are no longer listed in Settings',async()=>{

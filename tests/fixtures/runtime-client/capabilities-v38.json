@@ -69,9 +69,8 @@
       }
     ],
     "tool_selection": {
-      "codemode": "on",
-      "builtin": { "read": "direct" },
-      "derived": {},
+      "mode": "hybrid",
+      "native": { "read": "direct" },
       "sources": { "optional": { "exposure": "direct", "selection": "all" } }
     },
     "routes": {

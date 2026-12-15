@@ -79,7 +79,7 @@ async fn host_effect_is_unknown_after_process_death_and_is_never_automatically_r
             // admits Host tools without Ask so the fixture reaches the
             // SIGKILL / OutcomeUnknown boundary.
             "approval_mode":"full_access",
-            "agent":{"model":{"model":"emulator/chat-model"},"tools":{"builtin": {}}},
+            "agent":{"model":{"model":"emulator/chat-model"},"tools":{"native": {}}},
             "providers":{"emulator":{"protocol":"openai_chat_completions","base_url":provider.openai_base_url(),"api_key":"$HOST_TEST_KEY"}},
             "models":{"emulator/chat-model":{"provider":"emulator","id":"chat-model","context_window":128_000,"max_output_tokens":1024,"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"compat":{"chat_reasoning_replay":"omit"}}}
         })).unwrap()).unwrap();
@@ -167,7 +167,7 @@ async fn host_stream_without_client_storage(concurrent_candidate: bool) {
         std::fs::write(root.path().join("token"), "trusted-host-test").unwrap();
         std::fs::write(root.path().join("rustx.toml"), toml::to_string_pretty(&json!({
             "approval_mode": "full_access",
-            "agent":{"model":{"model":"emulator/chat-model"},"tools":{"builtin": {}}},
+            "agent":{"model":{"model":"emulator/chat-model"},"tools":{"native": {}}},
             "providers":{"emulator":{"protocol":"openai_chat_completions","base_url":provider.openai_base_url(),"api_key":"$HOST_TEST_KEY"}},
             "models":{"emulator/chat-model":{"provider":"emulator","id":"chat-model","context_window":128_000,"max_output_tokens":1024,"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"compat":{"chat_reasoning_replay":"omit"}}}
         })).unwrap()).unwrap();

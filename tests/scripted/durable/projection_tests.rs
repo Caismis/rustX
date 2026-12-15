@@ -447,6 +447,7 @@ fn commit_input(
 ) -> ProjectionCommitInput {
     let operation_id = CompactionOperationId::new(operation);
     ProjectionCommitInput {
+        direct: crate::durable::DirectDeclarations::default(),
         code_mode: None,
         prefix_proof: None,
         grant: signal
@@ -2723,6 +2724,7 @@ fn summary_generation_dependency_accepts_success_after_resource_capture_and_pres
     );
     let receipt = store
         .commit_projection(ProjectionCommitInput {
+            direct: crate::durable::DirectDeclarations::default(),
             code_mode: None,
             prefix_proof: None,
             grant: CancellationSignal::new()
@@ -3506,6 +3508,7 @@ fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites(
     assert!(
         store
             .commit_projection(ProjectionCommitInput {
+                direct: crate::durable::DirectDeclarations::default(),
                 code_mode: None,
                 prefix_proof: None,
                 grant: CancellationSignal::new()
@@ -3551,6 +3554,7 @@ fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites(
     assert!(
         store
             .commit_projection(ProjectionCommitInput {
+                direct: crate::durable::DirectDeclarations::default(),
                 code_mode: None,
                 prefix_proof: None,
                 grant: CancellationSignal::new()
@@ -3583,6 +3587,7 @@ fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites(
     assert!(
         store
             .commit_projection(ProjectionCommitInput {
+                direct: crate::durable::DirectDeclarations::default(),
                 code_mode: None,
                 prefix_proof: None,
                 grant: CancellationSignal::new()
@@ -3633,6 +3638,7 @@ fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites(
     assert!(
         store
             .commit_projection(ProjectionCommitInput {
+                direct: crate::durable::DirectDeclarations::default(),
                 code_mode: None,
                 prefix_proof: None,
                 grant: CancellationSignal::new()

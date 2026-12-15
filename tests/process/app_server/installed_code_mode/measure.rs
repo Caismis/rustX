@@ -81,10 +81,9 @@ async fn measure(case: &str) -> Value {
         "code_mode"
     };
     let mut tools = json!({
-        "codemode": if case == "only" { "only" } else { "on" },
-        "builtin": {"read":"direct", "write":"direct", "edit":"direct", "grep":"direct",
+        "mode": if case == "only" { "code_only" } else { "hybrid" },
+        "native": {"read":"direct", "write":"direct", "edit":"direct", "grep":"direct",
             "find":"direct", "ls":"direct", "bash":"direct", "ask_user_question":"direct", "present":"direct"},
-        "derived": {"jobs":group, "agents":group, "mcp_resources":group}
     });
     let mut servers = Vec::new();
     let mut peers = Vec::new();
@@ -96,7 +95,7 @@ async fn measure(case: &str) -> Value {
             profiles.join("reader.toml"),
             r#"description = "Workspace reader"
 instructions = "Read the requested file."
-[tools.builtin]
+[tools.native]
 read = "direct"
 "#,
         )
@@ -155,12 +154,12 @@ read = "direct"
         .as_table_mut()
         .unwrap()
         .insert("approval_mode".into(), "full_access".into());
+    tools["native"]["todo"] = json!("direct");
+    if full {
+        tools["native"]["goal"] = json!(group);
+        tools["native"]["scheduler"] = json!(group);
+    }
     config["agent"]["tools"] = toml::Value::try_from(tools).unwrap();
-    config["agent"]["plugins"] = toml::Value::try_from(json!({
-        "todo":{"enabled":true}, "goal":{"enabled":full,"exposure":group},
-        "scheduler":{"enabled":full,"exposure":group}
-    }))
-    .unwrap();
     if full {
         config["agent"]
             .as_table_mut()
@@ -305,7 +304,7 @@ async fn measure_tool_contracts() {
     }});
     let mut directory = Vec::new();
     for (case, count) in [
-        ("direct", 29),
+        ("direct", 18),
         ("deferred", 11),
         ("only", 1),
         ("no_mcp", 11),
@@ -325,6 +324,22 @@ async fn measure_tool_contracts() {
                     .into_iter()
                     .filter(|name| *name != "codemode")
                     .map(str::to_owned),
+            );
+            directory.extend(
+                [
+                    "job_list",
+                    "job_output",
+                    "job_kill",
+                    "subagent",
+                    "list_agents",
+                    "send_message",
+                    "wait_agent",
+                    "interrupt_agent",
+                    "list_mcp_resources",
+                    "list_mcp_resource_templates",
+                    "read_mcp_resource",
+                ]
+                .map(str::to_owned),
             );
             directory.sort();
         }

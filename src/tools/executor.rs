@@ -1340,6 +1340,15 @@ impl ToolRegistry {
             .collect()
     }
 
+    pub(crate) fn undeclared(call: &ToolCall) -> PreflightOutcome {
+        PreflightOutcome::Undeclared {
+            error: format!(
+                "Tool {:?} is not declared, so it was not executed. Call one of the declared tools.",
+                call.name
+            ),
+        }
+    }
+
     /// Preflights one model-issued tool call.
     ///
     /// # Errors
@@ -1367,12 +1376,7 @@ impl ToolRegistry {
     /// [`PreflightOutcome::Rejected`]. Neither reaches an executor.
     pub fn preflight(&self, call: &ToolCall) -> Result<PreflightOutcome, ToolPreflightError> {
         let Some(entry) = self.resolve_entry(call)? else {
-            return Ok(PreflightOutcome::Undeclared {
-                error: format!(
-                    "Tool {:?} is not declared, so it was not executed. Call one of the declared tools.",
-                    call.name
-                ),
-            });
+            return Ok(Self::undeclared(call));
         };
         if let Some(error) = &call.arguments_error {
             return Ok(PreflightOutcome::Rejected {

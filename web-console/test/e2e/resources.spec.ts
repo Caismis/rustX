@@ -664,7 +664,7 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   expect(catalogReads).toEqual([]);
   await capabilityTab.press('Enter');
   await expect(capabilityTab).toHaveAttribute('aria-selected', 'true');
-  await naming.getByRole('checkbox', { name: 'read', exact: true }).check();
+  await selectCossOption(naming.getByRole('combobox', { name: 'Exposure for read', exact: true }), 'direct');
   const draftMcp = naming.getByRole('group', { name: 'MCP tools', exact: true });
   await expect(naming.getByRole('group', { name: 'Workflows', exact: true })).toHaveCount(0);
   expect(catalogReads).toEqual([]);
@@ -713,7 +713,7 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await naming.getByRole('tab', { name: 'Profile', exact: true }).click();
   await expect(naming.getByLabel('Description', { exact: true })).toHaveValue('Reviews code');
   await capabilityTab.click();
-  await expect(naming.getByRole('checkbox', { name: 'read', exact: true })).toBeChecked();
+  await expect(naming.getByRole('combobox', { name: 'Exposure for read', exact: true })).toHaveAttribute('data-value', 'direct');
   await expect(draftMcp.getByRole('region', { name: 'Workspace' })).toHaveCount(0);
   const globalServer = draftMcp.getByRole('region', { name: 'global-server', exact: true });
   await globalServer.getByRole('button', { name: 'Tool selection for global-server' }).click();
@@ -757,7 +757,7 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await expect(agents.getByRole('button', { name: 'auditor', exact: true })).toBeVisible();
   const savedAgent=readFileSync(join(userRoot,'agents/auditor.toml'),'utf8');
   expect(savedAgent).toContain('Check the changes carefully.');
-  expect(savedAgent).toContain('[tools.builtin]');
+  expect(savedAgent).toContain('[tools.native]');
   expect(savedAgent).toContain('read = "direct"');
   expect(savedAgent).toContain('[tools.sources.global-server]');
   expect(savedAgent).toContain('exposure = "code_mode"');

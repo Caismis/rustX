@@ -19,22 +19,9 @@
 //! > A **missing** override dimension uses the definition's value. A
 //! > **present** override dimension replaces that dimension completely.
 //!
-//! There is no additive mode, no removal mode, no wildcard, and no recursive
-//! merge. `"tools": {"builtin": {"bash":"direct"}}` is the child's whole tool
-//! selection, not the role's selection plus Bash; `"plugins": {}` is the
-//! empty composition, not the role's composition with nothing changed.
-//! Replacement applies per dimension and independently: an override naming
-//! only `skills` leaves tools and Plugins exactly as the role authored
-//! them.
-//!
-//! # Why presence, not emptiness, is the signal
-//!
-//! The three dimensions all have a legitimate empty value — no tools, no
-//! Skills, no composed Plugin — so "empty means inherit" would make those
-//! three states unsayable. Each dimension is therefore an explicit `Option`
-//! whose `None` is produced only by an absent key. An explicit `null` is
-//! rejected rather than folded into absence, so one wire spelling never
-//! carries two meanings.
+//! `tools` replaces the complete selection, including Todo. An empty
+//! `context` resets time and leaves the tool grants untouched. Explicit
+//! null values are invalid for all three dimensions.
 //!
 //! # This type carries no authority
 //!
@@ -46,7 +33,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::capabilities::selection::{SourceToolSelection, ToolSelectionDocument};
-use crate::extensions::{NativeAgentExtensionSelection, NativeAgentExtensions};
+use crate::extensions::{AgentContextDocument, NativeAgentExtensions};
 
 use super::catalog::NamedAgentDefinition;
 
@@ -92,17 +79,16 @@ pub struct SubagentInvocationOverride {
     // Absent or a complete value; never `null`. See the module contract.
     #[schemars(with = "Vec<String>")]
     pub skills: Option<Vec<String>>,
-    /// The complete replacement Plugin composition, when this
-    /// dimension is overridden. Absent uses the definition's composition.
+    /// Time preferences replace the named Profile's context as a unit.
     #[serde(
         default,
         deserialize_with = "crate::extensions::present_and_not_null",
         skip_serializing_if = "Option::is_none"
     )]
     // Absent or a complete value; never `null`. See the module contract.
-    #[serde(rename = "plugins")]
-    #[schemars(with = "NativeAgentExtensionSelection")]
-    pub extensions: Option<NativeAgentExtensionSelection>,
+    #[serde(rename = "context")]
+    #[schemars(with = "AgentContextDocument")]
+    pub extensions: Option<AgentContextDocument>,
 }
 
 impl SubagentInvocationOverride {
@@ -152,20 +138,16 @@ impl SubagentInvocationOverride {
         }
     }
 
-    /// The effective frozen Plugin composition of this
-    /// invocation.
-    ///
-    /// A present dimension is resolved through
-    /// [`NativeAgentExtensionSelection::resolve`], whose absent members
-    /// compose nothing. The authored role/launch defaults deliberately do not
-    /// participate: `"plugins": {}` is the empty composition, never the
-    /// default-off Plugin configuration.
     #[must_use]
     pub fn effective_plugins(&self, definition: &NamedAgentDefinition) -> NativeAgentExtensions {
-        match &self.extensions {
-            None => definition.extensions().clone(),
-            Some(selection) => selection.resolve(),
+        if self.extensions.is_none() && self.tools.is_none() {
+            return definition.extensions().clone();
         }
+        let context = self
+            .extensions
+            .clone()
+            .unwrap_or_else(|| definition.extensions().context());
+        NativeAgentExtensions::resolve(&self.effective_tools(definition), &context)
     }
 
     /// Rejects a structurally invalid override before any authority or
@@ -185,7 +167,7 @@ impl SubagentInvocationOverride {
     /// from it without parsing prose.
     pub fn validate_spelling(&self) -> Result<(), SubagentOverrideError> {
         if let Some(selection) = &self.tools {
-            let count = selection.builtin.len()
+            let count = selection.native.len()
                 + selection
                     .sources
                     .values()
@@ -197,7 +179,7 @@ impl SubagentInvocationOverride {
             if count > MAX_OVERRIDE_TOOLS {
                 return Err(SubagentOverrideError::TooManyTools { count });
             }
-            for name in selection.builtin.keys() {
+            for name in selection.native.keys() {
                 if crate::tools::native::is_agent_control(name) {
                     return Err(SubagentOverrideError::RecursiveSelector {
                         selector: format!("builtin:{name}"),
@@ -207,15 +189,6 @@ impl SubagentInvocationOverride {
             selection
                 .validate_child()
                 .map_err(|detail| SubagentOverrideError::InvalidTools { detail })?;
-        }
-        if self
-            .extensions
-            .as_ref()
-            .is_some_and(|plugins| plugins.goal.is_some() || plugins.scheduler.is_some())
-        {
-            return Err(SubagentOverrideError::InvalidTools {
-                detail: "Goal and Scheduler require the Root Agent".into(),
-            });
         }
         if let Some(skills) = &self.skills {
             if skills.len() > MAX_OVERRIDE_SKILLS {
@@ -331,17 +304,19 @@ mod tests {
     }
 
     fn role() -> crate::runtime::subagent::NamedAgentDefinition {
-        definition(
-            ToolSelectionDocument {
-                builtin: [("read".into(), SourceExposure::Direct)].into(),
-                ..Default::default()
-            },
-            vec!["code-review".to_owned()],
-            crate::extensions::NativeAgentExtensions::with_agent_status(
-                crate::context::AgentStatusConfig::default(),
-            )
-            .and_todo(),
-        )
+        let tools = ToolSelectionDocument {
+            native: [
+                ("read".into(), SourceExposure::Direct),
+                ("todo".into(), SourceExposure::Direct),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let extensions = NativeAgentExtensions::resolve(
+            &tools,
+            &crate::extensions::AgentContextDocument::default(),
+        );
+        definition(tools, vec!["code-review".to_owned()], extensions)
     }
 
     #[test]
@@ -355,7 +330,7 @@ mod tests {
             std::path::PathBuf::from("/w/reviewer.toml"),
         )
         .unwrap();
-        let replacement = parse(serde_json::json!({"tools":{"builtin":{}}})).unwrap();
+        let replacement = parse(serde_json::json!({"tools":{"native":{}}})).unwrap();
         assert_eq!(
             replacement.effective_profile(&role).skills,
             crate::runtime::agent_profile::AgentSkillSelection::All
@@ -395,9 +370,9 @@ mod tests {
         assert_eq!(empty_object, absent, "an empty object overrides nothing");
 
         let tools_only =
-            parse(serde_json::json!({"tools": {"builtin": {"grep": "direct"}}})).expect("parses");
+            parse(serde_json::json!({"tools": {"native": {"grep": "direct"}}})).expect("parses");
         assert_eq!(
-            tools_only.effective_tools(&role).builtin,
+            tools_only.effective_tools(&role).native,
             [("grep".into(), SourceExposure::Direct)].into(),
             "a present tools dimension replaces rather than unions"
         );
@@ -406,30 +381,18 @@ mod tests {
             role.skills(),
             "the missing dimensions still resolve from the definition"
         );
-        assert_eq!(&tools_only.effective_plugins(&role), role.extensions());
+        assert!(tools_only.effective_plugins(&role).todo().is_none());
     }
 
-    /// Explicit empty replacement clears the role's explicitly enabled Plugins.
     #[test]
-    fn sub258_an_empty_extension_override_composes_nothing() {
+    fn empty_context_resets_time_and_preserves_tool_grants() {
         let role = role();
-        assert!(
-            role.extensions().agent_status().is_some(),
-            "the role default really does compose Agent Status"
-        );
-        let cleared = parse(serde_json::json!({"plugins": {}})).expect("parses");
+        let cleared = parse(serde_json::json!({"context": {}})).unwrap();
+        let effective = cleared.effective_plugins(&role);
+        assert!(!effective.agent_status().unwrap().time.enabled);
         assert_eq!(
-            cleared.effective_plugins(&role),
-            NativeAgentExtensions::none(),
-            "an explicit empty extension selection composes no extension at all"
-        );
-        assert_eq!(
-            crate::extensions::NativeAgentExtensions::with_agent_status(
-                crate::context::AgentStatusConfig::default()
-            )
-            .and_todo(),
-            *role.extensions(),
-            "the authored document default is unchanged by the override vocabulary"
+            effective.todo().is_some(),
+            role.profile().tools.native.contains_key("todo")
         );
     }
 
@@ -454,7 +417,7 @@ mod tests {
         for value in [
             serde_json::json!({"tools": null}),
             serde_json::json!({"skills": null}),
-            serde_json::json!({"plugins": null}),
+            serde_json::json!({"context": null}),
             serde_json::json!({"plugins": {"agentStatus": null}}),
         ] {
             assert!(parse(value.clone()).is_err(), "accepted {value}");
@@ -468,8 +431,8 @@ mod tests {
             serde_json::json!({"instructions": "do it differently"}),
             serde_json::json!({"timeoutMs": 1000}),
             serde_json::json!({"worktree": {"enabled": true}}),
-            serde_json::json!({"addTools": {"builtin": ["bash"]}}),
-            serde_json::json!({"tools": {"builtin": ["read"], "future": []}}),
+            serde_json::json!({"addTools": {"native": ["bash"]}}),
+            serde_json::json!({"tools": {"native": ["read"], "future": []}}),
             serde_json::json!({"plugins": {"futureGoal": {"enabled": true}}}),
             serde_json::json!({"plugins": {"todo": {"future": true}}}),
             serde_json::json!({"plugins": {"todo": null}}),
@@ -483,14 +446,14 @@ mod tests {
 
     #[test]
     fn sub258_structural_child_rules_survive_at_the_invocation_boundary() {
-        let delivery = parse(serde_json::json!({"tools": {"builtin": {"present":"direct"}}}))
+        let delivery = parse(serde_json::json!({"tools": {"native": {"present":"direct"}}}))
             .unwrap()
             .validate_spelling();
         assert!(delivery.is_ok(), "child deliveries have native ownership");
         // Issue #462 A15: no override can individually author any of the
         // Root-only Agent controls; they are never child capabilities.
         for control in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
-            let recursive = parse(serde_json::json!({"tools": {"builtin": {(control):"direct"}}}))
+            let recursive = parse(serde_json::json!({"tools": {"native": {(control):"direct"}}}))
                 .expect("parses")
                 .validate_spelling();
             assert!(
@@ -502,9 +465,9 @@ mod tests {
             );
         }
         for request in [
-            serde_json::json!({"plugins":{"goal":{"enabled":false}}}),
-            serde_json::json!({"plugins":{"scheduler":{"exposure":"direct"}}}),
-            serde_json::json!({"tools":{"derived":{"agents":"direct"}}}),
+            serde_json::json!({"tools":{"native":{"goal":"disabled"}}}),
+            serde_json::json!({"tools":{"native":{"scheduler":"direct"}}}),
+            serde_json::json!({"tools":{"native":{"agents":"direct"}}}),
         ] {
             assert!(parse(request).unwrap().validate_spelling().is_err());
         }
@@ -512,7 +475,7 @@ mod tests {
             .expect("parses")
             .validate_spelling();
         assert_eq!(empty_skill, Err(SubagentOverrideError::EmptySkillSelector));
-        let blank_selector = parse(serde_json::json!({"tools": {"builtin": {"":"direct"}}}))
+        let blank_selector = parse(serde_json::json!({"tools": {"native": {"":"direct"}}}))
             .expect("parses")
             .validate_spelling();
         assert!(matches!(
@@ -528,12 +491,12 @@ mod tests {
     fn sub258_override_selections_are_canonically_normalized() {
         let role = role();
         let shuffled = parse(serde_json::json!({
-            "tools": {"builtin": {"read":"direct", "grep":"code_mode"}},
+            "tools": {"native": {"read":"direct", "grep":"code_mode"}},
             "skills": ["b", "a", "b"]
         }))
         .expect("parses");
         assert_eq!(
-            shuffled.effective_tools(&role).builtin,
+            shuffled.effective_tools(&role).native,
             [
                 ("grep".into(), SourceExposure::CodeMode),
                 ("read".into(), SourceExposure::Direct)
@@ -552,14 +515,9 @@ mod tests {
     fn sub258_an_override_restating_the_defaults_is_equivalent_to_none() {
         let role = role();
         let restated = SubagentInvocationOverride {
-            tools: Some(crate::capabilities::selection::ToolSelectionDocument {
-                builtin: [("read".to_owned(), SourceExposure::Direct)].into(),
-                ..Default::default()
-            }),
+            tools: Some(role.profile().tools.clone()),
             skills: Some(vec!["code-review".to_owned()]),
-            extensions: Some(crate::extensions::NativeAgentExtensionSelection::of(
-                role.extensions(),
-            )),
+            extensions: Some(role.extensions().context()),
         };
         assert!(!restated.is_empty());
         assert_eq!(restated.effective_tools(&role), role.profile().tools);

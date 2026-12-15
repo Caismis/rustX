@@ -1,5 +1,17 @@
 {
   "$defs": {
+    "AgentContextDocument": {
+      "additionalProperties": false,
+      "properties": {
+        "time": {
+          "$ref": "#/$defs/TimePreference",
+          "default": {
+            "enabled": false
+          }
+        }
+      },
+      "type": "object"
+    },
     "AgentProjectInstructionsDocument": {
       "additionalProperties": false,
       "description": "Whether to include the automatically discovered AGENTS.md guidance chain.",
@@ -149,113 +161,14 @@
         }
       ]
     },
-    "ChildAgentStatus": {
-      "additionalProperties": false,
-      "properties": {
-        "background": {
-          "$ref": "#/$defs/ChildBackgroundStatus",
-          "default": {
-            "enabled": true
-          }
-        },
-        "enabled": {
-          "default": false,
-          "type": "boolean"
-        },
-        "time": {
-          "$ref": "#/$defs/ChildTimeStatus",
-          "default": {
-            "enabled": true
-          }
-        }
-      },
-      "type": "object"
-    },
-    "ChildBackgroundStatus": {
-      "additionalProperties": false,
-      "properties": {
-        "enabled": {
-          "default": true,
-          "type": "boolean"
-        }
-      },
-      "type": "object"
-    },
-    "ChildPlugins": {
-      "additionalProperties": false,
-      "description": "A child may replace exactly these native extensions.",
-      "properties": {
-        "agent_status": {
-          "$ref": "#/$defs/ChildAgentStatus",
-          "default": {
-            "background": {
-              "enabled": true
-            },
-            "enabled": false,
-            "time": {
-              "enabled": true
-            }
-          }
-        },
-        "todo": {
-          "$ref": "#/$defs/ToolExtensionDocument",
-          "default": {
-            "enabled": false
-          }
-        }
-      },
-      "type": "object"
-    },
-    "ChildTimeStatus": {
-      "additionalProperties": false,
-      "properties": {
-        "enabled": {
-          "default": true,
-          "type": "boolean"
-        },
-        "timezone": {
-          "type": [
-            "string"
-          ]
-        }
-      },
-      "type": "object"
-    },
     "CodeMode": {
       "description": "Global projection is applied after composing the principal's dependencies.",
       "enum": [
-        "off",
-        "on",
-        "only"
+        "direct",
+        "hybrid",
+        "code_only"
       ],
       "type": "string"
-    },
-    "DerivedToolPreferences": {
-      "additionalProperties": false,
-      "properties": {
-        "agents": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExposure"
-            }
-          ]
-        },
-        "jobs": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExposure"
-            }
-          ]
-        },
-        "mcp_resources": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExposure"
-            }
-          ]
-        }
-      },
-      "type": "object"
     },
     "ModelLayer": {
       "additionalProperties": false,
@@ -444,27 +357,16 @@
       ],
       "description": "Source-wide authority or a nonempty set of original tool names."
     },
-    "ToolExposure": {
-      "description": "A preference cannot enable or disable its owning group.",
-      "enum": [
-        "direct",
-        "code_mode"
-      ],
-      "type": "string"
-    },
-    "ToolExtensionDocument": {
+    "TimePreference": {
       "additionalProperties": false,
-      "description": "A native tool extension owns a whole group. Exposure alone never composes it.",
       "properties": {
         "enabled": {
           "default": false,
           "type": "boolean"
         },
-        "exposure": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExposure"
-            }
+        "timezone": {
+          "type": [
+            "string"
           ]
         }
       },
@@ -474,20 +376,16 @@
       "additionalProperties": false,
       "description": "Complete tool selection shared by Root, Named and Workflow Agents.",
       "properties": {
-        "builtin": {
+        "mode": {
+          "$ref": "#/$defs/CodeMode",
+          "default": "hybrid"
+        },
+        "native": {
           "additionalProperties": {
             "$ref": "#/$defs/SourceExposure"
           },
           "default": {},
           "type": "object"
-        },
-        "codemode": {
-          "$ref": "#/$defs/CodeMode",
-          "default": "on"
-        },
-        "derived": {
-          "$ref": "#/$defs/DerivedToolPreferences",
-          "default": {}
         },
         "sources": {
           "additionalProperties": {
@@ -510,6 +408,14 @@
         "inherit": true
       },
       "description": "The project-instruction policy of this agent."
+    },
+    "context": {
+      "$ref": "#/$defs/AgentContextDocument",
+      "default": {
+        "time": {
+          "enabled": false
+        }
+      }
     },
     "description": {
       "description": "The bounded model-facing routing description. Empty defaults stay omitted\nin native source projections and complete-resource serialization.",
@@ -542,23 +448,6 @@
       ],
       "description": "Source-default three-mode permission object (Issue #544)."
     },
-    "plugins": {
-      "$ref": "#/$defs/ChildPlugins",
-      "default": {
-        "agent_status": {
-          "background": {
-            "enabled": true
-          },
-          "enabled": false,
-          "time": {
-            "enabled": true
-          }
-        },
-        "todo": {
-          "enabled": false
-        }
-      }
-    },
     "skills": {
       "anyOf": [
         {
@@ -578,9 +467,8 @@
     "tools": {
       "$ref": "#/$defs/ToolSelectionDocument",
       "default": {
-        "builtin": {},
-        "codemode": "on",
-        "derived": {},
+        "mode": "hybrid",
+        "native": {},
         "sources": {}
       },
       "description": "The exact source-qualified capability selection."

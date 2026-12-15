@@ -25,7 +25,7 @@ import { extensionEntries } from '../shared/inventory';
 import type { McpCatalog } from '../../tool-catalog';
 import { subagentsCss } from './subagentsCss';
 import { InstanceTools } from '../../settings/tools/InstanceTools';
-import { ChildExtensionFields } from '../../settings/tools/ChildToolFields';
+import { ContextFields } from '../../settings/tools/ChildToolFields';
 import { AgentToolFields } from './AgentToolFields';
 import { AgentSkillFields } from './AgentSkillFields';
 import { AgentIcon } from './AgentIcon';
@@ -321,8 +321,8 @@ export function AgentEditor({
                     <Input type="number" min="1" value={value.timeout_ms ?? ''} onChange={event => update({ timeout_ms: event.target.value || null })} />
                   </label>
                   <fieldset className={subagentsCss.featureGroup}>
-                    <legend className={subagentsCss.featureLegend}>{tx('settings:extension-detail.extensions-default-off')}</legend>
-                    <ChildExtensionFields value={value.plugins ?? {}} change={plugins => update({ plugins })} />
+                    <legend className={subagentsCss.featureLegend}>{tx('settings:tools-page.context')}</legend>
+                    <ContextFields value={value.context ?? {}} change={context => update({ context })} />
                   </fieldset>
                 </fieldset>}
               </TabsPanel>

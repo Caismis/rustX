@@ -136,25 +136,8 @@ max_output_tokens = 2048
 [agent.tools.sources.image_fixture]
 exposure = "direct"
 selection = ["render_image"]
-` : scenario === 'web_scripted_tools' ? `
-[agent.plugins.todo]
-enabled = true
-` : scenario === 'web_goal_schedule_cas' ? `
-[agent.plugins.goal]
-enabled = true
-exposure = "direct"
-[agent.plugins.scheduler]
-enabled = true
-exposure = "direct"
 ` : ['web_composer_context', 'web_harness_convergence'].includes(scenario) ? `
-[agent.plugins.todo]
-enabled = true
-[agent.plugins.goal]
-enabled = true
-exposure = "direct"
-[agent.plugins.agent_status]
-enabled = true
-[agent.plugins.agent_status.time]
+[agent.context.time]
 enabled = true
 timezone = "UTC"
 ` : '';
@@ -167,10 +150,13 @@ timezone = "UTC"
     // The reading fixture builds real text-only history, with no Tool calls.
     // Omit its unused Tool setup; retain all 300 durable Attempts and gates.
     const streamIdleTimeoutMs = scenario === 'web_timeout_retry' ? 5_000 : 600_000;
-    const mode = scenario === 'web_scripted_tools' ? 'only' : scenario === 'web_reading_surface' ? 'off' : 'on';
+    const mode = scenario === 'web_scripted_tools' ? 'code_only' : scenario === 'web_reading_surface' ? 'direct' : 'hybrid';
+    const extensions = scenario === 'web_scripted_tools' ? ', todo = "direct"'
+      : scenario === 'web_goal_schedule_cas' ? ', goal = "direct", scheduler = "direct"'
+      : ['web_composer_context', 'web_harness_convergence'].includes(scenario) ? ', todo = "direct", goal = "direct"' : '';
     const builtins = scenario === 'web_reading_surface' ? '{}'
-      : '{ read = "direct", write = "direct", edit = "direct", find = "direct", ls = "direct", grep = "direct", bash = "direct", present = "direct", ask_user_question = "direct" }';
-    const writeSettings = (model = primaryModel, modelFields = '') => writeFileSync(settings, `approval_mode = "${rootApprovalMode}"\n` + catalog + `[model_timeout_policy]\nresponse_start_timeout_ms = 600000\nstream_idle_timeout_ms = ${streamIdleTimeoutMs}\n[agent.tools]\ncodemode = "${mode}"\nbuiltin = ${builtins}\n[agent.model]\nmodel = "fixture/${model}"\n${modelFields}` + toolSources);
+      : `{ read = "direct", write = "direct", edit = "direct", find = "direct", ls = "direct", grep = "direct", bash = "direct", present = "direct", ask_user_question = "direct"${extensions} }`;
+    const writeSettings = (model = primaryModel, modelFields = '') => writeFileSync(settings, `approval_mode = "${rootApprovalMode}"\n` + catalog + `[model_timeout_policy]\nresponse_start_timeout_ms = 600000\nstream_idle_timeout_ms = ${streamIdleTimeoutMs}\n[agent.tools]\nmode = "${mode}"\nnative = ${builtins}\n[agent.model]\nmodel = "fixture/${model}"\n${modelFields}` + toolSources);
     writeSettings(primaryModel, chunked ? compactionModelFields : '');
     if (options.serverPluginImports) {
       writeFileSync(settings, readFileSync(settings, 'utf8') + `\n[app_server]\nenvironment_roots = ${JSON.stringify([workspaceB])}\n`);
@@ -178,15 +164,15 @@ timezone = "UTC"
     // Automatically repairable sources (#464): the App Server repairs the User
     // document at startup and Workspace A before its first Session resolves.
     if (scenario === 'web_config_repair') {
-      writeFileSync(settings, 'schema_version = 8\nlegacy_root = true\n' + readFileSync(settings, 'utf8') + '\n[agent.plugins.todo]\nenabled = true\nunknown_permission = true\n');
+      writeFileSync(settings, 'schema_version = 8\nlegacy_root = true\n' + readFileSync(settings, 'utf8') + '\n[agent.context.time]\nenabled = true\nunknown_permission = true\n');
       writeFileSync(join(workspaceA, 'rustx.toml'), '# Workspace A\n[agent]\nfuture_trust = true\n');
     }
     if (['web_agent_continuation', 'web_child_capabilities'].includes(scenario)) {
       mkdirSync(join(workspaceA, '.agents/agents'), { recursive: true });
-      writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Continuable reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_child_capabilities' ? '[tools]\nbuiltin = { read = "direct", write = "direct", present = "direct" }\n[tools.sources.image_fixture]\nexposure = "direct"\nselection = ["render_image"]\n' : ''));
+      writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Continuable reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_child_capabilities' ? '[tools]\nnative = { read = "direct", write = "direct", present = "direct" }\n[tools.sources.image_fixture]\nexposure = "direct"\nselection = ["render_image"]\n' : ''));
       // Lifecycle/UI fixtures are not permission tests: Full Access lets the
       // elevated tool calls proceed without hanging on an unanswered Ask.
-      writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent]\nagents = ["reviewer"]\n[agent.tools.derived]\nagents = "direct"\n');
+      writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent]\nagents = ["reviewer"]\n');
     }
     if (scenario === 'web_large_write') {
       writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n');
@@ -195,7 +181,7 @@ timezone = "UTC"
       mkdirSync(join(workspaceA, '.agents/agents'), { recursive: true });
       mkdirSync(join(workspaceA, '.agents/workflows'), { recursive: true });
       mkdirSync(join(workspaceA, '.agents/skills/acceptance'), { recursive: true });
-      writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Workflow-only reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_workflow_observation' ? '[tools]\nbuiltin = { read = "direct" }\n' : ''));
+      writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Workflow-only reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_workflow_observation' ? '[tools]\nnative = { read = "direct" }\n' : ''));
       writeFileSync(join(workspaceA, '.agents/workflows/review_pr.yaml'), readFileSync(resolve(root, scenario === 'web_workflow_review' ? 'web-console/test/e2e/workflow_review.yaml' : 'web-console/test/e2e/review_pr.yaml')));
       writeFileSync(join(workspaceA, '.agents/skills/acceptance/SKILL.md'), '---\nname: acceptance\ndescription: Inspect the native acceptance fixture.\n---\nUse native authority.\n');
       writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent]\nworkflows = ["review_pr"]\n');

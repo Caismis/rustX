@@ -87,7 +87,7 @@ impl GoalContextContributor {
 impl crate::context::ContextContributor for GoalContextContributor {
     fn contribute<'a>(
         &'a self,
-        _input: &'a crate::context::ContributorInputSnapshot,
+        input: &'a crate::context::ContributorInputSnapshot,
     ) -> futures_util::future::BoxFuture<
         'a,
         Result<Vec<crate::context::ContextProposal>, crate::context::ContextAssemblyError>,
@@ -95,6 +95,13 @@ impl crate::context::ContextContributor for GoalContextContributor {
         Box::pin(async move {
             use crate::context::{ContextAssemblyError, ContextProposal, UserMessageProposal};
             use crate::message::{ContextKind, UserContentBlock};
+            if input
+                .pending_direct
+                .iter()
+                .any(|name| crate::tools::native::GOAL_TOOL_NAMES.contains(&name.as_str()))
+            {
+                return Ok(Vec::new());
+            }
             let goal = self
                 .reader
                 .capture()
@@ -896,7 +903,7 @@ mod tests {
                 AgentActivation {
                     profile: crate::local_runtime::config::AgentProfileDocument {
                         tools: crate::capabilities::selection::ToolSelectionDocument {
-                            builtin: [(
+                            native: [(
                                 name.into(),
                                 crate::capabilities::selection::SourceExposure::Direct,
                             )]
@@ -910,7 +917,7 @@ mod tests {
                 AgentActivation {
                     profile: {
                         let mut profile = AgentActivation::default().profile;
-                        profile.tools.builtin = [(
+                        profile.tools.native = [(
                             name.into(),
                             crate::capabilities::selection::SourceExposure::Direct,
                         )]
@@ -920,12 +927,7 @@ mod tests {
                     ..AgentActivation::default()
                 },
             ] {
-                assert!(
-                    policy
-                        .validate()
-                        .unwrap_err()
-                        .contains("plugins.goal.enabled")
-                );
+                assert!(policy.validate().unwrap_err().contains("tools.native.goal"));
             }
         }
     }
@@ -1187,30 +1189,17 @@ mod tests {
     #[test]
     fn goal84_closed_vocabulary_is_opt_in_and_children_are_refused() {
         use crate::extensions::*;
-        assert!(
-            NativeAgentExtensionsDocument::default()
-                .resolve()
-                .goal()
-                .is_none()
+        assert!(NativeAgentExtensions::none().goal().is_none());
+        let tools =
+            serde_json::from_value(serde_json::json!({"native":{"goal":"direct"}})).unwrap();
+        let frozen = NativeAgentExtensions::resolve(
+            &tools,
+            &crate::extensions::AgentContextDocument::default(),
         );
-        let document: NativeAgentExtensionsDocument =
-            serde_json::from_value(serde_json::json!({"goal": {"enabled": true}})).unwrap();
-        let frozen = document.resolve();
-        assert!(frozen.goal().is_some());
         assert_eq!(unsupported_child_scope(&frozen).unwrap().extension, "goal");
-        let selected = NativeAgentExtensionSelection::of(&frozen);
-        assert_eq!(selected.resolve(), frozen);
         assert_ne!(
             frozen.effective_digest_framing(),
-            NativeAgentExtensionsDocument::default()
-                .resolve()
-                .effective_digest_framing()
-        );
-        assert_eq!(
-            unsupported_child_scope(&selected.resolve())
-                .unwrap()
-                .extension,
-            "goal"
+            NativeAgentExtensions::none().effective_digest_framing()
         );
     }
 

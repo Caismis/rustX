@@ -708,7 +708,7 @@ mod tests {
                 skills: crate::runtime::agent_profile::AgentSkillSelection::Exact(skills),
                 inherit_project_instructions: true,
                 permissions: None,
-                extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
+                extensions: crate::extensions::NativeAgentExtensions::none(),
                 workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/.agents/agents/explore.toml"),
@@ -732,7 +732,7 @@ mod tests {
                 skills,
                 inherit_project_instructions: true,
                 permissions: None,
-                extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
+                extensions: crate::extensions::NativeAgentExtensions::none(),
                 workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/.agents/agents/reviewer.toml"),
@@ -801,29 +801,29 @@ mod tests {
     fn selector_order_and_skill_repetition_do_not_change_the_digest() {
         let ordered = definition(
             "explore",
-            tools("builtin = {find = 'direct', read = 'direct'}\nsources.github = {exposure = 'direct', selection = ['get_diff', 'get_issue']}"),
+            tools("native = {find = 'direct', read = 'direct'}\nsources.github = {exposure = 'direct', selection = ['get_diff', 'get_issue']}"),
             vec!["b-skill".into(), "a-skill".into(), "a-skill".into()],
         ).unwrap();
         let shuffled = definition(
             "explore",
-            tools("sources.github = {selection = ['get_issue', 'get_diff'], exposure = 'direct'}\nbuiltin = {read = 'direct', find = 'direct'}"),
+            tools("sources.github = {selection = ['get_issue', 'get_diff'], exposure = 'direct'}\nnative = {read = 'direct', find = 'direct'}"),
             vec!["a-skill".into(), "b-skill".into()],
         ).unwrap();
         assert_eq!(ordered.digest(), shuffled.digest());
-        assert_eq!(ordered.tools().builtin["find"], SourceExposure::Direct);
+        assert_eq!(ordered.tools().native["find"], SourceExposure::Direct);
     }
 
     #[test]
     fn semantically_different_definitions_have_different_digests() {
-        let read = tools("builtin.read = 'direct'");
+        let read = tools("native.read = 'direct'");
         let mut digests = std::collections::BTreeSet::new();
         for selection in [
             read.clone(),
-            tools("builtin = {read = 'direct', grep = 'direct'}"),
-            tools("builtin.read = 'code_mode'"),
-            tools("builtin.read = 'direct'\ncodemode = 'only'"),
-            tools("builtin.read = 'direct'\nderived.jobs = 'direct'"),
-            tools("builtin.read = 'direct'\nderived.mcp_resources = 'code_mode'"),
+            tools("native = {read = 'direct', grep = 'direct'}"),
+            tools("native.read = 'code_mode'"),
+            tools("native.read = 'direct'\nmode = 'code_only'"),
+            tools("native.read = 'direct'\nnative.todo = 'direct'"),
+            tools("native.read = 'direct'\nnative.todo = 'code_mode'"),
             tools("sources.github = {exposure = 'direct', selection = ['read']}"),
             tools(
                 "sources.github = {exposure = 'direct', selection = ['read'], tool_exposure = {read = 'direct'}}",
@@ -849,9 +849,9 @@ mod tests {
         for document in [
             "",
             "[permissions]\nplan = 'default'\nautomatic = 'ask'\nfull_access = 'deny'",
-            "[plugins.todo]\nenabled = true",
-            "[plugins.todo]\nenabled = true\nexposure = 'direct'",
-            "[plugins.todo]\nenabled = true\nexposure = 'code_mode'",
+            "[tools.native]\ntodo = 'disabled'",
+            "[tools.native]\ntodo = 'direct'",
+            "[tools.native]\ntodo = 'code_mode'",
         ] {
             let profile = crate::local_runtime::agent_resources::parse(document)
                 .unwrap()
@@ -871,7 +871,10 @@ mod tests {
     fn typed_definitions_reject_root_only_capabilities() {
         let agent = definition("reviewer", ToolSelectionDocument::default(), vec![]).unwrap();
         let mut recursive = agent.profile().clone();
-        recursive.tools.derived.agents = Some(crate::capabilities::selection::ToolExposure::Direct);
+        recursive.tools.native.insert(
+            "subagent".into(),
+            crate::capabilities::selection::SourceExposure::Direct,
+        );
         let mut workflow = agent.profile().clone();
         workflow
             .workflows
@@ -907,7 +910,7 @@ mod tests {
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 inherit_project_instructions: false,
                 permissions: None,
-                extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
+                extensions: crate::extensions::NativeAgentExtensions::none(),
                 workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/.agents/agents/explore.toml"),
@@ -924,7 +927,7 @@ mod tests {
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 inherit_project_instructions: true,
                 permissions: None,
-                extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
+                extensions: crate::extensions::NativeAgentExtensions::none(),
                 workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/.agents/agents/explore.toml"),
@@ -953,7 +956,7 @@ mod tests {
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 inherit_project_instructions: true,
                 permissions: None,
-                extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
+                extensions: crate::extensions::NativeAgentExtensions::none(),
                 workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/a.md"),
@@ -970,7 +973,7 @@ mod tests {
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 inherit_project_instructions: true,
                 permissions: None,
-                extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
+                extensions: crate::extensions::NativeAgentExtensions::none(),
                 workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/elsewhere/b.md"),
@@ -1015,7 +1018,7 @@ mod tests {
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 inherit_project_instructions: true,
                 permissions: None,
-                extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
+                extensions: crate::extensions::NativeAgentExtensions::none(),
                 workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/.agents/agents/explore.toml"),

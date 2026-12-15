@@ -13,7 +13,7 @@ export function repairChangeLabel(tx: Translate, change: ConfigRepairChange): st
     case 'removed_field': return change.object_path === ''
       ? tx('settings:auto-repair.removed-root-field')
       : tx('settings:auto-repair.removed-field', { path: change.object_path });
-    case 'removed_native_tool': return tx(`settings:auto-repair.removed-tool-${change.reason}`, { entry: `agent.tools.builtin[${change.position}]`, name: change.name ?? '' });
+    case 'removed_native_tool': return tx(`settings:auto-repair.removed-tool-${change.reason}`, { entry: `agent.tools.native[${change.position}]`, name: change.name ?? '' });
   }
 }
 
