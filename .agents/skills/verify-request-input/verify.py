@@ -6,10 +6,14 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 MODEL = Path(__file__).resolve().parent / "model"
+sys.path.insert(0, str(MODEL.parents[3] / "test-support"))
+from formal_checks import REQUEST_MODELS
+
 JAR = Path(os.environ["TLC_JAR"]).resolve()
 LEAN = Path(os.environ["LEAN_BIN"]).resolve()
 
@@ -140,7 +144,7 @@ def lean_checks(directory, name):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="request-input-") as scratch:
-        for model in ("RequestInput", "Summary"):
+        for model in REQUEST_MODELS:
             print(model)
             tlc_checks(Path(scratch), model)
             lean_checks(Path(scratch), model)

@@ -6,6 +6,9 @@ import re
 import subprocess
 import sys
 
+REQUEST_MODELS = ("RequestInput", "Summary")
+DURABLE_MODELS = ("FinalSettlement", "CodeModeReplay")
+
 ROOT = Path(__file__).resolve().parents[1]
 JAR = Path(os.environ.get("TLC_JAR", "~/.cache/tla/tla2tools.jar")).expanduser().resolve()
 LEAN = os.environ.get("LEAN_BIN", "lean")
