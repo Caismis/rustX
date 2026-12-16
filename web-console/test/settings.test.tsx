@@ -737,3 +737,19 @@ it('WorkspaceFollowGlobal commits clearing multiple overrides sequentially after
   expect(toggle().getAttribute('aria-checked')).toBe('true');
   expect(within(screen.getByRole('form', { name: 'Built-in tools' })).getByRole('combobox', { name: 'Exposure for bash' }).getAttribute('data-value')).toBe('disabled');
 });
+
+it('keeps workspace overrides editable without resubmitting after an uncertain reset is abandoned', async () => {
+  const subject = cfg3Client(async operation => {
+    if (operation.method === 'configuration/sourceWrite') throw new OutcomeUncertain();
+  });
+  subject.source.workspace!.authored = { approval_mode: 'automatic' };
+  await open(subject, 'Tools & Permissions');
+  followGlobalSettings();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
+  const keep = await screen.findByRole('button', { name: 'Keep customization' });
+  expect(screen.queryByRole('form', { name: 'Approval mode' })).toBeNull();
+  fireEvent.click(keep);
+  expect(await screen.findByRole('form', { name: 'Approval mode' })).toBeTruthy();
+  expect(screen.getByRole('switch', { name: 'Follow global settings' }).getAttribute('aria-checked')).toBe('false');
+  expect(sourceWrites(subject)).toHaveLength(1);
+});
