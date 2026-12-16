@@ -800,6 +800,18 @@ impl SqliteConversationStore {
         })
     }
 
+    // A rejected writable handle must leave the original WAL intact. Restore
+    // normal checkpointing only after the store has passed every admission check.
+    fn restore_checkpoint_on_close(&self) -> Result<(), ConversationStoreError> {
+        self.lock()?
+            .set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                false,
+            )
+            .map_err(|error| storage(format!("restore SQLite checkpoint on close: {error}")))?;
+        Ok(())
+    }
+
     /// Opens a durable store at `path`, creating any missing schema objects.
     ///
     /// # Errors
@@ -827,14 +839,9 @@ impl SqliteConversationStore {
             )
             .map_err(|error| storage(format!("protect rejected SQLite: {error}")))?;
         check_session_format(&connection, true)?;
-        connection
-            .set_db_config(
-                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                false,
-            )
-            .map_err(|error| storage(format!("restore SQLite checkpoint on close: {error}")))?;
         configure_connection(&mut connection, false)?;
         let mut store = Self::from_connection(conversation_id, connection)?;
+        store.restore_checkpoint_on_close()?;
         store.session_writer = Some(super::writer::SessionWriter::new(path));
         Ok(store)
     }
@@ -913,19 +920,13 @@ impl SqliteConversationStore {
         writer_busy_policy(&connection)
             .map_err(|error| storage(format!("configure SQLite busy policy: {error}")))?;
         register_integrity_function(&connection)?;
-        conversation_row(&connection, &conversation_id, false)?;
-        connection
-            .set_db_config(
-                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                false,
-            )
-            .map_err(|error| storage(format!("restore SQLite checkpoint on close: {error}")))?;
         connection
             .execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("configure existing SQLite: {error}"))
             })?;
         let mut store = Self::from_validated_connection(conversation_id, connection)?;
+        store.restore_checkpoint_on_close()?;
         if flags.contains(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE) {
             store.session_writer = Some(super::writer::SessionWriter::new(path));
         }
