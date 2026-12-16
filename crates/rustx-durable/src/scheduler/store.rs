@@ -43,7 +43,10 @@ use SchedulerStoreError::Invalid;
 type Result<T> = std::result::Result<T, SchedulerStoreError>;
 
 #[derive(Debug)]
-pub struct SchedulerStore(Mutex<Connection>);
+pub struct SchedulerStore {
+    connection: Mutex<Connection>,
+    catalog_changed: tokio::sync::watch::Sender<()>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Definition {
@@ -535,11 +538,19 @@ impl SchedulerStore {
                 | rusqlite::functions::FunctionFlags::SQLITE_UTF8,
             |ctx| Ok(ctx.get::<String>(0)?.to_lowercase()),
         )?;
-        Ok(Self(Mutex::new(connection)))
+        Ok(Self {
+            connection: Mutex::new(connection),
+            catalog_changed: tokio::sync::watch::channel(()).0,
+        })
+    }
+
+    #[must_use]
+    pub fn catalog_changed(&self) -> tokio::sync::watch::Sender<()> {
+        self.catalog_changed.clone()
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
-        self.0
+        self.connection
             .lock()
             .map_err(|_| Invalid("Scheduler store unavailable".into()))
     }

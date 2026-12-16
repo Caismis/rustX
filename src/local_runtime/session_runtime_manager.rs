@@ -961,7 +961,7 @@ impl SessionRuntimeManager {
             clock: Arc::new(SystemMonotonicClock::new()),
             schedule_clock: Arc::new(crate::runtime::types::SystemClock),
             schedule_changed: Arc::default(),
-            schedule_catalog_changed: tokio::sync::watch::channel(()).0,
+            schedule_catalog_changed: scheduler.catalog_changed(),
             scheduler,
             schedule_stop: tokio_util::sync::CancellationToken::new(),
             schedule_diagnostics: Arc::default(),

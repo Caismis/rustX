@@ -95,6 +95,7 @@ impl SchedulerStore {
                 definition.advance(now)?;
                 definition.save(&tx)?;
                 tx.commit()?;
+                self.catalog_changed.send_modify(|()| {});
                 return Ok(None);
             }
         };
@@ -126,6 +127,7 @@ impl SchedulerStore {
                 definition.advance(now)?;
                 definition.save(&tx)?;
                 tx.commit()?;
+                self.catalog_changed.send_modify(|()| {});
                 return Ok(None);
             }
             result => result?,
@@ -178,13 +180,26 @@ impl SchedulerStore {
         drop(statement);
         drop(connection);
         for claim in obsolete {
-            self.record_dispatch(
-                &serde_json::from_str::<ScheduleClaim<StoredPayload>>(&claim)?,
+            let stored = serde_json::from_str::<ScheduleClaim<StoredPayload>>(&claim)?;
+            let changed = self.record_dispatch_if(
+                &stored,
                 Err(DispatchFailure::Permanent(
                     SchedulerStoreError::UnsupportedWorkflow.to_string(),
                 )),
                 Utc::now(),
+                |current| {
+                    matches!(
+                        (&stored.payload, current),
+                        (
+                            StoredPayload::Workflow { pinned: old, .. },
+                            StoredPayload::Workflow { pinned: active, .. }
+                        ) if old == active
+                    )
+                },
             )?;
+            if changed {
+                self.catalog_changed.send_modify(|()| {});
+            }
         }
         Ok(page)
     }
@@ -275,11 +290,21 @@ impl SchedulerStore {
 
     /// Persist admission and activation diagnostics separately from the receipt.
     /// A permanent identity failure pauses the current definition without replaying the claim.
-    pub fn record_dispatch<P>(
+    pub fn record_dispatch(
+        &self,
+        claim: &ScheduleClaim,
+        result: std::result::Result<DeliveryState, DispatchFailure>,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        self.record_dispatch_if(claim, result, now, |_| true)
+    }
+
+    fn record_dispatch_if<P>(
         &self,
         claim: &ScheduleClaim<P>,
         result: std::result::Result<DeliveryState, DispatchFailure>,
         now: DateTime<Utc>,
+        applies: impl FnOnce(&StoredPayload) -> bool,
     ) -> Result<bool> {
         let mut connection = self.lock()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -296,6 +321,7 @@ impl SchedulerStore {
         let mut changed = false;
         if let Some(acknowledged) = acknowledged
             && let Some(mut definition) = read(&tx, &claim.trigger.schedule_id)?
+            && applies(&definition.payload)
             && definition.target == claim.target
             && definition.context == claim.context
             && definition.last_claimed == Some(claim.trigger.occurrence_utc)
