@@ -9,7 +9,7 @@ import { CodeBlock } from '../../presentation/markdown/CodeBlock';
 import { ToolArtifacts } from '../components/Artifact';
 import { CodeModeChildren, useCodeModeRun } from './CodeModeChildren';
 import { observationSourceIdentity, useObservationSource } from './ObservationSource';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v94';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v95';
 import { codeModeReader, useToolInput } from './tool-source';
 import { useCodeModeRead } from './useCodeModeRead';
 import { useToolInspection } from './tool-inspection';

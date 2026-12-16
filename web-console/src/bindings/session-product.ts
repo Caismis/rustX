@@ -1,6 +1,6 @@
 import type { Translate } from '../locale/translation';
 import type { ClientView, SessionView } from '../client/contracts';
-import type { ThreadActiveFlag } from '../../../protocol/app-server/v94';
+import type { ThreadActiveFlag } from '../../../protocol/app-server/v95';
 
 export type SessionRecovery = 'connect' | 'connection-settings' | 'open' | 'refresh';
 /** `edit` is an edited-message send: a lineage handoff that must read as quiet

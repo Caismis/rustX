@@ -404,9 +404,11 @@ native row splits its range within the same transaction. Reopen or epoch
 replacement establishes the committed baseline and retires process-local
 direct evidence.
 
-The store carries no on-disk format version. Opening an existing database creates
-any missing schema objects idempotently, so there is no schema version gate, no
-migration, and no shape fingerprint. The schema stores plugin provenance in MCP tool
+New Session databases record SQLite `user_version = 1` at creation. Format 1
+freezes the tool mode in every request snapshot. Opening an unmarked or unknown
+store fails before request reconstruction or observation. Use its original
+rustX build to read it, or start a new Session. Compatible databases recreate
+missing schema objects idempotently. The schema stores plugin provenance in MCP tool
 origins, lifecycle hook obligations, input-gate decisions, phase budgets, and
 foreground compaction event indexes for bounded reads after restart. Durable
 Admission binds Workflow run snapshots in `documents` and `document_revisions` together with the
@@ -449,11 +451,7 @@ Native Compaction/Human references keep their integrity checks independently of
 historical input cuts. The shared durable terminal-envelope constructor owns
 canonical event identity; consumers retain its exact payload for confirmation.
 
-The layout above grew through earlier development formats before the store stopped
-carrying an on-disk format version. That version history is not a supported
-format: there is no migration chain, legacy reader, compatibility fallback, dual
-write or old storage mode. Opening an existing database creates any missing
-schema objects idempotently.
+The Session format has no migration chain, legacy reader or dual write.
 File-backed stores use WAL, connection-local `synchronous=NORMAL`, foreign-key
 enforcement, and the explicit bounded writer busy handler. A successful SQLite
 commit is the local publication and process-crash durability linearization point.
@@ -4846,14 +4844,14 @@ carry optional Model-owned reasoning Profile order; selection ordinals and froze
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v94 records first-submission intent
+source state; App Server v95 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v94, the only external product control protocol, and
+console speak App Server v95, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -6370,8 +6368,8 @@ rejected before canonical acceptance also retains provider/publication/audit
 settlement; it cannot enter the accepted-output transaction or authorize tools.
 These are explicit ownership paths, not old-layout readers or compatibility
 fallbacks. Their P-only and U-only recovery cuts remain tested with a rejected
-unknown-tool proposal. The store carries no format version and performs no
-migration; there is no new event wire format or persistence queue.
+unknown-tool proposal. The Session format gate performs no migration and leaves the event wire
+format and persistence queue unchanged.
 
 ### 6.1.2 Pipeline
 
@@ -7548,7 +7546,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v94 carries references to Workflow documents.
+App Server v95 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the

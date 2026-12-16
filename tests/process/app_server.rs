@@ -205,7 +205,7 @@ async fn expect_clean_stdio_shutdown(mut child: Child) {
     );
 }
 
-const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":94,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
+const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":95,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
 
 #[tokio::test]
 async fn app_server_stdio_real_process_shared_conformance() {
@@ -4605,9 +4605,9 @@ async fn app_server_websocket_authentication_framing_and_protocol_errors() {
         );
         for offer in [
             None,
-            Some("rustx.app-server.v94"),
+            Some("rustx.app-server.v95"),
             Some(old_offer.as_str()),
-            Some("rustx.app-server.v94, rustx-token.wrong"),
+            Some("rustx.app-server.v95, rustx-token.wrong"),
         ] {
             let mut request = url.as_str().into_client_request().unwrap();
             if let Some(offer) = offer {
@@ -5241,7 +5241,7 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
                     |_: &Upgrade, mut response: Response| {
                         response.headers_mut().insert(
                             "sec-websocket-protocol",
-                            "rustx.app-server.v94".parse().unwrap(),
+                            "rustx.app-server.v95".parse().unwrap(),
                         );
                         Ok(response)
                     },
@@ -6621,7 +6621,7 @@ async fn app_server_ordinary_clients_have_equal_delivery_eligibility() {
             driver::try_socket(
                 &url,
                 &format!(
-                    "rustx.app-server.v94, {}, rustx-delivery-access.obsolete",
+                    "rustx.app-server.v95, {}, rustx-delivery-access.obsolete",
                     driver::credential_offer(driver::TOKEN)
                 )
             )

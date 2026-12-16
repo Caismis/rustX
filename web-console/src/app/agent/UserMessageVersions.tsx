@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { SessionMessageVersion, SessionMessageVersionFamily } from '../../../../protocol/app-server/v94';
+import type { SessionMessageVersion, SessionMessageVersionFamily } from '../../../../protocol/app-server/v95';
 import { useTranslation } from '../../locale/react';
 import { Button } from '@/components/ui/button';
 import { IconChevronLeftOutline14, IconChevronRightOutline14, IconEditOutline16 } from '../../presentation/primitives/icons';

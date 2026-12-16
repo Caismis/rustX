@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import type { AgentInspection, SourceExposure, SourceScope, ToolSelectionDocument } from '../../../../../protocol/app-server/v94';
+import type { AgentInspection, SourceExposure, SourceScope, ToolSelectionDocument } from '../../../../../protocol/app-server/v95';
 import { useTranslation } from '../../../locale/react';
 import { Choice, ConfirmAction } from '../primitives/aria';
 
@@ -37,12 +37,11 @@ export function previewRoute(mode: Mode, exposure: SourceExposure) {
   return mode === 'hybrid' && exposure === 'direct' ? 'both' : 'script';
 }
 
-export function RoutePreview({ mode, saved, exposure }: { mode: Mode; saved?: Mode; exposure: SourceExposure }) {
+export function RoutePreview({ mode, before, exposure, name }: { mode: Mode; before?: ReturnType<typeof previewRoute>; exposure: SourceExposure; name?: string }) {
   const tx = useTranslation();
   const route = previewRoute(mode, exposure);
-  const before = saved && previewRoute(saved, exposure);
-  if ((!saved || before === route) && route !== 'conflict' && !(mode === 'code_only' && exposure === 'direct')) return null;
-  return <span className="text-xs text-muted-foreground">{before && before !== route && <>{tx(`settings:tools-page.route-${before}`)} → </>}{tx(`settings:tools-page.route-${route}`)}</span>;
+  if ((!before || before === route) && route !== 'conflict' && !(mode === 'code_only' && exposure === 'direct')) return null;
+  return <span className="text-xs text-muted-foreground wrap-anywhere">{name && <><code>{name}</code> · </>}{before && before !== route && <>{tx(`settings:tools-page.route-${before}`)} → </>}{tx(`settings:tools-page.route-${route}`)}</span>;
 }
 
 export function nativeMatches(query: string, tx: ReturnType<typeof useTranslation>, root = true) {
@@ -53,9 +52,9 @@ export function nativeMatches(query: string, tx: ReturnType<typeof useTranslatio
   });
 }
 
-export function NativeFields({ value, change, scope, inherited = {}, query = '', mode, saved, focus, inspection }: {
+export function NativeFields({ value, change, scope, inherited = {}, query = '', mode, saved, authored, focus, inspection }: {
   value: Native; change: (next: Native) => void; scope?: SourceScope; inherited?: Native; query?: string;
-  mode: Mode; saved?: Mode; focus?: string; inspection?: AgentInspection | null;
+  mode: Mode; saved?: Mode; authored?: Native; focus?: string; inspection?: AgentInspection | null;
 }) {
   const tx = useTranslation();
   const visible = nativeMatches(query, tx, !!scope);
@@ -85,7 +84,7 @@ export function NativeFields({ value, change, scope, inherited = {}, query = '',
               {scope && <span className="text-xs text-muted-foreground">{value[name] ? tx(scope === 'workspace' ? 'resources:scope.workspace' : 'resources:scope.global')
                 : inherited[name] ? tx('resources:source-policy.inherits') : tx('settings:copy.native-default')}</span>}
               {group && <span className="text-xs text-muted-foreground">{tx(`settings:tools-page.${group}-help`)}</span>}
-              <RoutePreview mode={mode} saved={saved} exposure={exposure} />
+              <RoutePreview mode={mode} before={saved && previewRoute(saved, authored?.[name] ?? lower)} exposure={exposure} />
               {route && route.configured === exposure && saved === mode && route.direct !== 'allowed' && route.script !== 'allowed' && exposure !== 'disabled' && !(mode === 'direct' && exposure === 'code_mode') && <span className="text-xs">{tx(`settings:route.${mode === 'direct' ? route.direct : route.script}`)}</span>}
             </div>
             <div className="flex max-w-full flex-wrap items-center gap-2">

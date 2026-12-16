@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type UIEvent } from 'react';
-import type { FileComparison } from '../../../../protocol/app-server/v94';
+import type { FileComparison } from '../../../../protocol/app-server/v95';
 import { useReadSnapshot } from '../useReadSnapshot';
 import type { ChangesReviewRequest } from '../changes-review';
 import { useTranslation } from '../../locale/react';

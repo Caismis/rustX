@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type {
   ExecutionPermissionMode as ApprovalMode, RuntimeLayer, SourceMutation, SourcePolicyDocument, SourceScope, SourceSettings, ToolSelectionDocument,
-} from '../../../../../protocol/app-server/v94';
+} from '../../../../../protocol/app-server/v95';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../../../locale/react';
-import { automatic, dependencies, matches, ModeField, NativeFields, nativeMatches, RoutePreview, type Mode } from './ToolFields';
+import { automatic, dependencies, matches, ModeField, NativeFields, nativeMatches, previewRoute, RoutePreview, type Mode } from './ToolFields';
 import type { AppServerClient } from '../../../client/app-server';
 import { InstanceTools } from './InstanceTools';
 import { EffectiveTools } from './EffectiveTools';
@@ -91,7 +91,7 @@ function Policy({ source, document, scope, revision, query, clear, focus, openSu
         authored={tools?.native ?? undefined} inherited={() => undefined} blank={{}} revision={revision}
         mutation={authored => ({ kind: 'config', mutation: { unit: 'native_tools', authored: authored && Object.keys(authored).length ? authored : null } })}>
         {(value, change) => <NativeFields value={value} change={change} scope={scope} inherited={global?.native ?? {}} query={query}
-          mode={mode.displayed} saved={saved} focus={focus} inspection={inspection} />}
+          mode={mode.displayed} saved={saved} authored={tools?.native ?? undefined} focus={focus} inspection={inspection} />}
       </UnitForm>
     </div>
     <div hidden={!!query && !sources.length} id="tool-sources" tabIndex={-1}>
@@ -136,6 +136,11 @@ function Policy({ source, document, scope, revision, query, clear, focus, openSu
   </>;
 }
 
+function memberExposure(policy: SourcePolicyDocument | undefined, name: string) {
+  if (!policy || policy.exposure === 'disabled' || (policy.selection !== 'all' && !policy.selection.includes(name))) return 'disabled';
+  return policy.tool_exposure?.[name] ?? policy.exposure;
+}
+
 function SourceEditor({ id, scope, members, revision, mode, saved, authored, inherited }: {
   id: string; scope: SourceScope; members: string[]; revision: string; mode: Mode; saved: Mode; authored?: SourcePolicyDocument; inherited?: SourcePolicyDocument;
 }) {
@@ -144,17 +149,17 @@ function SourceEditor({ id, scope, members, revision, mode, saved, authored, inh
   return <UnitForm<SourcePolicyDocument | null> title={id} revision={revision} authored={authored} blank={null} inherited={() => undefined} removable={false}
     mutation={authored => ({ kind: 'config', mutation: { unit: 'source_tools', id, authored } })}>
     {(value, change) => {
+      const original = authored ?? inherited;
       const policy = value ?? inherited;
+      const overrides = new Set([...Object.keys(original?.tool_exposure ?? {}), ...Object.keys(policy?.tool_exposure ?? {})]);
       const reset = tx('settings:tools-page.reset', { name: id, value: tx(`resources:source-policy.${inherited?.exposure ?? 'disabled'}`) });
       return <div className="grid gap-2" ref={settle} tabIndex={-1}>
         <span className="text-xs text-muted-foreground">{value ? tx(scope === 'workspace' ? 'resources:scope.workspace' : 'resources:scope.global')
           : inherited ? tx('resources:source-policy.inherits') : tx('settings:copy.native-default')}</span>
         <SourcePolicyFields tools={members.map(name => ({ name }))} name={id} agent={tx('resources:source-policy.root')} value={policy} change={change} />
-        {policy && <RoutePreview mode={mode} saved={saved} exposure={policy.exposure} />}
-        {policy && policy.exposure !== 'disabled' && Object.entries(policy.tool_exposure ?? {}).map(([name, exposure]) =>
-          (mode !== saved || mode === 'direct' && exposure === 'code_mode') && <div key={name} className="text-xs wrap-anywhere">
-            <code>{name}</code> · <RoutePreview mode={mode} saved={saved} exposure={exposure} />
-          </div>)}
+        <RoutePreview mode={mode} before={previewRoute(saved, original?.exposure ?? 'disabled')} exposure={policy?.exposure ?? 'disabled'} />
+        {[...overrides].map(name => <RoutePreview key={name} name={name} mode={mode}
+          before={previewRoute(saved, memberExposure(original, name))} exposure={memberExposure(policy, name)} />)}
         {value && <ConfirmAction label={reset} triggerText={tx('settings:tools-page.reset-action')} title={reset} description={tx('settings:tools-page.reset-help')}
           confirm={tx('settings:tools-page.reset-action')} tone="restore" settle={settle} onConfirm={() => change(null)} />}
       </div>;

@@ -16,7 +16,7 @@ import { ChildToolFields } from '../src/app/settings/tools/ChildToolFields';
 import { EffectiveTools } from '../src/app/settings/tools/EffectiveTools';
 import { AgentEditor } from '../src/app/resources/subagents/AgentEditor';
 import { cfg3Effective, cfg3Source } from './cfg3-data';
-import type { AgentInspection, ModelLayer, RuntimeLayer, SourceScope, SourceSettings } from '../../protocol/app-server/v94';
+import type { AgentInspection, ModelLayer, RuntimeLayer, SourceScope, SourceSettings } from '../../protocol/app-server/v95';
 import { chooseOption, confirmAction, renderEditor, sameRevision } from './settings-harness';
 import type { WriteOutcome } from '../src/app/settings/machines/port';
 import { act } from '@testing-library/react';
@@ -891,4 +891,22 @@ it('resets a single Workspace group to Global and preserves unrelated overrides 
   expect(writes).not.toHaveBeenCalled();
   fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[0]);
   await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'native_tools', authored: { write: 'direct' } } }, 'workspace-1'));
+});
+
+it('compares saved and draft routes when mode and inherited tool exposures change together', async () => {
+  const source = cfg3Source();
+  source.user.authored = { agent: { tools: { mode: 'hybrid', native: { todo: 'disabled' } } } };
+  const document: RuntimeLayer = { agent: { tools: { sources: {
+    search: { exposure: 'direct', selection: ['lookup'], tool_exposure: { lookup: 'code_mode' } },
+  } } } };
+  source.workspace!.authored = document;
+  const { writes } = await renderEditor(toolsPage(source, document, 'workspace', 'r1'), { source, context: source });
+  await chooseOption('Tool mode', 'Direct');
+  await chooseOption('Exposure for todo', 'Direct');
+  expect(within(window.document.getElementById('tool-todo')!).getByText('Disabled → Direct only')).toBeTruthy();
+  await chooseOption('Root Agent exposure for search', 'Disabled');
+  const search = window.document.getElementById('tool-search')!;
+  expect(search.textContent).toContain('Direct and through Code Mode → Disabled');
+  expect(search.textContent).toContain('lookup · Through Code Mode only → Disabled');
+  expect(writes).not.toHaveBeenCalled();
 });

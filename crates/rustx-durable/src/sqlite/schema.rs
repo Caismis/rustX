@@ -496,6 +496,31 @@ pub const PRESENTATION_INDEXES: &[(&str, &str)] = &[
     ),
 ];
 
+// Unmarked stores predate frozen tool modes. Never infer that policy from
+// current settings or scan request history to decide whether a store can open.
+const SESSION_FORMAT: i32 = 1;
+
+fn check_session_format(
+    connection: &Connection,
+    creating: bool,
+) -> Result<bool, ConversationStoreError> {
+    // Read both facts from one SQLite snapshot, even if another opener is
+    // concurrently creating the store. Only a blank database may be stamped.
+    let (version, fresh): (i32, bool) = connection
+        .query_row(
+            "SELECT user_version, user_version=0 AND NOT EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_user_version",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|error| super::sqlite_error(&error, "read Session store format"))?;
+    if version == SESSION_FORMAT || (creating && fresh) {
+        return Ok(fresh);
+    }
+    Err(storage(format!(
+        "Unsupported Session store format {version} (expected {SESSION_FORMAT} for frozen request tool modes). Open this Session with its original rustX build or start a new Session."
+    )))
+}
+
 #[allow(clippy::too_many_lines)] // One idempotent schema creation; no migrations.
 pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStoreError> {
     register_integrity_function(connection)?;
@@ -505,6 +530,11 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             crate::sqlite::sqlite_error(&error, format!("create schema transaction: {error}"))
         })?;
     let connection = &transaction;
+    if check_session_format(connection, true)? {
+        connection
+            .pragma_update(None, "user_version", SESSION_FORMAT)
+            .map_err(|error| super::sqlite_error(&error, "write Session store format"))?;
+    }
     connection
         .execute_batch(crate::records::sql::SCHEMA)
         .map_err(|error| {
@@ -796,6 +826,7 @@ impl SqliteConversationStore {
                 true,
             )
             .map_err(|error| storage(format!("protect rejected SQLite: {error}")))?;
+        check_session_format(&connection, true)?;
         connection
             .set_db_config(
                 rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
@@ -946,6 +977,7 @@ impl SqliteConversationStore {
         connection: Connection,
         row: i64,
     ) -> Result<Self, ConversationStoreError> {
+        check_session_format(&connection, false)?;
         super::schedule::reject_legacy(&connection, row)?;
         let scope = ConversationScope::install(&connection)?;
         scope.bind(&conversation_id, row);
