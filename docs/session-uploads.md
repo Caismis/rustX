@@ -47,7 +47,10 @@ drops trailing dots and spaces, and prefixes Windows device stems with `_`.
 It keeps a complete Unicode prefix within 255 UTF-8 bytes, strips trailing dots
 and spaces again, and uses `file` for an empty result. Native batches assign
 `_2`, `_3` and so on before the final extension in input order, skipping occupied
-names within the same byte budget. Catalog validation rejects noncanonical names.
+names within the same byte budget. All workspaces use Unicode canonical caseless
+matching for these collisions, so `Report.txt` and `report.txt` become `Report.txt`
+and `report_2.txt` even on a case-sensitive volume. Only the comparison key is
+folded. Catalog validation rejects noncanonical names and equivalent siblings.
 The batch directory is a fresh lowercase, hyphenated UUIDv4. Upload roots cannot
 nest inside another `.agents/uploads` tree. Directory uploads remain unsupported.
 

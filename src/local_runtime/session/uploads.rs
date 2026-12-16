@@ -239,9 +239,16 @@ fn leaf_name(label: &str) -> String {
     name.to_owned()
 }
 
+fn collision_key(name: &str) -> String {
+    use caseless::Caseless as _;
+    use unicode_normalization::UnicodeNormalization as _;
+
+    name.nfd().default_case_fold().nfd().collect()
+}
+
 fn unique_name(label: &str, names: &mut BTreeSet<String>) -> String {
     let name = leaf_name(label);
-    if names.insert(name.clone()) {
+    if names.insert(collision_key(&name)) {
         return name;
     }
     let (stem, extension) = name
@@ -254,7 +261,7 @@ fn unique_name(label: &str, names: &mut BTreeSet<String>) -> String {
         let extension = &extension[..extension.floor_char_boundary(budget)];
         let stem = &stem[..stem.floor_char_boundary(budget - extension.len())];
         let candidate = leaf_name(&format!("{stem}{suffix}{extension}"));
-        if names.insert(candidate.clone()) {
+        if names.insert(collision_key(&candidate)) {
             return candidate;
         }
     }
@@ -394,7 +401,7 @@ impl UploadRegistry {
                     .checked_add(file.admitted_bytes)
                     .ok_or_else(|| invalid("invalid admitted upload transfer size"))?;
                 validate_name(&file.name)?;
-                if !valid_identity(&file.token) || !names.insert(&file.name) {
+                if !valid_identity(&file.token) || !names.insert(collision_key(&file.name)) {
                     return Err(invalid("invalid owned upload entry"));
                 }
             }
