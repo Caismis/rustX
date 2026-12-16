@@ -4,36 +4,36 @@
 
 ### V01 evidence by limit
 
-The [register](capacity-baseline.tsv) traces all 203 original IDs. The [audit](capacity-audit.md) defines the evidence columns. The source locations below identify the original failures at `b0bb9d34d`. The integration base `d17db1336` also includes the Web integration in #664 and native Code Mode waits in #665. Consult the register for current locations.
+The [register](capacity-baseline.tsv) traces all 203 original IDs. The [audit](capacity-audit.md) defines the evidence columns. Each finding below links to register IDs with checked owner, consumer and test declarations. For the historical file positions at `b0bb9d34d`, see the [original evidence table](https://github.com/Caismis/rustX/blob/dad361c78a95c6ec549ca4219c39ec55bf944c00/docs/capacity-verification.md#v01-evidence-by-limit).
 
-| Finding | Original owner and consumer locations | Acceptance check |
+| Finding | Register IDs | Acceptance check |
 |---|---|---|
-| F01 | `src/runtime/auxiliary/summary.rs:260` → `crates/rustx-durable/src/sqlite/auxiliary/validation.rs:119` → `src/context/compaction.rs:839` → `crates/rustx-durable/src/sqlite/journal.rs:1301` | One fitting call for 40/100/1025 sources, journal commit, reopen and next primary request. |
-| F02 | `crates/rustx-types/src/model/selected_input.rs:1708` → `crates/rustx-durable/src/model/snapshot.rs:144` → `crates/rustx-types/src/model/projected.rs:144` | Short text with over 8 MiB provenance through selection, persistence and replay. |
-| F03 | `src/context/chunks.rs:256` → `src/context/chunks.rs:691` → `crates/rustx-durable/src/sqlite/compaction_resources.rs:138` | Render and slice over 1 MiB of text, omitted reasoning and legal structured summaries without losing coverage. |
-| F04 | `src/model/media.rs:192` → `src/model/media.rs:203` → `src/context/compaction.rs:558` | Select many small attachments before decoding and restore only the selected media. |
-| F05 | `crates/rustx-durable/src/sqlite/projection.rs:807` → `crates/rustx-durable/src/sqlite/lineage.rs:250` → `crates/rustx-durable/src/sqlite/forks.rs:235` | Exercise one checkpoint and cumulative ancestry over 16 MiB separately through cold fork. |
-| F06 | `crates/rustx-durable/src/sqlite/projection/pages.rs:255` → `crates/rustx-durable/src/sqlite/projection.rs:543` → `src/context/compaction.rs:558` | Measure hot and cold peak temporary bytes with fixed pages and growing histories. |
-| F07 | `src/context/assembly.rs:864` → `src/context/assembly.rs:939` | Exhaust assembly with required and optional contributions and publish each omission. |
-| F08 | `src/app_server/protocol.rs:698` → `src/tools/host.rs:66` → `src/app_server/transport/mod.rs:775` | Register past count and frame limits and cold-read all declarations through App Server. |
-| F09 | `src/local_runtime/session_inputs.rs:125` → `src/app_server/protocol.rs:1308` → `src/local_runtime/session_runtime_manager/session_inputs.rs:119` | Create and replace large SessionResources externally, reopen and reject stale publication. |
-| F10 | `src/app_server/host_upload.rs:222` → `src/app_server/host_upload.rs:258` → `src/app_server/host_upload.rs:663` | Stream many empty descriptors through begin/chunk/end and verify abort cleanup. |
-| F11 | `src/tools/mcp/tasks.rs:227` → `src/tools/mcp/tasks.rs:299` → `src/tools/mcp/task_driver.rs:102` → `src/tools/mcp/task_driver.rs:509` | Check 1024/1025 UTF-8 bytes on creation, Working and Completed without cancelling polling. |
-| F12 | `crates/rustx-durable/src/workflow/scheduled.rs:80` → `src/runtime/workflow/scheduled.rs:178` → `src/runtime/workflow/scheduled.rs:413` → `crates/rustx-durable/src/sqlite/scheduled_workflow.rs:176` | Run a valid graph past descriptor capacity manually and on schedule after reopen. |
-| F13 | `crates/rustx-durable/src/scheduler.rs:207` → `crates/rustx-durable/src/sqlite/schedule.rs:54` → `crates/rustx-durable/src/sqlite/schedule.rs:330` | Edit long scheduled text, reopen and execute the exact frozen revision. |
-| F14 | `src/tools/mcp/runtime/tool_catalog.rs:33` → `src/tools/mcp/catalog_store/pages.rs:57` → `src/plugins/refresh.rs:89` → `src/local_runtime/resource_directory.rs:36` → `crates/rustx-types/src/skills/discovery.rs:21` | Hold the window fixed while measuring discovery, refresh history and local traversal. |
-| F15 | `src/local_runtime/skill_management/operations.rs:33` → `src/local_runtime/skill_management/operations.rs:168` → `src/local_runtime/skill_management/operations.rs:607` → `src/local_runtime/skill_management/operations.rs:833` | Manage 4097 entries, deep paths and large files through Skill UI/RPC with partial failure reporting. |
-| F16 | `src/tools/native/write/input.rs:10` → `src/tools/native/support.rs:146` → `crates/execution-client/src/mutation.rs:962` | Write referenced content via native and shared calls with bounded staging and atomic publication. |
-| F17 | `src/runtime/subagent/input.rs:26` → `src/runtime/subagent/input.rs:35` → `src/runtime/subagent/input.rs:106` → `src/runtime/subagent/registry/preparation.rs:305` | Delegate large references and verify child reads and cancellation cleanup. |
-| F18 | `src/local_runtime/session/artifacts.rs:112` → `src/local_runtime/session/lineage.rs:181` → `src/local_runtime/session/creation.rs:531` → `crates/rustx-durable/src/subagent_facts.rs:133` → `src/tools/capture.rs:139` | Fork long child reports and Bash captures, remove parent access and verify exact bytes. |
-| F19 | `src/runtime/subagent/registry/ownership_commit.rs:282` → `src/runtime/subagent/registry/settlement.rs:808` → `src/runtime/subagent/registry/drain.rs:27` | Hold settlement after terminal publication at max_active=1 and retry only after physical release. |
-| F20 | `crates/execution-client/src/browse.rs:88` → `web-console/src/workspaces/WorkspaceFolderDialog.tsx:68` → `web-console/src/workspaces/WorkspaceFolderDialog.tsx:193` | Select a matching directory beyond 1000 in Add Workspace. |
-| F21 | `web-console/src/client/preview-content.ts:27` → `web-console/src/client/preview-content.ts:274` | Navigate forward and back beyond the prefix, evict pages and invalidate on version change. |
-| F22 | `crates/rustx-durable/src/sqlite/content.rs:328` → `crates/rustx-durable/src/sqlite/content.rs:430` → `web-console/src/client/trace-content.ts:11` → `web-console/src/client/content-text.ts:4` → `web-console/src/client/transcript.ts:174` | Measure bytes read and retained for small ranges of growing artifacts through Trace and transcript. |
-| F23 | `src/runtime_client/host/read.rs:642` → `src/runtime_client/projection/checkpoint_seed.rs:892` → `web-console/src/app/agent/AgentTranscript.tsx:369` | Reach live block and foreground call 33 before commit and after reconnect. |
-| F24 | `src/runtime_client/projection/fold.rs:698` → `web-console/src/app/agent/Subagents.tsx:147` → `web-console/src/app/agent/SubagentCatalog.tsx:85` | Select Agent 33 in mixed live and terminal navigation and survive page changes. |
-| F25 | `web-console/src/app/workflows/ui/editor/Canvas.tsx:364` → `web-console/src/app/workflows/ui/editor/Canvas.tsx:451` | Reach match 65 with keyboard navigation and verify total and selection. |
-| F26 | `tui/src/ui/components/questionnaire.ts:721` → `tui/test/questionnaire.test.ts:354` | Paste 4097 Unicode scalars, preserve the draft, reject submission and allow correction. |
+| F01 | K01 CL01 CL30 | One fitting call for 40/100/1025 sources, journal commit, reopen and next primary request. |
+| F02 | K01 CL02 CL05 | Short text with over 8 MiB provenance through selection, persistence and replay. |
+| F03 | K01 CL08 CL12 | Render and slice over 1 MiB of text, omitted reasoning and legal structured summaries without losing coverage. |
+| F04 | K01 CL09 | Select many small attachments before decoding and restore only the selected media. |
+| F05 | CL06 CL24 CL29 | Exercise one checkpoint and cumulative ancestry over 16 MiB separately through cold fork. |
+| F06 | K01 CL02 CL03 CL06 CL29 | Measure hot and cold peak temporary bytes with fixed pages and growing histories. |
+| F07 | CL18 | Exhaust assembly with required and optional contributions and publish each omission. |
+| F08 | S02 T07 U35 | Register past count and frame limits and cold-read all declarations through App Server. |
+| F09 | T04 U35 | Create and replace large SessionResources externally, reopen and reject stale publication. |
+| F10 | S14 T16 K23 U35 | Stream many empty descriptors through begin/chunk/end and verify abort cleanup. |
+| F11 | S10 T20 | Check 1024/1025 UTF-8 bytes on creation, Working and Completed without cancelling polling. |
+| F12 | SCH05 K43 | Run a valid graph past descriptor capacity manually and on schedule after reopen. |
+| F13 | SCH06 | Edit long scheduled text, reopen and execute the exact frozen revision. |
+| F14 | S01 S04 T01 T03 T05 R2 | Hold the window fixed while measuring discovery, refresh history and local traversal. |
+| F15 | S07 K08 T15 | Manage 4097 entries, deep paths and large files through Skill UI/RPC with partial failure reporting. |
+| F16 | T14 K47 S30 | Write referenced content via native and shared calls with bounded staging and atomic publication. |
+| F17 | D01 | Delegate large references and verify child reads and cancellation cleanup. |
+| F18 | K03 CL21 CL24 CL25 | Fork long child reports and Bash captures, remove parent access and verify exact bytes. |
+| F19 | D03 | Hold settlement after terminal publication at max_active=1 and retry only after physical release. |
+| F20 | K07 | Select a matching directory beyond 1000 in Add Workspace. |
+| F21 | U05 U10 | Navigate forward and back beyond the prefix, evict pages and invalidate on version change. |
+| F22 | K38 CL23 U20 U24 U25 | Measure bytes read and retained for small ranges of growing artifacts through Trace and transcript. |
+| F23 | U21 | Reach live block and foreground call 33 before commit and after reconnect. |
+| F24 | D02 | Select Agent 33 in mixed live and terminal navigation and survive page changes. |
+| F25 | U32 | Reach match 65 with keyboard navigation and verify total and selection. |
+| F26 | U30 K32 | Paste 4097 Unicode scalars, preserve the draft, reject submission and allow correction. |
 
 #### Candidate checks
 

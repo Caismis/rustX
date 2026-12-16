@@ -146,12 +146,9 @@ class CapacityLedger(unittest.TestCase):
     def test_evidence_resolves(self):
         traces = re.findall(r'^\| (F\d+) \| (.+?) \| (.+?) \|$', self.record, re.MULTILINE)
         self.assertCountEqual([trace[0] for trace in traces], set(FINDINGS) - {'CAD01'})
-        for tag, owners, check in traces:
-            locations = re.findall(r'`([^`]+):(\d+)`', owners)
-            self.assertTrue(locations and check.strip(), tag)
-            for path, line in locations:
-                self.assertGreater(int(line), 0, tag)
-                self.assertTrue((ROOT / path).is_file(), tag)
+        for tag, ids, check in traces:
+            self.assertTrue(check.strip(), tag)
+            self.assertCountEqual(ids.split(), FINDINGS[tag].split(), tag)
         records = set(re.findall(r'^\| ([a-z]+) \|', self.record, re.MULTILINE))
         records.update(re.findall(r'^\*\*([a-z]+) \(', self.record, re.MULTILINE))
         self.assertIn('### CAD01 assembly', self.record)
