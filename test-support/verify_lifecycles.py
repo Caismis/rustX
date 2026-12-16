@@ -11,7 +11,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from formal_checks import JAR, LEAN, ROOT, check_lean, check_tlc, check_versions, run
+from formal_checks import JAR, LEAN, ROOT, check_lean, check_tlc, check_versions, run, theorem_lines
 
 SKILLS = ROOT / ".agents/skills"
 CASES = {
@@ -59,7 +59,7 @@ CASES = {
 }
 
 
-def verify(name):
+def load_model(name):
     directory = SKILLS / f"verify-{CASES[name][0]}" / "model"
     tla = (directory / f"{name}.tla").read_text()
     cfg = (directory / f"{name}.cfg").read_text()
@@ -69,6 +69,16 @@ def verify(name):
     targets = {row[0] for row in mutations}
     if not properties or properties - targets or not any(t.startswith("lean:") for t in targets):
         sys.exit(f"Missing negative controls for {name}: {properties - targets}")
+    theorems = {f"lean:{claim}" for claim in theorem_lines(lean)}
+    for target, before, after in mutations:
+        source = lean if target.startswith("lean:") else tla
+        if target not in properties | theorems or source.count(before) != 1 or before == after:
+            sys.exit(f"Update the stale {name} mutation for {target}: {before}")
+    return tla, cfg, lean, mutations
+
+
+def verify(name):
+    tla, cfg, lean, mutations = load_model(name)
     with TemporaryDirectory(prefix=f"{name}-") as path:
         tmp = Path(path)
         print(name, flush=True)
@@ -77,8 +87,6 @@ def verify(name):
         for target, before, after in mutations:
             is_lean = target.startswith("lean:")
             source = lean if is_lean else tla
-            if source.count(before) != 1 or before == after:
-                sys.exit(f"Stale mutation for {target}: {before}")
             broken = source.replace(before, after)
             if is_lean:
                 check_lean(tmp, name, broken, target.removeprefix("lean:"))

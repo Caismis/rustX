@@ -45,12 +45,16 @@ def check_tlc(tmp, name, spec, config, rule=None):
         print(next(line for line in output.splitlines() if re.match(r"^\d+ states generated", line)))
 
 
+def theorem_lines(source):
+    return {match[1]: number for number, line in enumerate(source.splitlines(), 1)
+            if (match := re.match(r"\s*theorem\s+(\w+)", line))}
+
+
 def check_lean(tmp, name, source, theorem=None):
     file = tmp / f"{name}.lean"
     file.write_text(source)
     output = run([LEAN, "-DwarningAsError=true", file.name], tmp, failure=bool(theorem))
-    declarations = {m[1]: source.count("\n", 0, m.start()) + 1
-                    for m in re.finditer(r"^theorem (\w+)", source, re.MULTILINE)}
+    declarations = theorem_lines(source)
     if theorem:
         errors = re.findall(rf"{name}\.lean:(\d+):\d+: error:", output)
         start = declarations[theorem]
