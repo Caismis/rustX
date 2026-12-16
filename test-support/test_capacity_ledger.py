@@ -81,39 +81,54 @@ class CapacityLedger(unittest.TestCase):
         for tag in verification | {'CAD01'}:
             self.assertIn(tag, self.record)
 
+    def assert_anchor(self, path, source, anchor):
+        scope, _, declaration = anchor.rpartition(' > ')
+        if scope:
+            block = re.findall(rf'^{re.escape(scope)}\b[^\n]*\{{.*?^\}}', source, re.MULTILINE | re.DOTALL)
+            self.assertEqual(len(block), 1, f"Use a unique enclosing declaration in {path}: {scope}")
+            source = block[0]
+        matches = re.findall(rf'^\s*{re.escape(declaration)}(?!\w)', source, re.MULTILINE)
+        self.assertEqual(len(matches), 1, f"Update the capacity register with a unique declaration in {path}: {anchor}")
+
+    def test_anchor_survives_line_motion_but_not_a_rename(self):
+        symbol = 'const MAX_RETAINED_CONNECTION_FACTS'
+        source = f'\n\n{symbol}: usize = 32;'
+        self.assert_anchor('connection.rs', source, symbol)
+        for broken in (source.replace(symbol, symbol + '_OLD'), '// ' + source.strip(), source + source):
+            with self.assertRaisesRegex(AssertionError, 'unique declaration'):
+                self.assert_anchor('connection.rs', broken, symbol)
+
     def test_candidate_anchors(self):
         files = {}
 
-        def line_at(path, number):
+        def source_for(path):
             if path not in files:
                 source = (ROOT / path).resolve()
                 self.assertTrue(source.is_relative_to(ROOT))
-                files[path] = source.read_text(encoding='utf-8').splitlines()
-            self.assertIn(int(number), range(1, len(files[path]) + 1))
-            return files[path][int(number) - 1]
+                files[path] = source.read_text(encoding='utf-8')
+            return files[path]
 
         for row in self.rows:
             with self.subTest(id=row['ID']):
                 for side, key in [('Owner', 'Owner entry path'), ('Consumer', 'Consumer path')]:
                     symbol = row[f'{side} symbol']
                     self.assertNotEqual(symbol, '—')
-                    line = line_at(row[key], row[f'{side} line'])
-                    self.assertRegex(line, rf'(?<!\w){re.escape(symbol)}(?!\w)')
+                    self.assert_anchor(row[key], source_for(row[key]), symbol)
                 anchors = row['Test anchors'].split(' | ')
                 results = row['Observed'].split(' | ')
                 self.assertEqual(len(anchors), len(set(anchors)))
                 self.assertEqual(len(anchors), len(results))
                 self.assertLessEqual(set(results), {'runtime', 'compaction', 'client', 'bootstrap', 'crates', 'integrated', 'tree', 'tui', 'web', 'browser'})
                 for anchor, result in zip(anchors, results):
-                    location, name = anchor.split('#', 1)
-                    path, number = location.rsplit(':', 1)
-                    line = line_at(path, number)
+                    path, name = anchor.split('#', 1)
                     self.assertTrue(name.strip())
                     if path.endswith('.rs'):
-                        self.assertRegex(line, rf'\bfn {re.escape(name)}\(')
+                        pattern = rf'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn {re.escape(name)}\('
                     else:
-                        self.assertRegex(line, r'\b(?:it|test)\(')
-                        self.assertIn(name, line)
+                        pattern = rf"""^\s*(?:it|test)\((['"`]){re.escape(name)}\1"""
+                    matches = re.findall(pattern, source_for(path), re.MULTILINE)
+                    self.assertEqual(len(matches), 1, f"Update Test anchors to a unique test declaration in {path}: {name}")
+                    if not path.endswith('.rs'):
                         suite = 'browser' if '/e2e/' in path else 'web' if path.startswith('web-console/') else 'tui'
                         self.assertEqual(result, suite)
                     if result == 'tree':
@@ -135,19 +150,14 @@ class CapacityLedger(unittest.TestCase):
             locations = re.findall(r'`([^`]+):(\d+)`', owners)
             self.assertTrue(locations and check.strip(), tag)
             for path, line in locations:
-                self.assertIn(int(line), range(1, len((ROOT / path).read_bytes().splitlines()) + 1), tag)
+                self.assertGreater(int(line), 0, tag)
+                self.assertTrue((ROOT / path).is_file(), tag)
         records = set(re.findall(r'^\| ([a-z]+) \|', self.record, re.MULTILINE))
         records.update(re.findall(r'^\*\*([a-z]+) \(', self.record, re.MULTILINE))
         self.assertIn('### CAD01 assembly', self.record)
         records.add('assembly')
         for row in self.rows:
             with self.subTest(id=row['ID']):
-                owner = ROOT / row['Owner entry path']
-                self.assertTrue(owner.is_file(), owner)
-                self.assertTrue((ROOT / row['Consumer path']).is_file(), row['Consumer path'])
-                symbol = row['Owner symbol']
-                if symbol != '—':
-                    self.assertRegex(owner.read_text(encoding='utf-8'), rf'(?<!\w){re.escape(symbol)}(?!\w)')
                 keys = row['Evidence record'].split(',')
                 self.assertLessEqual(set(keys), records)
                 if row['State'].endswith('-and-verified'):
