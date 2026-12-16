@@ -960,9 +960,10 @@ impl SeekableObservationSource {
         let limit = PageLimit::new(limit).ok_or(ObservationReadError::InvalidRequest(
             "invalid pending page bound",
         ))?;
-        let reader = self.field_reader()?;
-        let index = reader.connection.resolve(path)?;
-        let node = reader.connection.node(index)?;
+        let connection = self.layout.index_reader()?;
+        let mut payload = None;
+        let index = connection.resolve(path)?;
+        let node = connection.node(index)?;
         let total = if node.container { node.children } else { 1 };
         if offset > total {
             return Err(ObservationReadError::InvalidRequest(
@@ -971,7 +972,7 @@ impl SeekableObservationSource {
         }
         let end = offset.saturating_add(limit.get() as u64).min(total);
         let members = if node.container {
-            reader.connection.children(index, offset, limit)?
+            connection.children(index, offset, limit)?
         } else if offset == 0 {
             vec![(index, 0)]
         } else {
@@ -980,11 +981,15 @@ impl SeekableObservationSource {
         let fields = members
             .into_iter()
             .map(|(index, ordinal)| {
-                let child = reader.connection.node(index)?;
+                let child = connection.node(index)?;
                 let encoded_bytes = child.end - child.start;
                 let value = if child.recursive_nodes <= 32 && encoded_bytes <= ITEM_BYTES as u64 {
+                    let bytes = match &payload {
+                        Some(reader) => reader,
+                        None => payload.insert(self.layout.open_bytes()?),
+                    };
                     let value = serde_json::from_slice(&Layout::read_bytes(
-                        &reader.bytes,
+                        bytes,
                         child.start,
                         usize::try_from(encoded_bytes)
                             .map_err(|_| "invalid pending source length")?,
@@ -1482,6 +1487,16 @@ mod tests {
         let digits = (0..8192).map(|i| i % 10).collect::<Vec<_>>();
         let source = SeekableObservationSource::new(&[digits]).unwrap();
         let path = ["0".to_owned()];
+        take_file_work();
+        let deferred = source.page(&[], 0, 1).unwrap();
+        assert_eq!(deferred.fields.len(), 1);
+        assert_eq!(deferred.fields[0].children, 8192);
+        assert_eq!(deferred.fields[0].value, None);
+        assert_eq!(take_file_work(), (0, 0));
+        let empty = source.page(&path, 8192, 32).unwrap();
+        assert!(empty.fields.is_empty());
+        assert_eq!(empty.next_offset, None);
+        assert_eq!(take_file_work(), (0, 0));
         for offset in [0, 8160] {
             take_file_work();
             INDEX_OPENS.with(|n| n.set(0));
