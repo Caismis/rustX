@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 fn sql(e: rusqlite::Error) -> ConversationStoreError {
     storage(format!("scheduled Workflow: {e}"))
 }
-pub const START_KIND: &str = "scheduled_start";
+pub const START_KIND: &str = "scheduled_start_seconds";
 pub const EFFECT_KIND: &str = "scheduled_effect";
 const MANIFEST_KIND: &str = "scheduled-manifest";
 const PAYLOAD_KIND: &str = "scheduled-payload";

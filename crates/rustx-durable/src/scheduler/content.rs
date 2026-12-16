@@ -130,7 +130,16 @@ impl WorkflowDescriptor {
     }
 
     fn decode(&self, bytes: &[u8]) -> Result<PinnedScheduledWorkflow> {
+        #[derive(Deserialize)]
+        struct Header {
+            compiler_contract: u32,
+        }
         self.validate()?;
+        if serde_json::from_slice::<Header>(bytes)?.compiler_contract
+            != crate::workflow::scheduled::SCHEDULED_WORKFLOW_COMPILER_CONTRACT
+        {
+            return Err(SchedulerStoreError::UnsupportedWorkflow);
+        }
         let pin: PinnedScheduledWorkflow = serde_json::from_slice(bytes)?;
         if pin.definition != self.definition {
             return Err(SchedulerStoreError::CorruptContent);

@@ -32,6 +32,12 @@ dependencies. Optional `workflow_arguments` default to `{}` and can be any JSON
 value its business schema accepts. Each execution gets its own permissions.
 Approval of a management script cannot answer a future human interaction.
 
+Scheduled Workflows use compiler contract 6 with seconds-based limits.
+When a prior contract comes due, the scheduler pauses that definition and
+continues processing other schedules. Recreate the affected schedule. An
+already admitted start using the old format prevents recovery of its
+Conversation. Start a new Session in that case.
+
 ## Session targets
 
 | Create or edit value | Destination | If the destination disappears |

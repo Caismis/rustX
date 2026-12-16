@@ -796,6 +796,24 @@ mod tests {
     }
 
     #[test]
+    fn transfer_preserves_native_timeout_precision_and_opaque_source_arguments() {
+        use super::super::wire::workflow_document_from_json;
+        let json = r#"{"description":"Shell","block":{"nodes":{"shell":{"type":"tool","arguments":{"type":"literal","value":{"timeout_seconds":0.5}},"selector":{"origin":"builtin","name":"bash"},"result":{"type":"text"}}}}}"#;
+        workflow_document_from_json(json).unwrap();
+        let rounded = json.replace("0.5", "0.50000000000000000001");
+        assert!(
+            workflow_document_from_json(&rounded)
+                .unwrap_err()
+                .contains("timeout_seconds")
+        );
+        workflow_document_from_json(&rounded.replace(
+            r#""origin":"builtin""#,
+            r#""origin":"source","source_id":"external""#,
+        ))
+        .unwrap();
+    }
+
+    #[test]
     fn complete_document_integrity_scope_release_and_connection_lifetime_are_authoritative() {
         let documents = WorkflowDocuments::default();
         let target = SourceTarget::User;

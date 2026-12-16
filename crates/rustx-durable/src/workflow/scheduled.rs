@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// Changes to compilation or dependency framing require a new contract.
-pub const SCHEDULED_WORKFLOW_COMPILER_CONTRACT: u32 = 5;
+pub const SCHEDULED_WORKFLOW_COMPILER_CONTRACT: u32 = 6;
 /// Complete persisted descriptor bound, independent of argument payloads.
 pub const MAX_SCHEDULED_WORKFLOW_CONTRACT_BYTES: usize = 64 * 1024;
 /// Shared compact JSON budget for arguments and Return, including typed metadata.

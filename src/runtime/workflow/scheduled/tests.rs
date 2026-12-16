@@ -573,8 +573,8 @@ fn scheduled_workflow_binding_policy_and_persistence_bounds_are_enforced() {
         current.reconstruct(&changed, &args()).unwrap_err(),
         Error::ContractChanged
     );
-    assert_eq!(SCHEDULED_WORKFLOW_COMPILER_CONTRACT, 5);
-    changed.compiler_contract = 4;
+    assert_eq!(SCHEDULED_WORKFLOW_COMPILER_CONTRACT, 6);
+    changed.compiler_contract = 5;
     assert_eq!(
         reprepare_arguments(&changed, &args()).unwrap_err(),
         Error::UnsupportedCompilerContract.to_string()

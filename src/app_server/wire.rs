@@ -521,7 +521,12 @@ pub(crate) fn workflow_document_from_json(
         return Err("Workflow duration or request parameter number is not binary64-exact".into());
     }
     schema.convert_wire(&mut value, false)?;
-    serde_json::from_value(value).map_err(|error| error.to_string())
+    let document: crate::workflow_file::WorkflowFileDocument =
+        serde_json::from_value(value).map_err(|error| error.to_string())?;
+    document
+        .check_json_seconds(json)
+        .map_err(|error| error.to_string())?;
+    Ok(document)
 }
 
 /// Reports use the same schema-directed numeric codec, outside control frames.

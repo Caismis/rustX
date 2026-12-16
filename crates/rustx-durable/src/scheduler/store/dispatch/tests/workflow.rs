@@ -454,3 +454,82 @@ fn pinned_targets_reconcile_lost_acknowledgements_and_coalesce_after_reopen() {
         lose_ack_and_recover(&path, &second_binding, &second, 5);
     }
 }
+
+#[test]
+fn prior_workflow_does_not_starve_later_occurrences_or_dispatch_recovery() {
+    for dispatched in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scheduler.sqlite3");
+        let store = SchedulerStore::open(&path).unwrap();
+        let source = context();
+        let old = schedule(&store, &source, SessionTarget::ThisSession);
+        if dispatched {
+            store.claim_due(Minute(1).now(), || false).unwrap().unwrap();
+        }
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let mut manifest = json!(pin());
+        manifest["compiler_contract"] = json!(5);
+        manifest["limits"]
+            .as_object_mut()
+            .unwrap()
+            .remove("timeout_seconds");
+        manifest["limits"]["timeout_ms"] = json!(1000);
+        let reference =
+            ScheduleContentRef::publish(&db, "workflow", &serde_json::to_vec(&manifest).unwrap())
+                .unwrap();
+        let text = serde_json::to_string(&reference).unwrap();
+        db.execute(
+            "UPDATE definitions SET record=json_set(record,'$.payload.pinned.manifest',json(?1))",
+            [&text],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE dispatches SET claim=json_set(claim,'$.payload.pinned.manifest',json(?1))",
+            [&text],
+        )
+        .unwrap();
+        let later = applied(
+            store
+                .command(
+                    &source,
+                    &create("later", SessionTarget::ThisSession),
+                    &Minute(1),
+                    &CONTROL,
+                    None,
+                    None,
+                )
+                .unwrap(),
+        );
+        drop(store);
+        let reopened = SchedulerStore::open(&path).unwrap();
+        if dispatched {
+            assert_eq!(reopened.dispatches("", 1).unwrap(), []);
+        } else {
+            assert!(
+                reopened
+                    .claim_due(Minute(2).now(), || false)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let paused = reopened.get(&old.id).unwrap().unwrap();
+        assert_eq!(paused.status, ScheduleStatus::Paused);
+        assert!(
+            paused
+                .last_error
+                .unwrap()
+                .message
+                .contains("Unsupported scheduled Workflow")
+        );
+        assert!(!reopened.has_dispatches().unwrap());
+        assert_eq!(
+            reopened
+                .claim_due(Minute(2).now(), || false)
+                .unwrap()
+                .unwrap()
+                .trigger
+                .schedule_id,
+            later.id
+        );
+    }
+}

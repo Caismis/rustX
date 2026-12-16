@@ -94,21 +94,27 @@ impl<'de> Visitor<'de> for Count<'_> {
     }
 }
 
-pub(super) fn check(bytes: &[u8]) -> Result<(), serde_yaml_ng::Error> {
-    let budget = Budget {
-        remaining: std::cell::Cell::new(EXPANDED_BYTES),
-        exceeded: std::cell::Cell::new(false),
-    };
-    let result = Count(&budget).deserialize(serde_yaml_ng::Deserializer::from_slice(bytes));
-    if budget.exceeded.get() {
-        return Err(serde::de::Error::custom(ERROR));
+#[derive(Debug)]
+pub struct YamlExpansion;
+
+impl<'de> serde::Deserialize<'de> for YamlExpansion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let budget = Budget {
+            remaining: std::cell::Cell::new(EXPANDED_BYTES),
+            exceeded: std::cell::Cell::new(false),
+        };
+        let result = Count(&budget).deserialize(deserializer);
+        if budget.exceeded.get() {
+            return Err(serde::de::Error::custom(ERROR));
+        }
+        result.map(|()| Self)
     }
-    result
 }
 
 #[cfg(test)]
 mod tests {
-    use super::check;
+    use super::YamlExpansion;
+    use serde_yaml_ng::from_slice;
     #[test]
     fn malformed_duration_cannot_hide_excessive_alias_expansion() {
         let yaml = format!(
@@ -117,11 +123,11 @@ mod tests {
             "*x,".repeat(65)
         );
         assert!(
-            check(yaml.as_bytes())
+            from_slice::<YamlExpansion>(yaml.as_bytes())
                 .unwrap_err()
                 .to_string()
                 .contains("32 MiB")
         );
-        assert!(check(b"timeout_seconds: [").is_err());
+        assert!(from_slice::<YamlExpansion>(b"timeout_seconds: [").is_err());
     }
 }

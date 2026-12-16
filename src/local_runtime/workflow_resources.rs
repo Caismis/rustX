@@ -277,40 +277,37 @@ pub(super) fn parse_source(
         ))
         .at(path, format!("workflows.{id}")));
     }
-    let yaml_error = |error: serde_yaml_ng::Error| {
+    let yaml_error = |error: serde_path_to_error::Error<serde_yaml_ng::Error>| {
         let mut failure = RuntimeResourceLoadError::new(format!(
             "cannot deserialize discovered workflow {id} at {}: {error}",
             path.display()
         ))
-        .at(path, "$");
-        if let Some(location) = error.location() {
+        .at(path, safe_parser_path(error.path()))
+        .because("invalid Workflow YAML syntax, shape, duplicate key, or unknown field");
+        if let Some(location) = error.inner().location() {
             failure.inspection.line = Some(location.line());
             failure.inspection.column = Some(location.column());
         }
-        failure.inspection.category = Some("workflow_file");
+        failure.inspection.category = Some(if error.path().to_string().starts_with("editor") {
+            "workflow_presentation"
+        } else {
+            "workflow_language"
+        });
+        failure.inspection.correction = Some(
+            "correct this YAML using schemas/workflow.schema.json; fields and mapping keys must be unique",
+        );
         failure
     };
-    rustx_workflow::workflow_file::check_yaml(bytes).map_err(yaml_error)?;
-    let document: WorkflowFileDocument = serde_path_to_error::deserialize(serde_yaml_ng::Deserializer::from_slice(bytes)).map_err(
-        |error| {
-            let mut failure = RuntimeResourceLoadError::new(format!(
-                "cannot deserialize discovered workflow {id} at {}: {error}",
-                path.display()
-            ))
-            .at(path, safe_parser_path(error.path()))
-            .because("invalid Workflow YAML syntax, shape, duplicate key, or unknown field");
-            if let Some(location) = error.inner().location() {
-                failure.inspection.line = Some(location.line());
-                failure.inspection.column = Some(location.column());
-            }
-            failure.inspection.category = Some(if error.path().to_string().starts_with("editor") { "workflow_presentation" } else { "workflow_language" });
-            failure.inspection.correction = Some(
-                "correct this YAML using schemas/workflow.schema.json; fields and mapping keys must be unique",
-            );
-            failure
-        },
-    )?;
-    document.check_seconds(bytes).map_err(yaml_error)?;
+    let decode = || serde_yaml_ng::Deserializer::from_slice(bytes);
+    let _: rustx_workflow::workflow_file::YamlExpansion =
+        serde_path_to_error::deserialize(decode()).map_err(yaml_error)?;
+    let document: WorkflowFileDocument =
+        serde_path_to_error::deserialize(decode()).map_err(yaml_error)?;
+    document.check_seconds(bytes).map_err(|error| {
+        let mut failure = RuntimeResourceLoadError::new(error.to_string()).at(path, "$");
+        failure.inspection.category = Some("workflow_language");
+        failure
+    })?;
     document.validate().map_err(|error| {
         let mut failure = RuntimeResourceLoadError::new(error.reason.clone())
             .at(path, error.path)

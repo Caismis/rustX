@@ -51,13 +51,32 @@ impl Field<'_> {
     }
 }
 
-impl<'de> DeserializeSeed<'de> for Field<'_> {
+struct Check<'a> {
+    field: Field<'a>,
+    json: bool,
+}
+
+impl<'de> DeserializeSeed<'de> for Check<'_> {
     type Value = ();
     fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        if let Self::Duration(name) = self {
-            let text = String::deserialize(deserializer)?;
+        if let Field::Duration(name) = self.field {
+            if self.json {
+                let raw = <&serde_json::value::RawValue>::deserialize(deserializer)?;
+                let text = raw.get();
+                if !text.starts_with('"')
+                    && text.parse::<u64>().is_err()
+                    && !rustx_bounded_json::exact_json_number(text)
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "{name} must be exactly representable"
+                    )));
+                }
+                return Ok(());
+            }
+            let scalar = String::deserialize(deserializer)?;
+            let text = scalar.strip_prefix('+').unwrap_or(&scalar);
             if let Ok(value) = text.parse::<f64>()
-                && !rustx_bounded_json::decimal_round_trips(&text, value)
+                && !rustx_bounded_json::decimal_round_trips(text, value)
             {
                 return Err(serde::de::Error::custom(format!(
                     "{name} must be exactly representable with millisecond precision"
@@ -68,7 +87,7 @@ impl<'de> DeserializeSeed<'de> for Field<'_> {
         deserializer.deserialize_any(self)
     }
 }
-impl<'de> Visitor<'de> for Field<'_> {
+impl<'de> Visitor<'de> for Check<'_> {
     type Value = ();
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("a Workflow mapping")
@@ -78,8 +97,11 @@ impl<'de> Visitor<'de> for Field<'_> {
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         while let Some(key) = map.next_key::<String>()? {
-            if let Some(field) = self.child(&key) {
-                map.next_value_seed(field)?;
+            if let Some(field) = self.field.child(&key) {
+                map.next_value_seed(Self {
+                    field,
+                    json: self.json,
+                })?;
             } else {
                 map.next_value::<IgnoredAny>()?;
             }
@@ -89,7 +111,19 @@ impl<'de> Visitor<'de> for Field<'_> {
 }
 
 pub(super) fn check(block: &WorkflowBlock, bytes: &[u8]) -> Result<(), serde_yaml_ng::Error> {
-    Field::Root(block).deserialize(serde_yaml_ng::Deserializer::from_slice(bytes))
+    Check {
+        field: Field::Root(block),
+        json: false,
+    }
+    .deserialize(serde_yaml_ng::Deserializer::from_slice(bytes))
+}
+
+pub(super) fn check_json(block: &WorkflowBlock, json: &str) -> Result<(), serde_json::Error> {
+    Check {
+        field: Field::Root(block),
+        json: true,
+    }
+    .deserialize(&mut serde_json::Deserializer::from_str(json))
 }
 
 #[cfg(test)]
@@ -97,7 +131,7 @@ mod tests {
     use crate::workflow_file::WorkflowFileDocument;
     fn validate(yaml: &str) -> Result<(), serde_yaml_ng::Error> {
         let bytes = yaml.as_bytes();
-        crate::workflow_file::check_yaml(bytes)?;
+        serde_yaml_ng::from_slice::<crate::workflow_file::YamlExpansion>(bytes)?;
         let doc: WorkflowFileDocument = serde_yaml_ng::from_slice(bytes)?;
         doc.check_seconds(bytes)
     }
@@ -111,6 +145,10 @@ mod tests {
                 "description: test\nblock:\n  nodes:\n    shell:\n      type: tool\n      arguments: {args}\n      selector: {{origin: builtin, name: bash}}\n      result: {{type: text}}"
             );
             validate(&yaml).unwrap();
+            let signed = format!("timeout_seconds: +0.5\n{}", yaml.replace("0.5", "+0.5"));
+            validate(&signed).unwrap();
+            let doc: WorkflowFileDocument = serde_yaml_ng::from_str(&signed).unwrap();
+            assert_eq!(doc.definition.timeout_seconds.as_millis(), 500);
             let rounded = yaml.replace("0.5", "0.50000000000000000001");
             assert!(
                 validate(&rounded)

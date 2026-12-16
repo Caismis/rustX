@@ -460,6 +460,7 @@ fn rejected_identity_does_not_checkpoint_on_close() {
 #[test]
 fn reopen_rejects_prior_wait_and_hook_records_before_recovery() {
     for (kind, record) in [
+        ("scheduled_start", r#"{"state":"accepted"}"#),
         ("native_wait", r#"{"timeout_ms":500}"#),
         ("hook_occurrence", r#"{"plan":{"phase_budget_ms":1000}}"#),
         ("hook_run", r#"{"rule":{"deadline_ms":1000}}"#),

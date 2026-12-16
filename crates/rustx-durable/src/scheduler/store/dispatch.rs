@@ -115,16 +115,30 @@ impl SchedulerStore {
             context: definition.context.clone(),
             payload: definition.payload.clone(),
         };
+        let stored = serde_json::to_string(&claim)?;
+        let claim = match claim.resolve(&tx) {
+            Err(error @ SchedulerStoreError::UnsupportedWorkflow) => {
+                definition.active = false;
+                definition.last_error = Some(ScheduleFailure {
+                    code: "unsupported_workflow".into(),
+                    message: error.to_string(),
+                });
+                definition.advance(now)?;
+                definition.save(&tx)?;
+                tx.commit()?;
+                return Ok(None);
+            }
+            result => result?,
+        };
         tx.execute(
             "INSERT INTO dispatches(occurrence,schedule,target,claim) VALUES(?1,?2,?3,?4)",
             params![
                 claim.trigger.correlation(),
                 definition.id.0,
                 claim.target_session_id.as_str(),
-                serde_json::to_string(&claim)?
+                stored
             ],
         )?;
-        let claim = claim.resolve(&tx)?;
         definition.last_claimed = Some(occurrence_utc);
         definition.next = next;
         definition.active = next.is_some();
@@ -148,15 +162,31 @@ impl SchedulerStore {
         let rows = statement.query_map(params![after, limit], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })?;
-        rows.map(|row| {
+        let mut page = Vec::new();
+        let mut obsolete = Vec::new();
+        for row in rows {
             let (claim, receipt) = row?;
-            Ok((
-                serde_json::from_str::<ScheduleClaim<StoredPayload>>(&claim)?
-                    .resolve(&connection)?,
-                receipt.as_deref().map(serde_json::from_str).transpose()?,
-            ))
-        })
-        .collect()
+            let stored = serde_json::from_str::<ScheduleClaim<StoredPayload>>(&claim)?;
+            match stored.resolve(&connection) {
+                Err(SchedulerStoreError::UnsupportedWorkflow) => obsolete.push(claim),
+                result => page.push((
+                    result?,
+                    receipt.as_deref().map(serde_json::from_str).transpose()?,
+                )),
+            }
+        }
+        drop(statement);
+        drop(connection);
+        for claim in obsolete {
+            self.record_dispatch(
+                &serde_json::from_str::<ScheduleClaim<StoredPayload>>(&claim)?,
+                Err(DispatchFailure::Permanent(
+                    SchedulerStoreError::UnsupportedWorkflow.to_string(),
+                )),
+                Utc::now(),
+            )?;
+        }
+        Ok(page)
     }
 
     pub fn acknowledge(&self, receipt: &AdmissionReceipt, now: DateTime<Utc>) -> Result<()> {
@@ -245,9 +275,9 @@ impl SchedulerStore {
 
     /// Persist admission and activation diagnostics separately from the receipt.
     /// A permanent identity failure pauses the current definition without replaying the claim.
-    pub fn record_dispatch(
+    pub fn record_dispatch<P>(
         &self,
-        claim: &ScheduleClaim,
+        claim: &ScheduleClaim<P>,
         result: std::result::Result<DeliveryState, DispatchFailure>,
         now: DateTime<Utc>,
     ) -> Result<bool> {

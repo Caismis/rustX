@@ -169,16 +169,18 @@ fn omit_ordinary_ports(block: &mut serde_yaml_ng::Value) {
     }
 }
 
-/// # Errors
-/// Rejects incomplete YAML traversals and excessive alias expansion.
-pub fn check_yaml(bytes: &[u8]) -> Result<(), serde_yaml_ng::Error> {
-    expansion::check(bytes)
-}
+pub use expansion::YamlExpansion;
 
 impl WorkflowFileDocument {
     /// # Errors
     /// Rejects duration literals rounded by the numeric YAML decoder.
     pub fn check_seconds(&self, bytes: &[u8]) -> Result<(), serde_yaml_ng::Error> {
         seconds::check(&self.definition.block, bytes)
+    }
+
+    /// # Errors
+    /// Rejects lossy JSON duration literals in built-in tool arguments.
+    pub fn check_json_seconds(&self, json: &str) -> Result<(), serde_json::Error> {
+        seconds::check_json(&self.definition.block, json)
     }
 }

@@ -30,6 +30,10 @@ pub enum SchedulerStoreError {
     Json(#[from] serde_json::Error),
     #[error("{0}")]
     Invalid(String),
+    #[error(
+        "Unsupported scheduled Workflow contract. Recreate the schedule with seconds-based limits."
+    )]
+    UnsupportedWorkflow,
     #[error("Missing or corrupt scheduler content")]
     CorruptContent,
     #[error("Schedule mutation cancelled before commit")]

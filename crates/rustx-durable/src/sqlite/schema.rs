@@ -950,14 +950,14 @@ impl SqliteConversationStore {
         let obsolete: bool = connection
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=?1
-             AND kind IN ('native_wait','hook_occurrence','hook_run'))",
+             AND kind IN ('native_wait','hook_occurrence','hook_run','scheduled_start'))",
                 [row],
                 |row| row.get(0),
             )
             .map_err(|error| super::sqlite_error(&error, "check durable duration format"))?;
         if obsolete {
             return Err(storage(
-                "Unsupported millisecond wait or hook records. Start a new Session with seconds-based durations.",
+                "Unsupported millisecond wait, hook or scheduled Workflow records. Start a new Session with seconds-based durations.",
             ));
         }
         let scope = ConversationScope::install(&connection)?;
