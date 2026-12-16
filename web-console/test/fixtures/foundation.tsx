@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { RunningStatus, PausedStatus } from '../../src/presentation/agent/RunningStatus';
 import { AppFrame } from '../../src/presentation/layout/AppFrame';
 import { Button } from '../../src/components/ui/button';
 import { Input } from '../../src/presentation/primitives/Input';
@@ -73,4 +74,7 @@ function Fixture() {
     <MarkdownText text={'# Rich content\n\n**Strong** and `inline` with [a link](https://example.com).\n\n| First | Second |\n| - | - |\n| Value | Other |\n\n```rust\nfn main() { println!("hello"); }\n```\n\nMath $E=mc^2$.'} />
   </AppFrame>;
 }
-createRoot(document.getElementById('root')!).render(<Fixture />);
+const activity = new URLSearchParams(location.search).has('activity');
+createRoot(document.getElementById('root')!).render(activity
+  ? <><RunningStatus /><PausedStatus label="Waiting for approval" /></>
+  : <Fixture />);
