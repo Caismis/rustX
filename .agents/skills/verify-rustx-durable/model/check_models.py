@@ -1,4 +1,4 @@
-"""Check the bounded Code Mode model and require each mutation to fail its own property."""
+"""Check the bounded settlement and replay models and require each mutation to fail its own property."""
 
 from pathlib import Path
 import subprocess
@@ -7,7 +7,7 @@ import tempfile
 
 MODEL = Path(__file__).parent
 JAR = Path.home() / ".cache/tla/tla2tools.jar"
-MUTATIONS = [
+REPLAY_MUTATIONS = [
     ("CommittedFrontier", "s.started < s.frontier", "TRUE"),
     ("AcknowledgedCause", "!.ack = s.seen", "!.ack = 0"),
     ("RecordedDelivery", "s.seen < s.delivery", "s.seen <= s.delivery"),
@@ -41,10 +41,20 @@ MUTATIONS = [
 ]
 
 
-def check(source, config, expected=None):
+SETTLEMENT_MUTATIONS = [
+    ("StagedOrder", "stagedP, stagedC, stagedBoundary, faultsLeft, crashesLeft, retryRejected>>",
+     "stagedC, stagedBoundary, faultsLeft, crashesLeft, retryRejected>> /\\ stagedP' = FALSE"),
+    ("BranchAgreement", "stagedBoundary' = BoundaryForBranch(branch)",
+     "stagedBoundary' = \"tools_requested\""),
+    ("BranchAgreement", "durableBoundary' = stagedBoundary",
+     "durableBoundary' = \"tools_requested\""),
+]
+
+
+def check(name, source, config, expected=None):
     with tempfile.TemporaryDirectory() as tmp:
-        Path(tmp, "CodeModeReplay.tla").write_text(source)
-        Path(tmp, "CodeModeReplay.cfg").write_text(config)
+        Path(tmp, f"{name}.tla").write_text(source)
+        Path(tmp, f"{name}.cfg").write_text(config)
         run = subprocess.run(
             [
                 "java",
@@ -53,7 +63,7 @@ def check(source, config, expected=None):
                 str(JAR),
                 "-workers",
                 "1",
-                "CodeModeReplay",
+                name,
             ],
             cwd=tmp,
             text=True,
@@ -67,7 +77,7 @@ def check(source, config, expected=None):
             next(
                 line
                 for line in run.stdout.splitlines()
-                if line[0].isdigit() and "states generated" in line
+                if line[:1].isdigit() and "states generated" in line
             )
         )
     else:
@@ -77,12 +87,13 @@ def check(source, config, expected=None):
         print(f"Rejected {expected} mutant")
 
 
-if __name__ == "__main__":
-    source = (MODEL / "CodeModeReplay.tla").read_text()
-    config = (MODEL / "CodeModeReplay.cfg").read_text()
-    check(source, config)
-    for prop, original, broken in MUTATIONS:
-        if source.partition("Progress ==")[0].count(original) != 1:
+def verify(name, mutations, end):
+    print(name)
+    source = (MODEL / f"{name}.tla").read_text()
+    config = (MODEL / f"{name}.cfg").read_text()
+    check(name, source, config)
+    for prop, original, broken in mutations:
+        if source.partition(end)[0].count(original) != 1:
             sys.exit(f"Stale {prop} mutation: {original}")
         focused = "\n".join(
             line
@@ -90,4 +101,8 @@ if __name__ == "__main__":
             if not line.startswith(("PROPERTY ", "INVARIANT "))
             or line.endswith(" " + prop)
         )
-        check(source.replace(original, broken, 1), focused, prop)
+        check(name, source.replace(original, broken, 1), focused, prop)
+
+if __name__ == "__main__":
+    verify("FinalSettlement", SETTLEMENT_MUTATIONS, "Fairness ==")
+    verify("CodeModeReplay", REPLAY_MUTATIONS, "Progress ==")

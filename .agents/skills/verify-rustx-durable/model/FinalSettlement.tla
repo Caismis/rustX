@@ -187,6 +187,15 @@ TypeInvariant ==
     /\ crashesLeft \in 0..1
     /\ retryRejected \in BOOLEAN
 
+StagedOrder ==
+    /\ (stagedU => stagedP)
+    /\ (stagedC => stagedU)
+    /\ (stagedBoundary # "none" => stagedC)
+
+BranchAgreement ==
+    /\ (tx = "ready_commit" => stagedBoundary = BoundaryForBranch(branch))
+    /\ (tx = "committed" => durableBoundary = BoundaryForBranch(branch))
+
 ImplicationChain ==
     /\ (durableC => durableU)
     /\ (durableU => durableP)

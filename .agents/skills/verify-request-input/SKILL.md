@@ -7,6 +7,14 @@ description: Verify summary previews, fragment coverage, installation and frozen
 
 A Trace entry belongs to the primary request that committed its start. Its complete logical input must reconstruct the visible header and every ordered occurrence in that request's frozen Snapshot. The contract ends at the local start boundary. Provider continuation, remote receipt and consumption have separate evidence.
 
+## Tool ownership at a primary start
+
+Checked against `9b57644a5b95afc490bc08340e06c6135d41f37b`. The previous verification revision was `8e07ae251`. Under `crates/rustx-durable/src/sqlite/`, `request.rs::advance_logical_step_tx` points to the frozen request only at retry zero. A successful installation in `projection.rs` stores an inline replacement. `request/configuration.rs::presentation` resolves either representation.
+
+`PresentationOwner` reconstructs the latest eligible start after installation from the committed history. With no such start the checkpoint owns the tools, or the initial state has no owner if nothing was installed. `PrepareRetry` preserves the entire frozen input. `PrepareOverflow` keeps the attempt and adopts the newly installed checkpoint. Both leave the tool owner unchanged. See `overflow_retry_preserves_checkpoint_tool_presentation` and `code_mode_tracks_committed_starts_and_replacements_in_one_conversation` in the durable test command below.
+
+Lean proves that any finite sequence of positive retries preserves the preceding owner, including a replacement checkpoint, and that a fresh start supersedes arbitrary history. Owner IDs abstract catalog content. SQLite decoding, transaction rollback and fork isolation are covered by Rust tests.
+
 ## Reproduce the checks
 
 Run from the repository root. Set `TLC_JAR` to the local `tla2tools.jar` and `LEAN_BIN` to the Lean 4.19.0 executable.

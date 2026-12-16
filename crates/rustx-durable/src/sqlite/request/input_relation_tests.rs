@@ -714,6 +714,33 @@ fn code_mode_tracks_committed_starts_and_replacements_in_one_conversation() {
 }
 
 #[test]
+fn overflow_retry_preserves_checkpoint_tool_presentation() {
+    use rustx_types::context::code_mode::CodeModeDirectory;
+
+    let store = store();
+    store
+        .initialize(&[user_message("a", "a"), user_message("b", "b")])
+        .unwrap();
+    start(&store, &selected(&store, "overflow"));
+    let mut commit = checkpoint_commit_fixture(&store, compaction_candidate(&store, 1), None);
+    commit.code_mode = Some(CodeModeDirectory {
+        tools: ["reader".to_owned()].into(),
+        ..Default::default()
+    });
+    store.commit_projection(commit).unwrap();
+    let installed = store.code_mode_state().unwrap().unwrap();
+    let direct = store.direct_declarations().unwrap().unwrap();
+
+    let mut overflow = retry(&selected(&store, "overflow"));
+    overflow.tool_mode = rustx_types::capabilities::selection::CodeMode::Direct;
+    assert_ne!(overflow.tool_mode, direct.mode);
+    assert_ne!(overflow.code_mode.as_ref(), Some(&installed));
+    start(&store, &overflow);
+    assert_eq!(store.code_mode_state().unwrap(), Some(installed));
+    assert_eq!(store.direct_declarations().unwrap(), Some(direct));
+}
+
+#[test]
 fn branches_supersede_parent_directory_edits_without_rewriting_the_parent() {
     use rustx_types::message::types::AgentStatusModuleId;
     let directory = tempfile::tempdir().unwrap();

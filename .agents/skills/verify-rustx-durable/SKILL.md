@@ -9,13 +9,13 @@ This skill checks the transaction atomicity, ordering (`C => U => P`), terminal 
 
 ## Coverage & Sync Record
 
-- **syncCommit:** `b672c4e2e8695521c6810c71ba71024bc5681bac`
+- **syncCommit:** `9b57644a5b95afc490bc08340e06c6135d41f37b`
 - **Covered implementation:**
   - `crates/rustx-durable/src/sqlite/final_settlement.rs`:
-    - `SqliteConversationStore::settle_model_turn_native` (lines 359–667)
+    - `SqliteConversationStore::settle_model_turn_native` (lines 360–674)
     - `SqliteConversationStore::final_publication_terminal_tx` / `validate_publication_terminal_tx` / `finish_publication_terminal_tx` (lines 48–121)
     - `SqliteConversationStore::canonical_publication_tx` (lines 124–230)
-    - `SqliteConversationStore::adopt_pending_tx` (lines 233–354)
+    - `SqliteConversationStore::adopt_pending_tx` (lines 234–355)
 - **Covered Rust regression tests:**
   - `crates/rustx-durable/src/sqlite/final_settlement_tests.rs::final_model_faults_roll_back_provider_frames_canonical_and_terminal_together`
   - `crates/rustx-durable/src/sqlite/final_settlement_tests.rs::final_model_settlement_atomicity_survives_faults_reopen_and_duplicate_retry`
@@ -23,10 +23,10 @@ This skill checks the transaction atomicity, ordering (`C => U => P`), terminal 
   - `model/FinalSettlement.tla`
   - `model/FinalSettlement.cfg`
   - `model/FinalSettlement.view.mjs`
-- **Committed artifacts (from `syncCommit`):**
+- **Artifacts checked against `syncCommit`:**
   - `artifacts/chart.mmd` (13 chart states, 22 arrows; 133 distinct TLC states, 228 transitions)
   - `artifacts/report.md`
-  - `artifacts/tlc.out`
+  - `artifacts/tlc.out` (TLC version and result summary)
 
 Only advance `syncCommit` after verifying that every variable, guard, fault point, and commit boundary in `model/FinalSettlement.tla` still matches the updated Rust code.
 
@@ -34,11 +34,11 @@ Only advance `syncCommit` after verifying that every variable, guard, fault poin
 
 | TLA+ element | Rust code correspondence |
 | --- | --- |
-| `BeginSettlement(b)` | Entry to `write_batch_without_prefix` + `stream.terminal_sequence` / `stream.settlement` / `prior_completion` / `has_tools == boundary.is_some()` guards (`final_settlement.rs:374-436`) |
-| `WriteProviderP` | `persist_event_tx_with_requests(ModelRequestCompleted)` + `during:model_settlement_provider` (`final_settlement.rs:454-465`) |
-| `WriteTerminalU` | `final_publication_terminal_tx` + `during:model_settlement_frames` (`final_settlement.rs:469-470`) |
-| `WriteCanonicalC` | `canonical_publication_tx` + `during:model_settlement_canonical` (`final_settlement.rs:471-481`) |
-| `WriteBoundary` | Mutually exclusive post-canonical boundary: `AttemptCompleted`, `adopt_pending_tx`, `stop_transition(PendingHooks)`, or `ToolCallRequested` (`final_settlement.rs:484-651`) |
+| `BeginSettlement(b)` | Entry to `write_batch_without_prefix` + `stream.terminal_sequence` / `stream.settlement` / `prior_completion` / `has_tools == boundary.is_some()` guards (`final_settlement.rs:375-437`) |
+| `WriteProviderP` | `persist_event_tx_with_requests(ModelRequestCompleted)` + `during:model_settlement_provider` (`final_settlement.rs:455-466`) |
+| `WriteTerminalU` | `final_publication_terminal_tx` + `during:model_settlement_frames` (`final_settlement.rs:470-471`) |
+| `WriteCanonicalC` | `canonical_publication_tx` + `during:model_settlement_canonical` (`final_settlement.rs:472-482`) |
+| `WriteBoundary` | Mutually exclusive post-canonical boundary: `AttemptCompleted`, `adopt_pending_tx`, `stop_transition(PendingHooks)`, or `ToolCallRequested` (`final_settlement.rs:485-652`) |
 | `FaultRollback` | Deterministic fault hooks (`fail_publication_terminal_remaining`, `fail_event_remaining`, `fail_adopt_remaining`, `fail_terminal_event_remaining`) aborting the SQLite transaction |
 | `CommitTx` | SQLite `COMMIT` (`before:settle_model_turn` -> `after:settle_model_turn`) flushing staged rows atomically to disk |
 | `CrashAndReopen` | Process death + `SqliteConversationStore::open_existing` at any stage before or after `COMMIT` |
@@ -47,6 +47,8 @@ Only advance `syncCommit` after verifying that every variable, guard, fault poin
 ## Properties Checked
 
 - **`TypeInvariant`:** every state variable stays within its exact domain.
+- **`StagedOrder`** checks the transaction before commit. A staged boundary requires C, C requires U and U requires P.
+- **`BranchAgreement`** checks that the selected branch determines both the staged and committed boundary. Reopening clears the volatile branch.
 - **`ImplicationChain`:** canonical acceptance implies publication terminal, which implies durable provider completion (`C => U => P`).
 - **`AtomicVisibility`:** on disk, provider completion (`P`), publication terminal (`U`), canonical acceptance (`C`), and the turn boundary are all visible together or none is visible.
 - **`TerminalUniqueness`:** at most one `AttemptCompleted` terminal event is committed (`durableTerminalCount <= 1`), and it exists if and only if the committed boundary is `attempt_completed`.
@@ -60,15 +62,22 @@ Only advance `syncCommit` after verifying that every variable, guard, fault poin
 Check whether covered files changed since `syncCommit`:
 
 ```bash
-git diff --stat a05299eb62525090728eccb7dff7ce89e438d2c3..HEAD -- crates/rustx-durable/src/sqlite/final_settlement.rs
+git diff --stat 9b57644a5b95afc490bc08340e06c6135d41f37b..HEAD -- crates/rustx-durable/src/sqlite/final_settlement.rs
 ```
 
-Run TLC and regenerate the Mermaid chart and report with the pstack `/statechart` skill against:
+Set `STATECHART` to pstack’s `statechart/scripts/statechart`. Run from the repository root with the same jar used for replay.
 
-- Spec: `.agents/skills/verify-rustx-durable/model/FinalSettlement.tla`
-- Config: `.agents/skills/verify-rustx-durable/model/FinalSettlement.cfg`
-- View: `.agents/skills/verify-rustx-durable/model/FinalSettlement.view.mjs`
-- Output: a fresh scratch directory, then inspect `report.md` and `chart.mmd` before refreshing `artifacts/`.
+```bash
+base=.agents/skills/verify-rustx-durable
+out=$(mktemp -d)
+TLA2TOOLS="$HOME/.cache/tla/tla2tools.jar" JAVA="$(command -v java)" \
+  "$STATECHART" "$base/model/FinalSettlement.tla" --config "$base/model/FinalSettlement.cfg" \
+  --view "$base/model/FinalSettlement.view.mjs" --out "$out"
+diff "$base/artifacts/chart.mmd" "$out/chart.mmd"
+diff "$base/artifacts/report.md" "$out/report.md"
+```
+
+Run `python3 .agents/skills/verify-rustx-durable/model/check_models.py` to check both models and their negative controls. The settlement mutations clear staged P while writing U, force the staged boundary to tools, or force the committed boundary to tools. TLC must reject the first with `StagedOrder` and each of the others with `BranchAgreement`. The choice of branch abstracts the inbox, hook and tool guards. These checks do not prove the Rust code chose the correct branch.
 
 Run the paired Rust behavior regressions:
 
@@ -95,6 +104,6 @@ Use `/maintain-formal-verification-skill` to keep `FinalSettlement.tla`, `artifa
 
 ## Code Mode replay and parking
 
-Run `python3 .agents/skills/verify-rustx-durable/model/check_replay.py` from the repository root. The runner uses Java and `~/.cache/tla/tla2tools.jar` in a temporary directory. It checks `CodeModeReplay.tla` with `CodeModeReplay.cfg`, then changes one guard or update per run. Each change must trigger its named property. A parse error, a stale mutation or an unrelated violation fails verification.
+Run `python3 .agents/skills/verify-rustx-durable/model/check_models.py` from the repository root. The runner uses Java and `~/.cache/tla/tla2tools.jar` in a temporary directory. It checks `FinalSettlement` and `CodeModeReplay` with their matching configs, then changes one guard or update per run. Each change must trigger its named property. A parse error, a stale mutation or an unrelated violation fails verification.
 
 The replay model covers the tool batch after the assistant requests tools. It does not change the model settlement transaction or its sync record above. The replay sync record and measured results live in [the replay report](artifacts/replay.md). Update the correspondence and rerun the checks when the worker loop, script journal, native wait arbitration or canonical batch transaction changes.

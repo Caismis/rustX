@@ -42,8 +42,12 @@ def tlc_checks(directory, name):
     print(re.search(r"^\d+ states generated, .*queue\.$", result, re.MULTILINE)[0])
     print(re.search(r"The depth of the complete state graph search is \d+\.", result)[0])
     mutations = [
-        ("announce install before a start", "operation' = \"installed\"\n           /\\ UNCHANGED <<tail, pending, starts, count, boundaries, warm>>",
-         "operation' = \"installed\" /\\ boundaries' = {[request |-> count+1, owner |-> 1]}\n           /\\ UNCHANGED <<tail, pending, starts, count, warm>>", "CommittedOwner"),
+        ("announce install before a start", "operation' = \"installed\"\n           /\\ presentation' = Checkpoint\n           /\\ UNCHANGED <<tail, pending, starts, count, boundaries, warm>>",
+         "operation' = \"installed\" /\\ presentation' = Checkpoint /\\ boundaries' = {[request |-> count+1, owner |-> 1]}\n           /\\ UNCHANGED <<tail, pending, starts, count, warm>>", "CommittedOwner"),
+        ("let retries replace tools", "IF pending.retry THEN presentation ELSE count+1", "count+1", "PresentationOwner"),
+        ("overwrite checkpoint on overflow retry", "IF pending.retry THEN presentation ELSE count+1",
+         "IF pending.retry /\\ presentation # Checkpoint THEN presentation ELSE count+1", "PresentationOwner"),
+        ("retain tools across installation", "presentation' = Checkpoint", "presentation' = presentation", "PresentationOwner"),
         ("use another attempt's owner", "request |-> count+1, owner |-> pending.owner", "request |-> count+1, owner |-> 3 - pending.owner", "CommittedOwner"),
         ("repeat the adoption boundary", "IF pending.compact /\\ boundaries = {}", "IF pending.compact", "FirstAdoption"),
         ("read live tail at commit", "input |-> Items(pending)", "input |-> Items([pending EXCEPT !.tail = tail])", "FrozenOccurrences"),
@@ -117,6 +121,8 @@ def lean_checks(directory, name):
     fixture = "\ndef snap (h : Nat) (keys : List Nat) (media : Nat) : Frozen := ⟨h, keys, fun _ => some media⟩\n"
     prefix = source.split("private theorem shared_prefix")[0] + fixture
     mutations = [
+        ("publish retry tools", ".start (_ + 1) _ => active", ".start (_ + 1) _ => active.map (fun _ => .start 0 0)",
+         "publishTools (some (.install 1)) (.start 2 3) = some (.install 1)"),
         ("ignore exact header", "old.header ≠ cur.header ∨ ", "", "classify (snap 0 [1] 0) (snap 1 [1] 0) = .changed"),
         ("ignore frozen media", " ∧ (∀ k ∈ old.keys, old.media k = cur.media k)", "", "classify (snap 0 [1] 0) (snap 0 [1] 1) = .unconfirmed"),
         ("use length as prefix", "old.keys <+: cur.keys", "old.keys.length ≤ cur.keys.length", "classify (snap 0 [1,2] 0) (snap 0 [2,1] 0) = .unconfirmed"),
