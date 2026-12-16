@@ -80,7 +80,7 @@ test('all geometry formats render through actual delivery and Workspace entry po
     await expect.poll(sides, { message: `${entry} ${name} ordinary view` }).toEqual([true, true]);
     const section = view.getByRole('button', { name: 'Section', exact: true });
     await section.click();
-    await view.getByRole('combobox', { name: 'Axis' }).selectOption('x');
+    await view.getByRole('group', { name: 'Axis' }).getByRole('button', { name: 'X', exact: true }).click();
     await expect.poll(sides, { message: `${entry} ${name} retained half` }).toEqual([false, true]);
     await section.click();
     await expect.poll(sides, { message: `${entry} ${name} restored view` }).toEqual([true, true]);

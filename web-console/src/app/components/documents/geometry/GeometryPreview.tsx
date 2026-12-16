@@ -8,7 +8,7 @@ import { importGlb } from './glb';
 import type { GeometrySource } from '../../../../../shared/geometry-source';
 import { parseGeometry, parseGeometryStream } from './parse';
 import { disposeScene } from './scene-resources';
-import { sectionAxes, sectionCenter, type Section } from './section';
+import type { Section } from './section';
 import { GeometryError, type GeometryFailure } from './limits';
 import type { GeometryImportStage } from './stages';
 import { GeometryLoading } from '../GeometryLoading';
@@ -18,6 +18,7 @@ import type { OutlineStatus } from './outlines';
 import { GeometryCubeGlyph, GeometryViewGlyph } from './GeometryViewGlyph';
 import { cameraFromPose, progressivePresentation } from './progressive';
 import { PartsTree } from './PartsTree';
+import { SectionControls } from './SectionControls';
 import { Button } from '@/components/ui/button';
 import { Menu } from '../../../../presentation/primitives/Menu';
 import { Tooltip } from '../../../../presentation/primitives/Tooltip';
@@ -35,9 +36,10 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
     if (!visible) setMenu(false);
     if (visible && deferredOutlines.current !== undefined && pendingOutlines.current === undefined) requestOutlines(deferredOutlines.current);
   }, [visible]);
-  const [state, setState] = useState<{ stage?: GeometryImportStage; preview?: boolean; parts?: Part[]; dimensions?: number[]; section?: Section; sectionBounds?: Box3; error?: GeometryFailure; sourceFailed?: boolean; selected?: string; hidden?: string[]; isolation?: string; projection?: Projection; navigationMode?: NavigationMode; inspection?: Inspection; outlineStatus?: OutlineStatus | 'loading' }>({});
+  const [state, setState] = useState<{ stage?: GeometryImportStage; preview?: boolean; parts?: Part[]; bounds?: Box3; section?: Section; sectionEmpty?: boolean; error?: GeometryFailure; sourceFailed?: boolean; selected?: string; hidden?: string[]; isolation?: string; projection?: Projection; navigationMode?: NavigationMode; inspection?: Inspection; outlineStatus?: OutlineStatus | 'loading' }>({});
   const [menu, setMenu] = useState(false);
   const [partsOpen, setPartsOpen] = useState(false), partsId = useId();
+  const sectionId = useId();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const sourceFormat = geometryFormat(name), format = previewFormat ?? sourceFormat;
   useEffect(() => {
@@ -45,7 +47,7 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
     let graphics: ReturnType<typeof prepareGeometryGraphics> | undefined, release: (() => void) | undefined;
     let progressive: ReturnType<typeof progressivePresentation> | undefined, provisional: ReturnType<typeof mountGeometry> | undefined;
     let selection: { selected?: string; hidden?: string[]; isolation?: string; projection: Projection; navigationMode: NavigationMode } = { projection: 'orthographic', navigationMode: 'orbit' };
-    let lastSection: Section | undefined;
+    let published: { section?: Section; sectionEmpty: boolean } = { sectionEmpty: false };
     const ownsCopy = current;
     const live = () => !controller.signal.aborted && !signal.aborted && ownsCopy();
     const stage = (stage: GeometryImportStage) => { if (live()) setState(value => value.stage === stage ? value : { ...value, stage }); };
@@ -114,14 +116,15 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
       mounted = mountGeometry(container.current!, object, bounds, saved, props.t, patch => {
         if (!live()) return;
         latest.current.onViewStateChange({ geometry: { copyId, ...patch } });
-        const sectionChanged = lastSection !== patch.section;
-        lastSection = patch.section;
+        const sectionEmpty = mounted?.sectionEmpty ?? false;
+        const sectionChanged = published.section !== patch.section || published.sectionEmpty !== sectionEmpty;
+        published = { section: patch.section, sectionEmpty };
         const projection = patch.camera?.projection ?? selection.projection, navigationMode = patch.navigationMode === 'pan' ? 'pan' : 'orbit';
         if (selection.selected !== patch.selected || !sameHidden(selection.hidden, patch.hidden) || selection.isolation !== patch.isolation?.target || selection.projection !== projection || selection.navigationMode !== navigationMode) {
           selection = { selected: patch.selected, hidden: patch.hidden, isolation: patch.isolation?.target, projection, navigationMode };
           const inspection = mounted?.inspect();
-          setState(value => ({ ...value, ...selection, inspection, section: patch.section }));
-        } else if (sectionChanged) setState(value => ({ ...value, section: patch.section }));
+          setState(value => ({ ...value, ...selection, inspection, section: patch.section, sectionEmpty }));
+        } else if (sectionChanged) setState(value => ({ ...value, section: patch.section, sectionEmpty }));
       }, graphicsLost, { visible: latest.current.visible, generated: format !== 'glb', pendingPreview: !!startPreview, onFirstGpuReady:()=>{if(live())startPreview?.();}, graphics,
         materialPrimitives: 'scenes' in loaded ? loaded.materialPrimitives : undefined });
       const ownerDocument = container.current!.ownerDocument;
@@ -130,7 +133,8 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
       const measure = `geometry:display-prepare:${format}`;
       performance.clearMeasures(measure); performance.measure(measure, { start: displayStart });
       active.current = mounted;
-      setState(value => ({ ...value, preview: false, parts: mounted!.parts, projection: mounted!.projection, navigationMode: mounted!.navigationMode, inspection: mounted!.inspect(), section: mounted!.section, sectionBounds: bounds, dimensions: [bounds.max.x - bounds.min.x, bounds.max.y - bounds.min.y, bounds.max.z - bounds.min.z] }));
+      published = { section: mounted.section, sectionEmpty: mounted.sectionEmpty };
+      setState(value => ({ ...value, preview: false, parts: mounted!.parts, projection: mounted!.projection, navigationMode: mounted!.navigationMode, inspection: mounted!.inspect(), section: mounted!.section, bounds, sectionEmpty: mounted!.sectionEmpty }));
       if (saved?.outlines !== false) requestOutlines(true);
       void prepared.then(() => { if (!live() || !mounted) return; mounted.refreshPreview(); });
     })().catch(failed);
@@ -139,10 +143,14 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
   useEffect(() => { active.current?.relabel(t); }, [t]);
   const views: StandardView[] = ['isometric', 'front', 'back', 'left', 'right', 'top', 'bottom'];
   const number = useMemo(() => new Intl.NumberFormat(locale.active, { maximumSignificantDigits: 6 }), [locale.active]);
-  const dimensions = useMemo(() => state.dimensions?.map(value => number.format(value)).join(' × '), [state.dimensions, number]);
-  const units = format === 'glb' ? t.meter : format === 'step' || format === 'iges' ? t.millimeter : t.unknown;
+  const dimensions = useMemo(() => state.bounds && [state.bounds.max.x - state.bounds.min.x, state.bounds.max.y - state.bounds.min.y, state.bounds.max.z - state.bounds.min.z].map(value => number.format(value)).join(' × '), [state.bounds, number]);
+  const unit = format === 'glb' ? t.meter : format === 'step' || format === 'iges' ? t.millimeter : undefined, units = unit ?? t.unknown;
   const partCount = useMemo(() => state.parts?.filter(part => part.kind === 'mesh').length, [state.parts]);
   const closeParts = () => { setPartsOpen(false); container.current?.querySelector<HTMLButtonElement>('[data-geometry-parts-toggle]')?.focus(); };
+  function toggleSection() {
+    const owner = active.current;
+    if (owner) owner.updateSection({ ...owner.section, enabled: !owner.section.enabled });
+  }
   function requestOutlines(enabled: boolean) {
     const action = ++outlineAction.current;
     deferredOutlines.current = enabled; pendingOutlines.current = undefined;
@@ -164,7 +172,7 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
     setState(value => value.navigationMode === owner.navigationMode ? value : { ...value, navigationMode: owner.navigationMode });
   }
   return <section className={geometryPreviewCss.root} style={state.sourceFailed ? { display: 'none' } : undefined} data-geometry-format={sourceFormat} data-geometry-preview-format={format} aria-label={t.preview} onKeyDown={event => {
-    if (!partsOpen || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (!partsOpen || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !container.current?.contains(event.target as Node)) return;
     event.preventDefault(); event.stopPropagation(); closeParts();
   }}>
     <div className={geometryPreviewCss.viewport} ref={container}>
@@ -181,15 +189,13 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
           <span className={geometryPreviewCss.divider} aria-hidden="true"/>
           <Tooltip label={t.outlines} side="right" delayMs={500}><button type="button" className={`${geometryPreviewCss.control} ${state.outlineStatus === 'on' ? geometryPreviewCss.controlActive : ''}`} disabled={!state.parts} aria-label={t.outlines} aria-pressed={state.outlineStatus === 'on'} aria-busy={state.outlineStatus === 'loading'} onClick={() => requestOutlines(state.outlineStatus !== 'on' && state.outlineStatus !== 'loading')}><OutlineGlyph/></button></Tooltip>
           <Tooltip label={t.section} side="right" delayMs={500}>
-            <button type="button" className={`${geometryPreviewCss.control} ${state.section?.enabled ? geometryPreviewCss.controlActive : ''}`} disabled={!state.sectionBounds}
-              aria-label={t.section} aria-pressed={state.section?.enabled ?? false} onClick={() => {
-                const owner = active.current;
-                if (owner) owner.updateSection({ ...owner.section, enabled: !owner.section.enabled });
-              }}><SectionGlyph/></button>
+            <button type="button" className={`${geometryPreviewCss.control} ${state.section?.enabled ? geometryPreviewCss.controlActive : ''}`} disabled={!state.bounds}
+              aria-label={t.section} aria-controls={state.section?.enabled ? sectionId : undefined} aria-pressed={state.section?.enabled ?? false} onClick={toggleSection}><SectionGlyph/></button>
           </Tooltip>
           <Tooltip label={t.parts} side="right" delayMs={500}><button type="button" className={`${geometryPreviewCss.control} ${partsOpen ? geometryPreviewCss.controlActive : ''}`} disabled={!state.parts} aria-label={t.parts} aria-expanded={partsOpen} aria-controls={partsId} data-geometry-parts-toggle onClick={() => setPartsOpen(value => !value)}><IconChecklistOutline14 size={16}/></button></Tooltip>
         </div>
         {state.outlineStatus === 'limit' || state.outlineStatus === 'failed' ? <p className={geometryPreviewCss.outlineStatus} role="status">{state.outlineStatus === 'limit' ? t.outlineLimit : t.outlineFailed}</p> : null}
+        {state.section?.enabled && state.sectionEmpty && <p className={geometryPreviewCss.sectionEmpty} role="status">{t.sectionEmpty}</p>}
         {state.parts && partsOpen && <div className={geometryPreviewCss.partsPanel} id={partsId}>
           <header className={geometryPreviewCss.partsHeader}><span>{t.parts}<span className={geometryPreviewCss.count}>{number.format(partCount!)}</span></span><Button variant="ghost" size="sm" className={geometryPreviewCss.panelClose} aria-label={t.closeParts} onClick={closeParts}><IconCloseOutline16/></Button></header>
           <div className={geometryPreviewCss.structureActions}>
@@ -211,37 +217,12 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
         </div>}
       </>}
     </div>
-    {state.section?.enabled && state.sectionBounds && <SectionControls value={state.section} bounds={state.sectionBounds} update={value => active.current?.updateSection(value)} t={t} number={number} units={units}/>}
+    {state.section?.enabled && state.bounds && <SectionControls id={sectionId} value={state.section} bounds={state.bounds} locale={locale.active} unit={unit} labels={t} onChange={value => active.current?.updateSection(value)} onReset={() => active.current?.resetSection()}/>}
     <footer className={geometryPreviewCss.footer}>
       {dimensions && <p className={geometryPreviewCss.metadata} title={`${t.bounds}: ${dimensions} · ${units}`}>{dimensions}<span className={geometryPreviewCss.units}>{units}</span></p>}
       <span className={geometryPreviewCss.format}>{sourceFormat.toUpperCase()}</span>
     </footer>
   </section>;
-}
-
-function SectionControls({ value, bounds, update, t, number, units }: { value: Section; bounds: Box3; update(value?: Section): void; t: typeof en | typeof zh; number: Intl.NumberFormat; units: string }) {
-  const { axis, offset, reversed } = value;
-  const min = bounds.min[axis], span = bounds.max[axis] - min;
-  const precision = Number.EPSILON * Math.max(Math.abs(min), Math.abs(bounds.max[axis]));
-  const steps = precision ? Math.max(1, Math.min(1000, Math.floor(span / precision))) : 1000;
-  const offsetLabel = `${number.format(offset)}${units === t.unknown ? '' : ` ${units}`}`;
-  return <div className={geometryPreviewCss.sectionControls} role="group" aria-label={t.section}>
-    <label>{t.sectionAxis}
-      <select value={axis} onChange={event => {
-        const next = event.currentTarget.value as Section['axis'];
-        update({ ...value, axis: next, offset: sectionCenter(bounds, next) });
-      }}>{sectionAxes.map(axis => <option key={axis} value={axis}>{axis.toUpperCase()}</option>)}</select>
-    </label>
-    <label className={geometryPreviewCss.sectionOffset}>{t.sectionOffset}
-      <input type="range" min={0} max={steps} disabled={!span} aria-valuetext={offsetLabel}
-        value={span ? Math.round(steps * (offset - min) / span) : 0}
-        onChange={event => update({ ...value, offset: min + span * (event.currentTarget.valueAsNumber / steps) })}/>
-      <output aria-hidden="true">{offsetLabel}</output>
-    </label>
-    <Button variant="ghost" size="sm" className={reversed ? geometryPreviewCss.controlActive : undefined} aria-pressed={reversed} onClick={() => update({ ...value, reversed: !reversed })}>{t.sectionReverse}</Button>
-    <Button variant="ghost" size="sm" onClick={() => update()}>{t.sectionReset}</Button>
-    <span className={geometryPreviewCss.sectionHelp}>{t.sectionHelp}</span>
-  </div>;
 }
 
 function SectionGlyph() {
