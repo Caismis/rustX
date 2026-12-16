@@ -36,6 +36,7 @@ for (const width of [1440, 390]) test(`focused Human Input fields save and follo
     expect(parse(readFileSync(file, 'utf8')).block.nodes.human.timeout_seconds).toBe(120);
     await timeout.fill('0.5'); await timeout.press('ControlOrMeta+s');
     await expect.poll(() => parse(readFileSync(file, 'utf8')).block.nodes.human.timeout_seconds).toBe(0.5);
+    await expect(page.getByRole('button', { name: 'Save File', exact: true })).toBeDisabled();
     const title = panel.getByRole('textbox', { name: 'Button text', exact: true });
     await title.fill('Replacement'); await title.press('ControlOrMeta+s');
     await expect.poll(() => parse(readFileSync(file, 'utf8')).block.nodes.human.actions[0].title).toBe('Replacement');

@@ -142,7 +142,7 @@ test('a delayed write acknowledgement cannot regress a newer authoritative sourc
     await expect(settings.getByLabel('Maximum concurrent subagents', { exact: true })).toBeEnabled();
     probe.armWrites();
     probe.armReads();
-    await settings.getByLabel('Maximum concurrent subagents', { exact: true }).fill('0.019');
+    await settings.getByLabel('Maximum concurrent subagents', { exact: true }).fill('19');
     await settings.locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true }).click();
     await expect.poll(() => probe.heldWrites.length).toBe(1);
     await expect.poll(() => probe.heldReads.length).toBeGreaterThan(0);
