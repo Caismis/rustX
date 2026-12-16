@@ -3,6 +3,8 @@ import { readFileSync, existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
+import { hasFixtureWorkspaces, readCatalog } from './catalog.ts';
+
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
 function parseStatePath(argv: string[]): string {
@@ -64,16 +66,11 @@ try {
 }
 
 try {
-  const res = await fetch(`${state.webUrl}/product-host/list`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-  });
-  const catalog = await res.json() as { authorityId?: string; workspaces?: { displayName: string }[] };
+  const catalog = await readCatalog(state.webUrl);
   const names = (catalog.workspaces ?? []).map(w => w.displayName);
   checks.push({
     name: 'workspaces-available',
-    ok: res.ok && names.length >= 2,
+    ok: hasFixtureWorkspaces(catalog, state.fixtureCatalog),
     detail: `authority=${catalog.authorityId ?? 'none'} workspaces=${names.join(', ')}`,
   });
 } catch (err) {

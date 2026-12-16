@@ -2,8 +2,6 @@
 
 Chat flow covers creating a new conversation in an authorized Workspace, submitting a user message, observing streaming output and native tool execution/results, and verifying durable history after a full page reload and reconnect.
 
-**Status:** Executed live via `.agents/skills/verify-rustx/scripts/drive-chat.ts` against scenario `web_large_write`.
-
 ## Sub-features
 
 - `chat-create`: open a draft conversation bound to an authorized Product Host Workspace (`Workspace A`).
@@ -27,9 +25,13 @@ Preconditions:
 
 - **Connect client.** Run `scripts/drive-chat.ts --state <state.json> --evidence-dir artifacts/verify-rustx/<id>` (or drive the same Playwright steps: `page.getByRole('button', { name: 'Settings', exact: true }).click()`, select `Advanced` -> `Connection`, set `Connection mode` to `Remote`, fill `WebSocket endpoint` and `Access token`, click `Connect`). `.connection-status` shows `Connected`.
 - **Create conversation and send.** Click `Home`, click `#home-sidebar button[aria-label="New Conversation"]`, click `Choose Workspace` -> menuitem `Workspace A`, fill `textbox[name="Message"]`, capture `01-action-draft.png`, and click `button[name="Send"]`.
-- **Observe tool calls and final reply.** Wait for `Large write finished.` to become visible, read `data-session-id` from `button[data-session-id][aria-current="page"]`, expand `[data-turn-process][aria-expanded="false"]` if collapsed, and capture `02-final-chat-state.png` plus `#session-view` ARIA snapshot (`02-final-chat.aria.txt`).
-- **Verify durable history after reload.** Call `page.reload()`, reconnect via `Settings -> Advanced -> Connection`, return `Home`, click `button[data-session-id="<id>"]`, confirm `Large write finished.` renders from SQLite history, and capture `03-reloaded-history.png`.
-- **Verify side effects.** Confirm `<workspaceA>/large-write.md` exists on disk with all 300 rows (`Row 299`), `<runtimeRoot>/sessions/catalog.json` contains `<sessionId>`, and `GET <providerControl>/requests` shows 3 completed model requests (`provider-report.json`, `side-effects.json`, `trace.zip`).
+- **Observe tool calls and final reply.** Wait for `Large write finished.` to become visible, read `data-session-id` from `button[data-session-id][aria-current="page"]`, expand `[data-turn-process][aria-expanded="false"]` if collapsed, expand the first `[data-step-process] > button`, open `write` inside `[data-tool-call-id="large-write"]`, verify `Native write report`, and capture `02-final-chat-state.png` plus `#session-view` ARIA snapshot (`02-final-chat.aria.txt`).
+- **Verify durable history after reload.** Call `page.reload()`, reconnect via `Settings -> Advanced -> Connection`, return `Home`, click `button[data-session-id="<id>"]`, confirm `Large write finished.` renders from SQLite history, expand the same write again, and capture `03-reloaded-history.png`.
+- **Verify side effects.** Confirm `<workspaceA>/large-write.md` exists on disk with the exact heading, blank line and ordered rows 0 through 299, `<runtimeRoot>/sessions/catalog.json` contains `<sessionId>`, and `GET <providerControl>/requests` shows 3 completed model requests (`provider-report.json`, `side-effects.json`, `trace.zip`).
+
+## Uploads and forks
+
+Use `web-console/test/e2e/uploads.spec.ts` for `web_upload_conformance`. Attach text and image files through `Attach files`. Verify the two batches under `<workspaceA>/.agents/uploads/`, then check the fork after source deletion and reload. The fork shares workspace files. This is a separate scenario from the report driver.
 
 ## Gotchas
 

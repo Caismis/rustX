@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { hasFixtureWorkspaces } from './catalog.ts';
 import { launchInstance } from './launch.ts';
 import {
   captureProcessIdentity,
@@ -14,6 +15,19 @@ import {
 } from './teardown.ts';
 
 const scriptsDir = import.meta.dirname;
+
+test('readiness binds workspace labels to the exact IDs from the launched Host', () => {
+  const a = { id: 'a', displayName: 'Workspace A' };
+  const b = { id: 'b', displayName: 'Workspace B' };
+  const expected = { authorityId: 'host', endpoint: 'ws://127.0.0.1:1234/', workspaces: [a, b] };
+  assert.ok(hasFixtureWorkspaces({ ...expected, workspaces: [b, a] }, expected));
+  assert.ok(!hasFixtureWorkspaces({ ...expected, authorityId: 'other' }, expected));
+  assert.ok(!hasFixtureWorkspaces({ ...expected, endpoint: 'ws://127.0.0.1:5678/' }, expected));
+  for (const workspaces of [
+    [a], [a, a], [a, { ...b, id: a.id }], [{ ...a, id: b.id }, { ...b, id: a.id }],
+    [a, { ...b, id: 'other' }], [a, b, a],
+  ]) assert.ok(!hasFixtureWorkspaces({ ...expected, workspaces }, expected));
+});
 
 function spawnSleeper(tag: string) {
   const child = spawn(

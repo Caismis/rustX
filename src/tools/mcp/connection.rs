@@ -78,6 +78,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use futures_util::future::BoxFuture;
+
 use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::McpServerId;
 use crate::tools::mcp::{
@@ -174,16 +176,14 @@ struct McpReconnectAuthority {
 }
 
 struct ConnectionState {
-    /// A failed connect can own an unproven process even without a transport.
+    /// A failed connect or close can leave an unproven process.
     /// Retain that evidence for drain and refuse further physical activation.
     physical_failure: Option<String>,
     /// The authoritative transport generation, when one exists.
     current: Option<Arc<McpConnectionGeneration>>,
-    /// Generations proven unusable whose physical close has not run yet.
-    /// They are closed before a replacement is established, and again by
-    /// [`McpConnection::close`], so no generation this connection created
-    /// escapes its physical settlement proof.
-    retired: Vec<Arc<McpConnectionGeneration>>,
+    /// Physical close of the previous owned generation. The connection keeps
+    /// the future so a later acquire or drain can resume an interrupted wait.
+    retiring: Option<BoxFuture<'static, Result<(), McpError>>>,
     /// The next generation number to hand out.
     next_generation: u64,
     /// Set by [`McpConnection::close`]. An acquire after this point never
@@ -309,7 +309,7 @@ impl McpConnection {
             state: tokio::sync::Mutex::new(ConnectionState {
                 physical_failure: None,
                 current: None,
-                retired: Vec::new(),
+                retiring: None,
                 next_generation: 1,
                 closed: false,
             }),
@@ -390,15 +390,14 @@ impl McpConnection {
         // confirmed protocol violation, or an observed transport-loss fact
         // recorded by an earlier operation. This is the connection's
         // linearization point for "generation becomes dead".
-        if let Some(current) = state.current.clone()
+        if let Some(current) = &state.current
             && let Some(reason) = current.runtime.unusable_reason()
         {
-            state.current = None;
-            state.retired.push(current.clone());
             self.record(McpConnectionFact::Lost {
                 generation: current.generation,
                 reason,
             });
+            self.retire_current(&mut state);
         }
         if let Some(current) = &state.current {
             return Ok(current.clone());
@@ -437,7 +436,7 @@ impl McpConnection {
         // settlement proof before a replacement exists, so at most one
         // server process of this connection is alive at any time and drain
         // never inherits an unsettled corpse.
-        Self::close_retired(&mut state).await;
+        Self::close_retired(&mut state).await?;
         if reconnect.cancellation.is_cancelled() {
             let reason = format!(
                 "MCP reconnection to server '{}' was refused: the connection owner is \
@@ -545,20 +544,13 @@ impl McpConnection {
         }
         let mut state = self.state.lock().await;
         state.closed = true;
-        let mut failures: Vec<_> = state.physical_failure.iter().cloned().collect();
-        let current = state.current.take();
-        let retired = std::mem::take(&mut state.retired);
-        for generation in retired.into_iter().chain(current) {
-            // A fixed connection does not own the runtime it was handed: the
-            // public adapter caller connected it and closes it itself.
-            if self.reconnect.is_none() {
-                continue;
-            }
-            if let Err(error) = generation.runtime.close().await {
-                failures.push(error.to_string());
-            }
-        }
-        failures
+        self.retire_current(&mut state);
+        Self::close_retired(&mut state)
+            .await
+            .err()
+            .map(|error| error.to_string())
+            .into_iter()
+            .collect()
     }
 
     /// Linearization point for refusing future activation by this frozen connection.
@@ -589,14 +581,28 @@ impl McpConnection {
         self.state.lock().await.next_generation - 1
     }
 
-    /// Closes every retired generation while the state lock is held.
-    async fn close_retired(state: &mut ConnectionState) {
-        for generation in std::mem::take(&mut state.retired) {
-            // A close failure here is not this dispatch's outcome: physical
-            // settlement evidence is owned by the capability drain, which
-            // closes the connection again and reports every generation that
-            // could not prove terminality.
-            let _: Result<(), McpError> = generation.runtime.close().await;
+    fn retire_current(&self, state: &mut ConnectionState) {
+        if let Some(generation) = state.current.take()
+            && self.reconnect.is_some()
+        {
+            state.retiring = Some(Box::pin(async move { generation.runtime.close().await }));
+        }
+    }
+
+    async fn close_retired(state: &mut ConnectionState) -> Result<(), McpError> {
+        if let Some(closing) = state.retiring.as_mut() {
+            let result = closing.await;
+            state.retiring = None;
+            if let Err(error) = result {
+                state.physical_failure = Some(match error {
+                    McpError::PhysicalSettlement(detail) => detail,
+                    other => other.to_string(),
+                });
+            }
+        }
+        match &state.physical_failure {
+            Some(detail) => Err(McpError::PhysicalSettlement(detail.clone())),
+            None => Ok(()),
         }
     }
 

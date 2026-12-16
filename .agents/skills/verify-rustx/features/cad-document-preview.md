@@ -2,8 +2,6 @@
 
 CAD and document preview lets users open the right-side Workbench panel for the active Workspace or Session, browse files, render text/document/STEP-CAD previews, toggle fullscreen or collapse, and inspect clear failure states when files are missing, unreadable, or exceed bounds.
 
-**Status:** Recipe documented (grounded in `web-console/test/e2e/workbench.spec.ts` and `web-console/test/e2e/native-step.spec.ts`). Not yet executed in the initial `verify-rustx` smoke run.
-
 ## Sub-features
 
 - `preview-file-select`: open `[data-workbench]`, browse `Workspace files`, and pick a text, document, or `.step` CAD file.
@@ -21,7 +19,7 @@ CAD and document preview lets users open the right-side Workbench panel for the 
 
 Preconditions:
 
-- Stack launched via `scripts/launch.ts` with test files you copy into `<workspaceA>/` after launch (e.g. a UTF-8 text file, a Markdown/PDF document, and a STEP fixture from `web-console/test/fixtures/geometry/`).
+- Stack launched via `scripts/launch.ts --scenario web_config_repair` with test files you copy into `<workspaceA>/` after launch (e.g. a UTF-8 text file, a Markdown/PDF document, and a STEP fixture from `web-console/test/fixtures/geometry/`).
 - `scripts/doctor.ts` exits `0`.
 
 - **Open Workbench and browse files.** Connect and select `Workspace A`. Click `page.locator('[data-preview-toggle]')`. Wait for `const panel = page.locator('[data-workbench]')` to be visible, then click `panel.getByRole('button', { name: /Workspace files/ })`.
@@ -32,6 +30,6 @@ Preconditions:
 
 ## Gotchas
 
-- Native STEP preview (`nativeStepPreview`) requires the compiled native OCCT helper when testing native-STEP parity (`web-console/test/e2e/native-step.spec.ts`); browser-only OCCT WASM preview runs out of the box with `pnpm --dir web-console build`.
+- Set `RUSTX_NATIVE_STEP_EXECUTABLE` to the compiled native OCCT helper when testing native-STEP parity (`web-console/test/e2e/native-step.spec.ts`); browser-only OCCT WASM preview runs out of the box with `pnpm --dir web-console build`.
 - Switching between `Workspace A` and `Workspace B` scopes Workbench tabs to the selected workspace; tabs from Workspace A do not leak into Workspace B.
-- Never load files through `file://` URLs; all preview bytes must flow through Product Host `/product-host/preview-*` or `/product-host/workbench`.
+- Never load files through `file://` URLs; all preview bytes must flow through Product Host routes including `/product-host/workbench-preview`.

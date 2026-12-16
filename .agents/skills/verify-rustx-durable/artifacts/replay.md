@@ -4,9 +4,9 @@ The bounded model checks an admitted script with two sequential calls. The secon
 
 ## Sync record
 
-The worker baseline is `a6af62d735ab958834ff208d166eaede6c95adb6`. The host sync commit is `b497c30ff8b3adbce7912d6c8ce9d403e0087926`. Journal and wait mappings refer to the accompanying issue #662 implementation. This model tracks the tool batch transaction in `sqlite/canonical.rs`, separately from `FinalSettlement.tla` and its model turn transaction.
+Checked against `9b57644a5b95afc490bc08340e06c6135d41f37b` after the worker and host changes since #665. The host converts `timeout_seconds` to a duration, and replay derives a deadline from the journal start in milliseconds. The model observes deadline expiry as an event. It does not verify conversion, rounding or wall-clock timing. This model tracks the tool batch transaction in `sqlite/canonical.rs`, separately from `FinalSettlement.tla` and its model turn transaction.
 
-Run `python3 .agents/skills/verify-rustx-durable/model/check_replay.py`. TLC 2026.12.11.005309 with one worker generated 708 states and found 439 distinct states. No property failed. All 14 independent mutations failed their intended property. The two `NoLateStart` mutations remove cancellation and deadline checks separately. The StoreOnce mutation commits the provisional delta after a stop wins. The other mutations cover one property each.
+Run `python3 .agents/skills/verify-rustx-durable/model/check_models.py`. TLC 2026.12.11.005309 with one worker generated 708 states and found 439 distinct states. No property failed. All 14 independent mutations failed their intended property. The two `NoLateStart` mutations remove cancellation and deadline checks separately. The StoreOnce mutation commits the provisional delta after a stop wins. The other mutations cover one property each.
 
 ## Correspondence
 

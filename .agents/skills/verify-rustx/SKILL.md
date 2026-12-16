@@ -14,10 +14,12 @@ Read [`features/README.md`](./features/README.md) before driving a feature.
 Build the native runtime binary, sync the provider emulator, and build the Web Console once per code revision:
 
 ```bash
-cargo build --bins --locked
+cargo build --workspace --bins --locked
 (cd test-support/fake-provider && uv sync --frozen)
 pnpm --dir web-console build
 ```
+
+Build the workspace together after protocol changes. A stale sibling such as `rustx-execution-client` can reject admission before the App Server announces readiness.
 
 For pixel-exact screenshot comparisons against repository baselines, use the pinned Playwright Linux container via `web-console/scripts/browser-tests.sh`. For interactive functional verification and proof capture, `scripts/drive-chat.ts` uses `RUSTX_BROWSER_WS_ENDPOINT` when set, `/usr/bin/google-chrome` (or `RUSTX_CHROME_BIN`) when present, or Playwright's installed Chromium.
 
@@ -36,7 +38,7 @@ node .agents/skills/verify-rustx/scripts/launch.ts \
 
 1. `fake-provider` prints its ready port on stdout.
 2. `target/debug/rustx app-server` finishes startup and prints its bound `ws://127.0.0.1:<port>` endpoint on stderr.
-3. `vite preview` serves HTTP 200 with `<title>rustX</title>` AND `POST /product-host/list` returns both `Workspace A` and `Workspace B`.
+3. `vite preview` serves HTTP 200 with `<title>rustX</title>` AND `POST /product-host/list` matches the native endpoint and workspace ID/name pairs captured before the fixture Host stopped. The Vite child writes its own fresh authority ID to a private file. The Web catalog must match that ID too.
 
 All instance metadata (PIDs, ports, `webUrl`, `endpoint`, `tokenFile`, `hostConfigFile`, `workspaceA`, `workspaceB`, `runtimeRoot`, `providerControl`, `gitHead`, `rustxBinaryMtime`) is written to the `--state` JSON file.
 
@@ -55,7 +57,7 @@ node .agents/skills/verify-rustx/scripts/doctor.ts \
 2. `web-process`: recorded `webPid` is alive on `webPort`.
 3. `build-identity`: `git HEAD` and `target/debug/rustx` mtime match the launched instance.
 4. `web-reachable`: `GET <webUrl>` returns HTTP 200 with `<title>rustX</title>`.
-5. `workspaces-available`: `POST <webUrl>/product-host/list` returns a valid `authorityId` and both `Workspace A` and `Workspace B`.
+5. `workspaces-available`: `POST <webUrl>/product-host/list` matches the launch manifest’s `fixtureCatalog` by authority and workspace ID/name pairs.
 6. `app-server-connected`: `AppServerHost.connectRemote` completes an authenticated WebSocket `initialize` and `session/list` handshake against `endpoint` using `tokenFile`.
 
 Exit code `0` means the instance is healthy and ready to drive.
@@ -90,7 +92,7 @@ Proof standards:
 - Capture both the action and the resulting state, not only the final screen (`01-action-draft.png`, `02-final-chat-state.png`, `03-reloaded-history.png`).
 - Record an ARIA snapshot (`02-final-chat.aria.txt`) and a Playwright trace (`trace.zip`).
 - Record the provider request transcript (`provider-report.json`).
-- Verify real side effects (`side-effects.json`): files written by native tools on disk, durable session catalog and SQLite files under `runtimeRoot/sessions/`, and zero browser `console.error` / `pageerror` events.
+- Verify real side effects (`side-effects.json`): the exact native report including all 300 rows in order, durable session catalog and SQLite files under `runtimeRoot/sessions/`, and zero browser `console.error` / `pageerror` events.
 
 ## Cleanup
 
@@ -113,6 +115,7 @@ Cleanup rules:
 All helper scripts live in `.agents/skills/verify-rustx/scripts/` and are directly executable with Node 24+:
 
 - [`scripts/launch.ts`](./scripts/launch.ts): launches isolated `fake-provider` + `rustx app-server` + `web-console` preview + Product Host, records process identities, writes `<state.json>`, and uses `scripts/teardown.ts` on any failure (including post-readiness state-write errors).
+- [`scripts/catalog.ts`](./scripts/catalog.ts) checks the Product Host authority and both named workspaces for launch and doctor.
 - [`scripts/doctor.ts`](./scripts/doctor.ts): read-only six-point health diagnostic against `<state.json>`.
 - [`scripts/drive-chat.ts`](./scripts/drive-chat.ts): Playwright end-to-end driver for Feature 1 (`chat-flow`), capturing screenshots, ARIA snapshot, trace, provider report, and disk/SQLite side effects.
 - [`scripts/cleanup.ts`](./scripts/cleanup.ts): identity-verified teardown of launched servers, owned scratch directory, and state file while preserving `artifacts/verify-rustx/`.
