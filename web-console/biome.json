@@ -56,5 +56,25 @@
         "noDangerouslySetInnerHtmlWithChildren": "error"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "src/app/settings/**/*.ts",
+        "src/app/settings/**/*.tsx"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "useExhaustiveDependencies": {
+              "level": "error",
+              "options": {
+                "reportUnnecessaryDependencies": false
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

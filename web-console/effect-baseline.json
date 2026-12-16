@@ -797,10 +797,6 @@
       },
       {
         "owner": "WorkspaceFollowGlobal",
-        "hash": "7670d85feea1"
-      },
-      {
-        "owner": "WorkspaceFollowGlobal",
         "hash": "b2d652601dc4"
       },
       {
@@ -821,7 +817,7 @@
     "src/app/settings/forms/bridge.tsx": [
       {
         "owner": "PageTransactionProvider",
-        "hash": "5c7c8e95af33"
+        "hash": "095aa5d672fe"
       },
       {
         "owner": "PageTransactionProvider",

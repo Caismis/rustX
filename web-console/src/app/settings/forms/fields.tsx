@@ -214,6 +214,10 @@ export function RequestParameters<T>({ form, name, label, optional = true }: {
     <JsonObjectEditor label={label} value={raw ?? undefined} optional={optional} change={change} />}</Bound>;
 }
 
+function displayParams(value: RequestParams | undefined) {
+  return value === undefined ? '' : formatRequestParams(value);
+}
+
 /** One native configuration or request-parameter object, edited as whole JSON:
  * paste or type nested objects, arrays and `null` without losing their shape.
  *
@@ -238,8 +242,7 @@ export function JsonObjectEditor({ label, value, change, optional = true, hint }
   hint?: string;
 }) {
   const tx = useTranslation();
-  const display = (current: RequestParams | undefined) => current === undefined ? '' : formatRequestParams(current);
-  const [text, setText] = useState(() => display(value));
+  const [text, setText] = useState(() => displayParams(value));
   const [error, setError] = useNotice();
   const transient = useSettingsFeedback();
   const reflected = useRef(value);
@@ -250,9 +253,9 @@ export function JsonObjectEditor({ label, value, change, optional = true, hint }
     seen.current = resets;
     if (!reset && sameJson(value, reflected.current)) return;
     reflected.current = value;
-    setText(display(value));
+    setText(displayParams(value));
     setError('');
-  }, [value, resets]);
+  }, [value, resets, setError]);
   const accept = (next: RequestParams | undefined) => {
     setError('');
     if (sameJson(next, reflected.current)) return;

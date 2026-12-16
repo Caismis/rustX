@@ -2,7 +2,7 @@ import { SettingsNotice } from '../SettingsFeedback';
 import type { TranslationKey } from '../../../locale/translation';
 import { useTranslation } from '../../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted settings cards and request controls; see PROVENANCE.md. */
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { shallowEqual, useSelector } from '@xstate/react';
 import { ChevronRightIcon, XIcon } from 'lucide-react';
 import type { Model, ModelLayer, ProviderView, ProviderWrite, SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v96';
@@ -65,18 +65,21 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
     const { selector } = ref.getSnapshot().context;
     return selector.kind === 'config' && selector.unit === 'provider' && selector.entry ? [selector.entry] : [];
   }), shallowEqual);
-  const providers = catalogEntries<ProviderView>(source, scope, 'providers');
-  const catalog = catalogEntries<Model>(source, scope, 'models');
-  const unconfigured = new Set(draftedProviders);
-  for (const entry of catalog) {
-    const model = entry.authored ?? entry.effective;
-    if (model) unconfigured.add(model.provider);
-  }
-  for (const entry of providers) unconfigured.delete(entry.id);
-  const navigationProviders: CatalogEntry<ProviderView>[] = [
-    ...providers,
-    ...[...unconfigured].map(id => ({ id, origin: { state: 'unavailable' as const } })),
-  ];
+  const { providers, catalog, navigationProviders } = useMemo(() => {
+    const providers = catalogEntries<ProviderView>(source, scope, 'providers');
+    const catalog = catalogEntries<Model>(source, scope, 'models');
+    const unconfigured = new Set(draftedProviders);
+    for (const entry of catalog) {
+      const model = entry.authored ?? entry.effective;
+      if (model) unconfigured.add(model.provider);
+    }
+    for (const entry of providers) unconfigured.delete(entry.id);
+    const navigationProviders: CatalogEntry<ProviderView>[] = [
+      ...providers,
+      ...[...unconfigured].map(id => ({ id, origin: { state: 'unavailable' as const } })),
+    ];
+    return { providers, catalog, navigationProviders };
+  }, [source, scope, draftedProviders]);
   const requested = focus?.kind === 'provider' ? focus.id : focus?.kind === 'model' ? focus.provider : undefined;
   const missing = !!requested && !navigationProviders.some(entry => entry.id === requested);
   const selected = missing ? undefined : requested;

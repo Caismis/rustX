@@ -2586,7 +2586,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "8ddb39d08de71aa4c4cb7ab5099858e878a6cd93c3c919e8bdcca90d8f9798eb"
+      "local_sha256": "5ad5d3c56c6c967fa4a9df765f66c929c7853a2c4397b3a80c5d7ab5b7103510"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",

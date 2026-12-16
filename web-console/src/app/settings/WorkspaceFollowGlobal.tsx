@@ -84,8 +84,7 @@ export function WorkspaceFollowGlobal({
     () => false,
   );
 
-  const stagedReset = scope === 'workspace' && (page?.moduleReset?.length ?? 0) > 0;
-  const [customized, setCustomized] = useState((hasOverrides || hasUnitDraft) && !stagedReset);
+  const [customized, setCustomized] = useState(hasOverrides || hasUnitDraft);
   const [confirmingReset, setConfirmingReset] = useState(false);
   const prevContext = useRef({ actor, hasOverrides });
 
@@ -97,11 +96,6 @@ export function WorkspaceFollowGlobal({
     }
     if (hasUnitDraft) setCustomized(true);
   }, [actor, hasOverrides, hasUnitDraft]);
-
-  useEffect(() => {
-    const pending = page?.moduleReset;
-    if (pending?.length) setModuleReset?.(pending, () => setCustomized(true));
-  }, []);
 
   const conflict = page?.conflict;
   useEffect(() => {
@@ -125,7 +119,7 @@ export function WorkspaceFollowGlobal({
 
   if (scope !== 'workspace') return <>{children}</>;
 
-  const following = !customized;
+  const following = !customized || (page?.moduleResetPending === true && !conflict);
   const description = following
     ? hasOverrides
       ? tx('settings:workspace.follow-global.pending-reset')
@@ -166,10 +160,11 @@ export function WorkspaceFollowGlobal({
                 <Button variant="destructive" size="sm" onClick={() => {
                   setConfirmingReset(false);
                   page?.discardDrafts();
-                  setCustomized(false);
-                  if (hasOverrides && authoredRemovals.length > 0) {
-                    setModuleReset?.(authoredRemovals, () => setCustomized(true));
-                    page?.savePage();
+                  if (hasOverrides && authoredRemovals.length > 0 && page) {
+                    page.setModuleReset(authoredRemovals);
+                    page.savePage();
+                  } else {
+                    setCustomized(false);
                   }
                 }}>{tx('settings:workspace.follow-global.confirm-clear')}</Button>
               </>
@@ -200,7 +195,7 @@ export function WorkspaceFollowGlobal({
         )}
       </SettingsGroup>
       </div>
-      {customized ? children
+      {!following ? children
         : hasOverrides ? null
           : <fieldset disabled data-following-global className="m-0 min-w-0 border-0 p-0">
             <legend className={settingsContentCss.visuallyHidden}>{tx('settings:workspace.follow-global.effective')}</legend>
