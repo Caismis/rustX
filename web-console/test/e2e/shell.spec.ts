@@ -42,7 +42,6 @@ for (const width of [390, 1440]) test(`later accepted input stays visible throug
   await expect(page.locator('[data-submission-echo]')).toHaveCount(0);
   await expect(page.getByText('Later input remains visible', { exact: true })).toHaveCount(1);
   await expect(page.getByText('Ready for a task.', { exact: true })).toHaveCount(0);
-  await page.screenshot({ path: `/tmp/rustx-continuous-conversation-${width}.png` });
   expect(errors).toEqual([]);
 });
 
@@ -112,7 +111,6 @@ test('responsive sidebar dismissal restores interaction across breakpoint change
     await message.click(); await expect(message).toBeFocused();
     expect(await message.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})).toBe(true);
   }
-  await page.screenshot({path:'/tmp/pr458-sidebar-mobile-closed.png'});
   await expand.click();
   await page.setViewportSize({width:1440,height:1000});
   await expect(frame).not.toHaveAttribute('data-sidebar-overlay');
@@ -860,5 +858,4 @@ for (const width of [390, 1440]) test(`a native Fork seed remains authored after
   expect(await page.evaluate(() => window.sessionFixture.navigationFacts())).toEqual(facts);
   expect((await page.evaluate(() => window.sessionFixture.requests())).slice(requests.length).filter(row => /^(turn\/|thread\/(start|resume|fork)$|inbound\/(queue|edit|remove)$|session\/(detach|switchNode|uploadPrepare)$)/.test(row.method))).toEqual([]);
   expect(requests.filter(row => row.method === 'thread/fork')).toHaveLength(1); expect(errors).toEqual([]);
-  await page.screenshot({ path: `/tmp/pr458-seed-reselect-${width}.png` });
 });
