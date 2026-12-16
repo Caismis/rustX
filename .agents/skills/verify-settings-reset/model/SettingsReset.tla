@@ -17,7 +17,7 @@ Dispatch(u) ==
 Settle(u, result) ==
     /\ u \in At("sending")
     /\ status' = [status EXCEPT ![u] = result]
-    /\ blocked' = (result \in {"unknown", "conflict"})
+    /\ blocked' = TRUE
     /\ protected' = IF result = "rejected" THEN protected ELSE protected \cup {u}
     /\ draft' = ~(\A v \in Units : status'[v] = "done")
 Retry ==
@@ -30,6 +30,7 @@ Next == (\E u \in Units : Dispatch(u) \/ (\E r \in Outcomes : Settle(u, r)))
 Spec == Init /\ [][Next]_vars
 OneWriter == ~(At("sending") = Units)
 ReadBarrier == blocked => Idle
+EverySettlementBlocks == [][(~Idle /\ Idle') => blocked']_vars
 NoReplay == \A u \in protected : status[u] \in Outcomes
 PreserveDraft == ~draft => At("done") = Units
 =============================================================================

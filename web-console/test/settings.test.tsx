@@ -827,3 +827,37 @@ it('reconnects after a lost reset reply without sending the removal again', asyn
   fireEvent.click(review);
   expect(sourceWrites(subject)).toHaveLength(1);
 });
+
+it.each(['acknowledgement', 'rejection'])('holds the next reset until the authoritative read after %s', async outcome => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let reading = false;
+  let writes = 0;
+  const subject = cfg3Client(async (op, source) => {
+    if (op.method === 'configuration/sourcesRead' && writes === 1) {
+      reading = true;
+      await held;
+    }
+    if (op.method !== 'configuration/sourceWrite') return;
+    if (++writes === 1 && outcome === 'rejection') throw new Error('Approval locked');
+    const workspace = source.workspace!;
+    workspace.revision = `workspace-${writes + 1}`;
+    if (writes === 1) delete workspace.authored!.approval_mode;
+    else delete workspace.authored!.agent!.tools!.native;
+    return { type: 'sources_written', revision: workspace.revision, configuration_revision: '1' };
+  });
+  subject.source.workspace!.authored = { approval_mode: 'automatic', agent: { tools: { native: { bash: 'direct' } } } };
+  await open(subject, 'Tools & Permissions');
+  followGlobalSettings();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
+  await waitFor(() => expect(reading).toBe(true));
+  fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+  expect(sourceWrites(subject)).toHaveLength(1);
+  expect(screen.getByRole('switch', { name: 'Follow global settings' }).getAttribute('aria-disabled')).toBe('true');
+  release();
+  await waitFor(() => expect(sourceWrites(subject)).toHaveLength(2));
+  expect(sourceWrites(subject)[1]).toMatchObject({ params: {
+    expected_revision: outcome === 'acknowledgement' ? 'workspace-2' : 'workspace-1',
+    mutation: { mutation: { unit: 'native_tools' } },
+  } });
+});
