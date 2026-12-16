@@ -515,7 +515,7 @@ function JsonTreeNode({
   value,
 }: JsonTreeNodeProps) {
   const contentsId = useId()
-  const expanderRef = useRef<HTMLSpanElement>(null)
+  const expanderRef = useRef<HTMLButtonElement>(null)
   const [expanded, setExpanded] = useState(initialExpanded)
   const nodeId = pathId(path)
   const container = isExpandableValue(value)
@@ -524,10 +524,10 @@ function JsonTreeNode({
 
   const toggle = () => {
     setExpanded(current => !current)
-    claimFocus(expanderRef.current as HTMLSpanElement)
+    claimFocus(expanderRef.current as HTMLButtonElement)
   }
 
-  const onExpanderKeyDown = (event: ReactKeyboardEvent<HTMLSpanElement>) => {
+  const onExpanderKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
       event.preventDefault()
       setExpanded(event.key === 'ArrowRight')
@@ -592,11 +592,11 @@ function JsonTreeNode({
 
   return row((
     <>
-      <span
+      <button
         ref={expanderRef}
         className={clsx(jsonTreeCss.expander, expanded ? jsonTreeCss.collapseIcon : jsonTreeCss.expandIcon)}
         data-json-expander
-        role="button"
+        type="button"
         aria-label={expanded ? labels.collapseNode : labels.expandNode}
         aria-expanded={expanded}
         aria-controls={expanded ? contentsId : undefined}
