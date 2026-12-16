@@ -1,4 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness; see PROVENANCE.md. */
+import { blockCss } from '../agent/blockCss'
 import { Button } from '../../components/ui/button'
 import { useCallback, useMemo, useState } from 'react'
 import clsx from 'clsx'
@@ -208,7 +209,7 @@ export function DiffBlock({ diffs, labels, maxLines = DEFAULT_DIFF_MAX_LINES, cl
  {copied ? labels.copied : labels.copy}
  </Button>
  </div>
- <div className="px-[14px] py-[12px] [font:var(--type-markdown-code-block-small)] overflow-x-auto overflow-y-hidden">
+ <div data-tool-output className={blockCss.output}>
  {head.map((row, index) => (
  <div key={index} className={clsx('min-h-[1lh] whitespace-pre', ROW_CLASS[row.kind])}>{row.text}</div>
  ))}

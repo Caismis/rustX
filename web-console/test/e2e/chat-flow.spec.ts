@@ -117,3 +117,29 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
   });
   });
 }
+
+test('expanded output scrolls independently of its actions and following messages', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(`${origin}/test/fixtures/agent.html?mode=chat-flow&longRead`);
+  const read = page.locator('[data-tool-call-id="flow-read"]');
+  const toggle = read.locator('[data-disclosure-row] button[aria-controls]');
+  await expect(toggle).toBeVisible();
+  await page.evaluate(() => window.chatFlowFixture.fontSize(22));
+  await toggle.press('Enter');
+  const output = read.locator('[data-tool-output]');
+  await output.getByRole('button').press('Enter');
+  await expect(output.getByText('line 125', { exact: true })).toBeAttached();
+  const last = output.getByText('line 250', { exact: true });
+  await expect(last).not.toBeInViewport();
+  const following = page.locator('[data-tool-call-id="flow-bash"]');
+  const before = await following.boundingBox();
+  await output.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await expect(last).toBeInViewport();
+  expect(await following.boundingBox()).toEqual(before);
+  for (const name of ['Copy', 'Inspect']) {
+    const action = read.getByRole('button', { name, exact: true });
+    await expect(action).toBeInViewport();
+    await action.click({ trial: true });
+  }
+});

@@ -13,6 +13,7 @@ export const blockCss = {
   separator: 'flex-none size-[2px] mx-2 rounded-full bg-current',
   inset: 'min-w-0 py-1 pl-(--message-inset)',
   result,
+  output: 'max-h-[min(320px,40vh)] overflow-auto px-[14px] py-3 [font:var(--type-markdown-code-block-small)]',
   summary: 'flex-1 min-w-0 truncate',
   panel: `${result} max-h-[360px] overflow-auto rounded-lg border bg-card px-4 py-3`,
 };

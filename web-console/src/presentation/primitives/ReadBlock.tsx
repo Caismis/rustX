@@ -1,4 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness; see PROVENANCE.md. */
+import { blockCss } from '../agent/blockCss'
 import { Button } from '../../components/ui/button'
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import clsx from 'clsx'
@@ -132,7 +133,7 @@ export function ReadBlock({
  )}
  </div>
  </div>
- <div className="px-[14px] py-3 [font:var(--type-markdown-code-block-small)] overflow-x-auto overflow-y-hidden">
+ <div data-tool-output className={blockCss.output}>
  {rows(capped ? paired.slice(0, headLines) : paired)}
  {hidden > 0 && (
  <FoldToggle

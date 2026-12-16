@@ -1,3 +1,4 @@
+import { blockCss } from '../agent/blockCss'
 import { Button } from '../../components/ui/button'
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness; see PROVENANCE.md. */
@@ -273,7 +274,7 @@ export function SearchTextBlock({ text, label, truncated, className }: { text: s
  const { hidden, capped, headLines, tailLines } = headTailCap(lines.length, 8, expanded);
  return <div className={clsx('relative text-foreground', className)} data-search="opaque">
  <div className="flex items-center gap-[12px] px-[14px] py-[9px] border-b"><span className="flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap [font:var(--type-xs-13)] text-muted-foreground">{label}{truncated ? tx('common:search-block.bounded-output') : ''}</span><Button variant="ghost" size="xs" onClick={onCopy}>{copied ? tx('common:search-block.copied') : tx('common:search-block.copy')}</Button></div>
- <div className="px-[14px] py-3 [&>div]:whitespace-pre [&>div]:min-h-[1lh] [font:var(--type-markdown-code-block-small)] overflow-x-auto overflow-y-hidden">{(capped ? lines.slice(0, headLines) : lines).map((line, index) => <div key={index}>{line}</div>)}
+ <div data-tool-output className={clsx(blockCss.output, '[&>div]:whitespace-pre [&>div]:min-h-[1lh]')}>{(capped ? lines.slice(0, headLines) : lines).map((line, index) => <div key={index}>{line}</div>)}
  {hidden > 0 && <button type="button" className="block w-full py-0 border-none bg-transparent text-muted-foreground cursor-pointer text-left hover:text-foreground" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? tx('common:search-block.collapse') : tx('common:search-block.show-value-more-lines', { p0: hidden })}</button>}
  {capped && lines.slice(-tailLines).map((line, index) => <div key={`tail:${index}`}>{line}</div>)}
  </div>

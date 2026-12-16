@@ -9,6 +9,9 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
     final_message_id_source: null, outcome: 'running', control_cursor: '2', message_count: 2, tool_call_count: 2,
     started_at: '2026-11-03T01:00:00Z', ended_at: null };
   const user: MessageBlock = { role: 'user', source: 'human', id: 'flow-user', content: [{ type: 'text', text: '梳理对话流的布局，让思考、工具调用和最终回复更容易阅读。' }] };
+  const readText = new URLSearchParams(location.search).has('longRead')
+    ? Array.from({ length: 250 }, (_, index) => `line ${index + 1}`).join('\n')
+    : 'export function Conversation() { return <Chat />; }';
   const calls = [
     { id: 'flow-read', tool_id: 'tool-read', name: 'read', arguments: { path: 'src/components/conversation/a-long-file-name-for-the-message-stream.tsx' } },
     { id: 'flow-bash', tool_id: 'tool-bash', name: 'bash', arguments: { command: 'pnpm test -- conversation' } },
@@ -23,7 +26,7 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
       committed_result_deferred: false, occurrence: { locator: { type: 'by_message_id', message_id: answer.id }, block_index: index + 1 },
       message_id: answer.id, block_index: index + 1, call_id: call.id, tool_id: call.tool_id, name: call.name,
       state: index === 1 ? { type: 'running', arguments: JSON.stringify(call.arguments) }
-        : { type: 'settled', arguments: JSON.stringify(call.arguments), result: { status: { type: 'success' }, duration_ms: '12', content: [{ type: 'text', text: 'export function Conversation() { return <Chat />; }' }] } },
+        : { type: 'settled', arguments: JSON.stringify(call.arguments), result: { status: { type: 'success' }, duration_ms: '12', content: [{ type: 'text', text: readText }] } },
     })) }];
   current.attempt = { attempt_id: owner.attempt_id, phase: { type: 'running' }, turn: 1 };
   // The outline and transcript describe the same cut, as the native owner does.
