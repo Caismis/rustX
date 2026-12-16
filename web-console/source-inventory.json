@@ -3700,7 +3700,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "3a029933ad01f831882cdf6268ddd7a0763dedb1debfa09cb9f506a7be762357",
+      "local_sha256": "ccadffc908f9590a644f89df5187930a24cb3b9397516ba0c27eda16116911b4",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/ReasoningRow.tsx",
