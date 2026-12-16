@@ -666,17 +666,20 @@
         "../../client/app-server",
         "../../client/selectors",
         "../../locale/react",
+        "../../presentation/agent/blockCss",
         "../../presentation/agent/conversationCss",
+        "../../presentation/primitives/StateDot",
         "../components/ActivityCards",
         "./SubagentCatalog",
         "./SubagentObservationNotice",
         "./subagent-context",
+        "./subagent-state",
         "./useAgentCatalog",
         "./useWorkflowContent",
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "ef3959bc1fd613ed7c5c84bf34282a43954d7724d2b241ddb5ae1a8da7abf39b"
+      "local_sha256": "c1765623d350edaa8bd1ecc9bdb7c60c8f6b7df0c20c7aab9d495f00f2f00955"
     },
     {
       "commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
@@ -3386,7 +3389,7 @@
           "treatment": "Use the localized read-family image title."
         }
       ],
-      "local_sha256": "6ad2f90b0a3098cbe952ed35fd248288a42a4b0b837197ceeffdf7e981675880"
+      "local_sha256": "864997d33219411deff45d1523dc7bb9a54269f75a412bb9ca8023c07bbd0570"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",

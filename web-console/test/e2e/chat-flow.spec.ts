@@ -143,3 +143,25 @@ test('expanded output scrolls independently of its actions and following message
     await action.click({ trial: true });
   }
 });
+
+test('MCP shows the registered server and keeps structured content navigable on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(`${origin}/test/fixtures/agent.html?mode=chat-flow&mcp`);
+  const call = page.locator('[data-tool-call-id="flow-lookup"]');
+  const toggle = call.locator('[data-disclosure-row]');
+  await expect(toggle).toContainText('docs-local');
+  await expect(toggle).toContainText('lookup');
+  await toggle.press('Enter');
+  const panel = call.locator('[data-mcp-call]');
+  await expect(panel.getByRole('tree', { name: 'Arguments' })).toContainText('rustX');
+  await expect(panel).toContainText('Found one document');
+  const result = panel.getByRole('tree', { name: 'Result' });
+  await expect(result).toContainText('matches');
+  await page.evaluate(() => window.chatFlowFixture.fontSize(22));
+  await expect(result).toHaveCSS('font-size', '20px');
+  expect(await panel.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+  await toggle.press('Space');
+  await expect(panel).toBeHidden();
+  await expect(toggle).toBeFocused();
+});

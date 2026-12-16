@@ -57,6 +57,13 @@ The glyph, slot and title inset move by the reading size delta. Keep interactive
 
 Use `DisclosureRow` for inline expansion. A plain row toggles with click, Enter or Space. Give links and accessory actions independent focus and keep them out of the toggle's button semantics. Preserve focus on collapse, expose expansion state and retain readable status with reduced motion. Step and turn groups own scroll restoration and reveal. Compaction owns its sticky checkpoint and retry history uses native details.
 
+### Specialized results and inspectors
+
+- **MCP** — Lead with the tool name and show the server in the preview. Resolve identity from the native catalog or recorded child source. Keep unidentified calls generic. In one expanded surface, label server and tool separately, then show arguments and results in their own scroll regions. Keep incomplete input readable, use collapsible trees for objects and arrays, and preserve text alongside returned data. A committed result replaces progress.
+- **Parallel agents** — Put waiting tasks first in the live list, then running tasks. Count successful inactive root agents against all visible roots. Keep the task, current activity and tool count together in the child panel. Give each recorded agent its own receipt row and link to an available conversation. A wait timeout describes the wait. Only a recorded child outcome establishes completion.
+- **Code Mode** — Keep the script status, elapsed time and child count on its disclosure. Give each child its own status, duration and expansion. On narrow screens, move child metadata below the row to preserve the width of the evidence. Keep source and output independently copyable.
+- **Workflow runs** — Give the run name priority over counts. Keep status and the graph action available. In the read-only canvas, separate the graph, visit selection and inspection. Arrow keys move between visits. Activating an input or output tab loads that field. Moving focus across tabs alone must not fetch values.
+
 Run `pnpm lint` in `web-console` for token, typography and disclosure ownership. The passing and failing examples live in `test/design-ownership.test.ts`. Use `test/e2e/chat-flow.spec.ts` for computed sizes, alignment and keyboard behavior, `chat-spacing.spec.ts` for ordering and spacing, and the Agent references for visual review.
 
 ## Components and layouts

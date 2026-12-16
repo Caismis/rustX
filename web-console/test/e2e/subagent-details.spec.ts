@@ -17,6 +17,9 @@ for (const width of [1440, 390]) test(`subagent receipts, list, inspection and c
   await expect(calls.nth(1)).toContainText('Running');
   await expect(calls.nth(1)).toContainText('Inactive');
   await expect(calls.nth(2)).toContainText('succeeded');
+  const receipt = calls.nth(1).locator('[data-agent-receipt]');
+  await expect(receipt.getByRole('listitem')).toHaveCount(3);
+  expect(await receipt.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
   await expect(calls.locator('pre')).toHaveCount(0);
   await expect(calls.nth(0).getByRole('button', { name: 'Inspect', exact: true })).toBeVisible();
   await page.screenshot({ path: `/tmp/rustx-subagent-details-${width}.png`, fullPage: true });

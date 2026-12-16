@@ -6,6 +6,9 @@ import { parseJson } from '../../presentation/primitives/json';
 import { traceReaderIdentity, type TraceFieldReader } from '../../client/trace';
 import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
 import type { CardTool } from '../../bindings/tools';
+import { Button } from '../../components/ui/button';
+import { blockCss } from '../../presentation/agent/blockCss';
+import { CodeModeStatus } from './CodeModeStatus';
 import { ToolPresentation } from './ToolPresentation';
 import type { CodeModeChild, CodeModeObservation, RuntimeClientToolOccurrence, CheckpointPage, CheckpointReadCut } from '../../../../protocol/app-server/v96';
 import { useTranslation } from '../../locale/react';
@@ -119,10 +122,10 @@ export function CodeModeChildren({ run, parent, messageId }: {
   const { total, rows, error, errorKind } = run.value;
   return <>
     {error && <TraceErrorNotice error={error} errorKind={errorKind} onRetry={run.retry} />}
-    {rows.length > 0 && <ol aria-label={tx('tools:code-mode.children')} className="flex list-none flex-col gap-1 border-l border-border pl-2">
+    {rows.length > 0 && <ol aria-label={tx('tools:code-mode.children')} className={`${blockCss.inset} flex list-none flex-col gap-1`}>
       {rows.map(child => <li key={child.sequence} data-code-mode-child={child.sequence}><CodeModeChildCard child={child} panelId={JSON.stringify([message, parent?.block_index, child.sequence])}/></li>)}
     </ol>}
-    {!error && rows.length < total && <button type="button" className="text-sm underline" onClick={run.more}>{tx('tools:code-mode.show-more', { count: Math.min(total - rows.length, CODE_MODE_PAGE_SIZE) })}</button>}
+    {!error && rows.length < total && <Button size="xs" variant="ghost" className="self-start ml-(--message-inset)" onClick={run.more}>{tx('tools:code-mode.show-more', { count: Math.min(total - rows.length, CODE_MODE_PAGE_SIZE) })}</Button>}
   </>;
 }
 
@@ -139,7 +142,7 @@ function CodeModeChildCard({ child, panelId }: { child: CodeModeChild; panelId: 
       const terminal = child.state.status;
       switch (terminal.type) {
         case 'success': state = 'success'; status = tx('common:state.success'); break;
-        case 'cancelled': state = 'cancelled'; status = tx('common:state.cancelled'); break;
+        case 'cancelled': state = 'cancelled'; status = tx('common:state.cancelled'); detail = terminal.reason; break;
         case 'outcome_unknown': state = 'uncertain'; status = tx('common:state.uncertain'); detail = terminal.detail; break;
         case 'denied': state = 'failure'; status = tx('tools:code-mode.denied'); detail = terminal.reason; break;
         case 'timed_out': state = 'failure'; status = tx('tools:code-mode.timed-out'); break;
@@ -152,16 +155,18 @@ function CodeModeChildCard({ child, panelId }: { child: CodeModeChild; panelId: 
   const icon = display && <CatalogIcon icons={display?.tool_icons} size={14}
     fallback={<CatalogIcon icons={display?.source_icons} size={14} fallback={<McpIcon size={14}/>}/>}/>;
   const title = display?.source ? display.source + ' / ' + child.name : child.name;
-  const duration = child.duration_ms == null ? undefined : tx('tools:code-mode.duration', { duration: child.duration_ms });
   let lifecycle: CardTool['state'] | undefined;
   if (child.arguments != null) {
     if (child.state.type === 'settled' && child.result) lifecycle = { type: 'settled', arguments: child.arguments, result: child.result };
     else if (child.state.type === 'prepared' || child.state.type === 'running') lifecycle = { type: child.state.type === 'prepared' ? 'assembled' : 'running', arguments: child.arguments };
   }
-  if (!lifecycle) return <ToolCard tool={{ variant: 'generic', state, nativeName: child.name, title, icon, input: child.arguments ?? undefined,
-    output: detail ?? tx('tools:code-mode.details-unavailable'), summary: [status, duration].filter(Boolean).join(' · ') }}/>;
-  return <>
-    <ToolPresentation tool={{ name: child.name, tool_id: child.tool_id, state: lifecycle }} panelId={panelId} titleOverride={title} icon={icon}/>
-    <small className="text-muted-foreground">{[status, duration].filter(Boolean).join(' · ')}</small>
-  </>;
+  return <div className="flex min-w-0 items-start gap-2 max-[560px]:flex-col max-[560px]:gap-0">
+    <div className="min-w-0 flex-1 max-[560px]:w-full">
+      {lifecycle ? <ToolPresentation tool={{ name: child.name, tool_id: child.tool_id, state: lifecycle }}
+        panelId={panelId} sourceName={display?.source} titleOverride={title} icon={icon}/>
+        : <ToolCard tool={{ variant: 'generic', state, nativeName: child.name, title, icon, input: child.arguments ?? undefined,
+          output: detail ?? tx('tools:code-mode.details-unavailable'), summary: '' }}/>}
+    </div>
+    <CodeModeStatus state={state} label={status} duration={child.duration_ms ?? child.result?.duration_ms}/>
+  </div>;
 }

@@ -1,22 +1,19 @@
 .list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-}
-
-.rowTitle {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  gap: 4px;
 }
 
 .rowStatus {
   flex: none;
   color: var(--muted-foreground);
-  font-size: 11px;
-  white-space: nowrap;
+  max-width: 60%;
+  overflow-wrap: anywhere;
+}
+
+.list [data-session-panel-row] > button[data-row-part="body"] {
+  height: auto;
+  min-height: 28px;
 }
 
 .asideButton {
@@ -26,8 +23,8 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
@@ -39,13 +36,6 @@
 .asideButton:hover {
   color: var(--foreground);
   background: var(--accent);
-}
-
-.progress {
-  color: var(--muted-foreground);
-  font: var(--type-xxs-12);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 .runningIndicator {

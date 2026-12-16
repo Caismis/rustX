@@ -75,3 +75,16 @@ it('says the Job continues after the wait expires', () => {
   fireEvent.click(ui.getByRole('button', { name: /Job status/i }));
   expect(ui.container.textContent).toMatch(/Job continues/i);
 });
+
+it('shows confirmed results only for inactive agents and preserves interrupted waits', () => {
+  const last_result = { status: 'failed', summary: 'Build failed' };
+  const details = subagentToolDetails(call('list_agents', {}, { agents: [
+    { agent_id: 'a', status: 'inactive', last_result },
+    { agent_id: 'b', status: 'running', last_result },
+  ] }));
+  expect(details.items[0]).toMatchObject({ status: 'common:state.failed', text: 'Build failed', tone: 'error' });
+  expect(details.items[1]?.status).toBe('common:subagents.active');
+  expect(details.items[1]?.text).toBeUndefined();
+  expect(subagentToolDetails(call('wait_agent', {}, { reason: 'agent_completed', status: 'interrupted', agent_id: 'a' })).items[0])
+    .toMatchObject({ agentId: 'a', status: 'common:state.interrupted', tone: 'warning' });
+});

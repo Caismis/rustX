@@ -1,5 +1,10 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Selected wording adapted; see PROVENANCE.md. */
 export const en = {
+  "agents.running": "{count} running",
+  "mcp.server": "Server",
+  "mcp.tool": "Tool",
+  "mcp.arguments": "Arguments",
+  "mcp.result": "Result",
   "detail.type": "Type",
   "detail.state": "State",
   "detail.rounds": "Rounds",
@@ -79,6 +84,11 @@ export const en = {
 } as const;
 export type ToolsKey = keyof typeof en;
 export const zh = {
+  "agents.running": "{count} 个运行中",
+  "mcp.server": "服务器",
+  "mcp.tool": "工具",
+  "mcp.arguments": "参数",
+  "mcp.result": "返回结果",
   "detail.type": "类型",
   "detail.state": "状态",
   "detail.rounds": "轮次",
