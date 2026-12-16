@@ -235,6 +235,14 @@ class ShardToolCase(unittest.TestCase):
         self.assertIn("no report from shard(s) ['1']", result.stderr)
         self.assertIn("test never executed", result.stderr)
 
+    def test_duplicate_execution_in_one_process_fails(self) -> None:
+        write_harness(self.prepared, "lib-harness",
+                      FAKE_HARNESS.replace("for n in selected:", "for n in selected * 2:"))
+        self.make_inventory(shards=1)
+        result = self.run_shard(0, self.tmp / "runs")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("duplicate execution", result.stderr)
+
     def test_duplicate_execution_fails_verify(self) -> None:
         self.make_inventory(shards=1)
         runs = self.tmp / "runs"

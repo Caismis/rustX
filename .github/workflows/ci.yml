@@ -2,11 +2,8 @@ name: CI
 
 # Two verification profiles (tests/README.md, "Verification profiles"):
 #
-# - FAST: every pull request push. The always-on checks plus the suites of
-#   the surfaces the change touches.
-# - FULL: every job, complete. Runs on main, nightly, on manual dispatch, and
-#   on a pull request carrying the `full-verification` label, for its
-#   current and every later head.
+# - FAST: allowlisted low-risk PRs run the affected suites.
+# - FULL: all other PRs, main, nightly and manual dispatch.
 #
 # The `plan` job (.github/scripts/verification.py) owns job selection: every
 # gated job runs only when `run[<its id>]` is true. `verification` ("Merge
@@ -15,7 +12,7 @@ name: CI
 # the verified head is still the pull request's head.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, edited]
   push:
     branches:
       - main
@@ -38,16 +35,19 @@ permissions:
 env:
   NODE_VERSION: "24.22.0"
 
-# A newer run for the same pull request (a push, or a label) supersedes its
+# Only base edits change the comparison. Title/body edits get a separate
+# group and no merge verdict so they cannot cancel or satisfy verification.
+# A newer run for the same pull request supersedes its
 # unfinished predecessor. main, scheduled and dispatched runs each form their
 # own group and are never cancelled; another pull request never shares one.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base) && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
     name: Verification plan
+    if: &verify-event github.event.action != 'edited' || github.event.changes.base
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -56,7 +56,6 @@ jobs:
     outputs:
       plan: ${{ steps.plan.outputs.plan }}
       run: ${{ steps.plan.outputs.run }}
-      steps: ${{ steps.plan.outputs.steps }}
       browser: ${{ steps.plan.outputs.browser }}
     steps:
       - uses: actions/checkout@v7
@@ -110,6 +109,7 @@ jobs:
 
   notifications:
     name: Notification metadata and signing
+    if: *verify-event
     runs-on: ubuntu-26.04
     timeout-minutes: 2
     steps:
@@ -222,119 +222,6 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --workspace --no-deps --all-features --locked
-
-  # FAST Rust feedback for a pull request push that touches Rust: one
-  # compilation of the library test harness and the `process` target (which
-  # also places the real executables at target/debug/), the FAST selection of
-  # unit and contract modules, and the real process, stdio and WebSocket App
-  # Server workflows. FULL replaces
-  # this job with the complete rust-contracts and rust-boundaries lanes; the
-  # lane check proves every test this job omits is executed there.
-  rust-fast:
-    name: Fast Rust contracts and real-process workflows (Linux)
-    needs: plan
-    if: fromJSON(needs.plan.outputs.run)['rust-fast']
-    runs-on: ubuntu-26.04
-    # A cold serial build took 40 minutes before the test suites started.
-    timeout-minutes: 120
-    env:
-      VERIFICATION_PROFILE: fast
-      # Keep the all-feature library and its large test harness from compiling together.
-      CARGO_BUILD_JOBS: "1"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.100.0"
-
-      - name: Install SQLite binding build dependency
-        uses: ./.github/actions/libclang
-
-      - uses: ./.github/actions/execution-domain-runtime
-      # The rust-boundaries lineage: the same all-feature library, test
-      # harness and integration-target dependency graph.
-      - &boundary-cache
-        name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust-boundaries
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-
-      - name: Install Python 3.12
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.3.3
-
-      - name: Sync the provider emulator environment
-        working-directory: test-support/fake-provider
-        run: uv sync --frozen
-
-      - name: Compile the FAST harnesses and stage the real executables
-        run: python3 test-support/prepare_native_tests.py -- cargo test --all-features --locked --no-run --lib --test process
-
-      # Every unit and deterministic contract module except the in-crate
-      # boundary suites (rust-boundaries), the capacity suite, and four heavy
-      # contract groups, which run below when the change touches them.
-      - name: Run the FAST unit and contract core
-        env:
-          RUSTX_REQUIRE_PROVIDER_EMULATOR: "1"
-        run: 'cargo test -p rustx --lib --all-features --locked -- --skip boundary_suites:: --skip ::scale:: --skip local_runtime::session_runtime_manager::tests:: --skip local_runtime::session:: --skip runtime_client::response::'
-
-      - name: Run the App Server and Session contracts (App Server or local runtime changes)
-        if: fromJSON(needs.plan.outputs.steps)['rust-fast:app-server']
-        env:
-          RUSTX_REQUIRE_PROVIDER_EMULATOR: "1"
-        run: 'cargo test -p rustx --lib --all-features --locked -- local_runtime::session_runtime_manager::tests:: local_runtime::session:: --skip ::scale::'
-
-      - name: Run the runtime client response contracts (runtime client changes)
-        if: fromJSON(needs.plan.outputs.steps)['rust-fast:runtime-client']
-        run: 'cargo test -p rustx --lib --all-features --locked -- runtime_client::response:: --skip ::scale::'
-
-      - name: Run the real-process App Server and CLI workflows
-        env:
-          RUSTX_REQUIRE_PROVIDER_EMULATOR: "1"
-        run: cargo test --all-features --locked --test process
-
-      # Unit tests of the extracted workspace crates (rustx-*), including
-      # rustx-durable's SQLite store contracts, run here unconditionally so a
-      # crates/** change cannot slip past FAST. `rustx-execution-client` and
-      # `rustx-process-supervisor` are staged and run in their own `-p` scopes
-      # because their unit/binary tests exec the sibling `bash-supervisor`.
-      - name: Run extracted workspace crate tests
-        run: 'cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --all-features --locked'
-
-      - name: Stage the Process Supervisor harnesses
-        run: >-
-          python3 test-support/prepare_native_tests.py --
-          cargo test -p rustx-process-supervisor --lib --bins --all-features --locked --no-run
-      - name: Run the Process Supervisor tests
-        run: cargo test -p rustx-process-supervisor --lib --bins --all-features --locked
-
-      - name: Run the Execution Client boundary
-        run: cargo test -p rustx-execution-client --test bootstrap --all-features --locked
-
-      - name: Run the Execution Client WebSocket boundary
-        run: cargo test -p rustx-execution-client --test websocket --all-features --locked
-
-      # The library and binary unit tests (`workspace_python::`, `mutation::`,
-      # `process::`) exec the real `bash-supervisor`, which the preparation
-      # stage must place beside both harnesses under the same `-p` feature
-      # unification.
-      - name: Stage the Execution Client unit and binary harnesses
-        run: >-
-          python3 test-support/prepare_native_tests.py --
-          cargo test -p rustx-execution-client --lib --bins --all-features --locked --no-run
-      - name: Run the Execution Client unit and binary tests
-        run: cargo test -p rustx-execution-client --lib --bins --all-features --locked
-
-      - name: Check test lane coverage
-        run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-fast
 
   # FAST documentation contracts: a low-risk documentation change merges on
   # FAST, but the `contracts` target reads the top-level, docs/, Web and TUI
@@ -460,7 +347,9 @@ jobs:
       - name: Discover the contracts inventory and assign the shards
         run: python3 test-support/rust_test_shards.py inventory --manifest "$RUNNER_TEMP/contracts-manifest/manifest.json" --prepared "$RUNNER_TEMP/contracts-prepared" --spec test-support/rust-lanes/contracts.json --shards 3 --weights test-support/rust-shard-weights.json --out "$RUNNER_TEMP/contracts-inventory"
       - name: Package the prepared artifacts
-        run: tar -C "$RUNNER_TEMP/contracts-prepared" -cf - . | zstd -T0 -1 -o "$RUNNER_TEMP/contracts-prepared.tar.zst"
+        run: |
+          tar -C "$RUNNER_TEMP/contracts-prepared" -cf - . | zstd -T0 -1 -o "$RUNNER_TEMP/contracts-prepared.tar.zst"
+          stat -c "%s compressed bytes" "$RUNNER_TEMP/contracts-prepared.tar.zst"
       - uses: actions/upload-artifact@v7
         with:
           name: rust-contracts-prepared
@@ -477,14 +366,9 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-      # Cargo/libtest discovery of this lane's targets against every Linux
-      # step that selects them: an unassigned target, a stale filter or
-      # --skip, or a Linux test no lane executes fails here. The checker is
-      # an `--examples` target, so it is already compiled by the prepare
-      # step above and this run completes in seconds. It scans ci.yml
-      # statically; its own placement in this job is irrelevant.
+      # Discover both library partitions against the unfiltered harness.
       - name: Check test lane coverage
-        run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-contracts --job rust-contracts-shard --job rust-contracts-post
+        run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-contracts-shard --receipt "$RUNNER_TEMP/contracts-artifacts.json"
 
       # The tests these steps used to run in this job now execute on the
       # rust-contracts-shard runners against the packed artifact above; the
@@ -560,19 +444,28 @@ jobs:
       # `rustx-execution-client` and `rustx-process-supervisor` use separate
       # staged `-p` scopes so companion binaries sit beside each harness.
       - name: Run extracted workspace crate tests
-        run: cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --test frames --test ipc --all-features --locked
+        env:
+          RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/members.json
+        run: python3 test-support/record_cargo_tests.py -- cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --test frames --test ipc --all-features --locked
       - name: Stage the Process Supervisor harnesses
+        env:
+          RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/supervisor.json
         run: >-
           python3 test-support/prepare_native_tests.py --
           cargo test -p rustx-process-supervisor --lib --bins --all-features --locked --no-run
       - name: Run the Process Supervisor tests
         run: cargo test -p rustx-process-supervisor --lib --bins --all-features --locked
       - name: Stage the Execution Client unit and binary harnesses
+        env:
+          RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/client.json
         run: >-
           python3 test-support/prepare_native_tests.py --
           cargo test -p rustx-execution-client --lib --bins --all-features --locked --no-run
       - name: Run the Execution Client unit and binary tests
         run: cargo test -p rustx-execution-client --lib --bins --all-features --locked
+
+      - name: Check member and doctest coverage
+        run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-contracts-post --receipt "$RUNNER_TEMP/members.json" --receipt "$RUNNER_TEMP/supervisor.json" --receipt "$RUNNER_TEMP/client.json"
 
   # Real boundaries: SQLite durability/recovery, the spawned rustx process
   # and stdio/IPC transport, the subagent child-process boundary, the tool
@@ -633,7 +526,7 @@ jobs:
   rust-contracts-report:
     name: Deterministic contracts coverage
     needs: [plan, rust-contracts, rust-contracts-shard]
-    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.run)['rust-contracts-report'] }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.run)['rust-contracts-report'] }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -684,7 +577,12 @@ jobs:
 
       - uses: ./.github/actions/execution-domain-runtime
       # One lineage per lane; see the policy note in the `quality` job.
-      - *boundary-cache
+      - &boundary-cache
+        name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-boundaries
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Install Python 3.12
         uses: actions/setup-python@v7
@@ -735,7 +633,9 @@ jobs:
       - name: Discover the boundaries inventory and assign the shards
         run: python3 test-support/rust_test_shards.py inventory --manifest "$RUNNER_TEMP/boundaries-manifest/manifest.json" --prepared "$RUNNER_TEMP/boundaries-prepared" --spec test-support/rust-lanes/boundaries.json --shards 3 --weights test-support/rust-shard-weights.json --out "$RUNNER_TEMP/boundaries-inventory"
       - name: Package the prepared artifacts
-        run: tar -C "$RUNNER_TEMP/boundaries-prepared" -cf - . | zstd -T0 -1 -o "$RUNNER_TEMP/boundaries-prepared.tar.zst"
+        run: |
+          tar -C "$RUNNER_TEMP/boundaries-prepared" -cf - . | zstd -T0 -1 -o "$RUNNER_TEMP/boundaries-prepared.tar.zst"
+          stat -c "%s compressed bytes" "$RUNNER_TEMP/boundaries-prepared.tar.zst"
       - uses: actions/upload-artifact@v7
         with:
           name: rust-boundaries-prepared
@@ -752,27 +652,14 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-      - name: Run the Execution Client boundary
-        run: cargo test -p rustx-execution-client --test bootstrap --all-features --locked
+      - name: Run the Execution Client boundaries
+        env:
+          RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/client-boundary.json
+        run: python3 test-support/record_cargo_tests.py -- cargo test -p rustx-execution-client --test bootstrap --test websocket --all-features --locked
 
-      - name: Run the Execution Client WebSocket boundary
-        run: cargo test -p rustx-execution-client --test websocket --all-features --locked
-
-      # Extracted workspace crate unit tests run once, in rust-contracts:
-      # executing them here too was a measured six-to-seven-minute duplicate
-      # with no additional coverage.
-      # See the same step in `rust-contracts`; this lane's targets are the
-      # lib test harness and the external boundary targets. With
-      # --all-features the checker links the library unit the external
-      # targets already compiled (dev-dependency features included); without
-      # it Cargo builds one more complete rustX library just for the checker.
       - name: Check test lane coverage
-        run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-boundaries --job rust-boundaries-shard
+        run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-boundaries --job rust-boundaries-shard --receipt "$RUNNER_TEMP/boundaries-artifacts.json" --receipt "$RUNNER_TEMP/client-boundary.json"
 
-  # Three shard runners, each executing its assigned slice of the packed
-  # boundaries inventory by exact test name. All shards always finish so
-  # one failure never hides the others; rust-boundaries-report owns the
-  # verdict.
   rust-boundaries-shard:
     name: Boundary suites (shard ${{ matrix.shard }}/3)
     needs: [plan, rust-boundaries]
@@ -822,7 +709,7 @@ jobs:
   rust-boundaries-report:
     name: Boundary suites coverage
     needs: [plan, rust-boundaries, rust-boundaries-shard]
-    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.run)['rust-boundaries-report'] }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.run)['rust-boundaries-report'] }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -1454,7 +1341,7 @@ jobs:
         run: node scripts/browser-artifact.ts pack "$RUNNER_TEMP/browser-prepared"
       # Playwright's own discovery of the checked-out suite, bound to these
       # inputs, narrowed to the plan's selection: FULL is every discovered
-      # test in three shards; FAST is the @smoke tests, every test of a changed
+      # test in six shards; FAST is the @smoke tests, every test of a changed
       # spec and, for a presentation change, the presentation contracts
       # (screenshot-reference specs and @presentation tests).
       # Files go to shards by measured cost (test/e2e/shard-weights.json), as
@@ -1683,7 +1570,7 @@ jobs:
   browser-report:
     name: Browser acceptance coverage
     needs: [plan, browser-prepare, browser-shard]
-    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.run)['browser-report'] }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.run)['browser-report'] }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -1752,12 +1639,11 @@ jobs:
   # The merge verdict: require this check ("Merge verification") in branch
   # protection. It runs after everything, whatever happened, and fails closed.
   verification:
-    name: Merge verification
+    name: ${{ (github.event.action != 'edited' || github.event.changes.base) && 'Merge verification' || 'Metadata edit' }}
     needs:
       - plan
       - notifications
       - quality
-      - rust-fast
       - documentation-contracts
       - rust-contracts
       - rust-contracts-shard
@@ -1776,7 +1662,7 @@ jobs:
       - native-step
       - browser-shard
       - browser-report
-    if: always()
+    if: always() && (github.event.action != 'edited' || github.event.changes.base)
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:

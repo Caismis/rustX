@@ -1,8 +1,8 @@
 # Rust test shards: build once, test many
 
-Phase 2 of the CI rework: each heavy Rust lane compiles its harnesses once on
+Each of the two Linux shard groups compiles its harnesses once on
 the build runner, packs them into a checked artifact, and fans the test
-execution out to N shard runners. A report job then proves every discovered
+execution out to three shard runners. A report job then proves every discovered
 test ran exactly once.
 
 ## Pipeline
@@ -20,6 +20,40 @@ upload prepared + inventory    →  check harness sha256s     result == success
                                  run --exact batches
                                  upload report.json
 ```
+
+## Independent discovery
+
+Each builder supplies its own Cargo JSON stream to `check_test_lanes` via
+`--receipt`. The contracts and boundaries builders check their shard targets.
+Both check the union of the two root library filters against the unfiltered
+library. Boundaries also records the executing client integration command.
+The parallel `rust-contracts-post` job records workspace member tests and
+the supervisor and client builds. It owns native rustdoc discovery.
+
+Cargo metadata defines the workspace target universe. For each harness the
+checker requires one matching package ID, manifest, source, kind, name,
+all-features set and test profile. The executable must match Cargo's output
+path and the SHA-256 recorded at build time. A missing or ambiguous match
+fails the job. The checker invokes libtest directly for unfiltered, filtered
+and ignored listings. It never uses a shard inventory as its coverage oracle.
+Standalone checks without receipts use Cargo to acquire harnesses.
+
+## Measurements
+
+Use the preparation, pack and archive logs for build time, unique bytes and
+compressed bytes. Actions records upload, download, extraction and execution
+as separate steps. Compare first-attempt runs with similar cache restores
+and report queue time separately. Historical run
+[49508834178](https://github.com/Caismis/rustX/actions/runs/49508834178)
+predates receipt reuse. Its blocking checks took 1,105 seconds for contracts
+and 806 seconds for boundaries.
+
+Keep tar hard links and the original test profile. In a local Linux build
+at `65d6b4781`, the 1,659,558,896-byte library test executable contained
+152,185,133 bytes of `.debug_line` and 219,843,645 bytes of `.debug_str`
+(`size -A`). Stripping would change executable hashes and remove diagnostic
+information. The packer already coalesces aliases by device and inode and
+preserves the paths baked into subprocess tests.
 
 ## Artifact binding (manifest.json)
 
@@ -45,7 +79,7 @@ two readers:
 - `rust_test_shards.py inventory` expands each entry's `harness` selector
   (`lib:<name>`, `test:<name>`, `bin:*`, `example:*`, `bench:*`) against the
   packed binaries and runs `harness --list <libtest_args>` to enumerate the
-  runnable universe, then assigns tests to shards by duration weight (LPT).
+  selected tests, subtracts ignored names, then assigns tests to shards by duration weight (LPT).
 - `check_test_lanes` expands the same spec into coverage steps, so the lane
   checker's target/filter validation sees shard jobs exactly like ordinary
   `cargo test` steps.

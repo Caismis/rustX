@@ -23,6 +23,8 @@
 //! - a workflow step, Cargo artifact receipt, libtest output or rustdoc block
 //!   output cannot be interpreted exactly.
 //!
+//! With `--receipt <path>` every non-doc target must have exactly one matching
+//! Cargo artifact. Standalone discovery builds the requested targets locally.
 //! Discovery is native and CI runs it on Linux. `--job <id>` restricts
 //! discovery to the targets that job already built. Every step that selects
 //! one of those targets is evaluated, so a target's coverage is complete
@@ -30,7 +32,7 @@
 //! clearly.
 //!
 //! ```text
-//! cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-contracts
+//! cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-contracts-shard
 //! cargo run --profile test --all-features --locked --example check_test_lanes # all targets on this Linux host
 //! ```
 
@@ -39,24 +41,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Suites that must run in full in a profile on a platform, beyond FULL's
-/// Linux completeness.
-///
-/// FULL on Linux is complete: every runnable test there must execute. FAST
-/// entries name what every FAST run must execute (the capacity suite
-/// excluded), whatever the change touches.
+/// Suites whose disappearance must fail even when every remaining test runs.
 const REQUIREMENTS: &[Requirement] = &[
-    // FAST, on every push touching Rust: the deterministic Agent Loop and
-    // runtime contracts and the real-process App Server and CLI workflows.
-    // libtest filters are substrings, so each names an unambiguous path.
-    Requirement::new(Profile::Fast, Platform::Linux, "lib", "scripted_suites::"),
-    Requirement::new(
-        Profile::Fast,
-        Platform::Linux,
-        "lib",
-        "runtime::conversation_runtime::",
-    ),
-    Requirement::new(Profile::Fast, Platform::Linux, "test process", ""),
+    Requirement::new(Profile::Fast, Platform::Linux, "test contracts", ""),
     // FULL executes the whole capacity suite (Linux completeness covers it
     // too; this names it so an emptied or renamed suite fails).
     Requirement::new(Profile::Full, Platform::Linux, "lib", SCALE_SUITE),
@@ -127,20 +114,6 @@ const REQUIREMENTS: &[Requirement] = &[
         "doc",
         "tools::todo::ConversationTodoList",
     ),
-    // The execution-client boundary suite runs in every profile; a dropped
-    // step must fail even where completeness already covers it.
-    Requirement::new(
-        Profile::Fast,
-        Platform::Linux,
-        "rustx-execution-client:test bootstrap",
-        "",
-    ),
-    Requirement::new(
-        Profile::Fast,
-        Platform::Linux,
-        "rustx-execution-client:test websocket",
-        "",
-    ),
     Requirement::new(
         Profile::Full,
         Platform::Linux,
@@ -156,12 +129,6 @@ const REQUIREMENTS: &[Requirement] = &[
     // The extracted process-supervisor package carries the supervisor
     // fixture suites; a dropped step must fail even where completeness
     // already covers it.
-    Requirement::new(
-        Profile::Fast,
-        Platform::Linux,
-        "rustx-process-supervisor:lib",
-        "",
-    ),
     Requirement::new(
         Profile::Full,
         Platform::Linux,
@@ -180,15 +147,18 @@ const SCALE_SUITE: &str = "::scale::";
 const TRANSPARENT_WRAPPERS: &[&[&str]] = &[
     &["/usr/bin/time", "-l"],
     &["python3", "test-support/prepare_native_tests.py", "--"],
+    &["python3", "test-support/record_cargo_tests.py", "--"],
 ];
 
 fn main() {
     let mut jobs = Vec::new();
+    let mut receipts = Vec::new();
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         match (argument.as_str(), arguments.next()) {
             ("--job", Some(job)) => jobs.push(job),
-            _ => fail(&["usage: check_test_lanes [--job <workflow job id>]...".into()]),
+            ("--receipt", Some(path)) => receipts.push(PathBuf::from(path)),
+            _ => fail(&["usage: check_test_lanes [--job <id>]... [--receipt <path>]...".into()]),
         }
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -215,7 +185,10 @@ fn main() {
             "the workflow has no executing cargo test lane on {host}"
         )]);
     }
-    let discovery = CargoDiscovery::from_metadata(cargo, root, metadata.clone());
+    let mut discovery = CargoDiscovery::from_metadata(cargo, root, metadata.clone());
+    if !receipts.is_empty() {
+        discovery.prepared = Some(read_receipts(&receipts).unwrap_or_else(|error| fail(&[error])));
+    }
     let report = check(
         &steps,
         &metadata.targets,
@@ -260,9 +233,8 @@ impl fmt::Display for Platform {
     }
 }
 
-/// The verification profile a job belongs to: FAST jobs give per-push
-/// feedback, FULL jobs are the complete verification of an integration
-/// candidate, `main` and the nightly run. A job declares it as
+/// The verification profile a job belongs to: FAST verifies allowlisted PRs.
+/// FULL verifies other PRs, main, scheduled and manual runs. A job declares it as
 /// `env: VERIFICATION_PROFILE` (not a `RUST*` or `CARGO*` name, which the
 /// Rust cache would hash into its key), and runs only when the workflow's
 /// `plan` job selects it (`.github/scripts/verification.py`).
@@ -414,10 +386,6 @@ struct Step {
     name: String,
     platform: Platform,
     profile: Profile,
-    /// Selected by the plan for the change's affected components only
-    /// (`fromJSON(needs.plan.outputs.steps)['<job>:<key>']`); it never
-    /// satisfies a FAST requirement.
-    affected: bool,
     /// `--no-run` compiles without executing; it assigns nothing.
     executes: bool,
     features: Vec<String>,
@@ -454,6 +422,7 @@ struct PackageMetadata {
     package_id: String,
     package_name: String,
     canonical_manifest: PathBuf,
+    features: Vec<String>,
 }
 
 /// Every workspace member's packages and testable targets, and the package
@@ -564,6 +533,11 @@ fn parse_metadata(metadata: &serde_json::Value) -> Result<WorkspaceMetadata, Str
                 package_id,
                 package_name,
                 canonical_manifest,
+                features: package["features"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|map| map.keys().cloned())
+                    .collect(),
             },
         );
     }
@@ -625,13 +599,6 @@ fn parse_workflow(text: &str, scope: &TargetScope) -> Result<Vec<Step>, Vec<Stri
                     continue;
                 }
             };
-            let affected = match affected_step(id, &profiles, &step["if"]) {
-                Ok(affected) => affected,
-                Err(problem) => {
-                    errors.push(located(problem));
-                    continue;
-                }
-            };
             // A shard job fans its spec out over a matrix; every leg runs the
             // same step with its own slice, so `strategy` is the mechanism,
             // not a coverage hazard. Everything else stays rejected.
@@ -640,6 +607,7 @@ fn parse_workflow(text: &str, scope: &TargetScope) -> Result<Vec<Step>, Vec<Stri
                 ("continue-on-error", &job["continue-on-error"]),
                 ("defaults", &job["defaults"]),
                 ("continue-on-error", &step["continue-on-error"]),
+                ("if", &step["if"]),
                 ("working-directory", &step["working-directory"]),
                 ("shell", &step["shell"]),
             ] {
@@ -664,7 +632,6 @@ fn parse_workflow(text: &str, scope: &TargetScope) -> Result<Vec<Step>, Vec<Stri
                             name: name.clone(),
                             platform,
                             profile: *profile,
-                            affected,
                             ..command.clone()
                         })
                     })),
@@ -679,7 +646,6 @@ fn parse_workflow(text: &str, scope: &TargetScope) -> Result<Vec<Step>, Vec<Stri
                     name: name.clone(),
                     platform,
                     profile: *profile,
-                    affected,
                     ..command.clone()
                 })),
                 Err(problem) => errors.push(located(problem)),
@@ -755,7 +721,6 @@ fn shard_steps(run: &str, targets: &[Target], platform: Platform) -> Result<Vec<
             skips: Vec::new(),
             exact: false,
             profile: Profile::Full,
-            affected: false,
         };
         if name == "*" {
             step.targets
@@ -830,38 +795,6 @@ fn profiles_of(id: &str, job: &serde_yaml_ng::Value) -> Result<Vec<Profile>, Str
         _ => Err(format!(
             "a cargo test job must declare `env: VERIFICATION_PROFILE` as `fast`, `full` or \
              `fast full`, found {declared:?}"
-        )),
-    }
-}
-
-/// Whether a step runs only for affected components. The one step condition
-/// understood is the plan's `steps` map under `<job>:<key>`, and only in a
-/// FAST-only job: FULL never depends on what a change touches.
-fn affected_step(
-    job: &str,
-    profiles: &[Profile],
-    condition: &serde_yaml_ng::Value,
-) -> Result<bool, String> {
-    let Some(condition) = condition.as_str() else {
-        return if condition.is_null() {
-            Ok(false)
-        } else {
-            Err(format!("unsupported step `if` {condition:?}"))
-        };
-    };
-    let prefix = format!("fromJSON(needs.plan.outputs.steps)['{job}:");
-    let key = condition
-        .strip_prefix(&prefix)
-        .and_then(|rest| rest.strip_suffix("']"))
-        .filter(|key| !key.is_empty() && !key.contains(['\'', ':']));
-    match key {
-        Some(_) if profiles == [Profile::Fast] => Ok(true),
-        Some(_) => Err("`if` makes a FULL cargo test step conditional; FULL steps \
-                        always run"
-            .into()),
-        None => Err(format!(
-            "`if` makes the cargo test step conditional; the lane check understands only \
-             `{prefix}<component>']`, found {condition:?}"
         )),
     }
 }
@@ -1019,7 +952,6 @@ fn parse_command(run: &str, scope: &TargetScope) -> Result<Step, String> {
         skips: Vec::new(),
         exact: false,
         profile: Profile::Full,
-        affected: false,
     };
     // Selectors resolve against the package pool only after the scan: `-p`
     // or `--workspace`/`--exclude` narrows every selector regardless of order.
@@ -1203,6 +1135,7 @@ struct CargoDiscovery<'a> {
     cargo: String,
     root: &'a Path,
     metadata: WorkspaceMetadata,
+    prepared: Option<Vec<serde_json::Value>>,
     #[cfg(test)]
     acquire_count: std::cell::Cell<usize>,
     harnesses: std::cell::RefCell<BTreeMap<HarnessKey, PathBuf>>,
@@ -1221,6 +1154,7 @@ impl<'a> CargoDiscovery<'a> {
             cargo,
             root,
             metadata,
+            prepared: None,
             #[cfg(test)]
             acquire_count: std::cell::Cell::new(0),
             harnesses: std::cell::RefCell::default(),
@@ -1251,6 +1185,27 @@ impl<'a> CargoDiscovery<'a> {
             .get(target)
             .ok_or_else(|| format!("target {target} missing source path in cargo metadata"))?;
         let owner = self.owner(target)?;
+        let identity = ArtifactIdentity {
+            package_id: &owner.package_id,
+            canonical_manifest: &owner.canonical_manifest,
+            canonical_src: expected_src,
+            target,
+        };
+        if let Some(records) = &self.prepared {
+            if features != ["--all-features"] {
+                return Err(format!("no prepared build for {target} {features:?}"));
+            }
+            let start = std::time::Instant::now();
+            let executable = prepared_harness(records, &identity, &owner.features)?;
+            eprintln!(
+                "reuse package={} target={target} features={features:?} elapsed={:?} path={}",
+                target.package,
+                start.elapsed(),
+                executable.display()
+            );
+            self.harnesses.borrow_mut().insert(key, executable.clone());
+            return Ok(executable);
+        }
         #[cfg(test)]
         self.acquire_count.set(self.acquire_count.get() + 1);
         let mut command = Command::new(&self.cargo);
@@ -1271,16 +1226,16 @@ impl<'a> CargoDiscovery<'a> {
             .args(features)
             .args(target.selector());
         let rendered = format!("{command:?}");
+        let start = std::time::Instant::now();
         let output = command
             .current_dir(self.root)
             .output()
             .map_err(|error| format!("cannot run {rendered}: {error}"))?;
-        let identity = ArtifactIdentity {
-            package_id: &owner.package_id,
-            canonical_manifest: &owner.canonical_manifest,
-            canonical_src: expected_src,
-            target,
-        };
+        eprintln!(
+            "discovery package={} target={target} features={features:?} elapsed={:?} command={rendered}",
+            target.package,
+            start.elapsed()
+        );
         let executable = parse_artifact_build(
             output.status.success(),
             &String::from_utf8_lossy(&output.stdout),
@@ -1319,10 +1274,16 @@ impl<'a> CargoDiscovery<'a> {
             command.arg("--ignored");
         }
         let rendered = format!("{command:?}");
+        let start = std::time::Instant::now();
         let output = command
             .current_dir(self.root)
             .output()
             .map_err(|error| format!("cannot run {rendered}: {error}"))?;
+        eprintln!(
+            "discovery package={} target={target} features={features:?} elapsed={:?} command={rendered}",
+            target.package,
+            start.elapsed()
+        );
         let parsed = parse_doctest_list(
             output.status.success(),
             &String::from_utf8_lossy(&output.stdout),
@@ -1408,6 +1369,79 @@ struct ArtifactIdentity<'a> {
     canonical_manifest: &'a Path,
     canonical_src: &'a Path,
     target: &'a Target,
+}
+
+/// Only successful, complete Cargo streams from this runner can supply harnesses.
+fn read_receipts(paths: &[PathBuf]) -> Result<Vec<serde_json::Value>, String> {
+    let mut artifacts = Vec::new();
+    for path in paths {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut finished = false;
+        for line in text.lines() {
+            let row: serde_json::Value =
+                serde_json::from_str(line).map_err(|e| format!("{}: {e}", path.display()))?;
+            if finished {
+                return Err(format!(
+                    "records after build-finished in {}",
+                    path.display()
+                ));
+            }
+            match row["reason"].as_str() {
+                Some("build-finished") if row["success"] == true => finished = true,
+                Some("compiler-artifact") if row["profile"]["test"] == true => artifacts.push(row),
+                Some("compiler-artifact" | "compiler-message" | "build-script-executed") => {}
+                _ => return Err(format!("invalid Cargo receipt in {}", path.display())),
+            }
+        }
+        if !finished {
+            return Err(format!(
+                "missing successful build-finished in {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(artifacts)
+}
+
+fn prepared_harness(
+    records: &[serde_json::Value],
+    identity: &ArtifactIdentity<'_>,
+    features: &[String],
+) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+    let mut found = None;
+    for row in records {
+        let Some(path) = match_harness_artifact("prepared receipt", row, identity)? else {
+            continue;
+        };
+        if found.is_some() {
+            return Err(format!(
+                "ambiguous prepared harness for {}",
+                identity.target
+            ));
+        }
+        let profile = &row["profile"];
+        if row["features"] != serde_json::json!(features)
+            || profile["opt_level"] != "0"
+            || profile["debuginfo"] != "line-tables-only"
+            || profile["debug_assertions"] != true
+            || profile["overflow_checks"] != true
+            || row["filenames"] != serde_json::json!([path])
+        {
+            return Err(format!(
+                "unexpected features, profile or executable for {}",
+                identity.target
+            ));
+        }
+        let mut file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
+        if row["rustx_sha256"] != format!("{:x}", hash.finalize()) {
+            return Err(format!("prepared executable changed: {}", path.display()));
+        }
+        found = Some(path);
+    }
+    found.ok_or_else(|| format!("missing prepared harness for {}", identity.target))
 }
 
 /// Validates Cargo `--no-run --message-format=json` output and returns the one
@@ -1806,8 +1840,6 @@ fn check(
             })
             .collect();
         let mut covered: BTreeMap<&[String], BTreeSet<String>> = BTreeMap::new();
-        // What every run of the profile executes, whatever the change touches.
-        let mut unconditional: BTreeMap<&[String], BTreeSet<String>> = BTreeMap::new();
         for step in &selecting {
             let arguments = step.libtest(&step.filters, &step.skips);
             match discovery.runnable(&step.features, target, &arguments) {
@@ -1835,12 +1867,6 @@ fn check(
                                 step.label()
                             ));
                         }
-                    }
-                    if !step.affected {
-                        unconditional
-                            .entry(step.features.as_slice())
-                            .or_default()
-                            .extend(runnable.iter().cloned());
                     }
                     covered
                         .entry(step.features.as_slice())
@@ -1886,8 +1912,7 @@ fn check(
                         requirement.describe()
                     )),
                     Ok((required, _)) => {
-                        let always = unconditional.get(features).cloned().unwrap_or_default();
-                        let missing: Vec<&String> = required.difference(&always).collect();
+                        let missing: Vec<&String> = required.difference(covered).collect();
                         if !missing.is_empty() {
                             report.findings.push(format!(
                                 "required suite {}: {} runnable test(s) are executed by no \
@@ -3044,48 +3069,6 @@ jobs:
     }
 
     #[test]
-    fn an_affected_step_is_feedback_but_never_a_fast_requirement() {
-        let affected = WORKFLOW.replace(
-            "      - name: Core\n        run: 'cargo test --lib --all-features -- model:: --skip ::scale::'\n",
-            "      - name: Core\n        run: 'cargo test --lib --all-features -- scripted_suites::'\n      - name: Model\n        if: fromJSON(needs.plan.outputs.steps)['fast:model']\n        run: 'cargo test --lib --all-features -- model:: --skip ::scale::'\n",
-        );
-        let steps = parse_workflow(&affected, &scope()).unwrap();
-        assert!(
-            steps
-                .iter()
-                .any(|step| step.name == "Model" && step.affected)
-        );
-        let findings = run(&affected, Platform::Linux, &inventory());
-        assert_eq!(
-            findings,
-            [
-                "required suite lib `model::` on linux FAST: 1 runnable test(s) are executed by no \
-              step, e.g. [\"model::unit\"]"
-            ]
-        );
-        for (condition, problem) in [
-            (
-                "fromJSON(needs.plan.outputs.steps)['other:model']",
-                "understands only",
-            ),
-            ("github.event_name == 'push'", "understands only"),
-        ] {
-            let workflow = affected.replace(
-                "fromJSON(needs.plan.outputs.steps)['fast:model']",
-                condition,
-            );
-            let errors = parse_workflow(&workflow, &scope()).unwrap_err();
-            assert!(errors[0].contains(problem), "{condition}: {errors:?}");
-        }
-        let full = WORKFLOW.replace(
-            "      - name: Pure\n",
-            "      - name: Pure\n        if: fromJSON(needs.plan.outputs.steps)['contracts:pure']\n",
-        );
-        let errors = parse_workflow(&full, &scope()).unwrap_err();
-        assert!(errors[0].contains("FULL steps always run"), "{errors:?}");
-    }
-
-    #[test]
     fn all_targets_without_doc_does_not_cover_doc() {
         let workflow = WORKFLOW.replace(
             "      - name: Doctests\n        run: cargo test --doc --all-features --locked\n",
@@ -3190,6 +3173,60 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
         assert!(parse_doctest_list(true, "src/a.rs - a::Pos (line 10): test\n", banner).is_err());
         assert!(parse_doctest_list(true, "src/a.rs - a::Pos (line 10): test\n2 tests, 0 benchmarks\nall doctests ran in 1s\n", banner).is_err());
         assert!(parse_doctest_list(false, "", "error[E0425]").is_err());
+    }
+
+    #[test]
+    fn prepared_receipts_require_one_matching_unchanged_harness() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap();
+        let manifest = path.join("Cargo.toml");
+        let src = path.join("lib.rs");
+        let exe = path.join("harness");
+        let receipt = path.join("receipt");
+        for file in [&manifest, &src, &exe] {
+            std::fs::write(file, "fixture").unwrap();
+        }
+        let target = Target::new(Kind::Lib, "fixture");
+        let identity = ArtifactIdentity {
+            package_id: "fixture-id",
+            canonical_manifest: &manifest,
+            canonical_src: &src,
+            target: &target,
+        };
+        let row = serde_json::json!({
+            "reason": "compiler-artifact", "package_id": "fixture-id", "manifest_path": manifest,
+            "target": {"name": "fixture", "kind": ["lib"], "src_path": src},
+            "features": ["default"], "executable": exe, "filenames": [exe],
+            "profile": {"test": true, "opt_level": "0", "debuginfo": "line-tables-only",
+                        "debug_assertions": true, "overflow_checks": true},
+            "rustx_sha256": format!("{:x}", Sha256::digest(b"fixture")),
+        });
+        let check =
+            |rows: &[serde_json::Value]| prepared_harness(rows, &identity, &["default".into()]);
+        let load = || read_receipts(std::slice::from_ref(&receipt));
+        std::fs::write(&receipt, row.to_string()).unwrap();
+        assert!(load().is_err());
+        let finish = serde_json::json!({"reason": "build-finished", "success": true});
+        std::fs::write(&receipt, format!("{row}\n{finish}\n")).unwrap();
+        assert_eq!(check(&load().unwrap()).unwrap(), exe);
+        assert!(check(&[]).is_err());
+        assert!(check(&[row.clone(), row.clone()]).is_err());
+        for pointer in [
+            "/package_id",
+            "/features",
+            "/profile/opt_level",
+            "/filenames",
+            "/target/name",
+            "/target/src_path",
+            "/manifest_path",
+        ] {
+            let mut wrong = row.clone();
+            *wrong.pointer_mut(pointer).unwrap() = "foreign".into();
+            assert!(check(&[wrong]).is_err(), "{pointer}");
+        }
+        std::fs::write(&exe, "tampered").unwrap();
+        assert!(check(&[row]).unwrap_err().contains("changed"));
     }
 
     #[test]
@@ -3865,6 +3902,42 @@ fn flow_runs() {
         // harness binary rather than spawning Cargo per query.
         assert_eq!(discovery.acquire_count.get(), 4);
         assert_eq!(discovery.harnesses.borrow().len(), 4);
+        // Replay every observed query against one multi-target preparation.
+        // This compares exact names (including ignored tests), not just totals.
+        let receipt = root.join("artifacts.json");
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("test-support/prepare_native_tests.py");
+        let prepared = Command::new("python3")
+            .arg(script)
+            .args([
+                "--",
+                "cargo",
+                "test",
+                "--no-run",
+                "--locked",
+                "--all-features",
+                "--lib",
+                "--bins",
+                "--examples",
+                "--test",
+                "flow",
+            ])
+            .current_dir(&root)
+            .env("RUSTX_PREPARED_JSON_OUT", &receipt)
+            .env("CARGO_PROFILE_TEST_DEBUG", "line-tables-only")
+            .status()
+            .unwrap();
+        assert!(prepared.success());
+        let mut reused = CargoDiscovery::new(cargo_program(), &root).unwrap();
+        reused.prepared = Some(read_receipts(&[receipt]).unwrap());
+        for ((flags, target, filters, ignored), expected) in discovery.cache.borrow().iter() {
+            assert_eq!(
+                &reused.list(flags, target, filters, *ignored).unwrap(),
+                expected
+            );
+        }
+        assert_eq!(reused.acquire_count.get(), 0);
+        assert_eq!(reused.harnesses.borrow().len(), 4);
         // Distinct feature argument sets trigger separate harness acquisitions,
         // while another query with that same feature set reuses the cached binary.
         assert!(discovery.runnable(&[], &lib, &[]).is_ok());
