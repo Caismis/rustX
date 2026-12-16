@@ -71,21 +71,44 @@ it.each(['skill', 'agent'] as const)('%s quick selection preserves other names a
   expect(writes(s)[0]).toMatchObject({ target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit, authored: ['existing', 'helper'] } } });
 });
 
-it('a rejected MCP exposure change exposes the failure and cannot blindly retry', async () => {
-  let rejectWrite!: () => void;
-  const gate = new Promise<void>(resolve => { rejectWrite = resolve; });
-  const s = cfg3Client(async op => { if (op.method === 'configuration/sourceWrite') { await gate; throw new Error('catalog rejected'); } });
+it.each(['saved', 'rejected'])('keeps a collapsed MCP change visible until %s', async result => {
+  let releaseWrite!: () => void;
+  let releaseRead!: () => void;
+  const write = new Promise<void>(resolve => { releaseWrite = resolve; });
+  const read = new Promise<void>(resolve => { releaseRead = resolve; });
+  let observing = false;
+  let reading = false;
+  const s = cfg3Client(async (op, source) => {
+    if (op.method === 'configuration/sourceWrite') {
+      await write;
+      if (result === 'rejected') throw new Error('catalog rejected');
+      source.user.authored!.agent = { tools: { sources: { search: { exposure: 'code_mode', selection: 'all' } } } };
+      observing = true;
+    } else if (op.method === 'configuration/sourcesRead' && observing) { reading = true; await read; }
+  });
   await catalog(s);
+  const row = within(screen.getByRole('listitem', { name: 'search' }));
+  const toggle = row.getByRole('button', { name: 'Root Agent tool availability search' });
   const label = 'Root Agent exposure for search';
-  fireEvent.click(screen.getByRole('button', { name: 'Root Agent tool availability search' }));
+  fireEvent.click(toggle);
   await chooseOption(label, 'Code Mode');
-  fireEvent.click(screen.getByRole('button', { name: 'Root Agent tool availability search' }));
-  rejectWrite();
-  expect((await screen.findByText(/catalog rejected/)).closest('[hidden]')).toBeNull();
-  expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Root Agent tool availability search' }));
-  expect(screen.getByRole('combobox', { name: label })).toHaveProperty('disabled', true);
-  expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(row.getByText('Saving…').closest('[hidden]')).toBeNull();
+  releaseWrite();
+  if (result === 'saved') {
+    await waitFor(() => expect(reading).toBe(true));
+    expect(row.getByText('Saving…').closest('[hidden]')).toBeNull();
+    releaseRead();
+    await waitFor(() => expect(row.queryByText('Saving…')).toBeNull());
+    fireEvent.click(toggle);
+    expect(row.getByRole('combobox', { name: label }).textContent).toContain('Code Mode');
+  } else {
+    expect((await row.findByText(/catalog rejected/)).closest('[hidden]')).toBeNull();
+    expect(row.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(row.queryByText('Saving…')).toBeNull();
+    fireEvent.click(toggle);
+    expect(row.getByRole('combobox', { name: label })).toHaveProperty('disabled', true);
+  }
   expect(writes(s)).toHaveLength(1);
 });
 

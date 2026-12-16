@@ -34,6 +34,7 @@ function RootSourcePolicy({ source, scope, revision, id, definitionOwner, tools,
     authored, blank: disabledSourcePolicy, revision,
     mutation: authored => ({ kind: 'config', mutation: { unit: 'source_tools', id, authored } }),
   });
+  const saving = unit.busy || unit.awaitingObservation;
   const blocked = unit.draft || unit.reviewNeeded || !unit.writable || !unit.admitted || unit.busy;
   const application = observedResult(unitApplication(source.application, 'capabilities'));
   const inheritance = scope === 'workspace' && !unit.authoredPresent;
@@ -41,7 +42,7 @@ function RootSourcePolicy({ source, scope, revision, id, definitionOwner, tools,
   const scopeLabel = (owner: SourceScope) => tx(owner === 'user' ? 'resources:scope.global' : 'resources:scope.workspace');
   return <>
     <CatalogPanel>
-      <section className="grid gap-2 min-w-0" aria-label={tx('resources:mcp.availability')} aria-busy={unit.busy || unit.awaitingObservation}>
+      <section className="grid gap-2 min-w-0" aria-label={tx('resources:mcp.availability')} aria-busy={saving}>
         <p className="m-0 text-xs text-muted-foreground">
           {scopeLabel(definitionOwner)} · {inheritance ? tx('resources:source-policy.inherits') : authored
             ? tx('resources:source-policy.authored', { p0: scopeLabel(scope) }) : tx('resources:source-policy.unset')}
@@ -61,6 +62,7 @@ function RootSourcePolicy({ source, scope, revision, id, definitionOwner, tools,
         </div>}
       </section>
     </CatalogPanel>
+    {saving && <p role="status" className="m-0 text-xs text-muted-foreground">{tx('settings:catalog.saving')}</p>}
     <FailedIntentRecovery unit={unit} />
     <UnitOutcomeNotice title={id} outcome={unit.outcome} />
   </>;
