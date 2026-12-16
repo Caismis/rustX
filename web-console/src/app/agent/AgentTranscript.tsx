@@ -24,7 +24,7 @@ import { StepGroup, type StepActivity } from '../../presentation/agent/StepGroup
 import { TurnError } from '../../presentation/agent/TurnError';
 import { PausedStatus, RunningStatus } from '../../presentation/agent/RunningStatus';
 import { TurnProcess } from '../../presentation/agent/TurnProcess';
-import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v96';
+import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v97';
 import { conversation } from '../../bindings/projection';
 import { agentStatusPlacement, isContextInjection, statusesAt } from '../../bindings/agent-status';
 import { TranscriptContinuation } from './TranscriptContinuation';
@@ -53,7 +53,7 @@ import { AssistantMarkdown } from '../../presentation/markdown/AssistantMarkdown
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';
 import { FileLinks, FileMentionsContext, producedFileMentions, type MarkdownFileMentions } from '../../presentation/markdown/FileLinks';
 import { useFlowHidden } from '../../presentation/agent/flow-motion';
-import type { RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v96';
+import type { RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v97';
 import { UserMessageEditor, UserMessageVersions, type UserMessageVersionLabels } from './UserMessageVersions';
 import { useUserMessageEdit, type UserMessageHistory } from './user-message-edit';
 import type { ResponseRetry } from './response-retry';
@@ -338,7 +338,19 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       : item.type === 'interaction_settled' && interactionSubjects.has(JSON.stringify([item.attempt_id, item.interaction_id]));
   };
   const runs = workflows?.runs.filter(run => run.id.conversation_id === snapshot.conversation_id) ?? [];
-  const workflowPanels = (selected: typeof runs) => selected.map(run => <WorkflowRunPanel key={workflowKey(run.id)} run={run} pending={snapshot.pending_interactions}/>);
+  const workflowDeliveries = new Map<string, { sequence: number; afterNodes: number; content: ReactNode }[]>();
+  for (const { item, cursor } of entries) {
+    if (item.type !== 'workflow_delivery' || item.invocation.caller !== 'workflow') continue;
+    const owner = item.invocation.node.block.run;
+    if (owner.conversation_id !== snapshot.conversation_id) continue;
+    const key = workflowKey(owner);
+    const group = workflowDeliveries.get(key) ?? [];
+    group.push({ sequence: item.sequence, afterNodes: item.after_nodes,
+      content: <TurnDeliveries conversationId={owner.conversation_id} batches={[{ position: cursor, head: item.head }]}/> });
+    workflowDeliveries.set(key, group);
+  }
+  const workflowPanels = (selected: typeof runs) => selected.filter(run => !workflowDeliveries.has(workflowKey(run.id)))
+    .map(run => <WorkflowRunPanel key={workflowKey(run.id)} run={run} pending={snapshot.pending_interactions}/>);
   const invocationPanels = (owner: StepMessageHead['owner'] | null, tools: readonly ForegroundToolExecution[] = [], blocks: readonly (AssistantContentBlock | InFlightBlock)[] = []) =>
     workflowPanels(runs.filter(run => owner?.conversation_id === run.id.conversation_id && run.id.origin.type === 'tool'
       && owner.attempt_id === run.id.origin.attempt_id && run.tool_call_id != null
@@ -656,6 +668,19 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       if (node.kind === 'tail') return <TurnTail key={node.key} text={node.text} response={node.response} forking={!!forking && attemptOwnerKey(forking.origin) === node.key} latest={node.response === latestResponse} onHistorical={onHistorical} disabled={historicalDisabled} lineageSwitchSafe={lineageSwitchSafe}>{deliveryTail(node.key, entries.find(entry => entry.completed_response === node.response)?.cursor, node.response.origin)}</TurnTail>;
       if (node.kind === 'process') return <div className={chatCss.flowItem} data-chat-flow-kind="turn-process" data-chat-trailing-process={!requestFeedback.attempts.has(attemptOwnerKey(node.process)) || undefined} key={node.key} data-chat-turn-owner={turnAnchor(node.process)} data-chat-anchor-key={entries.some(entry => entry.cursor === node.process.control_cursor) ? turnAnchor(node.process) : undefined}><TurnProcess id={node.key} open tools={node.process.tool_call_count} messages={node.process.message_count} outcome={node.process.outcome} stopped={stoppedTurn(node.process.outcome, node.process.cancellation_reason, node.process.failure)} start={node.process.started_at ?? undefined} end={node.process.ended_at ?? undefined}/>{requestFeedback?.attempts.get(attemptOwnerKey(node.process))}</div>;
       const entry = node.entry;
+      if (entry.item.type === 'workflow_delivery') {
+        const { invocation, sequence } = entry.item;
+        if (invocation.caller !== 'workflow') return null;
+        const key = workflowKey(invocation.node.block.run);
+        const group = workflowDeliveries.get(key);
+        if (!group) return null;
+        const run = runs.find(candidate => workflowKey(candidate.id) === key);
+        if (run && group[0].sequence !== sequence) return null;
+        return <div className={`${chatCss.flowItem} ${chatCss.flow}`} key={entryIdentity(entry)}>
+          {run ? <WorkflowRunPanel run={run} pending={snapshot.pending_interactions} deliveries={group}/>
+            : group.find(delivery => delivery.sequence === sequence)?.content}
+        </div>;
+      }
       if (entry.item.type === 'attempt_terminal') {
         const turn = entry.item.turn;
         if (turn.outcome !== 'failed') return <div key={entryIdentity(entry)}>{deliveryTail(attemptOwnerKey(turn), undefined, turn)}</div>;

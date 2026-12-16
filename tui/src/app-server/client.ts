@@ -2,7 +2,7 @@ import { ServerCallbacks, type HostToolHandler } from '../../../protocol/app-ser
 import { InputReceipts } from './input-receipts.ts';
 import { transferUpload } from '../../../protocol/app-server/upload.ts';
 import { ATTACHMENT_REQUEST_CAPACITY, requestEffect, requestLane, type MethodEffect, type RequestLane } from '../../../protocol/app-server/method-policy.ts';
-import type { Request1 } from '../../../protocol/app-server/v96.ts';
+import type { Request1 } from '../../../protocol/app-server/v97.ts';
 /**
  * The one typed App Server client.
  *
@@ -75,7 +75,7 @@ import {
 } from "./transport.ts";
 
 /** The protocol version this client speaks. Independent of every other version. */
-export const APP_SERVER_PROTOCOL_VERSION = 96;
+export const APP_SERVER_PROTOCOL_VERSION = 97;
 
 const UNROUTED_NOTIFICATIONS = 64;
 
@@ -448,7 +448,7 @@ export class AppServerClient {
 
     const record = decodeServerOutput(untrusted);
     if (record === undefined) {
-      this.#fail("invalid App Server v96 protocol message");
+      this.#fail("invalid App Server v97 protocol message");
       return;
     }
 

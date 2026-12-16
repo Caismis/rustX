@@ -1,6 +1,6 @@
 import type { ArrayEdit } from '../../document/fields';
 import { randomUuid } from '../../../../../../protocol/app-server/random';
-import type { WorkflowNote, WorkflowToolChoice } from '../../../../../../protocol/app-server/v96';
+import type { WorkflowNote, WorkflowToolChoice } from '../../../../../../protocol/app-server/v97';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Background, BackgroundVariant, MiniMap, ReactFlow, applyNodeChanges, useReactFlow, useViewport, useNodesInitialized, type Connection, type EdgeChange, type NodeChange, type Viewport } from '@xyflow/react';

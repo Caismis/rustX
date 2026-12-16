@@ -361,6 +361,7 @@ pub fn trace_fact_requires_publication(event: &rustx_types::events::types::Runti
         | RuntimeEvent::WorkflowNodeInputRecorded { .. }
         | RuntimeEvent::WorkflowNodeOutputRecorded { .. }
         | RuntimeEvent::WorkflowNodeWaiting { .. }
+        | RuntimeEvent::WorkflowDeliveryCommitted { .. }
         | RuntimeEvent::WorkflowNodeSettled { .. }
         | RuntimeEvent::WorkflowAgentAdmitted { .. }
         | RuntimeEvent::WorkflowAgentOutputCommitted { .. }

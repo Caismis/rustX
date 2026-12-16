@@ -1,6 +1,6 @@
 /** Pure Runtime Client read-model fold. Routing/cursor continuity belongs to
  * the attachment owner. No I/O, providers, React, or execution authority. */
-import type { RuntimeClientSnapshot as Snapshot, RuntimeClientEvent as Event, InFlightBlock, ForegroundToolExecution, ContentRef, ContentBinding, CanonicalContentLocator, RuntimeClientCheckpoint, ProjectionMetadata, RuntimeClientCursor, SnapshotDelta, TranscriptDelta, BindingDelta, FrontierDelta, ToolDelta, DescriptorDelta, EntryDelta, RefDelta, ReadEvidenceDelta, ObservationCutDelta } from './v96.ts';
+import type { RuntimeClientSnapshot as Snapshot, RuntimeClientEvent as Event, InFlightBlock, ForegroundToolExecution, ContentRef, ContentBinding, CanonicalContentLocator, RuntimeClientCheckpoint, ProjectionMetadata, RuntimeClientCursor, SnapshotDelta, TranscriptDelta, BindingDelta, FrontierDelta, ToolDelta, DescriptorDelta, EntryDelta, RefDelta, ReadEvidenceDelta, ObservationCutDelta } from './v97.ts';
 import { canonicalLocatorKey, contentSourceKey, sameContentRef } from './content-identity.ts';
 
 const cuts = new WeakMap<Snapshot, ProjectionMetadata>();
@@ -18,8 +18,11 @@ export function statusIdentity(status: {status_message_id?:string|null;source_lo
 
 /** Exact native canonical identity; serialized object field order is irrelevant. */
 export function sameCanonicalLocator(a: CanonicalContentLocator, b: CanonicalContentLocator): boolean {
-  return a.type === 'by_message_id' ? b.type === 'by_message_id' && a.message_id === b.message_id
-    : b.type === 'by_ledger_position' && a.position === b.position;
+  switch (a.type) {
+    case 'by_message_id': return b.type === a.type && a.message_id === b.message_id;
+    case 'by_ledger_position': return b.type === a.type && a.position === b.position;
+    case 'by_workflow_delivery': return b.type === a.type && a.sequence === b.sequence;
+  }
 }
 /** Deferred optional IDs never establish a tool occurrence by themselves. */
 export function sameToolOccurrence(a: Pick<ForegroundToolExecution, 'occurrence'>, b: Pick<ForegroundToolExecution, 'occurrence'>): boolean {

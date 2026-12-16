@@ -1,5 +1,5 @@
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
-import type { ContentBinding, ConversationReadCut, ConversationWindow, ObservedTurn, ObservedTurnPage, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from '../../../protocol/app-server/v96';
+import type { ContentBinding, ConversationReadCut, ConversationWindow, ObservedTurn, ObservedTurnPage, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from '../../../protocol/app-server/v97';
 import { messageDescriptor } from '../../../protocol/app-server/message-descriptor';
 import { contentRefKey } from '../../../protocol/app-server/content-identity';
 
@@ -39,6 +39,7 @@ export function entryIdentity(entry: RuntimeClientTranscriptEntry): string {
   const item = entry.item;
   return item.type === 'message' ? `message:${item.message.id}`
     : item.type === 'attempt_terminal' ? `attempt:${attemptOwnerKey(item.turn)}`
+    : item.type === 'workflow_delivery' ? `workflow-delivery:${item.sequence}`
     : `interaction:${item.event_id}`;
 }
 function merge(older: RuntimeClientTranscriptEntry[], newer: RuntimeClientTranscriptEntry[]) {

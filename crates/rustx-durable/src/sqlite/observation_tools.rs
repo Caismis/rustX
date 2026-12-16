@@ -80,7 +80,8 @@ impl PageProof {
             + self.message_id.as_ref().map_or(0, |id| id.as_str().len())
             + match &self.locator {
                 CanonicalContentLocator::ByMessageId { message_id } => message_id.as_str().len(),
-                CanonicalContentLocator::ByLedgerPosition { .. } => 0,
+                CanonicalContentLocator::ByLedgerPosition { .. }
+                | CanonicalContentLocator::ByWorkflowDelivery { .. } => 0,
             }
     }
 }
