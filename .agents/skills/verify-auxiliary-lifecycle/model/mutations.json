@@ -1,0 +1,8 @@
+[
+  ["StopWins", "s.phase = \"admitted\" /\\ s.stop = \"none\"", "s.phase = \"admitted\""],
+  ["PhysicalRelease", "!.stream = FALSE", "!.stream = s.stream"],
+  ["PrimaryIsolation", "!.primary = s.primary", "!.primary = \"resumed\""],
+  ["TemporaryResult", "!.available = ~s.discarded", "!.available = TRUE"],
+  ["StopSettles", "Progress == Grant \\/ Enter \\/ Join \\/ Settle", "Progress == Grant \\/ Enter \\/ Join \\/ (s.stop = \"none\" /\\ Settle) \\/ (s.phase = \"joined\" /\\ s' = s)"],
+  ["lean:owner_accounting", "Scope started (joined + 1) held accepting", "Scope started joined held accepting"]
+]
