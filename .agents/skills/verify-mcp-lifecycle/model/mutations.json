@@ -1,0 +1,17 @@
+[
+  ["lean:failure_survives_retries", ".pending, .failure => .failed", ".pending, .failure => .proven"],
+  ["lean:replacement_requires_proof", ".pending, .interrupted => .pending", ".pending, .interrupted => .proven"],
+  ["SuspendedCloseRetained", "!.phase = \"suspended\"", "!.phase = \"idle\""],
+  ["NegotiatedBeforeUse", "/\\ state.phase = \"connecting\" /\\ state.negotiated", "/\\ state.phase = \"connecting\""],
+  ["ConnectOwnsCleanup", "!.phase = \"startupCleanup\"]", "!.phase = \"startupCleanup\", !.owner = 0]"],
+  ["FreshCatalogReuse", "/\\ state.listing = 0 /\\ state.cached = Capture", "/\\ state.listing = 0 /\\ state.cached # NoCapture"],
+  ["FreshEnqueue", "/\\ state.validated[r] # NoCapture /\\ state.validated[r] = Capture", "/\\ state.validated[r] # NoCapture"],
+  ["CloseWithoutLeases", "/\\ state.retired /\\ state.leases = {} /\\ state.phase = \"open\"", "/\\ state.retired /\\ state.phase = \"open\""],
+  ["AdmittedNotificationOnlyWhileOpen", "/\\ state.phase \\in {\"open\", \"scheduled\"} /\\ state.notification = \"idle\"", "/\\ state.notification = \"idle\""],
+  ["NotificationFenced", "/\\ state.notification # \"admitted\"\n  /\\ state' = [state EXCEPT !.crossed", "/\\ state' = [state EXCEPT !.crossed"],
+  ["CompletionHasEvidence", "/\\ state.phase = \"terminal\" /\\ state.admissionReleased", "/\\ state.phase = \"terminal\""],
+  ["NoForgottenSettlement", "!.unproven = @ \\/ ~proven, !.failure = @ \\/ ~proven]", "!.unproven = @ \\/ ~proven]"],
+  ["PredecessorFailureBlocksReplacement", "!.unproven = @ \\/ ~proven, !.failure = @ \\/ ~proven]", "!.unproven = @ \\/ ~proven]"],
+  ["lean:retirement_step_preserves_safety", "(noLeases : s.leases = 0)", "(noLeases : 0 ≤ s.leases)"],
+  ["lean:enqueue_epoch_equality_excludes_invalidation", "(guard : capture = atEnqueue)", "(guard : capture ≤ atEnqueue)"]
+]

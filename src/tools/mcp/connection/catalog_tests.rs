@@ -409,7 +409,7 @@ async fn cancelled_reconnect_keeps_the_retiring_generation_for_drain() {
     first.runtime().install_close_probe(probe.clone());
     first.runtime().note_transport_loss("peer lost");
     tokio::select! {
-        _ = probe.wait_entered() => {}
+        () = probe.wait_entered() => {}
         _ = connection.acquire() => panic!("replacement crossed a pending close"),
     }
     probe.release();

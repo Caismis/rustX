@@ -1,0 +1,9 @@
+[
+  ["NoLateDispatch", "IF s.cancelled THEN \"released\" ELSE \"dispatch\"", "\"dispatch\""],
+  ["ReportAfterRelease", "/\\ s.phase = \"released\"\n    /\\ s' =", "/\\ s' ="],
+  ["OnlyCorrelated", "IF fact \\in {\"result\", \"rpcError\"}", "IF fact \\in {\"result\", \"rpcError\", \"localCancel\"}"],
+  ["DecisionPreserved", "!.reported = s.decision", "!.reported = \"unknown\""],
+  ["CancelSettles", "WF_s(Progress)", "TRUE"],
+  ["lean:correlated_iff", "| .result | .rpcError => .observed", "| .result | .rpcError | .localCancel => .observed"],
+  ["lean:reported_iff", "if released id then some (classify decision) else none", "if released id then some (classify decision) else some .unknown"]
+]
