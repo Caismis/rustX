@@ -337,9 +337,10 @@ cancellation assertions remain in force.
 
 ## Verification profiles
 
-CI selects a mergeable profile on open, reopen and each new PR head.
-A new head or change of base branch supersedes the preceding PR run.
-Title and description edits produce no merge verdict. The planner checks
+CI selects a mergeable profile on open, reopen, push and PR edits.
+Changing the base branch, title or description starts fresh verification
+and supersedes the preceding PR run. A skipped edit run can hide the required
+`Merge verification` result on the same commit. The planner checks
 the head SHA, base SHA and base branch before and after listing files.
 The gate requires the same comparison to remain current. Labels, authors and draft status
 have no effect.
