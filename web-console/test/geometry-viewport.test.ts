@@ -161,6 +161,58 @@ it('keeps a settled drawing buffer for plane-only edits within the moving pixel 
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it('resets the section without changing the camera, selection or visibility', () => {
+  const f = mount();
+  f.view.updateSection({ enabled: true, axis: 'x', offset: .2, reversed: true });
+  const part = f.view.parts.find(part => part.kind === 'mesh')!.id;
+  f.view.select(part); f.view.visibility(part, false);
+  const position = f.control().object.position.clone(), target = f.control().target.clone();
+  f.changed.mockClear();
+  f.view.resetSection();
+  expect(f.view.section).toEqual({ enabled: true, axis: 'z', offset: 0, reversed: false });
+  expect(f.control().object.position.equals(position)).toBe(true);
+  expect(f.control().target.equals(target)).toBe(true);
+  expect(f.changed).toHaveBeenCalledOnce();
+  expect(f.changed.mock.lastCall![0]).toMatchObject({ section: { enabled: true, axis: 'z', offset: 0, reversed: false }, selected: part, hidden: [part] });
+});
+
+it('reports an empty cut only while visible parts are all on the discarded side', () => {
+  const object = new Group(), near = new Mesh(new BoxGeometry(), new MeshBasicMaterial()), far = near.clone();
+  near.name = 'near'; far.name = 'far'; far.position.z = 10; object.add(near, far);
+  const f = mount(object), ids = f.view.parts.filter(part => part.kind === 'mesh').map(part => part.id);
+  expect(ids).toHaveLength(2);
+  f.view.updateSection({ ...f.view.section, enabled: true, offset: 5 });
+  f.view.resetSection();
+  expect(f.view.sectionEmpty).toBe(false);
+  f.view.visibility(ids[1], false);
+  expect(f.view.sectionEmpty).toBe(true);
+  f.view.updateSection({ ...f.view.section, enabled: false });
+  expect(f.view.sectionEmpty).toBe(false);
+  f.view.updateSection({ ...f.view.section, enabled: true });
+  expect(f.view.sectionEmpty).toBe(true);
+  const traverse = vi.spyOn(object, 'traverseVisible');
+  f.view.updateSection({ ...f.view.section, enabled: true, offset: 4 });
+  expect(f.view.sectionEmpty).toBe(true);
+  f.view.updateSection({ ...f.view.section, reversed: true });
+  expect(f.view.sectionEmpty).toBe(false);
+  expect(traverse).not.toHaveBeenCalled();
+  f.view.updateSection({ ...f.view.section, reversed: false });
+  f.view.visibility(ids[0], false);
+  expect(f.view.sectionEmpty).toBe(false);
+});
+
+it('reports an empty off-origin cut against centered render bounds', () => {
+  const object = new Group(), material = new MeshBasicMaterial();
+  const left = new Mesh(new BoxGeometry(1, 1, 1), material), right = left.clone();
+  left.position.x = 9000.5; right.position.x = 9003.5; object.add(left, right);
+  const f = mount(object), ids = f.view.parts.filter(part => part.kind === 'mesh').map(part => part.id);
+  f.view.visibility(ids[1], false);
+  f.view.updateSection({ ...f.view.section, enabled: true, axis: 'x', offset: 9002 });
+  expect(f.view.sectionEmpty).toBe(true);
+  f.view.visibility(ids[1], true);
+  expect(f.view.sectionEmpty).toBe(false);
+});
+
 it('pauses pending GPU fence polling and refinement and resumes the retained renderer and pose', () => {
   const ready = vi.fn(), f = mount(undefined, undefined, { generated: true, onFirstGpuReady: ready });
   draw(); f.renderer.gl.clientWaitSync.mockReturnValue(f.renderer.gl.TIMEOUT_EXPIRED); draw();
