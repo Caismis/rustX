@@ -31,8 +31,8 @@ pub struct WorkflowDefinition {
     /// The model-facing description of the workflow Tool.
     pub description: String,
     /// Trusted finite total foreground lifetime, including descendant waits.
-    #[serde(default = "default_workflow_timeout_ms")]
-    pub timeout_ms: u64,
+    #[serde(default = "default_workflow_timeout_seconds")]
+    pub timeout_seconds: rustx_types::Seconds,
     /// Source-default three-mode permission object for this workflow Tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<ResourcePermissionSet>,
@@ -178,13 +178,13 @@ pub enum WorkflowNodeDefinition {
     Assigner { items: Vec<WorkflowAssignment> },
     /// As Dify's Human Input: asks the person in the conversation which of
     /// its actions to take. Each action leaves through its own port, and
-    /// `timeout` is taken when nobody answers within `timeout_ms`.
+    /// `timeout` is taken when nobody answers within `timeout_seconds`.
     Review {
         /// The Markdown shown to the person: fixed text and references, as
         /// an Agent's task.
         content: Vec<WorkflowValue>,
         actions: Vec<WorkflowReviewAction>,
-        timeout_ms: u64,
+        timeout_seconds: rustx_types::Seconds,
     },
     /// One statically selected, explicitly admitted foreground capability.
     Tool {
@@ -622,13 +622,14 @@ pub fn agent_value_schema(output: &WorkflowAgentOutput, routes: &[WorkflowAgentR
 }
 
 /// As Dify's retry on failure: a failed or timed-out Model or Tool call is
-/// made again, up to `max_retries` more times, `interval_ms` after the
+/// made again, up to `max_retries` more times, `interval_seconds` after the
 /// previous one ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowRetry {
     pub max_retries: u32,
-    pub interval_ms: u32,
+    #[schemars(with = "f64", range(min = 0.1, max = 60))]
+    pub interval_seconds: rustx_types::Seconds,
 }
 
 /// As Dify's error handling, for a call that failed or timed out after its
@@ -672,7 +673,8 @@ impl WorkflowModelErrorStrategy {
 
 /// Workflow business retries share the enclosing run's deadline.
 pub const MAX_RETRIES: u32 = 10;
-pub const RETRY_INTERVAL_MS: std::ops::RangeInclusive<u32> = 100..=60_000;
+pub const RETRY_INTERVAL: std::ops::RangeInclusive<std::time::Duration> =
+    std::time::Duration::from_millis(100)..=std::time::Duration::from_secs(60);
 
 /// One prompt message of a Model node. The first message is the system
 /// prompt and every later one a user or assistant turn. Its content is fixed
@@ -844,6 +846,6 @@ where
 
 /// The default total foreground lifetime of one workflow run (10 minutes).
 #[must_use]
-pub const fn default_workflow_timeout_ms() -> u64 {
-    600_000
+pub const fn default_workflow_timeout_seconds() -> rustx_types::Seconds {
+    rustx_types::Seconds::from_secs(600)
 }

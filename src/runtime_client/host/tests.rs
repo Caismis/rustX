@@ -6167,7 +6167,13 @@ async fn supervised_job_reads_are_repeatable_and_kill_waits_for_the_real_outcome
     assert_eq!(jobs[0].owner_agent_id, AgentId::new("agent-a"));
     assert_eq!(jobs[0].status, JobStatus::Running);
     assert!(matches!(
-        attachment.job_output(job, true, Some(0)).await,
+        attachment
+            .job_output(
+                job,
+                true,
+                Some(rustx_execution_protocol::Seconds::from_secs(0))
+            )
+            .await,
         Err(RuntimeClientError::InvalidRequest { .. })
     ));
     let read = attachment
@@ -6175,7 +6181,7 @@ async fn supervised_job_reads_are_repeatable_and_kill_waits_for_the_real_outcome
             id: RequestId::new(2),
             job_id: job,
             wait: true,
-            timeout_ms: Some(1),
+            timeout_seconds: Some(rustx_execution_protocol::Seconds::from_millis(1)),
         })
         .await;
     let Some(RuntimeClientResult::JobOutput { result }) = read.result else {

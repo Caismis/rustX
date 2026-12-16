@@ -45,7 +45,7 @@ pub enum Observation {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ObservationWait {
     pub subject: Observation,
-    pub timeout_ms: u64,
+    pub timeout_seconds: rustx_types::Seconds,
     pub deadline: DateTime<Utc>,
     pub result: Option<Box<ToolExecutionResult>>,
 }
@@ -80,7 +80,7 @@ pub trait NativeWaitStore {
         &self,
         owner: &WaitOwner,
         subject: Observation,
-        timeout_ms: u64,
+        timeout: std::time::Duration,
     ) -> Result<ObservationWait, ConversationStoreError>;
     fn observation_claims(&self) -> Result<ObservationClaims, ConversationStoreError>;
     /// False means another wait already claimed this wake. The caller keeps

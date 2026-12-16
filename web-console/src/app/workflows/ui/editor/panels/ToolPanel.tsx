@@ -1,6 +1,6 @@
 import clsx from 'clsx';
 import { useState } from 'react';
-import type { WorkflowToolChoice } from '../../../../../../../protocol/app-server/v95';
+import type { WorkflowToolChoice } from '../../../../../../../protocol/app-server/v96';
 import { useTranslation } from '../../../../../locale/react';
 import { IconChevronDownOutline14 } from '../../../../../presentation/primitives/icons';
 import { Switch } from '../../../../../presentation/primitives/Switch';
@@ -85,7 +85,7 @@ function ToolFailure(props: PanelProps & { tool: ToolNode }) {
     });
   };
   return <>
-    <RetrySettings retry={node.retry} setRetry={setRetry} />
+    <RetrySettings interval={at('retry', 'interval_seconds')} retry={node.retry} setRetry={setRetry} />
     <ErrorStrategy strategy={strategy.type} choose={choose} note={tx('workflows:failure.tool-retry')}>
       {strategy.type === 'default_value' && <div className={editorCss.failureDefaults}>
         <JsonField label={tx('workflows:failure.default-value')} value={strategy.value} rows={4} address={at('on_error', 'value')} />

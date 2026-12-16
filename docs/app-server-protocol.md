@@ -1,16 +1,21 @@
-# App Server protocol v95
+# App Server protocol v96
 
-App Server v95 replaces the Code Mode switch with tool mode and native exposure policies. Upgrade the server, TUI and Web Console together.
+App Server v96 replaces the Code Mode switch with tool mode and native exposure policies. Upgrade the server, TUI and Web Console together.
 
-App Server v95 includes the committed filename in each upload receipt. The Server validates the name with the Session, batch and token. Clients use that name after reconciliation and editor restoration.
+App Server v96 adds the committed filename to each upload receipt. The Server validates the name with the Session, batch and token. Clients use that name after reconciliation and editor restoration.
 
-App Server v95 and Runtime Client v97 add a decimal `handle` to Job observations.
+App Server v96 and Runtime Client v98 express timeout, wait and deadline durations
+in seconds with millisecond precision. For example, `job/output` accepts
+`"timeout_seconds": "0.5"` and `command/exec` accepts `"timeout_seconds": 0.5`.
+Expiry releases the Job output waiter. A standalone command deadline stops the command.
+
+App Server v96 and Runtime Client v98 add a decimal `handle` to Job observations.
 Use it for supervised output and kill requests. The `job_id` on local observations
 still correlates native execution events. The protocol retains the `code_mode` Agent Status section
 and `code_mode_reset` projection provenance. Clients must negotiate the current
 version before they can receive these observations.
 
-App Server v95 and Runtime Client v97 carry both native model retry recovery and
+App Server v96 and Runtime Client v98 carry both native model retry recovery and
 Code Mode child observations. Retry recovery records the state of each retry and
 which interrupted drafts were superseded at the same journal cut as the
 transcript. A Code Mode tool occurrence carries its child call summary, and the
@@ -44,7 +49,7 @@ lookup also reports durable hook decisions by the original input ID.
 Queued edits require a stable caller-provided `editId` in addition to the
 expected pending sequence and revision.
 
-App Server v95 / Runtime Client v97 exposes the exact committed Projection Head
+App Server v96 / Runtime Client v98 exposes the exact committed Projection Head
 in the finite Compaction inspection header. The native operation's completion
 must exist through that header's frozen journal cut and match its checkpoint
 and activation identity. Ready and future commits provide no checkpoint here.
@@ -99,7 +104,7 @@ a separate protocol field. Resolved invocation views still report the actual
 protocol. The native runtime and catalog documents carry no format version;
 clients and native servers must upgrade together.
 
-App Server v95 / Runtime Client v97 provide shared writable clients of one native
+App Server v96 / Runtime Client v98 provide shared writable clients of one native
 Conversation, exact Thread and native Attempt identities, instance authentication,
 start-or-steer admission, explicit Mailbox queueing, and bidirectional interaction
 and Host Tool callbacks. See the [method/identity/owner/test matrix](app-server/shared-control.md)
@@ -119,7 +124,7 @@ committed output appears as an Assistant message with `aborted: true`. Its
 uncommitted suffix is discarded, and the aborted entry is excluded from later
 model requests.
 
-## Agent Plugin management (v95)
+## Agent Plugin management (v96)
 
 | Method | Request and result |
 | --- | --- |
@@ -136,7 +141,7 @@ and `session/configuration` for pending, failed or adopted capabilities.
 `skills/read` and `mcp/sourceRead` expose package provenance. Use `tools/catalog`
 with the plugin registration for Tool declarations. Explicit `mcp/probe` or
 `mcp/catalog` diagnostics use the registration and probe revision.
-See the [v95 wire types](../protocol/app-server/v95.ts).
+See the [v96 wire types](../protocol/app-server/v96.ts).
 
 ## Cursor-relative projection edits
 
@@ -171,7 +176,7 @@ A subscription initializes its own domains. The first transition needing an
 uninitialized domain carries the original complete carrier, then subsequent
 records share the delta stream. Reconnect/replay and independent Child event
 batches establish their own bases. Complete carriers and checkpoints belong to
-the current v95/v97 vocabulary; no older protocol is decoded. When editing
+the current v96/v98 vocabulary; no older protocol is decoded. When editing
 overhead exceeds the finite frame budget, an admitted complete carrier is still
 valid. Transcript and descriptor display limits remain 32 and 8 rows; native
 display events remain bounded to 786432 encoded bytes. The native replay ring
@@ -197,7 +202,7 @@ After source repair, explicit refresh can obtain a serviceable checkpoint and ne
 subscription. Neither transition repeats a mutation or settles execution.
 
 
-App Server v95 and Runtime Client v97 implement separate attachment, observation
+App Server v96 and Runtime Client v98 implement separate attachment, observation
 and execution lifetimes. `thread/resume` returns only `attached { target,
 configuration_revision, attachment_kind, observation_source }`. The connection's
 `session/attachmentStatus { session_id }` returns its current Target/revision or
@@ -323,7 +328,7 @@ cancellation/revocation precedence; actual physical I/O failure closes the conne
 
 App Server v50 adds exact Message-positioned windows and the immutable inherited transcript boundary. Runtime Client v50 carries the boundary independently. App Server v50 also exposes `session/node { session_id, node_id } → node { node: SessionNode }`, an exact native metadata read. v45/v66 peers are rejected before initialization.
 
-App Server v95 / Runtime Client v97 share one Session workspace across Agents
+App Server v96 / Runtime Client v98 share one Session workspace across Agents
 and Workflows (#462). `RuntimeClientAgent.workspace` is the frozen Session
 binding path; the isolation, resource-state and handoff object is gone, and
 `subagent/disposeWorkspace` with its `workspace_disposed` result is removed.
@@ -342,7 +347,7 @@ the Harness turn navigation surface, including distant unloaded turns, previews,
 active marks and return to latest. Runtime Client's internal vocabulary also
 exposes the child reads; its version advances independently.
 
-App Server v95 / Runtime Client v97 distinguish adopted runtime, Agent and mixed
+App Server v96 / Runtime Client v98 distinguish adopted runtime, Agent and mixed
 inputs with `TraceKind::Context`. Only wholly human message batches are `User`.
 This classification is native and independent of preview text or adjacent records.
 There is no old-vocabulary fallback.
@@ -361,7 +366,7 @@ Trace. These asynchronous read-only methods neither resume nor settle a child,
 work after child process exit, and do not depend on its live inspection socket.
 `SubagentObservation.attempt_id` is the exact current child Attempt, cleared at
 settlement. Live repairs require that identity and exact request/tool identity;
-durable terminal facts always win. Clients must upgrade together to v95/v97.
+durable terminal facts always win. Clients must upgrade together to v96/v98.
 
 
 Child statistics remain available through `agent/statistics { target, agent_id }`.
@@ -401,19 +406,19 @@ is created.
 
 App Server v50 introduced committed-delivery access (#454):
 `delivery/read`, `delivery/locate`, the `session_file_location` result and the
-per-connection `ServerCapabilities.delivery_access` report. In v95, successful
+per-connection `ServerCapabilities.delivery_access` report. In v96, successful
 connection authentication grants common ordinary API eligibility. See
 [Committed delivery access](#committed-delivery-access-v50).
 
-App Server v95 / Runtime Client v97 refresh retained Trace input ownership at the
+App Server v96 / Runtime Client v98 refresh retained Trace input ownership at the
 current read cut. See [Trace retained-input ownership](#trace-retained-input-ownership-v50).
 
-App Server v95 / Runtime Client v97 remove manual Session configuration adoption:
+App Server v96 / Runtime Client v98 remove manual Session configuration adoption:
 `session/adoptConfiguration`, the `configuration_adoption` error, the available
 candidate on `ConfigurationApplication` and the Runtime Client adoption
 eligibility are gone. Native commits prepared configuration automatically and
 records each commit as one `configuration_applied` fact. See
-[Automatic Session configuration commit](#automatic-session-configuration-commit-v95).
+[Automatic Session configuration commit](#automatic-session-configuration-commit-v96).
 Only the one current version is accepted.
 
 The preceding v34 separated upload preparation/status from a bounded binary
@@ -472,7 +477,7 @@ and Chat frame contract are documented in [CHAT.md](../web-console/CHAT.md).
 `job_id` and terminal lifecycle; `agents`/`agent_updated` carry stable `agent_id`,
 parent lineage, child ConversationId, current/latest activation identity and explicit
 Admitting/Active/Stopping/Inactive/Unavailable state. Controls route directly to each domain owner. A
-resumed activation updates the same Agent row. Only current v95 generated artifacts are retained, following repository policy;
+resumed activation updates the same Agent row. Only current v96 generated artifacts are retained, following repository policy;
 Older peers are rejected without a compatibility decoder. See
 [Jobs and continuable Agents](jobs-and-agents.md).
 
@@ -489,12 +494,12 @@ answer/TurnTail provenance and actions. Lineage remains selective: finalized
 completed-response provenance may cross into children; unsuccessful source
 execution outcomes do not. See [the Web Chat boundary contract](../web-console/CHAT.md)
 and [archived terminal-process ownership notes](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-406/terminal-process-ownership.md).
-Only App Server v95 / Runtime Client v97 are supported. Earlier peers are rejected without compatibility paths.
+Only App Server v96 / Runtime Client v98 are supported. Earlier peers are rejected without compatibility paths.
 
 The earlier v22/v49 revision introduced native whole-conversation Turn/Step
 totals, measured request timing, the latest exact Attempt clock, and authored
 `SessionModelsView::Available.default_model` from the same creation capture as
-its catalog. The current v95/v97 pair retains these capabilities. A browser product preference can
+its catalog. The current v96/v98 pair retains these capabilities. A browser product preference can
 seed new Session intent; it does not alter authored configuration or existing
 Sessions.
 
@@ -550,9 +555,9 @@ RequestSnapshot facts, not live Todo/Goal authority. See
 [native contribution lifecycle](native-context-contributions.md)
 for atomic startup and same-step reuse. Generated v14 artifacts are removed.
 
-App Server v95 identifies one complete mandatory vocabulary, including exact
+App Server v96 identifies one complete mandatory vocabulary, including exact
 `session/summary`, bounded historical Trace detail, and read-only Subagent
-transcripts. Initialization and WebSocket admission reject v94 and all earlier
+transcripts. Initialization and WebSocket admission reject v95 and all earlier
 versions.
 
 The App Server protocol is rustX's public client boundary for the TUI,
@@ -654,7 +659,7 @@ All WebSocket listeners, including loopback, require one startup-loaded mode:
 `--shared-secret-file` for HS256 JWTs with required `exp`, optional `nbf`, and
 configured `--issuer`, `--audience`, `--max-clock-skew-seconds` checks.
 A native peer uses `Authorization: Bearer <credential>`; a browser offers
-`rustx.app-server.v95` and `rustx-token.<base64url-no-pad(credential bytes)>`. Both use the same validator.
+`rustx.app-server.v96` and `rustx-token.<base64url-no-pad(credential bytes)>`. Both use the same validator.
 Ambiguous carriers, unknown credential offers and query strings fail closed.
 Authentication grants every ordinary client equal instance-wide API eligibility.
 Stdio trusts its OS owner and accepts no network credential flags. JWT expiry is
@@ -673,7 +678,7 @@ The [local Web launcher](../web-console/CONNECTION.md) implements delivery throu
 a separate browser launch-token exchange and a process-ephemeral browser proof in
 origin-scoped sessionStorage (not a Cookie). A dedicated header authenticates
 same-origin carrier APIs. Its bootstrap returns the exact native
-endpoint/token; the browser then connects directly using the v95 subprotocols above.
+endpoint/token; the browser then connects directly using the v96 subprotocols above.
 The browser launch credential is never a valid substitute for the native credential.
 Remote Web attachment is explicit Settings configuration. Neither browser login
 nor remote attachment grants Product Host Workspace filesystem authority.
@@ -818,7 +823,7 @@ an ID does not deduplicate a mutation. Integer correlation IDs must fit the
 JavaScript safe integer range. String IDs are recommended for arbitrary IDs.
 
 ```json
-{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocol_version":95,"client":{"name":"example","version":"1"},"presentation":{"images":true,"questionnaires":true,"reviews":true}}}
+{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocol_version":96,"client":{"name":"example","version":"1"},"presentation":{"images":true,"questionnaires":true,"reviews":true}}}
 ```
 
 `APP_SERVER_PROTOCOL_VERSION` is independent of crate, manifest, journal,
@@ -893,7 +898,7 @@ An existing loading owner and its waiters share one initialization and physical
 connections. The first receipt arms one absolute deadline after native policy
 resolution: `submission_received_at + effective_wait_timeout`. If resolution or
 other work took time, that time is already charged to the receipt. The effective
-positive `mcp_startup_policy.wait_timeout_ms` defaults to 15,000 milliseconds and
+positive `mcp_startup_policy.wait_timeout_seconds` defaults to 15 seconds and
 uses CFG3 User/Workspace complete-object replacement. Checked construction rejects
 an unrepresentable deadline. Preparation may have run for an arbitrary period
 before receipt without consuming this budget. Already-ready sources and no-MCP
@@ -1124,7 +1129,7 @@ fenced. Attachment cleanup does not grant durable deletion authority.
 
 ## Attachment and observation lifetime
 
-Protocol v95 admits independently closable writable clients of one native
+Protocol v96 admits independently closable writable clients of one native
 Conversation. They share its existing execution authority and have independent
 subscriptions. Detach/connection loss release only that client's resources;
 accepted work, pending native interactions, residency and durable history remain
@@ -1260,8 +1265,8 @@ DTO's standalone serde/schema representation.
 
 Generated client-neutral artifacts are in `protocol/app-server/`:
 
-- `v95.schema.json`: complete JSON Schema generated with Schemars from Rust DTOs.
-- `v95.ts`: TypeScript generated from that schema using pinned
+- `v96.schema.json`: complete JSON Schema generated with Schemars from Rust DTOs.
+- `v96.ts`: TypeScript generated from that schema using pinned
   `json-schema-to-typescript` and its committed pnpm lockfile.
 - `fixtures.json`: serialized Rust messages, including nulls, string/numeric
   request IDs, timestamps, exact domains above 2^53 and lossless Questionnaire
@@ -1343,13 +1348,13 @@ TOML cannot override it, and it is never persisted in a Session:
 # max_resident_runtimes = 8  # optional explicit cap (1..=256); unset = uncapped
 max_connections = 32
 max_external_attachments = 64
-idle_grace_ms = 300000
-shutdown_deadline_ms = 30000
+idle_grace_seconds = 300
+shutdown_deadline_seconds = 30
 ```
 
 By default `max_resident_runtimes` is unset (`None` / uncapped), matching DSH's
 model of no fixed server resident runtime quota (`recentViewLimit = 10` remains
-only a soft client cache). The five-minute idle grace (`idle_grace_ms`) avoids
+only a soft client cache). The five-minute idle grace (`idle_grace_seconds`) avoids
 recomposing on ordinary focus changes while letting the idle reaper reclaim
 unattached idle runtimes; the thirty-second host deadline bounds operational
 shutdown independently of native settlement; and hard transport/host limits
@@ -1465,7 +1470,7 @@ Session resident identities and operation counts, typed refusal counters,
 unload/shutdown failures/timeouts, and transport budgets/counts. This diagnostic Session inventory
 contains reserved/resident slots; absence only means no process-local residency.
 The ordinary `session/list` response contains durable Session information only. `idle_for_ms`
-and `idle_remaining_ms` are relative, conservative scan facts, not lifecycle
+and `idle_remaining_seconds` are relative, conservative scan facts, not lifecycle
 authority. Aggregation happens upward in AppServerHost: manager diagnostics
 contain only residency/native samples, transport diagnostics contain physical
 connections/queues/failures, and host diagnostics add lifecycle, global attachment
@@ -1533,8 +1538,8 @@ use the existing subscription as invalidation signals. Neither historical reads
 nor Trace cursors advance a subscription cursor. See [Trace architecture](trace.md)
 for source authorities, ordering, read cuts, repair, bounds and unavailable facts.
 
-Generated Rust Schema/TypeScript, Web Console and TUI negotiate App Server v95
-and Runtime Client v97 in their independent version domains.
+Generated Rust Schema/TypeScript, Web Console and TUI negotiate App Server v96
+and Runtime Client v98 in their independent version domains.
 Earlier versions are rejected; there are no aliases or dual-version paths.
 Live Assistant messages carry their provider `request_id` when opened by a model
 request. Live block and foreground pages use the checkpoint revision to resolve
@@ -1563,7 +1568,7 @@ commit receipt cannot publish it. Historical `session/trace` independently captu
 a represented semantic prefix and native lifecycle snapshot on live hosts, without
 folding observations or changing the live cursor. Inactive durable inspection
 captures its own SQLite frontier and has no live publication boundary.
-This remains mandatory protocol v95; no compatibility path is provided.
+This remains mandatory protocol v96; no compatibility path is provided.
 
 ### Fork editor input
 
@@ -1598,7 +1603,7 @@ boundary.
 
 ## Exact pending inbound controls (WEB-06)
 
-Protocol v95 includes `inbound/edit { target, expected, text }` and
+Protocol v96 includes `inbound/edit { target, expected, text }` and
 `inbound/remove { target, expected }`. `target` is the ordinary exact Session,
 Conversation, runtime incarnation and exact attachment authority.
 `expected` contains the native `sequence`, `message_id` and `revision` from
@@ -1650,7 +1655,7 @@ removed entries cannot survive a historical-page merge. Recovery reconstructs
 only committed rows and revisions; no browser queue is persisted.
 
 The pending revision column was one of the earlier pre-1.0 schema changes; the
-current store requires [Session format 1](durable-sessions.md).
+current store requires [Session format 2](durable-sessions.md).
 
 Native Runtime Client version 37 introduced the mandatory pending revision and
 `pending_inbound_changed` event. Current version 68 retains both with no
@@ -1812,7 +1817,7 @@ There are no `mcp/connect`, `mcp/status` or `mcp/disconnect` settings methods.
 Configuration reads never acquire external MCP resources; runtime
 connections belong exclusively to the native capability generation owner.
 
-Protocol v95 uses one `SourceTarget`: `{kind:"user"}` or
+Protocol v96 uses one `SourceTarget`: `{kind:"user"}` or
 `{kind:"workspace",directory:"/canonical/native/context"}`. Source read, write and
 reconcile have no Session parameter; mutations carry no second scope authority.
 Product Host translates an authorized registered Workspace ID into this native
@@ -2022,7 +2027,7 @@ sequences already delivered for other sources. A client that forgets sources
 therefore cannot order a change notice of a source it no longer holds by
 arrival; it rereads that source (see [TUI and App Server](tui-app-server.md)). Receipts are not persisted, not Event Journal facts and never canonical history.
 
-## Automatic Session configuration commit (v95)
+## Automatic Session configuration commit (v96)
 
 Native commits a Session's prepared configuration itself; no client confirms,
 schedules or adopts anything. A complete prepared candidate is staged in the
@@ -2189,9 +2194,9 @@ the authored unit in that scope. Clients never write whole config documents.
 
 ## Current Session lifecycle contract
 
-Initialization requires exactly v95 and WebSocket requires `rustx.app-server.v95`.
-v94 and all earlier versions are rejected. Rust DTOs generate
-`v95.ts`, `v95.schema.json`, and the serialized fixtures; only the current version is kept.
+Initialization requires exactly v96 and WebSocket requires `rustx.app-server.v96`.
+v95 and all earlier versions are rejected. Rust DTOs generate
+`v96.ts`, `v96.schema.json`, and the serialized fixtures; only the current version is kept.
 Manual runtime unload is absent from the public method/result vocabulary.
 Session lists have no residency field. Deletion blockers have no current-Session
 or ordinary-residency case: external allocation exclusion is `resource_conflict`.
@@ -2220,8 +2225,8 @@ recovery uses existing idempotent cleanup/finalization and idempotent fence rele
 
 A client-side unknown outcome requires authoritative observation, not cleanup
 recovery or mutation replay. Only server-confirmed committed outcomes grant the
-explicit recovery action. These recovery semantics remain in App Server v95;
-native Runtime Client is v97.
+explicit recovery action. These recovery semantics remain in App Server v96;
+native Runtime Client is v98.
 
 ## Rich historical Trace inspection (#364)
 
@@ -2239,7 +2244,7 @@ Tool nodes within a Workflow can expose a `definition` field selector in
 model request’s frozen catalog through the usual Trace value reader at the
 same cut.
 
-In v95 a Context contribution emission appears at its original journal position
+In v96 a Context contribution emission appears at its original journal position
 as a `context` Trace record. `TraceRecord.context` describes its canonical
 message and carries its content locator. A request’s ordered `context_additions`
 remain available for inspection. An addition with `emitted: true` also has its
@@ -2330,7 +2335,7 @@ must belong to that exact child's store. `agent/turns { target, agent_id, offset
 limit }` returns `conversation_turns { page }`, counting every native Attempt
 across activations while retaining at most 64 directory rows. Both survive
 terminal child exit and parent restart, neither starts a child. The former
-`before`-only child transcript request is removed; all clients upgrade to v95.
+`before`-only child transcript request is removed; all clients upgrade to v96.
 
 `target` is the **parent** AttachmentTarget (Session,
 Conversation, runtime incarnation, attachment). App Server validates that route;
@@ -2378,7 +2383,7 @@ supervised descendants. See [Job result fields](tool-reference.md#bash-and-jobs)
 | Request | Response |
 | --- | --- |
 | `job/supervised {target,offset?}` | `supervised_jobs` with `jobs` and `next_offset`. Start at zero and follow offsets until null |
-| `job/output {target,job_id,wait?,timeout_ms?}` | `job_output.result` with a Job snapshot, repeatable output and truncation and wait flags. Omit `wait` for an immediate read. Send the timeout as a decimal string |
+| `job/output {target,job_id,wait?,timeout_seconds?}` | `job_output.result` with a Job snapshot, repeatable output and truncation and wait flags. Omit `wait` for an immediate read. Send the timeout as a decimal string |
 | `job/kill {target,job_id,reason?}` | `job_kill.result` with the settled Job and `stopped` or `already_finished`. Unconfirmed settlement returns an error |
 
 For `job/output` and `job/kill`, send the decimal string from the launch
@@ -2460,7 +2465,7 @@ catalog membership as well as the named summary; `false` invalidates only the
 summary. Every membership visibility commit publishes invalidation independently
 of attachment or deletion cleanup. The sequence coalescer preserves an unobserved membership change even
 when a newer preview change arrives for that Session. Catalog reads must not gate
-attach or first admission. v95 is mandatory; no earlier-version decoder or compatibility path
+attach or first admission. v96 is mandatory; no earlier-version decoder or compatibility path
 is retained. See [archived ownership and evidence](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-419/ownership.md).
 
 
@@ -2477,7 +2482,7 @@ checkpoint value-read contract. Original raw Tool-call JSON uses its explicit
 Generated schemas, fixtures, Web and TUI consume only the current vocabulary.
 See [the semantic ledger contract](trajectory-harness-convergence.md).
 
-App Server v95 adds the frozen `provider_id`, the logical step's transient
+App Server v96 adds the frozen `provider_id`, the logical step's transient
 `max_retries`, and the scheduled `retry_delay_ms` to request inspection.
 Model usage can report `cache_write_input_tokens` separately from cached reads.
 Cache writes are already included in the total input count. The persisted
@@ -2504,11 +2509,11 @@ row only for the exact canonical occurrence.
 App Server v29 combined the v28 Harness semantic ledger with required
 `CapabilityView.configured_tools` and image/Bash Tool presentation. The required
 field changes the complete mandatory vocabulary, so v28 is rejected. Rust DTOs
-remain the sole schema authority; only the v95 generated pair is retained.
+remain the sole schema authority; only the v96 generated pair is retained.
 
 ### Native process identity for reconnecting presentation
 
-The current mandatory v95 `initialized` result includes `authority_id`, an opaque
+The current mandatory v96 `initialized` result includes `authority_id`, an opaque
 UUID allocated once by `AppServerHost`. Cloned hosts/connections share it; a new
 native process owner has a new identity even when it listens at the same endpoint.
 It is observation identity, never authorization or persistent Session membership.
@@ -2518,8 +2523,8 @@ this field; there is no reader for the previous result shape.
 
 ## Conversation reading windows
 
-The v50 revision replaced the v29 root transcript request/result. App Server v95 is
-mandatory; all consumers negotiate v95 and only its generated schema/TypeScript pair is retained.
+The v50 revision replaced the v29 root transcript request/result. App Server v96 is
+mandatory; all consumers negotiate v96 and only its generated schema/TypeScript pair is retained.
 Root `session/transcript` uses `ConversationWindowAt` (`latest`, `older`, `newer`, `turn`) and
 returns `transcript_window` with one contiguous finite page. `session/turns`
 supplies the ordered, paged native Attempt outline, stamped with the
@@ -2564,7 +2569,7 @@ the returned page offset; an omitted offset always means native latest.
 
 `ToolExecutionResult.deliveries` contains runtime-owned `SessionFileReference`
 facts, distinct from managed `FileReference` / `ArtifactId`. Only committed
-successful Tool results authorize cards. App Server v95 exposes no generic
+successful Tool results authorize cards. App Server v96 exposes no generic
 Session-file read Method or caller-supplied root authorization. `delivery/read`
 is an ordinary API under the client's exact attachment and native provenance.
 Browser actions
@@ -2642,7 +2647,7 @@ it. An accepted response is never retracted. See
 [file delivery](file-delivery.md#delivery-access-for-app-server-clients) for
 the synchronization.
 
-The internal Runtime Client vocabulary is v97. Only App Server v95 clients
+The internal Runtime Client vocabulary is v98. Only App Server v96 clients
 are generated; earlier versions are rejected, with no aliases or compatibility
 decoder. The SQLite store, the session catalog, the runtime configuration
 document and the event envelope carry no format version; the current internal
@@ -2656,14 +2661,14 @@ child Conversation and the parent attachment's native delivery authority.
 `context/compact.params.request_id` is a `ManualCompactionRequestId`: 1–64 ASCII
 letters, digits, underscores or hyphens. UUID strings are accepted. The same native
 type validates JSON deserialization before runtime dispatch and describes the
-v95 schema's length/pattern constraints. Invalid IDs return invalid params without
+v96 schema's length/pattern constraints. Invalid IDs return invalid params without
 admission, lifecycle publication or provider execution. This ID correlates native
 read evidence only; it does not authorize execution or provide exactly-once replay.
 An exact correlated native release frees Web's gesture guard independently of the
 original transport acknowledgement. The unresolved RPC still settles normally,
 with its callbacks fenced from any later explicit request.
 
-Generic uploads use the current [v95 upload policy](#generic-file-upload-policy-v95).
+Generic uploads use the current [v96 upload policy](#generic-file-upload-policy-v96).
 Preparation reserves intent; binary handshake admission linearizes against host
 drain. Prepared capabilities are revoked; accepted carriers retain a host upload
 guard until settlement. See [Session uploads](session-uploads.md).
@@ -2677,7 +2682,7 @@ unallocated operation is Absent; consumed work survives control disconnect.
 
 ### Trace retained-input ownership (v52)
 
-App Server v95 / Runtime Client v97 require `TraceLifecycle.location` in each
+App Server v96 / Runtime Client v98 require `TraceLifecycle.location` in each
 retained-record refresh. An idle `InboundTurnAdopted` initially has no Attempt;
 its answering Attempt is resolved natively at the read cut after that Attempt
 starts. Summary pages and retained-record refreshes use the same resolution.
@@ -2806,7 +2811,7 @@ No older protocol files, alternate subprotocol or historical-page scan remain.
 App Server exposes `session/traceLocateTool` and `agent/traceLocateTool`.
 Both take the current parent `target` and a `locator` containing
 `occurrence: { assistant_message_id, block_index }`, `call_id`, and `tool_id`.
-The Agent method also takes the registered `agent_id`. Runtime Client v92 carries
+The Agent method also takes the registered `agent_id`. Runtime Client v98 carries
 `agent_trace_locate_tool` through the child inspection protocol.
 
 The native reader validates the canonical assistant block, then searches indexed
@@ -2839,13 +2844,13 @@ Tool associations in frozen request detail carry nullable `wire_id`. Null means
 both occurrences are covered by native continuation and this request transmits no
 correlation field for them. Stored Responses results retain the actual accepted
 output's native ID; stateless replay and full explicit history retain their encoded
-request-local IDs. This observation contract is App Server v95 / Runtime Client v97;
+request-local IDs. This observation contract is App Server v96 / Runtime Client v98;
 only the current schema generation is shipped.
 
 
-## Generic file upload policy (v95)
+## Generic file upload policy (v96)
 
-App Server v95 retains the removal of generic file count, per-file bytes and aggregate bytes
+App Server v96 retains the removal of generic file count, per-file bytes and aggregate bytes
 from `ServerCapabilities.upload_policy`. It now advertises transport flow control
 only: `max_concurrent_transfers` and `max_chunk_bytes`. The native Session accepts
 ordinary workspace attachments without a product count/size cap, matching DSH.
@@ -2859,9 +2864,9 @@ receipts. One bounded filename and one receipt per operation keep every committe
 wire upload recoverable through repeatable `session/uploadStatus` reads, including
 after a lost carrier acknowledgment.
 
-Web and TUI negotiate only `rustx.app-server.v95`. Earlier peers are rejected
-explicitly. The current native contract is Runtime Client v97, with a
-versionless catalog and SQLite Session format 1. There are no old
+Web and TUI negotiate only `rustx.app-server.v96`. Earlier peers are rejected
+explicitly. The current native contract is Runtime Client v98, with a
+versionless catalog and SQLite Session format 2. There are no old
 policy fields, alternate upload paths or compatibility handlers. See [Shared workspace uploads](session-uploads.md).
 
 ## Workflow file authoring (Issue #491)
@@ -2890,9 +2895,8 @@ node, connect to no provider or MCP endpoint and read no credential. Diagnostic
 paths are bounded to 512 bytes and details to 1 KiB, and each listing entry to a
 7 KiB serialized share, so a scope's at most 128 files always list within the
 message bound. Document numbers follow the Workflow number contract: a file or
-candidate holding a number a browser would round, retype or re-sign (an integer beyond ±(2^53 − 1), an integral float such as `1.0` below 1e21, or negative zero) is `unsupported_number`; see [the number contract](workflow-authoring.md#number-contract). Numbers
-travel in the existing exact wire domains, so `u64` fields such as `timeout_ms`
-are decimal strings in TypeScript. Workflow source and normalized documents each
+candidate holding a number a browser would round, retype or re-sign (an integer beyond ±(2^53 − 1), an integral float such as `1.0` below 1e21, or negative zero) is `unsupported_number`; see [the number contract](workflow-authoring.md#number-contract). Workflow durations use exact decimal strings in App Server JSON and TypeScript.
+For example, `"timeout_seconds": "1.001"` represents 1001 milliseconds. Workflow source and normalized documents each
 have an independent 16 MiB native limit; candidate transfer has a 32 MiB wire
 encoding allowance. The complete check report, including a single schema larger
 than a control record and the requested Explain, uses native-held anonymous
@@ -2922,7 +2926,7 @@ rereading, never by replaying the write.
 
 ## Named auxiliary consumers
 
-Protocol v95 exposes `auxiliary/classify`, `auxiliary/btw`, `auxiliary/status`, `auxiliary/result`, `auxiliary/submissionLookup`, `auxiliary/cancel` and `auxiliary/discard`. Starts return bounded native receipts; notifications use `auxiliary/segment` and the current registration slot. Every carrier uses the existing DeliveryAccess/Writer publication fence. Cancellation retains reserved control capacity. [Semantics, exact correlation, limits and ownership](auxiliary-consumers.md) apply to generated direct, Stdio and WebSocket clients.
+Protocol v96 exposes `auxiliary/classify`, `auxiliary/btw`, `auxiliary/status`, `auxiliary/result`, `auxiliary/submissionLookup`, `auxiliary/cancel` and `auxiliary/discard`. Starts return bounded native receipts; notifications use `auxiliary/segment` and the current registration slot. Every carrier uses the existing DeliveryAccess/Writer publication fence. Cancellation retains reserved control capacity. [Semantics, exact correlation, limits and ownership](auxiliary-consumers.md) apply to generated direct, Stdio and WebSocket clients.
 
 ## Scheduler controls
 
@@ -2996,7 +3000,7 @@ Web Open Session performs fresh Product Host authorization before this command;
 TUI explicit reselection can recover a known failed attachment. Initial create
 continuation and transport recovery do not emit it.
 
-## Thread runtime status (v95)
+## Thread runtime status (v96)
 
 `thread/read` and each `thread/list` row include `status`, `statusRevision` and
 nullable `runtimeIncarnation`. `thread/loaded/list { offset, limit }` returns
@@ -3007,7 +3011,7 @@ so metadata and other Threads stay readable; the retained identity accepts later
 recovery notifications. Strong Thread reads return observation-unavailable errors
 until Native facts can be captured. Status has camelCase tags `notLoaded`, `idle`, `systemError`, or
 `active` with `activeFlags: []`, `waitingOnApproval`, `waitingOnUserInput`, or both
-in that order. Generated v95 DTOs and schema are authoritative.
+in that order. Generated v96 DTOs and schema are authoritative.
 
 Initialized clients receive instance-level `thread/status/changed` without a
 transcript subscription. The payload is `{ threadId, status, revision,

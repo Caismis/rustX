@@ -228,7 +228,8 @@ impl SessionRuntimeManager {
                 *idle = Some((now, epoch, activity));
                 continue;
             }
-            if now.saturating_sub(since) < state.policy.idle_grace_ms {
+            if std::time::Duration::from_millis(now.saturating_sub(since)) < state.policy.idle_grace
+            {
                 continue;
             }
             if !native.claim_idle(epoch) {

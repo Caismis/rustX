@@ -17,6 +17,9 @@
 //! [`RequestParams`] map; it never
 //! reaches validation, runtime resolution, frozen snapshots, or adapters.
 
+mod seconds;
+pub use seconds::obsolete_duration_field;
+
 use std::cell::Cell;
 
 use serde::de::{DeserializeOwned, DeserializeSeed, MapAccess, SeqAccess, Visitor};
@@ -78,12 +81,35 @@ pub struct ParseFailure {
     pub line: Option<usize>,
     pub column: Option<usize>,
     pub syntax: bool,
-    /// The exact authoring path of an invalid `request_params` field; never
-    /// authored values.
+    /// An invalid duration or request-parameter field. Includes only safe field names.
     pub path: Option<String>,
     detail: String,
 }
 impl ParseFailure {
+    fn at(
+        text: &str,
+        span: Option<std::ops::Range<usize>>,
+        syntax: bool,
+        path: Option<String>,
+        message: &str,
+    ) -> Self {
+        let prefix = span.and_then(|span| text.get(..span.start));
+        let line = prefix.map(|s| s.bytes().filter(|b| *b == b'\n').count() + 1);
+        let column = prefix.map(|s| s.rsplit('\n').next().unwrap_or_default().chars().count() + 1);
+        Self {
+            line,
+            column,
+            syntax,
+            path,
+            // Omit source excerpts, which may contain credentials.
+            detail: format!(
+                "TOML error at line {}, column {}: {message}",
+                line.unwrap_or(1),
+                column.unwrap_or(1)
+            ),
+        }
+    }
+
     #[must_use]
     pub fn into_detail(self) -> String {
         self.detail
@@ -99,8 +125,8 @@ impl std::fmt::Debug for ParseFailure {
     }
 }
 
-/// Deserialize directly; the syntax-only CST check classifies failures without
-/// introducing a dynamic configuration value tree into semantic composition.
+/// Parse the concrete syntax once so decimal durations can be checked against
+/// their original tokens before deserialization into the typed document.
 ///
 /// # Errors
 /// Returns a safe location and private detailed parser error.
@@ -113,44 +139,34 @@ pub fn parse_detailed<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ParseFailu
         detail: format!("not valid UTF-8: {error}"),
     })?;
     let _source = SourceContext::enter();
-    serde_path_to_error::deserialize(toml::Deserializer::new(text)).map_err(|failure| {
-        let path = failure.path().to_string();
-        let error = failure.into_inner();
-        let mut parameter_path = None;
-        let message = if let Some(reason) = error.message().strip_prefix(PARAM_ERROR) {
-            let path = path.trim_end_matches('.');
-            let owner = if path.ends_with("request_params") {
-                path.to_owned()
-            } else if path.is_empty() {
-                "request_params".to_owned()
+    let document = toml_edit::ImDocument::parse(text)
+        .map_err(|error| ParseFailure::at(text, error.span(), true, None, error.message()))?;
+    seconds::check(&document)?;
+    serde_path_to_error::deserialize(toml_edit::de::Deserializer::from(document)).map_err(
+        |failure| {
+            let path = failure.path().to_string();
+            let error = failure.into_inner();
+            let mut parameter_path = None;
+            let message = if let Some(reason) = error.message().strip_prefix(PARAM_ERROR) {
+                let path = path.trim_end_matches('.');
+                let owner = if path.ends_with("request_params") {
+                    path.to_owned()
+                } else if path.is_empty() {
+                    "request_params".to_owned()
+                } else {
+                    // Internally tagged summary enums buffer their variant fields;
+                    // serde_path_to_error then ends at the summary model itself.
+                    format!("{path}.request_params")
+                };
+                let message = format!("{owner} {reason}");
+                parameter_path = Some(owner);
+                message
             } else {
-                // Internally tagged summary enums buffer their variant fields;
-                // serde_path_to_error then ends at the summary model itself.
-                format!("{path}.request_params")
+                error.message().to_owned()
             };
-            let message = format!("{owner} {reason}");
-            parameter_path = Some(owner);
-            message
-        } else {
-            error.message().to_owned()
-        };
-        let prefix = error.span().and_then(|span| text.get(..span.start));
-        let line = prefix.map(|s| s.bytes().filter(|b| *b == b'\n').count() + 1);
-        let column = prefix.map(|s| s.rsplit('\n').next().unwrap_or_default().chars().count() + 1);
-        ParseFailure {
-            line,
-            column,
-            syntax: text.parse::<toml_edit::DocumentMut>().is_err(),
-            path: parameter_path,
-            // Do not include TOML's source excerpt: it may contain credentials
-            // or opaque provider parameters beside the malformed token.
-            detail: format!(
-                "TOML error at line {}, column {}: {message}",
-                line.unwrap_or(1),
-                column.unwrap_or(1),
-            ),
-        }
-    })
+            ParseFailure::at(text, error.span(), false, parameter_path, &message)
+        },
+    )
 }
 
 /// Marks a `request_params` failure; the parser joins the authoring path.

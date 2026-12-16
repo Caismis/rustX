@@ -1,5 +1,5 @@
 import { assign, enqueueActions, fromPromise, setup, type ActorRefFrom } from 'xstate';
-import type { WorkflowCheckReport } from '../../../../../protocol/app-server/v95';
+import type { WorkflowCheckReport } from '../../../../../protocol/app-server/v96';
 import type { WorkflowSource } from '../../../../../protocol/app-server/workflow-documents.ts';
 import type { WorkflowCommit } from '../../../../shared/workspaces/host';
 import { CommandRejected, type RejectionCode } from '../document/commands';
@@ -45,6 +45,7 @@ export type EditorNotice =
 /** Why a field's text was not applied. Its text is kept with the error. */
 export type FieldError =
   | { kind: 'syntax' } | { kind: 'number' } | { kind: 'empty' }
+  | { kind: 'seconds'; min: number; max: number }
   | { kind: 'range'; min: number; max: number }
   | { kind: 'rejected'; code: RejectionCode }
   /** The field's value changed under the text (an undo, for instance). */

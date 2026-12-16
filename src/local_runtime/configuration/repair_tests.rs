@@ -564,17 +564,17 @@ fn native_tool_entries_are_classified_by_the_native_domain() {
 
 #[test]
 fn tagged_unions_close_only_their_selected_variant() {
-    let text = "[agent.model]\nmodel = 'local/a'\n[agent.model.auxiliary]\nmode = 'explicit'\nmodel = 'local/a'\nlegacy = true\n[tool_deadline_policy.idle_liveness_ms]\nmode = 'window'\nmilliseconds = 5\nextra = 1\n";
+    let text = "[agent.model]\nmodel = 'local/a'\n[agent.model.auxiliary]\nmode = 'explicit'\nmodel = 'local/a'\nlegacy = true\n[tool_deadline_policy.idle_liveness_seconds]\nmode = 'window'\nseconds = 5\nextra = 1\n";
     assert_eq!(
         changes(text),
         vec![
             removed("agent.model.auxiliary"),
-            removed("tool_deadline_policy.idle_liveness_ms"),
+            removed("tool_deadline_policy.idle_liveness_seconds"),
         ]
     );
     // An unknown tag selects no variant: nothing under it is guessed.
     assert_eq!(
-        changes("[tool_deadline_policy.idle_liveness_ms]\nmode = 'future'\nextra = 1\n"),
+        changes("[tool_deadline_policy.idle_liveness_seconds]\nmode = 'future'\nextra = 1\n"),
         [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
     );
 }
@@ -1219,6 +1219,34 @@ fn a_user_may_select_a_model_its_workspace_defines() {
 }
 
 #[test]
+fn obsolete_durations_are_rejected_without_repairing_away_the_policy() {
+    for (text, path) in [
+        (
+            "[model_timeout_policy]\nresponse_start_timeout_ms = 500",
+            "model_timeout_policy.response_start_timeout_ms",
+        ),
+        (
+            "[tool_deadline_policy.idle_liveness_ms]\nmode = 'window'\nmilliseconds = 5",
+            "tool_deadline_policy.idle_liveness_ms",
+        ),
+        (
+            "[app_server]\nshutdown_deadline_ms = 2000",
+            "app_server.shutdown_deadline_ms",
+        ),
+        ("[[hooks]]\ndeadline_ms = 1000", "hooks.deadline_ms"),
+        ("hooks = [{deadline_ms = 1000}]", "hooks.deadline_ms"),
+        ("[phase_budget_ms]\nstop = 1000", "phase_budget_ms"),
+    ] {
+        assert_eq!(
+            plan(text.as_bytes()).unwrap_err(),
+            Uneditable::ObsoleteDuration(path)
+        );
+        let error = crate::toml_authoring::parse::<RuntimeLayer>(text.as_bytes()).unwrap_err();
+        assert!(error.contains(path), "{error}");
+    }
+}
+
+#[test]
 fn removed_context_settings_are_never_silently_repaired() {
     for entry in [
         "[context]\nreserve_tokens = 321",
@@ -1278,7 +1306,7 @@ fn obsolete_auxiliary_fields_are_diagnosed_without_repairing_the_file() {
 fn independent_constraints_hold_without_a_default_model() {
     for source in [
         "legacy_field = true\n[subagents]\nmax_concurrent = 0\n",
-        "legacy_field = true\n[tool_deadline_policy]\nhard_deadline_ms = 0\n",
+        "legacy_field = true\n[tool_deadline_policy]\nhard_deadline_seconds = 0\n",
     ] {
         for (target, scope) in [
             (SourceTarget::User, SourceTarget::User),
@@ -5150,7 +5178,7 @@ fn unsupported_entries_and_oversized_documents_are_refused_without_effects() {
 fn standalone_hooks_cfg3_policy_and_catalog_share_order_identity_and_validation() {
     let fixture = Fixture::new();
     let command =
-        "phase='pre_tool_use'\ndeadline_ms=1000\n[handler]\ntype='command'\nargv=['true']\n";
+        "phase='pre_tool_use'\ndeadline_seconds=1\n[handler]\ntype='command'\nargv=['true']\n";
     let inline_handler = command.replace("[handler]", "[hooks.handler]");
     fixture.write(
         &SourceTarget::User,
@@ -5237,11 +5265,11 @@ fn standalone_hooks_cfg3_policy_and_catalog_share_order_identity_and_validation(
 fn hook_catalog_withholds_rules_with_invalid_grants_or_budgets() {
     for extra in [
         "[[hook_grants]]\nworkspace='/workspace'\nrule_id='gate'\nexecution_digest='short'",
-        "[phase_budget_ms]\nsession_start=0",
+        "[phase_budget_seconds]\nsession_start=0",
     ] {
         let fixture = Fixture::new();
         fixture.write(&SourceTarget::User, &format!(
-            "{USER}\n[[hooks]]\nid='gate'\nphase='session_start'\ndeadline_ms=1000\nhandler={{type='command',argv=['true']}}\n{extra}\n"
+            "{USER}\n[[hooks]]\nid='gate'\nphase='session_start'\ndeadline_seconds=1\nhandler={{type='command',argv=['true']}}\n{extra}\n"
         ));
         assert!(
             fixture
@@ -5276,7 +5304,7 @@ fn standalone_hook_parse_diagnostics_omit_authored_values() {
     let file = root.join("gate.toml");
     let secret = "TEST_HOOK_VALUE_SHOULD_STAY_PRIVATE";
     std::fs::write(&file, format!(
-        "phase='pre_tool_use'\ndeadline_ms=1000\n[handler]\ntype='command'\nargv=['true']\nenv={{ TOKEN = \"{secret}\" BAD = 1 }}\n"
+        "phase='pre_tool_use'\ndeadline_seconds=1\n[handler]\ntype='command'\nargv=['true']\nenv={{ TOKEN = \"{secret}\" BAD = 1 }}\n"
     )).unwrap();
     let failure = fixture
         .manager
@@ -5299,7 +5327,7 @@ fn standalone_hooks_cfg3_capture_rejects_discovery_changes_after_policy_snapshot
             .join("hooks");
         std::fs::create_dir_all(&root).unwrap();
         let command =
-            "phase='pre_tool_use'\ndeadline_ms=1000\n[handler]\ntype='command'\nargv=['true']\n";
+            "phase='pre_tool_use'\ndeadline_seconds=1\n[handler]\ntype='command'\nargv=['true']\n";
         let path = root.join("gate.toml");
         std::fs::write(&path, command).unwrap();
         let before = resolved(&fixture).unwrap();
@@ -5311,7 +5339,11 @@ fn standalone_hooks_cfg3_capture_rejects_discovery_changes_after_policy_snapshot
                 .capture_application_at_boundary(&session_input(&fixture), None, move || {
                     match mutation {
                         "add" => std::fs::write(root_changed.join("new.toml"), command).unwrap(),
-                        "edit" => std::fs::write(changed, command.replace("1000", "1001")).unwrap(),
+                        "edit" => std::fs::write(
+                            changed,
+                            command.replace("deadline_seconds=1", "deadline_seconds=1.001"),
+                        )
+                        .unwrap(),
                         "delete" => std::fs::remove_file(changed).unwrap(),
                         _ => unreachable!(),
                     }

@@ -143,7 +143,7 @@ export function renderTodoInspection(
 }
 
 export function deferredTodoRecords(
-  frontiers: readonly import("../../../../protocol/app-server/v95.ts").CollectionFrontier[] | undefined,
+  frontiers: readonly import("../../../../protocol/app-server/v96.ts").CollectionFrontier[] | undefined,
 ): string | undefined {
   const field = frontiers?.find(value => value.domain === "todos.todos");
   return field && BigInt(field.total) > BigInt(field.loaded) ? field.total : undefined;

@@ -2,7 +2,7 @@ import { setPositions } from '../src/app/workflows/document/presentation';
 import { describe, expect, it } from 'vitest';
 import { createActor } from 'xstate';
 import { statusSource } from './workflow-fixtures';
-import type { WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary } from '../../protocol/app-server/v95';
+import type { WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary } from '../../protocol/app-server/v96';
 import type { WorkflowEdit, WorkflowSource } from '../../protocol/app-server/workflow-documents.ts';
 import { RpcFailure } from '../src/client/errors';
 import { WorkspaceHostError, type WorkflowCommit } from '../shared/workspaces/host';
@@ -66,7 +66,7 @@ async function readyEditor(script = scripted(), id = 'flow') {
   expect(actor.getSnapshot().matches('ready')).toBe(true);
   return actor;
 }
-const describeAs = (text: string) => (document: WorkflowFileDocument) => setWorkflow(document, { description: text, timeout_ms: document.timeout_ms });
+const describeAs = (text: string) => (document: WorkflowFileDocument) => setWorkflow(document, { description: text, timeout_seconds: document.timeout_seconds });
 
 describe('Workflow editor races', () => {
   it('never lets a check of generation N validate generation N+1', async () => {
@@ -171,16 +171,16 @@ describe('Workflow editor races', () => {
     const editor = await readyEditor(script);
     // Generation N omits the timeout; native writes the default explicitly
     // and every ordinary edge with an explicit null port.
-    editor.send({ type: 'EDIT', apply: document => setWorkflow(document, { description: 'generation N', timeout_ms: undefined }) });
+    editor.send({ type: 'EDIT', apply: document => setWorkflow(document, { description: 'generation N', timeout_seconds: undefined }) });
     const attempted = editor.getSnapshot().context.document!;
-    expect(attempted.timeout_ms).toBeUndefined();
+    expect(attempted.timeout_seconds).toBeUndefined();
     editor.send({ type: 'SAVE' });
     editor.send({ type: 'EDIT', apply: describeAs('generation N+1') });
     const later = editor.getSnapshot().context.document!;
     script.writes[0].result.reject(new WorkspaceHostError('acknowledgement lost', undefined, true));
     await flush();
     editor.send({ type: 'RECONCILE' });
-    const normalized = { ...attempted, timeout_ms: '600000', block: { ...attempted.block, edges: (attempted.block.edges ?? []).map(edge => ({ port: null, ...edge })) } };
+    const normalized = { ...attempted, timeout_seconds: '600', block: { ...attempted.block, edges: (attempted.block.edges ?? []).map(edge => ({ port: null, ...edge })) } };
     expect(sameDocument(normalized as typeof attempted, attempted)).toBe(false);
     script.reads[1].result.resolve({ ...source('flow', 'sha256:n'), document: normalized as WorkflowSource['document'] });
     await flush();

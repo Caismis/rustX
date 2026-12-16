@@ -132,7 +132,7 @@ impl ProspectiveSessionConfig {
         config.plugin_packages.clear();
         config.hooks.clear();
         config.hook_grants.clear();
-        config.phase_budget_ms.clear();
+        config.phase_budget_seconds.clear();
         // Freeze bindings even when a child or a deferred namespace is the
         // only consumer. Each Workflow node can replace its Profile's grants.
         let mut selected = std::collections::BTreeSet::new();

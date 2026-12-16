@@ -498,7 +498,7 @@ pub const PRESENTATION_INDEXES: &[(&str, &str)] = &[
 
 // Unmarked stores predate frozen tool modes. Never infer that policy from
 // current settings or scan request history to decide whether a store can open.
-const SESSION_FORMAT: i32 = 1;
+const SESSION_FORMAT: i32 = 2;
 
 fn check_session_format(
     connection: &Connection,
@@ -517,7 +517,7 @@ fn check_session_format(
         return Ok(fresh);
     }
     Err(storage(format!(
-        "Unsupported Session store format {version} (expected {SESSION_FORMAT} for frozen request tool modes). Open this Session with its original rustX build or start a new Session."
+        "Unsupported Session store format {version} (expected {SESSION_FORMAT} for seconds-based durations). Open this Session with its original rustX build or start a new Session."
     )))
 }
 

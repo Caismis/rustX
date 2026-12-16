@@ -461,7 +461,7 @@ impl Drop for RuntimeResidencyPin {
 #[derive(Clone, Debug)]
 pub struct RuntimeResidencyPolicy {
     pub max_resident_runtimes: Option<usize>,
-    pub idle_grace_ms: u64,
+    pub idle_grace: std::time::Duration,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -492,7 +492,7 @@ pub struct SessionResidencyDiagnostic {
     pub operations: usize,
     pub active_root: bool,
     pub idle_for_ms: Option<u64>,
-    pub idle_remaining_ms: Option<u64>,
+    pub idle_remaining_seconds: Option<rustx_execution_protocol::Seconds>,
 }
 
 impl ResidentRuntime {
@@ -832,8 +832,11 @@ impl SessionRuntimeManager {
                 operations: resident.as_ref().map_or(0, |r| *r.operations.borrow()),
                 active_root,
                 idle_for_ms,
-                idle_remaining_ms: idle_for_ms
-                    .map(|elapsed| self.policy().idle_grace_ms.saturating_sub(elapsed)),
+                idle_remaining_seconds: idle_for_ms.map(|elapsed| {
+                    let grace = u64::try_from(self.policy().idle_grace.as_millis())
+                        .expect("bounded idle grace");
+                    rustx_execution_protocol::Seconds::from_millis(grace.saturating_sub(elapsed))
+                }),
             });
         }
         snapshot.residency_pins = snapshot
@@ -878,7 +881,7 @@ impl SessionRuntimeManager {
         dependencies: LocalRuntimeDependencies,
         policy: RuntimeResidencyPolicy,
     ) -> Result<Self, RuntimeManagerError> {
-        if policy.max_resident_runtimes == Some(0) || policy.idle_grace_ms == 0 {
+        if policy.max_resident_runtimes == Some(0) || policy.idle_grace.is_zero() {
             return Err(error("residency limits must be positive"));
         }
         let product =
@@ -958,7 +961,7 @@ impl SessionRuntimeManager {
             clock: Arc::new(SystemMonotonicClock::new()),
             schedule_clock: Arc::new(crate::runtime::types::SystemClock),
             schedule_changed: Arc::default(),
-            schedule_catalog_changed: tokio::sync::watch::channel(()).0,
+            schedule_catalog_changed: scheduler.catalog_changed(),
             scheduler,
             schedule_stop: tokio_util::sync::CancellationToken::new(),
             schedule_diagnostics: Arc::default(),

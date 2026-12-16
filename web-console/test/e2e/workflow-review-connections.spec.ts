@@ -18,7 +18,7 @@ for (const renamed of [false, true]) test(`Human Input middle exit connects and 
       input: { type: 'object', properties: {}, additionalProperties: false },
       nodes: {
         start: { type: 'start' },
-        human: { type: 'review', content: [{ type: 'literal', value: 'Choose an action.' }], actions: [{ id: 'BARK', title: 'Bark' }, { id: middle, title: 'No bark' }], timeout_ms: '60000' },
+        human: { type: 'review', content: [{ type: 'literal', value: 'Choose an action.' }], actions: [{ id: 'BARK', title: 'Bark' }, { id: middle, title: 'No bark' }], timeout_seconds: '60' },
         done: { type: 'return', outputs: [] },
       },
       edges: [{ from: 'start', to: 'human' }, ...['BARK', middle, 'timeout'].map(port => ({ from: 'human', to: 'done', port }))],
@@ -28,7 +28,7 @@ for (const renamed of [false, true]) test(`Human Input middle exit connects and 
     const directory = join(fixture.workspaceA, '.agents/workflows'); mkdirSync(directory, { recursive: true });
     const file = join(directory, 'review_connections.yaml');
     // The wire carries u64 as a string; native files hold the integer.
-    writeFileSync(file, JSON.stringify(document).replace('"timeout_ms":"60000"', '"timeout_ms":60000'));
+    writeFileSync(file, JSON.stringify(document).replace('"timeout_seconds":"60"', '"timeout_seconds":60'));
     await routeWorkspaceHost(page, fixture); await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token); await openEmptySession(page, fixture, 'Workspace A');
     await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Workflows', exact: true }).click();

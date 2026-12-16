@@ -404,7 +404,7 @@ native row splits its range within the same transaction. Reopen or epoch
 replacement establishes the committed baseline and retires process-local
 direct evidence.
 
-New Session databases record SQLite `user_version = 1` at creation. Format 1
+New Session databases record SQLite `user_version = 2` at creation. Format 2
 freezes the tool mode in every request snapshot. Opening an unmarked or unknown
 store fails before request reconstruction or observation. Use its original
 rustX build to read it, or start a new Session. Compatible databases recreate
@@ -869,8 +869,8 @@ validate their own Direct selections before starting a child.
 Preparation without accepted executable intent has no elapsed-time startup deadline.
 Native captures the first submission intent's monotonic receipt before any
 MCP-dependent load, attach or readiness wait. That receipt arms one absolute deadline
-for the batch: receipt plus the resolved `mcp_startup_policy.wait_timeout_ms`
-(default 15,000 ms). Queueing, protocol negotiation, all discovery pages and
+for the batch: receipt plus the resolved `mcp_startup_policy.wait_timeout_seconds`
+(default 15 seconds). Queueing, protocol negotiation, all discovery pages and
 validation consume that same budget. Additional waiters and reconnection share
 the same deadline. Expiry fences success and initiates cancellation
 and retirement; physical owners retain their permits and lifecycle counts until
@@ -1696,7 +1696,7 @@ ordered `ToolExecutionStarted`, the retained progress facts,
 canonical ToolResult remains the only outcome authority.
 
 Bash requires reachable Job controls and an execution owner before startup.
-The foreground wait defaults to 120 seconds. An explicit `timeout` replaces
+The foreground wait defaults to 120 seconds. An explicit `timeout_seconds` replaces
 that wait. `run_in_background: true` requests immediate transfer. A terminal
 result or cancellation that wins before transfer remains foreground-owned.
 A successful transfer moves the same live process and output to the registry.
@@ -2962,7 +2962,7 @@ validating every invocation against the stored canonical schema before
 dispatch. An optional native property means an *absent* property: the
 native schema-generation boundary collapses the nullable union that
 `Option<T>` would otherwise produce for a field that only expresses
-omission, so `{"timeout": null}` is a business argument violation
+omission, so `{"timeout_seconds": null}` is a business argument violation
 rejected at preflight rather than a second spelling of omission. This is a
 rule about implicit nullability, not a restriction on the schema language:
 a native contract that genuinely needs a composite or nullable model-facing
@@ -4839,19 +4839,19 @@ JSONL and WebSocket in #36 bind App Server, including its standalone process ent
 point. Neither binding owns domain semantics. The existing `src/protocol` boundary remains the compiled
 `RuntimeManifest` protocol; it is not a frontend protocol.
 
-The current internal envelope is Runtime Client v97. Full Model catalog views
+The current internal envelope is Runtime Client v98. Full Model catalog views
 carry optional Model-owned reasoning Profile order; selection ordinals and frozen
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v95 records first-submission intent
+source state; App Server v96 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v95, the only external product control protocol, and
+console speak App Server v96, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -7546,7 +7546,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v95 carries references to Workflow documents.
+App Server v96 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the
@@ -7807,7 +7807,7 @@ leaves the physical outcome unknown. See the [execution-protocol ADR](execution-
 Bound workspace configuration watching splits ownership across four layers so native watcher types never enter runtime contracts or the agent kernel.
 
 - **Execution Client (`ConfigWatcher`).** `Machine` owns one shared `ConfigWatcher` (`crates/execution-client/src/watch/config.rs`) backed by a single native `notify::RecommendedWatcher`. A zero-lock pre-filter inside the `notify` callback drops non-mutating events before acquiring registry locks, forwarding only `EventKind::Create`, `EventKind::Modify`, `EventKind::Remove`, `need_rescan`, and backend errors. Subscriptions match incoming paths against both requested and canonical spellings. When a requested configuration root does not exist yet, `ConfigWatcher` attaches to the nearest existing ancestor inside the workspace and promotes the watch component by component as missing directories appear. Eligible sessions on the same machine pair share native registrations through reference counts keyed by `(AuthorizationScope, actual_path)` and effective `RecursiveMode`, while distinct workspaces stay isolated.
-- **Execution Protocol (v20).** `crates/execution-protocol/src/watch.rs` and `crates/execution-protocol/src/lib.rs` carry bounded `ConfigWatchRequest::{Sync, Drain}` and `ConfigWatchReply::{Synced, Drained, Refused}` (including `ConfigWatchBatch.coverage_lost` for native watch repair) on the data lane, `ControlPoll.ready_watches` for context-scoped wakeups on the control lane, and `ControlRequest::CancelConfigWatch` paired with `ControlReply::ConfigWatchCancelled` for teardown cancellation.
+- **Execution Protocol (v21).** `crates/execution-protocol/src/watch.rs` and `crates/execution-protocol/src/lib.rs` carry bounded `ConfigWatchRequest::{Sync, Drain}` and `ConfigWatchReply::{Synced, Drained, Refused}` (including `ConfigWatchBatch.coverage_lost` for native watch repair) on the data lane, `ControlPoll.ready_watches` for context-scoped wakeups on the control lane, and `ControlRequest::CancelConfigWatch` paired with `ControlReply::ConfigWatchCancelled` for teardown cancellation.
 - **Execution Server (`rustx-execution-server`).** The Server handles transport dispatch, wire-bound validation (`MAX_CONFIG_WATCH_SPECS`, `MAX_CONFIG_WATCH_PATHS`, `MAX_CONFIG_WATCH_BYTES`, and `MAX_READY_CONFIG_WATCHES`), disconnect cleanup, and `ControlHandle` wakeup subscriptions (`ConfigWatchWakeGuard`) without blocking the control lane.
 - **`SessionRuntimeManager` (`source_watch/bound.rs`).** The manager owns refresh policy, source-grouped coalescing keyed by `(pair_id, workspace)`, bounded burst debouncing (`40 ms` coalescing window), selective cache retention that preserves unrelated workspaces and managed-Python caches when non-Python families change, and teardown cancellation. When native coverage is complete, no periodic polling timer runs.
 

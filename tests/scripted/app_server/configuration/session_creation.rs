@@ -44,7 +44,7 @@ async fn cold_bound_load_rechecks_user_revision_at_retained_publication() {
             toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         document.insert(
             "tool_deadline_policy".into(),
-            toml::Value::Table(toml::from_str("hard_deadline_ms = 23456").unwrap()),
+            toml::Value::Table(toml::from_str("hard_deadline_seconds = 23.456").unwrap()),
         );
         std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
         fixture
@@ -62,7 +62,14 @@ async fn cold_bound_load_rechecks_user_revision_at_retained_publication() {
                 .lock()
                 .unwrap();
             let binding = &bindings[&fixture.sessions[0].id];
-            assert_eq!(binding.config.tool_deadline_policy.hard_deadline_ms, 23_456);
+            assert_eq!(
+                binding
+                    .config
+                    .tool_deadline_policy
+                    .hard_deadline_seconds
+                    .as_millis(),
+                23_456
+            );
         }
         client.kill().await.unwrap();
     }))
@@ -89,7 +96,7 @@ async fn blocked_bound_capture_leaves_other_source_transactions_available() {
         let workspace = fixture.workspaces[0].clone();
         std::fs::write(
             workspace.join("rustx.toml"),
-            "[tool_deadline_policy]\nhard_deadline_ms = 34567\n",
+            "[tool_deadline_policy]\nhard_deadline_seconds = 34.567\n",
         )
         .unwrap();
         let mut reconciliation = tokio::spawn(async move {
@@ -1825,9 +1832,10 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         let physical = mount.path().join("physical");
         std::fs::rename(workspace, &physical).unwrap();
         let document = physical.join("rustx.toml");
-        let write_config = |deadline| {
+        let write_config = |millis| {
+            let deadline = rustx_execution_protocol::Seconds::from_millis(millis);
             std::fs::write(&document, format!(
-                "[agent]\nagents=['reviewer']\nworkflows=['client-resource']\n[tool_deadline_policy]\nhard_deadline_ms={deadline}\n"
+                "[agent]\nagents=['reviewer']\nworkflows=['client-resource']\n[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
             )).unwrap();
         };
         write_config(23_456);
@@ -1859,7 +1867,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         fixture.load(0).await.unwrap().unwrap();
         let retained = || {
             fixture.manager.sessions.configuration_bindings.lock().unwrap()[&fixture.sessions[0].id]
-                .config.tool_deadline_policy.hard_deadline_ms
+                .config.tool_deadline_policy.hard_deadline_seconds.as_millis()
         };
         assert_eq!(retained(), 23_456);
         let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
@@ -1947,7 +1955,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         assert_instructions("Reconciled instructions");
         assert_definitions("Reconciled Agent", "Reconciled Workflow");
         let effective = crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(&runtime).unwrap();
-        assert_eq!(effective.tool_deadline.hard_deadline_ms, 34_567);
+        assert_eq!(effective.tool_deadline.hard_deadline_seconds.as_millis(), 34_567);
 
         // A Server directory at the same spelling is a decoy. Bound
         // reconciliation must not run the Server's authoring repair over it.
@@ -2024,9 +2032,10 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
         let physical = mount.path().join("physical");
         std::fs::rename(workspace, &physical).unwrap();
         let document = physical.join("rustx.toml");
-        let write_policy = |deadline| {
+        let write_policy = |millis| {
+            let deadline = rustx_execution_protocol::Seconds::from_millis(millis);
             std::fs::write(&document, format!(
-                "[agent]\nagents=['reviewer']\nskills=[]\n[tool_deadline_policy]\nhard_deadline_ms={deadline}\n"
+                "[agent]\nagents=['reviewer']\nskills=[]\n[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
             )).unwrap();
         };
         write_policy(23_456);
@@ -2064,7 +2073,7 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
             let application = applied(&fixture, 0).await;
             assert_eq!(application.units[&ApplyUnit::ExecutionPolicy], UnitApplication::Applied);
             assert_eq!(application.units[&ApplyUnit::Capabilities], UnitApplication::Applied);
-            assert_eq!(EffectiveConfiguration::adopted(&runtime).unwrap().tool_deadline.hard_deadline_ms, deadline);
+            assert_eq!(EffectiveConfiguration::adopted(&runtime).unwrap().tool_deadline.hard_deadline_seconds.as_millis(), deadline);
             assert_eq!(instructions(), label);
         }
 
@@ -2088,7 +2097,7 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
         assert!(matches!(&application.units[&ApplyUnit::Capabilities],
             UnitApplication::Failed { diagnostic } if diagnostic.contains("AgentUnavailable") && diagnostic.contains("reviewer")
         ), "{application:?}");
-        assert_eq!(EffectiveConfiguration::adopted(&runtime).unwrap().tool_deadline.hard_deadline_ms, 56_789);
+        assert_eq!(EffectiveConfiguration::adopted(&runtime).unwrap().tool_deadline.hard_deadline_seconds.as_millis(), 56_789);
         assert_eq!(instructions(), "Client reviewer with a replacement Server Workspace");
 
         exchange_collection();
@@ -2161,7 +2170,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         assert_eq!(description(), "Session review");
         assert!(!ready(), "the Session Workflow cannot inherit its lower definition's grant");
 
-        let config = SessionConfigContent("[agent]\nagents=['reviewer']\nworkflows=['review']\n[tool_deadline_policy]\nhard_deadline_ms=23456\n".into());
+        let config = SessionConfigContent("[agent]\nagents=['reviewer']\nworkflows=['review']\n[tool_deadline_policy]\nhard_deadline_seconds=23.456\n".into());
         let MethodResult::SessionInputsWritten { revision: second } = call(
             &connection, 31, request(first, Some(SessionInputChange::Replace(config.clone())), None),
         ).await else { panic!("saved Session config"); };
@@ -2853,7 +2862,7 @@ async fn session_input_commit_publishes_its_bound_skill_dependencies() {
         initialize(&connection).await;
         let (revision, _) = fixture.manager.sessions.read_settings(id).await.unwrap();
         let session_config =
-            SessionConfigContent("[tool_deadline_policy]\nhard_deadline_ms=12345\n".into());
+            SessionConfigContent("[tool_deadline_policy]\nhard_deadline_seconds=12.345\n".into());
         let MethodResult::SessionInputsWritten { revision: written } = call(
             &connection,
             1,
@@ -2937,7 +2946,7 @@ async fn bound_session_settings_settle_across_catalog_faults_and_drain() {
         let connection = Arc::new(AppServerConnection::new(fixture.host.clone()));
         super::super::protocol::initialize(&connection).await;
         let content =
-            SessionConfigContent("[tool_deadline_policy]\nhard_deadline_ms=12345\n".into());
+            SessionConfigContent("[tool_deadline_policy]\nhard_deadline_seconds=12.345\n".into());
         let request = |wire_id| Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::Integer(wire_id),
@@ -3143,7 +3152,7 @@ async fn bound_skill_capture_fences_older_settings(already_published: bool) {
                         session_id: session,
                         expected_revision: revision,
                         session_config: Some(SessionInputChange::Replace(SessionConfigContent(
-                            "[tool_deadline_policy]\nhard_deadline_ms=12345\n".into(),
+                            "[tool_deadline_policy]\nhard_deadline_seconds=12.345\n".into(),
                         ))),
                         session_resources: None,
                     },
@@ -4418,7 +4427,7 @@ async fn failed_python_recheck_fences_older_session_settings() {
                             expected_revision: revision,
                             session_config: Some(SessionInputChange::Replace(
                                 SessionConfigContent(
-                                    "[tool_deadline_policy]\nhard_deadline_ms=12345\n".into(),
+                                    "[tool_deadline_policy]\nhard_deadline_seconds=12.345\n".into(),
                                 ),
                             )),
                             session_resources: None,
@@ -4523,9 +4532,10 @@ async fn unchanged_client_observations_do_not_conflict_with_session_settings() {
                     move || gate.enter()
                 });
             let (revision, _) = fixture.manager.sessions.read_settings(&id).await.unwrap();
-            let deadline = if subset { 12345 } else { 12346 };
+            let request_id: u32 = if subset { 12345 } else { 12346 };
+            let deadline = rustx_execution_protocol::Seconds::from_millis(request_id.into());
             let config = SessionConfigContent(format!(
-                "[tool_deadline_policy]\nhard_deadline_ms={deadline}\n"
+                "[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
             ));
             let write = tokio::spawn({
                 let connection = connection.clone();
@@ -4534,7 +4544,7 @@ async fn unchanged_client_observations_do_not_conflict_with_session_settings() {
                 async move {
                     call(
                         &connection,
-                        deadline,
+                        request_id.into(),
                         Method::SessionInputsWrite {
                             resource_upload: None,
                             plugin_edit: None,
@@ -4652,7 +4662,7 @@ async fn session_input_commit_fences_a_parked_python_fallback() {
         initialize(&connection).await;
         let (revision, _) = fixture.manager.sessions.read_settings(&id).await.unwrap();
         let session_config =
-            SessionConfigContent("[tool_deadline_policy]\nhard_deadline_ms=12345\n".into());
+            SessionConfigContent("[tool_deadline_policy]\nhard_deadline_seconds=12.345\n".into());
         let MethodResult::SessionInputsWritten { revision: written } = call(
             &connection,
             1,

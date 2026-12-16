@@ -735,11 +735,11 @@ fn run_data(
 ) -> bool {
     let mut unconfirmed = false;
     while let Ok(Some(message)) = channel.receive_optional(None) {
-        let (request, remaining_ms) = match message {
+        let (request, remaining_seconds) = match message {
             DataRequest::Client {
                 request,
-                remaining_ms,
-            } => (*request, remaining_ms),
+                remaining_seconds,
+            } => (*request, remaining_seconds),
             DataRequest::BashOutput(path) => {
                 let reply = owner.delegated_log(&path, &authority.conversation);
                 if encode_record(&reply)
@@ -753,7 +753,7 @@ fn run_data(
                 continue;
             }
         };
-        let budget = Duration::from_millis(u64::from(remaining_ms)).min(PAGE_REQUEST_TIMEOUT);
+        let budget = remaining_seconds.duration().min(PAGE_REQUEST_TIMEOUT);
         let deadline = Instant::now() + budget;
         #[cfg(test)]
         let open_cut = if let ClientRequest::Mcp(McpRequest::Open { source_id, .. }) = &request {
@@ -1509,7 +1509,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             LocalRuntimeDependencies::default(),
             RuntimeResidencyPolicy {
                 max_resident_runtimes: Some(8),
-                idle_grace_ms: 300_000,
+                idle_grace: std::time::Duration::from_secs(300),
             },
         )
         .unwrap();

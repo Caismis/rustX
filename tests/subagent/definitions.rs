@@ -733,7 +733,7 @@ async fn the_skill_allowlist_is_exact_and_preserves_progressive_disclosure() {
 async fn the_frozen_specification_preserves_exact_builtin_identity_through_serialization() {
     let lab = Lab::new();
     let mut config = explore(&["read", "grep"]);
-    config["roles"]["explore"]["timeout_ms"] = serde_json::json!(30_000);
+    config["roles"]["explore"]["timeout_seconds"] = serde_json::json!(30);
     lab.write_config(&config);
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();

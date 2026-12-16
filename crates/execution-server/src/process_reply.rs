@@ -461,7 +461,7 @@ mod tests {
             cwd: PathBuf::new(),
             program: ProcessProgram::Argv(vec![String::from("/bin/true")]),
             env: BTreeMap::new(),
-            timeout_ms: 1_000,
+            timeout_seconds: rustx_execution_protocol::Seconds::from_millis(1_000),
             pty: None,
             stdin: ProcessStdin::Closed,
             capture: true,

@@ -79,10 +79,11 @@
         "minLength": 1,
         "maxLength": 160
       },
-      "timeout": {
-        "type": "integer",
-        "format": "uint64",
-        "minimum": 1,
+      "timeout_seconds": {
+        "type": "number",
+        "format": "seconds",
+        "minimum": 0.001,
+        "multipleOf": 0.001,
         "description": "Positive seconds to wait in the foreground before the same process becomes a Job.\nDefaults to 120. Ignored for immediate background launches."
       },
       "run_in_background": {
@@ -302,12 +303,13 @@
         "description": "Wait for terminal publication. Defaults to an immediate snapshot.",
         "default": false
       },
-      "timeout_ms": {
-        "type": "integer",
-        "format": "uint64",
-        "minimum": 1,
-        "description": "Positive observation budget in milliseconds, used only when waiting.",
-        "default": 30000
+      "timeout_seconds": {
+        "type": "number",
+        "format": "seconds",
+        "minimum": 0.001,
+        "multipleOf": 0.001,
+        "description": "Positive observation budget in seconds, used only when waiting. Defaults to 30.",
+        "default": 30
       }
     },
     "required": [
@@ -891,11 +893,13 @@
         "type": "string",
         "description": "Agent name or `/root/<name>` path. Omit to wait for an inbox message,\na completion notice or user input."
       },
-      "timeout_ms": {
-        "type": "integer",
-        "format": "uint64",
-        "minimum": 1,
-        "description": "Positive milliseconds. Defaults to 30000. Expiry only releases this wait."
+      "timeout_seconds": {
+        "type": "number",
+        "format": "seconds",
+        "minimum": 0.001,
+        "multipleOf": 0.001,
+        "description": "Positive seconds. Defaults to 30. Expiry only releases this wait.",
+        "default": 30
       }
     }
   },

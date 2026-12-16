@@ -12,8 +12,8 @@ Snapshot; keyed owner reads and terminal checks reject missing or contradictory
 evidence. Ownership is not inferred from an ID prefix or absent fields. The store
 combines Scheduler definitions and Human-request mutation budgets with frozen
 request fingerprints that include the native JSON Schema capability and optional
-prepared response schema. SQLite Session format 1 stores the frozen tool mode
-with every request. An unmarked or unknown database is rejected on open, before
+prepared response schema. SQLite Session format 2 stores the frozen tool mode
+with every request and uses seconds for wait, Hook and scheduled Workflow durations. A database with any other format is rejected on open, before
 any request reconstruction or observation. Open older Sessions with the build
 that created them, or start a new Session. There is no migration. Bounded `WorkflowNodeWaiting` Journal facts and
 reserved Auxiliary Call identities live beside the original node input/output

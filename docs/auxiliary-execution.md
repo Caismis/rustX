@@ -171,7 +171,7 @@ described in [Auxiliary consumers](auxiliary-consumers.md). Synthetic repair and
 fan-out consumers exercise this ownership without a scheduler or another
 lifecycle owner.
 
-The store requires [Session format 1](durable-sessions.md). Stored facts and read layouts evolve without migrations, fallback readers, data deletion or database reconstruction.
+The store requires [Session format 2](durable-sessions.md). Stored facts and read layouts evolve without migrations, fallback readers, data deletion or database reconstruction.
 
 ## Technical retries and observed usage
 

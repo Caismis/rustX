@@ -91,14 +91,15 @@ failure does not undo the operation.
 
 | Tool | Fields | Result |
 | --- | --- | --- |
-| `bash` | `command, description?, timeout?, run_in_background?` | Foreground result or background receipt below |
+| `bash` | `command, description?, timeout_seconds?, run_in_background?` | Foreground result or background receipt below |
 | `job_list` | `{}` | `{jobs: JobSnapshot[]}` for this Agent and supervised descendants |
-| `job_output` | `job_id, wait?, timeout_ms?` | `{job,output,truncated,timed_out,full_output_path?,full_output_error?}` |
+| `job_output` | `job_id, wait?, timeout_seconds?` | `{job,output,truncated,timed_out,full_output_path?,full_output_error?}` |
 | `job_kill` | `job_id, reason?` | `{job,outcome}` where `outcome` is `stopped` or `already_finished` |
 
 Bash runs once. `description` is a nonblank display label of 1 to 160 Unicode
-characters. `timeout` is a positive whole number of **seconds** to wait in the
-foreground, default 120. At that point the same running process becomes a Job.
+characters. `timeout_seconds` sets the foreground wait in seconds, default 120.
+Use a positive number with millisecond precision, such as `0.001`, `0.5` or `30`.
+If the wait expires, the same running process becomes a Job.
 `run_in_background: true` requests immediate handoff and ignores the wait.
 Background Bash has no default deadline.
 
@@ -124,7 +125,7 @@ Pass the decimal string from the Bash receipt or `job_list.jobs[].id` to
 reads the first Job of a fresh Session. The handle is independent of the OS PID.
 
 `job_output` takes a repeatable, finite snapshot. `wait` defaults to false.
-With `wait: true`, the observation waits up to `timeout_ms` (default 30,000).
+With `wait: true`, the observation waits up to `timeout_seconds` (default 30 seconds).
 `timed_out: true` releases the waiter and leaves the Job alone. `job_kill`
 records the optional stop reason and waits for physical settlement. An
 unconfirmed stop returns a control error. See [Job handoff](jobs-and-agents.md).
@@ -172,7 +173,7 @@ RRULEs, pinned versions, and delivery across Sessions.
 | `list_agents` | `{}` | `{running,agents: AgentSnapshot[]}` |
 | `send_message` | `agent_id, message` | `{agent_id,activation_id?,activation_started}` |
 | `interrupt_agent` | `agent_id` | `{agent_id,activation_id?,outcome,background_job_ids?}` |
-| `wait_agent` | `agent_id?, timeout_ms?` | A wakeup with `reason` and the corresponding details below |
+| `wait_agent` | `agent_id?, timeout_seconds?` | A wakeup with `reason` and the corresponding details below |
 
 `agent` names an admitted Profile. `task_name` requests a unique child name
 under the caller. Use lowercase ASCII letters, digits and underscores. An
@@ -193,7 +194,7 @@ can be null. Transferred Jobs remain under their Conversation owner.
 
 With an ID, `wait_agent` captures the current or latest Activation. A later
 Activation cannot change that target. Without an ID it waits for new inbox
-input or completion. Both waits default to 30,000 ms. Positive timeouts affect
+input or completion. Both waits default to 30 seconds. Positive timeouts affect
 only the waiter.
 
 | `reason` | Details |

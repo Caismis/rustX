@@ -6,7 +6,7 @@ async fn policy(count: usize, limit: usize) -> (Fixture, Arc<ManualMonotonicCloc
     let clock = Arc::new(ManualMonotonicClock::new());
     let policy = crate::local_runtime::app_server_policy::AppServerPolicy {
         max_resident_runtimes: Some(limit),
-        idle_grace_ms: 100,
+        idle_grace_seconds: rustx_execution_protocol::Seconds::from_millis(100),
         ..Default::default()
     };
     let fixture = Fixture::with_owner_policy(count, clock.clone(), policy).await;

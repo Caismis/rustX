@@ -66,8 +66,11 @@ fn encode_defaults(node: &mut Value, root: &Value) {
     }
 }
 
+pub(super) const SECONDS_PATTERN: &str = r"^(0|[1-9][0-9]{0,16})(\.[0-9]{0,2}[1-9])?$(?![\s\S])";
+
 pub(super) fn schema(mut schema: Value) -> Value {
     fn transform(node: &mut Value, pattern: &str) {
+        let seconds = node.get("format").is_some_and(|format| format == "seconds");
         let is_exact = exact(node);
         let Some(object) = node.as_object_mut() else {
             if let Some(items) = node.as_array_mut() {
@@ -77,7 +80,7 @@ pub(super) fn schema(mut schema: Value) -> Value {
             }
             return;
         };
-        if is_exact {
+        if is_exact || seconds {
             let nullable = object.get("type").is_some_and(Value::is_array);
             object.insert(
                 "type".into(),
@@ -87,6 +90,12 @@ pub(super) fn schema(mut schema: Value) -> Value {
                     Value::from("string")
                 },
             );
+            let pattern = if seconds {
+                object.remove("multipleOf");
+                SECONDS_PATTERN
+            } else {
+                pattern
+            };
             object.insert("pattern".into(), Value::from(pattern));
             object.remove("format");
             object.remove("minimum");
@@ -146,6 +155,10 @@ fn convert(value: &mut Value, schema: &Value, root: &Value, encode: bool) -> Res
     {
         return Ok(());
     }
+    if schema["format"] == "seconds" {
+        return crate::observation::structural_json::plan::convert_seconds(value, encode)
+            .map_err(str::to_owned);
+    }
     if schema["format"] == "uint64"
         && schema["maximum"]
             .as_f64()
@@ -184,7 +197,13 @@ fn convert(value: &mut Value, schema: &Value, root: &Value, encode: bool) -> Res
     {
         for (name, property) in properties {
             if let Some(field) = object.get_mut(name) {
-                convert(field, property, root, encode)?;
+                convert(field, property, root, encode).map_err(|error| {
+                    if property["format"] == "seconds" {
+                        format!("{name}: {error}")
+                    } else {
+                        error
+                    }
+                })?;
             }
         }
     }
@@ -285,24 +304,15 @@ impl<'de> Deserialize<'de> for StrictValue {
 /// selections and views.
 const REQUEST_PARAMS: [&str; 2] = ["request_params", "requestParams"];
 
-/// Whether every provider-native request-parameter number of one raw request
-/// text means exactly the value the text spells.
-///
-/// `serde_json` hands every decoder only the binary64 value nearest a decimal
-/// literal, so `0.12345678901234567890` is already `0.12345678901234568` when
-/// any `Deserialize` sees it: validating a decoded value can no longer tell
-/// that the client meant another number. This reads the original literals of
-/// already syntactically valid JSON text instead, before any DTO exists. Only
-/// literals inside a property the native request schema declares as
-/// [`REQUEST_PARAMS`] are held to the binary64-exact domain (see
-/// [`crate::model::invocation::exact_json_number`]); free-form JSON elsewhere,
-/// even under a key of the same name, keeps its own semantics.
-pub(super) fn request_params_numbers_are_exact(json: &str) -> bool {
+/// Inspect declared duration and provider parameter literals before binary64
+/// rounding can turn an invalid decimal into a valid value. Opaque JSON keeps
+/// its own numeric conventions.
+pub(super) fn request_numbers_are_exact(json: &str) -> bool {
     let plan = <super::protocol::Request as Envelope>::codec();
-    request_params_numbers_are_exact_in(json, plan.root())
+    request_numbers_are_exact_in(json, plan.root())
 }
 
-fn request_params_numbers_are_exact_in(json: &str, schema: View<'_>) -> bool {
+fn request_numbers_are_exact_in(json: &str, schema: View<'_>) -> bool {
     enum Frame {
         /// The byte span of the current key token, quotes included.
         Object {
@@ -353,7 +363,7 @@ fn request_params_numbers_are_exact_in(json: &str, schema: View<'_>) -> bool {
                             Frame::Array { index } => Some(Segment::Index(index)),
                         })
                         .collect::<Option<Vec<_>>>();
-                    if path.is_some_and(|path| declares_request_params(schema, &path)) {
+                    if path.is_some_and(|path| requires_exact_number(schema, &path)) {
                         return false;
                     }
                 }
@@ -386,14 +396,14 @@ enum Segment {
 }
 
 /// Whether `path` from a value of `schema` passes through a declared
-/// [`REQUEST_PARAMS`] property. Undeclared members (`additionalProperties`)
+/// duration or [`REQUEST_PARAMS`] property. Undeclared members (`additionalProperties`)
 /// and free-form values never do.
-fn declares_request_params(schema: View<'_>, path: &[Segment]) -> bool {
+fn requires_exact_number(schema: View<'_>, path: &[Segment]) -> bool {
     for kind in 0..3 {
         let mut index = 0;
         while let Some(branch) = schema.branch(kind, index) {
             index += 1;
-            if declares_request_params(branch, path) {
+            if requires_exact_number(branch, path) {
                 return true;
             }
         }
@@ -403,15 +413,20 @@ fn declares_request_params(schema: View<'_>, path: &[Segment]) -> bool {
     };
     match first {
         Segment::Key(key) => match schema.property_named(key) {
-            Some(_) if REQUEST_PARAMS.contains(&key.as_str()) => true,
-            Some(property) => declares_request_params(property, rest),
+            Some(_)
+                if REQUEST_PARAMS.contains(&key.as_str())
+                    || (rest.is_empty() && key.ends_with("_seconds")) =>
+            {
+                true
+            }
+            Some(property) => requires_exact_number(property, rest),
             None => schema
                 .additional()
-                .is_some_and(|schema| declares_request_params(schema, rest)),
+                .is_some_and(|schema| requires_exact_number(schema, rest)),
         },
         Segment::Index(index) => schema
             .array_item(*index)
-            .is_some_and(|schema| declares_request_params(schema, rest)),
+            .is_some_and(|schema| requires_exact_number(schema, rest)),
     }
 }
 
@@ -474,8 +489,7 @@ pub(super) fn interaction_response_from_value(
 ) -> Result<crate::runtime::interaction::InteractionResponse, String> {
     codec::<crate::runtime::interaction::InteractionResponse>()
         .root()
-        .convert_wire(&mut value, false)
-        .map_err(str::to_owned)?;
+        .convert_wire(&mut value, false)?;
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
@@ -488,9 +502,7 @@ pub(crate) fn workflow_document_to_bytes(
     let mut value = serde_json::to_value(document).map_err(|error| error.to_string())?;
     let plan = codec::<crate::workflow_file::WorkflowFileDocument>();
     let schema = plan.root();
-    schema
-        .convert_wire(&mut value, true)
-        .map_err(str::to_owned)?;
+    schema.convert_wire(&mut value, true)?;
     let mut output = rustx_bounded_file::LimitedWriter::new(
         Vec::new(),
         super::workflow_documents::MAX_TRANSFER_BYTES,
@@ -505,13 +517,16 @@ pub(crate) fn workflow_document_from_json(
     let StrictValue(mut value) = serde_json::from_str(json).map_err(|error| error.to_string())?;
     let plan = codec::<crate::workflow_file::WorkflowFileDocument>();
     let schema = plan.root();
-    if !request_params_numbers_are_exact_in(json, schema) {
-        return Err("Workflow request parameter number is not binary64-exact".into());
+    if !request_numbers_are_exact_in(json, schema) {
+        return Err("Workflow duration or request parameter number is not binary64-exact".into());
     }
-    schema
-        .convert_wire(&mut value, false)
-        .map_err(str::to_owned)?;
-    serde_json::from_value(value).map_err(|error| error.to_string())
+    schema.convert_wire(&mut value, false)?;
+    let document: crate::workflow_file::WorkflowFileDocument =
+        serde_json::from_value(value).map_err(|error| error.to_string())?;
+    document
+        .check_json_seconds(json)
+        .map_err(|error| error.to_string())?;
+    Ok(document)
 }
 
 /// Reports use the same schema-directed numeric codec, outside control frames.
@@ -523,9 +538,7 @@ pub(crate) fn write_workflow_check_report(
     let plan = codec::<crate::local_runtime::workflow_authoring::WorkflowCheckReport>();
     let schema = plan.root();
     let mut value = serde_json::to_value(report).map_err(|error| error.to_string())?;
-    schema
-        .convert_wire(&mut value, true)
-        .map_err(str::to_owned)?;
+    schema.convert_wire(&mut value, true)?;
     serde_json::to_writer(writer, &value).map_err(|error| error.to_string())
 }
 
@@ -836,7 +849,7 @@ mod tests {
             "the complete nested public surface was audited"
         );
         let types = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("protocol/app-server/v95.ts"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("protocol/app-server/v96.ts"),
         )
         .unwrap();
         for domain in [
@@ -863,6 +876,17 @@ mod tests {
     }
 
     #[test]
+    fn command_timeout_precision_is_checked_before_json_rounding() {
+        let request = |value: &str| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"command/exec","params":{{"timeout_seconds":{value}}}}}"#
+            )
+        };
+        assert!(request_numbers_are_exact(&request("1.001")));
+        assert!(!request_numbers_are_exact(&request("1.00000000000000001")));
+    }
+
+    #[test]
     fn request_param_literals_are_judged_on_the_raw_text() {
         for literal in [
             "0.12345678901234567890",
@@ -879,10 +903,7 @@ mod tests {
                 format!(r#"{{"温度 🔥":{literal}}}"#),
                 format!(r#"{{"s":"x\"9\\","n":null,"k":[true,false],"z":{literal}}}"#),
             ] {
-                assert!(
-                    !request_params_numbers_are_exact(&set_model(&params)),
-                    "{params}"
-                );
+                assert!(!request_numbers_are_exact(&set_model(&params)), "{params}");
             }
             // Strings never hold numbers, however they look or are escaped.
             for params in [
@@ -890,26 +911,23 @@ mod tests {
                 format!(r#"{{"{literal}":1}}"#),
                 format!(r#"{{"q":"\"{literal}\\\"","r":"\u0022{literal}"}}"#),
             ] {
-                assert!(
-                    request_params_numbers_are_exact(&set_model(&params)),
-                    "{params}"
-                );
+                assert!(request_numbers_are_exact(&set_model(&params)), "{params}");
             }
             // A key spelled with escapes is the same declared property.
             let escaped = set_model(&format!(r#"{{"t":{literal}}}"#))
                 .replace("requestParams", r"request\u0050arams");
-            assert!(!request_params_numbers_are_exact(&escaped));
+            assert!(!request_numbers_are_exact(&escaped));
             // The same key elsewhere is not provider-native: the numeric
             // domain of other fields is the typed decoder's to judge.
             let target = set_model("{}").replace(
                 r#""attachment_id":"a""#,
                 &format!(r#""attachment_id":"a","requestParams":{{"t":{literal}}}"#),
             );
-            assert!(request_params_numbers_are_exact(&target));
+            assert!(request_numbers_are_exact(&target));
             let list = format!(
                 r#"{{"jsonrpc":"2.0","id":1,"method":"session/list","params":{{"offset":{literal},"limit":1}}}}"#
             );
-            assert!(request_params_numbers_are_exact(&list));
+            assert!(request_numbers_are_exact(&list));
         }
         for literal in [
             "0.1",
@@ -928,10 +946,7 @@ mod tests {
         ] {
             let params =
                 format!(r#"{{"t":{literal},"nested":{{"list":[{literal},{{"x":{literal}}}]}}}}"#);
-            assert!(
-                request_params_numbers_are_exact(&set_model(&params)),
-                "{literal}"
-            );
+            assert!(request_numbers_are_exact(&set_model(&params)), "{literal}");
         }
     }
 

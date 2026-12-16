@@ -560,7 +560,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             target: target.clone(),
             job_id: job.id,
             wait: true,
-            timeout_ms: Some(EXACT),
+            timeout_seconds: Some(rustx_execution_protocol::Seconds::from_millis(u64::MAX)),
         },
         Method::JobKill {
             target: target.clone(),
@@ -1769,7 +1769,7 @@ fn environment_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
         stream_stdin: true,
         stream_stdout_stderr: true,
         output_bytes_cap: Some(65536),
-        timeout_ms: Some(60000),
+        timeout_seconds: Some(rustx_execution_protocol::Seconds::from_secs(60)),
         size: None,
     };
     let methods = vec![
@@ -2163,9 +2163,9 @@ mod tests {
             })
             .collect();
         generations.sort();
-        assert_eq!(generations, ["v95.schema.json", "v95.ts"]);
+        assert_eq!(generations, ["v96.schema.json", "v96.ts"]);
         assert_eq!(
-            std::fs::read_to_string(root.join("v95.schema.json")).unwrap(),
+            std::fs::read_to_string(root.join("v96.schema.json")).unwrap(),
             format!(
                 "{}\n",
                 serde_json::to_string_pretty(&protocol_schema()).unwrap()

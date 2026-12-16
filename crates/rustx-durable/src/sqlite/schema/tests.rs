@@ -456,3 +456,28 @@ fn rejected_identity_does_not_checkpoint_on_close() {
         assert_eq!(std::fs::read(&wal).unwrap(), wal_before);
     }
 }
+
+#[test]
+fn reopen_rejects_millisecond_session_format_before_recovery() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.sqlite");
+    let id = ConversationId::generate();
+    drop(SqliteConversationStore::open(id.clone(), &path).unwrap());
+    Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", 1)
+        .unwrap();
+    for open in [
+        SqliteConversationStore::open_existing,
+        SqliteConversationStore::open,
+        SqliteConversationStore::open_for_archive,
+    ] {
+        assert!(
+            open(id.clone(), &path)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("Unsupported Session store format 1")
+        );
+    }
+}

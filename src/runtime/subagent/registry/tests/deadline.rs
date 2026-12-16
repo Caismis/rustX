@@ -816,7 +816,7 @@ async fn deadline_terminal_publication_is_final_and_timer_is_cleaned_up() {
     let event_count = journal.len();
     plane
         .monotonic_clock
-        .advance(super::super::super::catalog::MAX_SUBAGENT_EXECUTION_DEADLINE_MS);
+        .advance(super::super::super::catalog::MAX_SUBAGENT_EXECUTION_DEADLINE.as_millis());
     assert_eq!(
         plane
             .registry
@@ -849,8 +849,10 @@ async fn prepared_deadline_remains_frozen_after_source_spec_changes() {
             .as_millis(),
         100
     );
-    source_spec.authority.resolved.execution_deadline =
-        Some(SubagentExecutionDeadline::from_millis(1_000).expect("valid replacement deadline"));
+    source_spec.authority.resolved.execution_deadline = Some(
+        SubagentExecutionDeadline::try_from(rustx_execution_protocol::Seconds::from_millis(1_000))
+            .expect("valid replacement deadline"),
+    );
     let accepted = match plane
         .registry
         .commit(prepared, &CancellationSignal::new())

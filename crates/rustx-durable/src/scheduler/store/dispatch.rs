@@ -95,6 +95,7 @@ impl SchedulerStore {
                 definition.advance(now)?;
                 definition.save(&tx)?;
                 tx.commit()?;
+                self.catalog_changed.send_modify(|()| {});
                 return Ok(None);
             }
         };
@@ -115,16 +116,31 @@ impl SchedulerStore {
             context: definition.context.clone(),
             payload: definition.payload.clone(),
         };
+        let stored = serde_json::to_string(&claim)?;
+        let claim = match claim.resolve(&tx) {
+            Err(error @ SchedulerStoreError::UnsupportedWorkflow) => {
+                definition.active = false;
+                definition.last_error = Some(ScheduleFailure {
+                    code: "unsupported_workflow".into(),
+                    message: error.to_string(),
+                });
+                definition.advance(now)?;
+                definition.save(&tx)?;
+                tx.commit()?;
+                self.catalog_changed.send_modify(|()| {});
+                return Ok(None);
+            }
+            result => result?,
+        };
         tx.execute(
             "INSERT INTO dispatches(occurrence,schedule,target,claim) VALUES(?1,?2,?3,?4)",
             params![
                 claim.trigger.correlation(),
                 definition.id.0,
                 claim.target_session_id.as_str(),
-                serde_json::to_string(&claim)?
+                stored
             ],
         )?;
-        let claim = claim.resolve(&tx)?;
         definition.last_claimed = Some(occurrence_utc);
         definition.next = next;
         definition.active = next.is_some();
@@ -148,15 +164,44 @@ impl SchedulerStore {
         let rows = statement.query_map(params![after, limit], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })?;
-        rows.map(|row| {
+        let mut page = Vec::new();
+        let mut obsolete = Vec::new();
+        for row in rows {
             let (claim, receipt) = row?;
-            Ok((
-                serde_json::from_str::<ScheduleClaim<StoredPayload>>(&claim)?
-                    .resolve(&connection)?,
-                receipt.as_deref().map(serde_json::from_str).transpose()?,
-            ))
-        })
-        .collect()
+            let stored = serde_json::from_str::<ScheduleClaim<StoredPayload>>(&claim)?;
+            match stored.resolve(&connection) {
+                Err(SchedulerStoreError::UnsupportedWorkflow) => obsolete.push(claim),
+                result => page.push((
+                    result?,
+                    receipt.as_deref().map(serde_json::from_str).transpose()?,
+                )),
+            }
+        }
+        drop(statement);
+        drop(connection);
+        for claim in obsolete {
+            let stored = serde_json::from_str::<ScheduleClaim<StoredPayload>>(&claim)?;
+            let changed = self.record_dispatch_if(
+                &stored,
+                Err(DispatchFailure::Permanent(
+                    SchedulerStoreError::UnsupportedWorkflow.to_string(),
+                )),
+                Utc::now(),
+                |current| {
+                    matches!(
+                        (&stored.payload, current),
+                        (
+                            StoredPayload::Workflow { pinned: old, .. },
+                            StoredPayload::Workflow { pinned: active, .. }
+                        ) if old == active
+                    )
+                },
+            )?;
+            if changed {
+                self.catalog_changed.send_modify(|()| {});
+            }
+        }
+        Ok(page)
     }
 
     pub fn acknowledge(&self, receipt: &AdmissionReceipt, now: DateTime<Utc>) -> Result<()> {
@@ -251,6 +296,16 @@ impl SchedulerStore {
         result: std::result::Result<DeliveryState, DispatchFailure>,
         now: DateTime<Utc>,
     ) -> Result<bool> {
+        self.record_dispatch_if(claim, result, now, |_| true)
+    }
+
+    fn record_dispatch_if<P>(
+        &self,
+        claim: &ScheduleClaim<P>,
+        result: std::result::Result<DeliveryState, DispatchFailure>,
+        now: DateTime<Utc>,
+        applies: impl FnOnce(&StoredPayload) -> bool,
+    ) -> Result<bool> {
         let mut connection = self.lock()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let occurrence = claim.trigger.correlation();
@@ -266,6 +321,7 @@ impl SchedulerStore {
         let mut changed = false;
         if let Some(acknowledged) = acknowledged
             && let Some(mut definition) = read(&tx, &claim.trigger.schedule_id)?
+            && applies(&definition.payload)
             && definition.target == claim.target
             && definition.context == claim.context
             && definition.last_claimed == Some(claim.trigger.occurrence_utc)

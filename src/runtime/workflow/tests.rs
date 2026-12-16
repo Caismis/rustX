@@ -176,7 +176,7 @@ fn base_definition(
 ) -> WorkflowDefinition {
     WorkflowDefinition {
         description: "Test workflow".to_owned(),
-        timeout_ms: 600_000,
+        timeout_seconds: rustx_types::Seconds::from_millis(600_000),
         permissions: None,
         block: WorkflowBlock {
             input: schema(json!({"task": {"type": "string"}}), &["task"]),
@@ -518,7 +518,7 @@ fn parallel_test_program(keys: &[&str]) -> Arc<WorkflowProgram> {
     Arc::new(
         compile_test(WorkflowDefinition {
             description: "Sibling fanout".into(),
-            timeout_ms: 600_000,
+            timeout_seconds: rustx_types::Seconds::from_millis(600_000),
             permissions: None,
             block: WorkflowBlock {
                 input: schema(json!({"task":{"type":"string"}}), &["task"]),
@@ -574,7 +574,7 @@ fn return_only_program() -> Arc<WorkflowProgram> {
         WorkflowProgram::compile(
             WorkflowId::parse("event_journal_workflow").expect("event workflow id"),
             WorkflowDefinition {
-                timeout_ms: 600_000,
+                timeout_seconds: rustx_types::Seconds::from_millis(600_000),
                 permissions: None,
                 description: "Event journal test workflow".to_owned(),
                 block: WorkflowBlock {
@@ -1091,8 +1091,9 @@ async fn workflow_run_and_future_invocation_keep_separate_program_snapshots() {
         b"[agent.model]\nmodel = \"local/model\"\n",
     )
     .unwrap();
-    future.model_timeout_policy.response_start_timeout_ms = 41_000;
-    future.tool_deadline_policy.hard_deadline_ms = 42_000;
+    future.model_timeout_policy.response_start_timeout_seconds =
+        rustx_types::Seconds::from_millis(41_000);
+    future.tool_deadline_policy.hard_deadline_seconds = rustx_types::Seconds::from_millis(42_000);
     // Capture precedes publication; the Workflow's child is not prepared
     // until after this native registry publication has completed.
     plane.registry.publish_configuration(&future);
@@ -1564,7 +1565,7 @@ fn compiles_an_agent_branch_return_dag() {
         &["passed", "summary"],
     );
     let definition = WorkflowDefinition {
-        timeout_ms: 600_000,
+        timeout_seconds: rustx_types::Seconds::from_millis(600_000),
         permissions: None,
         description: "Review".to_owned(),
         block: WorkflowBlock {
@@ -1624,7 +1625,7 @@ fn workflow_output_is_not_a_valid_workflow_identity() {
 #[test]
 fn rejects_branch_without_boolean_condition_or_complete_ports() {
     let definition = WorkflowDefinition {
-        timeout_ms: 600_000,
+        timeout_seconds: rustx_types::Seconds::from_millis(600_000),
         permissions: None,
         description: "Branch".to_owned(),
         block: WorkflowBlock {
@@ -1770,7 +1771,7 @@ fn rejects_branch_without_complete_ports() {
         }],
     };
     let missing_ports = WorkflowDefinition {
-        timeout_ms: 600_000,
+        timeout_seconds: rustx_types::Seconds::from_millis(600_000),
         permissions: None,
         description: "Branch".to_owned(),
         block: WorkflowBlock {
@@ -1920,7 +1921,7 @@ fn rejects_path_dependent_values_and_return_schema_mismatches() {
 fn rejects_nested_schema_mismatches_and_optional_nested_references() {
     let optional_input = WorkflowDefinition {
         description: "Optional nested input".to_owned(),
-        timeout_ms: 600_000,
+        timeout_seconds: rustx_types::Seconds::from_millis(600_000),
         permissions: None,
         block: WorkflowBlock {
             input: schema(

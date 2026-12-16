@@ -15,7 +15,7 @@ publishes that exact business decision to the interaction provider; the result
 contains `accepted` and `feedback`. The template returns both without treating
 acceptance as Tool execution approval or a Question answer.
 
-The entire invocation, including human wait, has a configured 120000 ms timeout.
+The entire invocation, including human wait, has a configured 120-second timeout.
 Use an attached client with native Review support for execution. Offline inspection
 neither creates a waiter nor verifies future interaction availability. Native
 Workflow and Review value/subject bounds apply to the plan. No Git repository is

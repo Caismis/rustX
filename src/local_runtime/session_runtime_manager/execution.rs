@@ -5004,7 +5004,7 @@ mod tests {
             LocalRuntimeDependencies::default(),
             super::super::RuntimeResidencyPolicy {
                 max_resident_runtimes: Some(8),
-                idle_grace_ms: 300_000,
+                idle_grace: std::time::Duration::from_secs(300),
             },
         )
         .unwrap();
@@ -6539,14 +6539,14 @@ mod tests {
             let slot = create(&registry, &session, &workspace);
             let (endpoint, client) = scripted_context(&session, &workspace, read_capabilities(), control_peer_loop);
             assert!(slot.publish(&endpoint));
-            let rule = "phase='pre_tool_use'\ndeadline_ms=1000\n[handler]\ntype='command'\nargv=['true']\n";
+            let rule = "phase='pre_tool_use'\ndeadline_seconds=1\n[handler]\ntype='command'\nargv=['true']\n";
             std::fs::create_dir_all(user.join("hooks")).unwrap();
             std::fs::write(user.join("hooks/gate.toml"), rule).unwrap();
             let files = Arc::new(std::sync::Mutex::new(BTreeMap::from([("gate.toml".into(), rule.into())])));
             let peer = spawn_hook_catalog_peer(client, Arc::clone(&files));
             let target = SourceTarget::Workspace { directory: workspace };
             let (before, _) = manager.hook_catalog(&target, Some(&endpoint)).unwrap();
-            files.lock().unwrap().insert("gate.toml".into(), rule.replace("1000", "2000"));
+            files.lock().unwrap().insert("gate.toml".into(), rule.replace("deadline_seconds=1", "deadline_seconds=2"));
             let (after, _) = manager.hook_catalog(&target, Some(&endpoint)).unwrap();
             let (server, _) = manager.hook_catalog(&SourceTarget::User, None).unwrap();
             assert_eq!((before.len(), after.len(), server.len()), (1, 1, 1));
@@ -6572,7 +6572,7 @@ mod tests {
             ]));
         let manager = unselected_mcp_config_manager(dir.path());
         let command =
-            "phase='pre_tool_use'\ndeadline_ms=1000\n[handler]\ntype='command'\nargv=['true']\n";
+            "phase='pre_tool_use'\ndeadline_seconds=1\n[handler]\ntype='command'\nargv=['true']\n";
         // The Server mount deliberately disagrees with the selected Client.
         std::fs::create_dir_all(workspace.join(".agents/hooks")).unwrap();
         std::fs::write(
@@ -6602,7 +6602,10 @@ mod tests {
                 let mut files = files.lock().unwrap();
                 match mutation {
                     "edit" => {
-                        files.insert("gate.toml".into(), command.replace("1000", "1001"));
+                        files.insert(
+                            "gate.toml".into(),
+                            command.replace("deadline_seconds=1", "deadline_seconds=1.001"),
+                        );
                     }
                     "add" => {
                         files.insert("new.toml".into(), command.into());

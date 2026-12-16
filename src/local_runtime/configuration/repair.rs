@@ -199,6 +199,7 @@ pub(crate) struct RepairPlan {
 pub(crate) enum Uneditable {
     NotUtf8,
     RemovedContext,
+    ObsoleteDuration(&'static str),
     ObsoleteTools,
     Syntax {
         line: Option<usize>,
@@ -214,6 +215,7 @@ impl Uneditable {
             Self::NotUtf8 => {
                 "rustx.toml is not valid UTF-8; it cannot be repaired automatically".into()
             }
+            Self::ObsoleteDuration(path) => format!("{path} is obsolete; express this duration in seconds with the current field name"),
             Self::ObsoleteTools => super::super::authoring::OBSOLETE_TOOLS_DIAGNOSTIC.into(),
             Self::RemovedContext => super::super::authoring::REMOVED_CONTEXT_DIAGNOSTIC.into(),
             Self::Syntax { line, column } => format!(
@@ -277,6 +279,9 @@ pub(crate) fn plan(bytes: &[u8]) -> Result<RepairPlan, Uneditable> {
     })?;
     if super::super::authoring::has_removed_context(&document) {
         return Err(Uneditable::RemovedContext);
+    }
+    if let Some(path) = crate::toml_authoring::obsolete_duration_field(document.as_item()) {
+        return Err(Uneditable::ObsoleteDuration(path));
     }
     if super::super::authoring::has_obsolete_tools(&document) {
         return Err(Uneditable::ObsoleteTools);

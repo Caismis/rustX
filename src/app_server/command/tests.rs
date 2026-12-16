@@ -128,7 +128,7 @@ fn parameters() -> ExecParams {
         stream_stdin: false,
         stream_stdout_stderr: false,
         output_bytes_cap: None,
-        timeout_ms: None,
+        timeout_seconds: None,
         size: None,
     }
 }
@@ -136,6 +136,30 @@ fn parameters() -> ExecParams {
 #[test]
 fn validate_accepts_the_bounded_shape() {
     assert!(validate(&parameters()).is_ok());
+}
+
+#[test]
+fn command_timeout_round_trips_fractional_seconds_and_rejects_retired_input() {
+    for (value, millis) in [(0.001, 1), (0.5, 500), (1.001, 1001), (3600.0, 3_600_000)] {
+        let mut json = serde_json::to_value(parameters()).unwrap();
+        json["timeout_seconds"] = serde_json::json!(value);
+        let parsed: ExecParams = serde_json::from_value(json).unwrap();
+        assert!(validate(&parsed).is_ok());
+        assert_eq!(parsed.timeout_seconds.unwrap().as_millis(), millis);
+        assert_eq!(
+            serde_json::to_value(parsed).unwrap()["timeout_seconds"].as_f64(),
+            Some(value)
+        );
+    }
+    for (key, value) in [
+        ("timeoutMs", 1000.0),
+        ("timeout_seconds", 0.0001),
+        ("timeout_seconds", -1.0),
+    ] {
+        let mut json = serde_json::to_value(parameters()).unwrap();
+        json[key] = serde_json::json!(value);
+        assert!(serde_json::from_value::<ExecParams>(json).is_err());
+    }
 }
 
 #[test]
@@ -150,10 +174,10 @@ fn validate_rejects_malformed_parameters() {
     params.command[1] = "a\0b".into();
     assert!(validate(&params).is_err());
     let mut params = parameters();
-    params.timeout_ms = Some(0);
+    params.timeout_seconds = Some(Seconds::from_secs(0));
     assert!(validate(&params).is_err());
     let mut params = parameters();
-    params.timeout_ms = Some(3_600_001);
+    params.timeout_seconds = Some(Seconds::from_millis(3_600_001));
     assert!(validate(&params).is_err());
     let mut params = parameters();
     params.output_bytes_cap = Some(0);

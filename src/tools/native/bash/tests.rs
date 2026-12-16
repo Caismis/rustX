@@ -426,7 +426,7 @@ fn invocation_with_timeout(command: &str, timeout_seconds: u64) -> ToolInvocatio
         tool_id: ToolId::new("tool-bash"),
         tool_name: NAME.to_owned(),
         mode: ToolInvocationMode::Foreground,
-        arguments: serde_json::json!({"command": command, "timeout": timeout_seconds}),
+        arguments: serde_json::json!({"command": command, "timeout_seconds": timeout_seconds}),
     }
 }
 

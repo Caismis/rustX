@@ -456,12 +456,13 @@
       ],
       "description": "Skill descriptions advertised in the prompt: \"all\", exact names, or []."
     },
-    "timeout_ms": {
-      "description": "The optional maximum wall-clock duration of the complete child\nlifecycle, in milliseconds. The model cannot override or extend it.",
-      "format": "uint64",
+    "timeout_seconds": {
+      "description": "The optional maximum wall-clock duration of the complete child\nlifecycle, in seconds. The model cannot override or extend it.",
+      "format": "seconds",
       "minimum": 0,
+      "multipleOf": 0.001,
       "type": [
-        "integer"
+        "number"
       ]
     },
     "tools": {

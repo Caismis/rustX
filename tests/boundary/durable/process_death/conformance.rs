@@ -3261,7 +3261,7 @@ fn hook_gate_crash_preserves_known_evidence_without_replaying_dispatch() {
 [[hooks]]
 id = "veto"
 phase = "pre_tool_use"
-deadline_ms = 10000
+deadline_seconds = 10
 [hooks.handler]
 type = "command"
 argv = ["/bin/sh", "-c", """cat >/dev/null && echo ran >> hook-starts && printf '%s' '{"version":1,"result":{"decision":"deny","reason":"test veto"}}'"""]
@@ -3331,15 +3331,15 @@ fn hook_prompt_recovery_preserves_the_input_id_outside_the_inbox() {
             .unwrap();
         writeln!(
             document,
-            "\n[phase_budget_ms]\nuser_prompt_submit = {}",
-            if expired { 500 } else { 30000 }
+            "\n[phase_budget_seconds]\nuser_prompt_submit = {}",
+            if expired { 0.5 } else { 30.0 }
         )
         .unwrap();
         document.write_all(br#"
 [[hooks]]
 id = "check-input"
 phase = "user_prompt_submit"
-deadline_ms = 10000
+deadline_seconds = 10
 [hooks.handler]
 type = "command"
 argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> prompt-starts && printf '%s' '{"version":1,"result":{"decision":"deny","reason":"not accepted"}}'"""]
@@ -3407,7 +3407,7 @@ fn configure_stop_continuation(lab: &Lab) {
 [[hooks]]
 id = "extra-step"
 phase = "stop"
-deadline_ms = 10000
+deadline_seconds = 10
 [hooks.handler]
 type = "command"
 argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> stop-starts && printf '%s' '{"version":1,"result":{"decision":"continue_once","reason":"verify"}}'"""]
@@ -3525,14 +3525,14 @@ fn hook_stop_first_failure_skips_the_continuation_rule_live_and_after_owner_deat
 [[hooks]]
 id = "fails"
 phase = "stop"
-deadline_ms = 10000
+deadline_seconds = 10
 [hooks.handler]
 type = "command"
 argv = ["/bin/sh","-c","cat >/dev/null && exit 1"]
 [[hooks]]
 id = "extra-step"
 phase = "stop"
-deadline_ms = 10000
+deadline_seconds = 10
 [hooks.handler]
 type = "command"
 argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> forbidden-stop && printf '%s' '{"version":1,"result":{"decision":"continue_once","reason":"verify"}}'"""]
@@ -3601,14 +3601,14 @@ fn mixed_hook_batch_crash_keeps_one_result_per_sibling_and_truthful_gate_receipt
 id = "veto-read"
 phase = "pre_tool_use"
 tool_id = "builtin:read"
-deadline_ms = 30000
+deadline_seconds = 30
 [hooks.handler]
 type = "command"
 argv = ["/bin/sh","-c","""cat >/dev/null; while ! test -f hook-sibling-start; do sleep 0.02; done; printf '%s' '{"version":1,"result":{"decision":"deny","reason":"denied A"}}'"""]
 [[hooks]]
 id = "observer"
 phase = "post_tool_use"
-deadline_ms = 10000
+deadline_seconds = 10
 [hooks.handler]
 type = "command"
 argv = ["/bin/sh","-c","""cat >> post-starts; printf '%s' '{"version":1,"result":{"decision":"observe"}}'"""]

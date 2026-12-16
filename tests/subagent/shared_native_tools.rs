@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const SHARED_MOUNT_WORKFLOW: &str = r"description: Read the bound Workspace through the Workflow tool plane.
-timeout_ms: 10000
+timeout_seconds: 10
 block:
   input: {type: object, properties: {}, additionalProperties: false}
   nodes:

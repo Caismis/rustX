@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
 import { useEffect, useId, useRef, useState } from 'react';
 import clsx from 'clsx';
-import type { NamedAgentProfileDocument, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v95';
+import type { NamedAgentProfileDocument, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v96';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
@@ -14,6 +14,7 @@ import { IconPicker } from '../../../presentation/primitives/IconPicker';
 import { SettingsBackButton, SettingsPageShell } from '../../../presentation/settings/SettingsPageShell';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
 import { DefinitionNotice, PageTransactionFooter, UnitOutcomeNotice, UnitReset, usePageTransaction, useUnitEditing } from '../../settings/forms/bridge';
+import { SecondsField } from '../../settings/forms/controls';
 import { useNavigationGuard } from '../../settings/forms/guard';
 import { Choice, ConfirmAction } from '../../settings/primitives/aria';
 import { AgentModelOptions, ModelProfileChoice, type ModelProfiles } from '../../settings/models/ModelsPage';
@@ -316,10 +317,10 @@ export function AgentEditor({
                   <h2 id={`${sections}-advanced`} className={subagentsCss.sectionTitle}>{tx('settings:agent-page.advanced-options')}</h2>
                   <p className={subagentsCss.panelHint}>{tx('resources:subagents.advanced-help')}</p>
                   {model && <AgentModelOptions value={model} change={next => update({ model: next })} models={models} profiles={profiles} />}
-                  <label className={`${subagentsCss.fieldLabel} max-w-[220px]`}>
-                    {tx('settings:extension-detail.child-timeout-ms')}
-                    <Input type="number" min="1" value={value.timeout_ms ?? ''} onChange={event => update({ timeout_ms: event.target.value || null })} />
-                  </label>
+                  <div className="max-w-[220px]">
+                    <SecondsField profile label={tx('settings:extension-detail.child-timeout-seconds')} value={value.timeout_seconds}
+                      change={seconds => update({ timeout_seconds: seconds || null })} />
+                  </div>
                   <fieldset className={subagentsCss.featureGroup}>
                     <legend className={subagentsCss.featureLegend}>{tx('settings:tools-page.context')}</legend>
                     <ContextFields value={value.context ?? {}} change={context => update({ context })} />

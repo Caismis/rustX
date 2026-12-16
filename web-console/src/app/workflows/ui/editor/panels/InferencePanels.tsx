@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import { lazy, Suspense, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useContext, useState, type ReactNode } from 'react';
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from '@/components/ui/menu';
 import { IconChevronDownOutline14, IconEditOutline16, IconQuestionOutline14 } from '../../../../../presentation/primitives/icons';
 import { schemaObject, schemaTarget } from '../../../document/schema';
@@ -16,10 +16,10 @@ import { KindIcon } from '../../icons';
 import { useTranslation } from '../../../../../locale/react';
 import { encodeField, fieldValue, fieldText, within, type ArrayEdit, type FieldAddress } from '../../../document/fields';
 import { ModelSelection } from '../forms/ModelSelection';
-import { ConflictActions, DraftTextField, JsonField, useFieldError } from '../forms/fields';
+import { ConflictActions, DraftTextField, JsonField, WorkflowSecondsField, useFieldError } from '../forms/fields';
 import { AgentSettings } from './AgentSettings';
 import { useNode, type PanelProps } from './shared';
-import { useFieldDraft } from '../forms/drafts';
+import { DraftOwner, useFieldDraft } from '../forms/drafts';
 import { editorCss } from '../editorCss';
 import { Input as TextInput } from '@/presentation/primitives/Input';
 
@@ -102,7 +102,7 @@ function ModelFailure(props: PanelProps) {
     });
   };
   return <>
-    <RetrySettings retry={retry} setRetry={setRetry} />
+    <RetrySettings interval={at('retry', 'interval_seconds')} retry={retry} setRetry={setRetry} />
     <ErrorStrategy strategy={strategy.type} choose={choose}>
       {strategy.type === 'default_value' && <div className={editorCss.failureDefaults}>
         <DraftTextField label={/* i18n-raw: native output field name */ 'text'} value={strategy.text} address={at('on_error', 'text')} multiline />
@@ -113,14 +113,18 @@ function ModelFailure(props: PanelProps) {
 }
 
 /** As Dify's retry on failure: a switch, then how often and how far apart. */
-export function RetrySettings({ retry, setRetry }: { retry?: Retry | null; setRetry: (retry?: Retry) => void }) {
+export function RetrySettings({ retry, setRetry, interval }: { interval: FieldAddress; retry?: Retry | null; setRetry: (retry?: Retry) => void }) {
+  const owner = useContext(DraftOwner);
   const tx = useTranslation();
   return <section className={editorCss.group} aria-label={tx('workflows:failure.retry')}>
     <h3 className={editorCss.groupHeading}><span className={editorCss.headingText}>{tx('workflows:failure.retry')}</span>
-      <Switch checked={!!retry} label={tx('workflows:failure.retry')} onChange={on => setRetry(on ? { max_retries: 3, interval_ms: 1000 } : undefined)} /></h3>
+      <Switch checked={!!retry} label={tx('workflows:failure.retry')} onChange={on => {
+        if (!on) owner?.editor.send({ type: 'DISCARD_DRAFT', field: encodeField(interval) });
+        setRetry(on ? { max_retries: 3, interval_seconds: 1 } : undefined);
+      }} /></h3>
     {retry && <div className={editorCss.retryFields}>
       <SliderField label={tx('workflows:failure.max-retries')} unit={tx('workflows:failure.times')} min={1} max={10} step={1} value={retry.max_retries} onChange={max_retries => setRetry({ ...retry, max_retries })} />
-      <SliderField label={tx('workflows:failure.interval')} unit={tx('workflows:failure.ms')} min={100} max={60000} step={1} value={retry.interval_ms} onChange={interval_ms => setRetry({ ...retry, interval_ms })} />
+      <WorkflowSecondsField retry label={tx('workflows:failure.interval')} value={retry.interval_seconds} address={interval} />
     </div>}
   </section>;
 }

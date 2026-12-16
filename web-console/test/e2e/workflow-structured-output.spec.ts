@@ -217,7 +217,7 @@ test('cross-workflow paste rejects incomplete groups and preserves local and inh
     const { editor: _presentation, ...saved } = parse(readFileSync(file, 'utf8'));
     // Native files materialize the default as an integer; the editor DTO
     // represents this optional u64 field as a decimal string.
-    expect(saved).toEqual({ ...example.pasted, timeout_ms: 600000 });
+    expect(saved).toEqual({ ...example.pasted, timeout_seconds: 600 });
     await page.screenshot({ path: '/tmp/rustx-scoped-workflow-paste.png' });
     await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
     expect((await fixture.control('requests')).requests).toHaveLength(0);

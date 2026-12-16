@@ -54,7 +54,7 @@ fn minimal(
 ) -> Result<WorkflowFileDocument, SettingsError> {
     let empty =
         serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false});
-    // Omitting `timeout_ms` takes the native default exactly as a file would.
+    // Omitting `timeout_seconds` takes the native default exactly as a file would.
     let mut document: WorkflowFileDocument = serde_json::from_value(serde_json::json!({
         "description": description,
         "block": {

@@ -164,7 +164,7 @@ async function dirtyWorkflow() {
   f.workflows.send({ type: 'OPEN', id: source.id, port });
   const editor = f.workflows.getSnapshot().context.editor!;
   await waitFor(editor, snapshot => snapshot.matches('ready'));
-  editor.send({ type: 'EDIT', apply: document => setWorkflow(document, { description: 'unsaved', timeout_ms: document.timeout_ms }) });
+  editor.send({ type: 'EDIT', apply: document => setWorkflow(document, { description: 'unsaved', timeout_seconds: document.timeout_seconds }) });
   return { ...f, editor };
 }
 const exits: ShellNavigationEvent[] = [

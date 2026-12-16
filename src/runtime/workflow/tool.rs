@@ -253,7 +253,7 @@ pub fn selectable_builtin_tools() -> Vec<WorkflowToolChoice> {
                 .as_object_mut()
                 .expect("native Bash has a property schema");
             properties.remove("run_in_background");
-            properties.get_mut("timeout").expect("Bash timeout schema")["description"] =
+            properties.get_mut("timeout_seconds").expect("Bash timeout schema")["description"] =
                 serde_json::json!("Optional command timeout in seconds. The configured tool hard deadline also applies.");
             definition.description = "Run one non-interactive Bash command in the workspace and wait for it to finish.".into();
             tool_result_declared(Some(&crate::tools::native::bash_workflow_output_schema()))

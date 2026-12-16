@@ -198,7 +198,7 @@ async fn installed_ui_detach_cancels_the_client_with_both_lanes_occupied() {
                         format!("exec 3<>/dev/tcp/127.0.0.1/{port}; printf READY; read -r -u 3")],
                     cwd: workspace.display().to_string(), env: std::collections::BTreeMap::new(),
                     process_id: Some("installed-detach".into()), tty: false, stream_stdin: false,
-                    stream_stdout_stderr: true, output_bytes_cap: None, timeout_ms: None, size: None
+                    stream_stdout_stderr: true, output_bytes_cap: None, timeout_seconds: None, size: None
                 }}),
             )
             .await;

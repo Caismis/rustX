@@ -41,7 +41,7 @@ describe('native Workflow editing document', () => {
         }
       }
       // Untouched advanced fields survive every structural edit elsewhere.
-      const edited = setWorkflow(original, { description: 'changed', timeout_ms: original.timeout_ms });
+      const edited = setWorkflow(original, { description: 'changed', timeout_seconds: original.timeout_seconds });
       expect(sameDocument({ ...edited, description: original.description }, original)).toBe(true);
     }
   });

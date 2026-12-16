@@ -17,6 +17,7 @@ use super::protocol::{ErrorData, NotificationMethod, RequestId, RpcError};
 use super::rpc_error::domain;
 use base64::Engine as _;
 use rustx_execution_protocol::DecimalU64;
+use rustx_execution_protocol::Seconds;
 use rustx_execution_protocol::process::{
     InputOutcome, OperationId, OperationState, ProcessOperationKey, ProcessProgram, ProcessReply,
     ProcessRequest, ProcessSpec, ProcessStdin, ProcessStream, PtySpec, SettledDisposition,
@@ -47,8 +48,9 @@ pub struct ExecParams {
     pub stream_stdout_stderr: bool,
     #[schemars(range(min = 1, max = 262_144))]
     pub output_bytes_cap: Option<usize>,
-    #[schemars(range(min = 1, max = 3_600_000))]
-    pub timeout_ms: Option<u32>,
+    #[schemars(with = "Option<f64>", range(min = 0.001, max = 3600), extend("multipleOf" = 0.001))]
+    #[serde(rename = "timeout_seconds")]
+    pub timeout_seconds: Option<Seconds>,
     pub size: Option<TerminalSize>,
 }
 impl std::fmt::Debug for ExecParams {
@@ -230,7 +232,7 @@ impl Commands {
                         .map(|value| (key.clone(), Some(value.clone())))
                 })
                 .collect(),
-            timeout_ms: u64::from(params.timeout_ms.unwrap_or(60_000)),
+            timeout_seconds: params.timeout_seconds.unwrap_or(Seconds::from_secs(60)),
             pty: params.tty.then(|| {
                 params
                     .size
@@ -545,6 +547,16 @@ async fn collect_input(entry: &Entry, sequence: u64) -> Result<(), RpcError> {
 }
 
 fn validate(params: &ExecParams) -> Result<(), RpcError> {
+    if params.timeout_seconds.is_some_and(|timeout| {
+        timeout.duration().is_zero() || timeout.duration() > std::time::Duration::from_secs(3600)
+    }) {
+        return Err(super::rpc_error::rpc_error(
+            -32602,
+            "timeout_seconds must be between 0.001 and 3600 seconds",
+            Some(ErrorData::InvalidParams),
+        ));
+    }
+
     if params.command.is_empty()
         || params.command.len() > 256
         || params.command[0].is_empty()
@@ -560,9 +572,6 @@ fn validate(params: &ExecParams) -> Result<(), RpcError> {
         || params
             .output_bytes_cap
             .is_some_and(|cap| cap == 0 || cap > 262_144)
-        || params
-            .timeout_ms
-            .is_some_and(|timeout| timeout == 0 || timeout > 3_600_000)
         || params.size.is_some() && !params.tty
         || (params.tty || params.stream_stdin || params.stream_stdout_stderr)
             && params.process_id.is_none()

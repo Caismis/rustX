@@ -22,7 +22,7 @@ async fn t03_mixed_application_and_true_process_binding_restart() {
         .unwrap()
         .insert("approval_mode".into(), "full_access".into());
     let desired = crate::local_runtime::app_server_policy::AppServerPolicy {
-        shutdown_deadline_ms: 45_000,
+        shutdown_deadline_seconds: rustx_execution_protocol::Seconds::from_millis(45_000),
         max_connections: 9,
         ..Default::default()
     };
@@ -54,7 +54,10 @@ async fn t03_mixed_application_and_true_process_binding_restart() {
         UnitApplication::ProcessRestart
     );
     assert_eq!(fixture.host.policy().max_connections, 9);
-    assert_eq!(fixture.host.policy().shutdown_deadline_ms, 30_000);
+    assert_eq!(
+        fixture.host.policy().shutdown_deadline_seconds.as_millis(),
+        30_000
+    );
     let runtime = fixture.manager.configuration_runtime(id).unwrap();
     assert_eq!(
         crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(&runtime)

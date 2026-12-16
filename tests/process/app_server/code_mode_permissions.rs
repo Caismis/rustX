@@ -199,7 +199,7 @@ impl Run {
             Scenario::ReviewTimeout => {
                 config.as_table_mut().unwrap().insert(
                     "model_timeout_policy".into(),
-                    toml::Value::try_from(json!({"response_start_timeout_ms":500})).unwrap(),
+                    toml::Value::try_from(json!({"response_start_timeout_seconds":0.5})).unwrap(),
                 );
             }
             Scenario::Background => tools["native"]["bash"] = json!("code_mode"),
@@ -214,7 +214,7 @@ impl Run {
                 fs::write(
                     workflows.join("write_once.yaml"),
                     r"description: Write a workspace file.
-timeout_ms: 20000
+timeout_seconds: 20
 block:
   input: {type: object, properties: {}, additionalProperties: false}
   nodes:
@@ -570,7 +570,7 @@ async fn automatic_reviews_complete_input_once_before_any_child_runs() {
         let mut run = Run::start(ApprovalMode::Automatic, Scenario::Files).await;
         let gate = HeaderGate::new();
         let task = "Copy the workspace marker and record the reviewed tail";
-        let code = format!(r#"// @options: {{"max_output_tokens":256,"timeout_ms":30000}}
+        let code = format!(r#"// @options: {{"max_output_tokens":256,"timeout_seconds":30}}
             await tools.write({{path:'first', content:'started'}});
             const marker = await tools.read({{path:'marker'}});
             /* {} */

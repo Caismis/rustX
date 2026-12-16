@@ -111,14 +111,14 @@ fn kill_script(emulator: &ProviderEmulator, gate: &str) -> Lab {
 [[hooks]]
 id = "admit"
 phase = "pre_tool_use"
-deadline_ms = 10000
+deadline_seconds = 10
 [hooks.handler]
 type = "command"
 argv = ["/bin/sh", "-c", """cat >/dev/null && echo pre >> hook-count && printf '%s' '{"version":1,"result":{"decision":"allow"}}'"""]
 [[hooks]]
 id = "observe"
 phase = "post_tool_use"
-deadline_ms = 10000
+deadline_seconds = 10
 [hooks.handler]
 type = "command"
 argv = ["/bin/sh", "-c", """cat >/dev/null && echo post >> hook-count && printf '%s' '{"version":1,"result":{"decision":"observe"}}'"""]

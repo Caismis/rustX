@@ -205,7 +205,7 @@ async fn expect_clean_stdio_shutdown(mut child: Child) {
     );
 }
 
-const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":95,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
+const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":96,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
 
 #[tokio::test]
 async fn app_server_stdio_real_process_shared_conformance() {
@@ -2077,7 +2077,7 @@ async fn assert_streamed_bash(
             stream_stdin: true,
             stream_stdout_stderr: true,
             output_bytes_cap: Some(262_144),
-            timeout_ms: None,
+            timeout_seconds: None,
             size: None,
         }),
     );
@@ -2316,7 +2316,7 @@ async fn remote_execution_serves_session_reads_over_websocket() {
             stream_stdin: false,
             stream_stdout_stderr: false,
             output_bytes_cap: None,
-            timeout_ms: None,
+            timeout_seconds: None,
             size: None,
         };
         let MethodResult::CommandExec { result: command } =
@@ -3086,7 +3086,10 @@ async fn effective_tool_deadline(
         panic!("the bound Session has an effective configuration");
     };
     if let Some(configuration) = projection.inline {
-        return configuration.tool_deadline.hard_deadline_ms;
+        return configuration
+            .tool_deadline
+            .hard_deadline_seconds
+            .as_millis();
     }
     let policy = projection
         .fields
@@ -3094,11 +3097,12 @@ async fn effective_tool_deadline(
         .find(|field| field.name == EffectiveFieldName::ToolDeadline)
         .and_then(|field| field.value)
         .expect("the bounded Tool Deadline field");
-    policy["hardDeadlineMs"]
+    policy["hard_deadline_seconds"]
         .as_str()
         .unwrap_or_else(|| panic!("exact deadline in {policy}"))
-        .parse()
+        .parse::<rustx_execution_protocol::Seconds>()
         .expect("decimal deadline")
+        .as_millis()
 }
 
 /// Product-entrance proof of the Client's private mount view: the real
@@ -3365,13 +3369,13 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
 
         std::fs::write(
             physical.join("rustx.toml"),
-            b"[tool_deadline_policy]\nhard_deadline_ms = 34567\n",
+            b"[tool_deadline_policy]\nhard_deadline_seconds = 34.567\n",
         ).unwrap();
         let target = attach(&client, f.sessions[0].clone(), 25).await;
         assert_eq!(effective_tool_deadline(&client, target.clone()).await, 34_567);
         std::fs::write(
             physical.join("rustx.toml"),
-            b"[tool_deadline_policy]\nhard_deadline_ms = 45678\n",
+            b"[tool_deadline_policy]\nhard_deadline_seconds = 45.678\n",
         ).unwrap();
         assert!(matches!(
             result(
@@ -3439,7 +3443,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
                 stream_stdin: false,
                 stream_stdout_stderr: false,
                 output_bytes_cap: None,
-                timeout_ms: None,
+                timeout_seconds: None,
                 size: None,
             }),
         )
@@ -3495,7 +3499,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
                 stream_stdin: false,
                 stream_stdout_stderr: false,
                 output_bytes_cap: None,
-                timeout_ms: None,
+                timeout_seconds: None,
                 size: None,
             }),
         )
@@ -3901,8 +3905,8 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         let b_bytes = std::fs::read_to_string(b.join("rustx.toml")).unwrap();
         assert!(a_bytes.contains("read"), "{a_bytes}");
         assert!(b_bytes.contains("grep"), "{b_bytes}");
-        for (path, bytes, deadline) in [(&a, a_bytes, 31_000), (&b, b_bytes, 32_000)] {
-            std::fs::write(path.join("rustx.toml"), format!("{bytes}\n[tool_deadline_policy]\nhard_deadline_ms = {deadline}\n")).unwrap();
+        for (path, bytes, deadline) in [(&a, a_bytes, 31), (&b, b_bytes, 32)] {
+            std::fs::write(path.join("rustx.toml"), format!("{bytes}\n[tool_deadline_policy]\nhard_deadline_seconds = {deadline}\n")).unwrap();
         }
         terminate(&server);
         assert!(server.wait().await.unwrap().success());
@@ -4605,9 +4609,9 @@ async fn app_server_websocket_authentication_framing_and_protocol_errors() {
         );
         for offer in [
             None,
-            Some("rustx.app-server.v95"),
+            Some("rustx.app-server.v96"),
             Some(old_offer.as_str()),
-            Some("rustx.app-server.v95, rustx-token.wrong"),
+            Some("rustx.app-server.v96, rustx-token.wrong"),
         ] {
             let mut request = url.as_str().into_client_request().unwrap();
             if let Some(offer) = offer {
@@ -5118,7 +5122,7 @@ async fn app_server_websocket_drain_supervises_active_root_and_cold_resume() {
             if forced {
                 std::fs::write(
                     &settings,
-                    format!("{normal}\n[app_server]\nshutdown_deadline_ms = 2000\n"),
+                    format!("{normal}\n[app_server]\nshutdown_deadline_seconds = 2\n"),
                 )
                 .unwrap();
             } else {
@@ -5241,7 +5245,7 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
                     |_: &Upgrade, mut response: Response| {
                         response.headers_mut().insert(
                             "sec-websocket-protocol",
-                            "rustx.app-server.v95".parse().unwrap(),
+                            "rustx.app-server.v96".parse().unwrap(),
                         );
                         Ok(response)
                     },
@@ -6621,7 +6625,7 @@ async fn app_server_ordinary_clients_have_equal_delivery_eligibility() {
             driver::try_socket(
                 &url,
                 &format!(
-                    "rustx.app-server.v95, {}, rustx-delivery-access.obsolete",
+                    "rustx.app-server.v96, {}, rustx-delivery-access.obsolete",
                     driver::credential_offer(driver::TOKEN)
                 )
             )
@@ -7862,7 +7866,7 @@ os._exit(os.waitstatus_to_exitcode(status))
                 stream_stdin: false,
                 stream_stdout_stderr: false,
                 output_bytes_cap: None,
-                timeout_ms: None,
+                timeout_seconds: None,
                 size: None,
             }),
         ));
@@ -8149,7 +8153,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
         driver.close().await;
 
         let decoy = workspace.join("rustx.toml");
-        let decoy_bytes = b"[tool_deadline_policy]\nhard_deadline_ms = 23456\n";
+        let decoy_bytes = b"[tool_deadline_policy]\nhard_deadline_seconds = 23.456\n";
         std::fs::write(&decoy, decoy_bytes).unwrap();
         let host = HostEnvironment::from_paths(workspace.clone(), home).unwrap();
         let request = LaunchRequest {
@@ -8405,7 +8409,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
                 session_id: session.clone(),
                 expected_revision: projection.revision,
                 session_config: Some(SessionInputChange::Replace(SessionConfigContent(
-                    "[tool_deadline_policy]\nhard_deadline_ms = 34567\n".into(),
+                    "[tool_deadline_policy]\nhard_deadline_seconds = 34.567\n".into(),
                 ))),
                 session_resources: None,
             },
@@ -8510,7 +8514,7 @@ async fn trusted_remote_host_receipt_allows_a_new_server_to_admit_the_session() 
             stream_stdin: false,
             stream_stdout_stderr: false,
             output_bytes_cap: None,
-            timeout_ms: None,
+            timeout_seconds: None,
             size: None,
         })));
         let mut writer = tokio::select! {

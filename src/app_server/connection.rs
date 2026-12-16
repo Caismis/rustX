@@ -723,8 +723,8 @@ impl AppServerConnection {
             return Ok(None);
         };
         // Decoding rounds a number literal before any DTO can see it, so the
-        // provider-native parameter domain is decided on the original text.
-        if !super::wire::request_params_numbers_are_exact(json) {
+        // duration and provider parameter domains are decided on the original text.
+        if !super::wire::request_numbers_are_exact(json) {
             return Err(failure(Some(id), rpc_error(-32602, "Invalid params", None)));
         }
         // Decode the original bytes, not the Value above: materializing a Value
@@ -1251,9 +1251,9 @@ impl AppServerConnection {
                                 Method::JobOutput {
                                     job_id,
                                     wait,
-                                    timeout_ms,
+                                    timeout_seconds,
                                     ..
-                                } => authority.admit_job_output(job_id, wait, timeout_ms),
+                                } => authority.admit_job_output(job_id, wait, timeout_seconds),
                                 Method::JobKill { job_id, reason, .. } => {
                                     // Native kill commits intent before its first await. Start it
                                     // under the manager lease, then transfer only the settlement.

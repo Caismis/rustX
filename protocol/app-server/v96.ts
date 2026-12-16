@@ -596,7 +596,7 @@ export type Request1 =
         target: AttachmentTarget;
         job_id: JobId;
         wait?: boolean;
-        timeout_ms?: string | null;
+        timeout_seconds?: string | null;
       };
     }
   | {
@@ -2820,7 +2820,7 @@ export type IdleLiveness =
       mode: 'disabled';
     }
   | {
-      milliseconds: string;
+      seconds: string;
       mode: 'window';
     };
 /**
@@ -8143,7 +8143,7 @@ export type WorkflowNodeDefinition =
        */
       content: WorkflowValue[];
       actions: WorkflowReviewAction[];
-      timeout_ms: string;
+      timeout_seconds: string;
       type: 'review';
     }
   | {
@@ -10515,7 +10515,7 @@ export interface ExecParams {
   streamStdin?: boolean;
   streamStdoutStderr?: boolean;
   outputBytesCap?: number | null;
-  timeoutMs?: number | null;
+  timeout_seconds?: number | null;
   size?: TerminalSize | null;
 }
 /**
@@ -11537,16 +11537,16 @@ export interface AgentProjectInstructionsDocument {
  * via the `definition` "TimeoutLayer".
  */
 export interface TimeoutLayer {
-  response_start_timeout_ms?: string | null;
-  stream_idle_timeout_ms?: string | null;
+  response_start_timeout_seconds?: string | null;
+  stream_idle_timeout_seconds?: string | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ToolDeadlineLayer".
  */
 export interface ToolDeadlineLayer {
-  hard_deadline_ms?: string | null;
-  idle_liveness_ms?: IdleLiveness | null;
+  hard_deadline_seconds?: string | null;
+  idle_liveness_seconds?: IdleLiveness | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -11575,8 +11575,8 @@ export interface AppServerPolicy {
   max_resident_runtimes?: number | null;
   max_connections?: number;
   max_external_attachments?: number;
-  idle_grace_ms?: number;
-  shutdown_deadline_ms?: number;
+  idle_grace_seconds?: number;
+  shutdown_deadline_seconds?: number;
 }
 /**
  * A complete named Agent resource profile.
@@ -11606,9 +11606,9 @@ export interface NamedAgentProfileDocument {
   model?: ModelLayer | null;
   /**
    * The optional maximum wall-clock duration of the complete child
-   * lifecycle, in milliseconds. The model cannot override or extend it.
+   * lifecycle, in seconds. The model cannot override or extend it.
    */
-  timeout_ms?: string | null;
+  timeout_seconds?: string | null;
   tools?: ToolSelectionDocument;
   /**
    * Skill descriptions advertised in the prompt: "all", exact names, or [].
@@ -12679,7 +12679,7 @@ export interface SessionResidencyDiagnostic {
   operations: number;
   active_root: boolean;
   idle_for_ms?: string | null;
-  idle_remaining_ms?: string | null;
+  idle_remaining_seconds?: string | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -12694,7 +12694,7 @@ export interface TransportDiagnostics {
   outbound_queue_messages: number;
   outbound_queue_bytes: number;
   in_flight_requests: number;
-  write_deadline_ms: string;
+  write_deadline_seconds: string;
 }
 /**
  * Public metadata for one committed compaction.
@@ -21419,7 +21419,7 @@ export interface RuntimeLayer {
   } | null;
   hooks?: HookRule[] | null;
   hook_grants?: WorkspaceHookGrant[] | null;
-  phase_budget_ms?: {
+  phase_budget_seconds?: {
     post_tool_use?: string;
     pre_tool_use?: string;
     session_start?: string;
@@ -21466,7 +21466,7 @@ export interface HookRule {
   id: string;
   phase: HookPhase;
   handler: HookHandler;
-  deadline_ms: string;
+  deadline_seconds: string;
   tool_id?: ToolId | null;
 }
 /**
@@ -21518,7 +21518,7 @@ export interface ContextLayer {
  * via the `definition` "McpStartupPolicyLayer".
  */
 export interface McpStartupPolicyLayer {
-  wait_timeout_ms?: string | null;
+  wait_timeout_seconds?: string | null;
 }
 /**
  * Root Agent profile. Only the root can delegate to named Agents.
@@ -21546,9 +21546,9 @@ export interface AgentProfileDocument {
   model?: ModelLayer | null;
   /**
    * The optional maximum wall-clock duration of the complete child
-   * lifecycle, in milliseconds. The model cannot override or extend it.
+   * lifecycle, in seconds. The model cannot override or extend it.
    */
-  timeout_ms?: string | null;
+  timeout_seconds?: string | null;
   tools?: ToolSelectionDocument2;
   /**
    * Skill descriptions advertised in the prompt: "all", exact names, or [].
@@ -21581,9 +21581,9 @@ export interface AgentProjectInstructionsDocument2 {
 /**
  * The resolved native model request timeout policy.
  *
- * Milliseconds keep the configuration human-readable while the runtime
+ * Seconds keep the configuration human-readable while the runtime
  * receives a typed [`ModelTimeoutPolicy`] containing only finite
- * [`Duration`] values.
+ * [`std::time::Duration`] values.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ModelTimeoutPolicyDocument".
@@ -21592,21 +21592,21 @@ export interface ModelTimeoutPolicyDocument {
   /**
    * Maximum time to observe the first generation progress.
    */
-  responseStartTimeoutMs?: string;
+  response_start_timeout_seconds?: string;
   /**
    * Maximum time between generation/liveness events after generation has
    * begun.
    */
-  streamIdleTimeoutMs?: string;
+  stream_idle_timeout_seconds?: string;
 }
 /**
  * The current-runtime document of the tool execution-liveness deadline
  * policy (Issue #204).
  *
- * Milliseconds keep the configuration human-readable while the runtime
+ * Seconds keep the configuration human-readable while the runtime
  * receives a typed
  * [`ToolExecutionDeadlinePolicy`](crate::tools::deadline::ToolExecutionDeadlinePolicy)
- * containing only finite [`Duration`] values.
+ * containing only finite [`std::time::Duration`] values.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ToolDeadlinePolicyDocument".
@@ -21617,7 +21617,7 @@ export interface ToolDeadlinePolicyDocument {
    * call, measured from its executor-start frontier. Progress never
    * extends it.
    */
-  hardDeadlineMs?: string;
+  hard_deadline_seconds?: string;
   /**
    * The optional idle-liveness window: the maximum time one started
    * execution may go without meaningful executor progress evidence.
@@ -21625,7 +21625,7 @@ export interface ToolDeadlinePolicyDocument {
    * executions whose executor declares meaningful progress capability;
    * all other executions run under the hard deadline only.
    */
-  idleLivenessMs?: string | null;
+  idle_liveness_seconds?: string | null;
 }
 /**
  * The resolved native representation of the named-subagent plane.
@@ -22754,7 +22754,7 @@ export interface WorkflowFileDocument {
   /**
    * Trusted finite total foreground lifetime, including descendant waits.
    */
-  timeout_ms?: string;
+  timeout_seconds?: string;
   /**
    * Source-default three-mode permission object for this workflow Tool.
    */
@@ -22816,7 +22816,7 @@ export interface WorkflowClassifierClass {
 }
 /**
  * As Dify's retry on failure: a failed or timed-out Model or Tool call is
- * made again, up to `max_retries` more times, `interval_ms` after the
+ * made again, up to `max_retries` more times, `interval_seconds` after the
  * previous one ended.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -22824,7 +22824,7 @@ export interface WorkflowClassifierClass {
  */
 export interface WorkflowRetry {
   max_retries: number;
-  interval_ms: number;
+  interval_seconds: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -24388,7 +24388,7 @@ export interface WorkflowInspection2 {
   policy_source: string;
   input_schema: unknown;
   output_schema: unknown;
-  configured_timeout_ms: string;
+  configured_timeout_seconds: string;
   conservative_steps: number;
   conservative_agent_runs: number;
   conservative_model_calls: number;

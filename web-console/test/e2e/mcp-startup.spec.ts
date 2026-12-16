@@ -178,7 +178,7 @@ for (const destination of ['existing', 'new'] as const) test(destination === 'ex
     // still share a held catalog acquisition.
     const submissionGate = destination === 'new' ? await mcpHttpStartupGate(fixture.workspaceB, cancellation.signal) : coldGate;
     if (submissionGate !== coldGate) gates.push(submissionGate);
-    if (destination === 'existing') appendFileSync(join(fixture.workspaceA, 'rustx.toml'), '\n[mcp_startup_policy]\nwait_timeout_ms = 1000\n');
+    if (destination === 'existing') appendFileSync(join(fixture.workspaceA, 'rustx.toml'), '\n[mcp_startup_policy]\nwait_timeout_seconds = 1\n');
     const activeNative = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     native = activeNative;
     const sessions = [];
@@ -329,12 +329,12 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
     writeFileSync(join(fixture.workspaceA, 'rustx.toml'), '[agent.tools]\nmode = "direct"\nnative = {}\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = ["startup_echo"]\n');
     // The User hook requires a live catalog on both incarnations. This test's
     // turn makes no Tool calls, so the hook only contributes preparation demand.
-    appendFileSync(fixture.settings, '\n[app_server]\nidle_grace_ms = 1\n\n[[hooks]]\nid = "observe-echo"\nphase = "post_tool_use"\ndeadline_ms = 1000\nhandler = { type = "mcp_tool", server = "startup", tool = "startup_echo", arguments = {} }\n');
+    appendFileSync(fixture.settings, '\n[app_server]\nidle_grace_seconds = 0.001\n\n[[hooks]]\nid = "observe-echo"\nphase = "post_tool_use"\ndeadline_seconds = 1\nhandler = { type = "mcp_tool", server = "startup", tool = "startup_echo", arguments = {} }\n');
     const activeNative = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     native = activeNative;
     // Use the native residency signal to observe physical idle eviction.
     await activeNative.client.call('configuration/reconcile', { target: { kind: 'user' } }, 'configuration_receipt');
-    await expect.poll(async () => (await activeNative.client.call('server/diagnostics', {}, 'diagnostics')).snapshot.policy.idle_grace_ms).toBe(1);
+    await expect.poll(async () => (await activeNative.client.call('server/diagnostics', {}, 'diagnostics')).snapshot.policy.idle_grace_seconds).toBe(0.001);
     const created = await activeNative.createSession({ cwd: fixture.workspaceA });
     await activeNative.renameSession(created.session.id, 'Retained cold MCP');
     await page.addInitScript(({ endpoint, id }) => localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint, openViews: [id], route: { kind: 'session', sessionId: id } })), { endpoint: new URL(fixture.endpoint).href, id: created.session.id });

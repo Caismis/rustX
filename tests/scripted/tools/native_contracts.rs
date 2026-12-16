@@ -517,7 +517,7 @@ fn selection_registry(fixture: &common::NativeFixture) -> rustx::tools::executor
     .unwrap();
     let id = WorkflowId::parse("review_task").unwrap();
     let program = WorkflowProgram::compile(id.clone(), serde_json::from_value(serde_json::json!({
-        "description":"Return admitted input", "timeout_ms":1000,
+        "description":"Return admitted input", "timeout_seconds":1,
         "block":{"input":{"type":"object","additionalProperties":false},
         "nodes": {"workflow_start":{"type":"start"},"done":{"type":"return","outputs":[]}},"edges": [{"from":"workflow_start","to":"done"}],}
     })).unwrap()).unwrap();

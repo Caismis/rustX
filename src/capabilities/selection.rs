@@ -540,8 +540,12 @@ mod tests {
             "a frozen Leaf cannot be rebuilt as Composite even with identical definition and executor"
         );
         assert!(matches!(
-            leaf.prepare_fixed(id, &definition, &serde_json::json!({"timeout_ms":1}))
-                .unwrap(),
+            leaf.prepare_fixed(
+                id,
+                &definition,
+                &serde_json::json!({"timeout_seconds":0.001})
+            )
+            .unwrap(),
             crate::tools::executor::PreflightOutcome::Rejected { .. }
         ));
         assert_ne!(

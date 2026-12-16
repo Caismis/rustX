@@ -928,7 +928,7 @@ fn parallel_model_program() -> WorkflowProgram {
     nodes.insert("done".into(), return_node(fields));
     compile_test(WorkflowDefinition {
         description: "Concurrent Model calls".into(),
-        timeout_ms: 600_000,
+        timeout_seconds: rustx_types::Seconds::from_millis(600_000),
         permissions: None,
         block: WorkflowBlock {
             input: schema(json!({"task":{"type":"string"}}), &["task"]),
@@ -1538,7 +1538,7 @@ fn failing_program(on_error: Value) -> WorkflowProgram {
     let mut model = json!({"type":"model","messages":[
         {"role":"system","content":[{"type":"literal","value":"Answer."}]},
         {"role":"user","content":[{"type":"reference","path":["args","task"]}]}],
-        "output":{"type":"text"},"retry":{"max_retries":2,"interval_ms":100}});
+        "output":{"type":"text"},"retry":{"max_retries":2,"interval_seconds":0.1}});
     model["on_error"] = on_error;
     let mut nodes = BTreeMap::from([
         ("generate".into(), serde_json::from_value(model).unwrap()),

@@ -266,7 +266,7 @@ async fn client_script(endpoint: Endpoint, argv: Vec<String>) -> serde_json::Val
             cwd: PathBuf::new(),
             program: ProcessProgram::Argv(argv),
             env: BTreeMap::new(),
-            timeout_ms: 30_000,
+            timeout_seconds: rustx_execution_protocol::Seconds::from_millis(30_000),
             pty: None,
             stdin: ProcessStdin::Closed,
             capture: true,

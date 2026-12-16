@@ -774,7 +774,7 @@ The mailbox is process-local coordination/wakeup, and Runtime Client state is
 projection/control only. There is no full transcript, `ConversationRecord`,
 request-message copy, generic repository, or client recovery cache.
 
-M8 introduced the durable store. The current store checks Session format 1 before
+M8 introduced the durable store. The current store checks Session format 2 before
 creating missing schema objects idempotently. There is no
 migration framework, legacy reader, fallback, or dual write.
 File-backed SQLite uses WAL, `synchronous=NORMAL`, foreign keys, and the bounded
@@ -1196,7 +1196,7 @@ sequence. Version 13 adds per-request retry correlation and failed-request
 usage. Version 14 adds the typed cancellation phase to canonical tool
 results. Version 15 adds the pending unresolved-output Publication Stream
 pointer and frozen request-only carryover/anchor fields in Request Snapshots.
-The current durable store requires [Session format 1](durable-sessions.md). There is no migration
+The current durable store requires [Session format 2](durable-sessions.md). There is no migration
 and no compatibility layer.
 
 Exit criteria (met): durable-before-prompt proved inside the publication

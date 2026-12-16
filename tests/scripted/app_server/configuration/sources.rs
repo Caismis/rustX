@@ -231,7 +231,9 @@ async fn c06_zero_session_process_hot_restart_reopen_and_revert() {
             let mut desired = actual.clone();
             desired.max_connections = 17;
             if restart {
-                desired.shutdown_deadline_ms += 1;
+                desired.shutdown_deadline_seconds = rustx_execution_protocol::Seconds::from_millis(
+                    desired.shutdown_deadline_seconds.as_millis() + 1,
+                );
             }
             f.manager
                 .write_source_settings(
@@ -258,7 +260,10 @@ async fn c06_zero_session_process_hot_restart_reopen_and_revert() {
             assert_eq!(reopened.application.unwrap(), application);
             let process = reopened.process_bindings.unwrap();
             assert_eq!(process.max_connections, 17);
-            assert_eq!(process.shutdown_deadline_ms, actual.shutdown_deadline_ms);
+            assert_eq!(
+                process.shutdown_deadline_seconds,
+                actual.shutdown_deadline_seconds
+            );
             assert_eq!(
                 reopened
                     .user
@@ -266,8 +271,10 @@ async fn c06_zero_session_process_hot_restart_reopen_and_revert() {
                     .unwrap()
                     .app_server
                     .unwrap()
-                    .shutdown_deadline_ms,
-                actual.shutdown_deadline_ms + u64::from(restart)
+                    .shutdown_deadline_seconds,
+                rustx_execution_protocol::Seconds::from_millis(
+                    actual.shutdown_deadline_seconds.as_millis() + u64::from(restart)
+                )
             );
         }
         assert!(f.manager.registry.0.lock().unwrap().entries.is_empty());

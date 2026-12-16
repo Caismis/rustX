@@ -9,7 +9,7 @@ import { AppServerHost } from '../src/app-server/host.ts';
 import { AppServerRequestError } from '../src/app-server/client.ts';
 import { JSONL_MAX_RECORD_BYTES } from '../src/protocol/jsonl.ts';
 import { checkWorkflowDocument, readWorkflowSource, withWorkflowDocument, type WorkflowRequest } from '../../protocol/app-server/workflow-documents.ts';
-import type { WorkflowFileDocument } from '../../protocol/app-server/v95.ts';
+import type { WorkflowFileDocument } from '../../protocol/app-server/v96.ts';
 import { TempFixture } from './support/temp-fixture.ts';
 
 const binary = process.env.RUSTX_BINARY ?? fileURLToPath(new URL('../../target/debug/rustx', import.meta.url));
@@ -66,7 +66,7 @@ async function largeDocumentFixture(t: import('node:test').TestContext) {
   assert.equal(source.document?.block.nodes.code?.type, 'code');
   const initial = source.document!;
   assert.deepEqual(initial.block.nodes.code, authored.block.nodes.code);
-  assert.equal(typeof initial.timeout_ms, 'string', 'content references preserve the generated exact-u64 wire domain');
+  assert.equal(typeof initial.timeout_seconds, 'string', 'content references preserve the generated exact decimal seconds wire domain');
   return { client, request, target, file, source, initial, mark, assertBounded };
 }
 
@@ -162,7 +162,7 @@ test('complete oversized Tool schemas and Explain reports cross bounded stdio re
       assert.deepEqual(report.structure.outputs['block.nodes.tool'], schema);
       assert.ok(Buffer.byteLength(JSON.stringify(report)) > JSONL_MAX_RECORD_BYTES);
       assert.equal(!!report.explanation, explain);
-      if (report.explanation) assert.equal(typeof report.explanation.configured_timeout_ms, 'string', 'report content uses the ordinary exact-u64 wire codec');
+      if (report.explanation) assert.equal(typeof report.explanation.configured_timeout_seconds, 'string', 'report content uses the ordinary exact decimal seconds wire codec');
     }
     assert.ok(largest < JSONL_MAX_RECORD_BYTES, `largest envelope allowance: ${largest}`);
   } finally { await host?.shutdown(); fixture.cleanup(); }

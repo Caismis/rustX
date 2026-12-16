@@ -96,9 +96,9 @@ fn human_program(question: bool) -> Arc<WorkflowProgram> {
 fn human_definition(question: bool) -> WorkflowDefinition {
     if !question {
         // Each action is its own exit, as Dify's Human Input.
-        return serde_json::from_value(json!({"description":"Human business decision","timeout_ms":100,"block":{
+        return serde_json::from_value(json!({"description":"Human business decision","timeout_seconds":0.1,"block":{
             "input":schema(json!({"passed":{"type":"boolean"}}), &["passed"]),
-            "nodes": {"workflow_start":{"type":"start"},"human":review_node(3_600_000),
+            "nodes": {"workflow_start":{"type":"start"},"human":review_node(3600.0),
                 "yes":returns("human", &["action", "content"]),"no":returns("human", &["action", "content"])},
             "edges": [{"from":"workflow_start","to":"human"},{"from":"human","to":"yes","port":"yes"},
                 {"from":"human","to":"no","port":"no"},{"from":"human","to":"no","port":"timeout"}]}})).unwrap();
@@ -108,16 +108,16 @@ fn human_definition(question: bool) -> WorkflowDefinition {
         &["answers"],
     );
     let node = json!({"type":"tool","selector":{"origin":"builtin","name":"ask_user_question"},"arguments":{"type":"literal","value":{"questions":[{"id":"target","question":"Choose target","header":"Target","options":[{"label":"A"},{"label":"B"}]}]}},"result":{"type":"json","schema":result}});
-    serde_json::from_value(json!({"description":"Human business decision","timeout_ms":100,"block":{
+    serde_json::from_value(json!({"description":"Human business decision","timeout_seconds":0.1,"block":{
         "input":schema(json!({"passed":{"type":"boolean"}}), &["passed"]),"nodes": {"workflow_start":{"type":"start"},"human":node,"branch":{"type":"branch","cases": [{"id":"true", "condition":selected_target_a()}]},"yes":returns("human", &["answers"]),"no":returns("human", &["answers"])},"edges": [{"from":"workflow_start","to":"human"},{"from":"human","to":"branch"},{"from":"branch","to":"yes","port":"true"},{"from":"branch","to":"no","port":"false"}],}})).unwrap()
 }
 fn selected_target_a() -> Value {
     json!({"type":"contains", "left":{"type":"reference","path":["human","answers"]},
         "right":{"type":"literal","value":{"id":"target","selected":["A"]}}})
 }
-pub(super) fn review_node(timeout_ms: u64) -> Value {
+pub(super) fn review_node(timeout_seconds: f64) -> Value {
     json!({"type":"review","content":[{"type":"literal","value":"Approve the plan?"}],
-        "actions":[{"id":"yes","title":"Approve"},{"id":"no","title":"Revise"}],"timeout_ms":timeout_ms})
+        "actions":[{"id":"yes","title":"Approve"},{"id":"no","title":"Revise"}],"timeout_seconds":timeout_seconds})
 }
 fn human_context(
     plane: &WorkflowTestPlane,
@@ -153,7 +153,7 @@ fn feedback_definition(question: bool) -> WorkflowDefinition {
             json!([{"from":"start","to":"human"},{"from":"human","to":"save","port":"yes"}]),
         )
     };
-    serde_json::from_value(json!({"description":"Human feedback loop","timeout_ms":100,"block":{
+    serde_json::from_value(json!({"description":"Human feedback loop","timeout_seconds":0.1,"block":{
         "input":schema(json!({"passed":{"type":"boolean"}}), &["passed"]),
         "nodes":{"workflow_start":{"type":"start"},
             "feedback":{"type":"loop","loop_count":3,
@@ -575,7 +575,7 @@ async fn unanswered_review_takes_its_timeout_exit() {
     let mut definition = human_definition(false);
     definition.block.nodes.insert(
         "human".into(),
-        serde_json::from_value(review_node(1)).unwrap(),
+        serde_json::from_value(review_node(0.001)).unwrap(),
     );
     let task = tokio::spawn(async move {
         runtime
@@ -626,7 +626,7 @@ async fn human_content_uses_the_questionnaire_unicode_limit_for_fixed_and_dynami
                 "fixed {glyph:?} count {count}"
             );
             let mut definition = human_definition(false);
-            definition.timeout_ms = 600_000;
+            definition.timeout_seconds = rustx_types::Seconds::from_millis(600_000);
             definition.block.input = schema(json!({"report":{"type":"string"}}), &["report"]);
             if let WorkflowNodeDefinition::Review { content, .. } =
                 definition.block.nodes.get_mut("human").unwrap()
@@ -698,7 +698,7 @@ async fn iteration_error_modes_never_swallow_interaction_authority_failures() {
                     .with_native_interaction(owner.clone()),
             );
             let tool = |label: &str| json!({"type":"tool","selector":{"origin":"builtin","name":"check"},"arguments":{"type":"literal","value":{"passed":true,"label":label}},"result":{"type":"text"}});
-            let mut nodes = json!({"start":{"type":"start"},"z_human":review_node(3_600_000)});
+            let mut nodes = json!({"start":{"type":"start"},"z_human":review_node(3600.0)});
             let mut edges = vec![json!({"from":"start","to":"z_human"})];
             if parallel {
                 nodes["a_inflight"] = tool("drain");

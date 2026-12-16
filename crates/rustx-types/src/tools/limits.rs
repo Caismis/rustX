@@ -63,17 +63,13 @@ pub const FOREGROUND_TOOL_RESULT_PREVIEW_BYTES: usize = 16 * 1024;
 pub const BASH_TERMINATION_CONFIRMATION: Duration = Duration::from_secs(6);
 
 /// Default foreground wait before a native Bash command moves to a background
-/// job instead of being killed. Matches the reference executor default
-/// (`timeoutMs` of `120_000`).
+/// job instead of being killed.
 pub const DEFAULT_BASH_FOREGROUND_BUDGET: Duration = Duration::from_secs(120);
 
 /// The wait before a running command becomes a background Job.
 #[must_use]
-pub fn bash_foreground_budget(explicit_seconds: Option<u64>) -> Duration {
-    match explicit_seconds {
-        Some(seconds) => Duration::from_secs(seconds),
-        None => DEFAULT_BASH_FOREGROUND_BUDGET,
-    }
+pub fn bash_foreground_budget(explicit: Option<Duration>) -> Duration {
+    explicit.unwrap_or(DEFAULT_BASH_FOREGROUND_BUDGET)
 }
 
 /// Produces a deterministic bounded preview of `data`.
@@ -292,9 +288,12 @@ mod tests {
             super::DEFAULT_BASH_FOREGROUND_BUDGET
         );
         assert_eq!(super::bash_foreground_budget(None).as_secs(), 120);
-        assert_eq!(super::bash_foreground_budget(Some(30)).as_secs(), 30);
         assert_eq!(
-            super::bash_foreground_budget(Some(10_000)),
+            super::bash_foreground_budget(Some(std::time::Duration::from_millis(500))).as_millis(),
+            500
+        );
+        assert_eq!(
+            super::bash_foreground_budget(Some(std::time::Duration::from_secs(10_000))),
             std::time::Duration::from_secs(10_000)
         );
     }

@@ -266,7 +266,7 @@ pub(super) fn reserve(
 ) -> Result<(), Error> {
     if plan.key.is_empty()
         || plan.rules.is_empty()
-        || !(1..=i64::MAX as u64).contains(&plan.phase_budget_ms)
+        || !(1..=i64::MAX as u64).contains(&plan.phase_budget_seconds.as_millis())
     {
         return Err(Error::InvalidReference("invalid hook occurrence".into()));
     }
@@ -283,7 +283,7 @@ pub(super) fn reserve(
             ))
         };
     }
-    let mut budget = Budget::new(plan.phase_budget_ms);
+    let mut budget = Budget::new(plan.phase_budget_seconds.as_millis());
     if let Some(now) = runnable_at {
         budget.start(now.timestamp_millis(), clock);
     }
@@ -306,7 +306,7 @@ pub(super) fn reserve(
         &record,
     )?;
     for (ordinal, rule) in plan.rules.iter().enumerate() {
-        if rule.scoped_rule_id.is_empty() || rule.deadline_ms == 0 {
+        if rule.scoped_rule_id.is_empty() || rule.deadline_seconds.duration().is_zero() {
             return Err(Error::InvalidReference("invalid frozen hook rule".into()));
         }
         crate::records::tasks::create_task(
@@ -743,7 +743,9 @@ impl HookStore for SqliteConversationStore {
                 }
                 return Ok(HookClaimResult::BudgetExhausted);
             }
-            let deadline_ms = remaining.min(run.rule.deadline_ms);
+            let deadline_seconds = rustx_types::Seconds::from_millis(
+                remaining.min(run.rule.deadline_seconds.as_millis()),
+            );
             run.state = 1;
             run.owner = Some(owner.into());
             run.epoch = run.epoch.saturating_add(1);
@@ -753,7 +755,7 @@ impl HookStore for SqliteConversationStore {
                 .hook_journal()
                 .append_hook_fact(tx, key, ordinal, None)?;
             Ok(HookClaimResult::Claimed(HookClaim {
-                deadline_ms,
+                deadline_seconds,
                 fence: HookFence {
                     occurrence_key: key.into(),
                     ordinal,

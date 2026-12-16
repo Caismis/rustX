@@ -400,7 +400,7 @@ async fn reopen(
         },
         RuntimeResidencyPolicy {
             max_resident_runtimes: Some(8),
-            idle_grace_ms: 300_000,
+            idle_grace: std::time::Duration::from_secs(300),
         },
     )
     .unwrap();

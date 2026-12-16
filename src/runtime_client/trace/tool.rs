@@ -227,7 +227,7 @@ mod tests {
     fn bash_command_is_recognized_shell_source() {
         let source = native_source(&call(
             "tool-bash",
-            serde_json::json!({ "command": "ls -la\necho done", "timeout": 5 }),
+            serde_json::json!({ "command": "ls -la\necho done", "timeout_seconds": 5 }),
         ))
         .expect("native shell source");
         assert_eq!(source.field, "command");

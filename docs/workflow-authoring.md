@@ -79,7 +79,7 @@ durable definition.
 
 `WorkflowFileDocument` owns the native file and canonical YAML serialization. Its
 flattened `definition: WorkflowDefinition` keeps the existing executable YAML
-fields (`description`, `timeout_ms`, `block`); optional `editor` holds typed
+fields (`description`, `timeout_seconds`, `block`); optional `editor` holds typed
 presentation. The compiler receives only `definition`. There is no second loader
 for Web: runtime discovery, CLI inspection, source reads, candidate checks and
 all source writes use this file contract.

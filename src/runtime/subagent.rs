@@ -125,7 +125,7 @@ pub use activity::{
     SubagentWaitReason,
 };
 pub use catalog::{
-    AgentCatalog, MAX_SUBAGENT_EXECUTION_DEADLINE_MS, NamedAgentDefinition,
+    AgentCatalog, MAX_SUBAGENT_EXECUTION_DEADLINE, NamedAgentDefinition,
     NamedAgentDefinitionDigest, NamedAgentDefinitionError, SUBAGENT_DEFINITION_DIGEST_VERSION,
     SubagentAdmissionError, SubagentExecutionDeadline, SubagentExecutionDeadlineError,
     SubagentName, SubagentNameError,

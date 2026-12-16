@@ -46,11 +46,11 @@ max_output_tokens = { mode = "limit", tokens = 123 }
 profile = "lower"
 auxiliary = { mode = "explicit", model = "p/summary" }
 [model_timeout_policy]
-response_start_timeout_ms = 1234
-stream_idle_timeout_ms = 5678
+response_start_timeout_seconds = 1.234
+stream_idle_timeout_seconds = 5.678
 [tool_deadline_policy]
-hard_deadline_ms = 4321
-idle_liveness_ms = { mode = "window", milliseconds = 8765 }
+hard_deadline_seconds = 4.321
+idle_liveness_seconds = { mode = "window", seconds = 8.765 }
 [subagents]
 max_concurrent = 17
 [environment]
@@ -69,8 +69,17 @@ fn absent_atomic_dimensions_inherit() {
         panic!("expected explicit auxiliary");
     };
     assert_eq!(model.as_str(), "p/summary");
-    assert_eq!(config.model_timeout_policy.stream_idle_timeout_ms, 5678);
-    assert_eq!(config.tool_deadline_policy.idle_liveness_ms, Some(8765));
+    assert_eq!(
+        config
+            .model_timeout_policy
+            .stream_idle_timeout_seconds
+            .as_millis(),
+        5678
+    );
+    assert_eq!(
+        config.tool_deadline_policy.idle_liveness_seconds,
+        Some(Seconds::from_millis(8765))
+    );
     assert_eq!(config.subagents.max_concurrent, 17);
 }
 
@@ -128,24 +137,36 @@ fn incomplete_higher_model_selection_does_not_borrow_lower_identity() {
 fn timeout_and_deadline_objects_never_splice() {
     let (config, origins) = effective(
         LOWER,
-        "[model_timeout_policy]\nresponse_start_timeout_ms = 888\n[tool_deadline_policy]\nhard_deadline_ms = 777",
-    );
-    assert_eq!(config.model_timeout_policy.response_start_timeout_ms, 888);
-    assert_eq!(
-        config.model_timeout_policy.stream_idle_timeout_ms,
-        ModelTimeoutPolicyDocument::default().stream_idle_timeout_ms
-    );
-    assert_eq!(config.tool_deadline_policy.hard_deadline_ms, 777);
-    assert_eq!(
-        config.tool_deadline_policy.idle_liveness_ms,
-        ToolDeadlinePolicyDocument::default().idle_liveness_ms
+        "[model_timeout_policy]\nresponse_start_timeout_seconds = 0.888\n[tool_deadline_policy]\nhard_deadline_seconds = 0.777",
     );
     assert_eq!(
-        origins["model_timeout_policy.stream_idle_timeout_ms"],
+        config
+            .model_timeout_policy
+            .response_start_timeout_seconds
+            .as_millis(),
+        888
+    );
+    assert_eq!(
+        config.model_timeout_policy.stream_idle_timeout_seconds,
+        ModelTimeoutPolicyDocument::default().stream_idle_timeout_seconds
+    );
+    assert_eq!(
+        config
+            .tool_deadline_policy
+            .hard_deadline_seconds
+            .as_millis(),
+        777
+    );
+    assert_eq!(
+        config.tool_deadline_policy.idle_liveness_seconds,
+        ToolDeadlinePolicyDocument::default().idle_liveness_seconds
+    );
+    assert_eq!(
+        origins["model_timeout_policy.stream_idle_timeout_seconds"],
         workspace()
     );
     assert_eq!(
-        origins["tool_deadline_policy.idle_liveness_ms"],
+        origins["tool_deadline_policy.idle_liveness_seconds"],
         workspace()
     );
 }
@@ -169,17 +190,26 @@ fn explicit_empty_policy_objects_reset_to_domain_defaults() {
 
 #[test]
 fn mcp_startup_policy_defaults_replaces_and_preserves_provenance() {
-    let lower = "[agent.model]\nmodel = 'p/model'\n[mcp_startup_policy]\nwait_timeout_ms = 42000";
+    let lower = "[agent.model]\nmodel = 'p/model'\n[mcp_startup_policy]\nwait_timeout_seconds = 42";
     let (defaults, origins) = effective("", "");
-    assert_eq!(defaults.mcp_startup_policy.wait_timeout_ms, 15_000);
     assert_eq!(
-        origins["mcp_startup_policy.wait_timeout_ms"],
+        defaults.mcp_startup_policy.wait_timeout_seconds.as_millis(),
+        15_000
+    );
+    assert_eq!(
+        origins["mcp_startup_policy.wait_timeout_seconds"],
         Origin::Builtin
     );
     let (inherited, origins) = effective(lower, "");
-    assert_eq!(inherited.mcp_startup_policy.wait_timeout_ms, 42_000);
+    assert_eq!(
+        inherited
+            .mcp_startup_policy
+            .wait_timeout_seconds
+            .as_millis(),
+        42_000
+    );
     assert!(matches!(
-        origins["mcp_startup_policy.wait_timeout_ms"],
+        origins["mcp_startup_policy.wait_timeout_seconds"],
         Origin::User { .. }
     ));
     let (reset, origins) = effective(lower, "[mcp_startup_policy]");
@@ -187,27 +217,80 @@ fn mcp_startup_policy_defaults_replaces_and_preserves_provenance() {
         reset.mcp_startup_policy,
         McpStartupPolicyDocument::default()
     );
-    assert_eq!(origins["mcp_startup_policy.wait_timeout_ms"], workspace());
-    let (overridden, origins) = effective(lower, "[mcp_startup_policy]\nwait_timeout_ms = 7000");
-    assert_eq!(overridden.mcp_startup_policy.wait_timeout_ms, 7_000);
-    assert_eq!(origins["mcp_startup_policy.wait_timeout_ms"], workspace());
+    assert_eq!(
+        origins["mcp_startup_policy.wait_timeout_seconds"],
+        workspace()
+    );
+    let (overridden, origins) = effective(lower, "[mcp_startup_policy]\nwait_timeout_seconds = 7");
+    assert_eq!(
+        overridden
+            .mcp_startup_policy
+            .wait_timeout_seconds
+            .as_millis(),
+        7_000
+    );
+    assert_eq!(
+        origins["mcp_startup_policy.wait_timeout_seconds"],
+        workspace()
+    );
 }
 
 #[test]
 fn mcp_startup_policy_round_trips_through_authored_and_redacted_documents() {
-    let authored = parse("[mcp_startup_policy]\nwait_timeout_ms = 23500");
+    let authored = parse("[mcp_startup_policy]\nwait_timeout_seconds = 23.5");
     let encoded = toml::to_string(&authored).unwrap();
     assert_eq!(parse(&encoded), authored);
     let redacted = authored.clone().project(|_| (), |_| Vec::<String>::new());
     assert_eq!(redacted.mcp_startup_policy, authored.mcp_startup_policy);
     let wire = serde_json::to_value(redacted).unwrap();
-    assert_eq!(wire["mcp_startup_policy"]["wait_timeout_ms"], 23_500);
+    assert_eq!(wire["mcp_startup_policy"]["wait_timeout_seconds"], 23.5);
 }
 
 #[test]
-fn mcp_startup_policy_rejects_nonpositive_or_noninteger_values() {
-    for value in ["-1", "1.5", "'15000'", "true"] {
-        let text = format!("[mcp_startup_policy]\nwait_timeout_ms = {value}");
+fn source_durations_round_trip_at_millisecond_precision() {
+    for (seconds, millis) in [("0.001", 1), ("0.5", 500), ("1.001", 1001), ("30", 30_000)] {
+        let source = format!(
+            "[model_timeout_policy]\nresponse_start_timeout_seconds = {seconds}\n[tool_deadline_policy.idle_liveness_seconds]\nmode = 'window'\nseconds = {seconds}"
+        );
+        let layer = parse(&source);
+        assert_eq!(parse(&crate::toml_authoring::write(&layer).unwrap()), layer);
+        let config = layer.resolve().unwrap();
+        assert_eq!(
+            config
+                .model_timeout_policy
+                .to_policy()
+                .unwrap()
+                .response_start_timeout,
+            std::time::Duration::from_millis(millis)
+        );
+        assert_eq!(
+            config
+                .tool_deadline_policy
+                .to_policy()
+                .unwrap()
+                .idle_liveness,
+            Some(std::time::Duration::from_millis(millis))
+        );
+    }
+    for field in [
+        "model_timeout_policy.stream_idle_timeout_seconds",
+        "tool_deadline_policy.idle_liveness_seconds.seconds",
+        "app_server.shutdown_deadline_seconds",
+    ] {
+        for input in ["0.50000000000000001", "0.0001", "-1", "18446744073709552"] {
+            let error = crate::toml_authoring::parse::<RuntimeLayer>(
+                format!("{field} = {input}").as_bytes(),
+            )
+            .unwrap_err();
+            assert!(error.contains(field), "{error}");
+        }
+    }
+}
+
+#[test]
+fn mcp_startup_policy_rejects_nonpositive_or_unrepresentable_values() {
+    for value in ["-1", "0.0001", "18446744073709552", "'15000'", "true"] {
+        let text = format!("[mcp_startup_policy]\nwait_timeout_seconds = {value}");
         assert!(
             crate::toml_authoring::parse::<RuntimeLayer>(text.as_bytes()).is_err(),
             "{value}"
@@ -215,7 +298,7 @@ fn mcp_startup_policy_rejects_nonpositive_or_noninteger_values() {
     }
     let (zero, _) = effective(
         "[agent.model]\nmodel = 'p/model'",
-        "[mcp_startup_policy]\nwait_timeout_ms = 0",
+        "[mcp_startup_policy]\nwait_timeout_seconds = 0",
     );
     let error = zero.validate_authored().unwrap_err();
     assert_eq!(error.field, "mcp_startup_policy");

@@ -16,8 +16,8 @@ pub struct HookRule {
     pub id: String,
     pub phase: HookPhase,
     pub handler: HookHandler,
-    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
-    pub deadline_ms: u64,
+    #[schemars(range(min = 0.001, max = 9_223_372_036_854_775.807))]
+    pub deadline_seconds: rustx_types::Seconds,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_id: Option<ToolId>,
     #[serde(skip)]
@@ -34,8 +34,8 @@ pub struct HookRule {
 pub struct HookFileDocument {
     pub phase: HookPhase,
     pub handler: HookHandler,
-    #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
-    pub deadline_ms: u64,
+    #[schemars(range(min = 0.001, max = 9_223_372_036_854_775.807))]
+    pub deadline_seconds: rustx_types::Seconds,
     #[serde(default)]
     pub tool_id: Option<ToolId>,
 }
@@ -46,7 +46,7 @@ impl HookFileDocument {
             id,
             phase: self.phase,
             handler: self.handler,
-            deadline_ms: self.deadline_ms,
+            deadline_seconds: self.deadline_seconds,
             tool_id: self.tool_id,
             workspace: false,
             document: None,
@@ -222,8 +222,8 @@ impl HookRule {
                 "hook id must contain 1 to 128 ASCII letters, digits, '.', '_' or '-'".into(),
             );
         }
-        if self.deadline_ms == 0 || self.deadline_ms > i64::MAX as u64 {
-            return Err("hook deadline_ms must be positive and finite".into());
+        if !(1..=i64::MAX as u64).contains(&self.deadline_seconds.as_millis()) {
+            return Err("hook deadline_seconds must be positive and finite".into());
         }
         if self.tool_id.is_some()
             && !matches!(self.phase, HookPhase::PreToolUse | HookPhase::PostToolUse)

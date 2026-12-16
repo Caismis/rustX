@@ -226,7 +226,7 @@ fn compose(options: &Request) -> Result<AppServerHost, String> {
         crate::local_runtime::composition::LocalRuntimeDependencies::default(),
         RuntimeResidencyPolicy {
             max_resident_runtimes: policy.max_resident_runtimes,
-            idle_grace_ms: policy.idle_grace_ms,
+            idle_grace: policy.idle_grace_seconds.duration(),
         },
     )
     .map_err(|error| error.to_string())?;
@@ -579,8 +579,8 @@ async fn run(options: Request) -> Result<(), String> {
             _ = terminate.recv() => break,
         }
     }
-    let shutdown_deadline = std::time::Instant::now()
-        + std::time::Duration::from_millis(host.policy().shutdown_deadline_ms);
+    let shutdown_deadline =
+        std::time::Instant::now() + host.policy().shutdown_deadline_seconds.duration();
     let deadline = tokio::time::Instant::from_std(shutdown_deadline);
     host.begin_drain_by(shutdown_deadline);
     reaper_stop.cancel();

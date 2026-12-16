@@ -58,7 +58,7 @@ impl SubagentRegistry {
             else {
                 return failure(cancellation, "agent observation changed");
             };
-            if target.as_ref() != id || Duration::from_millis(record.timeout_ms) != timeout {
+            if target.as_ref() != id || record.timeout_seconds.duration() != timeout {
                 return failure(cancellation, "agent target or timeout changed");
             }
             if let Some(result) = record.result {
@@ -99,15 +99,10 @@ impl SubagentRegistry {
                     },
                 }
             };
-            let Ok(ms) = u64::try_from(timeout.as_millis()) else {
-                return project(
-                    self,
-                    Err(AgentControlError::Admission(
-                        "wait_agent timeout exceeds clock range".into(),
-                    )),
-                );
-            };
-            match wait.store.register_observation(&wait.owner, subject, ms) {
+            match wait
+                .store
+                .register_observation(&wait.owner, subject, timeout)
+            {
                 Ok(record) => (record, capture),
                 Err(error) => return failure(cancellation, error),
             }

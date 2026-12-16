@@ -94,7 +94,6 @@ pub struct WorkflowProgram {
     model_call_bound: usize,
     retained_bound: usize,
     tools: BTreeSet<crate::capabilities::selection::ExactToolSelector>,
-    timeout_ms: u64,
     frozen_tools: BTreeMap<
         crate::capabilities::selection::ExactToolSelector,
         crate::tools::types::ToolDefinition,
@@ -121,8 +120,8 @@ pub struct WorkflowBlockProgram {
 impl WorkflowProgram {
     /// The admitted total wall-clock budget. Every step consumes this budget.
     #[must_use]
-    pub fn timeout_ms(&self) -> u64 {
-        self.timeout_ms
+    pub fn timeout(&self) -> std::time::Duration {
+        self.snapshot.document.definition.timeout_seconds.duration()
     }
 
     /// Immutable definition + same-revision presentation snapshot captured when
@@ -275,7 +274,7 @@ pub enum WorkflowNodeProgram {
     Review {
         content: Vec<WorkflowValue>,
         actions: Vec<WorkflowReviewAction>,
-        timeout_ms: u64,
+        timeout: std::time::Duration,
     },
     Tool {
         selector: crate::capabilities::selection::ExactToolSelector,

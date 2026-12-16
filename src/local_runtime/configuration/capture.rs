@@ -590,7 +590,7 @@ impl UserConfigManager {
             let revision = super::super::settings::revision(Some(bytes));
             observed.insert(document.clone(), revision.clone());
             let layer = parse_layer(&document, bytes, true)?;
-            if layer.hooks.is_some() || layer.phase_budget_ms.is_some() {
+            if layer.hooks.is_some() || layer.phase_budget_seconds.is_some() {
                 return Err(LaunchFailure::at(
                     Some(document),
                     "hooks",

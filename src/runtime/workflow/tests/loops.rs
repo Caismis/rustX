@@ -103,7 +103,7 @@ fn path(path: &[&str]) -> Value {
 /// Root `workflow_start -> <id> -> done`, returning the container's value.
 fn around(id: &str, input: &Value, output: &Value, container: &Value) -> WorkflowDefinition {
     serde_json::from_value(
-        json!({"description":"container","timeout_ms":600_000,"block":{
+        json!({"description":"container","timeout_seconds":600,"block":{
         "input":input,"nodes":{"workflow_start":{"type":"start"},id:container,
             "done":{"type":"return","outputs":output["properties"].as_object().unwrap().keys()
                 .map(|key| json!({"variable":key,"value_selector":[id,key]})).collect::<Vec<_>>()}},

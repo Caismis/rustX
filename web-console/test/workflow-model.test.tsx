@@ -3,7 +3,7 @@ import { chooseCossOption } from './coss-select';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createActor } from 'xstate';
-import type { WorkflowCandidateAnalysis, WorkflowAnalysisQuery, WorkflowAnalysisReport, WorkflowFileDocument, WorkflowToolChoice } from '../../protocol/app-server/v95';
+import type { WorkflowCandidateAnalysis, WorkflowAnalysisQuery, WorkflowAnalysisReport, WorkflowFileDocument, WorkflowToolChoice } from '../../protocol/app-server/v96';
 import type { WorkflowEdit, WorkflowSource } from '../../protocol/app-server/workflow-documents.ts';
 import type { WorkflowCommit } from '../shared/workspaces/host';
 import type { WorkflowScopePort } from '../src/app/workflows/port';
@@ -72,6 +72,26 @@ it('adds a 33rd Model message without losing the existing prompt', async () => {
   const actor = await open(undefined, { ...modelNode, messages });
   fireEvent.click(inspector().getByRole('button', { name: 'Add message' }));
   expect(actor.getSnapshot().context.document!.block.nodes.model).toMatchObject({ messages: [...messages, { role: 'assistant', content: [] }] });
+});
+
+it('validates exact seconds in a Human Input draft and preserves them when editing an action', async () => {
+  const actor = await open(undefined, { type: 'review', actions: [{ id: 'yes', title: 'Yes' }], content: [], timeout_seconds: '120' });
+  const timeout = inspector().getByRole('textbox', { name: 'Review timeout (seconds)' }) as HTMLInputElement;
+  expect(timeout.value).toBe('120');
+  const node = () => actor.getSnapshot().context.document!.block.nodes.model;
+  for (const value of ['0.001', '0.5', '1.001', '86400']) {
+    fireEvent.change(timeout, { target: { value } }); fireEvent.blur(timeout);
+    expect(node()).toMatchObject({ timeout_seconds: value });
+  }
+  for (const value of ['0.0001', '86400.001', '-1', '0', '']) {
+    fireEvent.change(timeout, { target: { value } }); fireEvent.blur(timeout);
+    expect(timeout.getAttribute('aria-invalid')).toBe('true');
+    expect(node()).toMatchObject({ timeout_seconds: '86400' });
+  }
+  fireEvent.change(timeout, { target: { value: '0.500' } }); fireEvent.blur(timeout);
+  const action = inspector().getByRole('textbox', { name: 'Button text' });
+  fireEvent.change(action, { target: { value: 'Proceed' } }); fireEvent.blur(action);
+  expect(node()).toMatchObject({ timeout_seconds: '0.5', actions: [{ title: 'Proceed' }] });
 });
 
 describe('native candidate analysis presentation', () => {
@@ -318,7 +338,12 @@ describe('Model native editing document', () => {
     const actor = await open(undefined, tool);
     const read = () => actor.getSnapshot().context.document!.block.nodes.model;
     fireEvent.click(inspector().getByRole('switch', { name: 'Retry on failure' }));
-    expect(read()).toMatchObject({ retry: { max_retries: 3, interval_ms: 1000 } });
+    expect(read()).toMatchObject({ retry: { max_retries: 3, interval_seconds: 1 } });
+    const interval = inspector().getByRole('textbox', { name: 'Retry interval (seconds)' });
+    fireEvent.change(interval, { target: { value: '1.001' } }); fireEvent.blur(interval);
+    expect(read()).toMatchObject({ retry: { interval_seconds: 1.001 } });
+    fireEvent.change(interval, { target: { value: '0.099' } }); fireEvent.blur(interval);
+    expect(interval.getAttribute('aria-invalid')).toBe('true');
     expect(inspector().getByText(/effects .* can repeat/)).toBeTruthy();
     await act(async () => fireEvent.click(inspector().getByRole('button', { name: 'Error handling strategy' })));
     await act(async () => fireEvent.click(await screen.findByRole('menuitem', { name: /^Default value/ })));
@@ -389,7 +414,7 @@ describe('Model native editing document', () => {
     };
     await choose(/^Fail branch/);
     act(() => actor.send({ type: 'EDIT', apply: document => connect(document, [], 'model', 'fail', 'done') }));
-    expect(model()).toMatchObject({ retry: { max_retries: 5, interval_ms: 1000 }, on_error: { type: 'fail_branch' } });
+    expect(model()).toMatchObject({ retry: { max_retries: 5, interval_seconds: 1 }, on_error: { type: 'fail_branch' } });
     expect(failing()).toHaveLength(1);
     expect(screen.getByText('On failure', { selector: 'small' })).toBeTruthy();
     await choose(/^Default value/);
@@ -485,7 +510,7 @@ it.each(['object', 'array'] as const)('preserves and edits existing %s parameter
 it.each(['title', 'action', 'route'] as const)('applies focused %s drafts on Ctrl+S and keeps Undo/Redo authoritative', async kind => {
   const node: NodeDefinition = kind === 'route'
     ? { type: 'agent', profile: 'reviewer', task: [], output: { type: 'text' }, routes: [{ id: 'first', description: 'First' }, { id: 'second', description: 'Second' }] }
-    : { type: 'review', content: [{ type: 'literal', value: 'Choose' }], actions: [{ id: 'first', title: 'First' }, { id: 'second', title: 'Second' }], timeout_ms: '60000' };
+    : { type: 'review', content: [{ type: 'literal', value: 'Choose' }], actions: [{ id: 'first', title: 'First' }, { id: 'second', title: 'Second' }], timeout_seconds: '60' };
   const actor = await open(undefined, node);
   const label = kind === 'title' ? 'Button text' : kind === 'route' ? 'Route ID' : 'Action ID';
   const input = inspector().getAllByRole('textbox', { name: label })[0];
@@ -509,7 +534,7 @@ it.each(['title', 'action', 'route'] as const)('applies focused %s drafts on Ctr
 it.each(['title', 'route'] as const)('keeps a surviving %s draft attached when an earlier list item is removed', async kind => {
   const node: NodeDefinition = kind === 'route'
     ? { type: 'agent', profile: 'reviewer', task: [], output: { type: 'text' }, routes: [{ id: 'first', description: 'First' }, { id: 'second', description: 'Second' }] }
-    : { type: 'review', content: [{ type: 'literal', value: 'Choose' }], actions: [{ id: 'first', title: 'First' }, { id: 'second', title: 'Second' }], timeout_ms: '60000' };
+    : { type: 'review', content: [{ type: 'literal', value: 'Choose' }], actions: [{ id: 'first', title: 'First' }, { id: 'second', title: 'Second' }], timeout_seconds: '60' };
   const actor = await open(undefined, node);
   const label = kind === 'route' ? 'Route ID' : 'Button text';
   fireEvent.change(inspector().getAllByRole('textbox', { name: label })[1], { target: { value: 'pending' } });
@@ -610,4 +635,18 @@ it.each(['add', 'remove_other', 'remove_before'] as const)('keeps an unfinished 
   if (written.type !== 'loop' || written.body.nodes.assign.type !== 'assigner') throw new Error('fixture');
   expect(written.body.nodes.assign.items).toHaveLength(operation === 'add' ? 2 : 1);
   expect(written.body.nodes.assign.items[0]).toMatchObject({ variable: ['model', 'n'], value: { type: 'literal', value: 42 } });
+});
+
+it('turning off retry lets the user save after rejecting a retry duration', async () => {
+  const tool: NodeDefinition = { type: 'tool', selector: { origin: 'builtin', name: 'read' }, result: { type: 'text' }, arguments: { type: 'object', fields: {} }, retry: { max_retries: 3, interval_seconds: 1.001 } };
+  const actor = await open(undefined, tool);
+  const interval = inspector().getByRole('textbox', { name: 'Retry interval (seconds)' });
+  fireEvent.change(interval, { target: { value: '0.0001' } });
+  fireEvent.blur(interval);
+  expect(interval.getAttribute('aria-invalid')).toBe('true');
+  fireEvent.click(inspector().getByRole('switch', { name: 'Retry on failure' }));
+  expect(actor.getSnapshot().context.document!.block.nodes.model).not.toHaveProperty("retry");
+  save();
+  await act(async () => { await Promise.resolve(); });
+  expect(writes).toHaveLength(1);
 });

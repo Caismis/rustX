@@ -484,9 +484,9 @@ no-overwrite rules, mutable file semantics, fork copies and deletion recovery.
 
 ## WEB-02 review corrections
 
-The mandatory App Server vocabulary is v95 (`rustx.app-server.v95` and generated
-`protocol/app-server/v95.ts` / `v95.schema.json`). Initialization and WebSocket
-offers require v95. The independently versioned Runtime Client is v97.
+The mandatory App Server vocabulary is v96 (`rustx.app-server.v96` and generated
+`protocol/app-server/v96.ts` / `v96.schema.json`). Initialization and WebSocket
+offers require v96. The independently versioned Runtime Client is v98.
 
 Foreground, background and canonical Tool results all expose their typed
 artifact galleries. Subagents and Workflows remain current/live adjuncts, with

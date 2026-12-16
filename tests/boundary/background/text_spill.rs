@@ -481,7 +481,7 @@ async fn launch_blocked_bash(
     run_in_background: bool,
 ) -> (Arc<ToolExecutionResult>, String, std::path::PathBuf) {
     let (command, fifo) = blocked_bash(fixture);
-    let bash = serde_json::json!({"command": command, "timeout": 1, "run_in_background": run_in_background});
+    let bash = serde_json::json!({"command": command, "timeout_seconds": 1, "run_in_background": run_in_background});
     let (result, request) = run_agent_bash(
         fixture,
         bash,
@@ -662,7 +662,7 @@ async fn bash_handoff_survives_a_hard_deadline_during_promotion() {
     let clock = Arc::new(rustx::runtime::ManualMonotonicClock::new());
     let run = run_agent_bash(
         &fixture,
-        serde_json::json!({"command":command,"timeout":1,"run_in_background":false}),
+        serde_json::json!({"command":command,"timeout_seconds":1,"run_in_background":false}),
         Duration::from_millis(1_100),
         clock.clone(),
     );
@@ -810,7 +810,7 @@ async fn explicit_bash_timeout_longer_than_hard_deadline_promotes() {
     let (command, _) = blocked_bash(&fixture);
     let run = run_agent_bash(
         &fixture,
-        serde_json::json!({"command":command,"timeout":1,"run_in_background":false}),
+        serde_json::json!({"command":command,"timeout_seconds":1,"run_in_background":false}),
         Duration::from_millis(100),
         support::default_monotonic_clock(),
     );

@@ -6,6 +6,7 @@ use super::{
 use crate::model::catalog::{ModelProfileId, ModelRef};
 use crate::model::session::{AuxiliaryModelPolicy, SessionModelConfig};
 use crate::toml_authoring::AuthoredRequestParams;
+use rustx_execution_protocol::Seconds;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -147,7 +148,7 @@ pub struct RuntimeLayer<P = crate::model::authoring::Provider, E = AuthoredEnvir
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_grants: Option<Vec<crate::runtime::hooks::WorkspaceHookGrant>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phase_budget_ms: Option<BTreeMap<rustx_types::hooks::HookPhase, u64>>,
+    pub phase_budget_seconds: Option<BTreeMap<rustx_types::hooks::HookPhase, Seconds>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<BTreeMap<String, crate::model::authoring::Model>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -181,7 +182,7 @@ impl<P, E> Default for RuntimeLayer<P, E> {
             plugin_packages: None,
             hooks: None,
             hook_grants: None,
-            phase_budget_ms: None,
+            phase_budget_seconds: None,
             models: None,
             app_server: None,
             agent_id: None,
@@ -209,7 +210,7 @@ impl<P, E> RuntimeLayer<P, E> {
             // Execution targets and grant bindings are native-only authority.
             hooks: None,
             hook_grants: None,
-            phase_budget_ms: self.phase_budget_ms,
+            phase_budget_seconds: self.phase_budget_seconds,
             providers: self.providers.map(|values| {
                 values
                     .into_iter()
@@ -234,8 +235,8 @@ impl<P, E> RuntimeLayer<P, E> {
 #[serde(deny_unknown_fields)]
 pub struct McpStartupPolicyLayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub wait_timeout_ms: Option<u64>,
+    #[schemars(range(min = 0.001))]
+    pub wait_timeout_seconds: Option<Seconds>,
 }
 partial!(AgentProfileLayer {
     description: String, model: ModelLayer,
@@ -280,12 +281,12 @@ pub struct ModelLayer {
     pub auxiliary: Option<AuxiliaryModelAuthoring>,
 }
 partial!(TimeoutLayer {
-    response_start_timeout_ms: u64,
-    stream_idle_timeout_ms: u64
+    response_start_timeout_seconds: Seconds,
+    stream_idle_timeout_seconds: Seconds
 });
 partial!(ToolDeadlineLayer {
-    hard_deadline_ms: u64,
-    idle_liveness_ms: IdleLiveness
+    hard_deadline_seconds: Seconds,
+    idle_liveness_seconds: IdleLiveness
 });
 partial!(SubagentsLayer {
     max_concurrent: usize
@@ -309,13 +310,13 @@ impl ModelOutput {
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum IdleLiveness {
     Disabled {},
-    Window { milliseconds: u64 },
+    Window { seconds: Seconds },
 }
 impl IdleLiveness {
-    fn resolve(self) -> Option<u64> {
+    fn resolve(self) -> Option<Seconds> {
         match self {
             Self::Disabled {} => None,
-            Self::Window { milliseconds } => Some(milliseconds),
+            Self::Window { seconds } => Some(seconds),
         }
     }
 }
@@ -606,11 +607,11 @@ impl RuntimeLayer {
             "agent.model.request_params",
             "agent.model.max_output_tokens",
             "agent.model.auxiliary",
-            "model_timeout_policy.response_start_timeout_ms",
-            "model_timeout_policy.stream_idle_timeout_ms",
-            "tool_deadline_policy.hard_deadline_ms",
-            "tool_deadline_policy.idle_liveness_ms",
-            "mcp_startup_policy.wait_timeout_ms",
+            "model_timeout_policy.response_start_timeout_seconds",
+            "model_timeout_policy.stream_idle_timeout_seconds",
+            "tool_deadline_policy.hard_deadline_seconds",
+            "tool_deadline_policy.idle_liveness_seconds",
+            "mcp_startup_policy.wait_timeout_seconds",
             "agent.context.time",
             "subagents.max_concurrent",
             "agent.agents",
@@ -637,7 +638,7 @@ impl RuntimeLayer {
 
     pub fn overlay(&mut self, layer: Self, origin: &Origin, origins: &mut Origins) {
         replace_units!(self, layer, "", origin, origins;
-            agent_id, approval_mode, hook_grants, phase_budget_ms,
+            agent_id, approval_mode, hook_grants, phase_budget_seconds,
             model_timeout_policy, tool_deadline_policy, mcp_startup_policy, subagents
         );
         if let Some(rules) = layer.hooks {
@@ -707,7 +708,7 @@ impl RuntimeLayer {
             environment,
             hooks,
             hook_grants,
-            phase_budget_ms,
+            phase_budget_seconds,
             plugin_packages
         );
         let mut grants = std::collections::BTreeSet::new();
@@ -725,11 +726,13 @@ impl RuntimeLayer {
             }
         }
         if config
-            .phase_budget_ms
+            .phase_budget_seconds
             .values()
-            .any(|ms| *ms == 0 || *ms > i64::MAX as u64)
+            .any(|budget| budget.duration().is_zero() || budget.as_millis() > i64::MAX as u64)
         {
-            return Err("invalid hook phase wait budget".into());
+            return Err(
+                "phase_budget_seconds must contain positive, finite hook phase wait budgets".into(),
+            );
         }
         if let Some(layer) = self.agent {
             let mut profile = config.agent;
@@ -752,22 +755,22 @@ impl RuntimeLayer {
             apply!(
                 layer,
                 policy,
-                response_start_timeout_ms,
-                stream_idle_timeout_ms
+                response_start_timeout_seconds,
+                stream_idle_timeout_seconds
             );
             config.model_timeout_policy = policy;
         }
         if let Some(layer) = self.tool_deadline_policy {
             let mut policy = config.tool_deadline_policy;
-            apply!(layer, policy, hard_deadline_ms);
-            if let Some(idle) = layer.idle_liveness_ms {
-                policy.idle_liveness_ms = idle.resolve();
+            apply!(layer, policy, hard_deadline_seconds);
+            if let Some(idle) = layer.idle_liveness_seconds {
+                policy.idle_liveness_seconds = idle.resolve();
             }
             config.tool_deadline_policy = policy;
         }
         if let Some(layer) = self.mcp_startup_policy {
             let mut policy = config.mcp_startup_policy;
-            apply!(layer, policy, wait_timeout_ms);
+            apply!(layer, policy, wait_timeout_seconds);
             config.mcp_startup_policy = policy;
         }
         if let Some(layer) = self.subagents {
@@ -799,9 +802,9 @@ mod tests {
         (merged.resolve().unwrap(), origins)
     }
     const LOWER: &str = r#"[tool_deadline_policy]
-[tool_deadline_policy.idle_liveness_ms]
+[tool_deadline_policy.idle_liveness_seconds]
 mode = "window"
-milliseconds = 100
+seconds = 0.1
 
 [agent]
 [agent.model]
@@ -826,13 +829,16 @@ timezone = "Asia/Shanghai"
             inherited.initial_model().clone().max_output_tokens,
             Some(512)
         );
-        assert_eq!(inherited.tool_deadline_policy.idle_liveness_ms, Some(100));
+        assert_eq!(
+            inherited.tool_deadline_policy.idle_liveness_seconds,
+            Some(Seconds::from_millis(100))
+        );
         // The model selection is one replacement unit: an upper selection that
         // omits `profile` selects the Model's default profile.
         let (reset, origins) = resolve(
             LOWER,
             r#"[tool_deadline_policy]
-[tool_deadline_policy.idle_liveness_ms]
+[tool_deadline_policy.idle_liveness_seconds]
 mode = "disabled"
 
 [agent]
@@ -848,7 +854,7 @@ timezone = "UTC"
         );
         assert_eq!(reset.initial_model().clone().profile, None);
         assert_eq!(reset.initial_model().clone().max_output_tokens, None);
-        assert_eq!(reset.tool_deadline_policy.idle_liveness_ms, None);
+        assert_eq!(reset.tool_deadline_policy.idle_liveness_seconds, None);
         assert_eq!(
             reset.agent.extensions.time.timezone.unwrap(),
             chrono_tz::UTC
@@ -862,9 +868,9 @@ timezone = "UTC"
         let (config, _) = resolve(
             LOWER,
             r#"[tool_deadline_policy]
-[tool_deadline_policy.idle_liveness_ms]
+[tool_deadline_policy.idle_liveness_seconds]
 mode = "window"
-milliseconds = 200
+seconds = 0.2
 
 [agent]
 [agent.model]
@@ -881,7 +887,10 @@ tokens = 1024
             "catalog_default"
         );
         assert_eq!(config.initial_model().clone().max_output_tokens, Some(1024));
-        assert_eq!(config.tool_deadline_policy.idle_liveness_ms, Some(200));
+        assert_eq!(
+            config.tool_deadline_policy.idle_liveness_seconds,
+            Some(Seconds::from_millis(200))
+        );
     }
     #[test]
     fn strict_unknown_and_malformed_layers_fail_completely() {

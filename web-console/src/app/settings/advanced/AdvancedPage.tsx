@@ -1,13 +1,13 @@
 import { useTranslation } from '../../../locale/react';
-import { useState, type ReactNode } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import type {
   RuntimeLayer, SourceMutation, SourceScope, SourceSettings, SubagentsLayer,
   TimeoutLayer, ToolDeadlineLayer,
-} from '../../../../../protocol/app-server/v95';
+} from '../../../../../protocol/app-server/v96';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { PageTransactionFooter, UnitForm } from '../forms/bridge';
-import { TextField } from '../forms/controls';
+import { PageTransactionFooter, UnitForm, usePageTransaction } from '../forms/bridge';
+import { SecondsField, TextField } from '../forms/controls';
 import { Choice } from '../primitives/aria';
 import { reachableEnvironment } from '../projection';
 import { useSettingsActor, useUnitTransaction } from '../machines/react';
@@ -109,6 +109,16 @@ function AdvancedEditors({ source, scope, document, revision }: {
   source: SourceSettings; scope: SourceScope; document: RuntimeLayer; revision: string;
 }) {
   const tx = useTranslation();
+  const setLocal = usePageTransaction()?.setLocal;
+  const validateLimits = useCallback((limits: HTMLElement | null) => {
+    if (!limits) return;
+    return setLocal?.(false, undefined, undefined, () => {
+      const invalid = limits.querySelector<HTMLInputElement>('input[inputmode="decimal"]:invalid');
+      if (!invalid) return true;
+      invalid.focus();
+      return invalid.reportValidity();
+    });
+  }, [setLocal]);
   const [environment, setEnvironment] = useState('');
   const [selectedEnvironment, setSelectedEnvironment] = useState('');
   // Every variable opened on this page keeps its editor mounted while it
@@ -136,7 +146,7 @@ function AdvancedEditors({ source, scope, document, revision }: {
   return (
     <WorkspaceFollowGlobal scope={scope} hasOverrides={hasWorkspaceOverrides} authoredRemovals={workspaceRemovals} units={['model_timeout', 'tool_deadline', 'capacity', 'environment']}>
 
-      <SettingsGroup title={tx('settings:advanced-page.context-and-runtime-limits')}>
+      <SettingsGroup ref={validateLimits} title={tx('settings:advanced-page.context-and-runtime-limits')}>
         <UnitForm<TimeoutLayer>
           title={tx('settings:advanced-page.model-timeout')}
           authored={document.model_timeout_policy ?? undefined}
@@ -146,10 +156,10 @@ function AdvancedEditors({ source, scope, document, revision }: {
         >
           {(value, change) => (
             <div className={settingsContentCss.grid}>
-              {(['response_start_timeout_ms', 'stream_idle_timeout_ms'] as const).map(key => (
-                <TextField
+              {(['response_start_timeout_seconds', 'stream_idle_timeout_seconds'] as const).map(key => (
+                <SecondsField
                   key={key}
-                  label={tx(key === 'response_start_timeout_ms' ? 'settings:advanced.response-timeout' : 'settings:advanced.stream-timeout')}
+                  label={tx(key === 'response_start_timeout_seconds' ? 'settings:advanced.response-timeout' : 'settings:advanced.stream-timeout')}
                   value={value[key]}
                   change={next => change({ ...value, [key]: next || null })}
                 />
@@ -167,22 +177,22 @@ function AdvancedEditors({ source, scope, document, revision }: {
         >
           {(value, change) => (
             <div className={settingsContentCss.grid}>
-              <TextField
-                label={tx('settings:advanced-page.hard-deadline-ms')}
-                value={value.hard_deadline_ms}
-                change={hard_deadline_ms => change({ ...value, hard_deadline_ms: hard_deadline_ms || null })}
+              <SecondsField
+                label={tx('settings:advanced-page.hard-deadline-seconds')}
+                value={value.hard_deadline_seconds}
+                change={hard_deadline_seconds => change({ ...value, hard_deadline_seconds: hard_deadline_seconds || null })}
               />
               <Choice
                 label={tx('settings:advanced-page.idle-liveness')}
-                value={value.idle_liveness_ms?.mode ?? ''}
+                value={value.idle_liveness_seconds?.mode ?? ''}
                 options={[['', tx('settings:copy.domain-default')], ['disabled', tx('settings:copy.disabled')], ['window', tx('settings:copy.idle-window')]]}
-                onChange={mode => change({ ...value, idle_liveness_ms: mode === 'window' ? { mode: 'window', milliseconds: '30000' } : mode === 'disabled' ? { mode: 'disabled' } : null })}
+                onChange={mode => change({ ...value, idle_liveness_seconds: mode === 'window' ? { mode: 'window', seconds: '30' } : mode === 'disabled' ? { mode: 'disabled' } : null })}
               />
-              {value.idle_liveness_ms?.mode === 'window' && (
-                <TextField
-                  label={tx('settings:advanced-page.idle-window-ms')}
-                  value={value.idle_liveness_ms.milliseconds}
-                  change={milliseconds => change({ ...value, idle_liveness_ms: { mode: 'window', milliseconds } })}
+              {value.idle_liveness_seconds?.mode === 'window' && (
+                <SecondsField
+                  required label={tx('settings:advanced-page.idle-window-seconds')}
+                  value={value.idle_liveness_seconds.seconds}
+                  change={seconds => change({ ...value, idle_liveness_seconds: { mode: 'window', seconds } })}
                 />
               )}
             </div>

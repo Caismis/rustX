@@ -101,7 +101,7 @@ it('streams selected binary content to a new file and removes partial exports on
   const { tmpdir } = await import('node:os');
   const dir = await mkdtemp(`${tmpdir()}/original-`);
   const h = await harness();
-  const ref: import('../../protocol/app-server/v95.ts').ContentRef = {
+  const ref: import('../../protocol/app-server/v96.ts').ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: 'canonical_message_block', component: 'payload', locator:{type:'by_message_id',message_id:'binary-source'}, block_index: 0 },
     representation: 'binary_bytes', content_revision: 1, readable_end: 65537,
@@ -132,7 +132,7 @@ it('streams selected binary content to a new file and removes partial exports on
 
 it("T19 bounded binary content remains exact bytes with an explicit Base64 view", async () => {
   const h = await harness();
-  const ref: import("../../protocol/app-server/v95.ts").ContentRef = {
+  const ref: import("../../protocol/app-server/v96.ts").ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: "canonical_message_block", component: "payload", locator:{type:"by_message_id",message_id:"binary-source"}, block_index: 0 },
     representation: "binary_bytes", content_revision: 1, readable_end: 3,
@@ -167,9 +167,14 @@ it('keeps a supervised Job alive on observation timeout and waits for a native k
   const page = await listing;
   assert.equal(page.kind, 'inspect');
   assert.ok(page.body.includes(job.owner_agent_id) && page.body.includes('/jobs supervised 21'));
-  const reading = h.dispatcher.submit(`/job-output ${job.id} wait 9007199254740993`);
+  for (const invalid of ['0', '-1', '0.0001', '18446744073709551.616']) {
+    const result = await h.dispatcher.submit(`/job-output ${job.id} wait ${invalid}`);
+    assert.equal(result.kind, 'transient');
+    assert.equal(h.transport.log.count('job/output'), 0);
+  }
+  const reading = h.dispatcher.submit(`/job-output ${job.id} wait 18446744073709551.615`);
   const read = await nextRequest(h, 'job/output');
-  assert.deepEqual(paramsOf(read, 'job/output'), { target: h.target, job_id: job.id, wait: true, timeout_ms: '9007199254740993' });
+  assert.deepEqual(paramsOf(read, 'job/output'), { target: h.target, job_id: job.id, wait: true, timeout_seconds: '18446744073709551.615' });
   h.transport.respond(read.id, { type: 'job_output', result: { job, timed_out: true, truncated: true, output: 'so far', full_output_path: '/workspace/log' } });
   const output = await reading;
   assert.equal(output.kind, 'inspect');

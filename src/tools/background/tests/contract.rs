@@ -235,7 +235,7 @@ async fn explicit_job_outlives_deadlines_and_keeps_its_growing_log_across_reads(
          read -r _ < release; echo last; read -r _ < release; echo unexpected",
         BASH_PREVIEW_BYTES * 2
     ));
-    call.arguments["timeout"] = serde_json::json!(1);
+    call.arguments["timeout_seconds"] = serde_json::json!(0.5);
     let (result, _) = timeout(TEST_LIVENESS_GUARD, async {
         let launch = jobs
             .execute_child_job_tool(

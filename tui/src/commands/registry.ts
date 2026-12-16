@@ -134,7 +134,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: "/wait-agent", description: "Wait for the Agent activation observed by the runtime.", argumentHint: "<agent-id>" },
   { name: "/interrupt-agent", description: "Interrupt the current activation; keep the Agent resumable.", argumentHint: "<agent-id>" },
   { name: "/jobs", description: "List background Jobs. /jobs active starts an active-only list, /jobs next continues either list. /jobs supervised [offset] includes descendant Jobs." },
-  { name: "/job-output", description: "Read a supervised Job log.", argumentHint: "<job-id> [wait [timeout-ms]]" },
+  { name: "/job-output", description: "Read a supervised Job log. A wait timeout ends observation and the Job continues.", argumentHint: "<job-id> [wait [timeout-seconds]]" },
   { name: "/job-kill", description: "Stop a supervised Job and await settlement.", argumentHint: "<job-id> [reason]" },
   { name: "/job-status", description: "Read one Job without waiting.", argumentHint: "<job-id>" },
   { name: "/job-wait", description: "Wait for one exact Job to physically settle.", argumentHint: "<job-id>" },

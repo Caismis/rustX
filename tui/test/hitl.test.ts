@@ -176,13 +176,13 @@ describe("human-input surface", () => {
     kind.cwd = '/bound/client';
     kind.elevation_reason = 'Review generated report';
     kind.tool_name = 'codemode';
-    kind.arguments = { code: 'const result = await tools.read({ path: "report" });', timeout_ms: 12345 };
+    kind.arguments = { code: 'const result = await tools.read({ path: "report" });', timeout_seconds: 12.345 };
     const { overlay, recorded } = surface({ interactions: [approval],
       preferences: withExpandedInteractions(defaultPreferences(), [approval.interaction]) });
     const view = rendered(overlay, 160);
     assert.ok(view.includes('plan · foreground'));
     assert.ok(view.includes(`Target · ${approval.interaction.conversation_id}`));
-    for (const field of ['/bound/client', 'Review generated report', 'await tools.read', 'timeout_ms', '12345']) assert.ok(view.includes(field));
+    for (const field of ['/bound/client', 'Review generated report', 'await tools.read', 'timeout_seconds', '12.345']) assert.ok(view.includes(field));
     assert.equal(recorded.decisions.length, 0);
   });
 

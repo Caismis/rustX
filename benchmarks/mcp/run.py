@@ -272,8 +272,8 @@ output_modalities = ["text"]
 [models."bench/{MODEL}".compat]
 chat_reasoning_replay = "omit"
 [app_server]
-idle_grace_ms = 1000
-shutdown_deadline_ms = 15000
+idle_grace_seconds = 1
+shutdown_deadline_seconds = 15
 ''')
     return workspace
 

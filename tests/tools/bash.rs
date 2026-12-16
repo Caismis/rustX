@@ -778,7 +778,7 @@ async fn bash_immediate_job_ignores_timeout_and_survives_attempt_cancellation() 
         name: "bash".into(),
         arguments: serde_json::json!({
             "command":"printf R > started; echo started; read -r _ < release; sleep 1.2; echo finished",
-            "run_in_background":true, "timeout":1
+            "run_in_background":true, "timeout_seconds":1
         }),
         arguments_error: None,
     };
@@ -1384,8 +1384,11 @@ fn bash_preflights_flat_calls_and_rejects_unsupported_options() {
     }
     for arguments in [
         json!({"command":"true"}),
-        json!({"command":"true","description":"Inspect workspace","timeout":7200}),
-        json!({"command":"true","run_in_background":true,"timeout":1}),
+        json!({"command":"true","description":"Inspect workspace","timeout_seconds":7200}),
+        json!({"command":"true","timeout_seconds":1.001}),
+        json!({"command":"true","timeout_seconds":0.001}),
+        json!({"command":"true","timeout_seconds":0.5}),
+        json!({"command":"true","run_in_background":true,"timeout_seconds":1}),
         json!({"command":"true","run_in_background":false,"elevation_reason":"Inspect outputs"}),
     ] {
         let outcome = preflight(arguments.clone());
@@ -1409,10 +1412,11 @@ fn bash_preflights_flat_calls_and_rejects_unsupported_options() {
         json!({"arguments":business}),
         json!({"command":"true","elevation_reason":true}),
         json!({}),
-        json!({"command":"true","timeout":0}),
-        json!({"command":"true","timeout":1.5}),
-        json!({"command":"true","timeout":u64::MAX}),
-        json!({"command":"true","timeout":null}),
+        json!({"command":"true","timeout_seconds":0}),
+        json!({"command":"true","timeout":1}),
+        json!({"command":"true","timeout_seconds":0.0001}),
+        json!({"command":"true","timeout_seconds":u64::MAX}),
+        json!({"command":"true","timeout_seconds":null}),
         json!({"command":"true","description":" \t"}),
         json!({"command":"true","description":null}),
         json!({"command":"true","run_in_background":"true"}),
@@ -1441,7 +1445,7 @@ fn bash_compiles_flat_fields_and_describes_foreground_waiting() {
     );
     let fields = &bash.input_schema["properties"];
     assert_eq!(fields["run_in_background"]["type"], "boolean");
-    assert_eq!(fields["timeout"]["minimum"], 1);
+    assert_eq!(fields["timeout_seconds"]["minimum"], 0.001);
     assert_eq!(fields["description"]["maxLength"], 160);
     assert!(bash.description.contains("120 seconds"));
     assert!(bash.description.contains("no execution deadline"));

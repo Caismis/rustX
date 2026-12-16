@@ -158,7 +158,7 @@ impl<'a> Replay<'a> {
         context: &super::ToolExecutionContext<'a>,
         output: &mut super::projection::Projection,
         code: &str,
-        timeout: Option<u64>,
+        timeout: Option<std::time::Duration>,
     ) -> Result<Self, Stop> {
         let progress = context.progress;
         let attempt = context.attempt_id.expect("native attempt");
@@ -180,7 +180,11 @@ impl<'a> Replay<'a> {
             },
             _ => return Err(divergence()),
         };
-        let deadline = timeout.map(|ms| environment.start_ms.saturating_add(ms));
+        let deadline = timeout.map(|duration| {
+            environment.start_ms.saturating_add(
+                u64::try_from(duration.as_millis()).expect("bounded script timeout"),
+            )
+        });
         let start = Record::Start {
             attempt: attempt.clone(),
             turn: authority.turn,

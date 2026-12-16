@@ -337,7 +337,7 @@ impl RemoteBash {
                 .iter()
                 .map(|(key, value)| (key.clone(), Some(value.clone())))
                 .collect(),
-            timeout_ms: 0,
+            timeout_seconds: rustx_execution_protocol::Seconds::from_secs(0),
             pty: None,
             stdin,
             capture: workflow.is_some(),

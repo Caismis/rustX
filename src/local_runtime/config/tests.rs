@@ -1,4 +1,5 @@
 use super::{CurrentRuntimeConfig, CurrentRuntimeConfigError, ModelTimeoutPolicyDocument};
+use rustx_execution_protocol::Seconds;
 
 pub(super) const MINIMAL: &str = r#"agent_id = "agent-a"
 
@@ -95,13 +96,13 @@ fn retired_agent_worktree_authoring_is_refused() {
 }
 
 /// The one shared timeout policy is current runtime state and accepts
-/// finite millisecond values without entering Session model state.
+/// seconds with millisecond precision without entering Session model state.
 #[test]
 fn model_timeout_policy_is_configurable() {
     let json = MINIMAL.replace(
         r#"agent_id = "agent-a""#,
         r#"agent_id = "agent-a"
-model_timeout_policy = { "response_start_timeout_ms" = 7, "stream_idle_timeout_ms" = 11 }"#,
+model_timeout_policy = { "response_start_timeout_seconds" = 0.007, "stream_idle_timeout_seconds" = 0.011 }"#,
     );
     let config = CurrentRuntimeConfig::from_toml_slice(json.as_bytes()).expect("valid");
     let policy = config.timeout_policy().expect("finite timeout policy");
@@ -117,7 +118,7 @@ model_timeout_policy = { "response_start_timeout_ms" = 7, "stream_idle_timeout_m
 
 fn worker_config(timeout: &str) -> Result<super::NamedAgentProfileDocument, String> {
     crate::local_runtime::agent_resources::parse(&format!(
-        "description = \"worker\"\ninstructions = \"Worker\"\ntimeout_ms = {timeout}\n"
+        "description = \"worker\"\ninstructions = \"Worker\"\ntimeout_seconds = {timeout}\n"
     ))
 }
 
@@ -130,7 +131,7 @@ instructions = "Worker""#,
     .unwrap();
     assert_eq!(absent.execution_deadline().unwrap(), None);
     assert_eq!(
-        worker_config("30000")
+        worker_config("30")
             .unwrap()
             .execution_deadline()
             .unwrap()
@@ -144,7 +145,7 @@ instructions = "Worker""#,
 fn named_subagent_execution_deadline_rejects_zero_and_values_above_maximum() {
     for (raw, expected) in [
         ("0", "must be positive"),
-        ("86400001", "must not exceed 86400000 milliseconds"),
+        ("86400.001", "must not exceed 86400 seconds"),
     ] {
         let error = worker_config(raw).unwrap_err();
         assert!(error.contains(expected), "{error}");
@@ -159,14 +160,14 @@ fn zero_model_timeout_is_rejected() {
     let json = MINIMAL.replace(
         r#"agent_id = "agent-a""#,
         r#"agent_id = "agent-a"
-model_timeout_policy = { "response_start_timeout_ms" = 0, "stream_idle_timeout_ms" = 11 }"#,
+model_timeout_policy = { "response_start_timeout_seconds" = 0, "stream_idle_timeout_seconds" = 0.011 }"#,
     );
     let error = CurrentRuntimeConfig::from_toml_slice(json.as_bytes()).expect_err("must fail");
     assert!(matches!(error, CurrentRuntimeConfigError::Invalid { .. }));
     assert!(
         error
             .to_string()
-            .contains("model_timeout_policy.response_start_timeout_ms")
+            .contains("model_timeout_policy.response_start_timeout_seconds")
     );
 }
 
@@ -177,12 +178,12 @@ fn timeout_policy_changes_apply_only_to_later_admissions() {
     let json = MINIMAL.replace(
         r#"agent_id = "agent-a""#,
         r#"agent_id = "agent-a"
-model_timeout_policy = { "response_start_timeout_ms" = 7, "stream_idle_timeout_ms" = 11 }"#,
+model_timeout_policy = { "response_start_timeout_seconds" = 0.007, "stream_idle_timeout_seconds" = 0.011 }"#,
     );
     let mut config = CurrentRuntimeConfig::from_toml_slice(json.as_bytes()).expect("valid");
     let admitted = config.timeout_policy().expect("initial policy");
-    config.model_timeout_policy.response_start_timeout_ms = 13;
-    config.model_timeout_policy.stream_idle_timeout_ms = 17;
+    config.model_timeout_policy.response_start_timeout_seconds = Seconds::from_millis(13);
+    config.model_timeout_policy.stream_idle_timeout_seconds = Seconds::from_millis(17);
     let later = config.timeout_policy().expect("later policy");
 
     assert_eq!(
@@ -204,14 +205,14 @@ model_timeout_policy = { "response_start_timeout_ms" = 7, "stream_idle_timeout_m
 }
 
 /// The tool execution-liveness deadline policy (Issue #204) is current
-/// runtime state and accepts finite millisecond values without entering
+/// runtime state and accepts seconds with millisecond precision without entering
 /// executor-visible or durable state.
 #[test]
 fn tool_deadline_policy_is_configurable() {
     let json = MINIMAL.replace(
         r#"agent_id = "agent-a""#,
         r#"agent_id = "agent-a"
-tool_deadline_policy = { "hard_deadline_ms" = 7000, "idle_liveness_ms" = { "mode" = "window", "milliseconds" = 1500 } }"#,
+tool_deadline_policy = { "hard_deadline_seconds" = 7, "idle_liveness_seconds" = { "mode" = "window", "seconds" = 1.5 } }"#,
     );
     let config = CurrentRuntimeConfig::from_toml_slice(json.as_bytes()).expect("valid");
     let policy = config
@@ -250,7 +251,7 @@ fn zero_tool_hard_deadline_is_rejected() {
     let json = MINIMAL.replace(
         r#"agent_id = "agent-a""#,
         r#"agent_id = "agent-a"
-tool_deadline_policy = { "hard_deadline_ms" = 0, "idle_liveness_ms" = { "mode" = "window", "milliseconds" = 1500 } }"#,
+tool_deadline_policy = { "hard_deadline_seconds" = 0, "idle_liveness_seconds" = { "mode" = "window", "seconds" = 1.5 } }"#,
     );
     let error = CurrentRuntimeConfig::from_toml_slice(json.as_bytes())
         .expect_err("zero hard deadline must fail");
@@ -258,7 +259,7 @@ tool_deadline_policy = { "hard_deadline_ms" = 0, "idle_liveness_ms" = { "mode" =
     assert!(
         error
             .to_string()
-            .contains("tool_deadline_policy.hard_deadline_ms")
+            .contains("tool_deadline_policy.hard_deadline_seconds")
     );
 }
 
@@ -269,7 +270,7 @@ fn zero_tool_idle_liveness_is_rejected() {
     let json = MINIMAL.replace(
         r#"agent_id = "agent-a""#,
         r#"agent_id = "agent-a"
-tool_deadline_policy = { "hard_deadline_ms" = 7000, "idle_liveness_ms" = { "mode" = "window", "milliseconds" = 0 } }"#,
+tool_deadline_policy = { "hard_deadline_seconds" = 7, "idle_liveness_seconds" = { "mode" = "window", "seconds" = 0 } }"#,
     );
     let error = CurrentRuntimeConfig::from_toml_slice(json.as_bytes())
         .expect_err("zero idle liveness must fail");
@@ -277,7 +278,7 @@ tool_deadline_policy = { "hard_deadline_ms" = 7000, "idle_liveness_ms" = { "mode
     assert!(
         error
             .to_string()
-            .contains("tool_deadline_policy.idle_liveness_ms")
+            .contains("tool_deadline_policy.idle_liveness_seconds")
     );
 }
 
@@ -289,12 +290,12 @@ fn tool_deadline_policy_changes_apply_only_to_later_admissions() {
     let json = MINIMAL.replace(
         r#"agent_id = "agent-a""#,
         r#"agent_id = "agent-a"
-tool_deadline_policy = { "hard_deadline_ms" = 7000, "idle_liveness_ms" = { "mode" = "window", "milliseconds" = 1500 } }"#,
+tool_deadline_policy = { "hard_deadline_seconds" = 7, "idle_liveness_seconds" = { "mode" = "window", "seconds" = 1.5 } }"#,
     );
     let mut config = CurrentRuntimeConfig::from_toml_slice(json.as_bytes()).expect("valid");
     let admitted = config.tool_deadline_policy().expect("initial policy");
-    config.tool_deadline_policy.hard_deadline_ms = 13000;
-    config.tool_deadline_policy.idle_liveness_ms = Some(2500);
+    config.tool_deadline_policy.hard_deadline_seconds = Seconds::from_millis(13000);
+    config.tool_deadline_policy.idle_liveness_seconds = Some(Seconds::from_millis(2500));
     let later = config.tool_deadline_policy().expect("later policy");
 
     assert_eq!(admitted.hard_deadline, std::time::Duration::from_secs(7));

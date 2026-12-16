@@ -147,7 +147,7 @@ body with top-level `await` and `return`. It has no Node runtime, imports,
 timers, direct filesystem or network access, or `models` helper.
 
 ```js
-// @options: {"max_output_tokens":2000,"timeout_ms":60000}
+// @options: {"max_output_tokens":2000,"timeout_seconds":60}
 const names = await tools.find({pattern: "*.rs", limit: 10})
 text(names)
 return await api("read", {query: "list jobs"})
@@ -155,7 +155,7 @@ return await api("read", {query: "list jobs"})
 
 The optional `// @options:` line must be first. `max_output_tokens` defaults to
 10,000 within available output capacity. Overflow retains a head and tail and
-uses the full output file. `timeout_ms` has no default. An explicit deadline
+uses the full output file. `timeout_seconds` has no default. An explicit deadline
 starts after authorization and covers startup, computation, and calls the
 script still owns. Parent cancellation and explicit parent budgets also apply.
 
@@ -197,7 +197,7 @@ A later script can inspect the same Job. A timeout here ends only the wait.
 ```js
 const id = load("testJob")
 if (id === undefined) return await tools.job_list({})
-const view = await tools.job_output({job_id: id, wait: true, timeout_ms: 30000})
+const view = await tools.job_output({job_id: id, wait: true, timeout_seconds: 30})
 return {status: view.job.status, timedOut: view.timed_out, output: view.output}
 ```
 

@@ -438,12 +438,12 @@ async fn scheduler85_cold_recovery_reads_and_cancellation_do_not_activate_or_ref
 }
 
 fn review_definition(timeout: u64) -> serde_json::Value {
-    serde_json::json!({"description":"Native Scheduled Review","timeout_ms":timeout,"block":{"input":{"type":"object","properties":{},"additionalProperties":false},"nodes": {"workflow_start":{"type":"start"},"human":{"type":"review","content":[{"type":"literal","value":"Approve?"}],"actions":[{"id":"approve","title":"Approve"}],"timeout_ms":3_600_000},"done":{"type":"return","outputs":[{"variable":"action","value_selector":["human","action"]},{"variable":"content","value_selector":["human","content"]}]}},"edges": [{"from":"workflow_start","to":"human"},{"from":"human","to":"done","port":"approve"},{"from":"human","to":"done","port":"timeout"}],}})
+    serde_json::json!({"description":"Native Scheduled Review","timeout_seconds":timeout,"block":{"input":{"type":"object","properties":{},"additionalProperties":false},"nodes": {"workflow_start":{"type":"start"},"human":{"type":"review","content":[{"type":"literal","value":"Approve?"}],"actions":[{"id":"approve","title":"Approve"}],"timeout_seconds":3600},"done":{"type":"return","outputs":[{"variable":"action","value_selector":["human","action"]},{"variable":"content","value_selector":["human","content"]}]}},"edges": [{"from":"workflow_start","to":"human"},{"from":"human","to":"done","port":"approve"},{"from":"human","to":"done","port":"timeout"}],}})
 }
 async fn scheduled_review(mode: u8) {
     bounded(async {
         let mut f=Fixture::with_session_count(None,1).await;
-        f.install_scheduled_workflow_definition(&review_definition(if mode==2 {1000} else {30_000}));
+        f.install_scheduled_workflow_definition(&review_definition(if mode==2 {1} else {30}));
         let clock=Clock::new();f.manager.schedule_clock=clock.clone();
         let resident=f.load(0).await.unwrap().unwrap();let runtime=resident.inspect_runtime().unwrap();
         let owner=runtime.interaction_test_owner();owner.set_provider_available(true);
@@ -551,7 +551,7 @@ async fn reopened_workflow(claim_before_reopen: bool) {
             drop(store);
             drop(access);
         } else {
-            let mut changed = review_definition(30_000);
+            let mut changed = review_definition(30);
             changed["description"] = serde_json::json!("Changed after acceptance");
             f.install_scheduled_workflow_definition(&changed);
             f.manager

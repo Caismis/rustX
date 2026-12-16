@@ -891,14 +891,17 @@ impl ClientInner {
         &self,
         id: crate::runtime::identity::JobId,
         wait: bool,
-        timeout_ms: Option<u64>,
+        timeout_seconds: Option<rustx_execution_protocol::Seconds>,
     ) -> Result<JobTail, RuntimeClientError> {
-        let deadline = std::num::NonZeroU64::new(timeout_ms.unwrap_or(30_000))
-            .and_then(|ms| {
-                tokio::time::Instant::now().checked_add(std::time::Duration::from_millis(ms.get()))
-            })
+        let timeout = timeout_seconds.map_or(
+            std::time::Duration::from_secs(30),
+            rustx_execution_protocol::Seconds::duration,
+        );
+        let deadline = tokio::time::Instant::now()
+            .checked_add(timeout)
+            .filter(|_| !timeout.is_zero())
             .ok_or_else(|| RuntimeClientError::InvalidRequest {
-                message: "Job timeout_ms must be positive and fit the clock range".into(),
+                message: "Job timeout_seconds must be positive and fit the clock range".into(),
             })?;
         let registry = self.job_registry()?.clone();
         Ok(Box::pin(async move {

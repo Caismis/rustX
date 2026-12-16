@@ -217,11 +217,18 @@ impl<'a, S: serde::Serializer> serde::Serializer for Encoder<'a, S> {
     type SerializeStructVariant = Mapping<'a, S::SerializeStructVariant>;
     scalar!(
         serialize_bool(bool),
-        serialize_f64(f64),
         serialize_char(char),
         serialize_str(&str),
         serialize_bytes(&[u8])
     );
+    fn serialize_f64(self, value: f64) -> Result<S::Ok, S::Error> {
+        if self.schema.unsigned() == Unsigned::Seconds {
+            let mut number = Value::from(value);
+            plan::convert_seconds(&mut number, true).map_err(serde::ser::Error::custom)?;
+            return number.serialize(self.serializer);
+        }
+        self.serializer.serialize_f64(value)
+    }
     fn serialize_i8(self, value: i8) -> Result<S::Ok, S::Error> {
         if self.wire {
             self.serialize_i64(i64::from(value))
@@ -295,7 +302,7 @@ impl<'a, S: serde::Serializer> serde::Serializer for Encoder<'a, S> {
             return serialize_wire_number(value, self.serializer);
         }
         match self.schema.unsigned() {
-            Unsigned::Decimal => serialize_decimal(value, self.serializer),
+            Unsigned::Decimal | Unsigned::Seconds => serialize_decimal(value, self.serializer),
             Unsigned::Safe if value > 9_007_199_254_740_991 => Err(serde::ser::Error::custom(
                 "native quantity exceeds safe JSON integer range",
             )),
@@ -908,6 +915,10 @@ pub fn decode<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
                 }
             }
         }
+        if schema.unsigned() == Unsigned::Seconds {
+            let _ = plan::convert_seconds(value, false);
+            return;
+        }
         if schema.unsigned() == Unsigned::Decimal {
             if let Some(number) = value.as_str().and_then(|text| {
                 text.parse::<u64>()
@@ -940,6 +951,32 @@ pub fn decode<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunked_durations_match_rpc_decimal_text() {
+        #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+        struct Profile {
+            timeout_seconds: Option<crate::Seconds>,
+        }
+        for (millis, text) in [
+            (1, "0.001"),
+            (500, "0.5"),
+            (1001, "1.001"),
+            (120_000, "120"),
+        ] {
+            let profile = Profile {
+                timeout_seconds: Some(crate::Seconds::from_millis(millis)),
+            };
+            let mut bytes = Vec::new();
+            to_writer(&mut bytes, &profile).unwrap();
+            let json: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(json["timeout_seconds"], text);
+            assert_eq!(
+                decode::<Profile>(json).unwrap().timeout_seconds,
+                profile.timeout_seconds
+            );
+        }
+    }
 
     #[test]
     fn decimal_integers_use_string_callbacks_at_u64_boundaries() {

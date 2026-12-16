@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 mod editor;
 mod expansion;
+mod seconds;
 pub use editor::*;
 
 /// Complete authored source, with the executable fields at their native YAML
@@ -26,21 +27,21 @@ impl<'de> Deserialize<'de> for WorkflowFileDocument {
         struct File {
             description: String,
             #[serde(default = "default_timeout")]
-            timeout_ms: u64,
+            timeout_seconds: rustx_types::Seconds,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             permissions: Option<rustx_types::runtime::permission::resource::ResourcePermissionSet>,
             block: WorkflowBlock,
             #[serde(default)]
             editor: Option<WorkflowEditorMetadata>,
         }
-        fn default_timeout() -> u64 {
-            crate::definition::default_workflow_timeout_ms()
+        fn default_timeout() -> rustx_types::Seconds {
+            crate::definition::default_workflow_timeout_seconds()
         }
         let file = File::deserialize(deserializer)?;
         Ok(Self {
             definition: WorkflowDefinition {
                 description: file.description,
-                timeout_ms: file.timeout_ms,
+                timeout_seconds: file.timeout_seconds,
                 permissions: file.permissions,
                 block: file.block,
             },
@@ -168,7 +169,18 @@ fn omit_ordinary_ports(block: &mut serde_yaml_ng::Value) {
     }
 }
 
-#[must_use]
-pub fn yaml_expansion_within_bound(bytes: &[u8]) -> bool {
-    expansion::within_bound(bytes)
+pub use expansion::YamlExpansion;
+
+impl WorkflowFileDocument {
+    /// # Errors
+    /// Rejects duration literals rounded by the numeric YAML decoder.
+    pub fn check_seconds(&self, bytes: &[u8]) -> Result<(), serde_yaml_ng::Error> {
+        seconds::check(&self.definition.block, bytes)
+    }
+
+    /// # Errors
+    /// Rejects lossy JSON duration literals in built-in tool arguments.
+    pub fn check_json_seconds(&self, json: &str) -> Result<(), serde_json::Error> {
+        seconds::check_json(&self.definition.block, json)
+    }
 }

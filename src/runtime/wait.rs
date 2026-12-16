@@ -66,11 +66,11 @@ impl NativeWait {
 
     pub(crate) fn observe(
         &self,
-        timeout_ms: u64,
+        timeout: std::time::Duration,
         subject: Observation,
     ) -> Result<ObservationWait, ConversationStoreError> {
         if let Some(wait) = self.store.observation_wait(&self.owner)? {
-            if wait.timeout_ms != timeout_ms || wait.subject != subject {
+            if wait.timeout_seconds.duration() != timeout || wait.subject != subject {
                 return Err(ConversationStoreError::InvalidReference(
                     "observation subject or timeout changed".into(),
                 ));
@@ -78,7 +78,7 @@ impl NativeWait {
             Ok(wait)
         } else {
             self.store
-                .register_observation(&self.owner, subject, timeout_ms)
+                .register_observation(&self.owner, subject, timeout)
         }
     }
 }
@@ -94,7 +94,7 @@ pub(crate) fn remaining(wait: &ObservationWait) -> Duration {
     (wait.deadline - chrono::Utc::now())
         .to_std()
         .unwrap_or_default()
-        .min(Duration::from_millis(wait.timeout_ms))
+        .min(wait.timeout_seconds.duration())
 }
 
 pub(crate) fn failure(

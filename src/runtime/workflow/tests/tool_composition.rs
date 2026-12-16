@@ -389,12 +389,15 @@ fn ext259_a_workflow_cannot_admit_an_extension_tool() {
 fn composite_deadline_is_trusted_finite_configuration() {
     for timeout in [0, 86_400_001, u64::MAX] {
         let mut definition = program_definition();
-        definition.timeout_ms = timeout;
+        definition.timeout_seconds = rustx_types::Seconds::from_millis(timeout);
         assert!(compile_test(definition).is_err());
     }
     let mut definition = program_definition();
-    definition.timeout_ms = 86_400_000;
-    assert_eq!(compile_test(definition).unwrap().timeout_ms(), 86_400_000);
+    definition.timeout_seconds = rustx_types::Seconds::from_millis(86_400_000);
+    assert_eq!(
+        compile_test(definition).unwrap().timeout(),
+        std::time::Duration::from_hours(24)
+    );
 }
 
 #[tokio::test]

@@ -473,7 +473,8 @@ impl ScheduledExecutor {
             .as_ref()
             .expect("native claim contract")
             .limits
-            .timeout_ms;
+            .timeout_seconds
+            .as_millis();
         let deadline = self.monotonic_clock.now_millis().saturating_add(timeout);
         let (trigger, execution_cancel) = cancellation.execution().child_execution();
         let deadline_view = execution_cancel.clone();

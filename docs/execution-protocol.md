@@ -7,7 +7,7 @@ recovery, Client-owned storage and stdio MCP, and streamed Hosted reception.
 See [the installation guide](installation.md) for
 package contents and startup commands.
 
-## Machine admission in v20
+## Machine admission in v21
 
 The paired Client authenticates as an execution environment. Its data Hello
 reports the Client instance, environment, generation, capabilities, startup
@@ -1362,7 +1362,7 @@ never reopens.
 
 ### Host chunked results
 
-App Server v95 includes `uploadScope` on each delivered `item/tool/call`.
+App Server v96 includes `uploadScope` on each delivered `item/tool/call`.
 A Host combines that scope with the callback request ID, thread, turn, tool
 call and its own `UploadId` to address a candidate. Scope is specific to the
 receiving connection and subscription. Resubscription produces a new scope
@@ -1525,10 +1525,12 @@ and body in item order, independent of page boundaries.
   Native Agent Bash uses a separate `RegisterAgentBash` message and
   negotiates `AgentBash` on the same authenticated binding. Ordinary
   `Register` refuses a shell spec. The shell spec freezes the command,
-  cwd, configured environment, timeout, Conversation owner, live
+  cwd, configured environment, `timeout_seconds`, Conversation owner, live
   capture choice, and raw stdout budget as one fingerprint. Timeout zero
   permits an adopted Bash job to keep its lifecycle; argv commands
-  still require a physical timeout.
+  require a positive physical timeout of at most 3600 seconds. Both
+  `timeout_seconds` and the delegation budget `remaining_seconds` accept
+  fractional seconds with millisecond precision.
 - Agent Bash registers its Client-owned capture before accepting a
   background job. A promoted invocation keeps the same operation and
   locator. Direct foreground capture allocates on the first combined

@@ -1,4 +1,4 @@
-import type { WorkflowToolChoice } from '../../../../../../../protocol/app-server/v95';
+import type { WorkflowToolChoice } from '../../../../../../../protocol/app-server/v96';
 import type { ArrayEdit } from '../../../document/fields';
 import { useTranslation } from '../../../../../locale/react';
 import { setWorkflow } from '../../../document/commands';
@@ -6,7 +6,7 @@ import { setDisplay } from '../../../document/presentation';
 import { DEFAULT_WORKFLOW_ICON, WorkflowIconPicker } from '../../WorkflowIcon';
 import { blockField, workflowField } from '../../../document/fields';
 import { blockAt, type BlockPath, type WorkflowDocument } from '../../../document/model';
-import { Section, TextField } from './fields';
+import { Section, TextField, WorkflowSecondsField } from './fields';
 import { InputFields } from './InputFields';
 import { NextStep } from '../NextStep';
 import type { Selection } from '../selection';
@@ -25,7 +25,6 @@ export function BlockForm({ document, block, edit, onSelect, tools, start = fals
     {input}
     <NextStep document={document} block={block} tools={tools} edit={edit} onSelect={onSelect} />
   </>;
-  const timeout = document.timeout_ms ?? '';
   const display = document.editor?.display ?? { title: '' };
   const editDisplay = (fields: Partial<typeof display>, session?: string) => edit(current => {
     const previous = current.editor?.display ?? { title: '' }, next = { ...previous, ...fields };
@@ -46,9 +45,9 @@ export function BlockForm({ document, block, edit, onSelect, tools, start = fals
     </Section>}
     {block.length === 0 && <Section title={tx('workflows:inspector.workflow-title')}>
       <TextField label={tx('workflows:inspector.workflow-model-description')} hint={tx('workflows:dialog.description-hint')} value={document.description} multiline field={workflowField('description')}
-        onChange={(description, session) => edit(current => setWorkflow(current, { description, timeout_ms: current.timeout_ms }), session)} />
-      <TextField label={tx('workflows:inspector.workflow-timeout')} hint={tx('workflows:inspector.workflow-timeout-hint')} value={timeout} mono field={workflowField('timeout_ms')}
-        onChange={(value, session) => { if (/^\d*$/.test(value)) edit(current => setWorkflow(current, { description: current.description, timeout_ms: value === '' ? undefined : value }), session); }} />
+        onChange={(description, session) => edit(current => setWorkflow(current, { description, timeout_seconds: current.timeout_seconds }), session)} />
+      <WorkflowSecondsField label={tx('workflows:inspector.workflow-timeout')} hint={tx('workflows:inspector.workflow-timeout-hint')}
+        value={document.timeout_seconds} address={{ block: [], domain: { kind: 'workflow' }, path: ['timeout_seconds'], role: 'optional' }} />
     </Section>}
     <Section title={tx('workflows:inspector.block-title')}>
       {input}

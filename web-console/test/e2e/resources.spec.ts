@@ -736,13 +736,13 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await expect(draftSkills.getByRole('checkbox', { name: 'global-guide' })).toBeChecked();
   await naming.getByRole('tab', { name: 'Advanced', exact: true }).click();
   await expect(naming.getByRole('heading', { name: 'Advanced options' })).toBeVisible();
-  const timeout = naming.getByRole('spinbutton');
+  const timeout = naming.getByLabel('Task timeout (seconds)');
   await timeout.fill('0');
   await naming.getByRole('tab', { name: 'Profile', exact: true }).click();
   await saveNew.click();
   await expect(timeout).toBeVisible();
   expect(existsSync(join(userRoot, 'agents/auditor.toml'))).toBe(false);
-  await timeout.clear();
+  await timeout.fill('1.001');
   await naming.getByRole('tab', { name: 'Profile', exact: true }).click();
   const guidance = naming.getByRole('switch', { name: 'Include AGENTS.md' });
   await expect(guidance).toBeChecked();
@@ -756,6 +756,7 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   // breadcrumb, whose transient dirty state would ask to discard.
   await expect(agents.getByRole('button', { name: 'auditor', exact: true })).toBeVisible();
   const savedAgent=readFileSync(join(userRoot,'agents/auditor.toml'),'utf8');
+  expect(savedAgent).toMatch(/timeout_seconds\s*=\s*1\.001\b/);
   expect(savedAgent).toContain('Check the changes carefully.');
   expect(savedAgent).toContain('[tools.native]');
   expect(savedAgent).toContain('read = "direct"');

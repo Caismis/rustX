@@ -238,8 +238,12 @@ impl<'a> BashHandoff<'a> {
         let timeout = invocation
             .arguments
             .as_object_mut()
-            .and_then(|args| args.remove("timeout"))
-            .and_then(|value| value.as_u64());
+            .and_then(|args| args.remove("timeout_seconds"))
+            .map(|value| {
+                serde_json::from_value::<rustx_execution_protocol::Seconds>(value)
+                    .expect("validated Bash timeout_seconds")
+                    .duration()
+            });
         Self {
             registry,
             capability,

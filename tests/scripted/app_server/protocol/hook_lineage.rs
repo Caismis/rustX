@@ -15,7 +15,7 @@ fn rejection(store: &SqliteConversationStore, label: &str) {
         phase: HookPhase::UserPromptSubmit,
         attempt_id: None,
         turn_id: None,
-        phase_budget_ms: 60_000,
+        phase_budget_seconds: rustx_execution_protocol::Seconds::from_millis(60_000),
         rules: vec![FrozenHook {
             document: None,
             document_revision: None,
@@ -24,7 +24,7 @@ fn rejection(store: &SqliteConversationStore, label: &str) {
             source_revision: "r1".into(),
             authored_rule: serde_json::json!({}),
             target: serde_json::json!({}),
-            deadline_ms: 60_000,
+            deadline_seconds: rustx_execution_protocol::Seconds::from_millis(60_000),
             tool_call_id: None,
             input: serde_json::json!({"label":label,"padding":"x".repeat(16_384)}),
         }],

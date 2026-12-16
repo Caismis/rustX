@@ -191,10 +191,10 @@ def agents_scenario():
                           'prompt': '[[actor:child]] Inspect the settings write path.'}),
         keep('agent', lambda r: r['agent_id'], call('list_agents', {})),
         lambda model, messages: (model.release('child-first'), call(
-            'wait_agent', {'agent_id': model.values['agent'], 'timeout_ms': 30000})(model, messages))[1],
+            'wait_agent', {'agent_id': model.values['agent'], 'timeout_seconds': 30})(model, messages))[1],
         call('send_message', lambda model, _: {'agent_id': model.values['agent'],
                                                 'message': '[[turn:child-2]] Check Workflow toggles too.'}),
-        call('wait_agent', lambda model, _: {'agent_id': model.values['agent'], 'timeout_ms': 30000}),
+        call('wait_agent', lambda model, _: {'agent_id': model.values['agent'], 'timeout_seconds': 30}),
         say('Settings review complete.'),
     ])])
     child = Actor('child', [
@@ -211,7 +211,7 @@ def jobs_scenario():
         call('job_list', {}),
         # Copy the listed id, not the receipt: jobs[].id must be a valid job_id.
         keep('job', lambda r: r['jobs'][0]['id'],
-             call('job_output', lambda model, _: {'job_id': model.values['job'], 'wait': True, 'timeout_ms': 1000})),
+             call('job_output', lambda model, _: {'job_id': model.values['job'], 'wait': True, 'timeout_seconds': 1})),
         call('job_kill', lambda model, _: {'job_id': model.values['job'], 'reason': 'No longer needed'}),
         say('Job stopped.'),
     ])])
@@ -260,7 +260,7 @@ def compaction_scenario():
                 'agent': 'explore', 'description': 'Workflow toggles',
                 'prompt': '[[actor:worker-b]] Summarize the Workflow toggles.'})),
             keep('b', lambda r: r['agent_id'],
-                 call('wait_agent', lambda model, _: {'agent_id': model.values['b'], 'timeout_ms': 30000})),
+                 call('wait_agent', lambda model, _: {'agent_id': model.values['b'], 'timeout_seconds': 30})),
             # Held until worker-a has started its job and parked its next request.
             call('interrupt_agent', lambda model, _: {'agent_id': model.values['a']}, 'a-parked'),
             keep('job', lambda r: r['background_job_ids'][0],
@@ -272,7 +272,7 @@ def compaction_scenario():
             call('job_kill', lambda model, _: {'job_id': model.values['job'], 'reason': 'No longer needed'}),
             call('send_message', lambda model, _: {'agent_id': model.values['a'],
                                                     'message': '[[turn:worker-a-2]] Report the watcher result.'}),
-            call('wait_agent', lambda model, _: {'agent_id': model.values['a'], 'timeout_ms': 30000}),
+            call('wait_agent', lambda model, _: {'agent_id': model.values['a'], 'timeout_seconds': 30}),
             say('Watcher review complete.'),
         ]),
     ])
@@ -332,8 +332,8 @@ output_modalities = ["text"]
 chat_reasoning_replay = "omit"
 [app_server]
 max_resident_runtimes = 8
-idle_grace_ms = 1000
-shutdown_deadline_ms = 30000
+idle_grace_seconds = 1
+shutdown_deadline_seconds = 30
 '''
 
 

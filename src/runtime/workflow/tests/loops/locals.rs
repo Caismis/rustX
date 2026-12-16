@@ -194,7 +194,7 @@ async fn oversized_settled_result_uses_the_default_without_repeating_the_effect(
     };
     *retry = Some(WorkflowRetry {
         max_retries: 2,
-        interval_ms: 100,
+        interval_seconds: rustx_types::Seconds::from_millis(100),
     });
     *on_error = WorkflowValueErrorStrategy::DefaultValue {
         value: json!({"passed":false,"label":"oversized"}),

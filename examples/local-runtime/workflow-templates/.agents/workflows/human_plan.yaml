@@ -1,5 +1,5 @@
 description: Ask a person to approve or reject a bounded plan, and return the action they chose.
-timeout_ms: 120000
+timeout_seconds: 120
 block:
   input:
     type: object
@@ -36,7 +36,7 @@ block:
         title: Approve
       - id: reject
         title: Reject
-      timeout_ms: 60000
+      timeout_seconds: 60
     return_decision:
       type: return
       outputs:

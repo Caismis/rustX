@@ -30,10 +30,10 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    };
    await openSettingsPage(page, 'Advanced');
    await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
-   await settings.getByLabel('Response start timeout (ms)', { exact: true }).fill('19');
+   await settings.getByLabel('Response start timeout (seconds)', { exact: true }).fill('0.019');
    await savePage(settings);
    const source = await readSource(remote,{kind:'user'});
-   expect(source.user.authored?.model_timeout_policy?.response_start_timeout_ms).toBe('19');
+   expect(source.user.authored?.model_timeout_policy?.response_start_timeout_seconds).toBe('0.019');
    expect(source.workspace).toBeNull();
    await returnHome(page);
    await openWorkspaceSettings(page, a.displayName);

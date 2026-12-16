@@ -32,7 +32,7 @@ fn pin() -> PinnedScheduledWorkflow {
             agents: 0,
             model_calls: 0,
             retained_bytes: 1024,
-            timeout_ms: 1000,
+            timeout_seconds: rustx_types::Seconds::from_secs(1),
         },
         execution_policy: InheritedExecutionPolicy::default(),
         approval_mode: ApprovalMode::Automatic,
@@ -453,4 +453,117 @@ fn pinned_targets_reconcile_lost_acknowledgements_and_coalesce_after_reopen() {
         };
         lose_ack_and_recover(&path, &second_binding, &second, 5);
     }
+}
+
+fn install_prior_manifest(path: &Path) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let mut manifest = json!(pin());
+    manifest["compiler_contract"] = json!(5);
+    manifest["limits"]
+        .as_object_mut()
+        .unwrap()
+        .remove("timeout_seconds");
+    manifest["limits"]["timeout_ms"] = json!(1000);
+    let reference =
+        ScheduleContentRef::publish(&db, "workflow", &serde_json::to_vec(&manifest).unwrap())
+            .unwrap();
+    let text = serde_json::to_string(&reference).unwrap();
+    db.execute(
+        "UPDATE definitions SET record=json_set(record,'$.payload.pinned.manifest',json(?1))",
+        [&text],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE dispatches SET claim=json_set(claim,'$.payload.pinned.manifest',json(?1))",
+        [&text],
+    )
+    .unwrap();
+}
+
+#[test]
+fn prior_workflow_does_not_starve_later_occurrences_or_dispatch_recovery() {
+    for dispatched in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scheduler.sqlite3");
+        let store = SchedulerStore::open(&path).unwrap();
+        let source = context();
+        let old = schedule(&store, &source, SessionTarget::ThisSession);
+        if dispatched {
+            store.claim_due(Minute(1).now(), || false).unwrap().unwrap();
+        }
+        install_prior_manifest(&path);
+        let later = applied(
+            store
+                .command(
+                    &source,
+                    &create("later", SessionTarget::ThisSession),
+                    &Minute(1),
+                    &CONTROL,
+                    None,
+                    None,
+                )
+                .unwrap(),
+        );
+        drop(store);
+        let reopened = SchedulerStore::open(&path).unwrap();
+        let changes = reopened.catalog_changed().subscribe();
+        if dispatched {
+            assert_eq!(reopened.dispatches("", 1).unwrap(), []);
+        } else {
+            assert!(
+                reopened
+                    .claim_due(Minute(2).now(), || false)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(changes.has_changed().unwrap());
+        let paused = reopened.get(&old.id).unwrap().unwrap();
+        assert_eq!(paused.status, ScheduleStatus::Paused);
+        assert!(
+            paused
+                .last_error
+                .unwrap()
+                .message
+                .contains("Unsupported scheduled Workflow")
+        );
+        assert!(!reopened.has_dispatches().unwrap());
+        assert_eq!(
+            reopened
+                .claim_due(Minute(2).now(), || false)
+                .unwrap()
+                .unwrap()
+                .trigger
+                .schedule_id,
+            later.id
+        );
+    }
+}
+
+#[test]
+fn retiring_a_prior_dispatch_keeps_a_replacement_pin_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scheduler.sqlite3");
+    let store = SchedulerStore::open(&path).unwrap();
+    let source = context();
+    let old = schedule(&store, &source, SessionTarget::ThisSession);
+    store.claim_due(Minute(1).now(), || false).unwrap().unwrap();
+    install_prior_manifest(&path);
+    let current = store.get(&old.id).unwrap().unwrap();
+    let repin = edit("repin", &current, json!({"workflow_id":"review"}));
+    applied(
+        store
+            .command(&source, &repin, &Minute(1), &CONTROL, Some(&pin()), None)
+            .unwrap(),
+    );
+    let changes = store.catalog_changed().subscribe();
+    assert_eq!(store.dispatches("", 1).unwrap(), []);
+    assert!(!changes.has_changed().unwrap());
+    assert!(!store.has_dispatches().unwrap());
+    let active = store.get(&old.id).unwrap().unwrap();
+    assert_eq!(active.status, ScheduleStatus::Active);
+    assert_eq!(active.last_error, None);
+    let next = store.claim_due(Minute(2).now(), || false).unwrap().unwrap();
+    assert_eq!(next.trigger.schedule_id, old.id);
+    assert!(matches!(next.payload, SchedulePayload::Workflow {pinned,..} if *pinned==pin()));
 }
