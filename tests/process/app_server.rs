@@ -5104,18 +5104,20 @@ async fn app_server_websocket_drain_supervises_active_root_and_cold_resume() {
         use tokio::io::AsyncReadExt;
         for forced in [false, true] {
             let f = Fixture::new().await;
-            if forced {
-                let settings = f.root.path().join("home/rustx/rustx.toml");
-                let mut text = std::fs::read_to_string(&settings).unwrap();
-                text.push_str("\n[app_server]\nshutdown_deadline_ms = 2000\n");
-                std::fs::write(settings, text).unwrap();
-            }
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let models = f.root.path().join("home/rustx/rustx.toml");
-            let text = std::fs::read_to_string(&models)
+            let settings = f.root.path().join("home/rustx/rustx.toml");
+            let normal = std::fs::read_to_string(&settings)
                 .unwrap()
                 .replace("127.0.0.1:9", &listener.local_addr().unwrap().to_string());
-            std::fs::write(models, text).unwrap();
+            if forced {
+                std::fs::write(
+                    &settings,
+                    format!("{normal}\n[app_server]\nshutdown_deadline_ms = 2000\n"),
+                )
+                .unwrap();
+            } else {
+                std::fs::write(&settings, &normal).unwrap();
+            }
             let controller = SessionController::open(&f.root.path().join("runtime")).unwrap();
             let database = controller
                 .acquire_session(&f.sessions[0], None)
@@ -5187,13 +5189,25 @@ async fn app_server_websocket_drain_supervises_active_root_and_cold_resume() {
             }
             drop(request);
             client.close().await;
-            let (mut replacement, url, _stderr) = f.ws().await;
+            // Only the process blocked on SQLite should use the forced deadline.
+            if forced {
+                std::fs::write(&settings, &normal).unwrap();
+            }
+            let (mut replacement, url, mut stderr) = f.ws().await;
             let client = driver::websocket(&url).await;
             initialize_client(&client).await;
             attach(&client, f.sessions[0].clone(), 6).await;
             attach(&client, f.sessions[1].clone(), 7).await;
             terminate(&replacement);
-            assert!(replacement.wait().await.unwrap().success());
+            let mut diagnostics = String::new();
+            let (status, drained) =
+                tokio::join!(replacement.wait(), stderr.read_to_string(&mut diagnostics));
+            drained.unwrap();
+            let status = status.unwrap();
+            assert!(
+                status.success(),
+                "cold resume after forced={forced} exited with {status}: {diagnostics}"
+            );
             client.close().await;
         }
     }))
