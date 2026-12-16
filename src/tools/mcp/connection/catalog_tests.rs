@@ -376,6 +376,49 @@ async fn invalidation_during_listing_rejects_capture_and_sdk_ttl_never_hides_fai
 }
 
 #[tokio::test]
+async fn failed_retirement_blocks_replacement_and_survives_drain() {
+    let fixture = Fixture::new().await;
+    let connection = fixture.connection();
+    let first = connection.acquire().await.unwrap();
+    first.runtime().install_close_probe(Arc::new(
+        crate::tools::mcp::test_sync::CloseProbe::failing("retirement unproven"),
+    ));
+    first.runtime().note_transport_loss("peer lost");
+    let replacement = connection.acquire().await;
+    let retry = connection.acquire().await;
+    let failures = connection.close().await;
+
+    assert_eq!(fixture.peer.handshakes.load(Ordering::SeqCst), 1);
+    for result in [replacement, retry] {
+        assert!(matches!(result, Err(McpError::PhysicalSettlement(_))));
+    }
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].contains("retirement unproven"));
+}
+
+#[tokio::test]
+async fn cancelled_reconnect_keeps_the_retiring_generation_for_drain() {
+    let fixture = Fixture::new().await;
+    let connection = fixture.connection();
+    let first = connection.acquire().await.unwrap();
+    let probe = Arc::new(
+        crate::tools::mcp::test_sync::CloseProbe::parking_with_failure(
+            "cancelled retirement unproven",
+        ),
+    );
+    first.runtime().install_close_probe(probe.clone());
+    first.runtime().note_transport_loss("peer lost");
+    tokio::select! {
+        _ = probe.wait_entered() => {}
+        _ = connection.acquire() => panic!("replacement crossed a pending close"),
+    }
+    probe.release();
+    let failures = connection.close().await;
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].contains("cancelled retirement unproven"));
+}
+
+#[tokio::test]
 async fn replacement_transport_revalidates_schema_and_coalesces_concurrent_fetches() {
     let fixture = Fixture::new().await;
     let connection = fixture.connection();
