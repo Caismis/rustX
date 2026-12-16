@@ -1,11 +1,11 @@
-import { choose, discardDraftForReconnect } from './shell-actions';
+import { choose } from './shell-actions';
 import { readSource } from './source-reading';
 import { openEmptySession, savePage } from './shell-actions';
 import { expect, test } from '@playwright/test';
 import { AppServerHost } from '../../../tui/src/app-server/host';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
-import { connectRemote, connectionAction, enableWorkspaceCustomization, returnHome, openSettingsPage, openWorkspaceSettings } from './shell-actions';
+import { connectRemote, enableWorkspaceCustomization, returnHome, openSettingsPage, openWorkspaceSettings } from './shell-actions';
 import { wireProbe } from './wire-probe';
 
 test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorization and lost-write recovery', async ({ page }) => {
@@ -74,17 +74,34 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    await openSettingsPage(page, 'Tools & Permissions');
    const userTools = settings.getByRole('form', { name: 'Built-in tools', exact: true });
    await expect(userTools).not.toHaveAttribute('data-draft', /./);
-   const before = wire.requests.filter(row => row.method === 'configuration/sourceWrite').length;
-   wire.loseNext('configuration/sourceWrite');
+   const writes = () => wire.requests.filter(row => row.method === 'configuration/sourceWrite').length;
+   const before = writes();
+   const mode = settings.getByRole('form', { name: 'Tool mode', exact: true });
+   const modeChoice = mode.getByRole('combobox', { name: 'Tool mode', exact: true });
+   await expect(modeChoice).toHaveAttribute('data-value', 'hybrid');
+   wire.holdNext('configuration/sourceWrite');
    await choose(settings, 'Exposure for read', 'Disabled');
    await settings.locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true }).click();
+   await expect.poll(wire.held).toBe(1);
+   await choose(mode, 'Tool mode', 'Direct');
+   await expect(mode).toHaveAttribute('data-draft', 'true');
+   wire.loseNext('configuration/sourceWrite');
+   wire.releaseHeld('configuration/sourceWrite');
    await expect.poll(wire.lost).toBe(1);
-   await discardDraftForReconnect(page);
-   await connectionAction(page, 'Reconnect');
-   await openSettingsPage(page, 'Tools & Permissions');
+   wire.holdNext('configuration/sourcesRead');
+   await page.getByRole('button', { name: 'Reconnect now', exact: true }).click();
+   await expect.poll(wire.held).toBe(1);
+   await expect(page.getByRole('tab', { name: 'Tools & Permissions', exact: true })).toHaveAttribute('aria-selected', 'true');
+   expect(writes()).toBe(before + 1);
+   wire.releaseHeld('configuration/sourcesRead');
+   await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
    await expect(settings.getByRole('combobox', { name: 'Exposure for read', exact: true })).toHaveAttribute('data-value', 'disabled');
-   expect(wire.lost()).toBe(1);
-   expect(wire.requests.filter(row => row.method === 'configuration/sourceWrite')).toHaveLength(before + 1);
+   await expect(modeChoice).toHaveAttribute('data-value', 'direct');
+   await expect(mode).toHaveAttribute('data-draft', 'true');
+   const committed = (await readSource(remote, { kind: 'user' })).user.authored?.agent?.tools;
+   expect(committed?.native).toHaveProperty('read', 'disabled');
+   expect(committed?.mode).toBe('hybrid');
+   expect(writes()).toBe(before + 1);
    expect((await sessions()).sessions).toEqual([]);
  } finally { await remote.shutdown(); const report = await stopDogfoodPage(page, f, false); expect(report.requestCount).toBe(0); }
 });

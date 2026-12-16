@@ -132,6 +132,13 @@ export async function wireProbe(page: Page, observer?: {
       const attachedSession = attaching.get(response.id); attaching.delete(response.id);
       const deliver = () => {
         if (retired) return;
+        if (method && method === lose && response.result) {
+          lose = undefined; lost++;
+          retire();
+          socket.close({ code: 1011, reason: 'Acceptance: committed acknowledgement lost' });
+          server.close();
+          return;
+        }
         socket.send(message);
         if (response.method) observer?.notification?.(response);
         if (method && response.result) observer?.result?.(response.result);
@@ -163,13 +170,6 @@ export async function wireProbe(page: Page, observer?: {
         if (hold.delete(method)) {
           held.push({ method, send: deliver });
           pump();
-          return;
-        }
-        if (method === lose && response.result) {
-          lose = undefined; lost++;
-          retire();
-          socket.close({ code: 1011, reason: 'Acceptance: committed acknowledgement lost' });
-          server.close();
           return;
         }
       }
