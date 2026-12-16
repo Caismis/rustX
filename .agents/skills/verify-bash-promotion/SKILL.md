@@ -16,3 +16,5 @@ Run `python3 test-support/verify_lifecycles.py BashPromotion` with Java, TLC_JAR
 - Successful handoff preserves the output identity and detaches attempt cancellation. Lean proves the adopted stop signal depends only on job cancellation over any finite history of polls and cancellation signals. Replay a stale first poll using `adopted_stage_still_starts_after_the_retired_attempt_is_cancelled`.
 
 TLC explores one staged process, one budget expiration, one attempt cancellation and one exit. Exit can race a stop request. The log denotes identity only. Timing, bytes, actual process reaping and eventual exit are outside this safety model. Rust witnesses cover process and log behavior. Reconcile traces with the implementation and rerun mutations and witnesses before advancing the sync commit.
+
+Use pstack’s `/statechart` to inspect the shortest failing trace. Reproduce the ordering in Rust and use `/maintain-formal-verification-skill` to update the mapping, checks and sync commit together.

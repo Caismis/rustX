@@ -33,3 +33,5 @@ Compare the first divergent step with the corresponding Rust witness. Reproduce 
 TLC explores three independent nodes sharing two slots. The winner abstracts the final cancellation race after any successful joins. Cancel can close admission sooner. Release models local child settlement. Weak fairness of Next assumes the finite graph keeps making progress, excluding stuck children. Failure aggregation, retries and result contents are outside this graph.
 
 Lean checks that a decided latch survives later proposals and that publication cannot increase the terminal count while any child remains live. It assumes the live count accurately represents ownership.
+
+Use pstack’s `/statechart` to inspect the shortest failing trace. Reproduce the ordering in Rust and use `/maintain-formal-verification-skill` to update the mapping, checks and sync commit together.

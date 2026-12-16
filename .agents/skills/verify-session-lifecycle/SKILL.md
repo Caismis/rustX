@@ -21,3 +21,5 @@ TLC explores one session, two source revisions, one successful archive and two p
 Lean proves conservation of the frozen workset for any size and finite cleanup history. Repeated removals of absent files count as no progress. The model tracks distinct removals across restarts without assuming a persisted per-file cursor.
 
 For a counterexample, locate the first divergent catalog rename, snapshot read or cleanup operation and replay that order in the corresponding Rust witness before changing the model.
+
+Use pstack’s `/statechart` to inspect the shortest failing trace. Reproduce the ordering in Rust and use `/maintain-formal-verification-skill` to update the mapping, checks and sync commit together.

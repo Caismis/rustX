@@ -5,7 +5,7 @@ description: "Check RustX BTW temporary results, dispatch, cancellation, parent 
 
 # Verify auxiliary lifecycle
 
-Run `python3 test-support/verify_lifecycles.py AuxiliaryLifecycle` from the repository root with Java, TLC_JAR, LEAN_BIN (Lean 4.19.0) and Cargo. Add `--formal-only` to skip Rust witnesses.
+Run `python3 test-support/verify_lifecycles.py AuxiliaryLifecycle` from the repository root with Java, TLC_JAR, LEAN_BIN (Lean 4.19.0) and Cargo. Add `--formal-only` to skip Rust witnesses and the BTW sidebar suite. The full run requires pnpm and installed web-console dependencies.
 
 **syncCommit** `41ba8462d756daf42d5815a8093c82289d762239`
 
@@ -21,3 +21,5 @@ TLC explores one admitted call, one provider attempt, an optional stop by cancel
 Lean proves that admissions equal joined calls plus held permits for arbitrary finite scope histories, including releases after closure. The proof assumes each release follows a join. TLC checks the ordering for the single call.
 
 For a failure, compare the trace with the executor's dispatch gate, provider drop and result delivery. Use the native witnesses on both sides of the gate before adjusting a guard.
+
+Use pstack’s `/statechart` to inspect the shortest failing trace. Reproduce the ordering in Rust and use `/maintain-formal-verification-skill` to update the mapping, checks and sync commit together.

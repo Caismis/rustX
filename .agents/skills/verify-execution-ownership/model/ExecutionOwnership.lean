@@ -1,6 +1,5 @@
 namespace ExecutionOwnership
 
--- Conversation IDs persist across relay replacement. Root is represented by none.
 inductive Access (owner : Nat) : Nat → Option Nat → Prop
   | root (epoch) : Access owner epoch none
   | own (epoch) : Access owner epoch (some owner)

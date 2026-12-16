@@ -33,3 +33,5 @@ Compare the first divergent step with the corresponding Rust witness. Reproduce 
 TLC follows one due occurrence, up to two deliveries before acknowledgement, one native effect and an optional loss of contact. DeleteSchedule removes the source definition. DeleteTarget represents session deletion after settlement. A release can precede or follow lost contact. No progress assumption forces a missing proof to appear. The model omits pin validation, multiple effects and storage errors.
 
 Lean checks retry identity for arbitrary natural-number start IDs and the settlement guard for every positive count of pending physical proofs. It assumes stable receipt lookup and accurate proof counts.
+
+Use pstack’s `/statechart` to inspect the shortest failing trace. Reproduce the ordering in Rust and use `/maintain-formal-verification-skill` to update the mapping, checks and sync commit together.

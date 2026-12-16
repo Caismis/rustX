@@ -21,3 +21,5 @@ TLC explores one copy from three messages, one distinct binary per message, both
 Lean proves that materializing any resolved prefix under a fixed remapping excludes every later append. The native witnesses exercise boundary selection, failed publication, corruption, cold reopen and independent ownership.
 
 For a failure, compare the retained message IDs, copied files and active node on both sides of the visibility commit. Reproduce the trace at that boundary before revising the abstraction.
+
+Use pstack’s `/statechart` to inspect the shortest failing trace. Reproduce the ordering in Rust and use `/maintain-formal-verification-skill` to update the mapping, checks and sync commit together.

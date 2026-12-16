@@ -1,6 +1,5 @@
 namespace BackgroundJob
 
--- Candidate, remaining retries, durable inbound count, terminal visibility.
 inductive Publication : Nat → Nat → Nat → Bool → Prop
   | beginJob (result budget : Nat) : Publication result budget 0 false
   | retry {r n k} : Publication r (n+1) k false → Publication r n k false

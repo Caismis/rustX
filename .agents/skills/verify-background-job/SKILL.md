@@ -18,3 +18,5 @@ Run `python3 test-support/verify_lifecycles.py BackgroundJob` with Java, TLC_JAR
 TLC explores one prepared execution, one attempt cancellation, one drain, one job cancellation and one retry before abandonment. It abstracts cancellation reasons and storage internals. The held branch represents local containment failure only. Remote outcome uncertainty has separate settlement rules. These are safety checks without a progress assumption.
 
 Replay counterexamples with the paired Rust tests. Reconcile guards and rerun the command including mutations and witnesses before advancing the sync commit.
+
+Use pstack’s `/statechart` to inspect the shortest failing trace. Reproduce the ordering in Rust and use `/maintain-formal-verification-skill` to update the mapping, checks and sync commit together.

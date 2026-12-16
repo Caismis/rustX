@@ -33,3 +33,5 @@ Compare the first divergent step with the corresponding Rust witness. Reproduce 
 TLC explores two competing agent siblings, one agent allowance, a fixed leaf and a forbidden composite candidate. A successful path joins one agent and one leaf. The second agent represents an alternative contender for the last allowance. Expire models the outer deadline. GuardFailure ends the local wait without establishing physical settlement. The model omits tool payloads, permissions and elapsed time.
 
 Lean checks atomic rejection at the agent limit, a leaf step charge independent of that limit and unknown status through deadline arbitration. It assumes node classification is correct.
+
+Use pstack’s `/statechart` to inspect the shortest failing trace. Reproduce the ordering in Rust and use `/maintain-formal-verification-skill` to update the mapping, checks and sync commit together.

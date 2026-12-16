@@ -57,7 +57,7 @@ diff "$base/artifacts/chart.mmd" "$out/chart.mmd"
 diff "$base/artifacts/report.md" "$out/report.md"
 ```
 
-Use Java, TLC and Lean 4.19.0. Set `TLC_JAR` and `LEAN_BIN` if the jar is outside `~/.cache/tla/tla2tools.jar` or Lean is outside PATH. Run `python3 test-support/verify_lifecycles.py --formal-only` for all eight models.
+Use Java, TLC and Lean 4.19.0. Set `TLC_JAR` and `LEAN_BIN` if the jar is outside `~/.cache/tla/tla2tools.jar` or Lean is outside PATH. Run `python3 test-support/verify_lifecycles.py --formal-only` for all registered models.
 
 [FinalSettlement.lean](model/FinalSettlement.lean) projects a transaction to its committed branch or no durable change. Across arbitrary lists of retries the first committed boundary survives, and the terminal count is one exactly for the terminal branch. This assumes atomic commit and rollback. [CodeModeReplay.lean](model/CodeModeReplay.lean) checks arbitrary finite sequences of checkpoints, dispatches, stops and reopens. Dispatch never passes the committed frontier and the start count stays fixed after a stop. It assumes durable cursors survive reopen and checkpoints advance monotonically. TLC covers the intermediate states and worker interleavings within its bounds.
 

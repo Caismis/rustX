@@ -48,6 +48,14 @@ class FormalSkills(unittest.TestCase):
             with self.subTest(model=name):
                 load_model(name)
 
+    def test_missing_individual_proof_control_is_detected(self):
+        name = "SubagentLifecycle"
+        mutations = load_model(name)[3]
+        target = "lean:sibling_cannot_replace_winner"
+        with patch("verify_lifecycles.json.loads", return_value=[m for m in mutations if m[0] != target]):
+            with self.assertRaisesRegex(SystemExit, target):
+                load_model(name)
+
     def test_witness_must_be_present_once(self):
         tests = witnesses(CASES)
         paths = [f"lib::suite::{case}" for case in tests]

@@ -8,7 +8,8 @@ export const colors = {
 };
 
 const phases = {
-  reserved: 'Resume reserved',
+  fresh: 'Awaiting first admission',
+  reserved: 'Activation reserved',
   committing: 'Ownership write in progress',
   durable: 'Ownership committed',
   starting: 'Driver gate closed',
@@ -43,6 +44,7 @@ export function step(action, _from, to) {
     return to.started.includes(to.last) ? 'Authorize delegation' : 'Resolve gate as cancelled';
   }
   const labels = {
+    PrepareFirst: 'Reserve the sibling task name',
     Reserve: 'Reserve next activation',
     BeginOwnership: 'Pass ownership cancellation check',
     CommitOwnership: 'Commit ownership fact',

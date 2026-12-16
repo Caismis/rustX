@@ -5,5 +5,6 @@
   ["DecisionPreserved", "!.reported = s.decision", "!.reported = \"unknown\""],
   ["CancelSettles", "WF_s(Progress)", "TRUE"],
   ["lean:correlated_iff", "| .result | .rpcError => .observed", "| .result | .rpcError | .localCancel => .observed"],
-  ["lean:reported_iff", "if released id then some (classify decision) else none", "if released id then some (classify decision) else some .unknown"]
+  ["lean:reported_iff", "if released id then some (classify decision) else none", "if released id then some (classify decision) else some .unknown"],
+  ["lean:unrelated_release", "released i ∨ i = other", "released i ∨ i = id"]
 ]

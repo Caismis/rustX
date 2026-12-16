@@ -1,6 +1,5 @@
 namespace BashPromotion
 
--- A parked first poll can resume after arbitrarily many attempt signals.
 inductive Event where
   | attemptCancel | jobCancel | poll
 

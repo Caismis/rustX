@@ -9,15 +9,16 @@ BeforeGate == {"reserved", "committing", "durable", "starting"}
 Cancellable == BeforeGate \cup {"running"}
 Recovering == {"recoveryRollback", "recoveryTerminal"}
 
-VARIABLES phase, last, owned, started, cancelled, beforeGateCancel,
+VARIABLES claims, phase, last, owned, started, cancelled, beforeGateCancel,
           nativeProof, released, target, interrupted, drainCut
-vars == <<phase, last, owned, started, cancelled, beforeGateCancel,
+vars == <<claims, phase, last, owned, started, cancelled, beforeGateCancel,
           nativeProof, released, target, interrupted, drainCut>>
 
 Init ==
-  /\ phase = [a \in Activation |-> IF a = 1 THEN "starting" ELSE "fresh"]
+  /\ phase = [a \in Activation |-> "fresh"]
   /\ last = 1
-  /\ owned = {1}
+  /\ owned = {}
+  /\ claims = {}
   /\ started = {}
   /\ cancelled = {}
   /\ beforeGateCancel = {}
@@ -27,48 +28,58 @@ Init ==
   /\ interrupted = {}
   /\ drainCut = 0
 
+PrepareFirst(candidate) ==
+  /\ drainCut = 0
+  /\ claims = {}
+  /\ claims' = claims \cup {candidate}
+  /\ phase' = [phase EXCEPT ![1] = "reserved"]
+  /\ UNCHANGED <<last, owned, started, cancelled, beforeGateCancel,
+                 nativeProof, released, target, interrupted, drainCut>>
+
 Reserve ==
   /\ drainCut = 0
+  /\ 1 \in owned
   /\ last < MaxActivation
   /\ last \in released
   /\ last' = last + 1
   /\ phase' = [phase EXCEPT ![last + 1] = "reserved"]
-  /\ UNCHANGED <<owned, started, cancelled, beforeGateCancel,
+  /\ UNCHANGED <<claims, owned, started, cancelled, beforeGateCancel,
                  nativeProof, released, target, interrupted, drainCut>>
 
 BeginOwnership(a) ==
   /\ phase[a] = "reserved"
   /\ a \notin cancelled
   /\ phase' = [phase EXCEPT ![a] = "committing"]
-  /\ UNCHANGED <<last, owned, started, cancelled, beforeGateCancel,
+  /\ UNCHANGED <<claims, last, owned, started, cancelled, beforeGateCancel,
                  nativeProof, released, target, interrupted, drainCut>>
 
 CommitOwnership(a) ==
   /\ phase[a] = "committing"
   /\ owned' = owned \cup {a}
   /\ phase' = [phase EXCEPT ![a] = "durable"]
-  /\ UNCHANGED <<last, started, cancelled, beforeGateCancel,
+  /\ UNCHANGED <<claims, last, started, cancelled, beforeGateCancel,
                  nativeProof, released, target, interrupted, drainCut>>
 
 PublishOwnership(a) ==
   /\ phase[a] = "durable"
   /\ phase' = [phase EXCEPT ![a] = "starting"]
-  /\ UNCHANGED <<last, owned, started, cancelled, beforeGateCancel,
+  /\ UNCHANGED <<claims, last, owned, started, cancelled, beforeGateCancel,
                  nativeProof, released, target, interrupted, drainCut>>
 
 ReleaseGate(a) ==
   /\ phase[a] = "starting"
   /\ phase' = [phase EXCEPT ![a] = "running"]
   /\ started' = IF a \in cancelled THEN started ELSE started \cup {a}
-  /\ UNCHANGED <<last, owned, cancelled, beforeGateCancel,
+  /\ UNCHANGED <<claims, last, owned, cancelled, beforeGateCancel,
                  nativeProof, released, target, interrupted, drainCut>>
 
 BindInterrupt ==
+  /\ 1 \in owned /\ phase[1] # "durable"
   /\ target = 0
   /\ interrupted = {}
   /\ phase[last] \in Cancellable
   /\ target' = last
-  /\ UNCHANGED <<phase, last, owned, started, cancelled, beforeGateCancel,
+  /\ UNCHANGED <<claims, phase, last, owned, started, cancelled, beforeGateCancel,
                  nativeProof, released, interrupted, drainCut>>
 
 ApplyInterrupt ==
@@ -79,12 +90,12 @@ ApplyInterrupt ==
        /\ beforeGateCancel' = IF phase[recipient] \in BeforeGate
                               THEN beforeGateCancel \cup {recipient} ELSE beforeGateCancel
   /\ target' = 0
-  /\ UNCHANGED <<phase, last, owned, started, nativeProof, released, drainCut>>
+  /\ UNCHANGED <<claims, phase, last, owned, started, nativeProof, released, drainCut>>
 
 CloseAdmission ==
   /\ drainCut = 0
   /\ drainCut' = last
-  /\ UNCHANGED <<phase, last, owned, started, cancelled, beforeGateCancel,
+  /\ UNCHANGED <<claims, phase, last, owned, started, cancelled, beforeGateCancel,
                  nativeProof, released, target, interrupted>>
 
 DrainCancel ==
@@ -94,7 +105,7 @@ DrainCancel ==
   /\ cancelled' = cancelled \cup {last}
   /\ beforeGateCancel' = IF phase[last] \in BeforeGate
                          THEN beforeGateCancel \cup {last} ELSE beforeGateCancel
-  /\ UNCHANGED <<phase, last, owned, started, nativeProof, released,
+  /\ UNCHANGED <<claims, phase, last, owned, started, nativeProof, released,
                  target, interrupted, drainCut>>
 
 FinishWithProof(a) ==
@@ -102,7 +113,7 @@ FinishWithProof(a) ==
   /\ phase' = [phase EXCEPT ![a] = "released"]
   /\ nativeProof' = nativeProof \cup {a}
   /\ released' = released \cup {a}
-  /\ UNCHANGED <<last, owned, started, cancelled, beforeGateCancel,
+  /\ UNCHANGED <<claims, last, owned, started, cancelled, beforeGateCancel,
                  target, interrupted, drainCut>>
 
 CrashAndRestore ==
@@ -111,14 +122,14 @@ CrashAndRestore ==
                  IF last \in owned THEN "recoveryTerminal" ELSE "recoveryRollback"]
   /\ target' = 0
   /\ drainCut' = 0
-  /\ UNCHANGED <<last, owned, started, cancelled, beforeGateCancel,
+  /\ UNCHANGED <<claims, last, owned, started, cancelled, beforeGateCancel,
                  nativeProof, released, interrupted>>
 
 AcquireExactProof(a) ==
   /\ phase[a] \in Recovering
   /\ a \notin nativeProof
   /\ nativeProof' = nativeProof \cup {a}
-  /\ UNCHANGED <<phase, last, owned, started, cancelled, beforeGateCancel,
+  /\ UNCHANGED <<claims, phase, last, owned, started, cancelled, beforeGateCancel,
                  released, target, interrupted, drainCut>>
 
 PublishRelease(a) ==
@@ -126,10 +137,11 @@ PublishRelease(a) ==
   /\ a \in nativeProof
   /\ phase' = [phase EXCEPT ![a] = "released"]
   /\ released' = released \cup {a}
-  /\ UNCHANGED <<last, owned, started, cancelled, beforeGateCancel,
+  /\ UNCHANGED <<claims, last, owned, started, cancelled, beforeGateCancel,
                  nativeProof, target, interrupted, drainCut>>
 
 Next ==
+  \/ \E candidate \in {"left", "right"} : PrepareFirst(candidate)
   \/ Reserve \/ BindInterrupt \/ ApplyInterrupt \/ CloseAdmission \/ DrainCancel \/ CrashAndRestore
   \/ \E a \in Activation:
        BeginOwnership(a) \/ CommitOwnership(a) \/ PublishOwnership(a) \/ ReleaseGate(a)
@@ -148,10 +160,13 @@ TypeOK ==
   /\ interrupted \subseteq Activation \X Activation
   /\ drainCut \in 0..MaxActivation
 
+ExclusiveName == claims # {"left", "right"}
+ResumeRequiresCreation == last = 1 \/ 1 \in owned
 StartRequiresOwnership == started \subseteq owned
 CancelledGateSkipsDelegate == started \cap beforeGateCancel = {}
 InterruptKeepsCapturedActivation == \A pair \in interrupted: pair[1] = pair[2]
 ResumeRequiresRelease == \A earlier \in 1..(last - 1): earlier \in released
 ReleaseRequiresExactProof == released \subseteq nativeProof
+DrainBlocksCreation == [][(drainCut # 0 => UNCHANGED claims)]_vars
 DrainClosesAdmission == drainCut = 0 \/ drainCut = last
 =============================================================================

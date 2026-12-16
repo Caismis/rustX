@@ -40,6 +40,7 @@ Next == Dispatch \/ Shutdown \/ Activate \/ Control \/ Drain \/ Join \/ Quiesce
         \/ (parent = "quiet" /\ UNCHANGED vars)
 
 ForegroundReleased == activation = "idle" => ~foreground
+ShutdownKeepsJob == [][((activation # "idle" /\ activation' = "idle") => UNCHANGED job)]_vars
 Custody == job \in {"stopping", "settled"} => authority # "none"
 SiblingIsolation == authority # "sibling"
 AdmissionClosed == ~late
