@@ -4,15 +4,11 @@ This document defines the contribution and review policy for rustX during pre-1.
 
 ## 1. Language
 
-All repository content must be written in English. This includes source code, comments, documentation, examples, tests, CLI output, error messages, issue titles and bodies, pull request titles and bodies, review comments, and commit messages.
+Write repository content, user-facing output and GitHub contributions in English.
 
 ## 2. Compatibility
 
-rustX does not preserve compatibility with previous runtimes, legacy schemas, or flawed abstractions during pre-1.0 development.
-
-Do not add compatibility shims unless a future project policy explicitly requires them.
-
-When an abstraction is wrong, prefer a breaking change over preserving it.
+Before 1.0, remove obsolete paths and break flawed abstractions. Compatibility requires an explicit change in project policy.
 
 ## 3. Architecture
 
@@ -20,9 +16,9 @@ Dependencies must point inward toward rustX-owned contracts.
 
 External SDK types must terminate at adapter boundaries. Provider SDK types, MCP SDK types, database models, HTTP framework types, process implementation details, and control-plane schemas must not appear in agent-kernel interfaces.
 
-Test seams must not be published API. A fixture that substitutes a runtime-owned dependency — a provider adapter behind a validated catalog binding, a summary service behind a context runtime — must be `#[cfg(test)] pub(crate)` and must be exercised from the crate's own test build. `#[doc(hidden)] pub` hides a seam from documentation but leaves it callable by a consumer, and is not an acceptable substitute.
+Keep local test seams `#[cfg(test)] pub(crate)`. Hiding a public function from rustdoc still exposes it to consumers. For cross-crate tests, enable fixture features through workspace dev-dependencies. Keep them out of default builds and production dependency graphs.
 
-Workspace crates need cross-crate test access for the seams a split moved out of the root crate (I/O boundary accounting, cancellation probes). For these, a `test-fixtures` feature is the sanctioned workspace analogue: `#[cfg(any(test, feature = "test-fixtures"))]` may widen a seam so the root crate's tests can still reach it. The feature must be requested only by the root package's `[dev-dependencies]` entry — never by a default feature, a normal dependency, or any crate outside this workspace — so `cargo build` and `cargo build --release` never compile the hooks (verified: `cargo rustc -p <crate> --release -- --print cfg` lists no `test-fixtures` cfg). A plain `#[cfg(test)]` seam is still preferred whenever only the owning crate's own tests need it. Suites needing such a seam live under `tests/scripted/` (deterministic contracts) or `tests/boundary/` (in-crate boundary conformance) and compile into the crate through `src/lib.rs`, except the App Server contracts in `tests/scripted/app_server/`, which compile as the session runtime manager's private test module so its owner gates stay private; `tests/*/main.rs` binaries use published API only.
+Put private contracts in `tests/scripted/` or `tests/boundary/`. App Server contracts compile inside the session runtime manager to keep its gates private. Integration binaries under `tests/*/main.rs` use published APIs only.
 
 Composed Agent Loop conformance must not use a seam at all. There is one canonical external provider-emulation boundary — `test-support/fake-provider`, an external Python 3.12 process managed by uv — and a test that exercises the Agent Loop, the context engine, the tool runtime, or the capability plane end to end must reach it through the real catalog, adapter, HTTP client, and stream parser. A scripted injected adapter and the raw Rust HTTP fixture remain valid for internal state machines and for single-adapter translation tests respectively; neither is an implementation of composed conformance. Python is test-support only and must never become a rustX production runtime dependency.
 
@@ -83,49 +79,19 @@ The preferred merge strategy is squash merge.
 
 The squash commit title should be a short imperative English statement that describes the resulting repository state.
 
-Do not merge with failing CI.
+Merge into `main` only after CI passes on the current PR head. For your own intermediate branch, review the diff and run the relevant local checks. Waiting for CI there is optional.
 
 A pull request that changes a persistence-facing schema, runtime event contract, message contract, attempt/turn semantics, cancellation semantics, or recovery behavior must describe the breaking change explicitly.
 
 ## 8. CI gates
 
-`.github/workflows/ci.yml` is the gate; `tests/README.md` documents its test
-architecture, lane selection and prerequisites. Every lane must pass:
-
-- **quality** — `cargo fmt --all -- --check`, both default-feature and
-  `--all-features` workspace `--all-targets --locked` Clippy
-  (`-D warnings`), strict
-  `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked`,
-  Python controller/preparation tests (`benchmarks/runtime`, `test-support`),
-  and `git diff --check`;
-- **Rust test lanes** — deterministic contracts and explicit `--doc`
-  doctests (`cargo test --doc --all-features --locked`) on Linux, real
-  boundaries on Linux, and platform-sensitive boundaries natively on macOS,
-  each prepared through `test-support/prepare_native_tests.py` with `--locked`
-  and selected by Cargo target and libtest name prefix;
-- **lane coverage** — each Rust test lane runs
-  `cargo run --profile test --all-features --locked --example check_test_lanes -- --job <job>`,
-  which acquires metadata-bound Cargo `--no-run --message-format=json`
-  libtest harnesses and executes native `--doc` discovery across all rustdoc
-  blocks to compare the workflow's executing `cargo test` steps against real
-  compiler/libtest/rustdoc discovery, failing on an unassigned target
-  (including `doc`), an unexecuted Linux test or doctest, a stale filter or
-  `--skip`, or an unexecuted required macOS suite;
-- **provider emulator** — `uv sync --frozen` and `uv run --frozen pytest` in
-  `test-support/fake-provider`;
-- **TUI, App Server protocol and Web** — their typecheck, deterministic
-  tests, generated-protocol drift check, i18n, provenance and notices
-  checks, and the Web browser acceptance after one current-source
-  production build.
+[Merge verification](../.github/workflows/ci.yml) checks the jobs selected by the plan. See [test architecture and prerequisites](../tests/README.md). Treat an empty test selection or a test missing from every lane as a coverage defect.
 
 A mandatory prerequisite fails closed. Every step that runs a uv-dependent
 boundary sets `RUSTX_REQUIRE_PROVIDER_EMULATOR=1`, so a missing toolchain is
 a failure rather than a skipped test; real executables are built before the
 tests that exec them. Opt-in live provider tests, measurements and fixture
 generators are `#[ignore]`d and are not correctness gates.
-
-A green command is not coverage by itself: a filtered command that selects
-no runnable test, or a test that no lane executes, is a CI defect.
 
 ## 9. Branch protection
 

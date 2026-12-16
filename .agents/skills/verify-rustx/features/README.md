@@ -1,20 +1,6 @@
 # rustX verification map
 
-This directory is the maintained feature map for verifying user-facing behavior in the rustX Web Console. Read this index before driving the app, then follow the matching feature file.
-
-## Baseline preconditions
-
-- Build prerequisites completed (`cargo build --workspace --bins --locked`, `uv sync --frozen` in `test-support/fake-provider`, `pnpm --dir web-console build`).
-- Instance launched via `.agents/skills/verify-rustx/scripts/launch.ts` with a unique `--run-id`, ephemeral ports, and disposable temporary directories.
-- `.agents/skills/verify-rustx/scripts/doctor.ts --state <state.json>` exits `0` with all six checks green.
-- Never drive a user's personal `~/rustx` instance or a server started outside this verification run.
-
-## Driving conventions
-
-- Prefer ARIA roles, accessible names, stable visible copy, and `data-*` attributes over CSS layout classes or pixel coordinates.
-- Connect through the real UI (`Settings -> Advanced -> Connection -> Remote App Server`) using the `endpoint` and `tokenFile` printed by `launch.ts`.
-- Never use `page.waitForTimeout` to guess readiness; wait on visible accessible state or provider control gates (`providerControl/observations/await`).
-- Always run `scripts/cleanup.ts` after driving (pass or fail) and confirm proof files survive under `artifacts/verify-rustx/<run-id>/`.
+Follow the [isolated launch and cleanup procedure](../SKILL.md) for every feature. Drive only the instance you launched. Wait for visible state or provider gates (`providerControl/observations/await`) instead of sleeping.
 
 ## Live coverage at `9b57644a5`
 
