@@ -51,7 +51,7 @@ export default function PdfPreview(props: PreviewViewStateProps & { bytes: Uint8
     } catch (cause) { fail(documentFailure(cause)); }
     return () => { signal.removeEventListener('abort', retire); retire(); };
   }, [props.bytes, props.signal, props.maxBytes]);
-  if (error) return <div role="alert" className={pdfPreviewCss.status}><span>{tx(`artifacts:document.${documentFailure(new Error(error))}`)}</span><button onClick={props.retry}>{tx('artifacts:artifact-preview.retry-preview')}</button></div>;
+  if (error) return <div role="alert" className={pdfPreviewCss.status}><span>{tx(`artifacts:document.${documentFailure(new Error(error))}`)}</span><button type="button" onClick={props.retry}>{tx('artifacts:artifact-preview.retry-preview')}</button></div>;
   if (!loaded || loaded.bytes !== props.bytes) return <LoadingIndicator label={tx('artifacts:document.loading')}/>;
   return <ZoomViewport preference={preference} intrinsicWidth={pageWidth} horizontalInset={24}
     labels={{ controls: tx('artifacts:document.zoom'), menu: tx('artifacts:document.zoom'), out: tx('artifacts:workbench.zoom-out'), into: tx('artifacts:workbench.zoom-in'), fitWidth: tx('artifacts:workbench.fit-width'), value: percent => `${percent}%` }}
@@ -103,6 +103,6 @@ const PdfPage = memo(function PdfPage({ owner, page, zoom, root, signal, onGeome
       <canvas ref={canvas} className={pdfPreviewCss.canvas} role="img" aria-label={`${tx('artifacts:document.page')} ${page}`}/>
       <div ref={text} className={pdfPreviewCss.text} data-pdf-text/>
     </div>
-    {error && <div role="alert" className={pdfPreviewCss.status}><span>{tx(`artifacts:document.${documentFailure(new Error(error))}`)}</span><button onClick={() => retry(n => n + 1)}>{tx('artifacts:artifact-preview.retry-preview')}</button></div>}
+    {error && <div role="alert" className={pdfPreviewCss.status}><span>{tx(`artifacts:document.${documentFailure(new Error(error))}`)}</span><button type="button" onClick={() => retry(n => n + 1)}>{tx('artifacts:artifact-preview.retry-preview')}</button></div>}
   </div>;
 });

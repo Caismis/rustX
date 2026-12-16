@@ -673,7 +673,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "d64d8857d5a4ae6654ccd5bff3dcb9b3c4d4585f6bd1fd9f513dd828d0f73918"
+      "local_sha256": "ef3959bc1fd613ed7c5c84bf34282a43954d7724d2b241ddb5ae1a8da7abf39b"
     },
     {
       "commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
@@ -1305,7 +1305,7 @@
       "excluded_dependencies": [
         "Harness tab/store/slots and PDF runtime authority; rustX keeps its native preview resource owner"
       ],
-      "local_sha256": "f241c6aa04ca87166884915f319a8e4870dc0f1e3956297b8ab972e2f99c8670",
+      "local_sha256": "7b2a5ea269a3b429442edb733dca136250a6b07256724e733e7270d2ac8f6277",
       "additional_sources": [
         {
           "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
@@ -5361,7 +5361,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "826107d5660632812a653257c3c0d2434f797088595fd53634939ce62e3cc1f2",
+      "local_sha256": "f0d628d99ac1105ed0df996aa89960c077ad5c437ac7636b2e5247f3a3118828",
       "classification": "A"
     },
     {
@@ -6019,7 +6019,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "c2e98277dae700b2038f95cebb4683f3af6470deb21684a2d0902d48390be1e7",
+      "local_sha256": "138d10175a639210f18eaa9996a6d1dcf4eea13ba7f3b42efb113e73a31e1bcb",
       "classification": "B",
       "additional_sources": [
         {
