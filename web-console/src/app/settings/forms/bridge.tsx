@@ -202,9 +202,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
     }
   }, [discardDrafts]);
 
-  // The save queue advances one unit at a time: submit, wait for the unit's
-  // own settle (or its transaction retiring after a definitive commit), then
-  // the next. Refusals are recorded before advancing to independent units.
   const head = queue[0];
   const headStatus = useSelector(actor, target => {
     if (!head) return 'idle' as const;
@@ -366,7 +363,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
   }, []);
   const [footerLeading, setFooterLeading] = useState<ReactNode>();
 
-  // A confirmed reset owns its own batch. Page Save never consumes removals.
   const startReset = useCallback((items: ResetItem[], remaining: ResetFailure[]) => {
     if (!items.length || saveActiveRef.current || localSavingRef.current || !admitsSourceMutation(actor.getSnapshot().context)) return;
     saveActiveRef.current = true;
@@ -380,7 +376,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
 
   const resetModule = useCallback((mutations: readonly SourceMutation[]) => {
     if (moduleResetPending) return;
-    // A reset must not replace the editor's draft before the batch succeeds.
     startReset(mutations.map(mutation => ({
       kind: 'mutation', id: 'reset:' + JSON.stringify(mutation), mutation, selector: revisionSelector(mutation),
     })), []);
