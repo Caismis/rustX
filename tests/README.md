@@ -352,6 +352,13 @@ have no effect.
   select every active surface including STEP. API failures fail planning.
   Installed macOS conformance is a separate manual option.
 
+FULL runs `python3 test-support/verify_lifecycles.py --formal-only` with TLC
+1.8.0 and Lean 4.19.0. Set `TLC_JAR` and `LEAN_BIN` to the local tool paths.
+Omit `--formal-only` to run the Rust lifecycle and Web settings tests too.
+CI checks each named Rust witness against the combined contracts and boundary
+inventories. Both shard reports must account for every runnable test exactly
+once. A model counterexample or an unexpected axiom fails verification.
+
 The `plan` job (`.github/scripts/verification.py`) owns selection. It reads
 the pull request's changed files — each path with GitHub's change status and,
 for a rename or copy, its original path — and decides the profile, the risk, the

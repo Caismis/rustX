@@ -2414,7 +2414,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "81da0ea45841a59524cef6a6506e77e79ba2372596428fabce719710b61211a3"
+      "local_sha256": "43ed44c37438630c66f824a03668aff8990eeaa242e612c87a856a7139d42766"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -3328,7 +3328,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "cd06f51ddc8b343f3238e78812b0d4dcc58f22364fee26b49c07504251aeb676"
+      "local_sha256": "b451ede0ab716879566cc2646baa58bb45297f9f4a245cd7dd7416556015b6e7"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",

@@ -59,8 +59,11 @@ CASES = {
 }
 
 
+MODELS = {name: skill for name, (skill, _) in CASES.items()} | {"SettingsReset": "settings-reset"}
+
+
 def load_model(name):
-    directory = SKILLS / f"verify-{CASES[name][0]}" / "model"
+    directory = SKILLS / f"verify-{MODELS[name]}" / "model"
     tla = (directory / f"{name}.tla").read_text()
     cfg = (directory / f"{name}.cfg").read_text()
     lean = (directory / f"{name}.lean").read_text()
@@ -94,26 +97,52 @@ def verify(name):
                 check_tlc(tmp, name, broken, cfg, target)
 
 
+def witnesses(names):
+    tests = []
+    for name in names:
+        cases = CASES[name][1]
+        if not cases:
+            sys.exit(f"Missing Rust witnesses for {name}")
+        tests.extend(cases)
+    if not tests or len(set(tests)) != len(tests):
+        sys.exit("Expected distinct Rust witnesses")
+    return tests
+
+
+def require_witnesses(tests, paths):
+    for case in tests:
+        matches = [path for path in paths if path.endswith(f"::{case}")]
+        if len(matches) != 1:
+            sys.exit(f"Expected exactly one runnable Rust witness for {case}, got {matches}")
+    print(f"Verified {len(tests)} Rust witnesses")
+
+
 def rust_tests(names):
-    tests = [case for name in names for case in CASES[name][1]]
+    tests = witnesses(names)
     cargo = ["cargo", "test", "--locked", "--all-features", "-p", "rustx", "--lib"]
     subprocess.run([sys.executable, "test-support/prepare_native_tests.py", "--", *cargo, "--no-run"],
                    cwd=ROOT, check=True)
     output = run([*cargo, "--", *tests, "--test-threads=1", "--format=pretty", "--color=never"], ROOT)
     print(output.strip())
-    for case in tests:
-        if not any(line.endswith(f"::{case} ... ok") for line in output.splitlines()):
-            sys.exit(f"Missing passing Rust witness: {case}")
+    require_witnesses(tests, re.findall(r"^test (\S+) \.\.\. ok$", output, re.MULTILINE))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("models", nargs="*", help=f"{', '.join(CASES)}. Omit to include request input and durable models.")
-    parser.add_argument("--formal-only", action="store_true", help="omit native integration tests")
+    parser.add_argument("models", nargs="*", help=f"{', '.join(MODELS)}. Omit to include request input and durable models.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--inventories", nargs=2, type=Path, help="audit both Rust shard inventories")
+    mode.add_argument("--formal-only", action="store_true", help="omit native integration tests")
     args = parser.parse_args()
-    names = args.models or list(CASES)
-    if set(names) - CASES.keys():
-        parser.error(f"Unknown model, choose from {list(CASES)}")
+    names = args.models or list(MODELS)
+    if set(names) - MODELS.keys():
+        parser.error(f"Unknown model, choose from {list(MODELS)}")
+    native = [name for name in names if name in CASES]
+    if args.inventories:
+        require_witnesses(witnesses(native), [
+            path for inventory in args.inventories for path in json.loads(inventory.read_text())["runnable"]
+        ])
+        sys.exit(0)
     check_versions()
     if not args.models:
         env = dict(os.environ, TLC_JAR=str(JAR), LEAN_BIN=shutil.which(LEAN) or LEAN)
@@ -122,4 +151,8 @@ if __name__ == "__main__":
     for name in names:
         verify(name)
     if not args.formal_only:
-        rust_tests(names)
+        if native:
+            rust_tests(native)
+        if "SettingsReset" in names:
+            subprocess.run(["pnpm", "exec", "vitest", "run", "test/settings.test.tsx"],
+                           cwd=ROOT / "web-console", check=True)

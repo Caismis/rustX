@@ -227,7 +227,8 @@ function SettingsPageContent({ openSubagents, client, host, theme = 'system', se
               >
                 <ConnectionSettings connection={connection} client={client} />
               </SettingsPageShell>
-            : !source ? <SettingsPageShell className={`${settingsContentCss.settings} ${settingsContentCss.page}`} title={pageTitle} toolbar={<><PageScopeToolbar /><PageRefreshButton /></>} footer={null}>
+            : <PageTransactionProvider key={editorKey}>
+              {!source ? <SettingsPageShell className={`${settingsContentCss.settings} ${settingsContentCss.page}`} title={pageTitle} toolbar={<><PageScopeToolbar /><PageRefreshButton /></>} footer={null}>
                 {/* Connection is client-owned global configuration: it never
                     waits for a source read, unlike every unit editor. */}
                 {connectionReachable && <SettingsGroup title={tx('settings:connection-settings.connection')}>
@@ -237,8 +238,8 @@ function SettingsPageContent({ openSubagents, client, host, theme = 'system', se
                   ? <SettingsPageSkeleton bodyOnly lifecycle={lifecycle} label={tx(lifecycle === 'connecting' ? 'settings:copy.configuration-is-shown-once-the-app-server-connection-is-established' : 'settings:copy.reading-this-source-from-the-app-server-nothing-is-shown-until-native-answers')} />
                   : <SourcePending lifecycle={lifecycle} retry={lifecycle === 'failed' ? () => actor.send({ type: 'REFRESH' }) : undefined} />}
               </SettingsPageShell>
-            : <div key={editorKey} className={settingsContentCss.editorFrame}><PageTransactionProvider>{body}</PageTransactionProvider>
-            </div>}
+              : <div className={settingsContentCss.editorFrame}>{body}</div>}
+            </PageTransactionProvider>}
         <div className={settingsContentCss.surfaceNotices}>
           <SettingsNotice text={convergenceError || maintenanceError}/>
           <SettingsNotice text={outcome.kind === 'uncertain' ? tx('settings:settings.save-outcome-uncertain-authority-is-reread-the-write-is-never-re') : undefined}/>

@@ -1,4 +1,4 @@
-use super::Layout;
+use super::{Layout, PageLimit};
 use std::cmp::Ordering;
 use std::io::{BufReader, Read as _, Seek as _};
 
@@ -10,7 +10,8 @@ pub fn order(
     let mut count = 0_u64;
     let mut offset = 0;
     loop {
-        let rows = Layout::children_at(connection, parent, offset, 32).map_err(error)?;
+        let rows =
+            Layout::children_at(connection, parent, offset, PageLimit::MAX).map_err(error)?;
         #[cfg(test)]
         super::canonical::WORK.with(|work| {
             let (read, key, page, written) = work.get();

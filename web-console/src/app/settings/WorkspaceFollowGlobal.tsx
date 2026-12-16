@@ -50,7 +50,6 @@ export function WorkspaceFollowGlobal({
   const tx = useTranslation();
   const actor = useSettingsActor();
   const page = usePageTransaction();
-  const setModuleReset = page?.setModuleReset;
   const unitsRef = useRef(units);
   unitsRef.current = units;
 
@@ -102,7 +101,8 @@ export function WorkspaceFollowGlobal({
     if (conflict) setCustomized(true);
   }, [conflict]);
 
-  const resetError = page?.moduleResetError;
+  const failures = page?.resetFailures ?? [];
+  const reviewRequired = failures.some(failure => failure.kind !== 'rejected');
 
   const groupRef = useRef<HTMLDivElement>(null);
   const wasConfirming = useRef(false);
@@ -119,7 +119,12 @@ export function WorkspaceFollowGlobal({
 
   if (scope !== 'workspace') return <>{children}</>;
 
-  const clearing = page?.moduleResetPending === true && page.saving;
+  const clearing = !!page && (page.saving || !page.writeReady);
+  const reviewReset = () => {
+    page?.abandonModuleReset();
+    setCustomized(true);
+    groupRef.current?.querySelector<HTMLElement>('[role="switch"]')?.focus();
+  };
   const following = !customized || (page?.moduleResetPending === true && !conflict);
   const description = following
     ? hasOverrides
@@ -148,7 +153,7 @@ export function WorkspaceFollowGlobal({
                   setCustomized(false);
                 } else {
                   setConfirmingReset(false);
-                  setModuleReset?.(undefined);
+                  page?.abandonModuleReset();
                   setCustomized(true);
                 }
               }}
@@ -161,13 +166,12 @@ export function WorkspaceFollowGlobal({
             control={
               <>
                 <Button variant="ghost" size="sm" data-confirm-cancel onClick={() => setConfirmingReset(false)}>{tx('settings:aria.cancel')}</Button>
-                <Button variant="destructive" size="sm" onClick={() => {
+                <Button variant="destructive" size="sm" disabled={clearing} onClick={() => {
                   setConfirmingReset(false);
-                  page?.discardDrafts();
                   if (hasOverrides && authoredRemovals.length > 0 && page) {
-                    page.setModuleReset(authoredRemovals);
-                    page.savePage();
+                    page.resetModule(authoredRemovals);
                   } else {
+                    page?.discardDrafts();
                     setCustomized(false);
                   }
                 }}>{tx('settings:workspace.follow-global.confirm-clear')}</Button>
@@ -186,13 +190,22 @@ export function WorkspaceFollowGlobal({
             }
           />
         )}
-        {resetError && (
+        {failures.length > 0 && (
           <SettingsRow
-            label={`${tx('settings:workspace.follow-global.title')} ${tx('settings:bridge.was-not-saved')}${resetError.detail ? ` ${resetError.detail}` : ''}`}
+            label={<span role="alert">{failures.map(failure => (
+              <span key={failure.id} className="block">{failure.label} · {failure.kind === 'uncertain'
+                ? tx('settings:workspace.follow-global.unknown')
+                : failure.kind === 'conflict' ? tx('settings:unsaved.save-conflict')
+                  : `${tx('settings:bridge.was-not-saved')} ${failure.detail}`}</span>
+            ))}</span>}
             control={
               <>
-                <Button variant="ghost" size="sm" onClick={page?.abandonModuleReset}>{tx('settings:workspace.follow-global.keep-custom')}</Button>
-                <Button variant="ghost" size="sm" onClick={page?.retryModuleReset}>{tx('settings:aria.retry')}</Button>
+                <Button variant="ghost" size="sm" disabled={clearing} onClick={reviewReset}>
+                  {tx(reviewRequired ? 'settings:workspace.follow-global.review' : 'settings:workspace.follow-global.keep-custom')}
+                </Button>
+                {failures.some(failure => failure.kind === 'rejected') && (
+                  <Button variant="ghost" size="sm" disabled={clearing} onClick={page?.retryModuleReset}>{tx('settings:aria.retry')}</Button>
+                )}
               </>
             }
           />

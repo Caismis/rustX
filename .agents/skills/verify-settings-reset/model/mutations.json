@@ -1,0 +1,11 @@
+[
+  ["OneWriter", "Idle /\\ ~blocked /\\ u", "~blocked /\\ u"],
+  ["ReadBarrier", "Idle /\\ ~blocked /\\ u", "Idle /\\ u"],
+  ["EverySettlementBlocks", "blocked' = TRUE", "blocked' = (result # \"done\")"],
+  ["EverySettlementBlocks", "blocked' = TRUE", "blocked' = (result # \"rejected\")"],
+  ["EverySettlementBlocks", "blocked' = TRUE", "blocked' = (result # \"conflict\")"],
+  ["EverySettlementBlocks", "blocked' = TRUE", "blocked' = (result # \"unknown\")"],
+  ["NoReplay", "IF status[u] = \"rejected\"", "IF status[u] # \"done\""],
+  ["PreserveDraft", "draft' = ~(\\A v \\in Units : status'[v] = \"done\")", "draft' = (result # \"done\")"],
+  ["lean:retry_exact", "result = .rejected", "result ≠ .done"]
+]

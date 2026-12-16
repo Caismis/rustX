@@ -1,4 +1,4 @@
-use super::{MEMORY_INDEX_BYTES, Node, NodeRecord, ObservationReadError};
+use super::{MEMORY_INDEX_BYTES, Node, NodeRecord, ObservationReadError, PageLimit};
 
 const MAX_NODES: usize = MEMORY_INDEX_BYTES.div_ceil(2);
 const _: () = assert!(MEMORY_INDEX_BYTES <= u16::MAX as usize);
@@ -173,13 +173,13 @@ impl SmallIndex {
             ))
     }
 
-    pub fn children(&self, parent: u64, offset: u64, limit: usize) -> Vec<(u64, u64)> {
+    pub fn children(&self, parent: u64, offset: u64, limit: PageLimit) -> Vec<(u64, u64)> {
         self.nodes
             .iter()
             .filter(|record| {
                 record.parent.map(u64::from) == Some(parent) && u64::from(record.ordinal) >= offset
             })
-            .take(limit)
+            .take(limit.get())
             .map(|record| (u64::from(record.id), u64::from(record.ordinal)))
             .collect()
     }
@@ -239,7 +239,7 @@ mod tests {
             nodes: valid.clone(),
         };
         index.seal(3, 2).unwrap();
-        assert_eq!(index.children(0, 0, 32), vec![(1, 0), (2, 1)]);
+        assert_eq!(index.children(0, 0, PageLimit::MAX), vec![(1, 0), (2, 1)]);
         for mutation in 0..7 {
             let mut index = SmallIndex {
                 nodes: valid.clone(),

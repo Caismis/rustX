@@ -742,17 +742,12 @@ impl CapabilityCoordinator {
         })
     }
 
-    pub(crate) fn claim_runtime_client(&self) -> bool {
-        self.inner
-            .runtime_client_bound
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
-    pub(crate) fn release_runtime_client_claim(&self) {
-        self.inner
-            .runtime_client_bound
-            .store(false, Ordering::Release);
+    pub(crate) fn claim_runtime_client(
+        &self,
+    ) -> Option<crate::runtime::conversation_runtime::PendingClientClaim<'_>> {
+        crate::runtime::conversation_runtime::PendingClientClaim::acquire(
+            &self.inner.runtime_client_bound,
+        )
     }
 
     /// Whether this coordinator identity is already bound to a Runtime

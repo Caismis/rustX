@@ -756,10 +756,108 @@ it('keeps workspace overrides editable without resubmitting after an uncertain r
   await open(subject, 'Tools & Permissions');
   followGlobalSettings();
   fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
-  const keep = await screen.findByRole('button', { name: 'Keep customization' });
+  const review = await screen.findByRole('button', { name: 'Review workspace settings' });
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  expect(screen.queryByText(/was not saved/)).toBeNull();
+  expect(pageSave().disabled).toBe(true);
   expect(screen.queryByRole('form', { name: 'Approval mode' })).toBeNull();
-  fireEvent.click(keep);
+  fireEvent.click(review);
+  expect(document.activeElement).toBe(screen.getByRole('switch', { name: 'Follow global settings' }));
   expect(await screen.findByRole('form', { name: 'Approval mode' })).toBeTruthy();
   expect(screen.getByRole('switch', { name: 'Follow global settings' }).getAttribute('aria-checked')).toBe('false');
   expect(sourceWrites(subject)).toHaveLength(1);
+});
+
+it.each(['approval', 'native_tools'])('never retries an uncertain %s reset alongside a rejected reset', async uncertain => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let reading = false;
+  const subject = cfg3Client(async operation => {
+    if (operation.method === 'configuration/sourcesRead' && reading) await held;
+    if (operation.method !== 'configuration/sourceWrite' || operation.params.mutation.kind !== 'config') return;
+    if (operation.params.mutation.mutation.unit === uncertain) {
+      reading = true;
+      throw new OutcomeUncertain();
+    }
+    throw new Error('Override locked');
+  });
+  subject.source.workspace!.authored = { approval_mode: 'automatic', agent: { tools: { native: { bash: 'direct' } } } };
+  await open(subject, 'Tools & Permissions');
+  await chooseOption('Exposure for read', 'Direct');
+  followGlobalSettings();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
+  await screen.findByText(/reset result is unknown/);
+  expect(screen.getByRole('button', { name: 'Review workspace settings' })).toHaveProperty('disabled', true);
+  expect(sourceWrites(subject)).toHaveLength(uncertain === 'approval' ? 1 : 2);
+  fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+  release();
+  const retry = await screen.findByRole('button', { name: 'Retry' });
+  await waitFor(() => expect(retry).toHaveProperty('disabled', false));
+  expect(pageSave().disabled).toBe(true);
+  savePage();
+  fireEvent.keyDown(window, { key: 's', metaKey: true });
+  expect(sourceWrites(subject)).toHaveLength(2);
+  fireEvent.click(retry);
+  await waitFor(() => expect(sourceWrites(subject)).toHaveLength(3));
+  expect(sourceWrites(subject)[2]).toMatchObject({ params: { mutation: { mutation: { unit: uncertain === 'approval' ? 'native_tools' : 'approval' } } } });
+  await screen.findByText(/Override locked/);
+  expect(screen.getByText(/reset result is unknown/)).toBeTruthy();
+  fireEvent.click(await screen.findByRole('button', { name: 'Review workspace settings' }));
+  expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
+  expect(sourceWrites(subject)).toHaveLength(3);
+});
+
+it('reconnects after a lost reset reply without sending the removal again', async () => {
+  let reads = 0;
+  const subject = cfg3Client(async operation => {
+    if (operation.method === 'configuration/sourcesRead' && ++reads === 2) throw new Error('Source offline');
+    if (operation.method === 'configuration/sourceWrite') throw new OutcomeUncertain();
+  });
+  subject.source.workspace!.authored = { approval_mode: 'automatic' };
+  await open(subject, 'Tools & Permissions');
+  followGlobalSettings();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
+  await waitFor(() => expect(settingsContext().readError).toContain('Source offline'));
+  expect(sourceWrites(subject)).toHaveLength(1);
+  act(() => subject.publish({ generation: 2 }));
+  await waitFor(() => expect(reads).toBeGreaterThan(2));
+  const review = await screen.findByRole('button', { name: 'Review workspace settings' });
+  await waitFor(() => expect(review).toHaveProperty('disabled', false));
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  fireEvent.click(review);
+  expect(sourceWrites(subject)).toHaveLength(1);
+});
+
+it.each(['acknowledgement', 'rejection'])('holds the next reset until the authoritative read after %s', async outcome => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let reading = false;
+  let writes = 0;
+  const subject = cfg3Client(async (op, source) => {
+    if (op.method === 'configuration/sourcesRead' && writes === 1) {
+      reading = true;
+      await held;
+    }
+    if (op.method !== 'configuration/sourceWrite') return;
+    if (++writes === 1 && outcome === 'rejection') throw new Error('Approval locked');
+    const workspace = source.workspace!;
+    workspace.revision = `workspace-${writes + 1}`;
+    if (writes === 1) delete workspace.authored!.approval_mode;
+    else delete workspace.authored!.agent!.tools!.native;
+    return { type: 'sources_written', revision: workspace.revision, configuration_revision: '1' };
+  });
+  subject.source.workspace!.authored = { approval_mode: 'automatic', agent: { tools: { native: { bash: 'direct' } } } };
+  await open(subject, 'Tools & Permissions');
+  followGlobalSettings();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
+  await waitFor(() => expect(reading).toBe(true));
+  fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+  expect(sourceWrites(subject)).toHaveLength(1);
+  expect(screen.getByRole('switch', { name: 'Follow global settings' }).getAttribute('aria-disabled')).toBe('true');
+  release();
+  await waitFor(() => expect(sourceWrites(subject)).toHaveLength(2));
+  expect(sourceWrites(subject)[1]).toMatchObject({ params: {
+    expected_revision: outcome === 'acknowledgement' ? 'workspace-2' : 'workspace-1',
+    mutation: { mutation: { unit: 'native_tools' } },
+  } });
 });
