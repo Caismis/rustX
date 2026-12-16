@@ -217,7 +217,7 @@ struct CapturedSource {
     attribution: CompactionAttribution,
     engine: super::engine::ContextEngine,
     projection: super::projection::ContextProjection,
-    tools: Vec<ModelToolDefinition>,
+    direct: crate::durable::DirectDeclarations,
     effective_system_prompt: String,
     constraints: FrozenConstraints,
     budgets: super::engine::CompactionBudgets,
@@ -504,8 +504,9 @@ pub(crate) fn activate_blocking_generated(
             source.engine.config().context_window_tokens,
             &source.primary_model,
             &source.effective_system_prompt,
-            &source.tools,
+            &source.direct.tools,
         )),
+        direct: source.direct,
         turn_id: source.attribution.turn_id,
         timestamp: Utc::now(),
     };
@@ -635,7 +636,10 @@ pub(crate) async fn capture_compaction(
             attribution,
             engine,
             projection,
-            tools: tools.to_vec(),
+            direct: crate::durable::DirectDeclarations {
+                mode: context.native_system.tool_mode,
+                tools: tools.to_vec(),
+            },
             effective_system_prompt: effective_system_prompt.to_owned(),
             constraints,
             budgets,
@@ -691,7 +695,7 @@ pub(crate) async fn generate_compaction(
     let conversation_id = &source.cut.conversation_id;
     let engine = &source.engine;
     let projection = &source.projection;
-    let tools = source.tools.as_slice();
+    let tools = source.direct.tools.as_slice();
     let effective_system_prompt = source.effective_system_prompt.as_str();
     let constraints = source.constraints.view(next_carryover);
     let mut active_constraints = source.constraints.view(next_carryover);

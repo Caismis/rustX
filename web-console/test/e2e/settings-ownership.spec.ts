@@ -1,3 +1,4 @@
+import { choose } from './shell-actions';
 import { readSource } from './source-reading';
 import { openEmptySession, savePage } from './shell-actions';
 import { expect, test } from '@playwright/test';
@@ -41,13 +42,13 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    await enableWorkspaceCustomization(page);
    // The User source authors every Native Tool, so this Workspace displays the
    // native effective value while authoring none of it.
-   await expect(settings.getByRole('switch', { name: 'read', exact: true })).toBeChecked();
+   await expect(settings.getByRole('combobox', { name: 'Exposure for read', exact: true })).toHaveAttribute('data-value', 'direct');
    const builtinTools = () => settings.getByRole('form', { name: 'Built-in tools', exact: true });
    await expect(builtinTools()).toHaveAttribute('data-authored', 'absent');
    await expect(builtinTools()).not.toHaveAttribute('data-draft', /./);
    // An explicit edit against that displayed value saves as Workspace A's own
    // write — no staged draft to discard.
-   await settings.getByRole('switch', { name: 'read', exact: true }).uncheck();
+   await choose(settings, 'Exposure for read', 'Disabled');
    await savePage(settings);
    await openWorkspaceSettings(page, b.displayName);
    await openSettingsPage(page, 'Tools & Permissions');
@@ -55,27 +56,27 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    // and Workspace A's write never reaches it.
    await expect(settings.getByRole('switch', { name: 'Follow global settings', exact: true })).toBeChecked();
    await enableWorkspaceCustomization(page);
-   await expect(settings.getByRole('switch', { name: 'read', exact: true })).toBeChecked();
-   await expect(settings.getByRole('switch', { name: 'write', exact: true })).toBeChecked();
+   await expect(settings.getByRole('combobox', { name: 'Exposure for read', exact: true })).toHaveAttribute('data-value', 'direct');
+   await expect(settings.getByRole('combobox', { name: 'Exposure for write', exact: true })).toHaveAttribute('data-value', 'direct');
    await expect(builtinTools()).not.toHaveAttribute('data-draft', /./);
    await openWorkspaceSettings(page, a.displayName);
    await openSettingsPage(page, 'Tools & Permissions');
    await enableWorkspaceCustomization(page);
-   await expect(settings.getByRole('switch', { name: 'read', exact: true })).not.toBeChecked();
-   await expect(settings.getByRole('switch', { name: 'write', exact: true })).toBeChecked();
+   await expect(settings.getByRole('combobox', { name: 'Exposure for read', exact: true })).toHaveAttribute('data-value', 'disabled');
+   await expect(settings.getByRole('combobox', { name: 'Exposure for write', exact: true })).toHaveAttribute('data-value', 'direct');
    const authored = await f.workspaceHost.host.configureWorkspace(a.id, f.endpoint, { kind: 'read' });
    if (authored.kind !== 'read') throw new Error('expected a read outcome');
-   expect(authored.projection.workspace?.authored?.agent?.tools?.builtin).not.toHaveProperty('read');
-   expect(authored.projection.workspace?.authored?.agent?.tools?.builtin).toHaveProperty('write', 'direct');
+   expect(authored.projection.workspace?.authored?.agent?.tools?.native).toHaveProperty('read', 'disabled');
+   expect(authored.projection.workspace?.authored?.agent?.tools?.native).not.toHaveProperty('write');
    expect((await sessions()).sessions).toEqual([]);
    expect(wire.requests.some(row => ['thread/start', 'thread/resume', 'inbound/queue'].includes(row.method))).toBe(false);
    await expect(f.workspaceHost.host.configureWorkspace('unregistered', f.endpoint, { kind: 'read' })).rejects.toThrow('Unknown');
    await f.workspaceHost.host.removeWorkspace(await f.workspaceHost.host.listWorkspaces(), a.id);
    // A revoked target fences the next authored change and retains the draft.
-   await settings.getByRole('switch', { name: 'read', exact: true }).check();
+   await choose(settings, 'Exposure for read', 'Direct');
    await settings.locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true }).click();
    await expect(page.locator('[data-toast][data-foreground]').filter({ hasText: 'Unknown Workspace registration' })).toBeVisible();
-   await expect(settings.getByRole('switch', { name: 'read', exact: true })).toBeChecked();
+   await expect(settings.getByRole('combobox', { name: 'Exposure for read', exact: true })).toHaveAttribute('data-value', 'direct');
    await discardLeave();
    await page.getByRole('button', { name: 'Settings', exact: true }).click();
    await settings.getByRole('button', { name: 'User (global)', exact: true }).click();
@@ -87,7 +88,7 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    wire.loseNext('configuration/sourceWrite');
    // The saved write is lost on the wire; the unit keeps its draft so the
    // change stays recoverable.
-   await settings.getByRole('switch', { name: 'read', exact: true }).uncheck();
+   await choose(settings, 'Exposure for read', 'Disabled');
    await settings.locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true }).click();
    await expect.poll(wire.lost).toBe(1);
    await connectionAction(page, 'Reconnect');

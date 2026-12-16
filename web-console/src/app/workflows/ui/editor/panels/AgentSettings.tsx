@@ -2,7 +2,7 @@ import { Button } from '@/components/ui/button';
 import { useTranslation } from '../../../../../locale/react';
 import { CheckboxList } from '../../../../settings/forms/controls';
 import { Toggle } from '../../../../settings/primitives/aria';
-import { ChildExtensionFields, ChildToolFields } from '../../../../settings/tools/ChildToolFields';
+import { ContextFields, ChildToolFields } from '../../../../settings/tools/ChildToolFields';
 import { EffectiveTools } from '../../../../settings/tools/EffectiveTools';
 import { SourcePolicyFields } from '../../../../resources/shared/SourcePolicyFields';
 import { sameBlockPath } from '../../../document/model';
@@ -19,22 +19,22 @@ export function AgentSettings(props: PanelProps) {
   const sources = new Map(Object.entries(node.tools?.sources ?? {}));
   const ids = new Set([...(resources?.sources ?? []), ...sources.keys()]);
   const skills = resources?.skills ?? [];
-  const override = (key: 'tools' | 'skills' | 'plugins') => <Toggle label={tx(`settings:tools-page.override-${key}`)}
+  const override = (key: 'tools' | 'skills' | 'context') => <Toggle label={tx(`settings:tools-page.override-${key}`)}
     checked={node[key] != null} onChange={enabled => update(current => {
       const next = { ...current };
       if (!enabled) delete next[key];
       else if (key === 'skills') next.skills = [];
-      else if (key === 'plugins') next.plugins = {};
+      else if (key === 'context') next.context = {};
       else next.tools = {};
       return next;
     }, at(key))} />;
   return <details className="min-w-0 border-t border-border py-3">
-    <summary className="cursor-pointer text-sm font-medium">{tx('resources:subagents.tools')} · {tx('settings:native-extensions.native-extensions')}</summary>
+    <summary className="cursor-pointer text-sm font-medium">{tx('resources:subagents.tools')} · {tx('settings:tools-page.context')}</summary>
     <div className="grid min-w-0 gap-3 pt-3">
       <p className="m-0 text-xs text-muted-foreground">{tx('settings:tools-page.override-help')}</p>
       {override('tools')}
       {node.tools && <>
-        <ChildToolFields resources={resources} value={node.tools} todo={node.plugins?.todo?.enabled}
+        <ChildToolFields resources={resources} value={node.tools}
           change={tools => update(current => ({ ...current, tools }), at('tools'))} />
         {[...ids].map(id => <section key={id} className="grid min-w-0 gap-2">
           <SourcePolicyFields agent={node.profile} name={id} value={sources.get(id)} change={policy => {
@@ -51,8 +51,8 @@ export function AgentSettings(props: PanelProps) {
       {override('skills')}
       {node.skills && <CheckboxList label={tx('settings:extension-detail.skill-prompt-visibility')} values={skills} selected={node.skills}
         change={skills => update(current => ({ ...current, skills }), at('skills'))} />}
-      {override('plugins')}
-      {node.plugins && <ChildExtensionFields value={node.plugins} change={plugins => update(current => ({ ...current, plugins }), at('plugins'))} />}
+      {override('context')}
+      {node.context && <ContextFields value={node.context} change={context => update(current => ({ ...current, context }), at('context'))} />}
       <EffectiveTools context="workflow" workflow={saved} inspection={saved?.inspection} />
     </div>
   </details>;

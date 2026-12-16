@@ -3,7 +3,10 @@ use super::*;
 use crate::scheduler::{ScheduleBinding, ScheduleContext, SchedulerStore};
 
 fn schedule_extensions() -> NativeAgentExtensions {
-    composition(serde_json::json!({"scheduler":{"enabled": true, "exposure":"direct"}}))
+    NativeAgentExtensions::resolve(
+        &serde_json::from_value(serde_json::json!({"native":{"scheduler":"direct"}})).unwrap(),
+        &crate::extensions::AgentContextDocument::default(),
+    )
 }
 
 fn schedule_tools() -> ToolRegistry {

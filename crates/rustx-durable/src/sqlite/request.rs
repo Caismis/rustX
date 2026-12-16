@@ -56,14 +56,14 @@ use std::sync::atomic::Ordering;
 pub const SNAPSHOT_HEADERS_SQL: &str = "SELECT event_request_id,wire_sequence FROM entries INDEXED BY entries_journal_primary_request_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_owner_kind='agent' AND event_kind='model_request_started' AND wire_sequence>?1 ORDER BY wire_sequence LIMIT ?2";
 
 impl RequestStore for SqliteConversationStore {
+    fn direct_declarations(
+        &self,
+    ) -> Result<Option<crate::DirectDeclarations>, ConversationStoreError> {
+        configuration::direct_declarations(&*self.lock()?)
+    }
+
     fn code_mode_state(&self) -> Result<Option<crate::CodeModeState>, ConversationStoreError> {
-        let json: Option<String> = self.lock()?.query_row_cached(
-            "SELECT record->>'$.code_mode' FROM conversations WHERE rowid=rustx_conversation_row()",
-            [],
-            |row| row.get(0),
-        ).map_err(|error| super::sqlite_error(&error, "read Code Mode directory"))?;
-        json.map(|json| super::decode(&json, "Code Mode directory"))
-            .transpose()
+        configuration::code_mode_state(&*self.lock()?)
     }
 
     fn load_request_owner(
@@ -630,6 +630,7 @@ impl SqliteConversationStore {
     fn advance_logical_step_tx(
         transaction: &Transaction<'_>,
         snapshot: &RequestSnapshot,
+        start_sequence: u64,
     ) -> Result<(), ConversationStoreError> {
         if snapshot.identity.retry_number != 0 {
             return Ok(());
@@ -637,12 +638,13 @@ impl SqliteConversationStore {
         let next = read_logical_step_progress_tx(transaction)?
             .checked_add(1)
             .ok_or(ConversationStoreError::SequenceExhausted)?;
-        let directory = super::encode(&snapshot.code_mode, "Code Mode directory")?;
+        // Point to the immutable request snapshot. Keeping the catalog digest or
+        // directory on this hot row can spill it onto an overflow page.
         transaction
             .execute_cached(
-                "UPDATE conversations SET record=json_set(record,'$.step_seq',?1,'$.code_mode',json(?2))
+                "UPDATE conversations SET record=json_set(record,'$.step_seq',?1,'$.tools',json(?2))
                  WHERE rowid=rustx_conversation_row()",
-                params![seq_to_i64(next)?, directory],
+                params![seq_to_i64(next)?, seq_to_i64(start_sequence)?],
             )
             .map_err(|error| {
                 crate::sqlite::sqlite_error(
@@ -843,7 +845,7 @@ impl SqliteConversationStore {
         // and ModelRequestStarted fact have staged. The enclosing transaction
         // makes the resulting value the exact origin of any Todo emission
         // committed below; a failed or cancelled start rolls it back.
-        Self::advance_logical_step_tx(transaction, snapshot)?;
+        Self::advance_logical_step_tx(transaction, snapshot, start_sequence)?;
         #[cfg(any(test, feature = "test-hooks"))]
         if self.consume_request_start_fault(RequestStartFaultOperation::AfterCompletionInsert) {
             return Err(storage("fault injected: after request-start event insert"));

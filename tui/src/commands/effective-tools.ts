@@ -1,6 +1,6 @@
-import type { AgentInspection } from '../../../protocol/app-server/v94.ts';
+import type { AgentInspection } from '../../../protocol/app-server/v95.ts';
 
-const dependencies = 'Derived Tools · Jobs require Bash, Agent controls require delegation, MCP Resources require an enabled All source. Automatic means the owner chooses exposure.';
+const dependencies = 'Derived Tools · Bash and delegation share Jobs. Agent controls follow admitted Profiles. MCP Resources require an enabled All source.';
 
 /** These are native route decisions. A visible route never implies approval. */
 export function effectiveTools(agent: AgentInspection | null | undefined, boundary: string, mode?: string | null): string {
@@ -12,9 +12,9 @@ export function effectiveTools(agent: AgentInspection | null | undefined, bounda
     return `${name} · ${route.owner} · ${route.configured ?? 'automatic'} (${route.origin}) · direct ${route.direct} · script ${route.script}${policy}`;
   }
   const lines = [boundary, `Approval mode · ${mode ?? 'assigned at admission'} · invocation can still require approval or domain authorization.`,
-    `Code Mode · ${selection.codemode ?? 'native default'}`, `Builtin Tools · ${JSON.stringify(selection.builtin ?? {})}`,
-    dependencies, JSON.stringify(selection.derived ?? {}),
-    'If Jobs are unavailable with Code Mode off, choose automatic or direct Jobs to restore dependent launches.',
+    `Code Mode · ${selection.mode ?? 'native default'}`, `Builtin Tools · ${JSON.stringify(selection.native ?? {})}`,
+    dependencies, `Committed Direct declarations · ${agent.declared_direct?.join(', ') ?? 'unknown'}`,
+    'Supervision uses Direct in direct mode and scripts in hybrid and code_only.',
     ...Object.entries(routes.native).map(([name, route]) => row(name, route)),
     ...Object.entries(routes.registered).map(([name, route]) => row(name, route)),
     'Extensions', ...agent.plugins.map(plugin => `${plugin.identity} · ${plugin.active ? 'active' : 'off'} · ${Object.entries(routes.native).filter(([, route]) => route.owner === plugin.identity).map(([name]) => name).join(', ') || 'context only'}`),

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from '../../../locale/react';
-import type { AgentProjectInstructionsDocument, RuntimeLayer, SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v94';
+import type { AgentProjectInstructionsDocument, RuntimeLayer, SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v95';
+import { ContextFields } from '../tools/ChildToolFields';
 import { Toggle } from '../primitives/aria';
 import { Textarea } from '@/components/ui/textarea';
 import { PageTransactionFooter, UnitForm } from '../forms/bridge';
@@ -24,11 +25,13 @@ export function AgentPage({ scope = 'user', config, globalGuidance, closed, body
 }) {
   const tx = useTranslation();
   const instructions = tx('settings:agent-page.global-instructions');
-  const hasWorkspaceOverrides = scope === 'workspace' && config?.document.agent?.agents_md != null;
-  const workspaceRemovals: SourceMutation[] = hasWorkspaceOverrides
+  const hasGuidance = scope === 'workspace' && config?.document.agent?.agents_md != null;
+  const workspaceRemovals: SourceMutation[]  = hasGuidance
     ? [{ kind: 'config', mutation: { unit: 'project_guidance', authored: null } }]
     : [];
 
+  const time = config?.document.agent?.context?.time;
+  if (scope === 'workspace' && time != null) workspaceRemovals.push({ kind: 'config', mutation: { unit: 'time', authored: null } });
   return (
     <SettingsPageShell
       className={`${settingsContentCss.settings} ${settingsContentCss.page}`}
@@ -67,7 +70,7 @@ export function AgentPage({ scope = 'user', config, globalGuidance, closed, body
       {!config && closed}
 
       {config && (
-        <WorkspaceFollowGlobal scope={scope} hasOverrides={hasWorkspaceOverrides} authoredRemovals={workspaceRemovals} units={['project_guidance']}>
+        <WorkspaceFollowGlobal scope={scope} hasOverrides={workspaceRemovals.length > 0} authoredRemovals={workspaceRemovals} units={['project_guidance', 'time']}>
           <SettingsGroup
             title={tx('settings:agent-page.project-guidance')}
             description={tx('settings:agent-page.automatic-guidance-description')}
@@ -84,6 +87,12 @@ export function AgentPage({ scope = 'user', config, globalGuidance, closed, body
                 <Toggle label={tx('settings:agent-page.automatic-guidance')}
                   checked={value.inherit ?? true} onChange={inherit => change({ inherit })} />
               )}
+            </UnitForm>
+          </SettingsGroup>
+          <SettingsGroup title={tx('settings:tools-page.context')}>
+            <UnitForm<NonNullable<typeof time>> title={tx('settings:tools-page.context')} legendHidden authored={time ?? undefined}
+              blank={{}} revision={config.revision} mutation={authored => ({ kind: 'config', mutation: { unit: 'time', authored } })}>
+              {(value, change) => <ContextFields value={{ time: value }} change={next => change(next.time ?? {})} />}
             </UnitForm>
           </SettingsGroup>
         </WorkspaceFollowGlobal>

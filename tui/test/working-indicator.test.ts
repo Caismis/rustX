@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { it, mock } from "node:test";
 import type { TUI } from "@earendil-works/pi-tui";
 
-import type { ThreadStatusEntry } from "../../protocol/app-server/v94.ts";
+import type { ThreadStatusEntry } from "../../protocol/app-server/v95.ts";
 import { ConversationView } from "../src/ui/conversation-view.ts";
 import { plainText } from "../src/ui/theme.ts";
 import { prefs, stateOf } from "./support/render.ts";

@@ -1,4 +1,5 @@
 //! The prompt and tool catalog are frozen as content-addressed documents.
+use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{
     Arc, Connection, ConversationStoreError, RequestSnapshot, Sha256, Transaction, storage,
 };
@@ -50,6 +51,7 @@ impl Serialize for MetadataRef<'_> {
         let s = self.snapshot;
         // Every frozen fact must have an explicit storage decision.
         let RequestSnapshot {
+            tool_mode: _,
             code_mode: _,
             response_schema: _,
             tool_associations: _,
@@ -83,7 +85,7 @@ impl Serialize for MetadataRef<'_> {
             permission_mode: _,
             permission_task_message: _,
         } = s;
-        let fields = 29
+        let fields = 30
             + usize::from(s.code_mode.is_some())
             + usize::from(s.continuation.is_some())
             + usize::from(s.unresolved_output_carryover_source.is_some())
@@ -97,6 +99,7 @@ impl Serialize for MetadataRef<'_> {
                 state.serialize_field(stringify!($field), &s.$field)?
             };
         }
+        field!(tool_mode);
         if s.code_mode.is_some() {
             field!(code_mode);
         }
@@ -383,6 +386,59 @@ pub(super) struct StoredConfiguration {
 /// Serializes borrowed data, stores a new configuration only on an exact-byte
 /// miss, and returns the small per-request metadata. The enclosing transaction
 /// owns rollback of both rows.
+pub(crate) fn persist_direct_catalog(
+    transaction: &Transaction<'_>,
+    scope: &str,
+    declarations: &crate::DirectDeclarations,
+) -> Result<String, ConversationStoreError> {
+    let catalog = FrozenDocument::capture(&declarations.tools)?;
+    catalog.persist(transaction, scope, CATALOG)?;
+    Ok(catalog.digest)
+}
+
+// A primary start already owns all three fields. Only a successful checkpoint
+// needs an inline presentation until the next primary start replaces it.
+fn presentation(connection: &Connection) -> Result<Option<Presentation>, ConversationStoreError> {
+    let (has_owner, fields): (bool, Option<String>) = connection.query_row_cached(
+        "WITH active AS (SELECT record->>'$.tools' AS owner FROM conversations WHERE rowid=rustx_conversation_row())
+         SELECT owner IS NOT NULL, json_extract(CASE WHEN typeof(owner)='integer' THEN
+             (SELECT content->'$.snapshot' FROM request_documents WHERE kind='request' AND wire_sequence=active.owner AND scope=rustx_conversation_row())
+             ELSE owner END, '$.tool_mode', '$.catalog_digest', '$.code_mode') FROM active",
+        [], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).map_err(|error| storage(error.to_string()))?;
+    match fields {
+        Some(json) => crate::sqlite::decode(&json, "tool presentation").map(Some),
+        None if has_owner => Err(invalid("missing tool presentation")),
+        None => Ok(None),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Presentation {
+    mode: rustx_types::capabilities::selection::CodeMode,
+    key: String,
+    directory: Option<crate::CodeModeState>,
+}
+
+pub(super) fn code_mode_state(
+    connection: &Connection,
+) -> Result<Option<crate::CodeModeState>, ConversationStoreError> {
+    Ok(presentation(connection)?.and_then(|state| state.directory))
+}
+
+pub(super) fn direct_declarations(
+    connection: &Connection,
+) -> Result<Option<crate::DirectDeclarations>, ConversationStoreError> {
+    let Some(state) = presentation(connection)? else {
+        return Ok(None);
+    };
+    let catalog = FrozenDocument::read(connection, CATALOG, state.key, MAX_BYTES)?;
+    Ok(Some(crate::DirectDeclarations {
+        mode: state.mode,
+        tools: crate::sqlite::decode(&catalog.json, "frozen tool catalog")?,
+    }))
+}
+
 pub(super) fn persist(
     connection: &Transaction<'_>,
     snapshot: &RequestSnapshot,

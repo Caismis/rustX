@@ -1,4 +1,4 @@
-import type { ScheduleValue } from '../../../../protocol/app-server/v94';
+import type { ScheduleValue } from '../../../../protocol/app-server/v95';
 import { useLocale } from '../../locale/react';
 import { useTaskCopy } from './copy';
 import { displayInstant } from './timing';

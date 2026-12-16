@@ -1208,6 +1208,7 @@ pub fn checkpoint_commit_fixture(
     ));
     let signal = rustx_types::runtime::cancellation::CancellationSignal::new();
     crate::projection::ProjectionCommitInput {
+        direct: crate::DirectDeclarations::default(),
         code_mode: None,
         prefix_proof: None,
         grant: signal

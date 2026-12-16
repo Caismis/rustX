@@ -634,9 +634,9 @@ uses WAL, `synchronous=NORMAL`, foreign keys, and the explicit bounded writer
 busy handler. Successful commits survive process death with a healthy OS and
 filesystem. Machine/OS failure can lose recent commits without a fixed loss window.
 Ordinary accepted P/U/C facts share one final commit; observed I/O failures never become success. The
-store carries no on-disk format version: opening an existing database creates any
-missing schema objects idempotently, and there is no migration framework, legacy
-reader or shape fingerprint. Durable Admission binds admission-captured Workflow
+store accepts only Session format 1, which freezes each request’s tool mode.
+Only an empty database can receive the format marker. There is no migration or
+legacy reader. Durable Admission binds admission-captured Workflow
 run definition documents atomically to `WorkflowStarted` events at their journal positions.
 Request fingerprints bind the native JSON Schema capability and the per-Call prepared
 response schema and strategy; these semantics also change fingerprints for text
@@ -1974,8 +1974,8 @@ RemoteTaskActive
 
 ### Plugins and Conversation state
 
-Plugins are closed Rust-owned capabilities configured by `agent.plugins` or a
-complete named Agent's `plugins` table. All default off. `NativeAgentExtensions`
+Native tool groups use `tools.native` and default to disabled. Agent Status
+contributes automatically. Time uses the independent `context.time` preference. `NativeAgentExtensions`
 is the internal typed representation; it is not a dynamic plugin API.
 
 Root composition belongs to the immutable configuration generation. A successful
@@ -3365,7 +3365,7 @@ Runtime Client snapshot identity is never a configuration invalidation signal.
 Ordinary streaming Runtime Client deltas cause no Session-configuration RPC.
 ```
 
-See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v94).
+See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v95).
 
 Session/Node/Conversation/ToolExecution identities are typed UUIDv7, allocated with
 collision/no-overwrite checks. Semantic order uses explicit metadata. The fixed

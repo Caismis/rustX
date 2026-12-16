@@ -596,7 +596,7 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         "approval_mode='full_access'\n[subagents]\nmax_concurrent=3\n[agent.agents_md]\ninherit=true\n",
     )
     .unwrap();
-    document["agent"]["tools"]["builtin"] = toml::from_str("read = 'direct'").unwrap();
+    document["agent"]["tools"]["native"] = toml::from_str("read = 'direct'").unwrap();
     std::fs::write(&source.user.path, toml::to_string(&document).unwrap()).unwrap();
     fixture
         .manager
@@ -662,8 +662,8 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         after.capability().tool_registry()
     ));
     assert_eq!(
-        before.configuration().unwrap().config.agent.tools.builtin,
-        after.configuration().unwrap().config.agent.tools.builtin
+        before.configuration().unwrap().config.agent.tools.native,
+        after.configuration().unwrap().config.agent.tools.native
     );
     let create = || {
         fixture.manager.create_session(SessionPersistentState {
@@ -763,8 +763,8 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         before.configuration().unwrap().authored.component_revisions[&ApplyUnit::Capabilities]
     );
     assert_eq!(
-        c1i2.config.agent.tools.builtin,
-        before.configuration().unwrap().config.agent.tools.builtin
+        c1i2.config.agent.tools.native,
+        before.configuration().unwrap().config.agent.tools.native
     );
     assert_eq!(
         c1i2.skill_discovery.packages,
@@ -774,8 +774,8 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
     // C2 is then prepared again for that allocation and commits as one
     // recorded reallocation whose `before` is exactly the retained C1 Tools.
     assert_eq!(
-        retained(&second).config.agent.tools.builtin,
-        before.configuration().unwrap().config.agent.tools.builtin
+        retained(&second).config.agent.tools.native,
+        before.configuration().unwrap().config.agent.tools.native
     );
     fixture.manager.load(&second, None).await.unwrap();
     session_applied(&fixture, &second).await;
@@ -838,8 +838,8 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         c1i2.component_revisions[&ApplyUnit::Capabilities]
     );
     assert_ne!(
-        c2i2.config.agent.tools.builtin,
-        c1i2.config.agent.tools.builtin
+        c2i2.config.agent.tools.native,
+        c1i2.config.agent.tools.native
     );
     assert_eq!(
         fixture
@@ -852,8 +852,8 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
             .config
             .agent
             .tools
-            .builtin,
-        c2i2.config.agent.tools.builtin
+            .native,
+        c2i2.config.agent.tools.native
     );
     assert_eq!(
         retained(&second).component_revisions[&ApplyUnit::Capabilities],

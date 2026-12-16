@@ -272,12 +272,12 @@ async fn a_real_child_executes_native_tools_in_the_frozen_nested_workspace() {
     // This proof counts exactly the authored Root and child invocations.
     let session = SHARED_SUBDIRECTORY_SESSION_TOML
         .replace(
-            "[agent.plugins.agent_status]\nenabled = true",
-            "[agent.plugins.agent_status]\nenabled = false",
+            "[agent.context.time]\nenabled = true",
+            "[agent.context.time]\nenabled = false",
         )
         .replace(
-            "builtin = {read = 'direct'}",
-            "builtin = {read = 'direct', write = 'direct', edit = 'direct', bash = 'direct'}",
+            "native = {read = 'direct'}",
+            "native = {read = 'direct', write = 'direct', edit = 'direct', bash = 'direct'}",
         );
     // The Client starts a real preparation before Bash's FIFO reader
     // completes. Session drain must reap the physical probe.

@@ -13,12 +13,11 @@ use crate::tools::types::ToolDefinition;
 const PENDING: &str = "Pending connection";
 
 impl Directory {
-    pub(crate) fn model_directory(snapshot: &CapabilitySnapshot) -> CodeModeDirectory {
-        let direct = snapshot
-            .tool_registry()
-            .definition_refs()
-            .map(|tool| &tool.id)
-            .collect();
+    pub(crate) fn model_directory(
+        snapshot: &CapabilitySnapshot,
+        declared: &[crate::tools::types::ModelToolDefinition],
+    ) -> CodeModeDirectory {
+        let direct = declared.iter().map(|tool| &tool.id).collect();
         guidance(
             snapshot.script_definitions(),
             pending_grants(snapshot).map(|(id, ..)| source_namespace(&id)),

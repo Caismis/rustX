@@ -4,7 +4,7 @@ import type { Locator } from '@playwright/test';
  * open the popup and choose the option carrying the native value. */
 export async function selectCossOption(trigger: Locator, value: string): Promise<void> {
   await trigger.click();
-  await trigger.page().locator(`[role="option"][data-value="${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`).click();
+  await trigger.page().getByRole('option').and(trigger.page().locator(`[data-value="${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`)).click();
 }
 
 /** Reads the values a coss Select offers, opening and dismissing its popup. */

@@ -450,9 +450,10 @@ agents = ["reviewer"]
 workflows = []
 
 [agent.tools]
-codemode = "on"
+mode = "hybrid"
 
-[agent.tools.builtin]
+[agent.tools.native]
+todo = "direct"
 read = "direct"
 find = "direct"
 grep = "direct"
@@ -464,19 +465,16 @@ reference = { exposure = "code_mode", selection = "all" }
 "python:analysis" = { exposure = "direct", selection = "all" }
 unused = { exposure = "disabled", selection = "all" }
 
-[agent.plugins.todo]
-enabled = true
-
 [agent.agents_md]
 inherit = true
 ```
 
-The builtin map accepts `direct`, `code_mode`, or `disabled` per ordinary tool.
-Missing names in a supplied map grant nothing. `codemode` defaults to `"on"`.
-In `on`, scripts can use both direct and script-only tools. In `only`, the
-model invokes business tools through `codemode` alone. In `off`, only direct
-entries remain available. Optional `[agent.tools.derived]` preferences for
-`jobs`, `agents`, and `mcp_resources` set group exposure without granting access.
+Set `agent.tools.mode` to `direct`, `hybrid` (default), or `code_only`.
+Each native tool or group accepts `direct`, `code_mode`, or `disabled`.
+In Hybrid, a Direct tool also runs through scripts. Direct mode leaves
+script-only choices unavailable. Code Only routes business tools through
+`codemode`. The runtime supplies Jobs, Agent controls and resource helpers
+when the corresponding grants need them.
 
 MCP and Managed Python policies require both `exposure` and `selection`.
 Select `"all"` or distinct exact raw names. An MCP `tool_exposure` map overrides
@@ -539,17 +537,25 @@ Root has no child timeout field; it belongs to named profiles.
 
 ### Native Extensions
 
-The Rust-owned `agent_status`, `todo`, `goal`, and `scheduler` extensions all
-default off. Each has one `enabled` switch. Agent Status has `time` and
-`background` contributors and no tool exposure. Its complete object replaces
-the lower one. Time accepts a timezone.
+Select `todo`, `goal`, or `scheduler` under `[agent.tools.native]`.
+All three default to disabled. Named and Workflow Agents can select Todo.
+Goal and Scheduler require Root. Disabling Todo preserves committed lists.
+Disabling Goal disarms pursuit until authorized resume. Disabling Scheduler
+management leaves existing [schedules](scheduler.md) running.
 
-Todo defaults to direct exposure. Root-only Goal and Scheduler default to
-`code_mode`. An optional `exposure` sets the group's route even when saved
-while disabled. It cannot enable the extension. Named and Workflow Agents
-can enable their own Todo and Agent Status. Disabling Todo preserves committed
-lists. Disabling Goal disarms pursuit until authorized resume. Disabling
-Scheduler management leaves existing [schedules](scheduler.md) running.
+Agent Status supplies eligible Todo reminders, background updates and Code Mode
+changes automatically. Time defaults off. To include local time, set
+
+```toml
+[agent.context.time]
+enabled = true
+timezone = "Asia/Tokyo"
+```
+
+Use `tools.mode`, `tools.native` and `context.time` in named Profiles and
+Workflow Agent overrides. Obsolete `codemode`, `builtin`, `derived` and Agent
+`plugins` settings require an explicit rewrite. Automatic repair leaves these
+files unchanged.
 
 ### Agent Plugin packages
 
@@ -695,7 +701,7 @@ need discovery and sources used by admitted Workflow Tool nodes or MCP hooks.
 Direct can use a qualified catalog snapshot for declarations without opening a
 Session connection. Purely script-only MCP demand stays lazy until an explicit
 namespace query or call. A direct override requires direct preparation even
-in `only`. An All Resources helper can negotiate its selected source on demand.
+in `code_only`. An All Resources helper can negotiate its selected source on demand.
 
 Without already accepted executable intent, preparation before submission consumes
 none of this budget. Native captures the first submission intent before any
@@ -849,12 +855,12 @@ units; there is no recursive TOML merge.
 | Providers | Complete `providers.<name>` | An incomplete Provider fails; `{}` map replaces no identities |
 | Models | Complete `models.<name>` | An incomplete Model fails; `{}` map replaces no identities |
 | Root model | Complete `agent.model` | Missing required model fails; optional members use domain defaults |
-| Native selection | Complete `agent.tools.builtin` map | `{}` clears ordinary tools. Derived groups follow their owners |
-| Code Mode and derived routes | `agent.tools.codemode` and each `agent.tools.derived` preference individually | Omission inherits the lower field |
+| Native selection | Each `agent.tools.native` entry | Omission inherits. `disabled` denies access |
+| Tool mode | `agent.tools.mode` | Omission inherits |
 | MCP source policy | Complete `agent.tools.sources.<server>` object | `exposure = "disabled"` shadows inherited access. Removing the entry restores inheritance. |
 | Python source policy | Complete `agent.tools.sources."python:<package>"` object | Same as MCP source policy. |
 | Skill visibility | Complete `agent.skills` value | `[]` exposes none; `"all"` exposes valid eligible packages |
-| Native Extensions | Complete `agent.plugins.<plugin>` object | Empty object defaults off; omitted contributors use that Extension's defaults |
+| Time | Complete `agent.context.time` preference | Omission inherits, an empty table disables time |
 | Agent Plugin packages | Complete `plugin_packages.<binding>` object | `enabled = false` shadows the lower binding |
 | Agent delegation | Complete `agent.agents` array | `[]` permits no named Agents and composes no Agent controls |
 | Workflow enablement | `agent.workflows` array, merged across User and Workspace | `[]` adds none; it never disables a Global Workflow |
@@ -1385,7 +1391,7 @@ coerces or invents a value.
 | --- | --- |
 | Field unknown to its closed schema object — including inside policy, approval, security, plugin or isolation objects | The field and its value are deleted; there is no semantic exemption |
 | Unknown configuration table | The table is deleted; unrelated tables stay |
-| Unknown or non-builtin key in `agent.tools.builtin` | Remove the invalid key and report its owner or validation reason |
+| Unknown or non-selectable key in `agent.tools.native` | Remove the invalid key and report its owner or validation reason |
 | Obsolete `native_tools` / `mcp_tool_policies` overlay | That unknown top-level table is deleted |
 | Invalid TOML syntax, wrong type or value of a known field, missing required facts, broken Provider/Model references, invalid `request_params` JSON, `app_server` in a Workspace, any other remaining failure | Nothing is edited; the source is unchanged and reported `unresolved` |
 
@@ -1399,7 +1405,7 @@ one alternative that admits the authored shape, so an unknown `mode` tag
 selects nothing and nothing beneath it is touched. Tool entries are classified
 by the native Tool domain itself (the Agent control vocabulary, the extension
 plane and the definitions a root profile can select), which is also the owner
-of the strict `agent.tools.builtin` validation.
+of the strict `agent.tools.native` validation.
 
 Candidate construction uses `toml_edit` in one finite pass over one exact byte
 revision: comments, formatting, quoting, secrets and every unrelated value stay as
@@ -1688,7 +1694,7 @@ both clients require the current version.
 CFG3 intentionally replaces the previous development configuration and durable
 formats. There are no compatibility readers, aliases, trust commands, migration
 shims or persisted-effective-config fallbacks. Old split configuration files are
-not read. The durable store and the catalog carry no format version. Author the
+not read. The durable store requires [Session format 1](durable-sessions.md). The catalog remains versionless. Author the
 current layout explicitly; retain old development data separately if needed.
 
 ## Child authority across activation boundaries
@@ -1702,16 +1708,14 @@ separate fixed foreground control Tools. See [Jobs and Agents](jobs-and-agents.m
 ### Automatic Agent controls (#462)
 
 `subagent`, `list_agents`, `send_message`, `wait_agent` and `interrupt_agent` are
-one runtime-composed capability group of the Root Agent. They are present
-together, exactly once each, when `agent.agents` admits at least one valid named
-Agent, and absent otherwise. Discovered but unselected definitions, Workflow-only
-Agent dependencies and existing durable Agent identities do not compose them.
-The builtin map rejects these names. A Root with delegation also needs reachable
-Job controls for supervision. The `agents` and `jobs` derived preferences
-control exposure. Named and Workflow children cannot delegate. Effective Tools
-reports the owner and availability of each route.
-Removing every admission removes the model-facing tools for new Attempts only;
-existing durable Agents keep their authorized typed App Server controls.
+a Root Agent group. The runtime supplies it when `agent.agents` admits at least
+one valid named Agent. Workflow dependencies and unselected definitions do
+not authorize delegation. Named and Workflow children cannot delegate.
+
+Bash and delegation share Job controls. Direct mode exposes supervision
+directly. Hybrid and Code Only expose it through scripts. Removing the last
+admission prevents new launches. Running work retains inspection and stop
+controls, including `wait_agent` and `interrupt_agent` for active delegates.
 
 ## Image Tool and Bash presentation (#412)
 
@@ -1748,7 +1752,8 @@ output_modalities = ["text"]
 [agent.model]
 model = "vision"
 
-[agent.tools.builtin]
+[agent.tools.native]
+todo = "direct"
 read = "direct"
 bash = "direct"
 ```

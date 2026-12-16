@@ -619,7 +619,7 @@ fn compile_block(
                 }
             }
             WorkflowNodeDefinition::Agent {
-                profile, tools, skills, plugins,
+                profile, tools, skills, context,
                 task,
                 output,
                 routes,
@@ -637,12 +637,7 @@ fn compile_block(
                 }
                 let selection = crate::runtime::subagent::SubagentInvocationOverride {
                     tools: tools.clone(), skills: skills.clone(),
-                    extensions: plugins.clone().map(|child| {
-                        let plugins = crate::extensions::NativeAgentExtensionsDocument::from(child);
-                        crate::extensions::NativeAgentExtensionSelection {
-                            agent_status: Some(plugins.agent_status), todo: Some(plugins.todo), ..Default::default()
-                        }
-                    }),
+                    extensions: context.clone(),
                 };
                 selection.validate_spelling().map_err(|error| WorkflowCompileError::InvalidField(error.to_string()))?;
                 let agent = WorkflowAgentProgram {

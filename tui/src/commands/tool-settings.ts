@@ -1,7 +1,7 @@
 import type {
   AgentInspection, ConfigMutation, NamedAgentProfileDocument, ResourcePermissionSet,
   SourceMutation, SourceSettings, SourceTarget, WorkflowAgentChoices, WorkflowFileDocument, WorkflowNodeAddress, WorkflowNodeDefinition,
-} from '../../../protocol/app-server/v94.ts';
+} from '../../../protocol/app-server/v95.ts';
 import { checkWorkflowDocument, readWorkflowSource, withWorkflowDocument, type WorkflowRequest } from '../../../protocol/app-server/workflow-documents.ts';
 import type { AppServerClient } from '../app-server/client.ts';
 import { effectiveTools } from './effective-tools.ts';
@@ -9,9 +9,9 @@ import { inspect, type CommandOutcome } from './outcome.ts';
 import { changePolicy, parsePolicy } from './source-policy.ts';
 
 const childHelp = [
-  'codemode off|on|only · builtin <name> direct|code_mode|disabled|remove · derived jobs|mcp_resources direct|code_mode|automatic',
+  'mode direct|hybrid|code_only · native <name> direct|code_mode|disabled|remove',
   'source <id> direct|code_mode|disabled [all|exact <raw-name>…] · source <id> tool <raw-name> direct|code_mode|disabled|inherit · source <id> remove',
-  'extension todo on|off [direct|code_mode|automatic] · extension agent_status on|off · skills none|exact <name>…',
+  'time on|off [timezone] · skills none|exact <name>…',
   'Draft actions · copy root | copy agent <name> | clear | readonly | save | discard',
   'Permission settings · /settings … tools permissions <id> server or /settings … approval',
 ].join('\n');
@@ -19,11 +19,11 @@ const childHelp = [
 const help = [
   '/settings user|workspace ["/directory"] tools root | agent <profile> | workflow <id> [node-number]',
   'Append an edit below. Root edits save immediately. Agent and Workflow edits update a draft. Append save or discard to that same target.',
-  'codemode off|on|only · builtin <name> direct|code_mode|disabled|remove · derived jobs|agents|mcp_resources direct|code_mode|automatic',
+  'mode direct|hybrid|code_only · native <name> direct|code_mode|disabled|remove',
   childHelp,
-  'Root extensions · extension goal|scheduler on|off [direct|code_mode|automatic] · skills all for Root or Profile',
+  'Root groups · native goal|scheduler direct|code_mode|disabled · skills all for Root or Profile',
   'Root can reset a unit with inherit. Goal and Scheduler are Root only. /plugins manages binding, pin, disable and restore.',
-  'Workflow can inherit tools|skills|plugins from its Profile.',
+  'Workflow can inherit tools|skills|context from its Profile.',
   'Shared MCP editor · /settings … tools permissions <id> server|tool <raw-name> [inherit | <plan> <automatic> <full_access>]',
   'Each permission is default, allow, ask or deny. Quote exact names with spaces. Resources follow server selection independently of tool overrides.',
   'Saved choices apply at the next admission. /tools effective [agent-id] shows frozen routes.',
@@ -49,7 +49,7 @@ function configured(resources: ToolChoices | null | undefined, name?: string) {
   return name === undefined ? resources?.main : own(resources?.agents, name);
 }
 
-/** Copy selection data once. No extension, permission or binding is part of this operation. */
+/** Copy selection data once. No permission or binding is part of this operation. */
 function selectionDraft(tools: Selection, words: string[], resources?: ToolChoices | null): Selection {
   const [action, key, value, ...rest] = words;
   switch (action) {
@@ -57,33 +57,26 @@ function selectionDraft(tools: Selection, words: string[], resources?: ToolChoic
       if (rest.length || !(key === 'root' && !value || key === 'agent' && value)) invalid();
       const from = configured(resources, value);
       if (!from) throw new Error('Source Profile inspection unavailable.');
-      const { codemode, builtin, derived, sources } = from;
-      const preferences = { ...derived };
-      delete preferences.agents;
-      return structuredClone({ codemode, builtin, derived: preferences, sources });
+      const { mode, sources } = from;
+      const native = { ...from.native };
+      delete native.goal;
+      delete native.scheduler;
+      return structuredClone({ mode, native, sources });
     }
     case 'clear': case 'readonly': {
       if (key) invalid();
-      return { codemode: tools.codemode, builtin: action === 'clear' ? {} : { read: 'direct', grep: 'direct', find: 'direct', ls: 'direct' }, derived: {}, sources: {} };
+      return { mode: tools.mode, native: action === 'clear' ? {} : { read: 'direct', grep: 'direct', find: 'direct', ls: 'direct' }, sources: {} };
     }
-    case 'codemode':
-      if (value || key !== 'on' && key !== 'off' && key !== 'only') invalid();
-      return { ...tools, codemode: key };
-    case 'builtin': {
-      if (!key || rest.length || !['read', 'write', 'edit', 'grep', 'find', 'ls', 'bash', 'ask_user_question', 'present'].includes(key)) invalid();
-      const builtin = { ...tools.builtin };
-      if (value === 'remove') delete builtin[key];
-      else if (value === 'direct' || value === 'code_mode' || value === 'disabled') builtin[key] = value;
+    case 'mode':
+      if (value || key !== 'hybrid' && key !== 'direct' && key !== 'code_only') invalid();
+      return { ...tools, mode: key };
+    case 'native': {
+      if (!key || rest.length || !['read', 'write', 'edit', 'grep', 'find', 'ls', 'bash', 'ask_user_question', 'present', 'todo', 'goal', 'scheduler'].includes(key)) invalid();
+      const native = { ...tools.native };
+      if (value === 'remove') delete native[key];
+      else if (value === 'direct' || value === 'code_mode' || value === 'disabled') native[key] = value;
       else invalid();
-      return { ...tools, builtin };
-    }
-    case 'derived': {
-      if (rest.length || key !== 'jobs' && key !== 'agents' && key !== 'mcp_resources') invalid();
-      const derived = { ...tools.derived };
-      if (value === 'automatic') delete derived[key];
-      else if (value === 'direct' || value === 'code_mode') derived[key] = value;
-      else invalid();
-      return { ...tools, derived };
+      return { ...tools, native };
     }
     case 'source': {
       if (!key) invalid();
@@ -105,50 +98,38 @@ function skills(words: string[]) {
   if (words[0] === 'exact' && words.length > 1 && words.slice(1).every(Boolean)) return words.slice(1);
   return invalid();
 }
-function extension(words: string[]) {
-  const [name, state, exposure, extra] = words;
-  if (extra || state !== 'on' && state !== 'off' || name === 'agent_status' && exposure) invalid();
-  if (exposure && exposure !== 'direct' && exposure !== 'code_mode' && exposure !== 'automatic') invalid();
-  return { enabled: state === 'on', ...(exposure === 'automatic' ? { exposure: undefined } :
-    exposure === 'direct' || exposure === 'code_mode' ? { exposure } as const : {}) };
+function time(words: string[], timezone?: string | null) {
+  const [, state, zone] = words;
+  if (words.length > 3 || state !== 'on' && state !== 'off') invalid();
+  return { enabled: state === 'on', timezone: zone ?? timezone ?? undefined };
 }
 function editChild(child: NamedAgentProfileDocument | AgentNode, words: string[], resources?: ToolChoices | null) {
   const [action, name] = words;
-  if (action === 'inherit' && 'type' in child && words.length === 2 && (name === 'tools' || name === 'skills' || name === 'plugins')) {
+  if (action === 'inherit' && 'type' in child && words.length === 2 && (name === 'tools' || name === 'skills' || name === 'context')) {
     delete child[name];
-  } else if (action === 'extension') {
-    const update = extension(words.slice(1));
-    if (name === 'todo') child.plugins = { ...child.plugins, todo: { ...child.plugins?.todo, ...update } };
-    else if (name === 'agent_status') child.plugins = { ...child.plugins, agent_status: { ...child.plugins?.agent_status, enabled: update.enabled } };
-    else invalid();
+  } else if (action === 'time') {
+    child.context = { time: time(words, child.context?.time?.timezone) };
   } else if (action === 'skills') {
     const selection = skills(words.slice(1));
     if ('type' in child) child.skills = selection === 'all' ? invalid() : selection;
     else child.skills = selection;
   } else {
-    if (action === 'derived' && name === 'agents') throw new Error('Delegation is only available to Root.');
+    if (action === 'native' && (name === 'goal' || name === 'scheduler')) invalid();
     const inherited = 'type' in child ? configured(resources, child.profile) : undefined;
     child.tools = selectionDraft(child.tools ?? inherited ?? {}, words, resources);
   }
 }
 
 function rootEdit(source: SourceSettings, words: string[]): ConfigMutation {
-  const [action, key, value] = words;
+  const [action, key] = words;
   const layer = source[source.target.kind]?.authored?.agent;
   const local = layer?.tools;
   const reset = key === 'inherit' && words.length === 2;
   switch (action) {
     case 'skills': return { unit: 'skills', authored: reset ? null : skills(words.slice(1)) };
-    case 'extension': {
-      const edit = value === 'inherit' && words.length === 3 ? null : extension(words.slice(1));
-      const inherited = source.resolved?.agent?.plugins;
-      if (key === 'agent_status') return { unit: key, authored: edit && { ...(layer?.plugins?.agent_status ?? inherited?.agent_status), enabled: edit.enabled } };
-      if (key !== 'todo' && key !== 'goal' && key !== 'scheduler') invalid();
-      return { unit: key, authored: edit && { ...(layer?.plugins?.[key] ?? inherited?.[key]), ...edit } };
-    }
-    case 'codemode': return { unit: 'code_mode', authored: reset ? null : selectionDraft({}, words).codemode };
-    case 'builtin': return { unit: 'native_tools', authored: reset ? null : selectionDraft({ builtin: local?.builtin ?? source.resolved?.agent?.tools?.builtin ?? {} }, words).builtin };
-    case 'derived': return { unit: 'derived_tools', authored: reset ? null : selectionDraft({ derived: local?.derived ?? {} }, words).derived };
+    case 'time': return { unit: 'time', authored: reset ? null : time(words, layer?.context?.time?.timezone ?? source.resolved?.agent?.context?.time?.timezone) };
+    case 'mode': return { unit: 'mode', authored: reset ? null : selectionDraft({}, words).mode };
+    case 'native': return { unit: 'native_tools', authored: reset ? null : selectionDraft({ native: local?.native ?? {} }, words).native };
     case 'source': {
       if (!key) invalid();
       const edit = parsePolicy(words.slice(2), source.target.kind === 'workspace');
@@ -214,13 +195,12 @@ function nodeAt(document: WorkflowFileDocument, address: WorkflowNodeAddress): A
 }
 
 function preview(child: NamedAgentProfileDocument | AgentNode) {
-  const wrapper = child.tools?.codemode;
-  const todo = child.plugins?.todo;
-  return [JSON.stringify({ tools: child.tools, skills: child.skills, plugins: child.plugins }, null, 2),
-    `Code Mode · ${wrapper ?? 'native default or inherited'} · Todo · ${todo ? todo.enabled ? 'enabled' : 'off' : 'native default or inherited'}`,
-    'Copy omits the Root Agent control preference, delegation, permissions, bindings, Skills and extensions.',
+  const wrapper = child.tools?.mode;
+  return [JSON.stringify({ tools: child.tools, skills: child.skills, context: child.context }, null, 2),
+    `Code Mode · ${wrapper ?? 'native default or inherited'} · Todo · ${child.tools?.native?.todo ?? 'disabled or inherited'}`,
+    'Copy omits Goal, Scheduler, delegation, permissions, bindings, Skills and time settings.',
     'Jobs depend on Bash. Resources depend on All sources. Agent controls require delegation. The read-only preset limits ordinary builtins only.',
-    'Code Mode and enabled extensions can remain available. Append save to commit or discard to abandon this draft.'].join('\n');
+    'Code Mode follows the selected mode. Append save to commit or discard to abandon this draft.'].join('\n');
 }
 
 /** One revision-bound draft per dispatcher. Moving to a different target cannot save it. */
@@ -271,7 +251,7 @@ export class ToolSettings {
       const node = nodeAt(document, selected.address);
       if (!edit.length && !draft) return inspect('Workflow Agent', [JSON.stringify(node, null, 2),
         `Entry permissions · ${selected.permission_origin ?? 'unknown'} · ${JSON.stringify(selected.permissions)}`,
-        effectiveTools(selected.inspection, `Saved · ${selected.profile}`), childHelp, 'inherit tools|skills|plugins restores the selected Profile dimension.'].join('\n'));
+        effectiveTools(selected.inspection, `Saved · ${selected.profile}`), childHelp, 'inherit tools|skills|context restores the selected Profile dimension.'].join('\n'));
       if (edit.length) editChild(node, edit, resources);
       const report = await checkWorkflowDocument(client, request, target, name, document);
       const projected = report.agent_nodes.find(entry => JSON.stringify(entry.address) === JSON.stringify(selected.address));

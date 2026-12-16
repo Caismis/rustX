@@ -306,7 +306,7 @@ model = "emulator/workflow-model"
 
 
 [agent.tools]
-builtin = {read = 'direct'}
+native = {read = 'direct'}
 "#;
 
 /// A Workspace enables its own Workflow files.

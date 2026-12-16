@@ -1,3 +1,4 @@
+import { chooseOption } from './settings-harness';
 import { waitForSettingsSave, settingsOutcome } from './settings-harness';
 import {openResourceModule} from './settings-harness';
 import { settingsContext } from './settings-harness';
@@ -8,7 +9,7 @@ import { boundedSettings } from "./fixture";
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v94';
+import type { ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v95';
 import { waitForSettingsRevision, openSettingsPage, observedRevision, settingsReady, SettingsSurface } from './settings-harness';
 import { RpcFailure } from '../src/client/errors';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
@@ -445,7 +446,7 @@ it('S12 a held Workspace post-write reread cannot regress a newer authoritative 
   const projection = () => {
     const source = cfg3Source();
     source.target = target;
-    source.workspace = { path: '/workspace/rustx.toml', revision, authored: { agent: { tools: { builtin: {} } } } };
+    source.workspace = { path: '/workspace/rustx.toml', revision, authored: { agent: { tools: { native: {} } } } };
     source.application = application ? structuredClone(application) : null;
     return source;
   };
@@ -483,7 +484,7 @@ it('S12 a held Workspace post-write reread cannot regress a newer authoritative 
   // revision distinguishes them.
   application = { ...cfg3SourceApplication(target), version: '2' };
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
-  fireEvent.click(screen.getByLabelText('read'));
+  await chooseOption('Exposure for read', 'Direct', screen);
   await savePage(s);
   await capturedB;
   // Step: external authority advances to C while the write response is held.
@@ -512,7 +513,7 @@ function workspaceSource() {
     projection(): SourceSettings {
       const source = cfg3Source();
       source.target = target;
-      source.workspace = { path: '/workspace/rustx.toml', revision: native.revision, authored: { agent: { tools: { builtin: {} } } } };
+      source.workspace = { path: '/workspace/rustx.toml', revision: native.revision, authored: { agent: { tools: { native: {} } } } };
       source.application = structuredClone(native.application);
       return source;
     },
@@ -565,7 +566,7 @@ it('S13 a write-owned reread cannot commit over a newer read that was only initi
   await waitForSettingsRevision('ws-A');
   // Step 2: a Workspace save whose write-owned reread captured revision B.
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
-  fireEvent.click(screen.getByLabelText('read'));
+  await chooseOption('Exposure for read', 'Direct', screen);
   await savePage(s);
   // Step 3: hold the write response carrying that reread.
   await captured.reached;
@@ -636,7 +637,7 @@ it('S14 a superseded write-owned reread failure publishes no read error and leav
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={host} />);
   await waitForSettingsRevision('ws-A');
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
-  fireEvent.click(screen.getByLabelText('read'));
+  await chooseOption('Exposure for read', 'Direct', screen);
   await savePage(s);
   await captured.reached;
   // A newer authoritative read is initiated and held pending.

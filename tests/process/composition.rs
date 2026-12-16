@@ -48,8 +48,8 @@ RUSTX_FIXTURE = "1"
 
 [agent]
 [agent.tools]
-builtin = {read = 'direct', write = 'direct', edit = 'direct', find = 'direct', grep = 'direct', bash = 'direct'}
-derived = {jobs = 'direct'}
+mode = "direct"
+native = {read = 'direct', write = 'direct', edit = 'direct', find = 'direct', grep = 'direct', bash = 'direct'}
 [agent.model]
 model = "local/composed-model"
 "#;
@@ -195,7 +195,6 @@ async fn composition_owns_one_conversation_domain() {
         "job_list",
         "job_output",
         "job_kill",
-        "codemode",
         "read",
         "write",
         "edit",

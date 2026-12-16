@@ -225,8 +225,8 @@ async def main(a):
         config = out / 'rustx.toml'
         config.write_text(f'''[agent]
 [agent.tools]
-codemode = "off"
-builtin = {{read = "direct", write = "direct", edit = "direct", find = "direct", grep = "direct", bash = "direct"}}
+mode = "direct"
+native = {{read = "direct", write = "direct", edit = "direct", find = "direct", grep = "direct", bash = "direct"}}
 [agent.model]
 model = "fixture/capacity"
 [providers.fixture]

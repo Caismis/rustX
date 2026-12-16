@@ -77,11 +77,6 @@ impl RuntimeClock for FixedClock {
 
 /// The runtime configuration a child composes from.
 pub(super) fn runtime_json(force_ask: bool, include_todo: bool) -> String {
-    // Issue #259: Todo is composed through the closed extension surface, not
-    // through `agent.tools.builtin` — which no longer accepts the name at all. The
-    // bounded catalog the rest of FND-06 relies on is preserved by composing
-    // no Todo extension unless a case asks for one.
-    //
     // Lifecycle fixtures use Full Access. Ask/approval interaction proofs use
     // Plan plus an elevating tool call with elevation_reason (native Read can
     // never Ask under the built-in matrix). Obsolete native_tools.*.approval
@@ -91,7 +86,7 @@ pub(super) fn runtime_json(force_ask: bool, include_todo: bool) -> String {
         "agent_id": "agent-fnd06",
         "providers": {"fixture": {"protocol":"openai_chat_completions","base_url": "https://fixture.invalid/v1", "api_key": "fixture-key-fixture"}},
         "models": {MODEL: {"provider": "fixture", "id": "fnd06", "context_window": 1_000_000, "max_output_tokens": 4096, "capabilities": {"input_modalities": ["text"], "output_modalities": ["text"]}, "compat": {"chat_reasoning_replay": "omit"}}},
-        "agent": {"model": {"model": MODEL}, "tools": {"builtin": {"read":"direct","bash":"direct"}, "derived":{"jobs":"direct","agents":"direct"}}, "plugins": {"agent_status": {"enabled": true}, "todo": {"enabled": include_todo}}, "agents": ["explore"], "skills": "all"},
+        "agent": {"model": {"model": MODEL}, "tools": {"mode":"direct", "native": {"read":"direct","bash":"direct", "todo":if include_todo {"direct"} else {"disabled"}}}, "context":{"time":{"enabled":true}}, "agents": ["explore"], "skills": "all"},
         "approval_mode": if force_ask { "plan" } else { "full_access" },
         "subagents": {"max_concurrent": 4}
     }))
@@ -108,8 +103,7 @@ pub(crate) fn write_runtime_config_with_todo(root: &Path) {
 pub(crate) fn write_runtime_config_with_goal(root: &Path) {
     let mut document: serde_json::Value =
         rustx::toml_authoring::parse(runtime_json(false, false).as_bytes()).unwrap();
-    document["agent"]["plugins"]["goal"] =
-        serde_json::json!({"enabled": true, "exposure": "direct"});
+    document["agent"]["tools"]["native"]["goal"] = serde_json::json!("direct");
     crate::launch_fixture::write_document(
         &root.join("rustx.toml"),
         &toml::to_string_pretty(&document).unwrap(),
@@ -157,7 +151,7 @@ pub(crate) fn write_emulator_workflow_config(
         }
     });
     document["agent"]["model"]["model"] = serde_json::json!("emulator/workflow-model");
-    document["agent"]["tools"]["builtin"] = serde_json::json!({"read":"direct"});
+    document["agent"]["tools"]["native"] = serde_json::json!({"read":"direct"});
     document["agent"]["agents"] = serde_json::json!([]);
     document["agent"]["workflows"] = serde_json::json!([]);
     crate::launch_fixture::write_document(
@@ -187,7 +181,7 @@ impl Lab {
             .expect("subagent resources");
         std::fs::write(
             lab.workspace().join(".agents/agents/explore.toml"),
-            "description = 'Read-only exploration'\ninstructions = 'Answer the delegated task with your own capabilities.'\n[tools]\nbuiltin = {read = 'direct'}\n",
+            "description = 'Read-only exploration'\ninstructions = 'Answer the delegated task with your own capabilities.'\n[tools]\nnative = {read = 'direct'}\n",
         )
         .expect("explore instructions");
         std::fs::create_dir_all(lab.root().join("private")).expect("runtime-private root");

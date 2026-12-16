@@ -1,21 +1,21 @@
 import { useState } from 'react';
-import type { ChildPlugins, ToolSelectionDocument, WorkflowAgentChoices } from '../../../../../protocol/app-server/v94';
+import type { NamedAgentProfileDocument, ToolSelectionDocument, WorkflowAgentChoices } from '../../../../../protocol/app-server/v95';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../../../locale/react';
-import { ExtensionFields, StatusFields } from '../extensions/NativeExtensions';
-import { Choice } from '../primitives/aria';
-import { BuiltinFields, DerivedFields, ModeField } from './ToolFields';
+import { Choice, Toggle } from '../primitives/aria';
+import { TextField } from '../forms/controls';
+import { NativeFields, ModeField } from './ToolFields';
 
 /** Copy only the child-supported selection. Credentials, permission policy,
- * extension composition and bindings belong to separate documents. */
-function childSelection({ builtin, codemode, sources, derived }: ToolSelectionDocument): ToolSelectionDocument {
-  const { agents: _agents, ...preferences } = derived ?? {};
-  return structuredClone({ builtin, codemode, sources, derived: preferences });
+ * context and bindings belong to separate documents. */
+function childSelection({ native, mode, sources }: ToolSelectionDocument): ToolSelectionDocument {
+  const { goal: _goal, scheduler: _scheduler, ...allowed } = native ?? {};
+  return structuredClone({ native: allowed, mode, sources });
 }
 
-export function ChildToolFields({ resources, profile, value, change, todo }: {
+export function ChildToolFields({ resources, profile, value, change }: {
   resources?: Pick<WorkflowAgentChoices, 'main' | 'agents'> | null; profile?: string; value: ToolSelectionDocument;
-  change: (next: ToolSelectionDocument) => void; todo?: boolean;
+  change: (next: ToolSelectionDocument) => void;
 }) {
   const tx = useTranslation();
   const choices = new Map<string, ToolSelectionDocument>();
@@ -26,7 +26,7 @@ export function ChildToolFields({ resources, profile, value, change, todo }: {
   const [selected, setSelected] = useState('');
   const from = choices.has(selected) ? selected : choices.keys().next().value;
   const copy = from === undefined ? undefined : choices.get(from);
-  const cleared: ToolSelectionDocument = { codemode: value.codemode ?? 'on', builtin: {}, sources: {}, derived: {} };
+  const cleared: ToolSelectionDocument = { mode: value.mode ?? 'hybrid', native: {}, sources: {} };
   return <div className="grid min-w-0 gap-3">
     <div className="flex flex-wrap items-end gap-2">
       {copy && <>
@@ -36,31 +36,22 @@ export function ChildToolFields({ resources, profile, value, change, todo }: {
       </>}
       <Button type="button" size="sm" variant="outline" onClick={() => change(cleared)}>{tx('resources:subagents.clear-tools')}</Button>
       <Button type="button" size="sm" variant="outline" onClick={() => change({ ...cleared,
-        builtin: { read: 'direct', grep: 'direct', find: 'direct', ls: 'direct' },
+        native: { read: 'direct', grep: 'direct', find: 'direct', ls: 'direct' },
       })}>{tx('settings:tools-page.preset')}</Button>
     </div>
     <p className="m-0 text-xs text-muted-foreground">{tx('settings:tools-page.copy-help')}</p>
-    <ModeField value={value.codemode ?? 'on'} change={codemode => change({ ...value, codemode })} />
-    <fieldset className="m-0 min-w-0 border-0 p-0">
-      <legend className="mb-2 text-sm font-medium">{tx('settings:extension-detail.native-tools')}</legend>
-      <BuiltinFields child value={value.builtin ?? {}} change={builtin => change({ ...value, builtin })} />
-    </fieldset>
-    <fieldset className="m-0 min-w-0 border-0 p-0">
-      <legend className="mb-2 text-sm font-medium">{tx('settings:tools-page.derived')}</legend>
-      <DerivedFields child value={value.derived ?? {}} change={derived => change({ ...value, derived })} />
-    </fieldset>
-    <p className="m-0 text-xs text-muted-foreground">{tx('settings:tools-page.independent')}
-      {value.codemode !== 'off' && <code>{/* i18n-raw: native tool name */ ' codemode'}</code>}{todo && <code>{/* i18n-raw: native tool name */ ' todo_write'}</code>}
-    </p>
+    <ModeField value={value.mode ?? 'hybrid'} change={mode => change({ ...value, mode })} />
+    <NativeFields mode={value.mode ?? 'hybrid'} value={value.native ?? {}} change={native => change({ ...value, native })} />
   </div>;
 }
 
-export function ChildExtensionFields({ value, change }: { value: ChildPlugins; change: (next: ChildPlugins) => void }) {
+type Context = NonNullable<NamedAgentProfileDocument['context']>;
+export function ContextFields({ value, change }: { value: Context; change: (next: Context) => void }) {
   const tx = useTranslation();
   return <>
-    <ExtensionFields id="todo" label={tx('resources:subagents.feature-todo')} value={value.todo ?? {}}
-      change={todo => change({ ...value, todo })} />
-    <StatusFields label={tx('resources:subagents.feature-agent_status')} value={value.agent_status ?? {}}
-      change={agent_status => change({ ...value, agent_status })} />
+    <Toggle label={tx('settings:native-extensions.time-contributor')} checked={value.time?.enabled ?? false}
+      onChange={enabled => change({ ...value, time: { ...value.time, enabled } })} />
+    <TextField label={tx('settings:native-extensions.time-zone-iana')} value={value.time?.timezone ?? ''}
+      change={timezone => change({ ...value, time: { ...value.time, timezone: timezone || null } })} />
   </>;
 }

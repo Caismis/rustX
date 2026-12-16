@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Harness Run time controls adapted to native timing; see PROVENANCE.md. */
 import { useId } from 'react';
-import type { ScheduleValue, SessionTarget } from '../../../../protocol/app-server/v94';
+import type { ScheduleValue, SessionTarget } from '../../../../protocol/app-server/v95';
 import type { SessionSummary } from '../../client/contracts';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';

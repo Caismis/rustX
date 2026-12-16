@@ -212,6 +212,7 @@ fn summary_proof_authenticates_the_last_byte_beyond_the_old_encoding_limits() {
     let operation_id = CompactionOperationId::new("large-summary");
     let receipt = store
         .commit_projection(ProjectionCommitInput {
+            direct: crate::DirectDeclarations::default(),
             code_mode: None,
             grant: CancellationSignal::new()
                 .authorize_compaction_commit(operation_id.clone())
@@ -301,6 +302,7 @@ fn large_summary_proof_survives_cold_selection_and_primary_request_replay() {
     let operation_id = CompactionOperationId::new("large-proof");
     store
         .commit_projection(ProjectionCommitInput {
+            direct: crate::DirectDeclarations::default(),
             code_mode: None,
             grant: CancellationSignal::new()
                 .authorize_compaction_commit(operation_id.clone())
@@ -495,6 +497,7 @@ fn serialized_coverage_record_alone_cannot_authorize_a_commit() {
     let operation_id = CompactionOperationId::new("missing-proof");
     let signal = rustx_types::runtime::cancellation::CancellationSignal::new();
     let input = ProjectionCommitInput {
+        direct: crate::DirectDeclarations::default(),
         code_mode: None,
         grant: signal
             .authorize_compaction_commit(operation_id.clone())
@@ -534,6 +537,7 @@ fn head_competition_is_distinct_from_corruption_and_preserves_receipt_replay() {
     let make_input = |operation: &str, candidate| {
         let operation_id = CompactionOperationId::new(operation);
         ProjectionCommitInput {
+            direct: crate::DirectDeclarations::default(),
             code_mode: None,
             grant: CancellationSignal::new()
                 .authorize_compaction_commit(operation_id.clone())
@@ -586,6 +590,7 @@ fn restart_evidence_refuses_missing_or_corrupted_atomic_commit_parts() {
         let operation = CompactionOperationId::new("restart-evidence");
         store
             .commit_projection(ProjectionCommitInput {
+                direct: crate::DirectDeclarations::default(),
                 code_mode: None,
                 grant: CancellationSignal::new()
                     .authorize_compaction_commit(operation.clone())

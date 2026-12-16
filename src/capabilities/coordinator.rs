@@ -627,8 +627,8 @@ impl PreparedCapabilityCandidate {
         }
         // In on/only the script plane contains every enabled extension,
         // including those hidden from provider declarations.
-        let registry = if self.resource_inputs.agent_activation.profile.tools.codemode
-            == super::selection::CodeMode::Off
+        let registry = if self.resource_inputs.agent_activation.profile.tools.mode
+            == super::selection::CodeMode::Direct
         {
             &self.candidate_registry
         } else {
@@ -3668,7 +3668,7 @@ body
             .agent_activation
             .profile
             .tools
-            .builtin = [(
+            .native = [(
             "not-a-builtin".into(),
             crate::capabilities::selection::SourceExposure::Direct,
         )]
@@ -4153,10 +4153,10 @@ mod mcp_race_tests {
         use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
         use crate::runtime::types::CancellationReason;
 
-        for mode in [CodeMode::On, CodeMode::Only] {
+        for mode in [CodeMode::Hybrid, CodeMode::CodeOnly] {
             let (_dir, coordinator, fixtures, mut inputs) = http_preparation_fixture(2).await;
             let tools = &mut inputs.agent_activation.profile.tools;
-            tools.codemode = mode;
+            tools.mode = mode;
             let eager = tools.sources.keys().next().unwrap().clone();
             let lazy = tools.sources.keys().last().unwrap().clone();
             let first = &fixtures[0].control;
@@ -4205,7 +4205,7 @@ mod mcp_race_tests {
                 .into_iter()
                 .filter(|registration| registration.definition.origin.source().is_some())
                 .collect::<Vec<_>>();
-            if mode == CodeMode::On {
+            if mode == CodeMode::Hybrid {
                 assert_eq!(direct.len(), 1);
                 assert!(Arc::ptr_eq(&direct[0].executor, &echo.executor));
             } else {
@@ -4777,9 +4777,9 @@ mod mcp_race_tests {
             agent_activation: crate::capabilities::AgentActivation {
                 profile: crate::local_runtime::config::AgentProfileDocument {
                     tools: crate::capabilities::selection::ToolSelectionDocument {
-                        builtin: crate::local_runtime::config::builtin_root_profile()
+                        native: crate::local_runtime::config::builtin_root_profile()
                             .tools
-                            .builtin,
+                            .native,
                         sources: [(
                             crate::capabilities::ToolSourceId::Mcp(server_id.clone()),
                             crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
@@ -4880,9 +4880,9 @@ mod mcp_race_tests {
             agent_activation: crate::capabilities::AgentActivation {
                 profile: crate::local_runtime::config::AgentProfileDocument {
                     tools: crate::capabilities::selection::ToolSelectionDocument {
-                        builtin: crate::local_runtime::config::builtin_root_profile()
+                        native: crate::local_runtime::config::builtin_root_profile()
                             .tools
-                            .builtin,
+                            .native,
                         sources: mcp_servers
                             .keys()
                             .cloned()

@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AgentInspection, EffectiveToolRoute, ToolSelectionDocument } from '../../../protocol/app-server/v94';
+import type { AgentInspection, EffectiveToolRoute, ToolSelectionDocument } from '../../../protocol/app-server/v95';
 import { en } from '../../src/locale/dictionaries/settings';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { choose, connectRemote, openResourceModule } from './shell-actions';
@@ -36,13 +36,9 @@ full_access = "allow"
 enabled = true
 [agent]
 agents = ${JSON.stringify(donor ? ['reviewer', 'donor'] : ['reviewer'])}
-[agent.plugins.goal]
-enabled = true
-[agent.plugins.scheduler]
-enabled = true
-[agent.tools.derived]
-agents = "direct"
-jobs = "code_mode"
+[agent.tools.native]
+goal = "direct"
+scheduler = "direct"
 [agent.tools.sources.github]
 exposure = "code_mode"
 selection = ["get_issue", "get_diff"]
@@ -126,7 +122,7 @@ test('G01 reviewer round-trips exact standalone and plugin selections independen
     for (const name of ['reviewer', 'broken']) {
       writeFileSync(join(global, `${name}.toml`), `description = "Global ${name}"
 instructions = "Global instructions."
-[tools.builtin]
+[tools.native]
 present = "direct"
 `);
     }
@@ -135,8 +131,9 @@ present = "direct"
 instructions = "Review the changes and report actionable findings."
 skills = []
 [tools]
-codemode = "on"
-[tools.builtin]
+mode = "hybrid"
+[tools.native]
+todo = "direct"
 read = "direct"
 grep = "direct"
 find = "direct"
@@ -152,10 +149,7 @@ get_diff = "direct"
 [tools.sources."plugin:cad:tools"]
 exposure = "code_mode"
 selection = ["search"]
-[plugins.todo]
-enabled = true
-exposure = "direct"
-[plugins.agent_status]
+[context.time]
 enabled = true
 `);
     const inherited = surface.getByRole('group', { name: 'Available from Global', exact: true });
@@ -203,8 +197,8 @@ enabled = true
     const saved = await read();
     expect(saved.authored).toEqual(original);
     expect(saved.root.tool_selection.sources).toEqual({});
-    expect(saved.child.tool_selection).toEqual({ codemode: 'on', derived: {},
-      builtin: { ...readers, bash: 'disabled', write: 'disabled', edit: 'disabled' },
+    expect(saved.child.tool_selection).toEqual({ mode: 'hybrid',
+      native: { ...readers, todo: 'direct', bash: 'disabled', write: 'disabled', edit: 'disabled' },
       sources: {
         github: { exposure: 'code_mode', selection: githubTools, tool_exposure: { get_diff: 'direct' } },
         [cad]: { exposure: 'code_mode', selection: ['search'] },
@@ -214,13 +208,12 @@ enabled = true
     await expect(surface.getByLabel('Description', { exact: true })).toHaveValue('Code reviewer');
     await expect(surface.getByLabel('System prompt', { exact: true })).toHaveValue('Review the changes and report actionable findings.');
     await tab(surface, 'Advanced').click();
-    for (const name of ['Todo', 'Agent status']) await expect(surface.getByRole('switch', { name, exact: true })).toBeChecked();
-    await expect(combo(surface, 'Exposure for Todo')).toHaveText('Direct');
+    await expect(surface.getByRole('switch', { name: 'Time contributor' })).toBeChecked();
     await tools.click();
-    await expect(combo(surface, 'Code Mode')).toHaveAttribute('data-value', 'on');
+    await expect(combo(surface, 'Tool mode')).toHaveAttribute('data-value', 'hybrid');
     for (const name of Object.keys(readers)) await expect(combo(surface, `Exposure for ${name}`)).toHaveText('Direct');
     for (const name of ['bash', 'write', 'edit', 'present']) {
-      await expect(surface.getByRole('checkbox', { name, exact: true })).not.toBeChecked();
+      await expect(combo(surface, `Exposure for ${name}`)).toHaveText('Disabled');
     }
     await button(githubFields, 'Tool selection for github').click();
     for (const name of githubTools) await expect(githubFields.getByRole('checkbox', { name, exact: true })).toBeChecked();
@@ -251,10 +244,7 @@ timeout_ms = 30000
 model = "fixture/second-model"
 [agents_md]
 inherit = false
-[plugins.todo]
-enabled = true
-exposure = "direct"
-[plugins.agent_status]
+[context.time]
 enabled = true
 `, `description = "Donor"
 instructions = "Do not copy me."
@@ -263,10 +253,8 @@ plan = "deny"
 automatic = "ask"
 full_access = "allow"
 [tools]
-codemode = "only"
-builtin = { write = "code_mode" }
-[tools.derived]
-mcp_resources = "direct"
+mode = "code_only"
+native = { write = "code_mode" }
 [tools.sources."plugin:cad:tools"]
 exposure = "code_mode"
 selection = ["search"]
@@ -284,22 +272,20 @@ selection = ["search"]
       await expect(surface.getByLabel('System prompt', { exact: true })).toHaveValue('Keep these instructions.');
       await tab(surface, 'Advanced').click();
       await expect(surface.getByRole('switch', { name: /Goal|Scheduler/ })).toHaveCount(0);
-      await expect(surface.getByRole('switch', { name: 'Todo', exact: true })).toBeChecked();
+      await expect(surface.getByRole('switch', { name: 'Time contributor', exact: true })).toBeChecked();
       await tools.click();
       await expect(surface.getByRole('checkbox', { name: 'cad:review', exact: true })).toBeChecked();
       await expect(combo(surface, 'Agent controls')).toHaveCount(0);
-      await expect(combo(surface, 'Code Mode')).toHaveAttribute('data-value', selection.codemode ?? 'on');
+      await expect(combo(surface, 'Tool mode')).toHaveAttribute('data-value', selection.mode ?? 'hybrid');
       for (const name of ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash', 'ask_user_question', 'present']) {
-        const exposure = selection.builtin?.[name];
-        const checked = exposure === 'direct' || exposure === 'code_mode';
-        await expect(surface.getByRole('checkbox', { name, exact: true })).toBeChecked({ checked });
-        if (checked) await expect(combo(surface, `Exposure for ${name}`)).toHaveAttribute('data-value', exposure);
+        const exposure = selection.native?.[name];
+        await expect(combo(surface, `Exposure for ${name}`)).toHaveAttribute('data-value', exposure ?? 'disabled');
       }
       for (const name of ['github', cad]) {
         await expect(combo(surface, `reviewer exposure for ${name}`)).toHaveAttribute('data-value', selection.sources?.[name]?.exposure ?? 'disabled');
       }
       expect(child.routes.native.codemode).toMatchObject({ direct: 'allowed', script: 'wrapper_recursion' });
-      expect(child.routes.native.todo_write).toMatchObject({ direct: selection.codemode === 'only' ? 'hidden_by_only' : 'allowed', script: 'allowed' });
+      await expect(combo(surface, 'Exposure for todo')).toHaveAttribute('data-value', selection.native?.todo ?? 'disabled');
       await checkEffective(surface, child);
     };
     await open();
@@ -307,10 +293,11 @@ selection = ["search"]
     await expect(surface.getByText(en['tools-page.copy-help'], { exact: true })).toBeVisible();
     await expect(combo(surface, 'Copy tools from')).toHaveText('Root Agent');
     await button(surface, 'Copy tools').click();
-    await expect(combo(surface, 'Jobs')).toHaveText('Code Mode');
+    await expect(combo(surface, 'Jobs')).toHaveCount(0);
     expect(initial.root.tool_selection.sources?.github).toMatchObject({ tool_exposure: { get_diff: 'direct' } });
-    expect(initial.root.tool_selection.derived).toEqual({ agents: 'direct', jobs: 'code_mode' });
-    const copiedRoot = { ...initial.root.tool_selection, derived: { jobs: 'code_mode' as const } };
+    const { goal: _goal, scheduler: _scheduler, ...native } = initial.root.tool_selection.native ?? {};
+    const copiedRoot = { ...initial.root.tool_selection, native };
+
     await button(surface, 'Save').click();
     await verify(copiedRoot);
     await removeRootGrant();
@@ -322,7 +309,7 @@ selection = ["search"]
     await button(surface, 'Save').click();
     const copiedProfile = initial.profiles.donor.tool_selection;
     expect(copiedProfile).toEqual({
-      codemode: 'only', builtin: { write: 'code_mode' }, derived: { mcp_resources: 'direct' },
+      mode: 'code_only', native: { write: 'code_mode' },
       sources: { [cad]: { exposure: 'code_mode', selection: ['search'] } },
     });
     await verify(copiedProfile);
@@ -336,15 +323,14 @@ selection = ["search"]
 
     await button(surface, 'Clear tools').click();
     await button(surface, 'Save').click();
-    const cleared = { codemode: 'only', builtin: {}, derived: {}, sources: {} } as const;
+    const cleared = { mode: 'code_only', native: {}, sources: {} } as const;
     await verify(cleared);
     // Populate all three dimensions again so the preset must remove them independently of Clear.
     await choose(surface, 'reviewer exposure for github', 'Code Mode');
-    await choose(surface, 'Jobs', 'Direct');
-    await surface.getByRole('checkbox', { name: 'bash', exact: true }).check();
+    await choose(surface, 'Exposure for bash', 'Direct');
     await button(surface, 'Read-only builtins').click();
     await button(surface, 'Save').click();
-    await verify({ ...cleared, builtin: readers });
+    await verify({ ...cleared, native: readers });
     expect(github.counts).toMatchObject({ probes: 0, initializations: 0 });
   } finally { expect((await stopDogfoodPage(page, fixture, false)).requestCount).toBe(0); }
 });

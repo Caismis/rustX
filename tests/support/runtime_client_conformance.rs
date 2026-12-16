@@ -2148,8 +2148,8 @@ pub async fn capability_projection_is_deterministic(factory: &dyn DriverFactory)
         .agent_activation(rustx::capabilities::AgentActivation {
             profile: {
                 let mut profile = rustx::capabilities::AgentActivation::default().profile;
-                profile.tools.codemode = rustx::capabilities::selection::CodeMode::Off;
-                profile.tools.builtin = [(
+                profile.tools.mode = rustx::capabilities::selection::CodeMode::Direct;
+                profile.tools.native = [(
                     "read".into(),
                     rustx::capabilities::selection::SourceExposure::Direct,
                 )]

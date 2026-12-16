@@ -188,7 +188,7 @@ impl Lab {
         }
         let root_agents = subagents.as_object_mut().unwrap().remove("agents").unwrap();
         crate::launch_fixture::write_roles(&self.workspace(), &mut subagents);
-        let document = serde_json::json!({"agent_id": "agent-issue144", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "tools": {"derived": {"agents": "direct"}, "builtin": builtin_tools.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}, "skills": "all", "agents": root_agents}});
+        let document = serde_json::json!({"agent_id": "agent-issue144", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "tools": {"mode":"direct", "native": builtin_tools.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}, "skills": "all", "agents": root_agents}});
         std::fs::write(
             self.root().join("rustx.toml"),
             format!(
@@ -266,7 +266,7 @@ fn explore(builtin: &[&str]) -> serde_json::Value {
             "explore": {
                 "description": "Read-only repository exploration.",
 
-                "tools": {"builtin": builtin.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()},
+                "tools": {"native": builtin.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()},
             }
         },
         "agents": ["explore"]
@@ -341,7 +341,7 @@ async fn only_named_catalog_definitions_are_admitted() {
             "explore": {
                 "description": "Read-only repository exploration.",
 
-                "tools": {"builtin": {"read": "direct", "grep": "direct"}},
+                "tools": {"native": {"read": "direct", "grep": "direct"}},
             }
         }
     }));
@@ -419,10 +419,11 @@ async fn a_child_may_select_a_capability_that_is_available_but_inactive_for_the_
         .collect::<Vec<_>>();
     assert_eq!(
         active,
-        // Only the Agent group opts into direct calls. Jobs stay script-only.
         [
-            "codemode",
             "interrupt_agent",
+            "job_kill",
+            "job_list",
+            "job_output",
             "list_agents",
             "read",
             "send_message",
@@ -569,7 +570,7 @@ async fn a_named_agent_only_source_remains_unprepared_until_child_admission() {
     let lab = Lab::new();
     let mut document = serde_json::json!({"agent_id": "agent-issue144", "mcp_servers": {
             "offline": {"type": "stdio", "command": "missing-rustx-issue144-mcp"}
-        }, "subagents": {"max_concurrent": 4, "roles": {"explore": {"description": "Read-only repository exploration.", "tools": {"sources": {"offline": {"exposure":"direct","selection":["get_issue"]}}}}}}, "agent": {"model": {"model": "local/model-a"}, "tools": {"builtin": {"read": "direct"}}, "agents": ["explore"]}});
+        }, "subagents": {"max_concurrent": 4, "roles": {"explore": {"description": "Read-only repository exploration.", "tools": {"sources": {"offline": {"exposure":"direct","selection":["get_issue"]}}}}}}, "agent": {"model": {"model": "local/model-a"}, "tools": {"native": {"read": "direct"}}, "agents": ["explore"]}});
     if let Some(mcp) = document.as_object_mut().unwrap().remove("mcp_servers") {
         crate::launch_fixture::write_mcp(&lab.workspace(), &mcp);
     }
@@ -1126,7 +1127,7 @@ async fn a_product_default_builtin_policy_survives_child_materialization_exactly
 
     let lab = Lab::new();
     // Bash keeps its ForegroundOnly default without config overlays.
-    let mut document = serde_json::json!({"agent_id": "agent-issue144", "subagents": explore(&["bash"]), "agent": {"model": {"model": "local/model-a"}, "tools": {"builtin": {"read": "direct"}}}});
+    let mut document = serde_json::json!({"agent_id": "agent-issue144", "subagents": explore(&["bash"]), "agent": {"model": {"model": "local/model-a"}, "tools": {"native": {"read": "direct"}}}});
     document["agent"]["agents"] = document["subagents"]
         .as_object_mut()
         .unwrap()
@@ -1202,7 +1203,7 @@ async fn an_unavailable_source_cannot_hide_a_later_invalid_selector() {
                         // selector order, so the unavailable source is
                         // inspected first.
                         "sources": {"offline": {"exposure":"direct","selection":["get_issue"]}, "python:ghost": {"exposure":"direct","selection":["duplicate", "duplicate"]}},
-                    }}}}, "agent": {"model": {"model": "local/model-a"}, "tools": {"builtin": {"read": "direct"}}, "agents": ["explore"]}});
+                    }}}}, "agent": {"model": {"model": "local/model-a"}, "tools": {"native": {"read": "direct"}}, "agents": ["explore"]}});
     if let Some(mcp) = document.as_object_mut().unwrap().remove("mcp_servers") {
         crate::launch_fixture::write_mcp(&lab.workspace(), &mcp);
     }
@@ -1369,7 +1370,7 @@ fn write_config_with_root_extensions(
     }
     let root_agents = subagents.as_object_mut().unwrap().remove("agents").unwrap();
     crate::launch_fixture::write_roles(&lab.workspace(), &mut subagents);
-    let document = serde_json::json!({"agent_id": "agent-issue256", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "plugins": root_extensions.clone(), "tools": {"builtin": {"read": "direct"}}, "agents": root_agents}});
+    let document = serde_json::json!({"agent_id": "agent-issue256", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "context": root_extensions.clone(), "tools": {"native": {"read": "direct"}}, "agents": root_agents}});
     std::fs::write(
         lab.root().join("rustx.toml"),
         format!(
@@ -1408,19 +1409,15 @@ async fn ext256_root_extension_configuration_never_reaches_a_named_role() {
         &serde_json::json!({"roles": {
             "explore": {
                 "description": "Declares its own composition.",
-                "tools": {"builtin": {"read": "direct"}},
-                "plugins": {"agent_status": {"enabled": true, "time": {"enabled": false}}},
+                "tools": {"native": {"read": "direct"}},
+                "context": {"time": {"enabled": false}},
             },
             "research": {
                 "description": "Declares no composition at all.",
-                "tools": {"builtin": {"read": "direct"}},
+                "tools": {"native": {"read": "direct"}},
             },
         }}),
-        &serde_json::json!({"agent_status": {
-            "enabled": true,
-            "time": {"enabled": true, "timezone": "America/New_York"},
-            "background": {"enabled": false}
-        }}),
+        &serde_json::json!({"time":{"enabled":true,"timezone":"America/New_York"}}),
     );
     let product = lab.compose().await;
     let runtime = product.runtime();
@@ -1435,7 +1432,7 @@ async fn ext256_root_extension_configuration_never_reaches_a_named_role() {
         .config()
         .clone();
     assert_eq!(root.time.timezone, Some(chrono_tz::America::New_York));
-    assert!(!root.background.enabled);
+    assert!(root.background.enabled);
 
     // The declaring role composed exactly what *it* declared.
     let declared = frozen_extensions(&resources, "explore");
@@ -1453,10 +1450,7 @@ async fn ext256_root_extension_configuration_never_reaches_a_named_role() {
     );
 
     let silent_frozen = frozen_extensions(&resources, "research");
-    assert!(
-        silent_frozen.is_empty(),
-        "omission selects no extensions in every profile"
-    );
+    assert!(!silent_frozen.agent_status().unwrap().time.enabled);
 
     // Issue #256 regression 8: root extension configuration cannot leak
     // into a child's Runtime Client projection. The root and each child
@@ -1505,18 +1499,18 @@ async fn ext256_extension_settings_are_part_of_a_role_identity() {
     lab.write_config(&serde_json::json!({"roles": {
         "explore": {
             "description": "Same in every respect but its extensions.",
-            "tools": {"builtin": {"read": "direct"}},
-            "plugins": {"agent_status": {"enabled": true, "time": {"timezone": "Asia/Shanghai"}}},
+            "tools": {"native": {"read": "direct"}},
+            "context": {"time": {"timezone": "Asia/Shanghai"}},
         },
         "research": {
             "description": "Same in every respect but its extensions.",
-            "tools": {"builtin": {"read": "direct"}},
-            "plugins": {"agent_status": {"enabled": false}, "todo": {"enabled": false}},
+            "tools": {"native": {"read": "direct"}},
+            "context": {},
         },
         "pinned": {
             "description": "Same in every respect but its extensions.",
-            "tools": {"builtin": {"read": "direct"}},
-            "plugins": {"agent_status": {"enabled": true, "time": {"timezone": "America/New_York"}}},
+            "tools": {"native": {"read": "direct"}},
+            "context": {"time": {"timezone": "America/New_York"}},
         },
     }}));
     let product = lab.compose().await;
@@ -1534,10 +1528,7 @@ async fn ext256_extension_settings_are_part_of_a_role_identity() {
             .map(|zone| zone.name().to_owned()),
         Some("Asia/Shanghai".to_owned())
     );
-    assert!(
-        absent.is_empty(),
-        "a role may compose no native Agent Extension at all"
-    );
+    assert!(!absent.agent_status().unwrap().time.enabled);
     // Issue #259: a role that composes only Todo is a fourth distinct
     // identity, so the extension vocabulary as a whole — not just Agent
     // Status — participates in a role's semantic identity.

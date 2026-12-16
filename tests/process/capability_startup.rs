@@ -225,7 +225,7 @@ async fn selected_invalid_python_refuses_composition_without_publication() {
     let (_canonical, paths) = startup(
         &root,
         &format!(
-            "{SESSION_TOML}\n[agent.tools]\nbuiltin = {{read = 'direct', write = 'direct', edit = 'direct', find = 'direct', grep = 'direct', bash = 'direct'}}\nderived = {{jobs = 'direct'}}\n[agent.tools.sources.\"python:broken-tool\"]\nexposure = 'direct'\nselection = \"all\"\n"
+            "{SESSION_TOML}\n[agent.tools]\nnative = {{read = 'direct', write = 'direct', edit = 'direct', find = 'direct', grep = 'direct', bash = 'direct'}}\n[agent.tools.sources.\"python:broken-tool\"]\nexposure = 'direct'\nselection = \"all\"\n"
         ),
     );
     // A package without `requirements.txt`: demanded preparation rejects it in place,
@@ -257,7 +257,7 @@ async fn unselected_python_never_opens_its_unusable_store() {
     let (_, paths) = startup(
         &root,
         &format!(
-            "{SESSION_TOML}\n[agent.tools]\nbuiltin = {{read = 'direct', bash = 'direct'}}\n[agent.tools.sources.\"python:fixture-tool\"]\nexposure = \"disabled\"\nselection = \"all\"\n"
+            "{SESSION_TOML}\n[agent.tools]\nnative = {{read = 'direct', bash = 'direct'}}\n[agent.tools.sources.\"python:fixture-tool\"]\nexposure = \"disabled\"\nselection = \"all\"\n"
         ),
     );
     // A valid Python package exists, so the failure cannot be attributed
@@ -646,7 +646,7 @@ mod mcp {
                 },
             }),
         );
-        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "derived": {"jobs": "direct"}, "sources": {"good": {"exposure":"direct","selection":"all"}, "bad": {"exposure":"direct","selection":"all"}}}}}))
+        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"native": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "sources": {"good": {"exposure":"direct","selection":"all"}, "bad": {"exposure":"direct","selection":"all"}}}}}))
         .unwrap()
     }
 
@@ -817,7 +817,7 @@ mod mcp {
                 },
             }),
         );
-        let session = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "derived": {"jobs": "direct"}, "sources": {"alien": {"exposure":"direct","selection":"all"}}}}}))
+        let session = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"native": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "sources": {"alien": {"exposure":"direct","selection":"all"}}}}}))
         .unwrap();
         let (_canonical, paths) = startup(&root, &session);
 
@@ -877,7 +877,7 @@ mod mcp {
                 },
             }),
         );
-        let session = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "derived": {"jobs": "direct"}, "sources": {"loud": {"exposure":"direct","selection":"all"}}}}}))
+        let session = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"native": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "sources": {"loud": {"exposure":"direct","selection":"all"}}}}}))
         .unwrap();
         let (_canonical, paths) = startup(&root, &session);
 
@@ -974,7 +974,7 @@ async fn the_process_stays_alive_and_serves_when_optional_capabilities_fail() {
     )
     .expect("server source without the required requirements.txt");
     // ... and an MCP server whose program does not exist.
-    let session = serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "derived": {"jobs": "direct"}, "sources": {"exa": {"exposure":"disabled","selection":"all"}, "python:broken-tool": {"exposure":"disabled","selection":"all"}}}}});
+    let session = serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"native": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "sources": {"exa": {"exposure":"disabled","selection":"all"}, "python:broken-tool": {"exposure":"disabled","selection":"all"}}}}});
     crate::launch_fixture::write_document(
         &root.path().join("rustx.toml"),
         &format!(

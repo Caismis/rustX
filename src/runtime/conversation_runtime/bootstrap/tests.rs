@@ -1,3 +1,5 @@
+mod direct;
+
 use crate::durable::CanonicalStore;
 use crate::durable::InboxStore;
 use crate::durable::JournalStore;

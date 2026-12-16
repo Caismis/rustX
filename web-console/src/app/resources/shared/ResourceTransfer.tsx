@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react';
-import type { ResourceTransfer, SourceScope, TransferOperation } from '../../../../../protocol/app-server/v94';
+import type { ResourceTransfer, SourceScope, TransferOperation } from '../../../../../protocol/app-server/v95';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';

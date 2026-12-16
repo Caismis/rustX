@@ -2,7 +2,7 @@ import { useState, useSyncExternalStore } from 'react';
 import { useReadSnapshot } from '../../useReadSnapshot';
 import { domainItems, domainValue } from '../../../../../protocol/app-server/domain-observation';
 import { checkpointReadCutKey } from '../../../../../protocol/app-server/content-identity';
-import type { AgentInspection, ExecutionPermissionMode, RuntimeClientAgent } from '../../../../../protocol/app-server/v94';
+import type { AgentInspection, ExecutionPermissionMode, RuntimeClientAgent } from '../../../../../protocol/app-server/v95';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
@@ -10,7 +10,7 @@ import { Choice } from '../primitives/aria';
 import { EffectiveTools } from './EffectiveTools';
 
 /** Source settings are prospective. A separate explicit selection reads the
- * attached Session or child's own checkpoint, never the saved Profile. */
+ * attached Session's adopted configuration or child's checkpoint, never the saved Profile. */
 export function InstanceTools({ client, profile, directory }: { client: AppServerClient; profile?: string; directory?: string }) {
   const tx = useTranslation();
   const views = useSyncExternalStore(client.subscribe, () => client.getSnapshot().views);
@@ -61,23 +61,23 @@ function AttachedTools({ client, session, profile }: { client: AppServerClient; 
     const current = () => !signal.aborted && client.isAttachmentObservationCurrent(session, proof);
     const target = proof.target;
     void (async () => {
-      let checkpoint = client.getSnapshot().views[session]?.checkpoint;
-      let activation: string | undefined;
-      if (agentId) {
-        const { observation } = await client.request({ method: 'agent/observe', params: { target, agent_id: agentId, after: null } },
-          'agent_observe', undefined, current, signal);
-        if (observation.type !== 'checkpoint' || observation.agent_id !== agentId) throw new Error('No Agent checkpoint');
-        checkpoint = observation.checkpoint;
-        activation = observation.activation_id;
+      if (!agentId) {
+        const effective = await client.reads.effectiveConfigurationRead(target, current);
+        if (current()) publish({ inspection: effective.resources.main ?? null, mode: effective.approval_mode });
+        return;
       }
+      const { observation } = await client.request({ method: 'agent/observe', params: { target, agent_id: agentId, after: null } },
+        'agent_observe', undefined, current, signal);
+      if (observation.type !== 'checkpoint' || observation.agent_id !== agentId) throw new Error('No Agent checkpoint');
+      const { checkpoint, activation_id: activation } = observation;
       if (!checkpoint || checkpoint.snapshot.settings_evidence === 'historical_partial') throw new Error('No settings evidence');
       const cut = checkpoint.read_cut;
       const domain = 'resources.inspection.main';
       const { page } = await client.request({ method: 'conversation/checkpointPage', params: {
-        target, agent_id: agentId || null, cut, domain, offset: 0, limit: 1,
+        target, agent_id: agentId, cut, domain, offset: 0, limit: 1,
       } }, 'checkpoint_page', undefined, current, signal);
       if (page.domain !== domain || checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(cut)) throw new Error('Replaced inspection');
-      const inspection = await domainValue<AgentInspection | null>(page, client.reads.domainReader(target, current, agentId || undefined));
+      const inspection = await domainValue<AgentInspection | null>(page, client.reads.domainReader(target, current, agentId));
       if (current()) publish({ inspection, mode: checkpoint.snapshot.effective_approval_mode, activation });
     })().catch(() => { if (current()) publish(null); });
   }, [client, session, profile, proof, agentId, children], !listing);

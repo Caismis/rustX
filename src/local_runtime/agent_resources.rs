@@ -443,7 +443,7 @@ mod tests {
             "[plugins.scheduler]\nexposure = 'direct'",
             "[tools.derived]\nagents = 'direct'",
             "workflows = ['forbidden']",
-            "[tools.builtin]\nsubagent = 'disabled'",
+            "[tools.native]\nsubagent = 'disabled'",
             "description = 'x'\ninstructions = 'x'\nname = 'other'",
             "description = 'x'\ninstructions = 'x'\nunknown = true",
         ] {

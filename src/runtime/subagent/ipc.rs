@@ -1084,7 +1084,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             },
-            extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
+            extensions: crate::extensions::NativeAgentExtensions::none(),
         }
     }
 

@@ -93,15 +93,7 @@ pub const BACKGROUND_REMINDER_MESSAGE_INTERVAL: usize = 8;
 
 const DEFAULT_ENABLED: bool = true;
 
-/// The frozen contributor configuration of a composed Agent Status extension.
-///
-/// This value exists only when the owning composition's
-/// [`NativeAgentExtensions`](crate::extensions::NativeAgentExtensions)
-/// contains the Agent Status extension: "the extension is absent" is
-/// represented by that composition, never by a configuration with everything
-/// switched off. The authored surface is
-/// [`AgentStatusExtensionDocument`](crate::extensions::AgentStatusExtensionDocument),
-/// under the closed generation-owned `agent.plugins` record.
+/// Status contributors available at an admitted model step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 #[derive(schemars::JsonSchema)]
@@ -1127,7 +1119,15 @@ impl super::ContextContributor for StatusContextContributor {
                     &input.opportunities,
                     &surface,
                     (self.background)(),
-                    (self.todo)(),
+                    if input
+                        .pending_direct
+                        .iter()
+                        .any(|name| name == crate::tools::native::TODO_TOOL_NAME)
+                    {
+                        None
+                    } else {
+                        (self.todo)()
+                    },
                     input
                         .code_mode
                         .as_ref()

@@ -671,6 +671,10 @@ impl RuntimeResourceSnapshot {
             agent_profile: self.agent_profile().map(str::to_owned),
             workspace_instructions: self.project_instructions().map(str::to_owned),
             skill_guidance: self.skill_catalog().map(str::to_owned),
+            tool_mode: self.capability.resolved_profile().map_or_else(
+                crate::capabilities::selection::CodeMode::default,
+                |profile| profile.tool_selection.mode,
+            ),
             code_mode: self.capability.code_mode_directory(),
             permission_reminder: None,
         }

@@ -282,6 +282,10 @@ pub(crate) fn activate_generated(
             )
         })?;
         let input = crate::durable::projection::ProjectionCommitInput {
+            direct: crate::durable::DirectDeclarations {
+                mode: current.context.native_system.tool_mode,
+                tools: current.request.tools.clone(),
+            },
             code_mode: current.context.native_system.code_mode.clone(),
             grant,
             operation_id: operation_id.clone(),

@@ -186,7 +186,7 @@ impl ConversationRuntime {
         if !matches!(control, crate::goal::GoalControl::Show)
             && self.inner.composed_goal(&state).is_none()
         {
-            return Err("Enable the Goal extension before changing a Goal".into());
+            return Err("Enable Goal before changing it. Pending Direct tools require compaction or a new Session".into());
         }
         let write = match control {
             crate::goal::GoalControl::Show => {

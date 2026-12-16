@@ -3,7 +3,7 @@ import { displayText, translator } from '../src/locale/translation';
 import { workspaceApprovalBlock, approvalIdentity, approvalMutation } from '../src/app/new-conversation/approval';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { assign, createActor, setup, type ActorRefFrom, type InspectionEvent } from 'xstate';
-import type { ConfigurationApplication, SourceMutation, SourceSettings, WorkflowToolSource } from '../../protocol/app-server/v94';
+import type { ConfigurationApplication, SourceMutation, SourceSettings, WorkflowToolSource } from '../../protocol/app-server/v95';
 import { admitsSourceMutation, mutationOutcome, settingsTargetMachine } from '../src/app/settings/machines/settings-target';
 import { awaitingCommitObservation, discardable, requiresReview, unitTransactionMachine } from '../src/app/settings/machines/unit-transaction';
 import { applicationCurrent, applicationKnown, observationUnavailable, sessionConfigurationMachine } from '../src/app/settings/machines/session-configuration';
@@ -2569,8 +2569,8 @@ it('R34 a Workspace nothing has named attributes no publication, and the next su
 // after that mutation settled. Drafts stay independent and editable; nothing
 // queues, replays or retries a refused submission.
 
-const statusMutation: SourceMutation = { kind: 'config', mutation: { unit: 'agent_status', authored: { enabled: true } } };
-const statusIdentity = JSON.stringify({ kind: 'config', mutation: { unit: 'agent_status', authored: null } });
+const statusMutation: SourceMutation = { kind: 'config', mutation: { unit: 'time', authored: { enabled: true } } };
+const statusIdentity = JSON.stringify({ kind: 'config', mutation: { unit: 'time', authored: null } });
 const editStatus = (actor: ReturnType<typeof settingsActor>, revision: string) =>
   actor.send({ type: 'UNIT.EDIT', identity: statusIdentity, selector: revisionSelector(statusMutation), revision, value: { enabled: true } });
 const submitStatus = (actor: ReturnType<typeof settingsActor>, revision: string) =>

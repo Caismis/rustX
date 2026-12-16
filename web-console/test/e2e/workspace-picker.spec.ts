@@ -1,3 +1,4 @@
+import { choose } from './shell-actions';
 import { expect, test } from '@playwright/test';
 import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -114,14 +115,14 @@ test('Client HOME picker adds and configures independent workspaces before start
       await openSettingsPage(page, 'Tools & Permissions');
       await enableWorkspaceCustomization(page);
       const tools = page.getByRole('form', { name: 'Built-in tools', exact: true });
-      await tools.getByRole('switch', { name: tool, exact: true }).uncheck();
+      await choose(tools, `Exposure for ${tool}`, 'Disabled');
       await page.getByRole('region', { name: 'Settings', exact: true }).locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true }).click();
       // Wait for the physical Client write and the resulting source observation.
       await expect(tools).not.toHaveAttribute('data-draft', /./, { timeout: 20_000 });
       const authored = readFileSync(join(directory, 'rustx.toml'), 'utf8');
-      expect(authored).toContain('[agent.tools.builtin]');
-      expect(authored).not.toContain(`${tool} =`);
-      expect(authored).toContain(tool === 'read' ? 'write = "direct"' : 'read = "direct"');
+      expect(authored).toContain('[agent.tools.native]');
+      expect(authored).toContain(`${tool} = "disabled"`);
+      expect(authored).not.toContain(tool === 'read' ? 'write = "direct"' : 'read = "direct"');
       await returnHome(page);
     }
     expect((await native.listSessions()).sessions).toHaveLength(0);

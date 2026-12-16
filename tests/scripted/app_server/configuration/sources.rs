@@ -362,7 +362,7 @@ async fn c04_workspace_override_empty_and_removal_keep_distinct_source_intent() 
             Some(
                 [(
                     "read".into(),
-                    crate::capabilities::selection::SourceExposure::Direct,
+                    crate::capabilities::selection::SourceExposure::Disabled,
                 )]
                 .into(),
             ),
@@ -398,33 +398,26 @@ async fn c04_workspace_override_empty_and_removal_keep_distinct_source_intent() 
                     .unwrap()
                     .agent
                     .and_then(|a| a.tools)
-                    .and_then(|t| t.builtin),
+                    .and_then(|t| t.native),
                 authored
             );
-            let resolved = after
-                .resolved
+            let resolved = after.resolved.unwrap().agent.unwrap().tools.unwrap().native;
+            let mut expected = original
+                .user
+                .authored
+                .as_ref()
                 .unwrap()
                 .agent
+                .as_ref()
                 .unwrap()
                 .tools
+                .as_ref()
                 .unwrap()
-                .builtin;
-            assert_eq!(
-                resolved,
-                authored.or_else(|| original
-                    .user
-                    .authored
-                    .as_ref()
-                    .unwrap()
-                    .agent
-                    .as_ref()
-                    .unwrap()
-                    .tools
-                    .as_ref()
-                    .unwrap()
-                    .builtin
-                    .clone())
-            );
+                .native
+                .clone()
+                .unwrap();
+            expected.extend(authored.unwrap_or_default());
+            assert_eq!(resolved, Some(expected));
         }
         assert!(f.manager.registry.0.lock().unwrap().entries.is_empty());
     })

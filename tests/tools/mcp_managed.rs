@@ -1461,7 +1461,7 @@ def ping() -> str:
             agent_activation: rustx::capabilities::AgentActivation {
                 profile: rustx::local_runtime::config::AgentProfileDocument {
                     tools: rustx::capabilities::selection::ToolSelectionDocument {
-                        builtin: [("read".into(), rustx::capabilities::selection::SourceExposure::Direct)].into(),
+                        native: [("read".into(), rustx::capabilities::selection::SourceExposure::Direct)].into(),
                         sources: ["healthy", "conflicting"]
                             .map(|package| {
                                 (

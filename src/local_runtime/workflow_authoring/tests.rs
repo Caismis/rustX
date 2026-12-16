@@ -50,7 +50,7 @@ model = "a"
         .unwrap();
         std::fs::write(
             home.join("rustx/.agents/agents/reviewer.toml"),
-            "description = \"Review.\"\ninstructions = \"Review the input.\"\n\n[tools.builtin]\nread = \"direct\"\n",
+            "description = \"Review.\"\ninstructions = \"Review the input.\"\n\n[tools.native]\nread = \"direct\"\n",
         )
         .unwrap();
         let manager = manager_at(&home, &a);
@@ -1104,7 +1104,7 @@ fn workflow_agent_routes_use_the_exact_saved_or_draft_selection() {
     use crate::runtime::permission::ResourcePermissionValue;
 
     let roots = Roots::new();
-    let draft = AGENT_PROGRAM.replace("profile: reviewer", "profile: reviewer\n      tools: {codemode: only, builtin: {grep: direct}}\n      permissions: {plan: deny, automatic: ask, full_access: default}");
+    let draft = AGENT_PROGRAM.replace("profile: reviewer", "profile: reviewer\n      tools: {mode: code_only, native: {grep: direct}}\n      permissions: {plan: deny, automatic: ask, full_access: default}");
     for target in [SourceTarget::User, workspace(&roots.a)] {
         let directory = roots.manager.resource_root(&target).join("workflows");
         std::fs::create_dir_all(&directory).unwrap();

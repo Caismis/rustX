@@ -56,4 +56,4 @@ pub(crate) fn apply_gateway_headers(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

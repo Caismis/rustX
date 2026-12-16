@@ -23,10 +23,10 @@ use super::source::ToolSourceId;
 )]
 #[serde(rename_all = "snake_case")]
 pub enum CodeMode {
-    Off,
+    Direct,
     #[default]
-    On,
-    Only,
+    Hybrid,
+    CodeOnly,
 }
 
 /// A preference cannot enable or disable its owning group.
@@ -46,29 +46,6 @@ impl From<ToolExposure> for SourceExposure {
             ToolExposure::CodeMode => Self::CodeMode,
         }
     }
-}
-
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Serialize,
-    Deserialize,
-    schemars::JsonSchema,
-)]
-#[serde(default, deny_unknown_fields)]
-pub struct DerivedToolPreferences {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub jobs: Option<ToolExposure>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub agents: Option<ToolExposure>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mcp_resources: Option<ToolExposure>,
 }
 
 #[derive(
@@ -100,70 +77,29 @@ impl<'de> Deserialize<'de> for SourceExposure {
     }
 }
 
-/// A native tool extension owns a whole group. Exposure alone never composes it.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(default, deny_unknown_fields)]
-pub struct ToolExtensionDocument {
-    pub enabled: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub exposure: Option<ToolExposure>,
-}
-
-/// A child may replace exactly these native extensions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
-pub struct ChildPlugins {
-    pub agent_status: ChildAgentStatus,
-    pub todo: ToolExtensionDocument,
+pub struct AgentContextDocument {
+    pub time: TimePreference,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
-pub struct ChildAgentStatus {
-    pub enabled: bool,
-    pub time: ChildTimeStatus,
-    pub background: ChildBackgroundStatus,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-pub struct ChildTimeStatus {
+pub struct TimePreference {
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]
     pub timezone: Option<chrono_tz::Tz>,
 }
 
-impl Default for ChildTimeStatus {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            timezone: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-pub struct ChildBackgroundStatus {
-    pub enabled: bool,
-}
-
-impl Default for ChildBackgroundStatus {
-    fn default() -> Self {
-        Self { enabled: true }
-    }
-}
+pub const NATIVE_GROUPS: [&str; 3] = ["todo", "goal", "scheduler"];
 
 /// Complete tool selection shared by Root, Named and Workflow Agents.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ToolSelectionDocument {
-    pub codemode: CodeMode,
-    pub builtin: BTreeMap<String, SourceExposure>,
-    pub derived: DerivedToolPreferences,
+    pub mode: CodeMode,
+    pub native: BTreeMap<String, SourceExposure>,
     pub sources: BTreeMap<ToolSourceId, SourcePolicyDocument>,
 }
 
@@ -213,7 +149,6 @@ pub enum RouteStatus {
     Disabled,
     OutOfScope,
     MissingDependency,
-    JobsUnavailable,
     CodeModeOff,
     HiddenByOnly,
     ScriptOnly,
@@ -261,7 +196,7 @@ impl ToolRoute {
             return Self::blocked(owner, configured, Disabled);
         }
         if owner == ToolOwner::CodeMode {
-            return if mode == CodeMode::Off {
+            return if mode == CodeMode::Direct {
                 Self::blocked(owner, configured, CodeModeOff)
             } else {
                 Self {
@@ -273,8 +208,8 @@ impl ToolRoute {
             };
         }
         let direct = match (mode, exposure) {
-            (CodeMode::Only, _) => HiddenByOnly,
-            (CodeMode::Off, SourceExposure::CodeMode) => CodeModeOff,
+            (CodeMode::CodeOnly, _) => HiddenByOnly,
+            (CodeMode::Direct, SourceExposure::CodeMode) => CodeModeOff,
             (_, SourceExposure::CodeMode) => ScriptOnly,
             _ => Allowed,
         };
@@ -282,7 +217,7 @@ impl ToolRoute {
             owner,
             configured,
             direct,
-            script: if mode == CodeMode::Off {
+            script: if mode == CodeMode::Direct {
                 CodeModeOff
             } else {
                 Allowed
@@ -355,7 +290,7 @@ impl ToolSelectionDocument {
         };
         if policy.demands(SourceExposure::Direct) {
             SourceDemand::Prepare
-        } else if self.codemode != CodeMode::Off && policy.demands(SourceExposure::CodeMode) {
+        } else if self.mode != CodeMode::Direct && policy.demands(SourceExposure::CodeMode) {
             match source {
                 ToolSourceId::Mcp(_) => SourceDemand::Lazy,
                 ToolSourceId::ManagedPython(_) => SourceDemand::Prepare,
@@ -372,20 +307,33 @@ impl ToolSelectionDocument {
     }
 
     #[must_use]
+    pub fn native_route(&self, key: &str, owner: ToolOwner) -> ToolRoute {
+        let configured = self.native.get(key).copied();
+        ToolRoute::project(
+            owner,
+            configured,
+            configured.unwrap_or(SourceExposure::Disabled),
+            self.mode,
+        )
+    }
+
+    #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.builtin
+        self.native
             .values()
             .all(|value| *value == SourceExposure::Disabled)
             && self.sources.values().all(|policy| !policy.is_enabled())
     }
 
     /// # Errors
-    /// Reject names owned by extensions, derived groups and runtime protocols.
+    /// Reject member names of atomic groups, automatic controls and runtime protocols.
     pub fn validate_spelling(&self) -> Result<(), String> {
-        for name in self.builtin.keys() {
-            if !BUILTIN_TOOL_NAMES.contains(&name.as_str()) {
+        for name in self.native.keys() {
+            if !BUILTIN_TOOL_NAMES.contains(&name.as_str())
+                && !NATIVE_GROUPS.contains(&name.as_str())
+            {
                 return Err(format!(
-                    "{name:?} is not an ordinary Native Tool. Plugin tools and dependencies are composed automatically and cannot be selected through tools.builtin"
+                    "{name:?} is not a selectable native tool. Select todo, goal or scheduler by group in tools.native. Controls are composed automatically"
                 ));
             }
         }
@@ -399,8 +347,8 @@ impl ToolSelectionDocument {
     /// Delegation has no child owner, even as an exposure preference.
     pub fn validate_child(&self) -> Result<(), String> {
         self.validate_spelling()?;
-        if self.derived.agents.is_some() {
-            return Err("tools.derived.agents is only available to the Root Agent".into());
+        if self.native.contains_key("goal") || self.native.contains_key("scheduler") {
+            return Err("Goal and Scheduler require the Root Agent".into());
         }
         Ok(())
     }

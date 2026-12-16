@@ -327,6 +327,36 @@ pub(super) struct FrozenToolHooks {
 }
 
 impl AgentExecution<'_> {
+    fn guidance_route(&self, name: &str) -> crate::capabilities::selection::SourceExposure {
+        use crate::capabilities::selection::SourceExposure::{CodeMode, Direct, Disabled};
+        let snapshot = self.capability.snapshot();
+        let route = snapshot.native_route(name);
+        if route != Direct {
+            return route;
+        }
+        let declared = |tools: &[crate::tools::types::ModelToolDefinition]| {
+            tools.iter().any(|tool| tool.name == name)
+        };
+        if self.logical_step.current_input.as_ref().map_or_else(
+            || {
+                self.store
+                    .direct_declarations()
+                    .ok()
+                    .flatten()
+                    .is_some_and(|boundary| declared(&boundary.tools))
+            },
+            |input| declared(&input.request.input().tools),
+        ) {
+            Direct
+        } else if snapshot.script_registry().definition_refs().any(|tool| {
+            tool.name == name && tool.origin == crate::tools::types::ToolOrigin::Builtin
+        }) {
+            CodeMode
+        } else {
+            Disabled
+        }
+    }
+
     pub(super) async fn run_post_hooks(
         &self,
         post: Option<&crate::durable::hooks::HookOccurrence>,
@@ -450,7 +480,32 @@ impl AgentExecution<'_> {
     ) -> Result<Vec<PreflightOutcome>, RuntimeError> {
         let truncated = *finish_reason == crate::model::finish::ModelFinishReason::Length;
         let mut outcomes = Vec::with_capacity(calls.len());
+        if calls.is_empty() {
+            return Ok(outcomes);
+        }
+        // A resumed batch has no process-local request. Require the original
+        // declaration and the exact current binding before dispatching it.
+        let resumed;
+        let declared = if let Some(input) = &self.logical_step.current_input {
+            &input.request.input().tools
+        } else {
+            resumed = self
+                .store
+                .direct_declarations()
+                .map_err(|error| RuntimeError::DurableStore {
+                    message: error.to_string(),
+                })?
+                .unwrap_or_default();
+            &resumed.tools
+        };
         for call in calls {
+            if !declared.iter().any(|tool| {
+                (tool.name == call.name || tool.id == call.tool_id)
+                    && self.tool_registry().model_definition_refs().contains(tool)
+            }) {
+                outcomes.push(ToolRegistry::undeclared(call));
+                continue;
+            }
             let mut outcome = self.tool_registry().preflight(call).map_err(|error| {
                 let crate::tools::executor::ToolPreflightError::IdentityMismatch { id, name } =
                     error;
@@ -1506,7 +1561,7 @@ impl AgentExecution<'_> {
         };
         outcome
             .result
-            .add_output_guidance(self.capability.snapshot().native_route("read"));
+            .add_output_guidance(self.guidance_route("read"));
         // The batch writer owns these effects even when the outer script failed.
         if let Some(writer) = resources.todos {
             writer.finish(&mut outcome.result);
@@ -1658,7 +1713,7 @@ impl AgentExecution<'_> {
             self.tool_runtime.tool_output(),
             &environment,
         );
-        context.bash_route = self.capability.snapshot().native_route("bash");
+        context.bash_route = self.guidance_route("bash");
         context.bound_mutation = prepared.mutation_target.clone();
         context.bound_agent = prepared.agent_target.clone();
         context.registered_origin = Some(&prepared.origin);

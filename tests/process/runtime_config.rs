@@ -85,14 +85,7 @@ fn config_json(
     builtin_tools: &[&str],
     _include_old_mcp: bool,
 ) -> String {
-    let profile = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-issue96", "environment": {"ISSUE96_CURRENT": environment_value}, "agent": {"skills": "all", "model": {"model": model}, "plugins": {
-            "todo": {"enabled": true},
-            "agent_status": {
-                "enabled": true,
-                "time": {"enabled": true, "timezone": timezone},
-                "background": {"enabled": true}
-            }
-        }, "tools": {"builtin": builtin_tools.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}}}))
+    let profile = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-issue96", "environment": {"ISSUE96_CURRENT": environment_value}, "agent": {"skills": "all", "model": {"model": model}, "context":{"time":{"enabled":true,"timezone":timezone}}, "tools":{"native":builtin_tools.iter().chain([&"todo"]).map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}}}))
     .unwrap();
     format!("{profile}\n{MODELS}")
 }
@@ -584,18 +577,6 @@ fn composed(time: bool, timezone: Option<chrono_tz::Tz>, background: bool) -> Ef
     }
 }
 
-/// The composition with no Agent Status, and Todo explicitly enabled.
-///
-/// The two members are independent axes: switching Agent Status off says
-/// nothing about Todo, and this value is what proves it on the wire.
-fn agent_status_absent() -> EffectivePlugins {
-    EffectivePlugins {
-        goal: None,
-        agent_status: None,
-        todo: Some(rustx::runtime_client::settings::EffectiveTodoExtension {}),
-    }
-}
-
 /// The composition with no native Agent Extension at all.
 fn uncomposed() -> EffectivePlugins {
     EffectivePlugins {
@@ -632,12 +613,7 @@ async fn ext256_a_live_root_projects_its_frozen_effective_extension_composition(
     // that quietly substituted built-in defaults could not pass.
     std::fs::write(
         &config_path,
-        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-ext256", "agent": {"model": {"model": "local/model-a"}, "plugins": {"todo": {"enabled": true}, "agent_status": {
-                "enabled": true,
-                "time": {"enabled": true, "timezone": "Asia/Shanghai"},
-                "background": {"enabled": false}
-            }}, "tools": {"builtin": {"read": "direct"}}}}))
-        .unwrap(),
+        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-ext256", "agent": {"model": {"model": "local/model-a"}, "context":{"time":{"enabled":true,"timezone":"Asia/Shanghai"}}, "tools":{"native":{"read":"direct","todo":"direct"}}}})).unwrap(),
     )
     .expect("config v1");
     let source = std::fs::read_to_string(&config_path).unwrap();
@@ -658,7 +634,7 @@ async fn ext256_a_live_root_projects_its_frozen_effective_extension_composition(
         .expect("snapshot");
     assert_eq!(
         snapshot.effective_plugins,
-        Some(composed(true, Some(chrono_tz::Asia::Shanghai), false)),
+        Some(composed(true, Some(chrono_tz::Asia::Shanghai), true)),
         "the projection is the exact frozen composition, contributor by contributor"
     );
     // One source of truth: the wire projection and the runtime's own frozen
@@ -686,7 +662,7 @@ async fn ext256_a_live_root_projects_its_frozen_effective_extension_composition(
     // The deliberate divergence with the prospective configuration surface.
     std::fs::write(
         &config_path,
-        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-ext256", "agent": {"model": {"model": "local/model-a"}, "plugins": {"todo": {"enabled": true}, "agent_status": {"enabled": false}}, "tools": {"builtin": {"read": "direct"}}}}))
+        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-ext256", "agent": {"model": {"model": "local/model-a"}, "tools": {"native": {"read": "direct", "todo":"direct"}}}}))
         .unwrap(),
     )
     .expect("config v2");
@@ -694,16 +670,18 @@ async fn ext256_a_live_root_projects_its_frozen_effective_extension_composition(
     std::fs::write(&config_path, format!("{source}\n{MODELS}")).unwrap();
     let prospective = paths(root.path(), &config_path).resolve();
     assert!(
-        prospective
+        !prospective
             .config()
             .extension_composition()
             .agent_status()
-            .is_none(),
+            .unwrap()
+            .time
+            .enabled,
         "a fresh prospective resolution reads the edited document"
     );
     assert_eq!(
         projected_extensions(&live),
-        Some(composed(true, Some(chrono_tz::Asia::Shanghai), false)),
+        Some(composed(true, Some(chrono_tz::Asia::Shanghai), true)),
         "the attached runtime keeps projecting the composition it runs, not the \
          one a next launch would compose"
     );
@@ -712,8 +690,6 @@ async fn ext256_a_live_root_projects_its_frozen_effective_extension_composition(
         .expect("join the original composition");
     drop(live);
 
-    // Regression 2: a launch that composes no Agent Status projects absence
-    // unambiguously, and absence is not "present with everything off".
     let empty = rustx::local_runtime::composition::LocalConversationRuntime::compose(
         &paths(root.path(), &config_path).resolve(),
         &dependencies(),
@@ -721,17 +697,7 @@ async fn ext256_a_live_root_projects_its_frozen_effective_extension_composition(
     .await
     .expect("interactive composition");
     let projected = projected_extensions(&empty).expect("a live runtime always projects one");
-    assert_eq!(projected, agent_status_absent());
-    assert!(projected.agent_status.is_none());
-    assert!(
-        projected.todo.is_some(),
-        "disabling Agent Status says nothing about Todo (Issue #259)"
-    );
+    assert_eq!(projected, composed(false, None, true));
     assert_ne!(projected, uncomposed());
-    assert_ne!(
-        projected,
-        composed(false, None, false),
-        "an absent extension is a different fact from a fully disabled one"
-    );
     empty.shutdown().await.expect("join the empty composition");
 }

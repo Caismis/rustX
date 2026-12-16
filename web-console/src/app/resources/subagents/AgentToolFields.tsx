@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import type { NamedAgentProfileDocument, SourcePolicyDocument, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v94';
+import type { NamedAgentProfileDocument, SourcePolicyDocument, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v95';
 import { useTranslation } from '../../../locale/react';
 import { mcpConnectionIdentity } from '../../../bindings/mcp';
 import { Button } from '@/components/ui/button';
@@ -13,7 +13,7 @@ import { CatalogIcon } from '../../../presentation/catalog/CatalogIcon';
 import { ScopedChoices, resourceScopes } from './ScopedChoices';
 import { subagentsCss } from './subagentsCss';
 
-type Grants = Pick<NamedAgentProfileDocument, 'tools' | 'plugins'>;
+type Grants = Pick<NamedAgentProfileDocument, 'tools'>;
 
 export function AgentToolFields({ source, scope, agent, savedProfile, value, change, mcpCatalog, listingAuthority, openPermissions }: {
   source: SourceSettings; scope: SourceScope; agent: string; savedProfile?: string; value: Grants; change: (grants: Partial<Grants>) => void;
@@ -47,7 +47,7 @@ export function AgentToolFields({ source, scope, agent, savedProfile, value, cha
     <ChildToolFields value={tools} profile={savedProfile} resources={resources && {
       main: resources.main?.tool_selection,
       agents: Object.fromEntries(Object.entries(resources.agents).map(([name, agent]) => [name, agent.tool_selection])),
-    }} todo={value.plugins?.todo?.enabled}
+    }}
       change={tools => change({ tools })} />
     <fieldset className={subagentsCss.choiceGroup}>
       <legend className={subagentsCss.choiceLegend}>{tx('resources:subagents.mcp-tools')}</legend>

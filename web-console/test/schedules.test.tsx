@@ -10,7 +10,7 @@ import { schedulerModel, taskRef } from '../src/app/scheduler/model';
 import { CreatedTasks, createdReceipt } from '../src/app/scheduler/CreatedTasks';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { checkpoint, snapshot } from './fixture';
-import type { ForegroundToolExecution } from '../../protocol/app-server/v94';
+import type { ForegroundToolExecution } from '../../protocol/app-server/v95';
 import { localeController } from '../src/locale/controller';
 import { schedulerFixture, task, nodeA, nodeB, workflowFixture } from './scheduler-fixture';
 import type { Server } from './fixture';

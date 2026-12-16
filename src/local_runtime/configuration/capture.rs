@@ -1326,6 +1326,8 @@ impl UserConfigManager {
         );
         let policy = crate::capabilities::AgentActivation {
             profile: config.agent.clone(),
+            running_jobs: false,
+            running_delegates: false,
             admitted_agents: subagents.names().into_iter().cloned().collect(),
             admitted_workflows: workflows.enabled_ids().clone(),
             delegated_skills: super::super::composition::delegated_skill_selections(
@@ -1967,6 +1969,13 @@ pub(in crate::local_runtime) fn parse_layer(
             super::super::authoring::RuntimeLayerParseFailure::Invalid(error) => {
                 LaunchFailure::parse(path, error)
             }
+            super::super::authoring::RuntimeLayerParseFailure::ObsoleteTools => LaunchFailure::at(
+                Some(path.into()),
+                "agent.tools",
+                "obsolete tool settings",
+                super::super::authoring::OBSOLETE_TOOLS_DIAGNOSTIC,
+                super::super::authoring::OBSOLETE_TOOLS_DIAGNOSTIC.to_owned(),
+            ),
             super::super::authoring::RuntimeLayerParseFailure::RemovedContext => LaunchFailure::at(
                 Some(path.into()),
                 "context",

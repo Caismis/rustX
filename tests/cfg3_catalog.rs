@@ -387,59 +387,23 @@ fn root_defaults_grant_no_native_tools_skills_or_plugins() {
     let (host, request) = sources(root.path(), &format!("{PROVIDER}{MODEL}{ROOT}"), "");
     let resolved = analyze(&request, &host).unwrap();
     let agent = &resolved.config().agent;
-    assert!(agent.tools.builtin.is_empty());
+    assert!(agent.tools.native.is_empty());
     assert!(agent.tools.sources.is_empty());
     assert!(agent.skills.is_none());
-    assert!(!agent.extensions.todo.enabled);
-    assert!(!agent.extensions.goal.enabled);
-    assert!(!agent.extensions.agent_status.enabled);
+    assert!(!agent.extensions.time.enabled);
 }
 
 #[test]
-fn plugin_replacement_is_atomic_per_identity() {
-    let root = tempfile::tempdir().unwrap();
-    let user = format!(
-        "{PROVIDER}{MODEL}{ROOT}\n[agent.plugins.todo]\nenabled = true\n[agent.plugins.agent_status]\nenabled = true\n[agent.plugins.agent_status.time]\nenabled = false\n[agent.plugins.agent_status.background]\nenabled = false\n"
-    );
-    let workspace = "[agent.plugins.agent_status]\nenabled = true\n";
-    let (host, request) = sources(root.path(), &user, workspace);
-    let resolved = analyze(&request, &host).unwrap();
-    let plugins = &resolved.config().agent.extensions;
-    assert!(plugins.todo.enabled, "unmentioned Plugin identity inherits");
-    assert!(
-        plugins.agent_status.time.enabled,
-        "winning complete object uses its domain default"
-    );
-    assert!(
-        plugins.agent_status.background.enabled,
-        "lower Plugin fields cannot splice"
-    );
-}
-
-#[test]
-fn native_whitelist_empty_replaces_while_absence_inherits() {
-    for (workspace, expected) in [
-        (
-            "",
-            [(
-                "read".into(),
-                rustx::capabilities::selection::SourceExposure::Direct,
-            )]
-            .into(),
-        ),
-        (
-            "[agent.tools]\nbuiltin = {}",
-            std::collections::BTreeMap::new(),
-        ),
-    ] {
+fn omitted_or_empty_native_maps_inherit_user_grants() {
+    for workspace in ["", "[agent.tools.native]"] {
         let root = tempfile::tempdir().unwrap();
         let (host, request) = sources(
             root.path(),
-            &format!("{PROVIDER}{MODEL}{ROOT}\n[agent.tools]\nbuiltin = {{read = 'direct'}}"),
+            &format!("{PROVIDER}{MODEL}{ROOT}\n[agent.tools.native]\ntodo = 'direct'"),
             workspace,
         );
         let resolved = analyze(&request, &host).unwrap();
-        assert_eq!(resolved.config().agent.tools.builtin, expected);
+        assert!(resolved.config().extension_composition().todo().is_some());
     }
 }
 
@@ -842,7 +806,7 @@ async fn skill_prompt_uses_discovery_when_only_the_wrapper_is_available() {
             "{}{MODEL}{ROOT}",
             PROVIDER.replace("$USER_KEY", "fixture-key")
         ),
-        "[agent]\n[agent.tools]\nbuiltin = {}\n",
+        "[agent]\n[agent.tools]\nnative = {}\n",
     );
     let package = host.launch_directory.join(".agents/skills/review");
     std::fs::create_dir_all(&package).unwrap();
@@ -1171,7 +1135,7 @@ fn named_agent_optional_text_survives_independent_complete_profile_edits() {
             projected.get("instructions").is_some(),
             !original_text.1.is_empty()
         );
-        profile.tools.builtin = [(
+        profile.tools.native = [(
             "read".into(),
             rustx::capabilities::selection::SourceExposure::Direct,
         )]
@@ -1204,7 +1168,7 @@ fn named_agent_optional_text_survives_independent_complete_profile_edits() {
             (&original_text.0, &original_text.1)
         );
         assert_eq!(
-            saved_profile.tools.builtin,
+            saved_profile.tools.native,
             [(
                 "read".into(),
                 rustx::capabilities::selection::SourceExposure::Direct

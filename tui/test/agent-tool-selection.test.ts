@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readSourceSettings } from '../../protocol/app-server/source-observation.ts';
-import type { SourceTarget, ToolSelectionDocument } from '../../protocol/app-server/v94.ts';
+import type { SourceTarget, ToolSelectionDocument } from '../../protocol/app-server/v95.ts';
 import { readWorkflowSource, type WorkflowRequest } from '../../protocol/app-server/workflow-documents.ts';
 import { AppServerHost } from '../src/app-server/host.ts';
 import { CommandDispatcher } from '../src/commands/dispatcher.ts';
@@ -15,7 +15,7 @@ const binary = process.env.RUSTX_BINARY ?? fileURLToPath(new URL('../../target/d
 const skip = existsSync(binary) ? undefined : `Build native binaries at ${binary} before running this integration test`;
 if (skip && process.env.RUSTX_REQUIRE_PROVIDER_EMULATOR) throw new Error(skip);
 const options = { skip, timeout: 90_000 };
-const readonlyBuiltins = { read: 'direct', grep: 'direct', find: 'direct', ls: 'direct' } satisfies ToolSelectionDocument['builtin'];
+const readonlyBuiltins = { read: 'direct', grep: 'direct', find: 'direct', ls: 'direct' } satisfies ToolSelectionDocument['native'];
 
 async function editor(t: TestContext, reviewer: string) {
   const fixture = TempFixture.create('rustx-tui-agent-tools-');
@@ -26,7 +26,7 @@ async function editor(t: TestContext, reviewer: string) {
   const home = fixture.path('home');
   const user = join(home, 'rustx');
   mkdirSync(join(user, '.agents/agents'), { recursive: true });
-  writeFileSync(join(user, '.agents/agents/reviewer.toml'), 'description = "User shadow"\n[tools.builtin]\nwrite = "direct"\n');
+  writeFileSync(join(user, '.agents/agents/reviewer.toml'), 'description = "User shadow"\n[tools.native]\nwrite = "direct"\n');
   const config = join(user, 'rustx.toml');
   writeFileSync(config, `[providers.fixture]
 protocol = "openai_responses"
@@ -51,16 +51,11 @@ model = "review"
 agents = ["reviewer"]
 skills = []
 [agent.tools]
-codemode = "on"
-builtin = { bash = "direct", write = "code_mode" }
-derived = { agents = "direct", jobs = "code_mode" }
+mode = "hybrid"
+native = { bash = "direct", write = "code_mode", goal = "code_mode", scheduler = "code_mode" }
 [agent.tools.sources.github]
 exposure = "code_mode"
 selection = ["get_issue"]
-[agent.plugins.goal]
-enabled = true
-[agent.plugins.scheduler]
-enabled = true
 [plugin_packages.cad]
 enabled = true
 `);
@@ -125,8 +120,8 @@ instructions = "Review the changes and report actionable findings."
 skills = []
 `);
   const run = open();
-  for (const edit of ['readonly', 'builtin bash disabled', 'builtin write disabled', 'builtin edit disabled',
-    'extension todo on direct', 'extension agent_status on', 'skills none', 'codemode on']) {
+  for (const edit of ['readonly', 'native bash disabled', 'native write disabled', 'native edit disabled',
+    'native todo direct', 'time on', 'skills none', 'mode hybrid']) {
     await run(`agent reviewer ${edit}`);
   }
   assert.match(await run('agent reviewer save'), /Saved revision/);
@@ -142,7 +137,7 @@ skills = []
     nodes: { start: { type: 'start' }, agent: { type: 'agent', profile: 'reviewer', task: [{ type: 'literal', value: 'Review' }], output: { type: 'text' } }, done: { type: 'return', outputs: [] } },
     edges: [{ from: 'start', to: 'agent' }, { from: 'agent', to: 'done' }],
   } }));
-  const empty = { codemode: 'on', builtin: {}, derived: {}, sources: {} } satisfies ToolSelectionDocument;
+  const empty = { mode: 'hybrid', native: {}, sources: {} } satisfies ToolSelectionDocument;
   for (const [edit, expected] of [
     ['clear', empty], ['copy agent reviewer', before.child.tool_selection], ['inherit tools', undefined],
   ] as const) {
@@ -169,7 +164,7 @@ skills = []
   assert.equal(root.tool_selection.sources?.github, undefined);
   assert.equal(root.routes.sources.github, undefined);
   assert.deepEqual(profile, { ...before.profile, tools: {
-    codemode: 'on', builtin: { ...readonlyBuiltins, bash: 'disabled', write: 'disabled', edit: 'disabled' }, derived: {},
+    mode: 'hybrid', native: { ...readonlyBuiltins, bash: 'disabled', write: 'disabled', edit: 'disabled', todo: 'direct' },
     sources: {
       github: { exposure: 'code_mode', selection: ['get_issue', 'get_diff', 'list_commits'], tool_exposure: { get_diff: 'direct' } },
       'plugin:cad:tools': { exposure: 'code_mode', selection: ['search'] },
@@ -178,8 +173,8 @@ skills = []
   assert.equal(profile.description, 'Code reviewer');
   assert.equal(profile.instructions, 'Review the changes and report actionable findings.');
   assert.deepEqual(profile.skills, []);
-  assert.deepEqual(profile.plugins?.todo, { enabled: true, exposure: 'direct' });
-  assert.equal(profile.plugins?.agent_status?.enabled, true);
+  assert.equal(profile.tools?.native?.todo, 'direct');
+  assert.equal(profile.context?.time?.enabled, true);
   assert.equal(child.routes.sources.github?.demand, 'prepare');
   assert.equal(child.routes.sources.github?.tools.get_diff?.configured, 'direct');
   assert.equal(child.routes.sources['plugin:cad:tools']?.binding?.binding, 'cad');
@@ -187,7 +182,7 @@ skills = []
   assert.match(body, /"get_diff" · source · direct \(configured\)/);
   assert.match(body, /plugin:cad:tools · code_mode · direct pending · script pending · demand lazy/);
 
-  writeFileSync(file, '[tools.builtin]\nread = "invalid"\n');
+  writeFileSync(file, '[tools.native]\nread = "invalid"\n');
   const invalid = await read();
   assert.ok(invalid.agents.some(row => row.scope === 'user' && row.name === 'reviewer' && row.source.authored));
   assert.equal(invalid.prospective_resources, null);
@@ -205,10 +200,9 @@ skills = ["review-guide"]
 timeout_ms = 120000
 model = { model = "review" }
 permissions = { plan = "deny", automatic = "ask", full_access = "deny" }
-[plugins.todo]
-enabled = true
-exposure = "direct"
-[plugins.agent_status]
+[tools.native]
+todo = "direct"
+[context.time]
 enabled = true
 `);
   mkdirSync(join(agents, 'skills/review-guide'), { recursive: true });
@@ -217,9 +211,8 @@ enabled = true
 instructions = "Use CAD"
 permissions = { plan = "allow", automatic = "allow", full_access = "allow" }
 [tools]
-codemode = "only"
-builtin = { edit = "direct" }
-derived = { mcp_resources = "direct" }
+mode = "code_only"
+native = { edit = "direct" }
 [tools.sources."plugin:cad:tools"]
 exposure = "code_mode"
 selection = ["search"]
@@ -229,8 +222,7 @@ selection = ["search"]
   assert.equal(initial.profile.model?.model, 'review');
   assert.deepEqual(initial.profile.skills, ['review-guide']);
   assert.equal(initial.profile.permissions?.full_access, 'deny');
-  assert.equal(initial.root.tool_selection.derived?.agents, 'direct');
-  assert.deepEqual(initial.root.plugins.filter(plugin => plugin.active).map(plugin => plugin.identity).sort(), ['goal', 'scheduler']);
+  assert.deepEqual(initial.root.plugins.filter(plugin => plugin.active).map(plugin => plugin.identity).sort(), ['agent_status', 'goal', 'scheduler']);
   assert.ok(initial.root.agent_controls.length > 0);
   const check = async (tools: ToolSelectionDocument) => {
     const { profile, child, body } = await reopen();
@@ -240,23 +232,21 @@ selection = ["search"]
     assert.deepEqual(child.workflows, []);
     assert.equal(child.routes.native.subagent?.script, 'out_of_scope');
     assert.equal(child.routes.native.codemode?.direct, 'allowed');
-    assert.deepEqual(child.plugins.filter(plugin => plugin.active).map(plugin => plugin.identity).sort(), ['agent_status', 'todo']);
-    assert.equal(child.routes.native.todo_write?.script, 'allowed');
-    assert.match(body, /todo_write · todo · direct \(configured\) · direct (allowed|hidden_by_only) · script allowed/);
-    assert.deepEqual(child.skills.map(skill => skill.name), ['review-guide']);
+    assert.deepEqual(child.plugins.filter(plugin => plugin.active).map(plugin => plugin.identity), ['agent_status']);
+    assert.equal(child.routes.native.todo_write?.script, 'disabled');
     assert.doesNotMatch(readFileSync(file, 'utf8'), /fixture-header-secret|plugin_packages|approval_mode|\[plugins\.(goal|scheduler)\]/);
     return child;
   };
   const save = async (action: string, tools: ToolSelectionDocument) => {
     const previous = readFileSync(file);
     const draft = await run(`agent reviewer ${action}`);
-    assert.match(draft, /omits the Root Agent control[\s\S]*Jobs depend on Bash/);
+    assert.match(draft, /omits Goal[\s\S]*Jobs depend on Bash/);
     assert.deepEqual(readFileSync(file), previous);
     assert.match(await run('agent reviewer save'), /Saved revision/);
     return check(tools);
   };
   const fromRoot: ToolSelectionDocument = {
-    codemode: 'on', builtin: { bash: 'direct', write: 'code_mode' }, derived: { jobs: 'code_mode' },
+    mode: 'hybrid', native: { bash: 'direct', write: 'code_mode' },
     sources: { github: { exposure: 'code_mode', selection: ['get_issue'] } },
   };
   const copied = await save('copy root', fromRoot);
@@ -268,23 +258,23 @@ selection = ["search"]
   assert.deepEqual((await check(fromRoot)).routes, copied.routes);
 
   const fromAgent: ToolSelectionDocument = {
-    codemode: 'only', builtin: { edit: 'direct' }, derived: { mcp_resources: 'direct' },
+    mode: 'code_only', native: { edit: 'direct' },
     sources: { 'plugin:cad:tools': { exposure: 'code_mode', selection: ['search'] } },
   };
   const detached = await save('copy agent donor', fromAgent);
   assert.equal(detached.routes.native.edit?.direct, 'hidden_by_only');
   assert.equal(detached.routes.sources['plugin:cad:tools']?.script, 'pending');
-  await run('agent donor builtin edit disabled');
+  await run('agent donor native edit disabled');
   assert.match(await run('agent donor save'), /Saved revision/);
   assert.match(await open()('agent donor'), /Builtin Tools · \{"edit":"disabled"\}/);
   assert.deepEqual((await check(fromAgent)).routes, detached.routes);
 
-  const cleared = await save('clear', { codemode: 'only', builtin: {}, derived: {}, sources: {} });
+  const cleared = await save('clear', { mode: 'code_only', native: {}, sources: {} });
   assert.deepEqual(cleared.routes.sources, {});
   assert.equal(cleared.routes.native.job_list?.script, 'missing_dependency');
   assert.equal(cleared.routes.native.edit?.script, 'disabled');
-  await save('copy agent donor', { ...fromAgent, builtin: { edit: 'disabled' } });
-  const preset = await save('readonly', { codemode: 'only', builtin: readonlyBuiltins, derived: {}, sources: {} });
+  await save('copy agent donor', { ...fromAgent, native: { edit: 'disabled' } });
+  const preset = await save('readonly', { mode: 'code_only', native: readonlyBuiltins, sources: {} });
   assert.deepEqual(preset.routes.sources, {});
   const available = Object.entries(preset.routes.native)
     .filter(([, route]) => route.owner === 'builtin' && route.script === 'allowed')

@@ -113,7 +113,7 @@ native file and search tools.
 Agent resources have exactly two roots: User `~/rustx/.agents` and Workspace
 `<workspace>/.agents`. Workspace same-name resources shadow the complete User
 resource, including malformed higher definitions. Resource existence grants no
-Root authority. Root Native Tools use the `agent.tools.builtin` exposure map;
+Root authority. Root Native Tools use the `agent.tools.native` exposure map;
 MCP and Managed Python Tools use `agent.tools.sources`. Named Agents own independent
 complete Tool profiles.
 

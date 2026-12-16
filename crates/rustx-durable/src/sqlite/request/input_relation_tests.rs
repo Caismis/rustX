@@ -630,8 +630,12 @@ fn code_mode_tracks_committed_starts_and_replacements_in_one_conversation() {
         communicated: tools("a"),
     });
     assert_eq!(store.code_mode_state().unwrap(), None);
+    assert_eq!(store.direct_declarations().unwrap(), None);
     start(&store, &first);
+    let initial = store.direct_declarations().unwrap().unwrap();
+    assert_eq!(initial.tools, first.tool_definitions);
     let mut next = selected(&store, "second");
+    next.tool_mode = rustx_types::capabilities::selection::CodeMode::Direct;
     next.code_mode = Some(CodeModeState {
         initial: tools("a"),
         communicated: tools("b"),
@@ -642,6 +646,7 @@ fn code_mode_tracks_committed_starts_and_replacements_in_one_conversation() {
             .commit_model_turn_start(&[], &next, Utc::now())
             .is_err()
     );
+    assert_eq!(store.direct_declarations().unwrap(), Some(initial));
     assert_eq!(store.code_mode_state().unwrap(), first.code_mode);
     start(&store, &next);
     start(&store, &first);
@@ -670,16 +675,32 @@ fn code_mode_tracks_committed_starts_and_replacements_in_one_conversation() {
     .unwrap();
     assert_eq!(fork.code_mode_state().unwrap(), None);
 
+    assert_eq!(fork.direct_declarations().unwrap(), None);
+    let active = store.direct_declarations().unwrap().unwrap();
+    assert_eq!(active.mode, next.tool_mode);
     let mut commit = checkpoint_commit_fixture(&store, compaction_candidate(&store, 1), None);
+    commit
+        .direct
+        .tools
+        .push(rustx_types::tools::types::ModelToolDefinition {
+            id: ToolId::new("tool-reader"),
+            name: "reader".into(),
+            description: "Read".into(),
+            input_schema: json!({"type":"object"}).into(),
+        });
+    let replacement = commit.direct.clone();
     commit.code_mode = Some(tools("c"));
     store.arm_compaction_fault_script([
         crate::sqlite::CompactionFaultOperation::AfterActivationInsert,
     ]);
     assert!(store.commit_projection(commit.clone()).is_err());
     assert_eq!(store.code_mode_state().unwrap(), next.code_mode);
+    assert_eq!(store.direct_declarations().unwrap(), Some(active));
     store.commit_projection(commit).unwrap();
     drop(store);
     let reopened = SqliteConversationStore::open(conversation, &path).unwrap();
+    assert_eq!(reopened.direct_declarations().unwrap(), Some(replacement));
+    assert_eq!(fork.direct_declarations().unwrap(), None);
     assert_eq!(
         reopened.code_mode_state().unwrap(),
         Some(CodeModeState {

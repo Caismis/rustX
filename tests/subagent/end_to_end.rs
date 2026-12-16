@@ -59,12 +59,12 @@ max_concurrent = 4
 description = "Read-only repository exploration."
 
 [subagents.roles.explore.tools]
-builtin = {read = 'direct', find = 'direct', grep = 'direct'}
+native = {read = 'direct', find = 'direct', grep = 'direct'}
 
 
 [agent]
 agents = ["explore"]
-tools.derived.agents = "direct"
+tools.mode = "direct"
 
 [agent.model]
 model = "fixture/subagent-model"
@@ -82,7 +82,7 @@ max_concurrent = 4
 description = "Read the preserved logical project scope."
 
 [subagents.roles.explore.tools]
-builtin = {read = 'direct'}
+native = {read = 'direct'}
 
 
 [agent]
@@ -93,10 +93,10 @@ model = "fixture/subagent-model"
 
 
 [agent.tools]
-derived = {agents = "direct"}
-builtin = {read = 'direct'}
+mode = "direct"
+native = {read = 'direct'}
 
-[agent.plugins.agent_status]
+[agent.context.time]
 enabled = true
 "#;
 
