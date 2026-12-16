@@ -528,13 +528,19 @@ class Workflow(unittest.TestCase):
                     self.assertIn("RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/" + receipt, body)
         self.assertEqual(checked, executing)
 
+    def test_edits_cannot_shadow_the_required_check_with_a_skipped_run(self):
+        workflow = WORKFLOW.read_text()
+        self.assertIn("types: [opened, synchronize, reopened, edited]", workflow)
+        jobs = self.jobs()
+        for job in ("plan", "notifications"):
+            self.assertNotRegex(jobs[job], r"(?m)^    if:")
+        gate = jobs["verification"]
+        self.assertRegex(gate, r"(?m)^    name: Merge verification$")
+        self.assertRegex(gate, r"(?m)^    if: always\(\)$")
+
     def test_rust_profiles_match_the_lane_check_declarations(self):
         jobs = self.jobs()
         self.assertNotIn("rust-fast", jobs)
-        self.assertIn("types: [opened, synchronize, reopened, edited]", WORKFLOW.read_text())
-        self.assertIn("github.event.changes.base", jobs["plan"])
-        self.assertIn("github.event.changes.base", jobs["verification"])
-        self.assertIn("'Merge verification' || 'Metadata edit'", jobs["verification"])
         self.assertIn("VERIFICATION_PROFILE: fast\n", jobs["rust-platform-core"])
         for job in ("rust-contracts", "rust-boundaries", "rust-platform-boundaries"):
             self.assertIn("VERIFICATION_PROFILE: full", jobs[job])
