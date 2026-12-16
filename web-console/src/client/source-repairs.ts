@@ -1,6 +1,6 @@
 import { readSourceRepairFields } from '../../../protocol/app-server/source-observation';
 import { laterRepairSequence, olderRepairSequence, retainSourceRepair, sourceRepairDecision, sourceRepairKey } from '../../../protocol/app-server/source-repair';
-import type { ConfigRepairReceipt, SourceTarget } from '../../../protocol/app-server/v96';
+import type { ConfigRepairReceipt, SourceTarget } from '../../../protocol/app-server/v97';
 import type { ConnectionRequest, SourceRepairObservation } from './contracts';
 
 function retainRepair<V>(sources: Readonly<Record<string, V>>, key: string, value: V): [Record<string, V>, V | undefined] {

@@ -1,6 +1,6 @@
 import { message } from '../../locale/translation';
 import { useTranslation, useNotice } from '../../locale/react';
-import type { ToolExecutionResult } from '../../../../protocol/app-server/v96';
+import type { ToolExecutionResult } from '../../../../protocol/app-server/v97';
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { ArtifactResources } from '../../client/artifacts';
 import { PreviewContext } from './ArtifactPreview';
@@ -43,14 +43,14 @@ export function Artifact({ id, name = id, image = false, mimeType, messageAttach
     onLoad={image && resources ? retry : undefined} onDecodeError={decodeError} />;
 }
 
-export function DeliveryCards({conversationId,deliveries,owned}:{conversationId:string;deliveries:PresentedDelivery[];owned?:()=>boolean}) {
+export function DeliveryCards({conversationId,deliveries,owned,pendingAttachment}:{conversationId:string;deliveries:PresentedDelivery[];owned?:()=>boolean;pendingAttachment?:boolean}) {
   const tx=useTranslation(),preview=useContext(PreviewContext);
   const intent = (delivery: PresentedDelivery) => ({ source: { kind: 'session_file' as const, conversationId,locator: delivery.locator, index: delivery.index, file: delivery.file },
     name: delivery.file.name, image: delivery.file.mime_type.startsWith('image/'), mimeType: delivery.file.mime_type });
   return <PresentedFiles files={deliveries.map(delivery => ({ key: delivery.key, name: delivery.file.name, path: delivery.file.path, description: delivery.file.description }))}
     card={view => { const delivery = deliveries.find(item => item.key === view.key)!;
-      return <PresentedFileCard file={view} onPreview={preview ? () => { if (!owned || owned()) preview.openPreview(intent(delivery)); } : undefined} actions={preview &&
-        <button type="button" className="grid place-items-center w-[28px] h-[28px] p-0 border-0 rounded-[8px] bg-transparent text-muted-foreground cursor-pointer hover:bg-accent hover:text-foreground focus-visible:[outline:1px_solid_var(--ring,var(--link))]" aria-label={`${tx('artifacts:attachment-card.download')} ${delivery.file.name}`}
+      return <PresentedFileCard file={view} onPreview={preview && !pendingAttachment ? () => { if (!owned || owned()) preview.openPreview(intent(delivery)); } : undefined} actions={preview &&
+        <button type="button" disabled={pendingAttachment} className="grid place-items-center w-[28px] h-[28px] p-0 border-0 rounded-[8px] bg-transparent text-muted-foreground cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-wait disabled:opacity-50 focus-visible:[outline:1px_solid_var(--ring,var(--link))]" aria-label={`${tx('artifacts:attachment-card.download')} ${delivery.file.name}`}
           title={tx('artifacts:attachment-card.download')} onClick={() => { if (!owned || owned()) preview.download(intent(delivery)); }}><IconDownloadOutline16 size={14}/></button>}/>; }}/>;
 }
 

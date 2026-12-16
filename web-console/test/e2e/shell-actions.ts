@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import type { AttachmentTarget } from '../../../protocol/app-server/v96';
+import type { AttachmentTarget } from '../../../protocol/app-server/v97';
 import type { wireProbe } from './wire-probe';
 
 export function settledSave(scope: Page | Locator, title?: string) {

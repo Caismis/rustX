@@ -81,6 +81,7 @@ pub(super) fn invalidates_event(event: &RuntimeEvent) -> bool {
         | RuntimeEvent::TurnStarted
         | RuntimeEvent::ModelRetryScheduled { .. }
         | RuntimeEvent::AssistantMessageCommitted { .. }
+        | RuntimeEvent::WorkflowDeliveryCommitted { .. }
         | RuntimeEvent::ToolMessageCommitted { .. }
         | RuntimeEvent::CompactionStarted { .. }
         | RuntimeEvent::CompactionOperationUpdated { .. }
@@ -817,6 +818,11 @@ impl RuntimeClientProjection {
                 if event.is_auxiliary_model_request() || event.auxiliary_call_id().is_some() =>
             {
                 &["auxiliary"]
+            }
+            ConversationObservation::JournalFact(witness)
+                if witness.event_kind == "workflow_delivery_committed" =>
+            {
+                &["transcript"]
             }
             ConversationObservation::JournalFact(witness)
                 if witness.event_kind == "compaction_chunk_accepted" =>

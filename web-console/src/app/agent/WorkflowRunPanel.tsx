@@ -1,7 +1,7 @@
 import { blockCss } from '../../presentation/agent/blockCss';
 /* Copyright (c) 2026 DeepSeek. MIT. WorkflowRunPanel adapted; see PROVENANCE.md. */
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { RuntimeClientInteractionHeader, WorkflowInstanceView, WorkflowNodeInstance, WorkflowRunView, WorkflowState } from '../../../../protocol/app-server/v96';
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import type { RuntimeClientInteractionHeader, WorkflowInstanceView, WorkflowNodeInstance, WorkflowRunView, WorkflowState } from '../../../../protocol/app-server/v97';
 import { useTranslation } from '../../locale/react';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconChevronRightOutline14 } from '../../presentation/primitives/icons';
@@ -77,7 +77,11 @@ function WorkflowMember({ instance, onInspectCanvas, children }: {
 }
 
 /** Only admitted nodes, in native start order across blocks and loop iterations. */
-export function WorkflowRunPanel({ run, pending = [] }: { run: WorkflowRunView; pending?: readonly RuntimeClientInteractionHeader[] }) {
+export function WorkflowRunPanel({ run, pending = [], deliveries = [] }: {
+ run: WorkflowRunView;
+ pending?: readonly RuntimeClientInteractionHeader[];
+ deliveries?: readonly { sequence: number; afterNodes: number; content: ReactNode }[];
+}) {
  const tx = useTranslation();
  const runCanvas = useWorkflowRunCanvas();
  const label = (state: WorkflowState) => workflowStatus(state, tx);
@@ -87,10 +91,9 @@ export function WorkflowRunPanel({ run, pending = [] }: { run: WorkflowRunView; 
  return node ? [nodeKey(node)] : [];
  }));
  const reviewing = (instance: WorkflowInstanceView) => run.state.type !== 'settled' && instance.state.type !== 'settled' && reviews.has(nodeKey(instance));
- const attention = run.instances.some(reviewing);
  const waiting = tx('common:activity.waiting-for', { state: tx('common:state.review') });
- const nodes = run.instances.filter(instance => instance.node != null);
- const children = workflowChildren([run], run.id.conversation_id);
+ const admitted = run.instances.filter(instance => instance.node != null);
+ const childNodes = new Set(workflowChildren([run], run.id.conversation_id).map(child => child.instance));
  const openRun = (selected?: WorkflowInstanceView, trigger?: HTMLElement | null) => {
  runCanvas?.openRunCanvas({
  runId: run.id,
@@ -102,8 +105,19 @@ export function WorkflowRunPanel({ run, pending = [] }: { run: WorkflowRunView; 
  sourceMode: 'live',
  }, trigger);
  };
- return <section className="w-full min-w-0 text-muted-foreground [&+&]:mt-[4px]" data-workflow-run-id={workflowKey(run.id)} data-run-status={run.state.type} aria-label={tx('common:activity.workflow-label', { id: run.workflow_id })}>
- <StatusDisclosure state={run.state} count={nodes.length} title={run.workflow_id}
+ const segment = (start: number, end: number) => {
+ const nodes = admitted.slice(start, end);
+ const childCount = nodes.filter(node => childNodes.has(node)).length;
+ const attention = nodes.some(reviewing);
+ const last = end === admitted.length;
+ const state = deliveries.length && (!last || mode(run.state) === 'clean')
+ ? nodes.find(node => mode(node.state) === 'abnormal')?.state
+ ?? nodes.find(node => node.state.type === 'waiting')?.state
+ ?? nodes.find(node => node.state.type !== 'settled')?.state
+ ?? run.state
+ : run.state;
+ return <section key={start} className="w-full min-w-0 text-muted-foreground [&+&]:mt-[4px]" data-workflow-run-id={workflowKey(run.id)} data-run-status={run.state.type} aria-label={tx('common:activity.workflow-label', { id: run.workflow_id })}>
+ <StatusDisclosure state={state} count={nodes.length} title={run.workflow_id}
  headerAction={runCanvas && <button type="button" className={`flex-none inline-flex items-center justify-center h-(--message-row-height) px-[8px] py-0 [border:1px_solid_var(--input)] rounded-sm bg-card text-muted-foreground ${blockCss.caption} font-medium cursor-pointer hover:bg-accent hover:text-foreground focus-visible:[outline:var(--focus-width)_solid_var(--ring)] focus-visible:outline-offset-1`}
  aria-label={tx('workflows:run-canvas.open')} title={tx('workflows:run-canvas.open')}
  onClick={event => openRun(undefined, event.currentTarget)}>
@@ -111,10 +125,10 @@ export function WorkflowRunPanel({ run, pending = [] }: { run: WorkflowRunView; 
  </button>}
  summary={<>
  <span className="flex-1 min-w-0 max-w-max overflow-hidden inline-flex items-center"><span className={blockCss.separator} aria-hidden="true"/><span className="truncate">
- <span className={children.length ? "max-[560px]:hidden" : "block truncate"}>{tx('common:workflow.nodes', { count: nodes.length })}{children.length > 0 && ' · '}</span>
- {children.length > 0 && tx(run.omitted_instances > 0 ? 'common:subagents.count-at-least' : 'common:subagents.count', { count: children.length })}
+ <span className={childCount ? "max-[560px]:hidden" : "block truncate"}>{tx('common:workflow.nodes', { count: nodes.length })}{childCount > 0 && ' · '}</span>
+ {childCount > 0 && tx(run.omitted_instances > 0 ? 'common:subagents.count-at-least' : 'common:subagents.count', { count: childCount })}
  </span></span>
- <span className="inline-flex flex-none items-center gap-[4px] max-w-[45%] ml-2 font-medium whitespace-nowrap overflow-hidden"><StateDot state={attention ? 'warning' : dot(run.state)}/>{attention ? waiting : label(run.state)}</span>
+ <span className="inline-flex flex-none items-center gap-[4px] max-w-[45%] ml-2 font-medium whitespace-nowrap overflow-hidden"><StateDot state={attention ? 'warning' : dot(state)}/>{attention ? waiting : label(state)}</span>
  </>}>
  {nodes.map(instance => <WorkflowMember instance={instance} key={nodeKey(instance)}
  onInspectCanvas={runCanvas ? trigger => openRun(instance, trigger) : undefined}>
@@ -132,7 +146,21 @@ export function WorkflowRunPanel({ run, pending = [] }: { run: WorkflowRunView; 
  <span className={`inline-flex flex-none items-center justify-end gap-[4px] max-w-[42%] max-[560px]:col-start-2 max-[560px]:max-w-full max-[560px]:justify-start overflow-hidden ${blockCss.rowText} text-right text-ellipsis whitespace-nowrap`}><StateDot state={reviewing(instance) ? 'warning' : dot(instance.state)}/>{reviewing(instance) ? waiting : label(instance.state)}</span>
  </WorkflowMember>)}
  {!nodes.length && <span className={`text-muted-foreground ${blockCss.detail} wrap-anywhere`}>{tx('common:workflow.empty')}</span>}
- {run.omitted_instances > 0 && <span className={`text-muted-foreground ${blockCss.detail} wrap-anywhere`}>{tx('common:activity.omitted', { n: run.omitted_instances })}</span>}
+ {last && run.omitted_instances > 0 && <span className={`text-muted-foreground ${blockCss.detail} wrap-anywhere`}>{tx('common:activity.omitted', { n: run.omitted_instances })}</span>}
  </StatusDisclosure>
  </section>;
+ };
+ const parts: ReactNode[] = [];
+ let start = 0;
+ for (const { sequence, afterNodes, content } of deliveries) {
+ let end = start;
+ while (end < admitted.length && admitted[end].admission! <= afterNodes) end++;
+ if (end > start) {
+ parts.push(segment(start, end));
+ start = end;
+ }
+ parts.push(<Fragment key={`delivery-${sequence}`}>{content}</Fragment>);
+ }
+ if (start < admitted.length || !deliveries.length) parts.push(segment(start, admitted.length));
+ return <>{parts}</>;
 }

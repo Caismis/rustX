@@ -916,6 +916,12 @@ pub enum RuntimeEvent {
         reason: crate::runtime::workflow::read_model::WorkflowWait,
         auxiliary_call_id: Option<AuxiliaryCallId>,
     },
+    /// A sealed manifest committed independently by one direct Workflow present invocation.
+    WorkflowDeliveryCommitted {
+        invocation: crate::tools::types::ToolInvocationId,
+        after_nodes: usize,
+        files: Vec<crate::tools::session_files::SessionFileReference>,
+    },
     /// A node completed, failed or drained cancellation exactly once.
     WorkflowNodeSettled {
         instance: crate::runtime::workflow::WorkflowNodeInstance,
@@ -1040,6 +1046,15 @@ pub enum RuntimeEvent {
         /// The bounded semantic summary of what changed.
         change: crate::runtime::configuration_commit::ConfigurationChange,
     },
+}
+
+/// A replay of the same visit and retry must address the same manifest even if
+/// the observed node frontier or the file contents have since changed.
+#[must_use]
+pub fn workflow_delivery_event_id(invocation: &crate::tools::types::ToolInvocationId) -> EventId {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(serde_json::to_vec(invocation).expect("serializable invocation"));
+    EventId::new(format!("workflow-delivery:{digest:x}"))
 }
 
 impl RuntimeEvent {

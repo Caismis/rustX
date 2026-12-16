@@ -1,5 +1,5 @@
 import { codeModeDomain } from '../../../../protocol/app-server/code-mode.ts';
-import type { CodeModeObservation } from '../../../../protocol/app-server/v96.ts';
+import type { CodeModeObservation } from '../../../../protocol/app-server/v97.ts';
 import { boundarySeats, type InputBoundary } from '../../presentation/input-boundaries.ts';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity.ts';
 import { deferredAttemptIdentities, messageDescriptors } from '../../presentation/message-descriptors.ts';
@@ -8,6 +8,7 @@ import { presentationCheckpoint } from '../../presentation/projection.ts';
 import { sameToolOccurrence, statusIdentity } from '../../../../protocol/app-server/projection.ts';
 import { groupedQuantity } from '../../protocol/quantities.ts';
 import { deferredJournalFields } from '../../app-server/journal-fields.ts';
+import { sanitizeField } from "../../sanitize.ts";
 import { invocationLabel } from "../../presentation/invocation.ts";
 /**
  * The semantic transcript grammar.
@@ -337,6 +338,21 @@ export function renderEntryBlocks(
   context: TranscriptContext,
 ): TranscriptBlock[] {
   switch (entry.kind) {
+    case "workflow_delivery": {
+      const { invocation, head, sequence, after_nodes } = entry.item;
+      const retry = invocation.caller === "workflow" && invocation.retry ? ` · retry ${invocation.retry}` : "";
+      const lines = [
+        `◇ ${sanitizeField(invocationLabel(invocation))}${retry} · delivery ${sequence} · after ${after_nodes} node${after_nodes === 1 ? "" : "s"}`,
+        `  Delivered ${head.total} file${head.total === "1" ? "" : "s"} · /files to open or save`,
+      ];
+      for (const { index, file } of head.items) {
+        const detail = file == null ? "Metadata deferred · /files to read"
+          : `${sanitizeField(file.name)}  ${role.meta(sanitizeField(`${file.mime_type} · ${file.path}`))}`;
+        lines.push(`  ${index + 1}. ${detail}`);
+        if (file?.description) lines.push(`     ${sanitizeField(file.description)}`);
+      }
+      return [{ kind: "text", key: entry.key, text: lines.join("\n") }];
+    }
     case "attempt_terminal":
       return [{ kind: "markdown", key: entry.key, markdown: entry.turn.outcome === "incomplete_at_cut" ? "Incomplete" : entry.turn.outcome === "cancelled" ? "Stopped" : "Failed" }];
     case "streaming":

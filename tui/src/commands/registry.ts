@@ -142,7 +142,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   {
     name: "/files",
     description:
-      "Browse files delivered by `present` in this Session's committed history; save or open them when this connection holds delivery access. Starts no model request.",
+      "Browse files delivered by `present` and Workflows in this Session's committed history; save or open them when this connection holds delivery access. Starts no model request.",
   },
   { name: "/quit", description: "Shut down the runtime and exit cleanly." },
 ];

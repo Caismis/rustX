@@ -1,4 +1,4 @@
-import type { ModelRetryEntry, ModelStepKey, RuntimeClientTranscriptPage } from '../../../protocol/app-server/v96';
+import type { ModelRetryEntry, ModelStepKey, RuntimeClientTranscriptPage } from '../../../protocol/app-server/v97';
 
 const deadlines = new Map<string, number>();
 

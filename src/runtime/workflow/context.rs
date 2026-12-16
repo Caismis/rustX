@@ -12,8 +12,6 @@ pub(crate) struct WorkflowExecutionContext {
     pub(super) native: Arc<NativeInvocationServices>,
     pub(super) content: super::content::ContentAccess,
     deadline: Option<Arc<ScheduledDeadline>>,
-    pub(crate) deliveries:
-        Arc<std::sync::Mutex<Vec<crate::tools::session_files::SessionFileReference>>>,
 }
 
 struct ScheduledDeadline {
@@ -32,7 +30,6 @@ impl WorkflowExecutionContext {
             native,
             content: super::content::ContentAccess::default(),
             deadline: None,
-            deliveries: Arc::default(),
         }
     }
 

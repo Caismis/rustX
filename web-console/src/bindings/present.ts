@@ -1,11 +1,11 @@
 import { CODE_MODE_TOOL_ID } from '../../../protocol/app-server/code-mode';
 import { parseModelToolCall } from '../../../protocol/app-server/model-tool-call';
 import { canonicalLocatorKey } from '../../../protocol/app-server/content-identity';
-import type { CanonicalContentLocator, RuntimeClientDeliveryHead, RuntimeClientDeliveryItem, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage, TurnProcessView } from '../../../protocol/app-server/v96';
+import type { CanonicalContentLocator, RuntimeClientDeliveryHead, RuntimeClientDeliveryItem, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage, TurnProcessView } from '../../../protocol/app-server/v97';
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
 import { messageDescriptor } from '../../../protocol/app-server/message-descriptor';
 import type { CardTool } from './tools';
-import type { SessionFileReference, ToolExecutionResult } from '../../../protocol/app-server/v96';
+import type { SessionFileReference, ToolExecutionResult } from '../../../protocol/app-server/v97';
 import type { PresentRowView } from '../presentation/agent/PresentRow';
 
 function declaredPaths(raw: string): string {
@@ -84,12 +84,13 @@ export function latestTurnDeliveries(batches: readonly { messageIdentity?: strin
   for (const batch of batches) {
     const deliveries = batch.head ? batch.head.items.flatMap(item => {
       if (!item.file) return [];
-      const locator: CanonicalContentLocator = batch.messageIdentity == null ? item.locator : { type: 'by_message_id', message_id: batch.messageIdentity };
+      const locator: CanonicalContentLocator = batch.messageIdentity == null || item.locator.type === 'by_workflow_delivery' ? item.locator : { type: 'by_message_id', message_id: batch.messageIdentity };
       return [{ key: `${canonicalLocatorKey(locator)}:${item.index}`, locator, index: item.index, file: item.file }];
     }) : batch.deliveries ?? [];
     for (const delivery of deliveries) {
       const { conversation_id, device, inode } = delivery.file.scope;
-      files.set(JSON.stringify([conversation_id, device, inode, delivery.file.path]), delivery);
+      files.set(delivery.locator.type === 'by_workflow_delivery' ? delivery.key
+        : JSON.stringify([conversation_id, device, inode, delivery.file.path]), delivery);
     }
   }
   return [...files.values()];

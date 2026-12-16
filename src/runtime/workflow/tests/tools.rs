@@ -2,6 +2,8 @@
 use crate::durable::JournalStore;
 #[path = "tool_composition.rs"]
 mod composition;
+#[path = "delivery.rs"]
+mod delivery;
 #[path = "human.rs"]
 mod human;
 #[path = "loops.rs"]

@@ -27,6 +27,7 @@ impl AppServerConnection {
             } => {
                 use crate::observation::content::CanonicalContentLocator;
                 let valid = match &boundary {
+                    CanonicalContentLocator::ByWorkflowDelivery { .. } => false,
                     CanonicalContentLocator::ByMessageId { message_id } => {
                         message_id.as_str().len() <= 256
                     }

@@ -425,11 +425,11 @@ pub(crate) struct RuntimeClientProjection {
 fn canonical_locator_position(
     locator: &crate::observation::content::CanonicalContentLocator,
 ) -> u64 {
+    use crate::observation::content::CanonicalContentLocator;
     match locator {
-        crate::observation::content::CanonicalContentLocator::ByLedgerPosition { position } => {
-            *position
-        }
-        crate::observation::content::CanonicalContentLocator::ByMessageId { .. } => u64::MAX,
+        CanonicalContentLocator::ByLedgerPosition { position } => *position,
+        CanonicalContentLocator::ByMessageId { .. }
+        | CanonicalContentLocator::ByWorkflowDelivery { .. } => u64::MAX,
     }
 }
 

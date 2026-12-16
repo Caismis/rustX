@@ -1,6 +1,6 @@
 import { sameSessionFile } from '../shared/session-file-identity.ts';
 import type { DeliveryBytes, DeliveryRead } from '../shared/workspaces/host.ts';
-import type { AttachmentTarget, RpcError } from '../../protocol/app-server/v96.ts';
+import type { AttachmentTarget, RpcError } from '../../protocol/app-server/v97.ts';
 import { WorkspaceHostError } from '../shared/workspaces/host.ts';
 import { FILE_PREVIEW_LIMITS, PreviewCancelled, validateFileRead, type FileBytes, type FileReadOptions } from '../shared/file-preview.ts';
 
@@ -13,6 +13,8 @@ const nativeId = (value: unknown, prefix: string) => typeof value === 'string' &
 /** Coordinates select canonical evidence; only native mapping grants access. */
 export function validDeliveryLocator(value: unknown): boolean {
   if (!object(value)) return false;
+  if (value.type === 'by_workflow_delivery') return Number.isSafeInteger(value.sequence) && Number(value.sequence) > 0
+    && Object.keys(value).every(key => key === 'type' || key === 'sequence');
   return value.type === 'by_message_id'
     ? coordinate(value.message_id) && Object.keys(value).every(key => ['type', 'message_id'].includes(key))
     : value.type === 'by_ledger_position' && Number.isSafeInteger(value.position) && Number(value.position) > 0 && Object.keys(value).every(key => ['type', 'position'].includes(key));

@@ -795,6 +795,9 @@ fn other_native_header(
         rustx_types::events::types::RuntimeEvent::InteractionSettled { .. } => {
             crate::TranscriptItem::InteractionSettled { event: event_copy }
         }
+        rustx_types::events::types::RuntimeEvent::WorkflowDeliveryCommitted { .. } => {
+            crate::TranscriptItem::WorkflowDelivery { event: event_copy }
+        }
         rustx_types::events::types::RuntimeEvent::ConfigurationApplied { .. } => {
             crate::TranscriptItem::ConfigurationApplied { event: event_copy }
         }
