@@ -39,10 +39,11 @@ test('six concurrent reference conditions retain numeric operators during edits 
     await routeWorkspaceHost(page, fixture); await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token); await openEmptySession(page, fixture, 'Workspace A');
     await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Workflows', exact: true }).click();
-    const owned = page.locator('[data-workflows-level="library"] section[aria-labelledby="workflows-title"] > ul');
+    const library = page.locator('[data-workflows-level="library"]');
     for (const scope of ['Global', 'Workspace']) {
       await page.getByRole('tab', { name: scope, exact: true }).click();
       await expect(page.getByRole('tab', { name: scope, exact: true })).toHaveAttribute('aria-selected', 'true');
+      const owned = library.getByRole('group', { name: scope === 'Global' ? 'Global Workflows' : 'Workspace A', exact: true });
       await owned.getByRole('button', { name: 'concurrent_conditions', exact: true }).click(); await activate(page);
       const editor = page.locator('section[aria-labelledby="workflow-editor-title"]');
       await expect(editor.getByText(scope === 'Global' ? 'Global' : 'Workspace: Workspace A', { exact: true })).toBeVisible();

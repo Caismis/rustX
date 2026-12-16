@@ -24,7 +24,7 @@ export const catalogCss = {
   item: 'relative min-h-[60px] min-w-0 rounded-lg py-2 transition-colors hover:bg-accent/60',
   identity: 'flex items-center gap-3 min-w-0 flex-1 text-foreground text-left',
   open: 'flex items-center gap-3 min-w-0 flex-1 p-0 border-0 bg-transparent text-foreground text-left cursor-pointer disabled:cursor-default after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring',
-  fileTile: 'flex flex-none items-center justify-center size-9 rounded-lg text-foreground border border-input',
+  fileTile: 'flex flex-none items-center justify-center size-9 rounded-lg bg-muted text-muted-foreground border border-border/50',
   dots: 'relative shrink-0',
   invalid: 'text-warning-foreground',
   state: 'mx-auto my-12 max-w-[560px] text-center text-muted-foreground text-sm flex flex-col items-center gap-3',
