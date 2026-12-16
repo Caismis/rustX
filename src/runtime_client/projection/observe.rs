@@ -745,12 +745,10 @@ impl RuntimeClientProjection {
                         && instance.node.as_ref() == Some(&node.node)
                         && instance.visit == Some(node.visit)
                 })
-            {
-                if instance.state
+                && instance.state
                     == (crate::runtime::workflow::read_model::WorkflowState::Waiting { reason })
-                {
-                    instance.interaction = Some(pending.interaction.clone());
-                }
+            {
+                instance.interaction = Some(pending.interaction.clone());
             }
         }
         let previous = self.snapshot.workflows.revision.0;

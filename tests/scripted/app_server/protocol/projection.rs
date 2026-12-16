@@ -544,12 +544,10 @@ async fn a_parked_publication_serves_a_null_summary_then_invalidates_it() {
         let invalidated = loop {
             if let NotificationMethod::SummaryInvalidated {
                 session_id,
-                catalog_changed,
+                catalog_changed: false,
             } = connection.next_notification().await.notification
             {
-                if !catalog_changed {
-                    break session_id;
-                }
+                break session_id;
             }
         };
         assert_eq!(

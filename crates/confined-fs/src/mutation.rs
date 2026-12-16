@@ -642,21 +642,19 @@ impl StagedWrite {
         });
         self.published |= crossed;
         verdict?;
-        if self.original.is_none() {
+        if let Some((original, _)) = &self.original {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = original.metadata().map_err(unknown)?.permissions().mode();
+            self.output
+                .set_permissions(std::fs::Permissions::from_mode(mode & 0o777))
+                .map_err(unknown)?;
+        } else {
             rustix::fs::unlinkat(
                 self.staging_parent().descriptor(),
                 self.name.as_os_str(),
                 rustix::fs::AtFlags::empty(),
             )
             .map_err(|error| unknown(error.into()))?;
-        } else {
-            if let Some((original, _)) = &self.original {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = original.metadata().map_err(unknown)?.permissions().mode();
-                self.output
-                    .set_permissions(std::fs::Permissions::from_mode(mode & 0o777))
-                    .map_err(unknown)?;
-            }
         }
         Ok(PublishedWrite {
             parent: self.parent.child(OsStr::new(".")).map_err(unknown)?,

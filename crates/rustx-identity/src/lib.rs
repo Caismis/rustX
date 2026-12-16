@@ -750,7 +750,7 @@ impl core::fmt::Display for CertifiedExtensionIdentity {
 /// the whole capability set and increments the revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-#[derive(schemars::JsonSchema)]
+#[derive(Default, schemars::JsonSchema)]
 pub struct CapabilityRevision(u64);
 
 impl CapabilityRevision {
@@ -764,12 +764,6 @@ impl CapabilityRevision {
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0
-    }
-}
-
-impl Default for CapabilityRevision {
-    fn default() -> Self {
-        Self(0)
     }
 }
 

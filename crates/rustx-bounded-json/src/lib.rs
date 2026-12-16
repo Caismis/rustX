@@ -80,7 +80,14 @@ pub fn decimal_round_trips(literal: &str, binary: f64) -> bool {
             .is_some_and(|value| Some(value) == decimal_value(&format!("{binary:e}")))
 }
 
-fn decimal_value(literal: &str) -> Option<(bool, String, i64)> {
+#[derive(PartialEq, Eq)]
+struct Decimal {
+    negative: bool,
+    digits: String,
+    exponent: i64,
+}
+
+fn decimal_value(literal: &str) -> Option<Decimal> {
     let (negative, unsigned) = literal
         .strip_prefix('-')
         .map_or((false, literal), |rest| (true, rest));
@@ -93,12 +100,20 @@ fn decimal_value(literal: &str) -> Option<(bool, String, i64)> {
     let leading = digits.trim_start_matches('0');
     let significant = leading.trim_end_matches('0');
     if significant.is_empty() {
-        return Some((false, String::new(), 0));
+        return Some(Decimal {
+            negative: false,
+            digits: String::new(),
+            exponent: 0,
+        });
     }
     let exponent = exponent
         .checked_sub(i64::try_from(fraction.len()).ok()?)?
         .checked_add(i64::try_from(leading.len() - significant.len()).ok()?)?;
-    Some((negative, significant.to_owned(), exponent))
+    Some(Decimal {
+        negative,
+        digits: significant.to_owned(),
+        exponent,
+    })
 }
 
 #[cfg(test)]

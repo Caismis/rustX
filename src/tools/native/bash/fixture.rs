@@ -594,11 +594,7 @@ async fn run_bash_unix(
             || capture_failure.is_some()
             || !matches!(termination.intent, ProcessOutcomeIntent::Completed);
         if !outcome_owned {
-            if background {
-                capture_failure = Some(format!("bash output capture failed: {error}"));
-            } else {
-                capture_failure = Some(format!("bash output capture failed: {error}"));
-            }
+            capture_failure = Some(format!("bash output capture failed: {error}"));
         }
         capture_error = Some(error);
     }
