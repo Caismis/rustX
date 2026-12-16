@@ -1,0 +1,20 @@
+"""Check the resolved default build, including transitive feature unification."""
+
+import subprocess
+import unittest
+from pathlib import Path
+
+
+class ProductionFeatures(unittest.TestCase):
+    def test_default_build_excludes_test_instrumentation(self):
+        tree = subprocess.check_output(
+            ['cargo', 'tree', '--locked', '--workspace', '--edges', 'normal,build',
+             '--prefix', 'none', '--format', '{p}|{f}'],
+            cwd=Path(__file__).resolve().parents[1], text=True,
+        )
+        test_only = {'test-support', 'test-hooks', 'test-fixtures', 'mcp-fixture', 'issue-387-profile'}
+        for row in sorted(set(tree.splitlines())):
+            if row.startswith(('rustx ', 'rustx-')):
+                package, features = row.removesuffix(" (*)").rsplit("|", 1)
+                leaked = test_only.intersection(features.split(','))
+                self.assertFalse(leaked, f'{package}: move {sorted(leaked)} to dev-dependencies')
