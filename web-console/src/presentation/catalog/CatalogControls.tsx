@@ -7,12 +7,11 @@ export type CatalogView = 'cards' | 'list';
 
 export function CatalogSearch({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
   return (
-    <InputGroup className="w-[220px] max-[760px]:w-full max-[760px]:flex-1">
+    <InputGroup className="w-60 max-w-full rounded-full @max-xl:flex-1 @max-xl:min-w-32">
       <InputGroupAddon align="inline-start">
         <SearchIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
       </InputGroupAddon>
       <InputGroupInput
-        size="sm"
         type="search"
         aria-label={label}
         placeholder={label}

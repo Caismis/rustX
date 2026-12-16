@@ -21,8 +21,8 @@ const installed: PluginInventoryEntry = {
   effective_ref: reference, authored: { enabled: true }, shadowed_scopes: [], skill_count: 1, mcp_count: 1, diagnostics: [],
 };
 const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?: Promise<void>, second = false,
-  delays?: { reply?: Promise<void>; refresh?: Promise<void> }) => {
-  let entry: PluginInventoryEntry | undefined = globalEnabled ? installed : {
+  delays?: { reply?: Promise<void>; refresh?: Promise<void> }, initial = installed) => {
+  let entry: PluginInventoryEntry | undefined = globalEnabled ? initial : {
     ...installed, authored: undefined, effective_ref: undefined, owner: undefined,
     relationship: 'unbound', desired_enabled: false,
   };
@@ -88,7 +88,7 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?:
   const authority = new WorkspaceAuthority(host);
   render(<ResourceSurface visible module="plugins" client={subject.client} host={host} authority={authority}
     associations={new WorkspaceAssociations(subject.client, authority)} />);
-  await screen.findByRole('listitem', { name: 'CAD helper' });
+  await screen.findByRole('listitem', { name: initial.metadata?.name ?? initial.binding });
   return { ...subject, workspace };
 };
 
@@ -411,4 +411,14 @@ it('accepts another toggle on the acknowledged revision during a slow catalog re
   ]);
   await act(async () => { release(); });
   expect(button('Disable globally')).toBeTruthy();
+});
+
+it('distinguishes invalid plugin manifests from component errors in the catalog', async () => {
+  await open(true, undefined, undefined, false, undefined, {
+    ...installed, relationship: 'invalid', skill_count: 0, mcp_count: 0,
+    diagnostics: [{ boundary: { kind: 'manifest' }, code: 'invalid', severity: 'error', relative_location: 'plugin.json', message: 'Invalid manifest' }],
+  });
+  const row = within(screen.getByRole('listitem', { name: 'CAD helper' }));
+  expect(row.getByText('Invalid')).toBeTruthy();
+  expect(row.queryByText('Component errors')).toBeNull();
 });

@@ -10,11 +10,11 @@ import type { WorkspaceAuthority } from '../../workspaces/authority';
 import { sameEndpoint } from '../../../shared/workspaces/endpoint';
 import { clientCatalogWorkspace, type WorkspaceAssociations } from '../../workspaces/associations';
 import { useTranslation } from '../../locale/react';
-import { CatalogSearch, CatalogViewSwitch, type CatalogView } from '../../presentation/catalog/CatalogControls';
+import { CatalogViewSwitch, type CatalogView } from '../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../presentation/catalog/catalogCss';
 import { CatalogAlert } from '../../presentation/catalog/CatalogFeedback';
 import { CatalogHeader } from '../../presentation/catalog/CatalogHeader';
-import { PlusIcon, RefreshCwIcon } from 'lucide-react';
+import { PlusIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { CatalogListSkeleton, DetailFormSkeleton } from '../../presentation/primitives/Skeleton';
 import { SettingsBackButton, SettingsPageShell } from '../../presentation/settings/SettingsPageShell';
@@ -423,23 +423,21 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         <div className="py-[8px] px-0"><DetailFormSkeleton label={tx('resources:loading')} /></div>
       </SettingsPageShell>}
     </div> : <div className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : catalogCss.library}>
-      {!skillFocused && <CatalogHeader title={title} titleRef={listTitle}>
+      {!skillFocused && <CatalogHeader title={title} titleRef={listTitle} query={query} onQuery={setQuery}
+        searchLabel={module === 'mcp' ? tx('settings:mcp.search') : undefined}
+        refreshDisabled={!available || busy || transport.connection !== 'connected'} onRefresh={refresh}>
         {module === 'mcp' && <McpActions disabled={!editable || !(scope === 'user' ? source?.user_mcp : source?.workspace_mcp)?.authored} onFocus={focusMcp} />}
-        {module === 'subagents' && <Button variant="default" size="sm" disabled={!editable} onClick={() => setNewAgent({})}><PlusIcon className="size-3.5" aria-hidden="true" /><span>{tx('resources:subagents.new')}</span></Button>}
+        {module === 'subagents' && <Button variant="default" disabled={!editable} onClick={() => setNewAgent({})}><PlusIcon className="size-3.5" aria-hidden="true" /><span>{tx('resources:subagents.new')}</span></Button>}
       </CatalogHeader>}
       <div className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : undefined}>
-        {!skillFocused && <div className={clsx(catalogCss.controls, 'max-[760px]:min-h-0 max-[760px]:py-1')}>
+        {!skillFocused && <div className={catalogCss.controls}>
           <ResourceScopeControls tab={tab} setTab={value => { resetScope(); setTab(value); }} workspaces={workspaces}
             workspace={workspace} pick={id => { resetScope(); setWorkspace(id); }} />
-          <div className={clsx(catalogCss.controlsRight, 'max-[760px]:basis-full max-[760px]:justify-end')}>
-            <CatalogSearch label={tx(module === 'mcp' ? 'settings:mcp.search' : 'resources:search')} value={query} onChange={setQuery} />
+          <div className={catalogCss.controlsRight}>
             <CatalogViewSwitch view={view} onChange={setView} />
-            <Button type="button" variant="outline" size="icon-sm" aria-label={tx('resources:refresh')} title={tx('resources:refresh')}
-              disabled={!available || busy || transport.connection !== 'connected'} onClick={refresh}><RefreshCwIcon className="size-3.5" aria-hidden="true" /></Button>
           </div>
         </div>}
         <div role="tabpanel" aria-label={tx(`resources:scope.${tab}`)} className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : undefined}>
-          {!skillFocused && !showingWorkspace && <p className={catalogCss.context}>{scopeLabel}</p>}
           {awaitingAssociation ? <CatalogListSkeleton label={tx('resources:loading')} />
           : sessionCandidate && module === 'skills' ? <SettingsActorContext value={actor}>
             <SourceContext value={authoringConfirmed ? source : undefined}>

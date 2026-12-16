@@ -783,12 +783,14 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   const mcp=page.getByRole('region',{name:'MCP servers',exact:true});
   await mcp.getByRole('tab',{name:'Global',exact:true}).click();
   const server=mcp.getByRole('listitem',{name:'global-server',exact:true});
+  await server.getByRole('button', { name: 'Root Agent tool availability global-server' }).click();
   const exposure = 'Root Agent exposure for global-server';
   await expect(server.getByRole('combobox', { name: exposure })).toHaveText('Disabled');
   await selectCossOption(server.getByRole('combobox', { name: exposure, exact: true }), 'code_mode');
   await expect.poll(() => readFileSync(f.settings, 'utf8')).toContain('[agent.tools.sources.global-server]');
   await workspace(page,mcp);
   const inheritedServer=mcp.getByRole('listitem',{name:'global-server',exact:true});
+  await inheritedServer.getByRole('button', { name: 'Root Agent tool availability global-server' }).click();
   await expect(inheritedServer.getByText('Follows Global policy', { exact: false })).toBeVisible();
   await expect(inheritedServer.getByRole('combobox', { name: exposure })).toHaveText('Code Mode');
   await selectCossOption(inheritedServer.getByRole('combobox', { name: exposure, exact: true }), 'disabled');
@@ -926,6 +928,7 @@ test('Workspace cards edit Global resources and transfer definitions in both dir
     const globalMcp = mcp.getByRole('group', { name: 'Available from Global', exact: true });
     const sharedMcp = globalMcp.getByRole('listitem', { name: 'shared-mcp', exact: true });
     await transfer(sharedMcp, 'Copy to Workspace', 'shared-mcp-copy', 'Copy');
+    await mcp.getByRole('button', { name: 'Root Agent tool availability shared-mcp-copy' }).click();
     await expect(mcp.getByRole('listitem', { name: 'shared-mcp-copy', exact: true }).getByRole('combobox', { name: 'Root Agent exposure for shared-mcp-copy' })).toHaveText('Disabled');
     await transfer(mcp.getByRole('listitem', { name: 'local-mcp', exact: true }), 'Move to Global', 'local-mcp', 'Move');
     await expect(globalMcp.getByRole('listitem', { name: 'local-mcp', exact: true })).toBeVisible();

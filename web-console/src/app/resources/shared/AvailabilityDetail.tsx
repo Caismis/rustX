@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
 import type { SourcePolicyDocument, SourceSettings, SourceScope, WorkflowToolChoice } from '../../../../../protocol/app-server/v97';
+import { CatalogPanel } from '../../../presentation/catalog/CatalogItem';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../../../locale/react';
 import { toolSourceId } from '../../settings/capability';
@@ -38,25 +39,29 @@ function RootSourcePolicy({ source, scope, revision, id, definitionOwner, tools,
   const inheritance = scope === 'workspace' && !unit.authoredPresent;
   const agent = tx('resources:source-policy.root');
   const scopeLabel = (owner: SourceScope) => tx(owner === 'user' ? 'resources:scope.global' : 'resources:scope.workspace');
-  return <section className="grid gap-2 min-w-0" aria-label={tx('resources:mcp.availability')} aria-busy={unit.busy || unit.awaitingObservation}>
-    <p className="m-0 text-xs text-muted-foreground">
-      {scopeLabel(definitionOwner)} · {inheritance ? tx('resources:source-policy.inherits') : authored
-        ? tx('resources:source-policy.authored', { p0: scopeLabel(scope) }) : tx('resources:source-policy.unset')}
-    </p>
-    <UnitReset.Provider value={unit.resets}>
-      <SourcePolicyFields name={id} agent={agent} value={unit.draft ? unit.displayed : authored ?? effective}
-        change={unit.apply} disabled={blocked} tools={tools} catalog={catalog} />
-    </UnitReset.Provider>
-    {application.state !== 'unavailable' && <p role="status" className="m-0 text-xs text-muted-foreground">
-      {tx('settings:copy.capabilities')} · {observedResultLabel(tx, application)}
-      {('diagnostic' in application) && ` · ${application.diagnostic}`}
-    </p>}
-    {unit.authoredPresent && <div>
-      <Button type="button" variant="outline" size="sm" disabled={blocked} onClick={() => unit.submit(true)}>
-        {tx(scope === 'workspace' ? 'resources:source-policy.inherit' : 'resources:source-policy.remove')}
-      </Button>
-    </div>}
+  return <>
+    <CatalogPanel>
+      <section className="grid gap-2 min-w-0" aria-label={tx('resources:mcp.availability')} aria-busy={unit.busy || unit.awaitingObservation}>
+        <p className="m-0 text-xs text-muted-foreground">
+          {scopeLabel(definitionOwner)} · {inheritance ? tx('resources:source-policy.inherits') : authored
+            ? tx('resources:source-policy.authored', { p0: scopeLabel(scope) }) : tx('resources:source-policy.unset')}
+        </p>
+        <UnitReset.Provider value={unit.resets}>
+          <SourcePolicyFields name={id} agent={agent} value={unit.draft ? unit.displayed : authored ?? effective}
+            change={unit.apply} disabled={blocked} tools={tools} catalog={catalog} />
+        </UnitReset.Provider>
+        {application.state !== 'unavailable' && <p role="status" className="m-0 text-xs text-muted-foreground">
+          {tx('settings:copy.capabilities')} · {observedResultLabel(tx, application)}
+          {('diagnostic' in application) && ` · ${application.diagnostic}`}
+        </p>}
+        {unit.authoredPresent && <div>
+          <Button type="button" variant="outline" size="sm" disabled={blocked} onClick={() => unit.submit(true)}>
+            {tx(scope === 'workspace' ? 'resources:source-policy.inherit' : 'resources:source-policy.remove')}
+          </Button>
+        </div>}
+      </section>
+    </CatalogPanel>
     <FailedIntentRecovery unit={unit} />
     <UnitOutcomeNotice title={id} outcome={unit.outcome} />
-  </section>;
+  </>;
 }

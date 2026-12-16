@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import clsx from 'clsx';
-import { PlusIcon, RefreshCwIcon } from 'lucide-react';
+import { PlusIcon } from 'lucide-react';
 import type { PluginDiagnostic, PluginDirectoryOperation, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v97';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
-import { CatalogSearch, CatalogViewSwitch, type CatalogView } from '../../../presentation/catalog/CatalogControls';
+import { CatalogViewSwitch, type CatalogView } from '../../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
 import { CatalogAlert } from '../../../presentation/catalog/CatalogFeedback';
 import { CatalogHeader } from '../../../presentation/catalog/CatalogHeader';
@@ -18,7 +17,7 @@ import { bindToolCatalog } from '../../tool-catalog';
 import type { CatalogScope } from '../../../client/tool-catalog';
 import { sameEndpoint } from '../../../../shared/workspaces/endpoint';
 import type { PluginSourceMutation, ProductHostWorkspaces, WorkspacePluginOperation } from '../../../../shared/workspaces/host';
-import { ResourceCard, ResourceGroup } from '../shared/ResourceCards';
+import { CatalogItem, CatalogGroup } from '../../../presentation/catalog/CatalogItem';
 import { ResourceScopeControls } from '../shared/ResourceScopeControls';
 import type { PluginFocus } from '../types';
 import { PluginDetail, PluginDiagnostics, PluginFacts } from './PluginDetail';
@@ -258,21 +257,18 @@ function PluginInventory({ activations, client, visible, read, hostCall, directT
         }) : Promise.resolve(false)}
         back={back} global={openGlobal} toolCatalog={visible ? toolCatalog : undefined}>{messages}</PluginDetail>
     </div> : <div className={catalogCss.library}>
-      <CatalogHeader title={title} titleRef={heading}>
-        <Button variant="default" size="sm" disabled={!editable || !page?.directory_revision} onClick={() => setImporting(true)}>
+      <CatalogHeader title={title} titleRef={heading} query={query} onQuery={setQuery}
+        refreshLabel={tx('resources:plugins.reload-list')} refreshDisabled={!read || !catalog.connected || catalog.busy || !!activation?.saving}
+        onRefresh={() => { setNotice(undefined); catalog.refresh(); }}>
+        <Button variant="default" disabled={!editable || !page?.directory_revision} onClick={() => setImporting(true)}>
           <PlusIcon className="size-3.5" aria-hidden="true" />
           <span>{tx('resources:plugins.import')}</span>
         </Button>
       </CatalogHeader>
       <div className={catalogCss.controls}>
         {scopeControls}
-        <div className={clsx(catalogCss.controlsRight, 'max-[760px]:basis-full max-[760px]:justify-end')}>
-          <CatalogSearch label={tx('resources:search')} value={query} onChange={setQuery} />
+        <div className={catalogCss.controlsRight}>
           <CatalogViewSwitch view={view} onChange={setView} />
-          <Button type="button" variant="outline" size="icon-sm" aria-label={tx('resources:plugins.reload-list')}
-            disabled={!read || !catalog.connected || catalog.busy || activation?.saving} onClick={() => { setNotice(undefined); catalog.refresh(); }}>
-            <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-          </Button>
         </div>
       </div>
       <div role="tabpanel" aria-label={tx(`resources:scope.${scope}`)}>
@@ -281,12 +277,12 @@ function PluginInventory({ activations, client, visible, read, hostCall, directT
         {binding && page && !catalog.loading && !entry && <p role="status" className={catalogCss.banner}>{tx('resources:plugins.reference-unavailable', { p0: binding })}</p>}
         {(awaiting || catalog.loading) && !page ? <CatalogListSkeleton label={tx('resources:loading')} /> : page && <>
           <PluginDiagnostics diagnostics={page.diagnostics} />
-          <ResourceGroup label={scopeLabel} count={matches.length} view={view} empty={tx(needle ? 'settings:catalog.no-results' : 'resources:plugins.empty')}>
-            {matches.map(row => <ResourceCard key={row.binding} name={row.metadata?.name ?? row.binding}
+          <CatalogGroup label={scopeLabel} count={matches.length} view={view} empty={tx(needle ? 'settings:catalog.no-results' : 'resources:plugins.empty')}>
+            {matches.map(row => <CatalogItem key={row.binding} name={row.metadata?.name ?? row.binding}
               subtitle={row.metadata?.version ?? tx('resources:plugins.unversioned')} icon={<IconPluginPinwheelOutline16 />}
-              description={row.metadata?.description ?? ''} onOpen={() => { setNotice(undefined); setFocus({ scope: targetScope, binding: row.binding }); }}
-              actions={<div className="grid gap-1 text-xs text-muted-foreground"><PluginFacts entry={row} scope={targetScope} />{pending?.has(row.binding) && <span role="status">{tx('settings:catalog.saving')}</span>}<span>{tx('resources:plugins.counts', { p0: row.skill_count, p1: row.mcp_count })}</span></div>} />)}
-          </ResourceGroup>
+              description={row.metadata?.description || tx('resources:plugins.counts', { p0: row.skill_count, p1: row.mcp_count })} onOpen={() => { setNotice(undefined); setFocus({ scope: targetScope, binding: row.binding }); }}
+              controls={<PluginFacts entry={row} scope={targetScope} compact saving={pending?.has(row.binding)} />} />)}
+          </CatalogGroup>
         </>}
       </div>
       {importing && <PluginDirectoryForm scope={scopeLabel} clientSource={clientSource} busy={catalog.busy} editable={editable && !!page?.directory_revision}

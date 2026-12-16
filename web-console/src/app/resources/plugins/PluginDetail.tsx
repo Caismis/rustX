@@ -24,17 +24,22 @@ const actionRow = 'flex flex-wrap items-center gap-2';
 const bordered = 'min-w-0 wrap-anywhere rounded-xl border border-border bg-card p-3.5';
 export const pluginBadge = 'rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground wrap-anywhere';
 
-export function PluginFacts({ entry, scope }: { entry: PluginInventoryEntry; scope: 'user' | 'workspace' | 'session' }) {
+export function PluginFacts({ entry, scope, compact, saving }: { entry: PluginInventoryEntry; scope: 'user' | 'workspace' | 'session'; compact?: boolean; saving?: boolean }) {
   const tx = useTranslation();
   const origin = (entry.effective_ref ?? entry.installation)?.source.scope ?? entry.owner;
-  return <div className={actionRow}>
-    <Badge variant={entry.desired_enabled ? 'success' : 'secondary'} size="sm">{tx(entry.desired_enabled ? 'resources:plugins.enabled' : 'resources:plugins.disabled')}</Badge>
-    {origin && <Badge variant="outline" size="sm">{tx(`resources:plugins.origin-${origin}`)}</Badge>}
-    {entry.relationship === 'disabled' && entry.owner === scope
-      ? <Badge variant="secondary" size="sm">{tx('resources:plugins.explicit-disable')}</Badge>
-      : entry.relationship !== 'disabled' && <Badge variant={entry.relationship === 'invalid' ? 'error' : 'outline'} size="sm">{tx(`resources:plugins.relationship-${entry.relationship}`)}</Badge>}
-    {entry.diagnostics.some(item => item.severity === 'error') && entry.relationship !== 'invalid'
-      && <Badge variant="error" size="sm">{tx('resources:plugins.component-errors')}</Badge>}
+  const invalid = entry.relationship === 'invalid';
+  const relationship = entry.relationship === 'disabled'
+    ? entry.owner === scope && tx('resources:plugins.explicit-disable')
+    : (!compact || entry.relationship !== 'owned') && tx(`resources:plugins.relationship-${entry.relationship}`);
+  const errors = !invalid && entry.diagnostics.some(item => item.severity === 'error');
+  return <div className={compact ? 'flex min-w-0 flex-col items-end gap-1 text-xs text-muted-foreground' : actionRow}>
+    {saving ? <span role="status">{tx('settings:catalog.saving')}</span>
+      : <Badge variant={entry.desired_enabled ? 'success' : 'secondary'} size={compact ? 'default' : 'sm'}>{tx(entry.desired_enabled ? 'resources:plugins.enabled' : 'resources:plugins.disabled')}</Badge>}
+    {!compact && origin && <Badge variant="outline" size="sm">{tx(`resources:plugins.origin-${origin}`)}</Badge>}
+    {relationship && (compact ? <span className={invalid ? 'text-destructive-foreground' : undefined}>{relationship}</span>
+      : <Badge variant={invalid ? 'error' : entry.relationship === 'disabled' ? 'secondary' : 'outline'} size="sm">{relationship}</Badge>)}
+    {errors && (compact ? <span className="text-destructive-foreground">{tx('resources:plugins.component-errors')}</span>
+      : <Badge variant="error" size="sm">{tx('resources:plugins.component-errors')}</Badge>)}
   </div>;
 }
 
@@ -98,6 +103,7 @@ export function PluginDetail({ saving, canActivate, activate, entry, page, detai
         <p className="m-0 text-xs font-mono text-muted-foreground">{entry.binding}{' · '}{entry.metadata?.version ?? tx('resources:plugins.unversioned')}</p>
         {entry.metadata?.description && <p className="m-0 text-sm text-foreground">{entry.metadata.description}</p>}
         <PluginFacts entry={entry} scope={scope} />
+        <span className="text-xs text-muted-foreground">{tx('resources:plugins.counts', { p0: entry.skill_count, p1: entry.mcp_count })}</span>
       </div>
       <div className={actionRow}>
         <Button variant="default" size="sm" disabled={!canToggle} onClick={() => activate({ unit: 'plugin_package', binding: entry.binding,

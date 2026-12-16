@@ -24,10 +24,11 @@ it('drops a previous Session catalog reply and issues only read requests when op
   await act(async () => pending.get('first')!(result('obsolete')));
   expect(screen.queryByText('obsolete')).toBeNull();
   await act(async () => pending.get('second')!(result('second-rule')));
-  expect(screen.getByText('second-rule')).toBeTruthy();
-  const source = screen.getByLabelText('/client/two/.rustx/hooks/second-rule.hook.toml');
-  expect(source.textContent).toBe('second-rule.hook.toml');
-  expect(source.getAttribute('title')).toBe('/client/two/.rustx/hooks/second-rule.hook.toml');
+  const rule = screen.getByRole('button', { name: 'second-rule' });
+  expect(rule.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(rule);
+  expect(rule.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByText(/\/client\/two\/.*second-rule.hook.toml/)).toBeTruthy();
   expect(screen.getByText('Disabled · User grant required')).toBeTruthy();
   expect(subject.request.mock.calls.every(([request]) => request.method === 'hooks/list')).toBe(true);
 });

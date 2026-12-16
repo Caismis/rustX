@@ -2021,11 +2021,12 @@
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
       "destination": "web-console/src/app/resources/shared/AvailabilityDetail.tsx",
-      "treatment": "Extracted existing rustX native resource controls into independent resource modules; preserves the existing adapted disclosure and form presentation. Native source actors own revisions, inheritance and writes. Upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
+      "treatment": "Extracted existing rustX native resource controls into independent resource modules; preserves the existing adapted disclosure and form presentation. Native source actors own revisions, inheritance and writes. Upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged. Keep MCP policy outcomes and retry controls visible outside the collapsible catalog fields.",
       "upstream_sha256": "0437a264aa8a9806fabc5f3691420a01d379782a20417fb5a3abe9defba0a174",
       "retained_dependencies": [
         "../../../../../protocol/app-server/v97",
         "../../../locale/react",
+        "../../../presentation/catalog/CatalogItem",
         "../../settings/capability",
         "../../settings/forms/ConfigUnavailable",
         "../../settings/forms/bridge",
@@ -2074,7 +2075,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "8c444d843164d789812ab9d6c7a78ad3e9caea9d6c5e8e09c651a1790a7b4ff4"
+      "local_sha256": "c761c2c759c51daf5683e8f4a93981d30db1b12e939876f6182e7db2f0ac7caa"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",

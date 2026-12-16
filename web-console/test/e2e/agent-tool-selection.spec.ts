@@ -71,6 +71,7 @@ get_diff = "direct"
     await button(surface, 'Subagents').click();
     const mcp = await openResourceModule(page, 'mcp', 'Workspace A');
     const availability = mcp.getByRole('listitem', { name: 'github', exact: true });
+    await button(availability, 'Root Agent tool availability github').click();
     await button(availability, 'Use Global policy').click();
     await expect(combo(availability, 'Root Agent exposure for github')).toHaveText('Disabled');
     await openResourceModule(page, 'subagents', 'Workspace A');

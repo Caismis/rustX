@@ -1,17 +1,15 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AlertCircleIcon, RefreshCwIcon, WebhookIcon } from 'lucide-react';
+import { AlertCircleIcon, WebhookIcon } from 'lucide-react';
 import type { CatalogRule } from '../../../../protocol/app-server/v97';
 import type { AppServerClient } from '../../client/app-server';
 import { RpcFailure } from '../../client/errors';
 import { useTranslation } from '../../locale/react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
-import { Frame, FramePanel } from '@/components/ui/frame';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { CatalogSearch } from '../../presentation/catalog/CatalogControls';
+import { CatalogGroup, CatalogItem, CatalogPanel } from '../../presentation/catalog/CatalogItem';
+import { CatalogViewSwitch, type CatalogView } from '../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../presentation/catalog/catalogCss';
 import { CatalogHeader } from '../../presentation/catalog/CatalogHeader';
 import { CatalogListSkeleton } from '../../presentation/primitives/Skeleton';
@@ -27,6 +25,7 @@ export function HooksPage({ client, session }: Props) {
   const tx = useTranslation();
   const transport = useSyncExternalStore(client.subscribe, client.getSnapshot);
   const [scope, setScope] = useState<'user' | 'workspace'>(session ? 'workspace' : 'user');
+  const [view, setView] = useState<CatalogView>('cards');
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [refresh, setRefresh] = useState(0);
@@ -73,27 +72,18 @@ export function HooksPage({ client, session }: Props) {
       data-resource-module="hooks"
     >
       <div className={catalogCss.library}>
-        <CatalogHeader title={tx('resources:hooks.title')}>
-          <Button variant="outline" size="sm" disabled={!available} onClick={() => setRefresh(value => value + 1)}>
-            <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-            <span>{tx('resources:hooks.refresh')}</span>
-          </Button>
-        </CatalogHeader>
+        <CatalogHeader title={tx('resources:hooks.title')} query={query} onQuery={setQuery}
+          refreshLabel={tx('resources:hooks.refresh')} refreshDisabled={!available} onRefresh={() => setRefresh(value => value + 1)} />
 
         <div className={catalogCss.controls}>
           <div className={catalogCss.controlsLeft}>
-            <SegmentedControl size="sm" role="group" aria-label={tx('resources:scope.label')}>
+            <div className={catalogCss.tabs} role="group" aria-label={tx('resources:scope.label')}>
               {(['user', 'workspace'] as const).map(value => (
-                <SegmentedControlItem
-                  key={value}
-                  type="button"
-                  aria-pressed={scope === value}
-                  onClick={() => setScope(value)}
-                >
+                <button key={value} className={catalogCss.tab} type="button" aria-pressed={scope === value} onClick={() => setScope(value)}>
                   {tx(value === 'user' ? 'resources:hooks.user' : 'resources:scope.workspace')}
-                </SegmentedControlItem>
+                </button>
               ))}
-            </SegmentedControl>
+            </div>
             {scope === 'workspace' && directory && (
               <Badge variant="outline" size="sm" title={directory} className="max-w-[260px] truncate font-mono">
                 {directory}
@@ -113,7 +103,7 @@ export function HooksPage({ client, session }: Props) {
                 </SegmentedControlItem>
               ))}
             </SegmentedControl>
-            <CatalogSearch label={tx('resources:search')} value={query} onChange={setQuery} />
+            <CatalogViewSwitch view={view} onChange={setView} />
           </div>
         </div>
 
@@ -143,54 +133,21 @@ export function HooksPage({ client, session }: Props) {
             <EmptyDescription>{query.trim() || tx('resources:hooks.filter-status')}</EmptyDescription>
           </Empty>
         ) : (
-          <Frame>
-            <FramePanel className="p-0 overflow-hidden">
-              <Table className="coss-responsive-table">
-                  <TableHeader>
-                    <TableRow>
-                      {(['id', 'phase', 'handler', 'tool', 'source', 'status'] as const).map(column => (
-                        <TableHead scope="col" key={column}>{tx(`resources:hooks.${column}`)}</TableHead>
-                      ))}
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {filteredRules.map(rule => (
-                      <TableRow key={rule.id}>
-                        <th scope="row" data-label={tx('resources:hooks.id')} className="px-3 py-2.5 text-left align-middle font-mono text-xs font-medium text-foreground wrap-anywhere">
-                          {rule.id}
-                        </th>
-                        <TableCell data-label={tx('resources:hooks.phase')}>
-                          <Badge variant="outline" size="sm">{rule.phase}</Badge>
-                        </TableCell>
-                        <TableCell data-label={tx('resources:hooks.handler')} className="font-mono text-xs text-muted-foreground">
-                          {rule.handler}
-                        </TableCell>
-                        <TableCell data-label={tx('resources:hooks.tool')} className="font-mono text-xs text-muted-foreground">
-                          {rule.tool_id ?? '—'}
-                        </TableCell>
-                        <TableCell data-label={tx('resources:hooks.source')}>
-                          <span className="block text-xs font-medium text-foreground">
-                            {tx(rule.source === 'user' ? 'resources:hooks.user' : 'resources:scope.workspace')}
-                          </span>
-                          <span
-                            className="block max-w-56 truncate font-mono text-[11px] text-muted-foreground"
-                            title={rule.source_file}
-                            aria-label={rule.source_file}
-                          >
-                            {rule.source_file.split(/[\\/]/).pop()}
-                          </span>
-                        </TableCell>
-                        <TableCell data-label={tx('resources:hooks.status')}>
-                          <Badge variant={rule.status === 'active' ? 'success' : 'warning'} size="sm">
-                            {tx(`resources:hooks.${rule.status}`)}
-                          </Badge>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-            </FramePanel>
-          </Frame>
+          <CatalogGroup label={tx(scope === 'user' ? 'resources:hooks.user' : 'resources:scope.workspace')} count={filteredRules.length} view={view} empty={null}>
+            {filteredRules.map(rule => <CatalogItem key={rule.id} name={rule.id} icon={<WebhookIcon className="size-5" aria-hidden="true" />}
+              description={[rule.phase, rule.handler, rule.tool_id].filter(Boolean).join(' · ')}
+              controls={<span className={rule.status === 'active' ? 'text-success-foreground text-xs' : 'text-warning-foreground text-xs'}>
+                {tx(`resources:hooks.${rule.status}`)}
+              </span>}
+              disclosure={{ label: rule.id, content: <CatalogPanel><dl className="m-0 grid gap-2 text-xs">
+                {(['id', 'phase', 'handler', 'tool', 'source'] as const).map(field => <div key={field}>
+                  <dt className="text-muted-foreground">{tx(`resources:hooks.${field}`)}</dt>
+                  <dd className="m-0 font-mono">{field === 'source' ? <>
+                    {tx(rule.source === 'user' ? 'resources:hooks.user' : 'resources:scope.workspace')} · {rule.source_file}
+                  </> : field === 'tool' ? rule.tool_id ?? '—' : rule[field]}</dd>
+                </div>)}
+              </dl></CatalogPanel> }} />)}
+          </CatalogGroup>
         )}
       </div>
     </section>

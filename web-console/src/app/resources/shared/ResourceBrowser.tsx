@@ -14,7 +14,7 @@ import { useSettingsActor } from '../../settings/machines/react';
 import { PageTransactionProvider } from '../../settings/forms/bridge';
 import { extensionEntries } from './inventory';
 import { ResourceAvailability, SkillSelectionPolicy } from './ResourceAvailability';
-import { ResourceCard, ResourceGroup } from './ResourceCards';
+import { CatalogItem, CatalogGroup } from '../../../presentation/catalog/CatalogItem';
 import type { CatalogView } from '../../../presentation/catalog/CatalogControls';
 import { transferActions } from './ResourceTransfer';
 import { PluginProvenanceLink } from '../plugins/PluginProvenanceLink';
@@ -106,11 +106,11 @@ export function ResourceBrowser({ active, client, source: observedSource, target
       ...(operationRevision ? [{ id: 'delete', label: tx('resources:skills.delete'), icon: <IconTrashOutline16 />, danger: true,
         disabled: row.owner === 'user' && scope === 'workspace' ? global?.pending : effective?.pending }] : []),
     ];
-    return <ResourceCard key={key} name={name} subtitle={name === row.name ? undefined : row.name}
+    return <CatalogItem key={key} name={name} subtitle={name === row.name ? undefined : row.name}
       icon={<SkillIcon icon={display?.icon} />}
       description={display?.authored.short_description ?? skill?.catalog.description ?? ''}
       diagnostic={row.diagnostics[0]} onOpen={() => setFocus({ name: row.name, owner: row.owner })}
-      menu={skill && !!items.length && <CardMenu label={tx('resources:card.actions', { p0: name })} items={items}
+      controls={<>{skill && !!items.length && <CardMenu label={tx('resources:card.actions', { p0: name })} items={items}
         onSelect={id => {
           if (id === 'edit') {
             setFocus({ name: row.name, owner: row.owner });
@@ -122,10 +122,10 @@ export function ResourceBrowser({ active, client, source: observedSource, target
             onTransfer(row.owner, row.name, operationRevision, id === 'copy-scope' ? 'copy' : 'move', taken);
           }
         }} />}
-      actions={plugin && <PluginProvenanceLink provenance={plugin} open={openPlugin} />}
-      availability={!plugin && source && revision !== undefined && selectable.has(key) && skill?.disable_model_invocation === false
+      {plugin && <PluginProvenanceLink provenance={plugin} open={openPlugin} />}
+      {!plugin && source && revision !== undefined && selectable.has(key) && skill?.disable_model_invocation === false
         && <ResourceAvailability family="skill" name={row.name} valid={row.valid} source={source} scope={scope} revision={revision}
-          skillNames={skillNames} skillEnabledByDefault={skill.enabled_by_default} />} />;
+          skillNames={skillNames} skillEnabledByDefault={skill.enabled_by_default} />}</>} />;
   };
 
   const deleteDialog = canEditCatalog && deleting && <SkillDeleteDialog name={deleting.title}
@@ -168,13 +168,13 @@ export function ResourceBrowser({ active, client, source: observedSource, target
       <CatalogListSkeleton label={tx('resources:loading')} />
     ) : (
       <>
-        <ResourceGroup label={tx('resources:scope.owned')} count={owned.length} view={view}
+        <CatalogGroup label={tx('resources:scope.owned')} count={owned.length} view={view}
           empty={<p role="status">{tx(needle ? 'resources:no-results' : 'resources:empty')}</p>}>
           {owned.map(renderCard)}
-        </ResourceGroup>
-        {!!inherited.length && <ResourceGroup label={tx('resources:scope.inherited')} count={inherited.length} view={view} empty={null}>
+        </CatalogGroup>
+        {!!inherited.length && <CatalogGroup label={tx('resources:scope.inherited')} count={inherited.length} view={view} empty={null}>
           {inherited.map(renderCard)}
-        </ResourceGroup>}
+        </CatalogGroup>}
       </>
     )}
     {deleteDialog}

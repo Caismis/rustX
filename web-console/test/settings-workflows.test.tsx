@@ -1031,7 +1031,7 @@ it('CSS module keys orphaned by the refactor stay deleted', () => {
     'src/presentation/settings/settingsContentCss.ts': ['context', 'contextTitle', 'lifecycle'],
     'src/presentation/settings/settingsWorkflowCss.ts': ['list', 'row', 'rowTop', 'rowName', 'rowFacts', 'empty', 'selectTrigger', 'popover', 'option', 'menuItem', 'detail', 'detailHead', 'breadcrumb', 'toolbar', 'switchTrack'],
     'src/presentation/settings/settingsPageShellCss.ts': [],
-    'src/presentation/catalog/catalogCss.ts': ['subtle', 'compact'],
+    'src/presentation/catalog/catalogCss.ts': [],
   };
   for (const [file, legacy] of Object.entries(legacyDeadKeys)) {
     const moduleName = file.match(/(\w+)\.ts$/)![1];

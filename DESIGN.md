@@ -72,8 +72,25 @@ Run `pnpm lint` in `web-console` for token, typography and disclosure ownership.
 - Pair `input`, `textarea`, `number-field`, and `select` with labels and field errors. Use a searchable list for long searches, `switch` for independent toggles, and `checkbox` or `radio-group` for form choices. Use `tabs` for peer views, `menu` for actions, and `collapsible` for optional detail.
 - Use the shared modal for blocking decisions, `drawer` for temporary side panels, `popover` for anchored content, and `tooltip` for supplementary hints. Keep critical content reachable on touch and by keyboard.
 - Use `badge` for short states, `alert` for persistent problems, and `toast` for transient feedback. Use `skeleton` or `spinner` with an accessible loading name while pending. Use `empty` with the next useful action after a successful empty read. Distinguish unavailable, failed, and unconfigured results.
-- Use `presentation/catalog` for the title, actions, scope, filters, result feedback, and details. Use a framed card for recognizable resources with individual actions. Use rows or `table` for comparing repeated fields. Align detail titles and actions at the top. Keep forms to a readable column, usually 40rem, inside flexible detail panels. Allow wider technical tables and canvases.
+- Use `presentation/catalog` for the title, actions, scope, filters, result feedback, and details. Use the resource catalog layout below for individually actionable resources. Use rows or `table` for comparing repeated fields. Align detail titles and actions at the top. Keep forms to a readable column, usually 40rem, inside flexible detail panels. Allow wider technical tables and canvases.
 - Keep the primary rail and the committed destination visible. Below 1024px let workspace navigation overlay the conversation. At narrow widths wrap action groups, stack fields, and switch between panels where simultaneous views would obscure actions. Keep scrolling local to code, tables, timelines, and canvases. Keep Save, status, and recovery within reach.
+
+### Resource catalogs
+
+Subagents, Workflows, MCP servers, Plugins and Hooks share the same landing page design. Skills use the same components. Keep scope, authority, drafts and mutations with the existing feature owners. Use real scope or installation groups and preserve their ordering.
+
+| Element | Contract at the default text size |
+| --- | --- |
+| Page | Center a 768px content column. Use 32px side gutters and 36px top padding on desktop, 16px and 24px on phones. |
+| Header | Use `CatalogHeader` with one 24/32px semibold title, a 240px search field, Refresh and the available primary action. Allow the controls to wrap. |
+| Scope and filters | Place scope choices and the optional workspace selector on the left. Align filters and the grid/list switch on the right. Leave 32px before results. |
+| Groups | Use a 16/24px semibold heading with a secondary count. Leave 16px before entries and 32px between groups. |
+| Grid | Use two equal columns with a 40px gap when at least 720px is available. Use one column below that width. List view stays single-column with quiet dividers. |
+| Entry | Use `CatalogItem` without a persistent outer frame. Center a 36px icon tile, leave 12px before the text, then align independent controls at the trailing edge. A typical two-line row is 60px high with 8px between rows. |
+| Text | Use a 14/20px semibold name and a 13/20px secondary summary separated by 4px. Truncate summaries first. Keep diagnostics and recovery actions readable as the row grows. |
+| Details | Open the existing editor or detail from the identity. Keep switches and menus independently focusable. Expand hook facts and MCP quick availability in place. Show workflow paths and timestamps in list view. Keep full technical values reachable on narrow screens. |
+
+Check `test/e2e/scheduler.spec.ts` for grid geometry, narrow details, filtering and keyboard operation. Check `resources.spec.ts`, `plugins.spec.ts` and `mcp-editor.spec.ts` for scope changes, editing, transfer and activation.
 
 ## Interaction and language
 

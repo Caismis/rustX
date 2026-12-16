@@ -1,3 +1,4 @@
+import { catalogCss } from '../catalog/catalogCss'
 import clsx from 'clsx'
 import { Skeleton as CossSkeleton } from '@/components/ui/skeleton'
 
@@ -104,17 +105,13 @@ export function CatalogListSkeleton({
   label?: string
 }) {
   return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(320px,1fr))] max-[720px]:grid-cols-1 gap-[12px] w-full" role="status" aria-busy="true" aria-label={label}>
+    <div className={catalogCss.cards} role="status" aria-busy="true" aria-label={label}>
       {Array.from({ length: rows }, (_, index) => (
-        <div key={index} className="flex gap-[12px] items-start px-[16px] py-[14px] bg-[var(--settings-card-bg,var(--card))] [border:1px_solid_var(--input)] rounded-[var(--radius-xl,16px)]">
-          <CossSkeleton className="shrink-0 w-[40px] h-[40px] rounded-[var(--radius-lg,12px)]" aria-hidden="true" />
-          <div className="flex flex-auto flex-col gap-[8px] min-w-0">
-            <div className="flex items-center justify-between gap-[12px]">
-              <SkeletonBar width="46%" height={15} />
-              <SkeletonBar width={44} height={22} shape="pill" />
-            </div>
+        <div key={index} className="flex gap-3 items-center min-h-[60px]">
+          <CossSkeleton className="shrink-0 size-9 rounded-lg" aria-hidden="true" />
+          <div className="flex flex-auto flex-col gap-2 min-w-0">
+            <SkeletonBar width="46%" height={15} />
             <SkeletonBar width="88%" height={12} />
-            <SkeletonBar width="60%" height={12} />
           </div>
         </div>
       ))}

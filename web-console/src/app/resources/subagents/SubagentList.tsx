@@ -7,7 +7,7 @@ import type { CatalogView } from '../../../presentation/catalog/CatalogControls'
 import { transferActions } from '../shared/ResourceTransfer';
 import { IconEditOutline16 } from '../../../presentation/primitives/icons';
 import { ResourceAvailability } from '../shared/ResourceAvailability';
-import { ResourceCard, ResourceGroup } from '../shared/ResourceCards';
+import { CatalogItem, CatalogGroup } from '../../../presentation/catalog/CatalogItem';
 import { extensionEntries } from '../shared/inventory';
 import { AgentIcon } from './AgentIcon';
 
@@ -45,10 +45,10 @@ export function SubagentList({ source, scope, revision, query, group, view, onOp
   };
   if (!entries.length && (needle || !group)) return group ? null : <p className={catalogCss.state}>{tx(needle ? 'resources:no-results' : 'resources:empty')}</p>;
   const title = group ?? tx('resources:subagents.own-group');
-  return <ResourceGroup label={title} count={entries.length} view={view}
+  return <CatalogGroup label={title} count={entries.length} view={view}
     empty={<p role="status">{tx('resources:empty')}</p>}>
-    {entries.map(entry => <ResourceCard key={entry.name} name={entry.name} subtitle={model(entry)}
+    {entries.map(entry => <CatalogItem key={entry.name} name={entry.name} subtitle={model(entry)}
       icon={<AgentIcon icon={entry.profile?.icon} />} description={description(entry)} diagnostic={entry.diagnostics[0]}
-      onOpen={() => onOpen(entry.name)} availability={availability(entry)} menu={menu(entry)} />)}
-  </ResourceGroup>;
+      onOpen={() => onOpen(entry.name)} controls={<>{availability(entry)}{menu(entry)}</>} />)}
+  </CatalogGroup>;
 }

@@ -293,19 +293,46 @@ for (const width of [700, 761]) test(`drawer width contract at ${width}px viewpo
   await expect(page.locator('[data-slot="drawer-backdrop"]')).toHaveCount(width <= 760 ? 1 : 0);
 });
 
-test('hook rule identities wrap inside the narrow stacked table without overflow', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.goto(origin + '/test/fixtures/scheduler.html?locale=en&hooks');
+test('hook catalog keeps two-line rows, keyboard details and filters at wide and narrow widths', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+  await page.goto(origin + '/test/fixtures/scheduler.html?locale=en&hooks&theme=dark');
   await page.getByRole('button', { name: 'Hooks', exact: true }).click();
   const scope = page.locator('[data-resource-module="hooks"]');
-  await expect(scope.getByText('review', { exact: true })).toBeVisible();
-  const table = scope.locator('[data-slot="table-container"]');
-  expect(await table.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-  const ids = await table.locator('tbody tr').evaluateAll(rows => rows.map(row => {
-    const boundary = row.getBoundingClientRect().right;
-    return Array.from(row.querySelectorAll('td, th')).every(cell => cell.getBoundingClientRect().right <= boundary + 1);
-  }));
-  expect(ids).not.toEqual([]);
-  expect(ids.every(Boolean)).toBe(true);
+  const rows = scope.getByRole('listitem');
+  const review = scope.getByRole('button', { name: 'review', exact: true });
+  await expect(review).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const bounds = () => rows.evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()));
+  const wide = await bounds();
+  expect(wide).toHaveLength(2);
+  expect(wide[0].y).toBe(wide[1].y);
+  expect(wide[0].height).toBe(60);
+  expect(wide[1].x - wide[0].right).toBe(40);
+  await page.mouse.move(0, 0);
+  await captureEvidence(scope, 'hooks-desktop');
+  await scope.getByRole('button', { name: 'List view' }).click();
+  expect((await bounds())[1].y).toBeGreaterThan(wide[0].y);
+  await scope.getByRole('button', { name: 'Grid view' }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const narrow = await bounds();
+  expect(narrow[1].y).toBeGreaterThan(narrow[0].y);
+  const summary = review.getByText(/mcp:repository:/);
+  expect(await summary.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return el.scrollWidth > el.clientWidth && document.elementFromPoint(box.x + 4, box.y + 4) === el;
+  })).toBe(true);
+  await review.press('Enter');
+  await expect(review).toHaveAttribute('aria-expanded', 'true');
+  await expect(scope.getByText(/mcp:repository:/).last()).toBeVisible();
+  await expect(scope.getByText(/review.hook.toml/)).toBeVisible();
+  expect(await scope.locator(':scope > div').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await captureEvidence(scope, 'hooks-mobile');
+  await review.press('Space');
+  await expect(review).toBeFocused();
+  await expect(review).toHaveAttribute('aria-expanded', 'false');
+  await scope.getByRole('button', { name: 'Disabled', exact: true }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(review).toBeHidden();
+  await scope.getByRole('searchbox').fill('review');
+  await expect(rows).toHaveCount(0);
 });

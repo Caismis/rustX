@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { MoreHorizontalIcon, PlusIcon, ShieldIcon } from 'lucide-react';
+import { CableIcon, MoreHorizontalIcon, PlusIcon, ShieldIcon } from 'lucide-react';
 import type { ResourceDefinition, SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v97';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
@@ -15,7 +15,7 @@ import { documentAuthoring } from '../../settings/projection';
 import { extensionEntries, type ExtensionEntry } from '../shared/inventory';
 import { AvailabilityDetail } from '../shared/AvailabilityDetail';
 import type { McpCatalog } from '../../tool-catalog';
-import { ResourceCard, ResourceGroup } from '../shared/ResourceCards';
+import { CatalogItem, CatalogGroup } from '../../../presentation/catalog/CatalogItem';
 import type { McpFocus, PluginFocus } from '../types';
 import { PluginProvenanceLink } from '../plugins/PluginProvenanceLink';
 import type { ProbeState } from './useMcpProbes';
@@ -32,7 +32,7 @@ export function McpActions({ disabled, onFocus }: { disabled: boolean; onFocus: 
   const tx = useTranslation();
   const [menu, setMenu] = useState(false);
   return <div className={mcpCss.actions}>
-    <Button variant="default" size="sm" disabled={disabled} onClick={() => onFocus({kind:'mcp'})}
+    <Button variant="default" disabled={disabled} onClick={() => onFocus({kind:'mcp'})}
       aria-label={`＋ ${tx('settings:mcp.new')}`}>
       <PlusIcon className="size-3.5" aria-hidden="true" />
       <span>{tx('settings:mcp.new')}</span>
@@ -104,36 +104,41 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
     const description = config ? config.url ? `http · ${config.url}` : `stdio · ${[config.command, ...(config.args ?? [])].join(' ')}` : '';
     return {...entry, description};
   }).filter(entry => `${entry.name} ${entry.description} ${entry.path}`.toLocaleLowerCase().includes(needle));
-  const renderCard = (entry: typeof matches[number]) => <ResourceCard key={entry.name}
-    name={entry.name} label={tx('settings:extension-detail.mcp-value',{p0:entry.name})} icon={<McpStatusIcon entry={entry} probe={probeStates[entry.name]} scope={scope} mcpCatalog={mcpCatalog} />}
-    description={entry.description} diagnostic={entry.diagnostics[0]} onOpen={!entry.plugin && onFocus ? () => onFocus({kind:'mcp', name:entry.name}) : undefined}
-    details={workspaceAvailability?.(entry.name, entry.valid) ?? (source && revision && <AvailabilityDetail
+  const renderCard = (entry: typeof matches[number]) => {
+    const details = workspaceAvailability?.(entry.name, entry.valid) ?? (source && revision && <AvailabilityDetail
       key={JSON.stringify([listingAuthority, viewDocument?.revision])} family="mcp" name={entry.name} definitionOwner={entry.owner}
       source={source} scope={scope} revision={revision}
-      mcpCatalog={entry.valid === false ? undefined : mcpCatalog} />)}
-    menu={!entry.plugin && onFocus && <CardMenu label={tx('resources:card.actions', { p0: entry.name })}
-      items={[{ id: 'edit', label: tx('resources:card.edit'), icon: <IconEditOutline16 /> },
-        ...(canOverride?.(entry.name) ? [{ id: 'override', label: tx('resources:card.override'), icon: <IconEditOutline16 /> }] : []),
-        ...(onTransfer ? transferActions(tx, scope, !!transferDisabled || document.state !== 'structured' || !Object.hasOwn(document.document, entry.name)) : [])]}
-      onSelect={action => {
-        if (action === 'edit') onFocus({ kind: 'mcp', name: entry.name, mode: 'connection' });
-        else if (action === 'override') onOverride?.(entry.name);
-        else if (document.state === 'structured') onTransfer?.(scope, entry.name, document.revision, action === 'copy-scope' ? 'copy' : 'move');
-      }} />}
-    actions={entry.plugin ? <PluginProvenanceLink provenance={entry.plugin} open={openPlugin} /> : <>
-      <Button size="sm" variant="outline" disabled={!probeAvailable || entry.valid === false || probeStates[entry.name] === 'checking'}
-        aria-label={`${tx('settings:mcp.test-connection')} ${entry.name}`} onClick={() => testConnection?.(entry.name)}>{tx('settings:mcp.test-connection')}</Button>
-      {onFocus && <Button size="icon-sm" variant="ghost" aria-label={`${tx('resources:mcp.permissions')} ${entry.name}`}
-        onClick={() => onFocus({kind:'mcp', name:entry.name, mode:'permissions'})}><ShieldIcon className="size-3.5 text-muted-foreground" aria-hidden="true" /></Button>}
-    </>} />;
+      mcpCatalog={entry.valid === false ? undefined : mcpCatalog} />);
+    return <CatalogItem key={entry.name}
+      name={entry.name} label={tx('settings:extension-detail.mcp-value',{p0:entry.name})} icon={<McpStatusIcon entry={entry} probe={probeStates[entry.name]} scope={scope} mcpCatalog={mcpCatalog} />}
+      description={entry.description} diagnostic={entry.diagnostics[0]} onOpen={!entry.plugin && onFocus ? () => onFocus({kind:'mcp', name:entry.name}) : undefined}
+      disclosure={details ? { label: `${tx('resources:mcp.availability')} ${entry.name}`, content: details } : undefined}
+      controls={<>
+        {!entry.plugin && onFocus && <CardMenu label={tx('resources:card.actions', { p0: entry.name })}
+          items={[{ id: 'edit', label: tx('resources:card.edit'), icon: <IconEditOutline16 /> },
+            ...(canOverride?.(entry.name) ? [{ id: 'override', label: tx('resources:card.override'), icon: <IconEditOutline16 /> }] : []),
+            ...(onTransfer ? transferActions(tx, scope, !!transferDisabled || document.state !== 'structured' || !Object.hasOwn(document.document, entry.name)) : [])]}
+          onSelect={action => {
+            if (action === 'edit') onFocus({ kind: 'mcp', name: entry.name, mode: 'connection' });
+            else if (action === 'override') onOverride?.(entry.name);
+            else if (document.state === 'structured') onTransfer?.(scope, entry.name, document.revision, action === 'copy-scope' ? 'copy' : 'move');
+          }} />}
+        {entry.plugin ? <PluginProvenanceLink provenance={entry.plugin} open={openPlugin} /> : <>
+          <Button size="icon-sm" variant="ghost" title={tx('settings:mcp.test-connection')} disabled={!probeAvailable || entry.valid === false || probeStates[entry.name] === 'checking'}
+            aria-label={`${tx('settings:mcp.test-connection')} ${entry.name}`} onClick={() => testConnection?.(entry.name)}><CableIcon className="size-3.5" aria-hidden="true" /></Button>
+          {onFocus && <Button size="icon-sm" variant="ghost" aria-label={`${tx('resources:mcp.permissions')} ${entry.name}`}
+            onClick={() => onFocus({kind:'mcp', name:entry.name, mode:'permissions'})}><ShieldIcon className="size-3.5 text-muted-foreground" aria-hidden="true" /></Button>}
+        </>}
+      </>} />;
+  };
 
   if (group && needle && !matches.length) return null;
   return <div data-mcp-page="">
     {loadPlugins && <Button type="button" size="sm" variant="outline" onClick={loadPlugins}>{tx('resources:plugins.mcp-more')}</Button>}
     {document.state !== 'structured' && <CatalogAlert>{document.state === 'malformed' ? document.diagnostic : tx('settings:source.not-loaded')}</CatalogAlert>}
-    <ResourceGroup label={group ?? tx('settings:mcp.installed')} count={matches.length} view={view}
+    <CatalogGroup label={group ?? tx('settings:mcp.installed')} count={matches.length} view={view}
       empty={<><p className="m-0">{tx(needle ? 'settings:catalog.no-results' : 'settings:mcp.empty')}</p><p className="m-0">{tx(needle ? 'settings:catalog.no-results-description' : 'settings:mcp.empty-help')}</p></>}>
       {matches.map(renderCard)}
-    </ResourceGroup>
+    </CatalogGroup>
   </div>;
 }

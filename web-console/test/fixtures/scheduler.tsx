@@ -33,7 +33,7 @@ f.server.workspaceHost.configureWorkspace = async (id, endpoint, operation) => {
   return { kind: operation.kind, projection };
 };
 if (params.has('hooks')) {
-  // One unbreakable tool identity exercises the stacked-card table layout.
+  // One unbreakable tool identity exercises the expanded catalog row.
   const rules: CatalogRule[] = [
     { id: 'review', phase: 'pre_tool_use', handler: 'command', tool_id: `mcp:repository:${'long_tool_name_'.repeat(6)}check`, source: 'user', source_file: '/home/me/.config/rustx/hooks/review.hook.toml', status: 'active' },
     { id: 'unavailable', phase: 'stop', handler: 'mcp_tool', source: 'user', source_file: '/home/me/.config/rustx/hooks/check.hook.toml', status: 'handler_unavailable' },
