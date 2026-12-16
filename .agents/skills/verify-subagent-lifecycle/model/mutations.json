@@ -43,5 +43,30 @@
     "lean:reservation_preserves_exact_release",
     "(release : before.released prior) :",
     "(release : ∃ candidate, before.released candidate) :"
+  ],
+  [
+    "ExclusiveName",
+    "/\\ claims = {}\n  /\\ claims'",
+    "/\\ TRUE\n  /\\ claims'"
+  ],
+  [
+    "ResumeRequiresCreation",
+    "  /\\ 1 \\in owned\n",
+    ""
+  ],
+  [
+    "lean:sibling_cannot_replace_winner",
+    "current.orElse (fun _ => some candidate)",
+    "(some candidate).orElse (fun _ => current)"
+  ],
+  [
+    "lean:reservation_requires_exact_native_proof",
+    "→ after.nativeProof prior :=",
+    "→ after.nativeProof next :="
+  ],
+  [
+    "DrainBlocksCreation",
+    "PrepareFirst(candidate) ==\n  /\\ drainCut = 0",
+    "PrepareFirst(candidate) ==\n  /\\ TRUE"
   ]
 ]

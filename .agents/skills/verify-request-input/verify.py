@@ -12,7 +12,7 @@ from pathlib import Path
 
 MODEL = Path(__file__).resolve().parent / "model"
 sys.path.insert(0, str(MODEL.parents[3] / "test-support"))
-from formal_checks import REQUEST_MODELS
+from formal_checks import REQUEST_MODELS, check_lean
 
 JAR = Path(os.environ["TLC_JAR"]).resolve()
 LEAN = Path(os.environ["LEAN_BIN"]).resolve()
@@ -84,21 +84,10 @@ def tlc_checks(directory, name):
 def lean_checks(directory, name):
     source = (MODEL / f"{name}.lean").read_text()
     spec = directory / f"{name}.lean"
-    spec.write_text(source)
     version = checked([LEAN, "--version"], directory, "version 4.19.0,")
     print(version.strip())
     command = [LEAN, "-DwarningAsError=true", spec.name]
-    result = checked(command, directory, f"'{name}.")
-    audited = {m[0]: m[1] for m in re.findall(rf"'{name}\.(\w+)' (.*)", result)}
-    theorems = set(re.findall(r"^theorem (\w+)", source, re.MULTILINE))
-    if not theorems or audited.keys() != theorems:
-        raise SystemExit("missing theorem axiom audit")
-    for audit in audited.values():
-        if audit != "does not depend on any axioms":
-            match = re.fullmatch(r"depends on axioms: \[(.*?)\]", audit)
-            if not match or set(match[1].split(", ")) - {"propext", "Quot.sound"}:
-                raise SystemExit(f"unexpected axiom audit: {audit}")
-    print(result.strip())
+    check_lean(directory, name, source)
     if name == "Summary":
         witnesses = [
             ("reset per block", "splitBody n (join blocks)", "splitBody n (join (blocks.map (keep n)))",

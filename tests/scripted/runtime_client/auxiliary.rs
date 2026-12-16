@@ -244,6 +244,51 @@ async fn admitted_btw_survives_detach_and_successor_cancels_without_observation(
     host.shutdown().await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn readable_btw_result_does_not_release_native_drain() {
+    let (finish, held) = model_release();
+    let mut steps = answer("published");
+    steps.insert(1, FakeStep::ParkUntilReleased(held));
+    let fixture = super::super::support::runtime_client_fixture::RuntimeClientFixture::builder(
+        "conv_c97ae07d-c399-7720-92d2-26a6bbb33896",
+    )
+    .scripts(vec![steps])
+    .build()
+    .await;
+    let (attachment, _) = fixture
+        .host
+        .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
+        .unwrap();
+    let receipt = attachment
+        .btw(BtwSubmission {
+            correlation: correlation("readable-before-retirement"),
+            question: "ready?".into(),
+        })
+        .await
+        .unwrap();
+    fixture.model.parked().wait_for(|held| *held).await.unwrap();
+    let (releasing, release) = fixture.runtime.hold_auxiliary_resource_release_for_test();
+    finish.send_replace(true);
+    releasing.await.unwrap();
+    let auxiliary = fixture.runtime.external_auxiliary();
+    let mut drain = Box::pin(auxiliary.drain());
+    assert!(futures_util::poll!(&mut drain).is_pending());
+    let copy = attachment
+        .auxiliary_result(&receipt.call_id, 0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        copy.result().unwrap().value,
+        ConsumerResult::Btw {
+            text: "published".into()
+        }
+    );
+    release.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), drain)
+        .await
+        .unwrap();
+    fixture.host.shutdown().await.unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn retained_result_capacity_refuses_before_another_provider_request() {
     let fixture = super::super::support::runtime_client_fixture::RuntimeClientFixture::builder(
         "conv_95b1a03d-ab33-7d8c-98d3-934561e7386b",

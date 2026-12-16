@@ -1,0 +1,9 @@
+[
+  ["GenerationProof", "s.generation \\in s.proof", "s.proof # {}"],
+  ["DeletionCut", "s.generation \\in s.released", "s.terminal"],
+  ["StablePlan", "!.offline = FALSE, !.terminal = TRUE", "!.offline = FALSE, !.terminal = TRUE, !.snapshot = 0"],
+  ["CleanupAfterSync", "s.durable /\\ ~s.cleaned", "~s.cleaned"],
+  ["lean:exact_confirmation", "p.durable && k == p.key", "(!p.durable) && k == p.key"],
+  ["lean:foreign_events_ignored", "p.durable || k == p.key", "p.durable || k == k"],
+  ["lean:duplicate_replay", "replay (replay p e) e = replay p e", "replay (replay p e) e = p"]
+]

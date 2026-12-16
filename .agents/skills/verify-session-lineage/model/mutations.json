@@ -1,0 +1,7 @@
+[
+  ["ExactPrefix", "!.seed = Expected", "!.seed = s.source"],
+  ["AtomicPublication", "!.phase = \"aborted\"", "!.phase = \"aborted\", !.visible = TRUE"],
+  ["ReadableArtifacts", "!.phase = \"published\"", "!.phase = \"published\", !.linked = s.owned, !.owned = {}"],
+  ["NoInheritedAuthority", "!.authority = {}", "!.authority = {\"originalAgent\"}"],
+  ["lean:frozen_prefix", "records.take cut", "records.take (cut + 1)"]
+]

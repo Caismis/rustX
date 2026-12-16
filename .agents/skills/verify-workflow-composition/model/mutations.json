@@ -1,0 +1,9 @@
+[
+  ["SharedBudget", "charges < 1", "charges <= 1"],
+  ["OnlyLeaves", "n # \"composite\"", "n # \"background\""],
+  ["UnknownDominates", "IF unknown THEN", "IF unknown /\\ ~deadline THEN"],
+  ["StableCommit", "result = \"open\" /\\ live = {}", "live = {}"],
+  ["lean:exhausted_sibling", "agents < maxAgents", "agents ≤ maxAgents"],
+  ["lean:leaf_charge", "else agents)", "else agents + 1)"],
+  ["lean:guard_failure", "if unknown then", "if unknown && !deadline then"]
+]

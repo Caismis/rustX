@@ -1,0 +1,8 @@
+[
+  ["CommitFence", "IF attemptCancel \\/ draining", "IF attemptCancel"],
+  ["CommitFence", "IF attemptCancel \\/ draining", "IF draining"],
+  ["ExecutorVerdict", "candidate' = evidence'", "candidate' = IF intent THEN \"cancelled\" ELSE evidence'"],
+  ["RetainCustody", "THEN \"held\"", "THEN \"publishing\""],
+  ["DurableReceipt", "inbound' = inbound + 1", "inbound' = inbound"],
+  ["lean:atomicReceipt", "Publication r n (k+1) true", "Publication r n (k+2) true"]
+]

@@ -10,5 +10,7 @@
   ["CancellationSettles", "{\"Between\", \"Prepare\", \"Running\", \"TextReady\", \"PostTools\"}", "{\"Prepare\", \"Running\", \"TextReady\", \"PostTools\"}"],
   ["LogicalStepSettles", "DispatchProvider ==\n    /\\ s.phase = \"StartCommitted\"", "DispatchProvider ==\n    /\\ s.phase = \"StartCommitted\"\n    /\\ s.cancelled"],
   ["TerminalChoicePersists", "!.startsAtCancel = s.starts]", "!.startsAtCancel = s.starts,\n                      !.outcome = IF @ = \"Completed\" THEN \"Cancelled\" ELSE @]"],
-  ["lean:request_accounting", "| .overflow => { spent with overflow := spent.overflow + 1 }", "| .overflow => spent"]
+  ["lean:request_accounting", "| .overflow => { spent with overflow := spent.overflow + 1 }", "| .overflow => spent"],
+  ["lean:recovery_limits", "spent.get kind < limit.get kind", "spent.get kind ≤ limit.get kind"],
+  ["lean:request_start_limit", "starts ≤ 1 + limit.total", "starts ≤ limit.total"]
 ]

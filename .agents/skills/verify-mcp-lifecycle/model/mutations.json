@@ -16,5 +16,7 @@
   ["NoForgottenSettlement", "!.unproven = @ \\/ ~proven, !.failure = @ \\/ ~proven]", "!.unproven = @ \\/ ~proven]"],
   ["PredecessorFailureBlocksReplacement", "!.unproven = @ \\/ ~proven, !.failure = @ \\/ ~proven]", "!.unproven = @ \\/ ~proven]"],
   ["lean:retirement_step_preserves_safety", "(noLeases : s.leases = 0)", "(noLeases : 0 ≤ s.leases)"],
-  ["lean:enqueue_epoch_equality_excludes_invalidation", "(guard : capture = atEnqueue)", "(guard : capture ≤ atEnqueue)"]
+  ["lean:enqueue_epoch_equality_excludes_invalidation", "(guard : capture = atEnqueue)", "(guard : capture ≤ atEnqueue)"],
+  ["lean:closing_requires_retirement_and_no_leases", "initial : first.closeStarted = false", "initial : first.closeStarted = true"],
+  ["lean:epoch_counts_invalidations", "count + (after - before)", "count + (before - after)"]
 ]

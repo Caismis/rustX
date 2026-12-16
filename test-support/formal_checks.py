@@ -49,8 +49,18 @@ def check_tlc(tmp, name, spec, config, rule=None):
 
 
 def theorem_lines(source):
-    return {match[1]: number for number, line in enumerate(source.splitlines(), 1)
-            if (match := re.match(r"\s*theorem\s+(\w+)", line))}
+    declarations = {}
+    for number, line in enumerate(source.splitlines(), 1):
+        if not re.search(r"\btheorem\b", line) or line.lstrip().startswith("--"):
+            continue
+        match = re.match(r"\s*(?:@\[[^\]]+\]\s*)*(private\s+)?theorem\s+(\w+)(?=\s|:|$)", line)
+        if not match or len(re.findall(r"\btheorem\b", line)) > 1:
+            sys.exit(f"Unsupported theorem declaration on line {number}: {line.strip()}")
+        if not match[1]:
+            if match[2] in declarations:
+                sys.exit(f"Duplicate theorem name on line {number}: {match[2]}")
+            declarations[match[2]] = number
+    return declarations
 
 
 def check_lean(tmp, name, source, theorem=None):
