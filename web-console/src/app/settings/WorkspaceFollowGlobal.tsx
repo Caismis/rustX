@@ -119,7 +119,7 @@ export function WorkspaceFollowGlobal({
 
   if (scope !== 'workspace') return <>{children}</>;
 
-  const clearing = !!page && (page.saving || !page.resetReady);
+  const clearing = !!page && (page.saving || !page.writeReady);
   const reviewReset = () => {
     page?.abandonModuleReset();
     setCustomized(true);

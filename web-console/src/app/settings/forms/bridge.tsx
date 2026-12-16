@@ -60,7 +60,7 @@ export interface PageTransaction {
   readonly cancelPage: () => void;
   readonly resetModule: (mutations: readonly SourceMutation[]) => void;
   readonly resetFailures: readonly ResetFailure[];
-  readonly resetReady: boolean;
+  readonly writeReady: boolean;
   readonly moduleResetPending: boolean;
   readonly discardDrafts: () => void;
   /** A paused save: this unit's submission was refused. `adopt` accepts the
@@ -125,7 +125,7 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
   const detached = useRef(new Map<string, PageUnitHandle>());
   const detachedSubs = useRef(new Map<string, { unsubscribe(): void }>());
   const [resetFailures, setResetFailures] = useState<ResetFailure[]>([]);
-  const resetReady = useSelector(actor, target => admitsSourceMutation(target.context));
+  const writeReady = useSelector(actor, target => admitsSourceMutation(target.context));
   const [queue, setQueue] = useState<({ kind: 'unit'; id: string } | ResetItem)[]>([]);
   const dispatchedRef = useRef(new Set<string>());
   const [conflict, setConflict] = useState<PageTransaction['conflict']>();
@@ -215,13 +215,11 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
     if (snapshot.matches({ mutation: 'idle' }) && target.context.submission?.identity !== head.id) return 'waiting' as const;
     return 'pending' as const;
   });
-  const barrierFree = useSelector(actor, target =>
-    target.context.submission === undefined && target.context.unobservedSettlement === undefined);
   useEffect(() => {
     const [item, ...rest] = queueRef.current;
     if (!item) return;
 
-    if (headStatus === 'waiting' && barrierFree) submitItem(item);
+    if (headStatus === 'waiting' && writeReady) submitItem(item);
     if (headStatus === 'waiting' || headStatus === 'idle' || headStatus === 'pending') return;
     dispatchedRef.current.delete(item.id);
     if (headStatus !== 'settled') {
@@ -246,7 +244,7 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
     }
     setQueue(rest);
     if (rest.length) submitItem(rest[0]); else finishSave(item.kind === 'mutation');
-  }, [actor, headStatus, barrierFree, submitItem, finishSave, liveHandle, offerConflict, dismissConflict]);
+  }, [actor, headStatus, writeReady, submitItem, finishSave, liveHandle, offerConflict, dismissConflict]);
 
   const savePage = useCallback(() => {
     if (moduleResetPending || saveActiveRef.current || localSavingRef.current) return;
@@ -392,11 +390,11 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
 
   const transaction: PageTransaction = useMemo(() => ({
     dirty, saving, generation, resetModule, moduleResetPending, discardDrafts,
-    savePage, cancelPage, conflict, resetFailures, resetReady, retryModuleReset, abandonModuleReset,
+    savePage, cancelPage, conflict, resetFailures, writeReady, retryModuleReset, abandonModuleReset,
     register, reportDraft, setLocal: setLocalEntry,
     footerLeading, setFooterLeading,
   }), [dirty, saving, generation, resetModule, moduleResetPending, discardDrafts, savePage, cancelPage,
-    conflict, resetFailures, resetReady, retryModuleReset, abandonModuleReset, register, reportDraft, setLocalEntry, footerLeading]);
+    conflict, resetFailures, writeReady, retryModuleReset, abandonModuleReset, register, reportDraft, setLocalEntry, footerLeading]);
   return <PageTransactionContext.Provider value={transaction}>{children}</PageTransactionContext.Provider>;
 }
 

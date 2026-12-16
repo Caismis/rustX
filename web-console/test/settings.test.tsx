@@ -806,3 +806,24 @@ it.each(['approval', 'native_tools'])('never retries an uncertain %s reset along
   expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
   expect(sourceWrites(subject)).toHaveLength(3);
 });
+
+it('reconnects after a lost reset reply without sending the removal again', async () => {
+  let reads = 0;
+  const subject = cfg3Client(async operation => {
+    if (operation.method === 'configuration/sourcesRead' && ++reads === 2) throw new Error('Source offline');
+    if (operation.method === 'configuration/sourceWrite') throw new OutcomeUncertain();
+  });
+  subject.source.workspace!.authored = { approval_mode: 'automatic' };
+  await open(subject, 'Tools & Permissions');
+  followGlobalSettings();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
+  await waitFor(() => expect(settingsContext().readError).toContain('Source offline'));
+  expect(sourceWrites(subject)).toHaveLength(1);
+  act(() => subject.publish({ generation: 2 }));
+  await waitFor(() => expect(reads).toBeGreaterThan(2));
+  const review = await screen.findByRole('button', { name: 'Review workspace settings' });
+  await waitFor(() => expect(review).toHaveProperty('disabled', false));
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  fireEvent.click(review);
+  expect(sourceWrites(subject)).toHaveLength(1);
+});
