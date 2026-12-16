@@ -1,5 +1,8 @@
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { OriginalViewer } from '../../src/app/agent/OriginalViewer';
+import { ToolPresentation } from '../../src/app/agent/ToolPresentation';
+import { PagedOriginal, TEXT_PAGE } from '../../src/client/content-text';
 import { Tool } from '../../src/app/agent/Tool';
 import type { ForegroundToolExecution } from '../../../protocol/app-server/v96';
 import '../../src/components/ui/coss.css';
@@ -20,8 +23,23 @@ generic.state.arguments = JSON.stringify(JSON.parse(generic.state.arguments), nu
 const read = tool('read', 'read', { path: '/workspace/report.md' }, 'one\ntwo\nthree', 'tool-read');
 const edit = tool('edit', 'edit', { path: '/workspace/report.md', edits: [{ oldText: 'one', newText: 'two' }] }, 'Updated report.md', 'tool-edit');
 const search = tool('search', 'grep', { pattern: 'report' }, 'report.md:1:one\nreport.md:2:two', 'tool-grep');
+function PagedMcp() {
+  const bytes = new TextEncoder().encode(('x'.repeat(1024) + '\n').repeat(200));
+  const original = new PagedOriginal(async offset => {
+    const end = Math.min(offset + TEXT_PAGE, bytes.length);
+    return { bytes: bytes.slice(offset, end), next: end < bytes.length ? end : undefined };
+  }, bytes.length);
+  return <ToolPresentation panelId="paged" sourceName="catalog" tool={{
+    tool_id: 'mcp:sha256:paged', name: 'lookup', state: { type: 'assembled', arguments: '' },
+    committed_result: { status: { type: 'success' }, duration_ms: '9', content: [
+      { type: 'text', text: 'Found one document' }, { type: 'json', value: { matches: 1 } },
+    ] },
+  }} placeholder={<OriginalViewer source={original} owned={() => true}/>}/>;
+}
+
 function Fixture() {
   const [running, setRunning] = useState(false);
+  if (location.search === '?paged-mcp') return <main><PagedMcp/></main>;
   return <main style={{ maxWidth: 760, margin: '24px auto', padding: 16 }}>
     <h1>Tool details</h1>
     <button type="button" onClick={() => setRunning(value => !value)}>Toggle running</button>

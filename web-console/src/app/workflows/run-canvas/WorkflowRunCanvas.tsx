@@ -1,4 +1,7 @@
 import '@xyflow/react/dist/base.css';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Tabs, TabsList, TabsPanel, TabsTab } from '@/components/ui/tabs';
 import { ReactFlowProvider } from '@xyflow/react';
 import {
   useEffect,
@@ -130,6 +133,67 @@ function durableChildRef(visit: NormalizedVisitRecord | undefined): { childAgent
     return { childAgentId: tn.child_agent_id, activationId: tn.child };
   }
   return undefined;
+}
+
+function revealVisit(button: HTMLButtonElement | null) {
+  const list = button?.closest<HTMLElement>('[role="listbox"]');
+  if (!button || !list) return;
+  const item = button.getBoundingClientRect();
+  const bounds = list.getBoundingClientRect();
+  if (item.top < bounds.top) list.scrollTop += item.top - bounds.top;
+  else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom;
+}
+
+function VisitList({ visits, selectedKey, onSelect }: {
+  visits: NodeRunOverlay['visits'];
+  selectedKey: string | undefined;
+  onSelect: (visit: WorkflowNodeInstance) => void;
+}) {
+  const tx = useTranslation();
+  const selectedIndex = visits.findIndex(visit => visit.key === selectedKey);
+  return <ul className={runCanvasCss.visitsList} role="listbox" aria-label={tx('workflows:run-canvas.visits-tab')}>
+    {visits.map((visit, index) => {
+      const status = statusOfTraceState(visit.state, visit.reviewPending);
+      const iterations = visit.instance.block.invocations.slice(1);
+      const isSelected = selectedIndex === index;
+      const waitReason = visit.reviewPending ? 'review' : visit.state.type === 'waiting' ? visit.state.reason : undefined;
+      const statusText = waitReason
+        ? tx('common:activity.waiting-for', { state: tx(`common:state.${waitReason}`) })
+        : tx(`workflows:run-canvas.status.${status}`);
+      return <li key={visit.key} role="presentation">
+        <button
+          type="button"
+          role="option"
+          ref={isSelected ? revealVisit : undefined}
+          aria-selected={isSelected}
+          tabIndex={index === Math.max(selectedIndex, 0) ? 0 : -1}
+          onKeyDown={event => {
+            const next = event.key === 'ArrowDown' ? index + 1
+              : event.key === 'ArrowUp' ? index - 1
+              : event.key === 'Home' ? 0
+              : event.key === 'End' ? visits.length - 1 : undefined;
+            if (next === undefined) return;
+            event.preventDefault();
+            const target = visits[next];
+            if (!target) return;
+            event.currentTarget.closest('[role="listbox"]')?.querySelectorAll<HTMLElement>('[role="option"]')[next]?.focus();
+            onSelect(target.instance);
+          }}
+          className={runCanvasCss.visitButton}
+          data-run-visit-key={visit.key}
+          onClick={() => onSelect(visit.instance)}
+        >
+          <span>
+            {tx('workflows:run-canvas.visit-item', { p0: String(visit.instance.visit + 1) })}
+            {iterations.length > 0 ? ` · ${tx('workflows:run-canvas.iterations', { p0: iterations.join('.') })}` : ''}
+          </span>
+          <span className={runCanvasCss.status}>
+            <StateDot state={dotForAggregateStatus(status)} /> {statusText}
+          </span>
+        </button>
+      </li>;
+    })}
+  </ul>;
 }
 
 function VisitFieldPanel({
@@ -1024,55 +1088,54 @@ export function WorkflowRunCanvas({
     <section className={runCanvasCss.dialogSurface}>
     <div data-workflow-run-canvas="" data-workflow-run-id={runKey} style={{ display: 'contents' }}>
       <header className={runCanvasCss.header}>
+        <Button size="sm" variant="outline" className="order-last" data-modal-autofocus aria-label={tx('workflows:run-canvas.close')} onClick={onClose}>
+          {tx('trajectory:details.close')}
+        </Button>
         <div className={runCanvasCss.titleGroup}>
           <h2 className={runCanvasCss.titleCls}>{tx('workflows:run-canvas.title', { p0: displayWorkflowId })}</h2>
-          <span className={runCanvasCss.badge}>{tx('workflows:run-canvas.read-only')}</span>
-          <span className={runCanvasCss.badge}>{tx(activeRun && activeRun.state.type !== 'settled' ? 'workflows:run-canvas.source-live' : 'workflows:run-canvas.source-history')}</span>
-          {readyHeader && <span className={runCanvasCss.provenance}>
-            <span>{tx('workflows:run-canvas.revision', { p0: readyHeader.source_revision.slice(0, 12) })}</span>
-            <code>{tx('workflows:run-canvas.digest', { p0: readyHeader.program_digest.slice(0, 12) })}</code>
-            {!readyHeader.has_source_presentation && <span className={runCanvasCss.badge}>{tx('workflows:run-canvas.auto-layout')}</span>}
-          </span>}
+          <Badge variant="outline">{tx(activeRun && activeRun.state.type !== 'settled' ? 'workflows:run-canvas.source-live' : 'workflows:run-canvas.source-history')}</Badge>
+          {readyHeader && !readyHeader.has_source_presentation && <Badge variant="outline">{tx('workflows:run-canvas.auto-layout')}</Badge>}
+          {readyHeader ? <details className={runCanvasCss.provenance}>
+            <summary>{tx('workflows:run-canvas.read-only')}</summary>
+            <code>{tx('workflows:run-canvas.revision', { p0: readyHeader.source_revision })}</code>
+            <code>{tx('workflows:run-canvas.digest', { p0: readyHeader.program_digest })}</code>
+          </details> : <Badge variant="outline">{tx('workflows:run-canvas.read-only')}</Badge>}
         </div>
-        <button type="button" data-modal-autofocus className={runCanvasCss.closeButton} aria-label={tx('workflows:run-canvas.close')} onClick={onClose}>
-          {tx('trajectory:details.close')}
-        </button>
       </header>
 
       <nav className={runCanvasCss.breadcrumbs} aria-label={tx('workflows:run-canvas.breadcrumbs')}>
-        <button type="button" className={runCanvasCss.crumbButton} onClick={() => focusNodeAtPath([])}>
+        <Button size="sm" variant="ghost" className={runCanvasCss.crumbButton} onClick={() => focusNodeAtPath([])}>
           {tx('workflows:run-canvas.root')}
-        </button>
+        </Button>
         {selectedPath.map((step, index) => {
           const ancestorPath = selectedPath.slice(0, index);
           return <span key={`${index}:${step.node}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <span className={runCanvasCss.crumbSep} aria-hidden="true">/</span>
-            <button
-              type="button"
+            <Button size="sm" variant="ghost"
               className={runCanvasCss.crumbButton}
               aria-label={tx('workflows:run-canvas.focus-parent', { p0: step.node })}
               onClick={() => focusNodeAtPath(ancestorPath, step.node)}
             >
-              {step.node}
-            </button>
+              <span className="truncate">{step.node}</span>
+            </Button>
           </span>;
         })}
         {selection?.kind === 'node' && <>
           <span className={runCanvasCss.crumbSep} aria-hidden="true">/</span>
-          <span className={`${runCanvasCss.crumbButton} ${runCanvasCss.crumbCurrent}`}>{selection.id}</span>
+          <span aria-current="location" className={runCanvasCss.crumbCurrent}>{selection.id}</span>
         </>}
       </nav>
 
       {bannerMessage && <p role={bannerMessage.error ? 'alert' : 'status'} className={`${runCanvasCss.banner} ${bannerMessage.error ? runCanvasCss.bannerError : ''}`}>
         <span>{bannerMessage.text}</span>
-        {bannerMessage.retryable && <button type="button" className={runCanvasCss.actionButton} onClick={() => setRetryCount(c => c + 1)}>
+        {bannerMessage.retryable && <Button size="sm" variant="outline" type="button" className={runCanvasCss.actionButton} onClick={() => setRetryCount(c => c + 1)}>
           {tx('workflows:run-canvas.retry')}
-        </button>}
+        </Button>}
       </p>}
 
       {traceErrorBanner && <p role="alert" className={`${runCanvasCss.banner} ${runCanvasCss.bannerError}`}>
         <span>{traceErrorBanner.text}</span>
-        {traceErrorBanner.onRetry && <button
+        {traceErrorBanner.onRetry && <Button size="sm" variant="outline"
           type="button"
           ref={retryTraceButton}
           className={runCanvasCss.actionButton}
@@ -1085,7 +1148,7 @@ export function WorkflowRunCanvas({
           }}
         >
           {tx('workflows:run-canvas.retry-trace')}
-        </button>}
+        </Button>}
       </p>}
 
       {(overlay.omittedInstances > 0 || overlay.traceIncomplete || liveDisconnectedNotice) && <p role="status" className={runCanvasCss.banner}>
@@ -1097,7 +1160,7 @@ export function WorkflowRunCanvas({
               : tx('workflows:run-canvas.omitted-notice')}
         </span>
         {committedForExactCut && committedForExactCut.nextOffset !== null && (
-          <button
+          <Button size="sm" variant="outline"
             type="button"
             className={runCanvasCss.actionButton}
             ref={pagingButton}
@@ -1105,7 +1168,7 @@ export function WorkflowRunCanvas({
             onClick={loadMoreTraceVisits}
           >
             {tx('workflows:run-canvas.load-more')}
-          </button>
+          </Button>
         )}
       </p>}
 
@@ -1142,7 +1205,7 @@ export function WorkflowRunCanvas({
             <div className={runCanvasCss.inspectorMeta}>
               {selectedDefinition && <span>{tx(`workflows:kind.${selectedDefinition.type}` as Parameters<typeof tx>[0])}</span>}
               {selectedOverlay && <>
-                <span>
+                <span className={runCanvasCss.status}>
                   <StateDot state={dotForAggregateStatus(selectedOverlay.status)} />{' '}
                   {tx(`workflows:run-canvas.status.${selectedOverlay.status}`)}
                 </span>
@@ -1166,52 +1229,18 @@ export function WorkflowRunCanvas({
               </p> : <>
                 {selectedOverlay && selectedOverlay.visits.length > 0 && <div>
                   <h4 className={runCanvasCss.sectionLabel}>{tx('workflows:run-canvas.visits-tab')} ({selectedOverlay.visits.length}{selectedOverlay.omittedVisits > 0 ? ` / ${selectedOverlay.visitCount}` : ''})</h4>
-                  <ul className={runCanvasCss.visitsList} role="listbox" aria-label={tx('workflows:run-canvas.visits-tab')}>
-                    {selectedOverlay.visits.map(visit => {
-                      const status = statusOfTraceState(visit.state, visit.reviewPending);
-                      const iterations = visit.instance.block.invocations.slice(1);
-                      const isSelected = currentVisit?.key === visit.key;
-                      const waitReason = visit.reviewPending ? 'review' : visit.state.type === 'waiting' ? visit.state.reason : undefined;
-                      const statusText = waitReason
-                        ? tx('common:activity.waiting-for', { state: tx(`common:state.${waitReason}`) })
-                        : tx(`workflows:run-canvas.status.${status}`);
-                      return <li key={visit.key}>
-                        <button
-                          type="button"
-                          role="option"
-                          aria-selected={isSelected}
-                          className={runCanvasCss.visitButton}
-                          data-run-visit-key={visit.key}
-                          onClick={() => setSelectedVisit(visit.instance)}
-                        >
-                          <span>
-                            {tx('workflows:run-canvas.visit-item', { p0: String(visit.instance.visit + 1) })}
-                            {iterations.length > 0 ? ` · ${tx('workflows:run-canvas.iterations', { p0: iterations.join('.') })}` : ''}
-                          </span>
-                          <span>
-                            <StateDot state={dotForAggregateStatus(status)} /> {statusText}
-                          </span>
-                        </button>
-                      </li>;
-                    })}
-                  </ul>
+                  <VisitList visits={selectedOverlay.visits} selectedKey={currentVisit?.key} onSelect={setSelectedVisit} />
                 </div>}
 
-                {currentVisit && <>
-                  <div className={runCanvasCss.tabs} role="tablist" aria-label={tx('workflows:run-canvas.selected-visit')}>
-                    {(['overview', 'input', 'output'] as const).map(tab => <button
-                      key={tab}
-                      type="button"
-                      role="tab"
-                      aria-selected={visitTab === tab}
-                      className={runCanvasCss.tabButton}
-                      onClick={() => setVisitTab(tab)}
-                    >
-                      {tab === 'overview' ? tx('trajectory:tab.summary') : tab === 'input' ? tx('workflows:run-canvas.input') : tx('workflows:run-canvas.output')}
-                    </button>)}
-                  </div>
-
-                  <div role="tabpanel" aria-label={visitTab === 'overview' ? tx('trajectory:tab.summary') : visitTab === 'input' ? tx('workflows:run-canvas.input') : tx('workflows:run-canvas.output')}>
+                {currentVisit && <Tabs value={visitTab} onValueChange={value => {
+                  if (value === 'overview' || value === 'input' || value === 'output') setVisitTab(value);
+                }}>
+                  <TabsList activateOnFocus={false} variant="underline" aria-label={tx('workflows:run-canvas.selected-visit')}>
+                    <TabsTab value="overview">{tx('trajectory:tab.summary')}</TabsTab>
+                    <TabsTab value="input">{tx('workflows:run-canvas.input')}</TabsTab>
+                    <TabsTab value="output">{tx('workflows:run-canvas.output')}</TabsTab>
+                  </TabsList>
+                  <TabsPanel value={visitTab} className="focus-visible:ring-2 focus-visible:ring-ring">
                     {visitTab === 'overview' && <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                       <div className={runCanvasCss.inspectorMeta}>
                         {!currentVisit.traceNode && !currentVisit.instanceView ? (
@@ -1243,8 +1272,7 @@ export function WorkflowRunCanvas({
                           {tx('trajectory:timing.duration')}: {formatDurationMillis(tx, wireCount(currentVisit.traceNode.timing.duration_ms))}
                         </span>}
                       </div>
-                      {canOpenChild && childRef && <button
-                        type="button"
+                      {canOpenChild && childRef && <Button size="sm" variant="outline"
                         className={runCanvasCss.actionButton}
                         onClick={() => {
                           onClose();
@@ -1252,7 +1280,7 @@ export function WorkflowRunCanvas({
                         }}
                       >
                         {tx('workflows:run-canvas.open-child')}
-                      </button>}
+                      </Button>}
                     </div>}
 
                     {visitTab === 'input' && <VisitFieldPanel
@@ -1280,8 +1308,8 @@ export function WorkflowRunCanvas({
                       cut={fieldPanelCut}
                       owned={currentOwned}
                     />}
-                  </div>
-                </>}
+                  </TabsPanel>
+                </Tabs>}
               </>}
           </div>
         </aside>

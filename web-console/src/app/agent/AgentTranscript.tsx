@@ -1,3 +1,4 @@
+import { McpToolsProvider } from './McpCall';
 import { DraftImage } from '../composer/ComposerAttachments';
 import {isPlainMessageKind} from '../../../../protocol/app-server/message-kind';
 import { ConfigurationChangeRow, hasConfigurationChangeRow } from './ConfigurationChangeRow';
@@ -99,7 +100,7 @@ function withProcessSpacing(rows: (FlowRow | null)[]) {
     return next;
   });
 }
-export function AgentTranscript({ snapshot, history, accepted = [], retrying = false, loadEarlier, loadLater, onHistorical, historicalDisabled, forking, lineageSwitchSafe = false, userMessageHistory, editedMessage, requestFeedback: suppliedFeedback, retryAttached = true, compactions = [], contextActivity, workflows, pause }: { snapshot: Pick<RuntimeClientSnapshot, 'messages' | 'attempt' | 'transcript' | 'statuses' | 'conversation_id'> & Partial<Pick<RuntimeClientSnapshot,'message_descriptors'|'pending_interactions'|'inbound'>>; history?: TranscriptCache; accepted?: readonly Submission[]; retrying?: boolean; loadEarlier?: () => void; loadLater?: () => void | Promise<void>; onHistorical?: (action: ResponseAction, response: CompletedResponseView) => void; historicalDisabled?: boolean; forking?: CompletedResponseView; lineageSwitchSafe?: boolean; userMessageHistory?: UserMessageHistory; editedMessage?: ResponseRetry['edited']; requestFeedback?: RequestFeedback; retryAttached?: boolean; compactions?: readonly { head: RuntimeClientProjectionHeadView; content: ReactNode }[]; contextActivity?: ReactNode; workflows?: RuntimeClientSnapshot['workflows']; /** Waiting or stopping label from the session activity projection. */ pause?: string }) {
+export function AgentTranscript({ snapshot, history, accepted = [], retrying = false, loadEarlier, loadLater, onHistorical, historicalDisabled, forking, lineageSwitchSafe = false, userMessageHistory, editedMessage, requestFeedback: suppliedFeedback, retryAttached = true, compactions = [], contextActivity, workflows, pause }: { snapshot: Pick<RuntimeClientSnapshot, 'messages' | 'attempt' | 'transcript' | 'statuses' | 'conversation_id'> & Partial<Pick<RuntimeClientSnapshot,'message_descriptors'|'pending_interactions'|'inbound'|'capabilities'>>; history?: TranscriptCache; accepted?: readonly Submission[]; retrying?: boolean; loadEarlier?: () => void; loadLater?: () => void | Promise<void>; onHistorical?: (action: ResponseAction, response: CompletedResponseView) => void; historicalDisabled?: boolean; forking?: CompletedResponseView; lineageSwitchSafe?: boolean; userMessageHistory?: UserMessageHistory; editedMessage?: ResponseRetry['edited']; requestFeedback?: RequestFeedback; retryAttached?: boolean; compactions?: readonly { head: RuntimeClientProjectionHeadView; content: ReactNode }[]; contextActivity?: ReactNode; workflows?: RuntimeClientSnapshot['workflows']; /** Waiting or stopping label from the session activity projection. */ pause?: string }) {
   const tx = useTranslation();
   const receiver = useContext(AgentConversationContext);
   const openFile = useContext(FileLinks);
@@ -598,7 +599,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     return <div key={'message:' + value.messageId} className={chatCss.flowItem} data-pending-message="" data-chat-flow-kind="user" data-provisional-message-id={value.messageId}><MessageSeat key="seat" id={'message:' + value.messageId}
       other={<UserMessage actions={<div className={turnTailCss.actions} data-clock="start"><CopyMessage messageId={value.messageId} text={text}/></div>} label={tx('agent:message.your-message')} attachments={files.length ? files : undefined}>{text !== '' ? <div className="whitespace-pre-wrap wrap-anywhere">{text}</div> : undefined}</UserMessage>}/></div>;
   };
-  return <ToolDisclosureContext.Provider value={toolDisclosure}><div className={chatCss.column} data-chat-motion="" aria-label={tx('agent:agent-transcript.canonical-conversation')}>
+  return <McpToolsProvider capabilities={snapshot.capabilities}><ToolDisclosureContext.Provider value={toolDisclosure}><div className={chatCss.column} data-chat-motion="" aria-label={tx('agent:agent-transcript.canonical-conversation')}>
     {!retrying && !history?.initialLoading && history?.page.next_cursor != null && <div className={chatCss.older}><button type="button" disabled={history.loading || !loadEarlier} onClick={loadEarlier}>
       <span aria-hidden={history.loading || undefined} className={history.loading ? chatCss.historyHidden : undefined}>{tx('agent:agent-transcript.load-earlier')}</span>
       <span aria-hidden={!history.loading || undefined} className={history.loading ? undefined : chatCss.historyHidden}>{tx('agent:agent-transcript.loading-earlier')}</span>
@@ -732,7 +733,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     {contextActivity}
     {retrying && <RunningStatus/>}
     {runningAttempt && (pause ? <PausedStatus label={pause}/> : <RunningStatus key={attemptOwnerKey({conversation_id:snapshot.conversation_id,...runningAttempt})} startTime={startTime !== undefined && Number.isFinite(startTime) ? startTime : undefined}/>)}
-  </div><div className={chatCss.turnSpacer} data-chat-turn-spacer="" aria-hidden="true"/></ToolDisclosureContext.Provider>;
+  </div><div className={chatCss.turnSpacer} data-chat-turn-spacer="" aria-hidden="true"/></ToolDisclosureContext.Provider></McpToolsProvider>;
 }
 
 function StoppedActions({ id, blocks, time }: { id?: string | null; blocks: readonly (UserContentBlock | AssistantContentBlock | InFlightBlock)[]; time?: string | null }) {

@@ -272,6 +272,16 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const visit2Key = visitIdentityKey(visit2.instance);
     expect(document.body.querySelector(`[data-run-visit-key="${CSS.escape(visit2Key)}"]`)?.getAttribute('aria-selected')).toBe('true');
 
+    const selected = screen.getByRole('option', { selected: true });
+    expect(selected.tabIndex).toBe(0);
+    const other = screen.getByRole('option', { selected: false });
+    expect(other.tabIndex).toBe(-1);
+    fireEvent.keyDown(selected, { key: selected === visitButtons[0] ? 'ArrowDown' : 'ArrowUp' });
+    expect(document.activeElement).toBe(other);
+    expect(other.getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(other, { key: selected === visitButtons[0] ? 'Home' : 'End' });
+    expect(document.activeElement).toBe(selected);
+
     const breadcrumbBar = screen.getByRole('navigation', { name: 'Block path' });
     expect(breadcrumbBar.textContent).toContain('Root');
     expect(breadcrumbBar.textContent).toContain('outer');

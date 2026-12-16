@@ -2,7 +2,8 @@ import { agentDuration } from '../src/app/agent/subagent-state';
 import { agentMetrics } from './agent-statistics-fixture';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { AgentConversationContext } from '../src/app/agent/subagent-context';
+import { SubagentsProgress, SubagentsSection } from '../src/app/agent/SessionPanelSubagents';
+import { AgentConversationContext, SubagentContext } from '../src/app/agent/subagent-context';
 import { Message } from '../src/app/agent/Message';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { RuntimeFacts } from './runtime-facts';
@@ -441,4 +442,19 @@ it('T11/T18 off-head header reads fence a closed view and retain physical occupa
   const second=await server.waitFor('agent/status',2);
   await act(async()=>server.socket.success(second,page({...reopened,title:'Current native title'})));
   expect(ui.getByTestId('header').textContent).toBe('Current native title:activation-new');
+});
+
+it('counts only confirmed successful roots and preserves waiting reasons when opening a child', () => {
+  const open = vi.fn();
+  const waiting: RuntimeClientAgent = { ...agent, agent_id: 'waiting', title: 'Review', state: 'active', activation_state: 'running',
+    observation: { ...agent.observation, activity: { type: 'waiting', on: { type: 'approval' } } } };
+  const workers = Array.from({ length: 6 }, (_, index) => ({ ...waiting, agent_id: `worker-${index}`, title: `Worker ${index}`, observation: agent.observation }));
+  const agents: RuntimeClientAgent[] = [...workers, agent, waiting, { ...agent, agent_id: 'offline', state: 'unavailable' },
+    { ...agent, agent_id: 'nested', parent_agent_id: 'waiting' }, { ...agent, agent_id: 'failed', activation_state: 'failed' }];
+  const ui = render(<SubagentContext value={{ client: {} as never, agents, open, close: vi.fn(), opened: [], metrics: {}, metricErrors: {}, sessionId: 'A' }}>
+    <SubagentsProgress sessionId="A"/><SubagentsSection sessionId="A"/>
+  </SubagentContext>);
+  expect(ui.getByText('Completed 1/10')).toBeTruthy();
+  fireEvent.click(ui.getByRole('button', { name: 'Review Waiting for approval' }));
+  expect(open).toHaveBeenCalledExactlyOnceWith('waiting');
 });

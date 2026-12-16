@@ -8,7 +8,7 @@ export interface AgentToolItem {
 }
 export interface AgentToolDetails {
   target?: string; task?: string; items: AgentToolItem[];
-  count?: number;
+  count?: number; running?: number;
 }
 const object = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const string = (value: unknown) => typeof value === 'string' ? value : undefined;
@@ -23,6 +23,7 @@ const states: Record<string, Pick<AgentToolItem, 'status' | 'tone'>> = {
   failed: { status: 'common:state.failed', tone: 'error' },
   cancelled: { status: 'common:state.cancelled', tone: 'warning' },
   running: { status: 'common:subagents.active', tone: 'ongoing' },
+  interrupted: { status: 'common:state.interrupted', tone: 'warning' },
   stopped: { status: 'common:state.interrupted', tone: 'warning' },
   already_inactive: { status: 'common:subagents.inactive', tone: 'idle' },
   no_activation: { status: 'tools:wait.no_activation', tone: 'idle' },
@@ -42,9 +43,13 @@ export function subagentToolDetails(tool: CardTool): AgentToolDetails {
   details.target ??= string(value.agent_id);
   if (tool.tool_id === 'tool-list_agents' && Array.isArray(value.agents)) {
     details.count = value.agents.length;
+    details.running = value.agents.filter(entry => object(entry)?.status === 'running').length;
     details.items = value.agents.flatMap(entry => {
       const agent = object(entry), agentId = string(agent?.agent_id);
-      return agent && agentId ? [{ agentId, name: string(agent.description) ?? string(agent.agent), ...states[string(agent.status) ?? ''] }] : [];
+      if (!agent || !agentId) return [];
+      const last = agent.status === 'inactive' ? object(agent.last_result) : undefined;
+      return [{ agentId, name: string(agent.description) ?? string(agent.agent), text: string(last?.summary),
+        ...states[string(last?.status) ?? string(agent.status) ?? ''] }];
     });
   } else if (tool.tool_id === 'tool-subagent' && details.target) {
     details.items = [{ agentId: details.target, name: string(input?.description) ?? string(input?.agent), text: string(input?.prompt), status: 'common:subagents.started', tone: 'ongoing' }];
@@ -54,8 +59,9 @@ export function subagentToolDetails(tool: CardTool): AgentToolDetails {
     const reason = string(value.reason);
     if (reason === 'agent_completed' || reason === 'message' || reason === 'user_input' || reason === 'timed_out' || reason === 'no_activation') {
       const status = reason === 'agent_completed' ? states[string(value.status) ?? ''] : undefined;
+      const continuing = reason === 'timed_out' && details.target && value.state === 'running';
       details.items = [{ agentId: details.target, text: [string(value.summary), string(value.result_path)].filter(Boolean).join('\n'),
-        ...status, status: status?.status ?? `tools:wait.${reason}`, tone: status?.tone ?? (reason === 'timed_out' ? 'warning' : 'idle') }];
+        ...status, status: continuing ? 'tools:wait.still-running' : status?.status ?? `tools:wait.${reason}`, tone: status?.tone ?? (reason === 'timed_out' ? 'warning' : 'idle') }];
     }
   } else if (tool.tool_id === 'tool-interrupt_agent' && details.target) {
     details.items = [{ agentId: details.target, ...states[string(value.outcome) ?? ''], text: Array.isArray(value.background_job_ids) ? value.background_job_ids.filter(id => typeof id === 'string').join('\n') : undefined }];

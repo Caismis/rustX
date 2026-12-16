@@ -5827,3 +5827,8 @@ Under `packages/client`, the references are `ui-theme/src/styles/gradient-shadow
 The rustX roles retain the reading column proportions and icon alignment, with
 minimum text and target sizes, coss surfaces and independent result controls.
 Existing derived files retain their per-file source pins in `source-inventory.json`.
+
+For specialized results we also studied the same revision's
+`ui-tool/src/client/tool/components/ProgramCallRow`, `ui-agent-team`,
+`ui-subagent` and `ui-workflow-run` under `packages/client`. The RustX views
+use native tool identities, child activation receipts and workflow visits.

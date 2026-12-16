@@ -7,7 +7,8 @@ import { detachTraceTransport, type TraceCache } from '../../client/trace';
 import { Trajectory } from '../trajectory/Trajectory';
 import { TraceErrorNotice } from '../trajectory/TraceErrorNotice';
 import { useTranslation } from '../../locale/react';
-import { Button } from '@/components/ui/button';
+import { blockCss } from '../../presentation/agent/blockCss';
+import { StateDot } from '../../presentation/primitives/StateDot';
 const noSubscription = () => () => {};
 const noop = () => {};
 export interface SubagentTraceHandle { locate: (locator: TraceToolLocator) => Promise<boolean> }
@@ -33,15 +34,18 @@ export function SubagentTrajectory({ agent, client, sessionId, visible, ref, obs
   }
 
   useEffect(() => { if (visible) void reader?.refresh(agent.state).then(() => reader.initial()); }, [reader, visible, agent.activation_id, agent.state, agent.observation.revision, observationRevision]);
+  const reading = <div role="status" className={`${blockCss.row} ${blockCss.rowText} shrink-0 px-3`}>
+    <span className={blockCss.leading}><StateDot state={connected ? 'ongoing' : 'warning'} size={14}/></span>
+    <span className={blockCss.summary}>{tx(connected ? 'trajectory:state.loading' : 'trajectory:state.offline')}</span>
+  </div>;
   if (!reader || !cache) {
     if (retained.current) {
       return <Trajectory cache={detachTraceTransport(retained.current.cache)} offline conversationId={agent.child_conversation_id} onSelect={noop} loadEarlier={noop} onLoadDetail={noop} />;
     }
-    if (!connected) {
-      return <section aria-label={tx('trajectory:view.trajectory')}><p role="status">{tx('trajectory:state.offline')}</p></section>;
-    }
-    return null;
+    return <section aria-label={tx('trajectory:view.trajectory')}>{reading}</section>;
   }
-  return <>{cache.loading && cache.page.records.length === 0 && <p role="status">{tx('common:activity.reading')}</p>}{cache.error && <><TraceErrorNotice error={cache.error} errorKind={cache.errorKind} onRetry={() => void reader.refresh()} retryLabel={tx('trajectory:toolbar.refresh')} /> <Button variant="ghost" size="sm" onClick={() => void reader.refresh()}>{tx('trajectory:toolbar.refresh')}</Button></>}
+  return <>
+    {connected && cache.loading && cache.page.records.length === 0 && reading}
+    {cache.error && <TraceErrorNotice className={`${blockCss.detail} px-3 py-1 wrap-anywhere text-destructive-foreground`} error={cache.error} errorKind={cache.errorKind} onRetry={() => void reader.refresh()} retryLabel={tx('trajectory:toolbar.refresh')} />}
     <Trajectory cache={cache} offline={!connected} conversationId={agent.child_conversation_id} onLatest={() => void reader.latest().then(() => reader.initial())} onSelect={reader.select} loadEarlier={before => void reader.earlier(false, before)} onLoadDetail={id => { if (connected) void reader.detail(id); }} onRetryDetail={id => void reader.detail(id, { force: true })}/></>;
 }

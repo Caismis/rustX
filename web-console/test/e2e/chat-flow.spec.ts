@@ -143,3 +143,48 @@ test('expanded output scrolls independently of its actions and following message
     await action.click({ trial: true });
   }
 });
+
+test('MCP shows the registered server and keeps structured content navigable on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(`${origin}/test/fixtures/agent.html?mode=chat-flow&mcp`);
+  const call = page.locator('[data-tool-call-id="flow-lookup"]');
+  const toggle = call.locator('[data-disclosure-row]');
+  await expect(toggle).toContainText('docs-local');
+  await expect(toggle).toContainText('lookup');
+  await toggle.press('Enter');
+  const panel = call.locator('[data-mcp-call]');
+  await expect(panel.getByRole('tree', { name: 'Arguments' })).toContainText('rustX');
+  await expect(panel).toContainText('Found one document');
+  const result = panel.getByRole('tree', { name: 'Result' });
+  await expect(result).toContainText('matches');
+  await page.evaluate(() => window.chatFlowFixture.fontSize(22));
+  await expect(result).toHaveCSS('font-size', '20px');
+  expect(await panel.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+  await toggle.press('Space');
+  await expect(panel).toBeHidden();
+  await expect(toggle).toBeFocused();
+});
+
+test('paged MCP arguments scroll locally without displacing the result', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${origin}/test/fixtures/tool-details.html?paged-mcp`);
+  await page.locator('[data-disclosure-row]').click();
+  const input = page.locator('[data-mcp-arguments]');
+  const output = page.getByRole('tree', { name: 'Result' });
+  await expect(input).toContainText('0–65536');
+  await expect(output).toBeInViewport();
+  await expect(page.getByText('Found one document')).toBeInViewport();
+  const before = await output.boundingBox();
+  const size = await input.evaluate(element => {
+    element.scrollTo(element.scrollWidth, element.scrollHeight);
+    return [element.clientHeight, element.scrollLeft, element.scrollTop];
+  });
+  expect(size[0]).toBeLessThanOrEqual(240);
+  expect(size[1]).toBeGreaterThan(0);
+  expect(size[2]).toBeGreaterThan(0);
+  await input.getByRole('button', { name: '→' }).click();
+  await expect(input).toContainText('65536–131072');
+  expect(await output.boundingBox()).toEqual(before);
+  await expect(output).toBeInViewport();
+});
