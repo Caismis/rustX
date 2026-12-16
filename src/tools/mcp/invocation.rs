@@ -1,12 +1,3 @@
-//! Invocation orchestration of one MCP `tools/call`.
-//!
-//! One admitted rustX `ToolInvocation` is driven here across its bounded
-//! multi-round-trip (MRTR) lifetime: each round builds the `tools/call`
-//! request, hands it to the one physical request owner
-//! (`dispatch_owned_request` in `request`), and classifies the physical
-//! facts into the `tools/call` vocabulary — a terminal result, an
-//! `input_required` round, or a remote task handed to `task_driver`.
-
 use std::time::Instant;
 
 use rmcp::model::{
@@ -242,9 +233,6 @@ impl McpServerRuntime {
                 &continuation,
                 context,
                 generation,
-                // The invocation's own start instant, not the round's: a
-                // multi-round call reports how long the whole invocation
-                // took, and a one-round call is unchanged.
                 started,
             ))
             .await;
@@ -252,11 +240,6 @@ impl McpServerRuntime {
                 McpRoundOutcome::Returned(result) => return McpCallOutcome::Returned(result),
                 McpRoundOutcome::Terminal(result) => return McpCallOutcome::Terminal(result),
                 McpRoundOutcome::InputRequired(input_required) => input_required,
-                // The remote half of this invocation moved into a task
-                // lifecycle (Issue #243). The round loop is left for good:
-                // there is no `tools/call` after task creation, so the
-                // original call is never replayed and no second task
-                // identity can appear.
                 McpRoundOutcome::Task(created) => {
                     return Box::pin(
                         self.drive_remote_task(*created, identity, context, generation, started),
@@ -264,10 +247,6 @@ impl McpServerRuntime {
                     .await;
                 }
             };
-            // The round bound is checked the moment an intermediate result
-            // arrives, *before* any translation or interaction publication:
-            // an unbounded server loop must never be able to create pending
-            // human-interaction state on its way to being refused.
             let Some(identity) = identity else {
                 return McpCallOutcome::Terminal(failed_mcp(
                     "hook MCP calls cannot continue a multi-round request",
@@ -291,20 +270,12 @@ impl McpServerRuntime {
                 MrtrRoundSettlement::Terminal(result) => return McpCallOutcome::Terminal(result),
             }
         }
-        // Unreachable: the loop either returns a terminal result or refuses
-        // the round above the bound. Kept total rather than panicking.
         McpCallOutcome::Terminal(failed_mcp(
             "the MCP multi-round-trip loop ended without a terminal result",
             started,
         ))
     }
 
-    /// Turns one intermediate `InputRequiredResult` into either the
-    /// continuation of the next round or a terminal settlement.
-    ///
-    /// Everything human happens here, and nothing here dispatches: the caller
-    /// owns the continuation dispatch frontier, so a cancellation that wins
-    /// while this function runs can never be followed by another remote round.
     #[allow(
         clippy::too_many_lines,
         reason = "one intermediate round's whole settlement contract stays in one place"
@@ -321,16 +292,11 @@ impl McpServerRuntime {
             InteractionFailure, InteractionOutcome, InteractionResponse,
         };
 
-        // Only the test-only continuation-dispatch barrier reads the remote
-        // name; the production path identifies the round by its context.
         #[cfg(not(test))]
         let _ = remote_name;
 
         let unsupported =
             |diagnostic: &str| MrtrRoundSettlement::Terminal(failed_mcp(diagnostic, started));
-        // Cancellation observed before publication: no interaction is created
-        // at all, so there is no pending prompt to settle and no waiter to
-        // race.
         if context.cancellation().is_cancelled() {
             return MrtrRoundSettlement::Terminal(mcp_empty_terminal(
                 ToolExecutionStatus::Cancelled {
@@ -343,17 +309,12 @@ impl McpServerRuntime {
         if let Err(error) = mrtr::validate_request_state(input_required.request_state.as_deref()) {
             return unsupported(&error.diagnostic);
         }
-        // Whole-payload validation before anything is published: a mixed
-        // supported/unsupported request set fails here, never half-way
-        // through a prompt.
         let plan = match mrtr::plan_round(&self.credentials, input_required.input_requests.as_ref())
         {
             Ok(plan) => plan,
             Err(error) => return unsupported(&error.diagnostic),
         };
         let Some(plan) = plan else {
-            // A pure `requestState` continuation: the server asked for no
-            // human input, so the next round carries only the opaque state.
             let continuation = mrtr::McpContinuation {
                 request_state: input_required.request_state.clone(),
                 input_responses: None,
@@ -366,10 +327,6 @@ impl McpServerRuntime {
             }
             return MrtrRoundSettlement::Continue(continuation);
         };
-        // The one runtime-owned human-interaction authority. It is the same
-        // crate-private capability the native `ask_user_question` tool consumes; the
-        // MCP adapter never sees an `InteractionCoordinator`, never triggers
-        // cancellation, and cannot create any other kind of interaction.
         let Some(requester) = context.questionnaire_requester() else {
             return unsupported(
                 "the MCP server asked for user input, but this execution has no runtime-owned \
@@ -387,8 +344,6 @@ impl McpServerRuntime {
             // resolved origin; standalone adapters use their own server
             // identity. Neither takes identity from an rmcp value.
             requester: requester_identity,
-            // The requester stamps the owning turn it was bound to; the
-            // adapter has no turn of its own, exactly as `ask_user_question` does not.
             questionnaire: plan.questionnaire().clone(),
         };
         let response = match requester.request_questionnaire(facts).await {
@@ -409,18 +364,12 @@ impl McpServerRuntime {
                     started,
                 ));
             }
-            // The deadline expired while the questionnaire was pending, so
-            // no remote request was in flight: the execution is provably
-            // stopped rather than externally ambiguous.
             Ok(InteractionOutcome::DeadlineExpired { kind: _ }) => {
                 return MrtrRoundSettlement::Terminal(mcp_empty_terminal(
                     ToolExecutionStatus::TimedOut,
                     started,
                 ));
             }
-            // The existing coordinator contract, unchanged: provider absence
-            // is never reported as a human decline, and a post-publication
-            // control failure is a runtime failure of this invocation.
             Err(failure) => {
                 let detail = if failure == InteractionFailure::Unavailable {
                     format!(
@@ -437,10 +386,6 @@ impl McpServerRuntime {
             Ok(responses) => responses,
             Err(error) => return unsupported(&error),
         };
-        // Test-only: the exact point between "the typed human response is
-        // accepted" and "the continuation dispatch frontier is reached". A
-        // regression parks here, wins or loses the cancellation race
-        // deliberately, and asserts on the number of remote rounds.
         #[cfg(test)]
         test_sync::park_before_mrtr_continuation(remote_name, plan.request_count()).await;
         MrtrRoundSettlement::Continue(mrtr::McpContinuation {
@@ -503,16 +448,11 @@ impl McpServerRuntime {
             return PeerRequestOptions::no_options();
         }
         let mut capabilities = ClientCapabilities::default();
-        // SEP-2663. rustX implements the whole client half of the extension
-        // — `tasks/get`, `tasks/update`, `tasks/cancel` — inside the owning
-        // invocation, so declaring it is a contract rustX can keep.
         capabilities.extensions = Some(rmcp::model::ExtensionCapabilities::from([(
             rmcp::model::TASKS_EXTENSION_ID.to_owned(),
             rmcp::model::JsonObject::new(),
         )]));
         if context.questionnaire_requester().is_some() {
-            // Form mode only. URL-mode elicitation directs a human to an
-            // external site, which is not a bounded rustX Questionnaire.
             capabilities.elicitation = Some(
                 rmcp::model::ElicitationCapability::new()
                     .with_form(rmcp::model::FormElicitationCapability::new()),
@@ -526,21 +466,6 @@ impl McpServerRuntime {
         PeerRequestOptions::no_options().with_meta(meta)
     }
 
-    /// Dispatches **one** physical MCP `tools/call` round and classifies its
-    /// outcome (Issue #242).
-    ///
-    /// The physical request — its effect frontier, its ownership, and its
-    /// cancellation arbitration — belongs to [`Self::dispatch_owned_request`],
-    /// which every request of this invocation shares. What stays here is the
-    /// `tools/call` *vocabulary*: how the round's request is built from the
-    /// business arguments plus the MRTR continuation, and what each physical
-    /// outcome means for a tool call.
-    ///
-    /// `continuation` carries the opaque protocol state of the previous
-    /// round. On the first round it is empty and the request is byte-identical
-    /// to the pre-#242 one. `started` is the **invocation's** start instant,
-    /// shared by every round, so a settled result reports the whole
-    /// invocation's duration rather than its last round's.
     async fn dispatch_one_mcp_round(
         &self,
         (remote_name, catalog_epoch): (&str, Option<u64>),
@@ -550,14 +475,9 @@ impl McpServerRuntime {
         generation: u64,
         started: Instant,
     ) -> McpRoundOutcome {
-        // The original business arguments are re-sent unchanged on every
-        // round. MRTR continuation fields are additional *protocol* state and
-        // are never merged into the model-issued arguments.
         let mut params =
             CallToolRequestParams::new(remote_name.to_owned()).with_arguments(arguments.clone());
         if let Some(request_state) = &continuation.request_state {
-            // Echoed exactly as received: rustX never inspects, parses, or
-            // re-encodes the opaque protocol state.
             params = params.with_request_state(request_state.clone());
         }
         if let Some(input_responses) = &continuation.input_responses {
@@ -600,13 +520,6 @@ impl McpServerRuntime {
                     return outcome;
                 }
                 match outcome {
-                    // The peer answered this round with an intermediate MRTR
-                    // result while cancellation intent had already won
-                    // locally (Issue #242). Remote terminality *of this
-                    // round* is proven — the server answered — and the
-                    // invocation will not start another one, so the honest
-                    // settlement is a proven cancellation, not an unknown
-                    // outcome and not a failure.
                     McpRoundOutcome::InputRequired(_) => {
                         McpRoundOutcome::terminal(mcp_empty_terminal(
                             ToolExecutionStatus::Cancelled {
@@ -616,12 +529,6 @@ impl McpServerRuntime {
                             started,
                         ))
                     }
-                    // A remote task was materialized by the very round
-                    // cancellation just won against (Issue #243). Unlike an
-                    // `input_required` answer, this one leaves *remote work
-                    // running*: the server says the task exists. rustX will
-                    // not poll it, asks the server cooperatively to stop it,
-                    // and reports the outcome it genuinely cannot prove.
                     McpRoundOutcome::Task(created) => McpRoundOutcome::terminal(
                         self.abandon_remote_task(*created, context, started, generation)
                             .await,
@@ -668,10 +575,6 @@ impl McpServerRuntime {
                         "the MCP response channel ended without a correlated response",
                     );
                 }
-                // The observation tee ends the stream on a confirmed
-                // violation, so a violation surfaced mid-call lands here as
-                // a transport close. It is a protocol failure, not an
-                // anonymous disconnect — and the generation is poisoned.
                 if let Some(diagnostic) = self.poisoned_protocol_violation().await {
                     return McpRoundOutcome::terminal(mcp_empty_terminal(
                         ToolExecutionStatus::OutcomeUnknown {
@@ -680,8 +583,6 @@ impl McpServerRuntime {
                         started,
                     ));
                 }
-                // The transport closed after dispatch without a response:
-                // the remote operation may have partially or fully completed.
                 return McpRoundOutcome::terminal(mcp_empty_terminal(
                     ToolExecutionStatus::OutcomeUnknown {
                         detail: bound_error(&format!(
@@ -695,24 +596,13 @@ impl McpServerRuntime {
         };
         match response {
             Ok(ServerResult::CallToolResult(result)) => McpRoundOutcome::Returned(Box::new(result)),
-            // The one intermediate state of the MRTR machine (Issue #242).
-            // Whether it may be served at all is the driver's decision: this
-            // classifier only reports what the peer answered.
             Ok(ServerResult::InputRequiredResult(result)) => {
                 McpRoundOutcome::InputRequired(Box::new(result))
             }
-            // The SEP-2663 Tasks extension: the server materialized this call
-            // as a remote task (Issue #243). Like `InputRequiredResult` this
-            // is a state, not a result; whether rustX may drive it at all is
-            // the driver's decision, and this classifier only reports what
-            // the peer answered.
             Ok(ServerResult::CreateTaskResult(result)) => McpRoundOutcome::Task(Box::new(result)),
             Ok(_) => {
                 McpRoundOutcome::terminal(failed_mcp("unexpected MCP tools/call response", started))
             }
-            // A JSON-RPC error answering this request id is a correlated
-            // remote response: the remote produced a terminal outcome and it
-            // is a known failure, not an ambiguity.
             Err(rmcp::service::ServiceError::McpError(error)) => {
                 McpRoundOutcome::terminal(failed_mcp(
                     &bound_error(
@@ -728,10 +618,6 @@ impl McpServerRuntime {
                         &self.credentials,
                     ));
                 }
-                // The observation tee ends the stream on a confirmed
-                // violation, so a violation surfaced mid-call can land here.
-                // It is a protocol failure, not an anonymous disconnect —
-                // and the generation is poisoned.
                 if let Some(diagnostic) = self.poisoned_protocol_violation().await {
                     return McpRoundOutcome::terminal(mcp_empty_terminal(
                         ToolExecutionStatus::OutcomeUnknown {
@@ -756,16 +642,7 @@ impl McpServerRuntime {
     }
 }
 
-/// The outcome of **one** physical MCP `tools/call` round (Issues #242, #243).
-///
-/// The distinction is the whole contract: `Terminal` settles the rustX
-/// invocation, and neither of the other two does. `InputRequired` keeps the
-/// invocation in the round loop; `Task` takes it out of the round loop for
-/// good and into the remote task lifecycle. A protocol failure, a
-/// cancellation, a deadline, and an unknown outcome are all already
-/// `ToolExecutionResult` values by the time a round returns.
 enum McpRoundOutcome {
-    /// This round produced the invocation's one terminal result.
     Terminal(ToolExecutionResult),
     Returned(Box<rmcp::model::CallToolResult>),
     /// The server needs client input before the call can complete. This is
@@ -774,9 +651,6 @@ enum McpRoundOutcome {
     /// Boxed because `InputRequiredResult` carries a whole embedded request
     /// map and this value travels through the round loop by value.
     InputRequired(Box<rmcp::model::InputRequiredResult>),
-    /// The server materialized this call as a remote task (SEP-2663). The
-    /// invocation is **not** settled: its remote half moved into a task
-    /// lifecycle, and no further `tools/call` will be sent.
     Task(Box<rmcp::model::CreateTaskResult>),
 }
 
@@ -786,29 +660,16 @@ impl McpRoundOutcome {
     }
 }
 
-/// The canonical rustX identity of the invocation one MCP call serves.
-///
-/// It is deliberately the **registry-resolved** identity, borrowed from the
-/// admitted [`ToolInvocation`] and its frozen registry origin, rather than
-/// anything the adapter derives from the peer. Only a standalone executor
-/// without a registry uses its own server identity for the requester.
 pub(crate) struct McpCallIdentity<'a> {
-    /// Caller-neutral invocation correlation.
     pub(super) invocation_id: &'a crate::tools::types::ToolInvocationId,
-    /// The canonical registry-resolved tool identity.
     pub(super) tool_id: &'a crate::runtime::identity::ToolId,
-    /// The safe model-facing tool name.
     pub(super) tool_name: &'a str,
-    /// Live directory epoch verified for the exact frozen declaration.
     pub(super) catalog_epoch: Option<u64>,
-    /// The exact origin frozen by registry preflight for this execution.
     pub(super) origin: Option<&'a crate::tools::types::ToolOrigin>,
-    /// A direct standalone adapter has no registry registration.
     pub(super) standalone: bool,
 }
 
 impl McpCallIdentity<'_> {
-    /// The canonical requester facts of an MCP-originated interaction.
     pub(super) fn requester(
         &self,
         server_id: &McpServerId,
@@ -830,11 +691,8 @@ impl McpCallIdentity<'_> {
     }
 }
 
-/// What one intermediate MRTR round settled to.
 enum MrtrRoundSettlement {
-    /// The invocation continues with this opaque protocol continuation.
     Continue(mrtr::McpContinuation),
-    /// The invocation reached its one terminal result without another round.
     Terminal(ToolExecutionResult),
 }
 

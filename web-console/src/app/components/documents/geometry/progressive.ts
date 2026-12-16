@@ -57,7 +57,6 @@ export function progressivePresentation(options: {
     try {
       if (view) { view.refreshContent(bounds, next.level); return; }
       bounds.getCenter(presentationCenter);
-      // Tier meshes do not supply authoritative selection/visibility metadata.
       const saved: Saved = { copyId: options.copyId, camera: options.saved?.camera, navigationMode: options.saved?.navigationMode, outlines: false };
       view = mountGeometry(options.container, root, bounds, saved, options.labels(), patch => { camera = patch.camera; }, () => options.failed(new GeometryError('webgl')), {
         generated: true, visible, graphics: options.graphics, provisional: true, lod: next.level, onInteraction: activity,

@@ -199,7 +199,6 @@ it('a gated A-scoped HTTP remove cannot write replacement B with the same persis
   const origin = `http://127.0.0.1:${address.port}`;
   vi.stubGlobal('location', { href: origin, origin });
   try {
-    // Browser preflight still sees A. The actual HTTP write is held before dispatch.
     expect(observation.current()).toBe(true);
     const request = new HttpWorkspaceHost().removeWorkspace(observation.scope, id).then(() => undefined, error => error);
     await arrived.promise;
@@ -208,12 +207,11 @@ it('a gated A-scoped HTTP remove cannot write replacement B with the same persis
     expect(baseline.workspaces.map(row => row.id)).toContain(id);
     handler = workspaceHandler(replacement);
     const before = metadata(f.config.metadataFile);
-    expect(observation.current()).toBe(true); // No browser observation can fence the server write.
+    expect(observation.current()).toBe(true);
     execute.resolve();
     const failure = await request;
-    // Check actual side effects first, so ignoring the Host fence demonstrably removes B's W.
     expect((await replacement.listWorkspaces()).workspaces).toEqual(baseline.workspaces);
-    expect(metadata(f.config.metadataFile)).toEqual(before); // Includes inode: no atomic file rewrite.
+    expect(metadata(f.config.metadataFile)).toEqual(before);
     expect(failure).toBeInstanceOf(WorkspaceHostError);
     expect(failure).toMatchObject({ kind: 'authority_replaced', uncertain: false });
     await new HttpWorkspaceHost().removeWorkspace({ authorityId: baseline.authorityId, endpoint: baseline.endpoint }, id);

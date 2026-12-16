@@ -5,8 +5,6 @@ use crate::runtime::configuration_commit::{
 };
 use crate::runtime::conversation_runtime::test_support::*;
 
-/// A context-only candidate over the runtime's current generation, staged
-/// under `desired`, reporting its single outcome on the returned receiver.
 fn stage(
     runtime: &ConversationRuntime,
     prepared: PreparedConfiguration,
@@ -27,8 +25,6 @@ fn stage(
     receiver
 }
 
-/// Use the current preparation owner so the fixture carries exactly the
-/// configuration/context contract a production staged candidate must satisfy.
 fn prepare_context(runtime: &ConversationRuntime) -> PreparedConfiguration {
     let resources = runtime.runtime_resources();
     runtime
@@ -40,14 +36,8 @@ fn prepare_context(runtime: &ConversationRuntime) -> PreparedConfiguration {
         .expect("prepare bound context")
 }
 
-/// Issue #518: a running subagent genuinely owns the committed generation,
-/// so a staged candidate waits for it; a newer desire supersedes the waiting
-/// candidate so it can never commit late; and the exact child settlement
-/// alone commits the current candidate — no client action, no rebinding by
-/// a stale baseline, and no model request beyond the child's own terminal
-/// continuation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // scenario bodies are deliberately linear
+#[allow(clippy::too_many_lines)]
 async fn subagent_settlement_commits_the_current_staged_configuration() {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = Arc::new(
@@ -95,8 +85,6 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
     let stale_candidate = prepare_context(&runtime);
     let desire = Arc::new(std::sync::atomic::AtomicU64::new(1));
 
-    // The busy owner is a real Running child record: committed through
-    // the registry and delegated over the staged control channel.
     let (staged, mut peer) = stage_runtime_test_child(&dir.path().join("busy-child"));
     subagents.push_staged_override(staged);
     let accepted = match subagents
@@ -144,8 +132,6 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
             .expect("delegate frame"),
         Some(crate::runtime::subagent::ipc::ParentFrame::Delegate(_))
     ));
-    // Attribution: no foreground attempt and the background plane owns
-    // nothing; the subagent registry alone owns the generation.
     assert!(!runtime.tool_runtime().background().configuration_busy());
     assert!(subagents.configuration_busy());
     assert_eq!(
@@ -153,7 +139,6 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
         Err(crate::runtime::conversation_runtime::IdleBusyReason::Subagent)
     );
 
-    // Staged behind the child: nothing commits while it owns the generation.
     let superseded = stage(
         &runtime,
         prepare_context(&runtime),
@@ -161,7 +146,6 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
     );
     assert!(runtime.has_staged_configuration());
     assert_eq!(runtime.inner.lock_state().config.binding_revision, baseline);
-    // Newer desire is captured while V1 waits; V1 can never commit now.
     desire.store(2, std::sync::atomic::Ordering::SeqCst);
     let current = stage(
         &runtime,
@@ -175,7 +159,6 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
     assert!(runtime.has_staged_configuration());
     assert_eq!(runtime.inner.lock_state().config.binding_revision, baseline);
 
-    // The exact child settles through its real terminal publication.
     crate::runtime::subagent::ipc::write_child_frame(
         &mut peer,
         &crate::runtime::subagent::ipc::ChildFrame::Result(
@@ -200,7 +183,6 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
         crate::runtime::subagent::SubagentState::Succeeded
     );
     assert!(!subagents.configuration_busy());
-    // Settlement alone committed the current candidate, exactly once.
     assert_eq!(
         within_liveness_guard("staged commit", current)
             .await
@@ -235,7 +217,6 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
         requests[0]
     );
     assert!(runtime.inner.durability_failure_diagnostic().is_none());
-    // A candidate prepared against the replaced binding is superseded.
     let stale = stage(
         &runtime,
         stale_candidate,
@@ -249,7 +230,6 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
         runtime.inner.lock_state().config.binding_revision,
         baseline + 1
     );
-    // An identical generation records no change fact.
     assert!(
         !store
             .read_events(None, 256)
@@ -264,11 +244,8 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
     );
 }
 
-/// The Session-level change fact gets its own transcript position, a complete
-/// derived layout (so ordered observation never stalls on it), and reads back
-/// as a configuration transcript item rather than an Attempt terminal.
 #[test]
-#[allow(clippy::too_many_lines)] // scenario bodies are deliberately linear
+#[allow(clippy::too_many_lines)]
 fn configuration_change_fact_is_a_complete_transcript_row() {
     use crate::durable::{CanonicalStore, ObservationStore};
     let conversation = ConversationId::new("conv_385a385a-3850-7385-8385-385385385386");
@@ -312,8 +289,6 @@ fn configuration_change_fact_is_a_complete_transcript_row() {
         store.append_event(envelope(None)).is_err(),
         "only the dedicated transition records a configuration change"
     );
-    // A failed append commits nothing: no row, no cursor, no partial fact.
-    // The runtime reports that commit as uncertain and absorbs the failure.
     store.arm_fail_event_times(1);
     assert!(
         store
@@ -327,8 +302,6 @@ fn configuration_change_fact_is_a_complete_transcript_row() {
     let (event, cursor) = store
         .append_configuration_change(envelope(None), "Instructions B", "{\"tools\":[\"B\"]}")
         .unwrap();
-    // A second commit before any request: each fact keeps its own
-    // instructions and installed catalog.
     let (later, _) = store
         .append_configuration_change(envelope(None), "Instructions C", "{\"tools\":[\"C\"]}")
         .unwrap();
@@ -366,7 +339,6 @@ fn configuration_change_fact_is_a_complete_transcript_row() {
         }
         assert_eq!(read, text.as_bytes());
     }
-    // A reference that names no retained fact or claims other bytes is refused.
     for (sequence, bytes) in [(later.sequence + 7, 14), (event.sequence, 3)] {
         let reference = crate::observation::content::ContentRef::configuration_instructions(
             conversation.clone(),

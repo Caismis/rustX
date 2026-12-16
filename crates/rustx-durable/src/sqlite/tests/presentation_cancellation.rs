@@ -92,5 +92,5 @@ fn presentation_cancellation_ends_connection_wait_without_releasing_writer() {
     let task = std::thread::spawn(move || running.lock().map(|_| ()));
     reader.close_presentation_reader();
     assert!(task.join().unwrap().is_err());
-    drop(writer); // The writer never needed to release for reader termination.
+    drop(writer);
 }

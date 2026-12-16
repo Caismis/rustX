@@ -9,8 +9,6 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map(server => server.client.dispose()));
 });
 
-/** Completed native history supplies no recovery input that could arm startup.
- * The next attachment is deliberately cold, while all I/O settles only at ACKs. */
 async function coldReconnect() {
   const server = new Server(); servers.push(server);
   const completed: RuntimeClientSnapshot = {
@@ -27,13 +25,10 @@ async function coldReconnect() {
   const oldSocket = server.socket;
   const oldObservation = before.views.A.attachmentObservation;
   oldSocket.close();
-  // Native idle eviction preserves durable history and selected Node identity.
   server.loaded.delete('A'); server.residentConversations.delete('A');
   server.held.add('thread/resume');
   const connecting = server.connect();
   const first = await server.waitFor('thread/resume', 3);
-  // This assertion fails at the dependency cut, rather than waiting for a test
-  // watchdog to infer that connect() is parked behind the held MCP attachment.
   expect(server.client.getSnapshot().connection).toBe('connected');
   await connecting;
   const second = await server.waitFor('thread/resume', 4);
@@ -46,7 +41,6 @@ async function coldReconnect() {
   expect(server.loaded.has('A')).toBe(false);
   expect(server.client.isAttachmentControlCurrent('A', oldObservation)).toBe(false);
   expect(() => server.client.target('A')).toThrow('not authoritatively attached');
-  // A second Session restores independently while the first remains cold.
   server.reply(second);
   await server.client.waitForAttachment('B', () => true);
   expect(server.client.getSnapshot().views.B.attachment).toBe('attached');
@@ -105,7 +99,6 @@ it.each(['navigation', 'disconnect', 'replacement'] as const)('a first Send wait
       expect(server.client.getSnapshot().views.A).toBeUndefined();
     }
     const beforeLateResponse = server.client.getSnapshot();
-    // A late response from the retired carrier cannot establish a new proof.
     socket.success(first, { type: 'attached', target: { ...previous, attachment_id: 'late-old-claim' }, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     expect(server.client.getSnapshot()).toBe(beforeLateResponse);
   }

@@ -14,8 +14,6 @@ interface ModalBaseProps {
   footer?: ReactNode
   className?: string
   contentClassName?: string
-  /* Optional class for the fixed full-viewport layer — e.g. a dialog that
-   * must sit above another dialog raises its stacking level here. */
   rootClassName?: string
   finalFocus?: () => HTMLElement | false
 }

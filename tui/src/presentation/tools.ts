@@ -176,7 +176,6 @@ export interface ToolCorrelation {
   orphans: CorrelatedTool[];
 }
 
-/** Lifecycle ordering, so a settled entity never regresses to running. */
 const LIFECYCLE_RANK = { assembled: 0, running: 1, settled: 2 } as const;
 
 /**
@@ -192,9 +191,6 @@ export function correlateTools(state: PresentationState): ToolCorrelation {
   const anchoredResults = new Set<ToolCallId>();
   const batches: CallBatch[] = [];
 
-  // 1. Conversation content: the assistant's own call blocks, streaming or
-  //    committed, in canonical order. Each entry's transcript position is
-  //    kept, because fold eligibility is a question about positions.
   state.transcript.forEach((entry, index) => {
     for (const call of transcriptCalls(entry)) {
       anchoredCalls.add(call.callId);
@@ -206,10 +202,7 @@ export function correlateTools(state: PresentationState): ToolCorrelation {
     }
   });
 
-  // Native descriptor heads retain exact Tool C/J receipts even when the
-  // loaded transcript cache has not reached that canonical message yet.
   const transcriptSlots = state.transcript.flatMap(entry => entry.kind === 'committed' ? entry.toolCalls ?? [] : []);
-  // Code Mode paging starts from the occurrence the transcript actually rendered.
   const codeModeSlots = new Map(transcriptSlots.filter(slot => slot.code_mode != null).map(slot => [slot.call_id, slot]));
   const nativeSlots = [...transcriptSlots, ...messageDescriptors(state).flatMap(descriptor => descriptor.tool_calls)];
   for (const slot of nativeSlots) {
@@ -221,8 +214,6 @@ export function correlateTools(state: PresentationState): ToolCorrelation {
     byCallId.set(native.callId, { ...native, lifecycle: laterOf(existing?.lifecycle, native.lifecycle), codeMode });
   }
 
-  // 2. Conversation content: committed canonical results, and where each one
-  //    sits in canonical order.
   const resultPositions = new Map<ToolCallId, number>();
   state.transcript.forEach((entry, index) => {
     if (entry.kind !== "committed" || entry.message.role !== "tool") {
@@ -246,8 +237,6 @@ export function correlateTools(state: PresentationState): ToolCorrelation {
     });
   });
 
-  // 3. Execution lifecycle: the attempt's own foreground projection. It is
-  //    the authority on assembled/running/settled and on progress.
   for (const execution of state.attempt?.foreground ?? []) {
     if(execution.call_id==null || execution.tool_id==null)continue;
     const existing = byCallId.get(execution.call_id);
@@ -259,14 +248,10 @@ export function correlateTools(state: PresentationState): ToolCorrelation {
         ? existing?.occurrence?.locator.type === 'by_ledger_position' ? existing.occurrence : execution.occurrence
         : undefined,
       codeMode: existing?.codeMode ?? execution.code_mode,
-      // A published name always wins over an empty one, whichever fact
-      // carried it first.
       name: existing?.name || execution.name,
       argumentsText: existing?.argumentsText || argumentsOf(execution),
       lifecycle: laterOf(existing?.lifecycle, lifecycle),
       committed: existing?.committed ?? false,
-      // Native C metadata proves commitment even when its body is deferred;
-      // J settlement alone never sets this fact.
       resultCommitted: existing?.resultCommitted === true || execution.result_metadata_ref != null
         || execution.committed_result != null,
       committedResult:execution.committed_result??existing?.committedResult,
@@ -344,17 +329,6 @@ export function runningTools(correlation: ToolCorrelation): CorrelatedTool[] {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Internals
-// ---------------------------------------------------------------------------
-
-/**
- * One assistant entry's trailing run of `tool_call` blocks, and where it sits.
- *
- * The batch is the unit of the fold decision. It is the message's *trailing*
- * run because a call followed by more content in the same message can never
- * fold: its result would move before that content.
- */
 interface CallBatch {
   /** The transcript position of the assistant entry that issued the calls. */
   anchor: number;
@@ -362,42 +336,18 @@ interface CallBatch {
   callIds: ToolCallId[];
 }
 
-/**
- * The foldable-shaped batch of one assistant entry, when it has one.
- *
- * `undefined` when the entry issues no calls, or when non-`tool_call` content
- * follows its first call — the intra-message half of the invariant. The
- * decision is per *message*, never per call: a mixed message that folded only
- * its trailing calls would reorder the remaining results against the folded
- * ones.
- */
 function batchOf(entry: TranscriptEntry, anchor: number): CallBatch | undefined {
   const blocks = callIdByBlock(entry);
   const first = blocks.findIndex((callId) => callId !== undefined);
   if (first < 0) {
     return undefined;
   }
-  // Everything from the first call onward must itself be a call. When it is,
-  // that tail *is* the batch, because no call can precede `first`.
   const tail = blocks.slice(first);
   return tail.every((callId) => callId !== undefined)
     ? { anchor, callIds: tail as ToolCallId[] }
     : undefined;
 }
 
-/**
- * Whether one batch's committed results may be drawn at the call anchor.
- *
- * The interval half of the invariant, and the part a per-message rule cannot
- * express. Folding moves every committed result of the batch up to the anchor,
- * so it crosses every canonical entry in between. That is safe exactly when
- * each of those entries is itself a result of this same batch — a `User`,
- * `System`, or unrelated `Assistant` message in the interval, or a result
- * belonging to some other call, means folding would reorder canonical content.
- *
- * Nothing here consults timing, adjacency heuristics, or provider behaviour:
- * the interval is read straight off the ordered transcript.
- */
 function foldsInPlace(
   batch: CallBatch,
   resultPositions: ReadonlyMap<ToolCallId, number>,
@@ -427,7 +377,6 @@ function foldsInPlace(
   return true;
 }
 
-/** One entry's blocks as their call id, or `undefined`, in canonical order. */
 function callIdByBlock(entry: TranscriptEntry): Array<ToolCallId | undefined> {
   if (entry.kind === "streaming") {
     return entry.blocks.map((block) =>
@@ -460,8 +409,6 @@ function transcriptCalls(entry: TranscriptEntry): CorrelatedTool[] {
       }));
   }
   if (entry.kind !== "committed") {
-    // Publication-audit proposals and interaction audits are historical
-    // evidence, never Tool Plane calls or execution anchors.
     return [];
   }
   if (entry.message.role !== "assistant") {
@@ -503,12 +450,6 @@ function argumentsOf(execution: ForegroundToolExecution): string {
   return execution.state.arguments;
 }
 
-/**
- * The further-advanced of two lifecycles.
- *
- * On a tie the existing native execution fact wins. Canonical content never
- * contributes an execution lifecycle rank.
- */
 function laterOf(
   existing: ToolLifecycle | undefined,
   incoming: ToolLifecycle,
@@ -521,13 +462,6 @@ function laterOf(
     : existing;
 }
 
-/**
- * Canonical arguments as text.
- *
- * The committed block carries parsed JSON while the streaming block carries
- * the raw fragment text; both are normalized to text so one card renders the
- * same call the same way before and after the commit.
- */
 function stringifyArguments(value: unknown): string {
   try {
     return JSON.stringify(value) ?? String(value);

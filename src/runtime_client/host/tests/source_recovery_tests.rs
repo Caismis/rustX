@@ -1,4 +1,3 @@
-// Explicit checkpoint repair stays on the existing cancellable Source worker.
 use super::*;
 use crate::durable::{JournalStore, ObservationStore};
 
@@ -77,8 +76,6 @@ async fn explicit_checkpoint_repairs_a_real_source_fault_on_the_original_worker_
         );
     }
     fault.repair();
-    // This is the public API, not the cfg install helper. It wakes and joins
-    // one bounded read completion at the original failed dependency fence.
     let repaired = fixture
         .host
         .checkpoint()
@@ -213,11 +210,6 @@ async fn unix_checkpoint_source_repair_keeps_the_current_thread_executor_service
     fixture.host.inner.drain_projection().await.unwrap();
 }
 
-/// An explicit checkpoint that requests a Source repair returns only after the
-/// repair's publication is installed. The worker folds the repaired read under
-/// the state lock, then encodes and installs its publication outside it; a
-/// checkpoint that found the domains clean inside that window used to return
-/// the previous published cursor (CI run 39032890413).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn checkpoint_source_repair_waits_for_its_publication_install() {
     #[derive(Debug)]
@@ -247,8 +239,6 @@ async fn checkpoint_source_repair_waits_for_its_publication_install() {
         steps.send(Step::Returned(result)).unwrap();
     });
     let guard = std::time::Duration::from_secs(30);
-    // The repair folded but its publication is held: the checkpoint waits for
-    // the install instead of returning the stale published cursor.
     let first = step.recv_timeout(guard).unwrap();
     assert!(
         matches!(first, Step::Waiting),
@@ -264,9 +254,6 @@ async fn checkpoint_source_repair_waits_for_its_publication_install() {
     fixture.host.inner.drain_projection().await.unwrap();
 }
 
-/// Holds the next publication between its fold and its install until the
-/// returned sender releases it; the checkpoint's repair proceeds only once
-/// that fold is held.
 fn hold_repair_publication(
     gate: &crate::runtime_client::host::PublicationGate,
 ) -> std::sync::mpsc::Sender<()> {
@@ -292,9 +279,6 @@ async fn checkpoint_source_repair_fails_at_its_deadline_and_a_later_checkpoint_r
         .fail_projection_read_for_test("held original Source fault");
     let gate = fixture.host.inner.publication_gate.clone();
     let release = hold_repair_publication(&gate);
-    // The repair's deadline has already passed when it finds its fold
-    // published but not installed: it settles with the typed failure while
-    // the publication stays held, never with a stale checkpoint.
     let inner = fixture.host.inner.clone();
     let expired = tokio::task::spawn_blocking(move || {
         inner.hydrate_read_domains_for_checkpoint(std::time::Instant::now())
@@ -313,7 +297,6 @@ async fn checkpoint_source_repair_fails_at_its_deadline_and_a_later_checkpoint_r
         gate.order.try_lock().is_err(),
         "the publication was still held when the repair failed"
     );
-    // Once the publication installs, a later checkpoint observes the repair.
     release.send(()).unwrap();
     let host = fixture.host.clone();
     let recovered = tokio::task::spawn_blocking(move || {
@@ -339,7 +322,6 @@ async fn installed_checkpoint_source_repair_returns_without_waiting() {
         .host
         .fail_projection_read_for_test("held original Source fault");
     let gate = fixture.host.inner.publication_gate.clone();
-    // The repair checks its fold only after the publication installed.
     let (entered_tx, entered) = std::sync::mpsc::channel();
     *gate.encoding_hook.lock().unwrap() = Some(Box::new(move || entered_tx.send(()).unwrap()));
     let installed = gate.clone();
@@ -349,7 +331,6 @@ async fn installed_checkpoint_source_repair_returns_without_waiting() {
             installed
                 .wait_installed(std::time::Instant::now() + std::time::Duration::from_secs(30))
         );
-        // From here the repair must find nothing in flight.
         *installed.repair_settle_hook.lock().unwrap() = Some(Box::new(|| {
             panic!("an installed repair awaited a publication")
         }));
@@ -360,7 +341,6 @@ async fn installed_checkpoint_source_repair_returns_without_waiting() {
         .unwrap()
         .unwrap();
     assert_eq!(checkpoint.cursor.get(), before.cursor.get() + 1);
-    // The repair never waited, and advanced the published cursor once.
     assert!(gate.repair_settle_hook.lock().unwrap().is_some());
     fixture.runtime.shutdown().await.unwrap();
     fixture.host.inner.drain_projection().await.unwrap();

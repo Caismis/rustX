@@ -109,7 +109,6 @@ it('C13 an authoritative answer of no application is known: the banner claims no
   expect(unavailableLine()).toBeNull();
 });
 
-/** App.tsx shape exactly: the shell projection's Session view. */
 function Harness({ s }: { s: Server }) {
   const shell = useClientSelector(s.client, selectShell, sameValue);
   return <SessionConfiguration client={s.client} view={shell.views.A}/>;

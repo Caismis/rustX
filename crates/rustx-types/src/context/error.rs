@@ -110,7 +110,6 @@ impl ContextError {
 mod tests {
     use super::{ContextError, ContextErrorKind};
 
-    /// Context errors round-trip with a stable discriminator.
     #[test]
     fn context_error_round_trip() {
         let error = ContextError::new(

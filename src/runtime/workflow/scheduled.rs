@@ -264,7 +264,7 @@ impl ScheduledWorkflowPreparation {
         Ok(prepared)
     }
 
-    #[allow(clippy::too_many_lines)] // One complete static traversal over native node kinds.
+    #[allow(clippy::too_many_lines)]
     fn dependencies(
         &self,
         program: &WorkflowProgram,
@@ -324,7 +324,6 @@ impl ScheduledWorkflowPreparation {
                         )
                         .map_err(|_| Error::DependencyUnavailable)?;
                     let provider = provider_identity(&invocation)?;
-                    // The native model semantics contain no credential binding/value.
                     let invocation_digest = digest(&(
                         &invocation.model,
                         &invocation.wire_model,
@@ -364,9 +363,6 @@ impl ScheduledWorkflowPreparation {
                     found.push(ScheduledWorkflowDependency::Agent {
                         path: path.clone(),
                         definition_digest: spec.definition_digest.as_str().to_owned(),
-                        // The native profile digest deliberately omits wire IDs.
-                        // Scheduled reconstruction must also pin the actual
-                        // request models, independently of their catalog keys.
                         profile_digest: digest(&(
                             spec.profile_digest().as_str(),
                             &spec.model.primary.wire_model,
@@ -398,7 +394,6 @@ impl ScheduledWorkflowPreparation {
     }
 }
 
-/// An argument patch cannot select a newer Workflow or change its dependencies.
 pub(crate) fn reprepare_arguments(
     pin: &PinnedScheduledWorkflow,
     args: &serde_json::Value,
@@ -417,7 +412,6 @@ fn prepare_arguments(
 ) -> Result<String, Error> {
     super::expressions::bounded_value_bytes(args).map_err(|_| Error::InvalidArguments)?;
     super::execution::validate_commit(schema, args).map_err(|_| Error::InvalidArguments)?;
-    // Check the normalized input execution will admit, but pin the original JSON.
     let mut normalized = args.clone();
     super::apply_schema_defaults(schema, &mut normalized)
         .and_then(|()| super::execution::validate_commit(schema, &normalized))
@@ -440,8 +434,6 @@ fn digest(value: &impl Serialize) -> String {
 
 fn endpoint_identity(endpoint: &str) -> Result<String, Error> {
     let url = url::Url::parse(endpoint).map_err(|_| Error::InvalidEndpoint)?;
-    // Embedded authentication cannot enter a public identity's preimage.
-    // Native explicit credential fields remain supported and may rotate.
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -472,8 +464,6 @@ fn source_identity(
     {
         endpoint_identity(endpoint)?;
     }
-    // Native serialization includes transport/policy and credential references;
-    // SourceCredentials explicitly skips captured and resolved secret values.
     Ok(ScheduledSourceIdentity {
         source: source.clone(),
         materialization_digest: digest(binding),

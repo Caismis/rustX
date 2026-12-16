@@ -13,7 +13,7 @@ export function useInteractiveHtml() {
   const enabled = useSyncExternalStore(subscribe, snapshot);
   return [enabled, (next: boolean) => {
     value = next;
-    try { localStorage.setItem(key, String(next)); } catch { /* The live choice still applies. */ }
+    try { localStorage.setItem(key, String(next)); } catch {  }
     listeners.forEach(listener => listener());
   }] as const;
 }

@@ -31,8 +31,6 @@ function checkout() {
   const commits = { importer: git(importer, 'rev-parse', 'HEAD').trim(), occt: git(occt, 'rev-parse', 'HEAD').trim() };
   const archives = join(root, 'archive-revisions');
   const executable = (name: string, source: string) => { const path = join(bin, name); writeFileSync(path, source); chmodSync(path, 0o755); };
-  // Translate the two production identities to real fixture commits. Git
-  // still performs each diff and chooses the tree exported by each archive.
   executable('git', `#!/usr/bin/env bash
 set -euo pipefail
 if [[ $1 = -C && ( $2 = "$TEST_IMPORTER" || $2 = "$TEST_IMPORTER/occt" ) ]]; then
@@ -95,7 +93,6 @@ it.each([
   writeFileSync(join(repository, path), 'modified source that the offered overrides do not replace\n');
   if (state === 'staged') fixture.git(repository, 'add', path);
   const diff = (...args: string[]) => spawnSync(realGit, ['-C', repository, 'diff', '--quiet', ...args]).status;
-  // A staged-only change is invisible to the former worktree-vs-index guard.
   expect(diff()).toBe(state === 'staged' ? 0 : 1); expect(diff('HEAD', '--')).toBe(1);
   const result = fixture.run();
   expect(result.error).toBeUndefined(); expect(result.status).toBe(1);

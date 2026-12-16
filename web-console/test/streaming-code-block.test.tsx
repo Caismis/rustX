@@ -65,9 +65,6 @@ describe('StreamingHighlightSession', () => {
   })
 
   it('incremental growth equals a fresh from-scratch tokenization at every prefix', () => {
-    // The template literal spans lines, so mid-stream states leave the
-    // grammar inside a multi-line construct — the case where a stale saved
-    // state would color the continuation wrong.
     const code = 'const s = `template\nline ${x} mid\n` // done\nconst t: number = 42'
     const session = new StreamingHighlightSession()
     for (let end = 1; end <= code.length; end++) {
@@ -113,8 +110,6 @@ describe('StreamingHighlightSession', () => {
       expect(frame?.generation).toBe(generation)
       appended += frame?.appended.length ?? 0
     }
-    // Frame cardinality is stable across CI hosts; wall-clock thresholds are
-    // diagnostics owned by the manual Web performance inventory.
     expect(appended).toBe(800)
   })
 
@@ -129,8 +124,6 @@ describe('StreamingHighlightSession', () => {
     const session = new StreamingHighlightSession()
     const first = session.update('const a = 1\nlet', 'ts')
     expect(first).toBeDefined()
-    // Same code under a different alias of the same grammar: recomputed
-    // (the idempotence key is the raw input) but the line cache is kept.
     const aliased = session.update('const a = 1\nlet', 'typescript')
     expect(aliased?.[0]).toBe(first?.[0])
     const json = session.update('{"a": 1}', 'json')
@@ -168,9 +161,6 @@ describe('StreamingHighlightSession', () => {
   })
 
   it('a blank line inside a multi-line construct keeps the saved grammar state', () => {
-    // The empty completed segment tokenizes as [[]]; the state saved after it
-    // must still be the inside-template state, so the continuation stays
-    // string-colored (incremental equals from-scratch at every prefix).
     const code = 'const s = `a\n\nb` // done'
     const session = new StreamingHighlightSession()
     for (let end = 1; end <= code.length; end++) {
@@ -184,9 +174,6 @@ describe('StreamingHighlightSession', () => {
   })
 
   it('a CRLF boundary never leaks its \\r into the grammar (shiki line-split parity)', () => {
-    // bash: a backslash continuation only holds if the line ends at the
-    // continuation — a leaked \r would break the saved state and recolor the
-    // next line as a fresh command.
     const code = 'echo a \\\r\nb\r\nc'
     const session = new StreamingHighlightSession()
     for (let end = 1; end <= code.length; end++) {
@@ -226,8 +213,6 @@ describe('CodeBlock streaming arm', () => {
     expect(lines).toHaveLength(3)
     expect(lines[0]).toBe(firstLine)
     expect(lines[2]?.textContent).toBe('// tail')
-    // Newlines separate the line spans, so pre textContent (the copy source)
-    // stays the code verbatim.
     expect(view.container.querySelector('pre.shiki')?.textContent).toBe('const a = 1\nlet partial = 2\n// tail')
   })
 

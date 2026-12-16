@@ -1,4 +1,3 @@
-//! Named native methods share the original close-fenced submission owner.
 use super::{RuntimeAttachment, RuntimeClientError};
 use crate::runtime::{
     auxiliary::external::{AuxiliaryStatus, AuxiliarySubmissionLookup, AuxiliarySubmissionReceipt},
@@ -139,8 +138,6 @@ fn invalid(message: String) -> RuntimeClientError {
     RuntimeClientError::InvalidState { message }
 }
 
-// Dropping a direct caller before native transfer closes the same permit that
-// the physical blocking read retains; its late continuation cannot register.
 struct OriginalSubmission(SubmissionPermit);
 impl Drop for OriginalSubmission {
     fn drop(&mut self) {

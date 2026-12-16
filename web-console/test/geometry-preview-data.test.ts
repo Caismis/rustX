@@ -51,8 +51,6 @@ it.each(['curved', 'hole', 'normal seams'])('retains the standard large raw STL 
   expect(jobs).toHaveLength(1); expect(jobs[0].raw).toBe(raw); expect(exactPreview(raw, Infinity, L.previewTriangles)).toBeUndefined();
   const previews = await preparePreviews(jobs, Infinity); expect(previews).toHaveLength(1);
   expect(previews[0].data.positions.length).toBeLessThan(model.meshes[0].positions.length);
-  // The receiver independently checks budgets, source/normal BIT provenance,
-  // absolute error and bounds, exactly as it does for an actual Worker result.
   const scene = modelScene(model);
   try {
     scene.markPreviews([0]); scene.setPreview(0, previews[0].data);

@@ -1,5 +1,3 @@
-/* Clean coss semantic layout utilities for Settings and resource forms.
-   Zero bare HTML descendant selectors and zero !important overrides. */
 export const settingsContentCss = {
   settings: 'flex flex-col gap-3 w-full min-w-0 text-foreground text-sm leading-[22px]',
   actions: 'sc-actions flex items-center gap-2.5 flex-wrap mt-3',

@@ -1,5 +1,3 @@
-//! The `ObservationStore` implementation: bounded native observation reads.
-
 use crate::sqlite::canonical::ordinary_user_by_id;
 use crate::sqlite::canonical::transcript::TRANSCRIPT_ATTEMPTS_SQL;
 use crate::sqlite::statements::FixedStatements;
@@ -1310,8 +1308,6 @@ impl ObservationStore for SqliteConversationStore {
                 "tool trace source beyond captured cut".into(),
             ));
         }
-        // A call's opening phases share this finite occurrence index. The
-        // request is the stable Trace identity even after execution starts.
         connection.query_row("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE conversation_id=rustx_conversation_row() AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND wire_sequence<=?3 ORDER BY CASE observation_kind WHEN 'tool_call_requested' THEN 0 ELSE 1 END,wire_sequence DESC LIMIT 1",params![ledger_position,block_index.get(),seq_to_i64(cut.read.journal)?],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))
     }
     fn observation_workflow_trace_sequence(
@@ -1507,7 +1503,6 @@ impl ObservationStore for SqliteConversationStore {
         activation: rustx_types::context::checkpoint::ProjectionActivationId,
     ) -> Result<crate::observation::head::RuntimeClientProjectionHeadView, ConversationStoreError>
     {
-        // Both reads are sealed to the immutable activation. Avoid retiring the append certificate.
         let connection = self.lock()?;
         observation_projection::read_id(&connection, activation.0, true)
     }

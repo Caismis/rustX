@@ -107,15 +107,11 @@ pub async fn serve_if_raw_fixture_mode() -> bool {
     true
 }
 
-/// One line the fixture writes: either a raw byte line (the corruption) or
-/// a serialized protocol message. The message variant is boxed because the
-/// enum is held per output line and the message is by far the larger shape.
 enum WireOutput {
     Raw(String),
     Message(Box<ServerJsonRpcMessage>),
 }
 
-/// The fixture catalog: one `echo` tool.
 fn catalog() -> Vec<Tool> {
     vec![super::fixture_tool_named("echo")]
 }
@@ -163,8 +159,6 @@ async fn serve(journal: Option<&PathBuf>) {
         match input.read_line(&mut line).await {
             Ok(0) | Err(_) => {
                 if stubborn {
-                    // Only the interactive supervisor control lane may retire
-                    // this deliberately stubborn fixture and its descendant.
                     std::future::pending::<()>().await;
                 }
                 return;
@@ -172,8 +166,6 @@ async fn serve(journal: Option<&PathBuf>) {
             Ok(_) => {}
         }
         let trimmed = line.trim_end();
-        // Journal every inbound line, so the parent can assert exactly what
-        // the client wrote back — including any protocol-error reply.
         if !trimmed.is_empty() {
             let mut entry = trimmed.to_owned();
             entry.truncate(300);
@@ -212,10 +204,6 @@ async fn serve(journal: Option<&PathBuf>) {
     }
 }
 
-/// Answers one request. The `invalid` corrupt line is emitted at exactly
-/// one deterministic phase: before the `initialize` result (while the
-/// handshake response is pending) or before the `tools/call` reply
-/// (mid-exchange). `noise` corrupts both phases.
 fn handle_request(
     request: ClientRequest,
     id: RequestId,
@@ -225,10 +213,6 @@ fn handle_request(
 ) -> Vec<WireOutput> {
     match request {
         ClientRequest::DiscoverRequest(_) => {
-            // The whole point of this fixture is the corruption, not the
-            // lifecycle: answer the modern-lifecycle probe with the plain
-            // method-not-found error so the client falls back to the legacy
-            // `initialize` handshake this fixture implements.
             vec![WireOutput::Message(Box::new(ServerJsonRpcMessage::error(
                 ErrorData::method_not_found::<DiscoverRequestMethod>(),
                 Some(id),
@@ -284,7 +268,6 @@ fn handle_request(
                 id,
             )))]
         }
-        // A client that speaks this revision correctly never sends it.
         ClientRequest::SubscriptionsListenRequest(_) => {
             vec![WireOutput::Message(Box::new(ServerJsonRpcMessage::error(
                 ErrorData::method_not_found::<SubscriptionsListenRequestMethod>(),
@@ -302,9 +285,6 @@ fn handle_request(
     }
 }
 
-/// The corrupt line to write at the selected phase: plain noise or a
-/// well-formed JSON line that is not a valid MCP message (a numeric
-/// `method` field).
 fn corrupt_line(corruption: &str) -> String {
     match corruption {
         CORRUPTION_INVALID => match std::env::var(RAW_CREDENTIAL_ENV) {
@@ -317,9 +297,6 @@ fn corrupt_line(corruption: &str) -> String {
     }
 }
 
-/// A response in the pre-2026 wire shape: the SEP-2322 `resultType`
-/// discriminator was introduced in 2026-07-28, so a 2025-era peer never
-/// sends it.
 fn legacy_response(mut result: ServerResult, id: RequestId) -> ServerJsonRpcMessage {
     result.strip_result_type_for_legacy_peer();
     ServerJsonRpcMessage::response(result, id)
@@ -337,7 +314,6 @@ async fn write_line(output: &mut tokio::io::Stdout, line: WireOutput) {
     let _ = output.flush().await;
 }
 
-/// Appends one durable journal entry.
 fn record(journal: Option<&PathBuf>, entry: &str) {
     let Some(path) = journal else {
         return;

@@ -595,8 +595,6 @@ async fn review_cancelled_and_dropped_recordings_abort_their_baseline() {
     for mode in ["cancelled", "dropped"] {
         let (record, dropped) = blocked_recording(dir.path()).await;
         if mode == "cancelled" {
-            // Poll the real pre-tool wait, then drop it as the Agent's
-            // cancellation select does before any executor can start.
             let wait = record.before_tools();
             tokio::pin!(wait);
             tokio::select! {
@@ -644,8 +642,6 @@ async fn review_fifo_endpoints_never_block_other_file_changes() {
     fs::write(&kept, "after\n").unwrap();
     let result = tokio::time::timeout(std::time::Duration::from_secs(1), record.finish()).await;
     if result.is_err() {
-        // Release an incorrectly blocking read too, so a failing regression
-        // cannot leave the test runtime waiting on its blocking worker.
         let _ = fs::OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
@@ -900,7 +896,6 @@ fn temporary_root_aliases_match_resolved_mutation_paths() {
     let alias = dir.path().join("alias");
     fs::create_dir(&physical).unwrap();
     std::os::unix::fs::symlink(&physical, &alias).unwrap();
-    // A new file need not exist: Write resolves its deepest existing parent.
     let resolved = physical.join("not-created-yet.txt");
     assert!(is_temporary_path(&resolved, &physical));
     assert!(is_temporary_path(&resolved, &alias));
@@ -1096,8 +1091,6 @@ async fn interleaved_recorders_exclude_peer_storage_and_keep_temporary_parent_us
         expected_paths
     );
 
-    // A's baseline predates B's storage. B must not capture A, and A's final
-    // snapshot must not report B's index, objects or captures as user edits.
     let scratch_b = Arc::new(create_snapshot_directory(&temporary_root).unwrap());
     let private_b = scratch_b.path().join("private-b");
     fs::write(&private_b, "private B\n").unwrap();
@@ -1120,8 +1113,6 @@ async fn interleaved_recorders_exclude_peer_storage_and_keep_temporary_parent_us
     assert!(a.changes(&before, &after).await.unwrap().is_empty());
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), initial_index);
 
-    // A normal sibling with a rustx-changes-* name and a force-tracked ignored
-    // sibling remain user files; excluding TMPDIR or a name glob would lose them.
     for path in [&ordinary, &ignored] {
         fs::write(path, "unchanged\nafter\n").unwrap();
     }

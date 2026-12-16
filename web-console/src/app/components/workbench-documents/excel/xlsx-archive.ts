@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** XLSX preview copies without DrawingML parts; worksheet XML and source bytes remain untouched. */
 import { zipSync, type Unzipped } from 'fflate'
 import { XMLParser } from 'fast-xml-parser'
 import type { ExcelUnsupportedFeature } from './model.ts'
@@ -94,12 +93,10 @@ export class XlsxPreviewArchive {
   }
 }
 
-/** OPC compares part names using ASCII case equivalence, leaving ZIP names intact. */
 function partKey(path: string): string {
   return path.replace(/[A-Z]/g, character => character.toLowerCase())
 }
 
-/** Decode the mandatory XML encodings without rewriting the archived bytes. */
 function decodeXml(bytes: Uint8Array): string {
   const encoding = (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0x3c && bytes[1] === 0)
     ? 'utf-16le'
@@ -108,7 +105,6 @@ function decodeXml(bytes: Uint8Array): string {
   return new TextDecoder(encoding, { fatal: true }).decode(bytes)
 }
 
-/** Resolve internal relationship targets without accepting traversal above the package root. */
 function resolvePart(owner: string, target: string): string {
   const parts = target.startsWith('/') ? [] : owner.split('/').slice(0, -1)
   for (const segment of target.split('/')) {

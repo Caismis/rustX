@@ -7,8 +7,6 @@ import { routeWorkspaceHost } from './workspace-host';
 import { followRoot } from './source-reading';
 import { wireProbe } from './wire-probe';
 
-// Two durable one-turn histories are fixture preparation, not the measured
-// path. Each Session owns exactly one user message and one assistant reply.
 const MARKERS = {
   a: { prompt: 'Composer identity 0', reply: 'Canonical composer reply 0' },
   b: { prompt: 'Composer identity 1', reply: 'Canonical composer reply 1' },
@@ -37,7 +35,7 @@ const test = base.extend<{ seeded: Seeded }>({
         await remote.client.call('session/detach', { target: attached.target }, 'detached');
       }
       await remote.shutdown();
-      await fixture.restartApp(); // Cold native runtime as well as a cold browser attachment.
+      await fixture.restartApp();
       await use({ fixture, a: ids[0], b: ids[1], pass: () => { passed = true; } });
     } finally { await fixture.stop(passed); }
   }, { timeout: 60_000 }],
@@ -46,10 +44,6 @@ const test = base.extend<{ seeded: Seeded }>({
 interface LegSpec { name: string; sessionId: string; reply: string; prompt: string; otherReply: string; otherPrompt: string }
 const LEG_TIMEOUT_MS = 6_000;
 
-/** Per-rendered-frame sampler. Installed before app scripts on every load so
- * a mid-test reload keeps measuring. Records only observable DOM facts: scroll
- * geometry, visible transcript rows, skeleton/blank state, composer geometry
- * and editor incarnation/revision/selection, and sidebar selection timing. */
 async function installSampler(page: Page) {
   await page.addInitScript(() => {
     const w = window as any;
@@ -157,9 +151,6 @@ async function diagCollect(page: Page, name: string) {
   return page.evaluate(n => (window as any).__diagCollect(n), name) as Promise<any>;
 }
 
-/** One measured switch: real click on the sidebar row, then per-frame DOM
- * observation until the target body is correct and geometry holds for five
- * consecutive rendered frames, or the leg deadline passes. */
 async function runLeg(page: Page, wire: Awaited<ReturnType<typeof wireProbe>>, spec: LegSpec) {
   const reqN = wire.requests.length, resN = wire.responses.length, noteN = wire.notifications.length;
   const nodeT0 = performance.now();
@@ -225,8 +216,7 @@ test('short A-B-A session switching frame diagnostics', async ({ page, seeded })
   const results: Awaited<ReturnType<typeof runLeg>>[] = [];
   for (const spec of legSpecs('p1', a, b)) results.push(await runLeg(page, wire, spec));
 
-  // Second pass on a cold transport: every attachment is a first-open again.
-  await page.evaluate(() => { try { localStorage.clear(); } catch { /* Storage may be disabled. */ } localStorage.setItem('rustx-locale-v1', 'en'); });
+  await page.evaluate(() => { try { localStorage.clear(); } catch {  } localStorage.setItem('rustx-locale-v1', 'en'); });
   await page.reload();
   await connectRemote(page, fixture.endpoint, fixture.token);
   await expect(page.locator(`button[data-session-id="${a}"]`)).toBeVisible({ timeout: 30_000 });

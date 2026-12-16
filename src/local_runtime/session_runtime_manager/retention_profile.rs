@@ -1,4 +1,3 @@
-//! Explicit phase-only profiling, absent from ordinary builds and the protocol.
 use super::ResidentRuntime;
 use crate::runtime::identity::ConversationId;
 use std::path::PathBuf;

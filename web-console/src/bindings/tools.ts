@@ -39,8 +39,6 @@ export function toolCard(tool: CardTool): ToolCardView & { launch?: BackgroundLa
   const args = envelope?.arguments ?? {};
   const formattedInput = tool.state.arguments;
   const result = tool.state.type === 'settled' ? tool.state.result : undefined;
-  // C owns the displayed body; J alone owns execution settlement. A late C
-  // changes the body without rewriting a running or already settled state.
   const body = tool.committed_result ?? result;
   const content = body?.content ?? [];
   const launch = baseVariant === 'bash' ? launchResult(body, 'bash') : undefined;

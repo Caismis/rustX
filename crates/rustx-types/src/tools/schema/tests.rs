@@ -489,8 +489,6 @@ fn dependency_defaults_cannot_reintroduce_schema_host_access() {
     let path = directory.path().join("private.json");
     std::fs::write(&path, r#"{"x-private-marker":"do-not-read"}"#).unwrap();
     let schema = json!({"type": "object", "$ref": format!("file://{}", path.display())});
-    // This intentionally bypasses our explicit builder. The dependency feature
-    // boundary also protects owner paths that construct their own validator.
     assert!(Validator::new(&schema).is_err());
 }
 

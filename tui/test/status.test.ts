@@ -1,11 +1,4 @@
 import { contentAdvance } from './support/fixtures.ts';
-/**
- * Working status, footer, and the activity area.
- *
- * The rule under test: every state shown is proven by a projection fact. No
- * timer, no inactivity threshold, and no client guess about a phase rustX did
- * not publish.
- */
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -286,8 +279,6 @@ describe("footer", () => {
   });
 
   it("shows the effective model when the session cannot use what it configured", () => {
-    // Configured A, effective B, no attempt: both are runtime facts and the
-    // footer must not silently present one as the other.
     const rendered = footer(
       stateOf({
         model: {
@@ -431,8 +422,6 @@ describe("footer", () => {
     for (const row of rows) {
       assert.ok(row.length <= 40, `row within width: ${JSON.stringify(row)}`);
     }
-    // The essential identities survive; optional status and hint content may
-    // be dropped or wrapped for a narrow terminal.
     assert.match(narrow, /alpha\/model-a/);
     assert.match(narrow, /attempt beta\/model-b/);
     assert.ok(!narrow.includes("Ctrl+L model"));
@@ -543,9 +532,6 @@ describe("activity area", () => {
   });
 
   it("renders an unknown background outcome distinctly from failure", () => {
-    // Issue #202: `outcome_unknown` is terminal, wears the terminal glyph, and
-    // names itself — it is never collapsed into `failed` and never rendered
-    // as still pending.
     const unknown = plainText(
       renderBackground(
         backgroundExecution("exec_dcf2482f-0967-712f-a8ac-303b64b041d2", "outcome_unknown", {
@@ -562,8 +548,6 @@ describe("activity area", () => {
     assert.match(unknown, /● .*outcome_unknown exec_dcf2482f-0967-712f-a8ac-303b64b041d2/);
     assert.ok(!unknown.includes("◐"), "a terminal execution never wears the pending glyph");
     assert.ok(!unknown.includes("failed"), "an unknown outcome is not a known failure");
-    // The runtime's prose explaining the unknown outcome rides the reason
-    // band, driven by the typed status — no text parsing.
     assert.match(unknown, /process exited before settlement could be proven/);
 
     const failed = plainText(
@@ -579,9 +563,6 @@ describe("activity area", () => {
   });
 
   it("counts only non-terminal lifecycle states as active background work", () => {
-    // `publishing_terminal` is not terminal: the executor returned but the
-    // registry still owns durable publication. `timed_out` and
-    // `outcome_unknown` are proven terminal states and leave the active set.
     const state = stateOf({
       jobs: [
         backgroundExecution("exec_533a7ee2-9c1a-7b20-8e75-370fd586217a", "running"),
@@ -679,26 +660,7 @@ describe("activity area", () => {
 });
 
 describe("client collapse is finite and reversible", () => {
-  /**
-   * The final disclosure contract, at the two places it was not yet held.
-   *
-   * ```text
-   * client collapse    finite, and reversible from facts already held
-   * runtime truncation authoritative, and irreversible
-   * ```
-   *
-   * A background settlement and a pending approval both carry runtime prose
-   * that can be arbitrarily long, and both are decision-relevant: one explains
-   * why work failed, the other is what a reader says allow or deny to. Bounding
-   * them is right; bounding them *irreversibly* is not, because the hidden
-   * remainder is already in `PresentationState` and can be shown for free.
-   *
-   * Every case below asserts both halves. A test that only proved the last
-   * token was absent when collapsed would pass on a card that could never be
-   * opened again.
-   */
   const HUGE = "x".repeat(50_000);
-  /** Comfortably above one collapsed band, three orders below the input. */
   const CEILING = 4_000;
 
   function background(
@@ -774,9 +736,6 @@ describe("client collapse is finite and reversible", () => {
   });
 
   it("expands a background reason and body under one expansion state", () => {
-    // The bug this replaces: the body honoured the execution's expansion
-    // preference while the reason was rendered through a permanently
-    // collapsed context, so `/expand job <id>` revealed half the card.
     const result = {
       status: { type: "failed" as const, error: HUGE },
       content: [{ type: "text" as const, text: `${HUGE}TAIL` }],
@@ -791,8 +750,6 @@ describe("client collapse is finite and reversible", () => {
   });
 
   it("keeps the runtime's own truncation irreversible", () => {
-    // Expanding restores what the client hid. It cannot restore bytes the
-    // runtime never sent, and it must not pretend otherwise.
     const result = {
       status: { type: "failed" as const, error: "boom" },
       truncation: { truncated: true, original_bytes: "9001" },
@@ -817,8 +774,6 @@ describe("client collapse is finite and reversible", () => {
   });
 
   it("bounds pending approval arguments and restores them on expansion", () => {
-    // A `Write` approval carrying 50 kB of content is exactly the case a
-    // reader must be able to inspect *before* answering allow or deny.
     const args = { path: "large.txt", content: HUGE };
     const collapsed = interaction({ arguments: args }, false);
     assert.ok(collapsed.length < CEILING);
@@ -827,7 +782,6 @@ describe("client collapse is finite and reversible", () => {
 
     const expanded = interaction({ arguments: args }, true);
     assert.ok(expanded.includes(HUGE), "the validated arguments are complete");
-    // Exactly what the runtime published, never a client-normalized rewrite.
     assert.ok(expanded.includes(JSON.stringify(args, null, 2).split("\n")[1] ?? ""));
   });
 
@@ -840,7 +794,6 @@ describe("client collapse is finite and reversible", () => {
     );
     assert.ok(!collapsed.includes("REASONTAIL"));
     assert.ok(!collapsed.includes("ARGTAIL"));
-    // Neither band starved the other: both reported their own elision.
     assert.equal(
       collapsed.split("\n").filter((line) => line.includes("more characters")).length,
       2,
@@ -872,7 +825,6 @@ it("absent metadata is omitted and footer never reads transcript history", () =>
 });
 
 it("an unavailable selection is named as configured, never shown through a fallback", () => {
-  // Issue #459: the published catalog no longer admits the configured Model.
   const retained = stateOf({ model: { ...sessionModel("gone/model"), unavailable: "unknown model gone/model" } });
   const loaded = stateOf({ model: { ...sessionModel("gone/model"), effective: undefined, auxiliary: undefined, unavailable: "unknown model gone/model" } });
   for (const state of [retained, loaded]) {

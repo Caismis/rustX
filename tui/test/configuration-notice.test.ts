@@ -1,10 +1,3 @@
-/**
- * Issue #518: a committed Session configuration change is one concise
- * Codex-style info notice in the transcript, rendered identically from the
- * live event and from a paged durable row; the footer carries only transient
- * status. Rendering is proven from strings.
- */
-
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 

@@ -1,12 +1,3 @@
-//! Issue #135: deterministic model request response-start and stream-idle
-//! deadline regressions.
-//!
-//! The primary tests drive the real Agent Loop with the in-crate fake model,
-//! the durable request-start/outcome path, and the publication coalescer.
-//! Every semantic cut is controlled by the runtime manual monotonic clock and
-//! explicit synchronization channels; wall-clock time is used only as an
-//! outer anti-hang guard.
-
 use super::super::{common, support};
 use support::user;
 
@@ -181,10 +172,6 @@ fn summary_invocation(model: &Arc<FakeModel>) -> rustx::model::ResolvedModelInvo
         .clone()
 }
 
-/// Builds a real conversation runtime with one explicitly injected test
-/// clock. The injection is restricted to the composition-root test seam;
-/// runtime admission still constructs the primary and summary consumers from
-/// `RuntimeInner` exactly as production does.
 async fn runtime_with_manual_clock(
     conversation_id: &str,
     initial_messages: Vec<MessageBlock>,
@@ -242,8 +229,6 @@ async fn runtime_with_manual_clock(
             explicit_model: true,
             agent_id: AgentId::new("agent-135-shared-clock"),
             model: support::model::scripted_session_model(adapter),
-            // No tool execution in these suites; Full Access avoids Plan Ask
-            // stalls if a future script accidentally emits a mutating call.
             approval_mode: rustx::runtime::ApprovalMode::FullAccess,
             model_timeout_policy: policy,
             tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
@@ -266,9 +251,6 @@ async fn runtime_with_manual_clock(
     (dir, runtime, model)
 }
 
-/// Runs one request until its response-start or stream-idle timeout wins,
-/// then cancels during the ordinary retry backoff so the test observes the
-/// timeout without waiting for a second actual request.
 async fn run_first_timeout(
     attempt: &str,
     prefix: Vec<ModelEvent>,
@@ -442,19 +424,8 @@ async fn started_and_silence_reaches_response_start_timeout() {
     assert_eq!(failures[0].0, audit.snapshot_history()[0].request_id);
 }
 
-/// A stream that never produces qualifying progress terminates through the
-/// idle watchdog, and the phase it violated crosses as a **typed liveness**
-/// fact owned by the deadline module.
-///
-/// Liveness is a different contract from generation integrity and generation
-/// budget (Issue #203), and the separation is in the type system: a timeout
-/// carries `ModelError::timeout_phase` and *no* `ModelError::generation`, it
-/// keeps its transient disposition and the existing transport retry budget,
-/// and no consumer has to read a diagnostic message to learn which liveness
-/// contract expired.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_timeout_carries_its_phase_as_a_typed_fact() {
-    // No qualifying progress at all: the response-start phase expires.
     let (audit, _) = Box::pin(run_first_timeout(
         "attempt-135-typed-start",
         vec![started(), usage(3, 1)],
@@ -484,7 +455,6 @@ async fn a_timeout_carries_its_phase_as_a_typed_fact() {
         "transport liveness keeps the existing transient retry architecture"
     );
 
-    // Generation began and then stopped: the stream-idle phase expires.
     let (audit, _) = Box::pin(run_first_timeout(
         "attempt-135-typed-idle",
         vec![started(), text("partial")],
@@ -506,14 +476,6 @@ async fn a_timeout_carries_its_phase_as_a_typed_fact() {
     assert!(failure.generation.is_none());
 }
 
-/// A terminal request owns no deadline, so it cannot expire — and there is no
-/// conversion that could turn that state into a plausible one.
-///
-/// The state machine has three phases; only two can expire. Asking a
-/// terminal deadline what it is running against yields nothing at all, so
-/// `ModelError::timeout` — whose only argument is a phase obtained from
-/// exactly that call — has no input to be given. The impossible expiry is
-/// unrepresentable rather than defaulted to stream-idle.
 #[test]
 fn a_terminal_deadline_cannot_produce_a_timeout_fact() {
     let clock = ManualMonotonicClock::new();
@@ -535,8 +497,6 @@ fn a_terminal_deadline_cannot_produce_a_timeout_fact() {
         None,
         "a terminal request runs against no deadline, so it offers no phase to expire"
     );
-    // The pair is the only source of a timeout phase, so the absence above is
-    // the absence of any timeout fact at all — not a fallback to one.
     assert_eq!(deadline.deadline_millis(), None);
 }
 
@@ -626,9 +586,6 @@ async fn late_adapter_terminal_after_timeout_cannot_create_a_second_outcome() {
             .wait_for(|count| *count >= 1)
             .await
             .expect("timed-out stream exits before late release");
-        // This is the adapter's late completion opportunity. The primary
-        // loop must have dropped the stream, so this cannot become another
-        // provider outcome for the same RequestId.
         let _ = release.send_replace(true);
         controller_cancellation.cancel();
     });
@@ -650,8 +607,6 @@ async fn late_adapter_terminal_after_timeout_cannot_create_a_second_outcome() {
     assert_eq!(timeout_failures(&audit).len(), 1);
 }
 
-/// An observer sequence makes the simultaneous publication/timeout cut
-/// visible: the committed-for-release frame must be observed before P.
 #[derive(Default)]
 struct OrderingObserver {
     order: Mutex<Vec<&'static str>>,
@@ -782,9 +737,6 @@ async fn publication_flush_wins_before_timeout_at_the_same_cut_and_does_not_rese
             .wait_for(|entered| *entered)
             .await
             .expect("publication arbitration pause remains open");
-        // Text is fully published into the coalescer before this release.
-        // Both its oldest-payload deadline and stream-idle deadline are now
-        // ready at the same manual-clock cut.
         controller_clock.advance(5);
         arbitration_release
             .send(())
@@ -875,9 +827,6 @@ async fn provider_progress_wins_when_ready_with_response_timeout() {
             .wait_for(|entered| *entered)
             .await
             .expect("provider arbitration pause remains open");
-        // These operations happen without an await between them. The
-        // provider release and response-start wake become ready before the
-        // biased arbitration is released and polled.
         provider_release
             .send(true)
             .expect("release provider progress");
@@ -970,8 +919,6 @@ async fn cancellation_wins_same_cut_and_retains_cancellation_provenance() {
             .wait_for(|entered| *entered)
             .await
             .expect("cancellation arbitration pause remains open");
-        // Both cancellation and the response-start deadline are ready before
-        // the biased arbitration is released and polled.
         clock.advance(10);
         controller_cancellation.cancel();
         arbitration_release
@@ -1043,9 +990,6 @@ async fn repeated_runtime_timeouts_use_the_bounded_generic_retry_budget_without_
     let mut exited = model.streams_exited();
     let controller = tokio::spawn(async move {
         for request_number in 1..=4_u64 {
-            // ModelStreamItemPause is after the primary loop has observed Started
-            // and applied its deadline state. The fake provider's emitted
-            // counter is intentionally not used as a consumption frontier.
             event_reached
                 .wait_for(|count| {
                     *count
@@ -1159,8 +1103,6 @@ async fn model_backed_summarizer_uses_the_same_deadlines_across_bounded_auxiliar
                     .wait_for(|opened| *opened >= count)
                     .await
                     .expect("retry opens a fresh summary stream");
-                // Stream entry resets parked before publishing its count.
-                // The next true proves all prior items reached the fold.
                 parked
                     .wait_for(|is_parked| *is_parked)
                     .await
@@ -1296,9 +1238,6 @@ async fn runtime_composition_shares_one_clock_between_primary_and_summarizer() {
     .await;
     runtime.activate();
 
-    // Manual compaction is the real runtime/context admission path. The
-    // parked next pull proves the summarizer consumed Started before the
-    // single runtime-owned clock is advanced.
     let summary_runtime = runtime.clone();
     let summary_task =
         tokio::spawn(async move { summary_runtime.compact_context(None, None).await });
@@ -1319,9 +1258,6 @@ async fn runtime_composition_shares_one_clock_between_primary_and_summarizer() {
     .await
     .expect("the shared clock drives the summary request deadline")
     .expect("summary stream-exit watch remains open");
-    // The request timeout permits a bounded retry. Expire the original
-    // auxiliary owner deadline while it settles/backoffs, using the same
-    // clock; this must not consume the following primary fixture stream.
     clock.advance(rustx::context::compaction_budget::COMPACTION_MAX_DEADLINE_MILLIS);
     let summary_error = tokio::time::timeout(Duration::from_secs(2), summary_task)
         .await
@@ -1335,17 +1271,10 @@ async fn runtime_composition_shares_one_clock_between_primary_and_summarizer() {
     ));
     drop(summary_release);
 
-    // The same runtime now admits a normal primary attempt. FakeModel resets
-    // its parked watch when this second stream is opened, so this is the
-    // primary provider's parked next pull rather than the summary's stale
-    // parked state.
     runtime
         .submit_inbound(text_content("run the primary turn"))
         .await
         .expect("primary inbound accepted");
-    // The stream-open count proves the second adapter invocation has opened,
-    // which also means the stale summary `parked` value was reset. The next
-    // `true` is therefore the primary provider's parked next pull.
     let mut streams_started = model.streams_started();
     tokio::time::timeout(
         Duration::from_secs(2),
@@ -1369,9 +1298,6 @@ async fn runtime_composition_shares_one_clock_between_primary_and_summarizer() {
         .expect("stream-exit watch remains open");
     drop(primary_release);
 
-    // The primary timeout is transient under Issue #134. Shutdown cancels
-    // the admitted attempt during its ordinary retry backoff so this test
-    // observes the first timeout without introducing a second clock.
     tokio::time::timeout(Duration::from_secs(2), runtime.shutdown())
         .await
         .expect("primary shutdown must settle")

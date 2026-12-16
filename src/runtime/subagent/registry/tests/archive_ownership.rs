@@ -68,9 +68,6 @@ impl ArchivePlane {
             .prepare(spec, &CancellationSignal::new())
             .await
             .unwrap();
-        // The scripted staged process stands in for Ready; materialize the
-        // durable child store that real child startup creates before Ready.
-        // No ownership event is forged: only registry.commit can publish it.
         let path = self.database();
         let allocation = self.allocation(&prepared.child_conversation_id);
         std::fs::create_dir_all(&allocation).unwrap();
@@ -125,8 +122,6 @@ async fn assert_archive_membership(cut: SessionArchiveCut, child: &ConversationI
         .filter(|c| c["conversation_id"] == child.as_str())
         .count();
     assert_eq!(count, usize::from(included));
-    // Membership is a manifest fact: the archive exports the child Conversation
-    // exactly when its durable ownership commit precedes the cut.
     assert_eq!(
         files.contains_key(&format!("sessions/{child}/messages.jsonl")),
         included
@@ -169,14 +164,14 @@ async fn archive_wins_before_live_subagent_ownership_commit() {
         })
         .unwrap()
     });
-    reached.await.unwrap(); // Shared ownership enumeration finished; no cut yet.
+    reached.await.unwrap();
     let cancellation = CancellationSignal::new();
     let mut committing = Box::pin(fixture.plane.registry.commit(prepared, &cancellation));
     assert_waiting(committing.as_mut()).await;
     assert_eq!(
         fixture.plane.registry.all_snapshots(),
         [] as [crate::runtime::subagent::registry::observation::SubagentSnapshot; 0]
-    ); // No registry lock held while waiting.
+    );
     assert!(!events(&fixture.plane).iter().any(|event| matches!(
         event,
         crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
@@ -272,8 +267,6 @@ async fn ownership_admission_rechecks_capacity_drain_and_durability() {
         let cancellation = CancellationSignal::new();
         let mut committing = Box::pin(fixture.plane.registry.commit(prepared, &cancellation));
         assert_waiting(committing.as_mut()).await;
-        // Each operation takes the real competing runtime mutex. None can be
-        // held by an ownership admission that is waiting behind inspection.
         match reason {
             "capacity" => fixture.plane.registry.state.lock().unwrap().max_active = 0,
             "drain" => assert!(lifecycle.begin_drain()),
@@ -305,8 +298,6 @@ async fn ownership_admission_rechecks_capacity_drain_and_durability() {
     }
 }
 
-/// Unlike `stage_exit0`, this seam cannot bypass the production allocator.
-/// It substitutes a controlled process only after identity/incarnation creation.
 fn production_allocation_peer(
     fixture: &ArchivePlane,
 ) -> (
@@ -325,8 +316,6 @@ fn production_allocation_peer(
         .allocation_test_hook = Some(AllocationTestHook {
         entered,
         stage: Box::new(move |runtime_root| {
-            // The production allocator, not this peer, created both directories.
-            // No ownership admission survives into process staging/Ready.
             let snapshot = product.freeze_ownership().unwrap();
             drop(snapshot);
             let (control, peer) = tokio::net::UnixStream::pair().unwrap();
@@ -440,7 +429,6 @@ async fn archive_wins_before_production_child_reservation() {
     let spec = start_spec("production reservation behind archive");
     let cancellation = CancellationSignal::new();
     let mut preparing = Box::pin(fixture.plane.registry.prepare(&spec, &cancellation));
-    // Poll reaches the real allocator's contested admission, not a staged override.
     assert_waiting(preparing.as_mut()).await;
     allocation_reached.await.unwrap();
     assert_waiting(preparing.as_mut()).await;
@@ -519,8 +507,6 @@ async fn cancelled_production_reservation_wait_creates_no_child_allocation() {
     let _released = product.freeze_ownership().unwrap();
 }
 
-/// The real registry commit is the only authority to resolve history. The
-/// physical child is held at its control channel while reads run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn large_report_survives_child_shutdown_and_parent_reopen() {
     use crate::runtime::subagent::{REPORT_INLINE_BYTES, ipc, report};
@@ -545,8 +531,6 @@ async fn large_report_survives_child_shutdown_and_parent_reopen() {
         panic!("accepted")
     };
     child.accept_delegate().await;
-    // Number the lines so the model's repetition detector sees distinct output.
-    // The crab straddles the inline preview boundary.
     let mut answer = String::with_capacity(REPORT_INLINE_BYTES + 32);
     for line in 0..REPORT_INLINE_BYTES / 16 {
         use std::fmt::Write as _;
@@ -747,7 +731,6 @@ async fn child_transcript_requires_exact_committed_parent_ownership_and_survives
         unrelated.registry.transcript_store(&id),
         Err(SubagentTranscriptError::Unknown(_))
     ));
-    // A real valid Conversation identity cannot substitute for the native SubagentId.
     assert!(matches!(
         fixture
             .plane

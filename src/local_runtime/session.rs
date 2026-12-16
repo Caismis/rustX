@@ -214,22 +214,10 @@ pub struct SessionUserMessageBoundaryPage {
     pub next_offset: Option<usize>,
 }
 
-/// What the root lineage's durable history offers as the Session's display
-/// projection subject, as read by the explicit repair seam.
-///
-/// The distinction between the two empty outcomes is load-bearing: a Session
-/// whose root lineage has **no** ordinary user boundary yet is a live
-/// publication candidate (its first commit is still ahead of it), while a
-/// Session whose first boundary exists but renders no text has a settled
-/// `None` projection that must never be rewritten or shifted to a later
-/// message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DisplayPreviewSubject {
-    /// The first ordinary user boundary rendered a bounded single line.
     Derived(String),
-    /// The root lineage has no ordinary user boundary at all.
     NoBoundary,
-    /// The first ordinary user boundary exists but has no renderable text.
     Unrenderable,
 }
 
@@ -377,32 +365,10 @@ struct PersistedSession {
     ordinal: u64,
     uploads: uploads::UploadRegistry,
     id: SessionId,
-    /// Absent until a user names this Session; see [`SessionSnapshot::name`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
-    // Required even when null: falsely current pre-title documents are refused.
     #[serde(deserialize_with = "Option::deserialize")]
     generated_title: Option<SessionGeneratedTitle>,
-    /// Session-owned derived display metadata: the bounded first-ordinary-user-message
-    /// line [`SessionSummary::preview`] projects.
-    ///
-    /// Display precedence is: the explicit [`PersistedSession::name`] when one
-    /// exists, then generated title, this projection and client-side identity.
-    /// It is *derived* display state, never canonical: nothing feeds it to the
-    /// model, resolves identity by it, or lets recovery depend on it, and the
-    /// root conversation's own durable store remains the only authority for
-    /// what was said.
-    ///
-    /// Publication has exactly three seams. Clone/fork destinations carry the
-    /// value derived from their frozen seed at publication. A fresh Session is
-    /// born with `None` and the one-shot display-projection publisher fills it
-    /// after the first canonical root-lineage ordinary user commit. The
-    /// explicit idempotent repair seam (reopen/compose/recovery) backfills a
-    /// missing value from the root store. `None` is therefore legitimate
-    /// state — no ordinary user message exists yet, or the first one has no
-    /// renderable text — and must never trigger rewrites or shift the subject
-    /// to a later message. Publishing bumps the catalog generation like any
-    /// commit but, like `commit_uploads`, never touches `updated_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     display_preview: Option<String>,
     created_at: DateTime<Utc>,
@@ -411,7 +377,6 @@ struct PersistedSession {
     updated_at: DateTime<Utc>,
     active_node: SessionNodeId,
     nodes: BTreeMap<SessionNodeId, SessionNode>,
-    /// Only intentionally Session-local choices are persisted here.
     state: SessionPersistentState,
     settings_revision: u64,
 }
@@ -448,27 +413,14 @@ pub struct SessionCatalog {
     path: PathBuf,
     document: CatalogDocument,
     node_observation_index: Arc<BTreeMap<SessionId, Vec<SessionNodeId>>>,
-    /// The validated bytes and generation last published at `path`.
-    ///
-    /// A first launch composes against a catalog that exists only in
-    /// memory (see [`Self::create_unpublished`]), so an unpublished catalog
-    /// has a pending first write even when nothing about the launch changed
-    /// it: [`Self::plan_unchanged`] plans that write, and it lands in the
-    /// same single startup transaction as every other catalog decision.
     published: Option<Arc<PublishedCatalog>>,
     lifecycle: Option<std::sync::Arc<crate::runtime::local_storage::ProductController>>,
     #[cfg(test)]
     write_fault: Arc<Mutex<Option<CatalogWriteFault>>>,
     #[cfg(test)]
     write_gate: Option<Arc<crate::runtime::conversation_runtime::Gate>>,
-    /// Test-only gate parked between the Surface-head observation and the
-    /// acceptance-watermark read of `is_unused`, so a race regression can
-    /// replay the exact adoption interleaving against the classifier.
     #[cfg(test)]
     classification_gate: Option<Arc<crate::runtime::conversation_runtime::Gate>>,
-    /// The post-commit summary invalidation log every display-projection
-    /// publication records into, shared by every clone of this catalog (read
-    /// snapshots included) so there is exactly one log per product root.
     summary_invalidations: Arc<SessionSummaryInvalidations>,
 }
 
@@ -492,8 +444,6 @@ impl SessionCatalog {
         self.document.deletions.contains_key(id) || self.document.retired.sessions.contains(id)
     }
 
-    /// The catalog publication is the creation receipt. Selecting a branch
-    /// later must never redirect a retry of the same scheduled creation.
     pub(crate) fn scheduled_root_binding(
         &self,
         id: &SessionId,
@@ -513,8 +463,6 @@ impl SessionCatalog {
             .ok_or_else(|| SessionError::Catalog {
                 detail: format!("Session {id} has no root node"),
             })?;
-        // A lost response can also hide a post-rename durability error. Never
-        // acknowledge the receipt to the scheduler until the rename is durable.
         self.confirm_catalog_durability().map_err(|error| {
             SessionError::from(CatalogCommitError::CommittedButDurabilityUncertain {
                 path: self.path.clone(),
@@ -790,7 +738,6 @@ impl SessionCatalog {
             .map(|store| store.with_lifecycle(std::sync::Arc::new(access)))
     }
 
-    /// Recover the Session file and validate every catalog-owned allocation.
     pub(crate) fn recover_session_storage(
         &self,
         session_id: &SessionId,

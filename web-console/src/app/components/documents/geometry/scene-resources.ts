@@ -54,8 +54,6 @@ function positionBounds(position: BufferAttribute): Box3 {
 export function validateScene(roots: Object3D[], selected?: Object3D, materialPrimitives?: ReadonlySet<Object3D>): Box3 {
   return admitScene(roots, selected, undefined, materialPrimitives);
 }
-/** Generated geometries include every transferred stream, including unreferenced
- * meshes. Scan them once; the graph walk separately charges occurrences. */
 function admitScene(roots: Object3D[], selected?: Object3D, generated?: BufferGeometry[], materialPrimitives?: ReadonlySet<Object3D>): Box3 {
   const unique = new Set<BufferGeometry>(), mats = materials(roots);
   const backings = new Set<ArrayBuffer>();
@@ -96,11 +94,8 @@ function admitScene(roots: Object3D[], selected?: Object3D, generated?: BufferGe
           const value = attribute.getComponent(index, component); check(Number.isFinite(value) && Math.abs(value) <= L.coordinate);
         }
       }
-      // File-declared accessor bounds are not an authority for framing or size.
       if (bounds) {
         geometry.boundingBox = bounds;
-        // The position-derived AABB diagonal conservatively encloses every
-        // vertex; culling and picking never trust file-declared accessor bounds.
         geometry.boundingSphere = new Sphere(bounds.getCenter(new Vector3()), bounds.getSize(new Vector3()).length() / 2);
       } else { geometry.computeBoundingBox(); geometry.computeBoundingSphere(); }
       const sphere = geometry.boundingSphere;

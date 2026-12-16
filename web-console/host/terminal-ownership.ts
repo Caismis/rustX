@@ -1,4 +1,3 @@
-/** Native ownership notifications are independent of runtime attachments. */
 import { AppServerClient } from '../../tui/src/app-server/client.ts';
 import { WebSocketTransport } from '../../tui/src/app-server/websocket-transport.ts';
 export async function observeTerminalOwnership(endpoint: string, token: string, retired: (session: string, retiredThrough: string) => void, lost: () => void) {

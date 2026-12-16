@@ -1,12 +1,7 @@
-//! Fork and tree-node lineage: exact read cuts of a source conversation,
-//! seed remapping under destination identities, inherited projections, and
-//! publication of the prepared destination.
-
 use super::CatalogDocument;
 
 use rustx_durable::lineage_remap;
 
-/// Session-owned wrapper mapping durable remap errors into `SessionError`.
 pub(crate) fn remap_seed(
     destination: &ConversationId,
     canonical: &[MessageBlock],
@@ -55,11 +50,6 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-/// A private, already-seeded destination waiting for catalog publication.
-///
-/// It is intentionally not visible through the Runtime Client protocol. A
-/// prepared lineage is either published by `SessionCatalog` or remains an
-/// unreferenced private directory.
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedLineage {
     pub(crate) start_hooks: bool,
@@ -72,16 +62,11 @@ pub(crate) struct PreparedLineage {
     pub(crate) workspace_id: Option<uuid::Uuid>,
     pub(crate) name: Option<String>,
     pub(crate) generated_title: Option<super::SessionGeneratedTitle>,
-    /// The display projection derived from the frozen seed, published with
-    /// the Session at the visibility commit. Branch-node preparations carry
-    /// `None`; [`SessionCatalog::build_node_document`] never reads it,
-    /// because the projection is Session-level root-lineage metadata.
     pub(crate) display_preview: Option<String>,
     pub(crate) database_path: PathBuf,
     pub(crate) allocation_path: PathBuf,
 }
 
-/// Resolve an explicit routing node without consulting the graph default.
 pub(super) fn lineage_of(
     document: &CatalogDocument,
     session_id: &SessionId,
@@ -105,7 +90,6 @@ pub(super) fn lineage_of(
 }
 
 impl SessionCatalog {
-    /// Prepares a new independent Session with a fresh `ConversationId`.
     pub(crate) fn prepare_session(
         &self,
         template: &SessionPersistentState,
@@ -131,7 +115,6 @@ impl SessionCatalog {
         )
     }
 
-    /// Prepares an independent fork at the captured projection activation.
     pub(crate) fn prepare_projection_fork(
         &self,
         template: &SessionPersistentState,
@@ -154,8 +137,6 @@ impl SessionCatalog {
         )
     }
 
-    /// Prepares an independent Session fork and returns the selected original
-    /// user prompt for uncommitted editor restoration.
     pub(crate) fn prepare_fork_session(
         &self,
         template: &SessionPersistentState,
@@ -193,8 +174,6 @@ impl SessionCatalog {
         Ok((prepared, editor_content))
     }
 
-    /// Prepares a tree node at the exact selected cut, with the same prefix
-    /// semantics as independent Fork. Only a pre-input cut restores the editor.
     pub(crate) fn prepare_tree_node(
         &self,
         session_id: &SessionId,
@@ -281,8 +260,6 @@ impl SessionCatalog {
             workspace_id: None,
             name: None,
             generated_title: None,
-            // A branch node never re-projects its Session's root-lineage
-            // display preview; `build_node_document` ignores this field.
             display_preview: None,
             database_path: self.database_path(session_id),
             allocation_path,
@@ -371,14 +348,6 @@ impl SessionCatalog {
         self.snapshot(&session_id)
     }
 
-    /// Publishes a prepared branch node inside an existing Session and makes
-    /// it the active node.
-    ///
-    /// The `publish_node` boundaries bracket the same visibility commit for a
-    /// branch node. They are separate from the `publish_session` ones on
-    /// purpose: a node publication is a different catalog transaction, with a
-    /// different parent linkage and a different active-selection rule, so
-    /// proving one atomic says nothing about the other.
     pub(crate) fn publish_node(
         &mut self,
         session_id: &SessionId,
@@ -394,9 +363,6 @@ impl SessionCatalog {
     }
 }
 
-/// Resolve an ordinary User boundary in the selected canonical append prefix.
-/// A future Ledger message cannot supply a boundary. Projection inclusion is
-/// selected independently by the inherited activation timeline.
 fn active_user_boundary<'a>(
     source: &'a LineageReadCut,
     message_id: &MessageId,
@@ -417,10 +383,6 @@ fn active_user_boundary<'a>(
         })
 }
 
-/// Retain the exact supported canonical editor facts. The controller copies
-/// required uploads before independent publication and converts these facts to
-/// destination-owned draft receipts. Managed artifact blocks have no human draft
-/// admission contract and are rejected explicitly.
 fn restorable_editor_content(
     user: &UserMessageBlock,
 ) -> Result<Vec<UserContentBlock>, SessionError> {
@@ -438,46 +400,6 @@ fn restorable_editor_content(
     Ok(user.content.clone())
 }
 
-/// Cuts one source lineage at the boundary a `prepare_*` selected, and
-/// reconstructs it as a destination-owned [`LineageSeed`].
-///
-/// The cut is the whole point, and it is taken over the source's *Surface
-/// operation history*, not over its final Surface projection. `boundary` is
-/// the message the destination stops before or after. A projection cut already
-/// selects its full prefix.
-/// The resulting seed contains only canonical conversation/domain state and
-/// Surface and response provenance; the destination's new `ConversationId` starts a fresh
-/// execution epoch rather than inheriting source execution or reminder state.
-///
-/// One forward replay of the source history decides two things at once:
-///
-/// - which operations the destination inherits. An operation is dropped when
-///   it introduces an excluded identity: an `Append` of a message committed
-///   at or after the boundary, or a `Replace` whose span holds anything
-///   already excluded — a summary of work at or after the boundary is itself
-///   work at or after the boundary. A `Replace` whose span is entirely below
-///   the boundary is inherited, so a compaction the source already performed
-///   over the copied prefix stays performed;
-/// - which canonical rows the destination inherits: exactly those the
-///   retained operations name. That is the closure the Surface needs — a
-///   retained summary drags along the facts it retired — and it is why a
-///   compaction that retired a `todo` result carries the result into the
-///   destination while leaving it off the destination's Surface.
-///
-/// Cutting this way is what makes copying *closed* under the operations that
-/// follow it. The destination's retained operations are the source's, so the
-/// destination's own historical boundaries are the source's boundaries, and
-/// a fork of a copy at a copied boundary means what a fork of the source at
-/// that boundary means. Rebuilding the destination from the final projection
-/// instead — one append per active message — yields the same Surface and a
-/// history that never happened, in which a compaction summary appears to
-/// predate a user message it actually postdates; forking the copy there then
-/// silently carries that user message into the canonical prefix it was
-/// supposed to cut before.
-///
-/// A boundary that excludes everything (a fork at the very first user
-/// message) retains no operation and cuts to the empty lineage, which is
-/// exactly the fresh conversation such a fork means.
 pub(crate) fn lineage_cut(
     destination: &ConversationId,
     source: &LineageReadCut,
@@ -548,8 +470,7 @@ pub(crate) fn lineage_cut(
         })
 }
 
-/// Remap immutable projection closure into the destination's own canonical and checkpoint domains.
-#[allow(clippy::too_many_lines)] // One complete immutable dependency and occurrence remapping fold.
+#[allow(clippy::too_many_lines)]
 fn inherit_projections(
     destination: &ConversationId,
     originals: &[MessageBlock],
@@ -597,9 +518,6 @@ fn inherit_projections(
                 checkpoint.activation.activation.0
             ))
         });
-        // Coverage coordinates are authenticated in the source Conversation's
-        // projection domain. A copied checkpoint is a new opaque root until
-        // this destination produces its own sealed native compaction.
         checkpoint.candidate.prefix_coverage = None;
         checkpoint.candidate.checkpoint_id = ids[&original_id].clone();
         checkpoint.candidate.expected_head = checkpoint
@@ -653,7 +571,6 @@ fn inherit_projections(
         checkpoint.fingerprint = checkpoint.candidate.fingerprint();
         fingerprints.insert(original_id, checkpoint.fingerprint.clone());
         checkpoint.activation.checkpoint_id = checkpoint.candidate.checkpoint_id.clone();
-        // Origin stays in the source coordinate domain across every copy.
         checkpoint.activation.destination_installation = Some(installation.clone());
         copied
             .push(&checkpoint)

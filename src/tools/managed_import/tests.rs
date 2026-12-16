@@ -37,8 +37,6 @@ async fn selected_text_and_verified_artifacts_are_ordinary_client_files() {
         &environment,
     );
 
-    // The scalar crosses a transport boundary. No invisible delimiter or
-    // preview marker may be inserted into the selected text.
     let text = format!("{}🦀\nlast", "a".repeat(MAX_RAW_CHUNK_BYTES - 1));
     let path = publish_text(&context, &text).await.unwrap();
     assert!(path.is_absolute() && !path.starts_with(dir.path()));

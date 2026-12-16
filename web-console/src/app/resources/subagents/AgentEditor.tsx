@@ -69,8 +69,6 @@ export function AgentEditor({
   const page = usePageTransaction();
   const setLocal = page?.setLocal;
   const guard = useNavigationGuard();
-  // No silent discard: closing through the breadcrumb asks first when the
-  // page transaction reports a draft; abandoning there discards it.
   const close = () => guard.guard(onClose);
   const value = unit.displayed;
   const identity = name ?? value.name?.trim() ?? '';

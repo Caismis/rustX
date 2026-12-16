@@ -17,14 +17,9 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
   let createdWorkspace: { id: string; authority: string } | undefined;
   const current = () => {
     const state = client.getSnapshot();
-    // Existing Sessions keep the workspace assigned by App Server. The create
-    // path pins the revision of the authorized Workspace selection.
     return navigation() && state.endpoint === endpoint && state.connection === 'connected' && state.generation === generation && (existing || state.authorityRevision === authorityRevision)
       && (!target || sameTarget(state.views[target.session_id]?.target, target));
   };
-  // Hard-identity fences only: the send may still be viable while the socket
-  // or attachment is settling, but never after navigation, endpoint or client
-  // generation changed.
   const viable = () => {
     const state = client.getSnapshot();
     return navigation() && state.endpoint === endpoint && state.generation === generation;
@@ -72,16 +67,12 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
         const resolved = await host.resolveWorkspace(workspaceId, endpoint);
         return current() && resolved.cwd === cwd;
       } });
-      // Native receipt of this actual Send already armed the shared deadline,
-      // before durable creation and MCP-dependent load/attachment. The decoded
-      // creation acknowledgement remains authoritative through navigation loss.
       return { id: result.session.id, node: result.session.active_node, conversation: result.session.active_conversation_id, diagnostic: result.durability_diagnostic ?? undefined };
     },
     handoff(session) {
       const state = client.getSnapshot();
       if (!navigation() || state.endpoint !== endpoint || state.authorityRevision !== authorityRevision) throw new Error('Navigation authority changed. No operation was replayed.');
       client.restoreViews([session.id]);
-      // Only this authorized transition may replace the captured route fence.
       publication = session;
     },
     async attach(session) {
@@ -105,8 +96,6 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
       if (target.conversation_id !== session.conversation) throw new Error('Created Session attached a different Conversation.');
       if (publication) { navigation = opened!(publication.id) ?? navigation; publication = undefined; }
       requireCurrent();
-      // Attach consumes the established native model/configuration. No second
-      // selection, provider probe, model repair or catalog refresh owns startup.
     },
     async upload(session, file, acknowledged, operation) { try { bindSession(session); } catch (error) { throw new UploadFailure('failed', error); } const [uploaded] = await client.upload(session.id, [file], { current, acknowledged: files => { if (files[0]) acknowledged(files[0].receipt); } }, operation); if (!uploaded) throw new Error('Upload receipt missing; inspect native state.'); return uploaded.receipt; },
     status: async (session, operation) => { bindSession(session); const result = await client.uploadStatus(session.id, operation); requireCurrent(); return result; },

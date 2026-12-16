@@ -21,8 +21,6 @@ pub struct AssociationNode {
     pub parent: Option<Arc<Self>>,
     pub value: HistoricalToolAssociation,
 }
-// A retained old cut may own the last reference to a long suffix. Release it
-// iteratively rather than recursing once for every historical association.
 impl Drop for AssociationNode {
     fn drop(&mut self) {
         let mut next = self.parent.take();
@@ -44,8 +42,6 @@ pub struct NativeMembership {
     origins: Arc<Vec<[u8; 32]>>,
     occurrences: usize,
 }
-// Only the active replay origin consumes this summary. Keep one cursor into
-// the immutable history instead of updating every possible origin per call.
 #[derive(Debug, Clone, Default)]
 pub struct NativeValidation {
     origin: Option<[u8; 32]>,
@@ -107,8 +103,6 @@ impl ToolAssociationHistory {
             self.origins
                 .insert(value.call_message, Arc::clone(&value.native_origins));
         }
-        // Wire labels contain at most 64 ASCII bytes. Reserve ten decimal
-        // digits for either shifted coordinate and bind the request ID later.
         let maximum = super::ActualRequestToolAssociation {
             call: super::ActualRequestCallCoordinate {
                 message: rustx_types::context::checkpoint::RequestMessageOccurrence {

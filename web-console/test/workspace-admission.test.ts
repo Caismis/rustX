@@ -44,7 +44,6 @@ it('rejects a delayed Host observation and attaches a historical Session with an
 
 it.each(['host', 'callback'] as const)('queued attach rechecks %s authority at the actual socket dispatch boundary', async replacement => {
   const server = new Server(); await server.connect();
-  // Resolve immutable Node evidence before reserving final-validation capacity.
   await server.client.attach('A'); await server.client.release('A'); server.requests.length = 0;
   let hostId = 'old-host', lists = 0;
   const verifying = deferred<void>(), verification = deferred<void>();
@@ -77,12 +76,10 @@ it.each(['host', 'callback'] as const)('queued attach rechecks %s authority at t
       { method: 'session/summary', params: { session_id: 'A' } }, 'session_summary', undefined,
       { current: () => true, validate: () => { ++validating; return reservation.promise; } },
     ));
-    // The final-proof owner has two reservations across lanes. Attachment's
-    // separate lifecycle capacity cannot bypass this actual dispatch boundary.
     expect(validating).toBe(2);
     expect(server.requests.filter(row => row.request.method === 'session/summary')).toHaveLength(0);
     verification.resolve(); await queued.promise;
-    expect(lists).toBe(1); // Final Host observation waits for a validation reservation.
+    expect(lists).toBe(1);
     expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(0);
     if (replacement === 'host') hostId = 'replacement-host';
     else server.client.setSessionAdmission(async () => ({ current: () => true, validate: async () => true }));
@@ -133,15 +130,12 @@ it.each(['host', 'callback', 'native', 'unavailable'] as const)('final in-flight
   } finally { server.client.disconnect(); }
 });
 
-/** Eight operations whose final Host observation never answers until released. */
 async function stalledFinalValidations(retirement: 'navigation' | 'callback' | 'cleanup' | 'reinstall' | 'timeout' | 'host') {
   const server = new Server(); await server.attached('B');
   let hostId = 'host', stall = false;
   const stalled: { signal: AbortSignal; release: () => void }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     if (!new URL(url).pathname.endsWith('/list')) return Response.json([{ authorized: true }]);
-    // The Host never answers until released. Only a real replacement exercises
-    // fetch cancellation; otherwise the stalled read ignores it.
     const captured = hostId;
     if (stall) {
       const release = deferred<void>(); stalled.push({ signal: init.signal!, release: () => release.resolve() });
@@ -168,17 +162,13 @@ async function stalledFinalValidations(retirement: 'navigation' | 'callback' | '
   const settled = vi.fn();
   for (const operation of operations) void operation.then(settled, settled);
   const live = () => stalled.filter(row => !row.signal.aborted).length;
-  // Validation is bounded to two reservations; six waiting operations hold nothing.
   expect(stalled).toHaveLength(2); expect(live()).toBe(2);
-  // Cancellation of already-running native work crosses the socket at once,
-  // without any Host read settling or any validation deadline elapsing.
   const cancel = server.client.request({ method: 'turn/interrupt', params: { turnId:'attempt-1', target: server.client.target('B') } }, 'cancellation_accepted');
   expect(sent('turn/interrupt')).toHaveLength(1);
   await expect(cancel).resolves.toMatchObject({ type: 'cancellation_accepted' });
   expect(sent('session/summary')).toHaveLength(0);
   return { retire: () => { presentationCurrent = false; server.client.recheckAdmissions(); }, server, authority, admit, owner, stalled, live, validations, refused, settled, sent, unstall: () => { stall = false; }, replace: (id: string) => { hostId = id; } };
 }
-/** Exactly six native RPC slots remain: a seventh read waits for one to settle. */
 async function expectRpcCapacity(server: Server) {
   const before = server.requests.filter(row => row.request.method === 'session/summary').length;
   server.held.add('session/summary');
@@ -196,17 +186,11 @@ it.each(['navigation', 'callback', 'cleanup', 'reinstall', 'host', 'timeout'] as
   const f = await stalledFinalValidations(retirement);
   try {
     if (retirement === 'navigation') f.retire();
-    // Owner replacement and disposal retire by themselves: no Host read answers
-    // and no validation deadline elapses before the reservations are released.
     else if (retirement === 'callback') f.server.client.setSessionAdmission(new WorkspaceSessionAdmission(f.authority, f.server.client).admit);
     else if (retirement === 'cleanup') f.owner();
-    // Remove and reinstall the identical callback before the scheduled pump runs:
-    // the new incarnation never revives proofs captured under the retired one.
     else if (retirement === 'reinstall') { f.owner(); f.server.client.setSessionAdmission(f.admit); }
     else if (retirement === 'host') { f.unstall(); f.replace('replacement-host'); await f.authority.observe(); }
     else {
-      // The deadline starts at reservation, not at socket send. Each expiry
-      // releases its reservation exactly once, admitting exactly one successor.
       for (let round = 1; round <= 4; round++) {
         await vi.advanceTimersByTimeAsync(29_999);
         expect(f.stalled).toHaveLength(2 * round); expect(f.live()).toBe(2);
@@ -219,20 +203,14 @@ it.each(['navigation', 'callback', 'cleanup', 'reinstall', 'host', 'timeout'] as
       expect(result.status).toBe('rejected');
       expect(String((result as PromiseRejectedResult).reason)).toContain(retirement === 'timeout' ? 'timed out' : 'Authority changed before dispatch');
     }
-    // Queued operations whose proof retired were refused without ever reading the Host.
     expect(f.stalled).toHaveLength(retirement === 'timeout' ? 8 : 2);
     expect(f.stalled.every(row => row.signal.aborted)).toBe(true);
     expect(f.sent('session/summary')).toHaveLength(0);
-    // Every reservation is free while the retired Host reads still have not answered
-    // (except Host replacement, whose reads were aborted through fetch).
     f.unstall();
     await expectRpcCapacity(f.server);
-    // Fresh admission by the current owner validates and dispatches at once;
-    // with no owner installed, fresh admission fails closed.
     if (retirement === 'cleanup') await expect(f.server.client.attach('A')).rejects.toThrow('No Web attachment admission owner');
     else await f.server.client.attach('A');
     expect(f.sent('thread/resume')).toHaveLength(retirement === 'cleanup' ? 0 : 1);
-    // Late Host answers (still authorizing after retirement) cannot send, settle or release again.
     const summaries = f.sent('session/summary').length;
     f.stalled.forEach(row => row.release());
     await Promise.allSettled(f.validations);
@@ -254,21 +232,18 @@ it.each(['a different callback', 'the same callback reinstalled'] as const)('a s
   }));
   const authority = new WorkspaceAuthority(new HttpWorkspaceHost());
   const admit = new WorkspaceSessionAdmission(authority, server.client).admit;
-  // A#1 -> B#1, or A#1 -> none -> A#2 with the identical callback object.
   const releaseOld = server.client.setSessionAdmission(admit);
   if (newer === 'the same callback reinstalled') releaseOld();
   const releaseNew = server.client.setSessionAdmission(newer === 'a different callback' ? new WorkspaceSessionAdmission(authority, server.client).admit : admit);
   try {
     const attach = server.client.attach('A');
-    const signal = await entered.promise; // The newer incarnation's final validation holds its reservation.
+    const signal = await entered.promise;
     releaseOld();
-    // A pump re-checks every validating proof; the newer incarnation's must still be current.
     await server.client.request({ method: 'session/summary', params: { session_id: 'A' } }, 'session_summary');
     expect(signal.aborted).toBe(false);
     release.resolve(); await attach;
     expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
     expect(await server.client.admitSessionOperation('B')).not.toBe(false);
-    // Only the newer incarnation's own cleanup removes it; fresh admission then fails closed.
     releaseNew();
     await expect(server.client.attach('B')).rejects.toThrow('No Web attachment admission owner');
     expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
@@ -281,7 +256,6 @@ it('stalled validations reserve their RPC slots, so ordinary native reads never 
     f.server.held.add('session/summary');
     const before = f.server.requests.filter(row => row.request.method === 'session/summary').length;
     const reads = Array.from({ length: 5 }, () => f.server.client.request({ method: 'session/summary', params: { session_id: 'A' } }, 'session_summary'));
-    // Two validation reservations + four native reads = the six-slot ordinary bound.
     expect(f.sent('session/summary')).toHaveLength(4);
     f.server.held.delete('session/summary');
     f.server.reply(f.sent('session/summary')[0].request);
@@ -338,7 +312,6 @@ it.each([['another endpoint', 'ws://127.0.0.1:9090/', false], ['a normalized-equ
     release.resolve();
     if (dispatches) await attach;
     else await expect(attach).rejects.toThrow('Authority changed before dispatch');
-    // Same authorityId either way; only the normalized endpoint decides the scope.
     expect(proof.current()).toBe(dispatches);
     expect(authority.getCatalog()).toMatchObject({ authorityId: 'host', endpoint: reported });
     expect(classified).toEqual([]);

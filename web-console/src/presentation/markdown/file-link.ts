@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. See PROVENANCE.md. */
-/** Local Markdown destinations accepted by the file-preview callback. */
 
 /**
  * Decode a file destination and its optional GitHub-style line fragment.
@@ -16,7 +15,6 @@ export function parseFileLink(value: string): { path: string; line?: number } | 
   try {
     path = decodeURIComponent(destination)
   } catch (_error) {
-    // Malformed percent escapes cannot identify a file unambiguously.
     return undefined
   }
   if (path.length === 0 || /[\u0000-\u001f\u007f]/.test(path)

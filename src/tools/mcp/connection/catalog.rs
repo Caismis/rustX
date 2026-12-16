@@ -1,5 +1,3 @@
-//! Live catalog validation belongs to one stable, conversation-owned connection.
-
 use super::{McpConnection, McpConnectionGeneration};
 use crate::tools::mcp::catalog_store::{CatalogPublication, ManagementCatalog};
 use crate::tools::mcp::{CanonicalMcpTool, McpDiscoveryOutcome, McpError};
@@ -26,8 +24,6 @@ struct CatalogOutcome {
     tools: Result<ManagementCatalog, String>,
 }
 
-/// One full catalog and the exact transport authority that produced it.
-/// Invocation validation must not acquire another transport after this cut.
 pub(super) struct DiscoveredCatalog {
     transport: Arc<McpConnectionGeneration>,
     epoch: u64,
@@ -40,7 +36,6 @@ impl McpConnection {
             .as_ref()
             .map_or(0, |authority| authority.invalidation.epoch(&self.server_id))
     }
-    /// A completed live observation, fenced by the current invalidation epoch.
     pub(crate) fn catalog_snapshot(
         &self,
     ) -> Option<(u64, Result<Arc<McpDiscoveryOutcome>, String>)> {
@@ -56,14 +51,10 @@ impl McpConnection {
                 current_epoch,
                 Err("MCP tool catalog changed after discovery".into()),
             )),
-            // An invalidation can revoke successful metadata, but cannot
-            // turn a completed failure back into an in-flight initializer.
             Err(error) => Some((current_epoch, Err(error.clone()))),
         }
     }
 
-    /// Coalesces concurrent discovery on this connection. A replacement
-    /// transport or an observed invalidation must perform a real full list.
     #[cfg(all(test, feature = "mcp-fixture"))]
     pub(crate) async fn discover_catalog(&self) -> Result<Vec<CanonicalMcpTool>, McpError> {
         self.discover_catalog_owned(None)
@@ -108,7 +99,6 @@ impl McpConnection {
         *self.catalog.acquired_discovery_pause.lock().unwrap() = Some(pause);
     }
 
-    /// Fault injection for the already-owned transport, without another acquire.
     #[cfg(all(test, feature = "mcp-fixture"))]
     pub(crate) fn note_published_transport_loss_for_test(&self, reason: &str) {
         self.published_runtime()
@@ -166,9 +156,6 @@ impl McpConnection {
             .await
     }
 
-    /// Called with the connection's discovery guard held. This phase cannot
-    /// acquire, replace or spawn a transport; cancellation therefore leaves
-    /// every physical owner with the connection's retirement path.
     async fn discover_transport_catalog(
         &self,
         transport: Arc<McpConnectionGeneration>,
@@ -282,8 +269,6 @@ impl McpConnection {
         }
     }
 
-    /// Checks the capability negotiated by the live transport. A Resource
-    /// request does not need the peer's ordinary tool catalog.
     pub(in crate::tools::mcp) async fn validate_resources(
         &self,
         cancellation: &crate::runtime::ExecutionCancellation,
@@ -299,9 +284,6 @@ impl McpConnection {
         Ok(transport)
     }
 
-    /// Verifies the exact frozen declaration against the current live
-    /// transport before a tools/call exists. The returned epoch is also
-    /// checked at the request's enqueue frontier under the invalidation lock.
     pub(crate) async fn validate_tool(
         &self,
         expected: &CanonicalMcpTool,
@@ -327,8 +309,6 @@ impl McpConnection {
         }
         let validated = transport.runtime().change_epoch() == epoch && tools.validates(expected)?;
         if !validated {
-            // The newly discovered catalog remains valid for native publication.
-            // A mismatch revokes this frozen invocation, not the live observation.
             return Err(McpError::Discovery(format!(
                 "MCP tool '{}' differs from the current live catalog; the frozen invocation cannot dispatch",
                 transport.runtime().peer_diagnostic(&expected.name)

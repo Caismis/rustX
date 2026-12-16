@@ -29,8 +29,6 @@ export function ConversationStatus({ client, sessionId, recover, transition }: {
   const submissions = firstSubmissions(client);
   const attaching = useSyncExternalStore(submissions.subscribe, () => submissions.session(sessionId)?.phase === 'attaching');
   const product = useClientSelector(client, state => deriveSessionProductState(tx, state, state.views[sessionId], sessionId, transition), sameValue);
-  // Physical connection feedback has one owner beside Settings. Session-owned
-  // uncertainty, storage failures and a lost attachment remain actionable here.
   if (product.status === 'reconnect' && (product.recovery?.action === 'connect' || attaching && product.recovery?.action === 'open')
     || product.status === 'failure' && product.recovery?.action === 'connection-settings') return null;
   return <SessionStatus product={product} recover={recover}/>;

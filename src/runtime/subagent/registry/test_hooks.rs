@@ -1,5 +1,3 @@
-//! Deterministic test seams of the registry boundaries (test builds only).
-
 use super::super::process::StagedChild;
 use super::SteerTicketPhase;
 use super::SubagentRegistry;
@@ -16,7 +14,6 @@ pub(super) struct AllocationTestHook {
         Box<dyn FnOnce(super::super::process::PhysicalChildRuntimeRoot) -> StagedChild + Send>,
 }
 
-/// One-shot barriers at the real resume staging and publication boundaries.
 pub(crate) struct ResumeTestGates {
     pub staged: tokio::sync::oneshot::Sender<()>,
     pub release_staged: tokio::sync::oneshot::Receiver<()>,
@@ -171,17 +168,11 @@ impl CommitBoundaryHook {
     }
 }
 
-/// The phases of the one-shot cancellation-boundary pause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum CancellationHookPhase {
-    /// No contender has reached the boundary yet; the next arrival parks.
     #[default]
     Armed,
-    /// The first contender is parked immediately before the commit; later
-    /// arrivals pass straight through.
     Parked,
-    /// The parked contender has been released; every later arrival passes
-    /// straight through (the pause is spent).
     Open,
 }
 
@@ -324,16 +315,11 @@ pub struct SteerAcknowledgementHook {
     state: tokio::sync::watch::Sender<SteerAckHookState>,
 }
 
-/// The phases of the steer-acknowledgement pause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum SteerAckHookState {
-    /// No steer acknowledgement has reached the boundary yet.
     #[default]
     Armed,
-    /// A steer acknowledgement is parked immediately before its commit.
     Entered,
-    /// The parked acknowledgement has been released; later arrivals pass
-    /// straight through (the pause is spent).
     Released,
 }
 
@@ -378,7 +364,6 @@ impl SubagentRegistry {
         state.commit_hook = Some(hook);
     }
 
-    /// Parks after native Stopping publication, before physical seal permission.
     pub(crate) fn install_seal_boundary_hook(&self, hook: Arc<CommitBoundaryHook>) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.seal_boundary_hook = Some(hook);

@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** Shared zoom viewport, gesture handling, anchoring, and fit-width measurement. */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent,
   type ReactNode, type RefCallback } from 'react'
 import { ZoomControls, type ZoomControlsHandle } from './ZoomControls.tsx'

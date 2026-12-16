@@ -22,7 +22,6 @@ async fn fixture(
     let (runtime, model) =
         headless_runtime_over_store_with(directory, id.as_str(), store.clone(), vec![script], None)
             .await;
-    // Drive the reaper explicitly so no idle installer races the assertions.
     assert!(runtime.inner.lifecycle.activate());
     (runtime, model, store)
 }
@@ -79,8 +78,6 @@ async fn late_worker_join_error_preserves_ready_installer_and_committed_status()
     let (runtime, _, _) = fixture(&directory, summary_turn_script("retained fact")).await;
     let admission = start_background(&runtime).await;
     let work = runtime.inner.async_work(&admission).unwrap();
-    // The generation task has physically returned with Ready already durable.
-    // Inject a failure in the remaining supervised tail after the handoff.
     let worker = work.join.lock().unwrap().take().unwrap();
     worker.await.unwrap();
     assert!(!work.worker_join_failed());
@@ -118,8 +115,6 @@ async fn join_failure_before_ready_publication_honors_accepted_cancellation() {
         let work = runtime.inner.async_work(&admission).unwrap();
         let worker = work.join.lock().unwrap().take().unwrap();
         worker.await.unwrap();
-        // Recreate the generation handoff immediately before Ready publication,
-        // including the named-cancellation flag that can precede its token.
         {
             let mut state = work.state.lock().unwrap();
             assert!(matches!(state.phase, Phase::Ready(_)));
@@ -409,7 +404,6 @@ async fn capture_failure_keeps_cancellation(named: bool) {
                 .unwrap()
         );
     } else {
-        // Represent the foreground owner holding capture until settlement.
         hold_idle_installation(&mut runtime.inner.lock_state());
         runtime.inner.begin_drain().unwrap();
         assert!(admission.cancellation.is_cancelled());

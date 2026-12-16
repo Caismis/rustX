@@ -9,8 +9,6 @@ import { editingCompletion, unitTransactionMachine, type UnitRefusal } from './u
 
 export type UnitTransactionRef = ActorRefFrom<typeof unitTransactionMachine>;
 
-/** Why the last submitted mutation did not commit. Conflict, native rejection
- * and an unknown outcome are three different facts and are never collapsed. */
 type WriteFailureKind = 'conflict' | 'rejected' | 'uncertain';
 
 /** Where this target's last submitted mutation stands, projected from the
@@ -174,14 +172,6 @@ export type SettingsTargetEvent =
   | { type: 'GENERATION.REPLACED' }
   | { type: 'TRIGGER' };
 
-/** The outstanding native publication obligation of this target's scope.
- *
- * Level, not edge: until this target's own projection carries at least the
- * version published for its scope, the obligation stands — an acknowledgement
- * or an older projection landing in between can neither discharge nor cancel
- * it. With no current projection at all — which is the state every `ATTACH`
- * establishes, because it demotes the previous observation to stale
- * presentation data — any start owes the first authoritative read. */
 function publicationObligation(context: SettingsTargetContext): bigint | undefined {
   const held = context.observation;
   if (!held) return 0n;
@@ -191,14 +181,10 @@ function publicationObligation(context: SettingsTargetContext): bigint | undefin
   return settled === undefined || BigInt(settled) < BigInt(publication.version) ? BigInt(publication.version) : undefined;
 }
 
-/** The version native currently publishes for this target's source scope. */
 function publishedVersion(context: SettingsTargetContext): bigint | undefined {
   return context.publication ? BigInt(context.publication.version) : undefined;
 }
 
-/** Whether two target-local publication levels are the same native fact. A
- * publication is identified by its scope and its version, never by the
- * identity of the object or of the map that carried it. */
 function samePublication(a: ConfigurationApplication | undefined, b: ConfigurationApplication | undefined): boolean {
   return a?.scope === b?.scope && a?.version === b?.version;
 }
@@ -229,9 +215,6 @@ function classifyWriteFailure(cause: unknown): WriteFailureKind {
 }
 
 
-/** The exact revision one unit's transaction is settled by, from a projection
- * this target just adopted. A projection whose scope view is unavailable
- * settles nothing rather than inventing a revision. */
 function unitRevision(projection: SourceSettings, selector: RevisionSelector): string | undefined {
   try { return selectedRevision(projection, selector); } catch { return undefined; }
 }
@@ -295,70 +278,34 @@ export const settingsTargetMachine = setup({
     unitTransaction: unitTransactionMachine,
   },
   guards: {
-    /** Level-triggered: a publication this projection has not reached, a
-     * settled mutation no post-settlement read has observed, or no current
-     * projection at all — which is how every `ATTACH` establishes the one fresh
-     * authoritative read its presentation attachment owes. Never a timer and
-     * never a poll. */
     owesRead: ({ context }) => context.connection === 'connected'
       && (context.unobservedSettlement !== undefined || publicationObligation(context) !== undefined),
-    /** Native published a version of this target's scope newer than the
-     * watermark the reservation was established against. This is the one
-     * publication fact that supersedes a write-owned reread — and it is a fact
-     * about native publication progress, so it holds whether or not a current
-     * presentation observation exists. What never supersedes the reservation is
-     * the commit obligation of its own acknowledgement, or the bare "no current
-     * projection" first-read obligation a reattached presentation carries: the
-     * reserved reread is exactly about to answer both. */
     publicationSupersedesReservation: ({ context }) => {
       const reservation = context.rereadReservation;
       if (context.connection !== 'connected' || !reservation) return false;
       const published = publishedVersion(context);
       return published !== undefined && (reservation.publication === undefined || published > reservation.publication);
     },
-    /** The one target-wide source mutation admission fact. */
     admitsSourceMutation: ({ context }) => admitsSourceMutation(context),
-    /** No authoritative read of this target can be made at all right now. The
-     * Product Host is an independent transport, so a Workspace write may commit
-     * definitively while this connection is down — and then the evidence
-     * available for that commit's observation is exactly none. */
     cannotObserve: ({ context }) => context.connection !== 'connected',
     convergenceSatisfied: ({ context }) => publicationObligation(context) === undefined,
-    /** A newer publication arrived while the read was in flight: it is still
-     * owed and drives exactly one more bounded read. */
     convergenceAdvanced: ({ context }) => {
       const remaining = publicationObligation(context);
       return remaining !== undefined && (context.chasing === undefined || remaining > context.chasing);
     },
-    /** The read was issued after the publication and reports no comparable
-     * application version at all: missing native evidence, not a reason to spin. */
     applicationUnmeasurable: ({ context }) => {
       const held = context.observation;
       return !held || held.application?.scope !== applicationScope(held.target);
     },
-    /** The write performed its own authoritative reread. Whether that reread
-     * may publish is decided by the reservation, not by its presence. */
     carriesOwnedReread: ({ event }) => (event as unknown as { output?: WriteOutcome }).output?.reread !== undefined,
-    /** A Workspace write performs its own authoritative reread, so that write
-     * reserves the read order at its initiation. A User write owns no reread. */
     portOwnsReread: ({ context }) => context.port.ownsReread,
-    /** The write-owned reread still holds publication authority. A pending
-     * write alone is never enough: its reservation may already be revoked. */
     holdsRereadReservation: ({ context }) => context.rereadReservation !== undefined,
     generationChanged: ({ context, event }) => event.type === 'TRANSPORT' && event.generation !== context.generation,
-    /** Inside one generation, the connection state or this target's own
-     * publication level changed. The configuration system delivers the
-     * transport at every client publication, and one that changes neither is
-     * not an observation trigger: it must never retry a read that already
-     * failed. */
     transportChanged: ({ context, event }) => event.type === 'TRANSPORT'
       && (event.connection !== context.connection || !samePublication(event.publication, context.publication)),
     isConflict: ({ event }) => classifyWriteFailure((event as unknown as { error: unknown }).error) === 'conflict',
-    /** The read being adopted was issued before the definitive commit recorded
-     * since, so it may have been served before that commit landed natively. */
     readPredatesCommit: stateIn({ authority: { attached: { reading: 'predatesCommit' } } }),
     isUncertain: ({ event }) => classifyWriteFailure((event as unknown as { error: unknown }).error) === 'uncertain',
-    /** The discarded unit is the one whose mutation the current outcome is about. */
     discardsOutcomeUnit: ({ context, event }) => event.type === 'INTENT.DISCARDED' && event.identity === context.outcomeUnit,
   },
   actions: {
@@ -367,48 +314,19 @@ export const settingsTargetMachine = setup({
       generation: ({ context, event }) => event.type === 'TRANSPORT' ? event.generation : context.generation,
       publication: ({ context, event }) => event.type === 'TRANSPORT' ? event.publication : context.publication,
     }),
-    /** A new connection generation retires everything the previous generation
-     * observed, and nothing else: its projection, the read failure that
-     * answered it, the convergence report it produced and the convergence
-     * target it was chasing. They are all scoped to the generation that
-     * acquired them, and all owned by the `authority` region.
-     *
-     * Everything the `mutation` region and the transactions own is deliberately
-     * not generation-scoped. Editing transactions, dirty intents and pinned CAS
-     * bases belong to the authority lifetime. A mutation outcome — conflict,
-     * rejection, unknown outcome, definitive commit — belongs to the mutation,
-     * and must read the same whether it arrived before or after the
-     * replacement. And `unobservedSettlement` is the post-settlement read
-     * obligation of a mutation that already crossed the native submission
-     * boundary: clearing it would strand that commit's classification — and the
-     * submission barrier it holds — on a lifetime that no longer reads, so the
-     * new generation's own authoritative read inherits the obligation and
-     * discharges it instead. The previous generation's projection
-     * is retired outright — not even kept as stale presentation data — because
-     * an observation belongs to exactly one connection generation. */
     retireObservation: assign({
       observation: () => undefined, staleObservation: () => undefined,
       readError: () => '', convergenceError: () => '',
       chasing: () => undefined,
     }),
-    /** The observation's authority ends with the presentation attachment that
-     * established it. The value is demoted to stale presentation data, not
-     * discarded: retaining the last observation for presentation is not
-     * declaring it the fresh authority of the next attachment. What `ATTACH`
-     * establishes is a fresh authoritative read obligation; what it must never
-     * do is discard an editing transaction. */
     demoteObservation: assign({
       observation: () => undefined,
       staleObservation: ({ context }) => context.observation ?? context.staleObservation,
     }),
     recordChasing: assign({ chasing: ({ context }) => publicationObligation(context) }),
-    /** The Workspace write just initiated reserves the read order for its own
-     * reread, against this target's publication watermark at that moment. */
     reserveOwnedReread: assign({
       rereadReservation: ({ context }) => ({ token: context.submission!.token, publication: publishedVersion(context) }),
     }),
-    /** Permanently end the write-owned reread's publication authority. The
-     * write itself is untouched and still settles. */
     revokeRereadReservation: assign({ rereadReservation: () => undefined }),
     reportStaleApplication: assign({
       convergenceError: ({ context }) => {
@@ -420,14 +338,6 @@ export const settingsTargetMachine = setup({
     recordRereadFailure: assign({
       readError: ({ event }) => `Saved, but the authoritative reread failed. Application status is uncertain. ${String((event as unknown as { error: unknown }).error)}`,
     }),
-    /** A definitive commit that the authoritative read of this generation cannot
-     * observe is exactly "committed, observation uncertain".
-     *
-     * It is announced from the one state that knows the authoritative read is
-     * unavailable, and from that state alone — on entry when the commit was
-     * already recorded, and on `COMMIT.PENDING` when it is recorded afterwards.
-     * That is what makes the two delivery orders converge: neither the read
-     * failure nor the acknowledgement has to arrive first. */
     classifyUnobservedCommit: enqueueActions(({ context, enqueue }) => {
       if (context.unobservedSettlement?.committed) enqueue.raise({ type: 'COMMIT.UNOBSERVED' });
     }),
@@ -464,9 +374,6 @@ export const settingsTargetMachine = setup({
         const { identity, selector, draft } = unit.getSnapshot().context;
         const revision = unitRevision(projection, selector);
         if (revision === undefined) continue;
-        // Exact CAS proved the entire transition from expected to revision.
-        // Only that observed commit can advance a draft of a different unit
-        // in the same document, without copying or comparing secret values.
         const ownCommit = settlement?.committed && revision === settlement.revision ? settlement : undefined;
         if (ownCommit?.selector.kind === 'config' && ownCommit.selector.removesModels
           && selector.kind === 'config' && selector.unit === 'model' && selector.entry && draft) {
@@ -478,9 +385,6 @@ export const settingsTargetMachine = setup({
           ? ownCommit.expected : undefined;
         enqueue.sendTo(unit, { type: 'OBSERVED', revision, postCommit: params.postCommit, previousRevision });
       }
-      // A read issued after a settlement discharges that settlement's
-      // observation obligation, whatever revision it happens to carry: the
-      // transaction's own settlement is the separate fact broadcast above.
       if (settlement && (params.postCommit || (settlement.revision !== undefined && unitRevision(projection, settlement.selector) === settlement.revision))) {
         enqueue.assign({ unobservedSettlement: () => undefined });
         if (settlement.committed) enqueue.raise({ type: 'COMMIT.OBSERVED' });
@@ -519,9 +423,6 @@ export const settingsTargetMachine = setup({
       const unit = context.units[(event as Extract<SettingsTargetEvent, { type: 'UNIT.DISCARD' }>).identity];
       if (unit) enqueue.sendTo(unit, { type: 'DISCARD' });
     }),
-    /** A transaction that has nothing left to own announces it from its
-     * terminal `lifetime.retired` state, exactly once; it is stopped and
-     * removed here. */
     retireUnit: enqueueActions(({ context, event, enqueue }) => {
       const identity = (event as Extract<SettingsTargetEvent, { type: 'UNIT.RETIRED' }>).identity;
       const unit = context.units[identity];
@@ -542,15 +443,11 @@ export const settingsTargetMachine = setup({
         return { ...context.resets, [identity]: (context.resets[identity] ?? 0) + 1 };
       },
     }),
-    /** Open one submission against the exact CAS revision its transaction has
-     * pinned, and hand the transaction the token that identifies it. */
     openSubmission: enqueueActions(({ context, event, enqueue }) => {
       const request = event as Extract<SettingsTargetEvent, { type: 'UNIT.SUBMIT' }>;
       const unit = context.units[request.identity]!;
       const token = context.nextToken;
       const selector = revisionSelector(request.mutation);
-      // A new submission is the one event that replaces the previous
-      // mutation's outcome.
       enqueue.assign({
         nextToken: () => token + 1,
         completions: Object.fromEntries(Object.entries(context.completions).filter(([identity]) => identity !== request.identity)),
@@ -580,10 +477,6 @@ export const settingsTargetMachine = setup({
         rereadReservation: () => undefined,
       });
     }),
-    /** Publish the write's own reread — in either outcome — only if this exact
-     * submission still holds the reservation it took. A revoked reservation
-     * publishes nothing, however the reread turned out: its projection is not
-     * current observation and its failure is not the current read failure. */
     offerOwnedReread: enqueueActions(({ context, event, enqueue }) => {
       const { reread } = (event as unknown as { output: WriteOutcome }).output;
       if (!reread || context.rereadReservation === undefined || context.rereadReservation.token !== context.submission?.token) return;
@@ -591,12 +484,6 @@ export const settingsTargetMachine = setup({
         ? { type: 'READ.ADOPT', projection: reread.projection }
         : { type: 'READ.REREAD_FAILED', error: reread.error });
     }),
-    /** The write ended without a definitive commit. The transaction keeps its
-     * browser intent and its exact reviewed base; the mutation is never
-     * replayed. Which of conflict, rejection or unknown outcome it was is the
-     * state the `mutation` region enters. The source may have moved — or, for
-     * an unknown outcome, this very mutation may have committed — so the
-     * settlement still owes the authoritative read its transition forces. */
     recordWriteFailure: enqueueActions(({ context, event, enqueue }) => {
       const submission = context.submission!;
       const unit = context.units[submission.identity];
@@ -634,18 +521,6 @@ export const settingsTargetMachine = setup({
     authority: {
       initial: 'suspended',
       on: {
-        // Every `ATTACH` is one new presentation attachment and owes exactly
-        // one fresh authoritative observation. It demotes the previous
-        // observation to stale presentation data, and the transition re-enters
-        // `attached` from whatever state is active, so the standing "no current
-        // projection" obligation starts the validation read through the single
-        // read owner, coalesced with any publication or commit obligation
-        // already outstanding. The one reattachment that must not start a
-        // competing read is one whose Workspace write still holds the read
-        // order it reserved: `DETACH` does not revoke a reservation, so a
-        // presentation bounce resumes it. A write that is merely still pending
-        // is not enough — a replaced generation or a newer read has revoked
-        // its reservation for good, and the new attachment reads for itself.
         ATTACH: [
           { guard: 'holdsRereadReservation', target: '.attached.awaitingWrite', actions: 'demoteObservation' },
           { target: '.attached', actions: 'demoteObservation' },
@@ -653,23 +528,8 @@ export const settingsTargetMachine = setup({
         DETACH: { target: '.suspended', actions: 'demoteObservation' },
       },
       states: {
-        /** No presentation is attached. A detached lifetime reads nothing — it
-         * neither polls nor keeps a background read alive — while a mutation
-         * already in flight still settles. Editing transactions, dirty drafts,
-         * pinned CAS bases and submitted mutation state are all retained. */
         suspended: {},
 
-        /** The observation lifetime of exactly one connection generation.
-         *
-         * Every authoritative read of this target, every read failure, every
-         * convergence decision and the projection they produce live inside this
-         * state, and the state belongs to the generation that entered it. A new
-         * generation re-enters it, which stops the read actor invoked under the
-         * old generation and abandons the state that generation had reached. An
-         * old read therefore has no completion path, an old read failure has
-         * nothing to populate, and an old Workspace-owned reread arrives at a
-         * state that does not accept it — structurally, with no comparison
-         * anywhere. */
         attached: {
           initial: 'idle',
           on: { 'GENERATION.REPLACED': { target: 'attached', reenter: true } },
@@ -677,8 +537,6 @@ export const settingsTargetMachine = setup({
             idle: {
               always: [
                 { guard: 'owesRead', target: 'reading' },
-                // Nothing can be read at all: that is the unobservable state,
-                // not an idle one, and a definitive commit is classified there.
                 { guard: 'cannotObserve', target: 'blocked' },
               ],
               on: {
@@ -687,20 +545,6 @@ export const settingsTargetMachine = setup({
                 'WRITE.STARTED': { guard: 'portOwnsReread', target: 'awaitingWrite', actions: 'reserveOwnedReread' },
               },
             },
-            /** Exactly one authoritative read is in flight. Starting another
-             * read re-enters this state, which stops the older read actor: a
-             * superseded read is cancelled, not compared, so it can never
-             * publish a projection, a read failure or a commit observation.
-             * Starting a read likewise revokes any write-owned reread
-             * reservation: the newer read owns the order from here on.
-             *
-             * Whether the read in flight postdates every recorded commit is
-             * the child state, not a comparison: a read is issued `current`,
-             * and a definitive commit recorded while it is outstanding makes it
-             * `predatesCommit`. Such a read is still adopted, and still fails
-             * into `blocked` like any other — which is what lets its failure
-             * and the acknowledgement arrive in either order — but it is never
-             * the post-commit observation of that commit. */
             reading: {
               entry: ['revokeRereadReservation', 'recordChasing'],
               invoke: {
@@ -721,39 +565,17 @@ export const settingsTargetMachine = setup({
                 REFRESH: { target: 'reading', reenter: true },
                 'READ.FORCE': { target: 'reading', reenter: true },
                 'WRITE.STARTED': { guard: 'portOwnsReread', target: 'awaitingWrite', actions: 'reserveOwnedReread' },
-                // A reread that no longer owns the read order is silent, in both
-                // outcomes: the newer read in flight owns this presentation, and
-                // the commit's own observation obligation stays with it.
               },
             },
-            /** The reread a Workspace write owns is reserved here, at the moment
-             * that write is initiated, and `rereadReservation` names it. Any
-             * authoritative read started afterwards leaves this state and
-             * revokes the reservation, and the Host's reread is then silently
-             * superseded however late it arrives — it neither replaces a newer
-             * projection nor publishes a failure the newer read has retired.
-             * An unrevoked reservation survives `DETACH` / `ATTACH`: a
-             * reattachment of the same generation rejoins this state, and the
-             * write's own reread becomes the fresh observation of the new
-             * attachment.
-             *
-             * A native publication newer than the reservation's watermark
-             * supersedes it — in this state or on re-entering it after a
-             * reattach — by starting the publication-owned read, whose entry
-             * revokes the reservation for good. */
             awaitingWrite: {
               always: { guard: 'publicationSupersedesReservation', target: 'reading' },
               on: {
-                // The Host issues a write's own reread after that write
-                // commits, and a reservation never survives another write.
                 'READ.ADOPT': { target: 'settling', actions: { type: 'adoptProjection', params: { postCommit: true } } },
                 'READ.REREAD_FAILED': { target: 'blocked', actions: 'recordRereadFailure' },
                 REFRESH: 'reading',
                 'READ.FORCE': 'reading',
               },
             },
-            /** The convergence decision point: does the projection just adopted
-             * discharge the obligation that started this read? */
             settling: {
               always: [
                 { guard: 'convergenceSatisfied', target: 'idle' },
@@ -762,18 +584,6 @@ export const settingsTargetMachine = setup({
                 { target: 'blocked', actions: 'reportStaleApplication' },
               ],
             },
-            /** No authoritative observation is available: a read failed, native
-             * reported a measurably stale application, or this connection
-             * cannot read at all. The obligation stands, but nothing retries on
-             * its own: a later publication of this target's own source scope,
-             * a reconnect, a reattach or an explicit refresh drives it. No
-             * other scope's publication reaches this actor at all.
-             *
-             * This is also the one state that knows an authoritative
-             * observation is currently unavailable, so it is where a definitive
-             * commit is classified as committed-but-unobserved — on entry if the
-             * commit is already recorded, and on `COMMIT.PENDING` if it is
-             * recorded while this state is already active. */
             blocked: {
               entry: 'classifyUnobservedCommit',
               on: {
@@ -788,28 +598,10 @@ export const settingsTargetMachine = setup({
       },
     },
 
-    /** The one target-wide native source mutation lifecycle, and where its last
-     * mutation ended up. Acknowledgement, authoritative observation, conflict,
-     * native rejection and an unknown outcome are five separate facts, and each
-     * is a state of this region that only a new submission leaves — or, for a
-     * definitive non-commit, discarding the intent it was about: no connection
-     * generation, presentation attachment or read outcome rewrites it.
-     *
-     * Every semantic unit submits through this one region, and only where
-     * `admitsSourceMutation` holds. `submitting`, `observing` and `unobserved`
-     * accept no submission at all: a mutation in flight, or a definitive commit
-     * whose post-commit observation is still owed, owns the barrier. A refused
-     * `UNIT.SUBMIT` changes nothing — the unit keeps its draft, and nothing
-     * queues, replays or retries it. */
     mutation: {
       initial: 'idle',
       states: {
         idle: { on: { 'UNIT.SUBMIT': { guard: 'admitsSourceMutation', target: 'submitting', actions: ['ensureUnit', 'openSubmission'] } } },
-        /** The mutation has crossed the native submission boundary and its
-         * outcome is not known yet. Leaving this state — on the definitive
-         * acknowledgement, a conflict, a native rejection or an unknown outcome
-         * — is the mutation's settlement point: from then on the transaction
-         * that submitted it records the outcome, and nothing is in flight. */
         submitting: {
           tags: 'mutationInFlight',
           invoke: {
@@ -819,14 +611,6 @@ export const settingsTargetMachine = setup({
               expected: context.submission!.expected,
               mutation: (event as Extract<SettingsTargetEvent, { type: 'UNIT.SUBMIT' }>).mutation,
             }),
-            // A write that owns a reread offers it to the authority region and
-            // then announces the commit. The reread is only *offered*: it is
-            // published only while its reservation still stands, and the write
-            // ending revokes that reservation either way. `COMMIT.PENDING` is
-            // what makes the commit reach a terminal classification when the
-            // reread is not adopted. A write that owns no reread forces its own
-            // post-commit read instead, which is itself the classification
-            // path, so it announces nothing.
             onDone: [
               { guard: 'carriesOwnedReread', target: 'observing', actions: ['offerOwnedReread', 'recordAcknowledgement', raise({ type: 'COMMIT.PENDING' })] },
               { target: 'observing', actions: ['recordAcknowledgement', raise({ type: 'READ.FORCE' })] },
@@ -838,31 +622,14 @@ export const settingsTargetMachine = setup({
             ],
           },
         },
-        /** The native write is definitive. What is still open is only the
-         * authoritative projection and the native application that follow it —
-         * never whether the write committed. The observation this target holds
-         * predates the commit, so no second mutation may be fenced on it. */
         observing: {
           on: {
             'COMMIT.OBSERVED': 'saved',
             'COMMIT.UNOBSERVED': 'unobserved',
           },
         },
-        /** Committed, and an authoritative read issued after the commit
-         * observed the source. The saved notice is truthful against the
-         * projection the presentation is actually showing. */
         saved: { on: { 'UNIT.SUBMIT': { guard: 'admitsSourceMutation', target: 'submitting', actions: ['ensureUnit', 'openSubmission'] } } },
-        /** Committed, and the authoritative observation that would follow it is
-         * explicitly unavailable. Never "unsaved", and never "applied". The
-         * barrier stays: only an authoritative post-commit observation — from
-         * an explicit refresh, a reattach, a reconnect or this target's own
-         * publication — releases it, never the pre-commit projection. */
         unobserved: { on: { 'COMMIT.OBSERVED': 'saved' } },
-        /** A conflict or a native rejection is a definitive non-commit whose
-         * only remaining subject is the browser intent it was submitted for:
-         * its draft and reviewed base, preserved for review. Discarding that
-         * unit's intent therefore retires the outcome in the same gesture, so
-         * the notice never claims a draft that no longer exists. */
         conflicted: {
           on: {
             'UNIT.SUBMIT': { guard: 'admitsSourceMutation', target: 'submitting', actions: ['ensureUnit', 'openSubmission'] },
@@ -875,16 +642,10 @@ export const settingsTargetMachine = setup({
             'INTENT.DISCARDED': { guard: 'discardsOutcomeUnit', target: 'idle', actions: 'forgetOutcome' },
           },
         },
-        /** An unknown outcome is a fact about native, not about the browser
-         * intent: the write may have committed. Discarding the intent never
-         * turns it into "definitely not committed", so only a new submission
-         * leaves this state. */
         uncertain: { on: { 'UNIT.SUBMIT': { guard: 'admitsSourceMutation', target: 'submitting', actions: ['ensureUnit', 'openSubmission'] } } },
       },
     },
 
-    /** Explicit native rescan. It re-derives native state and is not a
-     * projection, so the caller still owes an authoritative read afterwards. */
     maintenance: {
       initial: 'idle',
       states: {
@@ -903,11 +664,6 @@ export const settingsTargetMachine = setup({
   },
   on: {
     TRANSPORT: [
-      // A replaced connection generation is not a trigger to re-read the old
-      // observation lifetime: it ends that lifetime and starts a new one, which
-      // obtains its own authoritative observation from nothing.
-      // Its write-owned reread reservation ends with it, whether or not a
-      // presentation is attached to witness the replacement.
       { guard: 'generationChanged', actions: ['applyTransport', 'retireObservation', 'revokeRereadReservation', raise({ type: 'GENERATION.REPLACED' })] },
       { guard: 'transportChanged', actions: ['applyTransport', raise({ type: 'TRIGGER' })] },
     ],

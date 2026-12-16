@@ -44,10 +44,8 @@ const CHART_H = 320;
 const MARGIN = { top: 14, right: 14, bottom: 30, left: 52 } as const;
 const PLOT_W = CHART_W - MARGIN.left - MARGIN.right;
 const MAX_X_LABELS = 12;
-/** Bars thinner than this still paint a visible sliver at the zero line. */
 const MIN_BAR_H = 1.5;
 
-/** Compact number for cells, ticks, and point titles. */
 function formatNumber(value: number): string {
   if (!Number.isFinite(value)) return String(value);
   const abs = Math.abs(value);
@@ -55,7 +53,6 @@ function formatNumber(value: number): string {
   return String(Number(value.toPrecision(12)));
 }
 
-/** Display string for a cell value; null marks a missing value. */
 function formatScalar(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (typeof value === 'string') return value;
@@ -70,7 +67,6 @@ function formatScalar(value: unknown): string | null {
   }
 }
 
-/** Column list: the explicit `columns` prop wins, else first-seen row keys. */
 function rowColumns(rows: readonly Record<string, unknown>[], preferred?: readonly string[]): string[] {
   if (preferred !== undefined && preferred.length > 0) return [...new Set(preferred)];
   const seen = new Set<string>();
@@ -86,7 +82,6 @@ function rowColumns(rows: readonly Record<string, unknown>[], preferred?: readon
   return out;
 }
 
-/** True when every present value in the column is a finite number. */
 function isNumericColumn(rows: readonly Record<string, unknown>[], column: string): boolean {
   let saw = false;
   for (const row of rows) {
@@ -166,11 +161,6 @@ interface ChartModel {
   yDomain: [number, number];
 }
 
-/**
- * Reduce rows + field names to plottable entries and series. Returns null
- * when nothing can be drawn (no rows, no usable x, or no numeric y data).
- * Entries sort by numeric x before series values align to them.
- */
 function buildChartModel(kind: ChartKind, rows: readonly Record<string, unknown>[], x: string | undefined, y: string | string[] | undefined): ChartModel | null {
   const entries: PlotEntry[] = [];
   for (const [index, row] of rows.entries()) {
@@ -186,8 +176,6 @@ function buildChartModel(kind: ChartKind, rows: readonly Record<string, unknown>
   }
   if (entries.length === 0) return null;
 
-  // A line chart gets a linear x scale only when every plottable x is numeric;
-  // bars and mixed/categorical data always use evenly spaced slots.
   const xNumeric = kind !== 'BarChart' && x !== undefined && entries.every(entry => entry.xNum !== null);
   if (xNumeric) entries.sort((a, b) => (a.xNum ?? 0) - (b.xNum ?? 0));
 
@@ -227,7 +215,6 @@ interface Point {
   xText: string;
 }
 
-/** Contiguous runs of non-null values; each run becomes one path plus dots. */
 function lineSegments(model: ChartModel, yScale: (v: number) => number, xAt: (index: number, entry: PlotEntry) => number): Point[][][] {
   return model.series.map(item => {
     const segments: Point[][] = [];
@@ -276,7 +263,6 @@ function ExpressChart({ kind, title, rows, x, y, seriesLabels, subtitle, height,
     const labelStep = Math.max(1, Math.ceil(count / MAX_X_LABELS));
     const segments = kind === 'BarChart' ? null : lineSegments(model, yScale, xAt);
 
-    // Grouped bars: one band per entry, series side by side inside it.
     const slotW = PLOT_W / count;
     const groupW = slotW * 0.72;
     const barGap = model.series.length > 1 ? Math.min(3, groupW * 0.08) : 0;

@@ -1,5 +1,3 @@
-//! Conversation-owned continuations. A locator becomes visible only after an
-//! authenticated artifact and its immutable receipt have both been synced.
 use std::{
     io::{self, Read, Write},
     os::unix::fs::OpenOptionsExt as _,
@@ -75,7 +73,6 @@ pub(crate) fn settled(
     Ok(true)
 }
 
-/// A fork keeps the advertised locator but resolves it in its own Conversation.
 pub(crate) fn copy_bash(
     source: &ArtifactStore,
     destination: &ArtifactStore,
@@ -152,7 +149,6 @@ impl Publication {
     }
 }
 
-/// Verify the destination bytes before making a continuation readable.
 pub(crate) fn bind(
     store: &ArtifactStore,
     id: ArtifactId,
@@ -196,8 +192,6 @@ pub(crate) fn bind(
         return Err(error.error);
     }
     std::fs::File::open(store.root())?.sync_all()?;
-    // Reconcile a lost reply or a concurrent identical settlement by the
-    // original operation locator. A different seal can never replace it.
     if !settled(store, locator, length, sha256, complete)? {
         return Err(io::ErrorKind::NotFound.into());
     }
@@ -228,7 +222,6 @@ pub(crate) async fn open(
 
 pub(crate) struct Reader {
     pub(crate) complete: bool,
-    // Keep the Session lifecycle protected through the last authenticated page.
     _store: ArtifactStore,
     file: ArtifactReadHandle,
     cancellation: ExecutionCancellation,

@@ -1,5 +1,3 @@
-//! Native Call ownership, close-fenced Compaction children and physical joins.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 
@@ -24,7 +22,6 @@ use super::writer::JoinedAuxiliaryWriter;
 #[derive(Clone)]
 pub(crate) struct AuxiliaryExecutor(Arc<ExecutorInner>);
 
-/// Consumed gates around a real transaction and its exact-confirmation read.
 #[cfg(test)]
 pub(crate) struct AuxiliaryWriteTestGates {
     pub(crate) committed: oneshot::Receiver<()>,
@@ -54,7 +51,6 @@ pub(super) struct ExecutionResources {
 struct RegistryState {
     closed: bool,
     calls: BTreeMap<AuxiliaryCallId, Arc<CallRecord>>,
-    // New admission closes on the first failure, bounding these by live Calls.
     exited_obligations: Vec<ExitedObligation>,
 }
 
@@ -116,7 +112,6 @@ pub(super) struct CallRecord {
     writer: Mutex<Option<super::writer::AuxiliaryWriter>>,
 }
 
-/// Consumer-owned ephemeral delivery; no callback may wait for an observer.
 pub(crate) trait AuxiliaryConsumer: Send + Sync {
     fn registered(&self);
     fn output_limit(&self) -> usize;
@@ -125,11 +120,9 @@ pub(crate) trait AuxiliaryConsumer: Send + Sync {
     fn attempt(&self, request: &RequestId, ordinal: u32);
     fn text(&self, request: &RequestId, text: &str);
     fn settled(&self, result: &Result<ConfirmedExecution, ContextError>);
-    /// Physical ownership and all counted admission have been released.
     fn retired(&self, result: &Result<ConfirmedExecution, ContextError>);
 }
 
-/// Prepared native ownership; dropping it before submission unwinds admission.
 pub(crate) struct AuxiliaryReservation {
     record: Arc<CallRecord>,
 }
@@ -146,8 +139,6 @@ pub(crate) struct FrozenCall {
     pub summary_ranges: Arc<[crate::model::auxiliary::AuxiliarySourceRange]>,
 }
 
-/// A native consumer's final business eligibility fence; no model input or
-/// execution capacity is supplied by this check.
 pub(crate) trait AuxiliaryDispatchCheck: Send + Sync {
     fn check(&self) -> futures_util::future::BoxFuture<'_, Result<(), ContextError>>;
 }
@@ -315,8 +306,6 @@ impl AuxiliaryExecutor {
         })
     }
 
-    /// Independent admission uses ordinary capacity and at most one Call's
-    /// three starts. Cloned scopes share every remaining allowance.
     pub(crate) fn general_scope(
         &self,
         start_limit: u8,
@@ -351,8 +340,6 @@ impl AuxiliaryExecutor {
         self.0.capacity.changes()
     }
 
-    /// Lifecycle contention does not reserve or release capacity. Wait on the
-    /// actual commit boundary, whose waiter subscribes before checking its lock.
     pub(crate) async fn admission_commit_available(&self) {
         self.0.resources.lifecycle.commit_available().await;
     }
@@ -362,8 +349,6 @@ impl AuxiliaryExecutor {
         self.0.resources.lifecycle.clone()
     }
 
-    /// A waiting native consumer must also observe closure when process
-    /// capacity is held entirely by other Conversations.
     pub(crate) async fn admission_closed(&self) {
         loop {
             let changed = self.0.changed.notified();
@@ -560,8 +545,6 @@ impl Drop for AuxiliaryReservation {
         if state.submitted {
             return;
         }
-        // No execution or writer exists before submission. The Context
-        // preparation future has exited before this reservation is dropped.
         let permit = state.permit.take();
         let admission = state.admission.take();
         drop(state);
@@ -588,8 +571,6 @@ impl AuxiliaryReservation {
         self.submit_prepared(std::future::ready(Ok(frozen)))
     }
 
-    /// Preparation and execution share the native Call's physical owner. The
-    /// server task only registers this bounded worker and returns its receipt.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn submit_prepared<F>(
         self,
@@ -608,8 +589,6 @@ impl AuxiliaryReservation {
             ));
         }
         record.scope.authority.check(&record.cancellation)?;
-        // Provision bounded retirement before starting any physical work.
-        // Conversations that never submit a Call create no reaper threads.
         let reaper = process_reaper()?;
         let (sender, receiver) = oneshot::channel();
         let (release, admitted) = mpsc::sync_channel(1);
@@ -618,8 +597,6 @@ impl AuxiliaryReservation {
         let worker = std::thread::Builder::new()
             .name("auxiliary-owner".into())
             .spawn(move || {
-                // The native record owns this thread's actual join before it can
-                // create a writer, commit a fact or enter an adapter.
                 if admitted.recv().is_err() {
                     return;
                 }
@@ -649,8 +626,6 @@ impl AuxiliaryReservation {
                         )),
                         durability_failed: true,
                     });
-                // Even an unexpected panic cannot drop a live writer's physical
-                // ownership. The native record retains it outside execution.
                 if exit.joined.is_none() {
                     exit.joined = owned
                         .take_writer()
@@ -726,8 +701,6 @@ impl CallRecord {
     }
 
     pub(super) fn grant_dispatch(&self) -> Result<(), ContextError> {
-        // Consumed authority stays consumed after its execution resources have
-        // been released; retirement must not relabel it as fresh cancellation.
         if lock(&self.state).dispatched {
             return Err(consumed_dispatch());
         }
@@ -781,8 +754,6 @@ impl CallRecord {
         &self,
         grant: impl FnOnce() -> Result<T, ContextError>,
     ) -> Result<T, ContextError> {
-        // Only the native owner thread can wait for lifecycle ownership;
-        // it never retains the durability mutex during that wait.
         let resources = self.execution_resources()?;
         resources
             .lifecycle
@@ -874,8 +845,6 @@ impl CallRecord {
                     });
             }
         }
-        // The thread, writer and exact confirmation have exited. Unresolved
-        // intent is now under the native failed-durability owner above.
         drop(exit.joined.take());
         let consumer = lock(&self.consumer).take();
         if let Some(consumer) = &consumer {
@@ -889,8 +858,6 @@ impl CallRecord {
                 let _ = release.recv_timeout(std::time::Duration::from_secs(10));
             }
         }
-        // Releasing admission/registry/result can let the manager publish
-        // WriterAbsent. Neither this frame nor a parked record may keep Store.
         drop(resources);
         drop(lock(&self.resources).take());
         drop(lock(&self.state).permit.take());
@@ -926,9 +893,6 @@ fn process_reaper() -> Result<mpsc::SyncSender<Arc<CallRecord>>, ContextError> {
     let (sender, incoming) = mpsc::sync_channel::<Arc<CallRecord>>(PROCESS_CALL_LIMIT);
     let incoming = Arc::new(Mutex::new(incoming));
     let mut workers: Vec<std::thread::JoinHandle<()>> = Vec::with_capacity(PROCESS_CALL_LIMIT);
-    // Every admitted Call can retain an independent actual join without
-    // waiting for another Call's physical exit. The same 32-Call capacity
-    // bounds these permanent process workers and all queued records.
     for index in 0..PROCESS_CALL_LIMIT {
         let incoming = incoming.clone();
         let worker = std::thread::Builder::new()
@@ -965,9 +929,6 @@ fn process_reaper() -> Result<mpsc::SyncSender<Arc<CallRecord>>, ContextError> {
     Ok(sender)
 }
 
-/// A failed try-reservation must take the same cancellation grant as native
-/// registration. Neither capacity nor a busy lifecycle lock can turn an
-/// earlier cancellation into a business failure. No resource lock is held here.
 fn admission_busy(scope: &AuxiliaryScope, diagnostic: String) -> ContextError {
     scope
         .cancellation

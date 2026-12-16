@@ -1,5 +1,3 @@
-//! A real Client generation loses its process lane at specific ownership cuts.
-
 use super::*;
 use rustx::app_server::command::ExecParams;
 use rustx_execution_protocol::process::{OperationState, ProcessReply, ProcessRequest};
@@ -356,7 +354,6 @@ if sys.argv[2] == 'stay':
         0,
         "UI argv has no Agent settlement"
     );
-    // Command/exec has no model Attempt. No scenario response should be consumed.
     provider.abort().await;
 }
 

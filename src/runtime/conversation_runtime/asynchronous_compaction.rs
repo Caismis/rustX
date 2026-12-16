@@ -1,5 +1,3 @@
-//! Session-owned, bounded proactive Summary supervision.
-
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -73,8 +71,6 @@ fn wait_for_arbitration_test_gate(slot: &Mutex<Option<ArbitrationTestGate>>) {
     }
 }
 
-// Publication, supersession, cancellation and retry are independent facts;
-// Phase alone cannot represent their concurrent combinations.
 #[allow(clippy::struct_excessive_bools)]
 struct WorkState {
     status: CompactionOperationStatus,
@@ -99,8 +95,6 @@ enum Phase {
     Terminal,
 }
 
-/// An internal upper bound used only to stop provably superseded work. It
-/// contains no rendered-source evidence and can never authorize a checkpoint.
 #[derive(Clone)]
 struct PlannedCoverage {
     root: crate::context::coverage::CoverageRoot,
@@ -184,7 +178,6 @@ impl PlannedCoverage {
     }
 }
 
-/// Agent execution holds only a weak reference to its Session authority.
 pub(super) struct RuntimeCompactionCoordinator(pub(super) Weak<RuntimeInner>);
 
 struct WorkerExit {
@@ -192,7 +185,6 @@ struct WorkerExit {
     wake: Arc<WakeGate>,
 }
 
-/// A dropped wait is not cancellation of the independently owned operation.
 struct WaitingAttempt {
     owner: Weak<RuntimeInner>,
     work: Arc<Work>,
@@ -246,8 +238,6 @@ impl Drop for WorkerExit {
 }
 
 impl Work {
-    /// A physical join failure settles only work still owned by generation.
-    /// Other owners keep their decision, including an unpaid terminal status.
     fn worker_join_failed(&self) -> bool {
         let mut state = self.state.lock().expect("asynchronous compaction state");
         match &state.phase {
@@ -303,9 +293,6 @@ impl RuntimeInner {
             .cloned()
     }
 
-    /// The capture owner has settled without transferring a worker. A named
-    /// attempt may retire only its own capture; drain calls this without an ID
-    /// after all foreground owners have returned.
     pub(super) fn settle_abandoned_async_capture(self: &Arc<Self>, trigger: Option<&AttemptId>) {
         let work = self
             .async_compaction
@@ -331,8 +318,6 @@ impl RuntimeInner {
         if !abandoned {
             return;
         }
-        // The phase transition fences a late start before cancellation takes
-        // its independent gate. There can be no physical worker in Capturing.
         work.admission.cancellation.cancel();
         if let Err(error) = self.publish_async_status(&work) {
             self.fail_async_durability(&error);
@@ -385,9 +370,6 @@ impl RuntimeInner {
     fn fail_async_native(self: &Arc<Self>, operation: DurableOperation, diagnostic: String) {
         {
             let mut state = self.lock_state();
-            // Close the live Attempt's start gate before publishing the
-            // absorbing failure. A start already granted remains real; no
-            // later primary request can cross this native arbitration.
             if let Some(current) = state.foreground.slot.as_attempt() {
                 let _ = current
                     .cancellation
@@ -395,12 +377,9 @@ impl RuntimeInner {
             }
             self.record_durability_failure(&mut state, operation, diagnostic);
         }
-        // Required async facts share the native durability frontier. A real
-        // drain arbitrates with an active Attempt's next start grant.
         let _ = self.begin_drain();
     }
 
-    /// Drain revokes starts and installation grants but preserves join ownership.
     pub(super) fn cancel_async_compaction(&self) {
         let work = self
             .async_compaction
@@ -424,9 +403,6 @@ impl RuntimeInner {
         }
     }
 
-    /// Request cancellation only of the exact independent operation. The
-    /// cancellation gate arbitrates with its native Summary/start and commit
-    /// grants; an already granted commit may still settle as Committed.
     fn cancel_named_async_compaction(
         self: &Arc<Self>,
         operation_id: &crate::runtime::identity::CompactionOperationId,
@@ -500,7 +476,6 @@ impl RuntimeInner {
         Ok(accepted)
     }
 
-    /// Join only an announced physical worker; keep a ready result in its slot.
     pub(super) async fn reap_async_compaction(self: &Arc<Self>, wait: bool) {
         let work = self
             .async_compaction
@@ -534,8 +509,6 @@ impl RuntimeInner {
                 .take();
             work.changed.notify_waiters();
         } else if wait {
-            // Another reaper or the capture owner may already be completing
-            // this exact work. Cancellation alone does not prove its exit.
             loop {
                 let changed = work.changed.notified();
                 tokio::pin!(changed);
@@ -546,12 +519,8 @@ impl RuntimeInner {
                 changed.await;
             }
         } else if !work.joined.load(Ordering::Acquire) {
-            // The other reaper still owns confirmation of physical exit.
             return;
         }
-        // A Ready operation may be cancelled while this reaper awaits its
-        // worker. Read publication debt only after physical join, and retain
-        // the registry entry until its current terminal fact is confirmed.
         let publish_terminal = {
             let mut state = work.state.lock().expect("asynchronous compaction state");
             std::mem::take(&mut state.pending_terminal_publication)
@@ -586,9 +555,7 @@ impl RuntimeInner {
         }
     }
 
-    /// An idle coordinator is a current installation owner. The maintenance
-    /// slot serializes this finite check with a new Attempt or manual command.
-    #[allow(clippy::too_many_lines)] // The checked-out conversation and every installation settlement share one boundary.
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn install_ready_async_when_idle(self: &Arc<Self>) {
         let coordinator = RuntimeCompactionCoordinator(Arc::downgrade(self));
         let (ready, mut conversation, mut context, mut request, staged_request_context, _admission) = {
@@ -632,8 +599,6 @@ impl RuntimeInner {
                 Ok(CompactionDelivery::Ready(ready)) => ready,
                 Ok(CompactionDelivery::Failed(_)) => return,
                 Err((work, error)) => {
-                    // Selection and the absorbing gate share the coordinator
-                    // boundary. No foreground retry owns this idle read.
                     let _admission = self.lifecycle.try_enter_running();
                     self.commit_failure_and_observe(
                         DurableOperation::SelectPendingBatch,
@@ -732,8 +697,6 @@ impl RuntimeInner {
                 .materialize_selected_media(&mut request.messages, &history.input_manifest)
                 .map_err(CompactionExecutionError::Context)?;
             request.images = images;
-            // Price the same future request before and after installation.
-            // Materialize first so the history still matches its input manifest.
             request.messages = crate::context::engine::assemble_context_input(
                 &request.messages,
                 &staged_request_context,
@@ -865,17 +828,12 @@ impl RuntimeCompactionCoordinator {
             return None;
         }
         let mut state = work.state.lock().expect("asynchronous compaction state");
-        // A worker's status write can overlap this boundary. Never select a
-        // Ready or Failed state until its exact status is durably published;
-        // this check is local and never waits for the publication mutex.
         if state.published.as_ref() != Some(&state.status) {
             return None;
         }
         match &state.phase {
             Phase::Ready(generated) if state.status.phase == CompactionOperationPhase::Ready => {
                 let _pending = if idle {
-                    // Serialize the empty-inbox check and the idle claim with
-                    // acceptance, including producers outside the coordinator.
                     let pending = inner.mailbox.pending_publication();
                     match inner.mailbox.has_pending() {
                         Ok(true) => return None,
@@ -1019,7 +977,7 @@ impl CompactionCoordinator for RuntimeCompactionCoordinator {
         Ok(Some(admission))
     }
 
-    #[allow(clippy::too_many_lines)] // One owned worker contains generation, observation and terminal settlement.
+    #[allow(clippy::too_many_lines)]
     fn start(
         &self,
         admission: CompactionAdmission,
@@ -1060,9 +1018,6 @@ impl CompactionCoordinator for RuntimeCompactionCoordinator {
             )
             .into());
         }
-        // A foreground writer may have committed while capture was running.
-        // Recheck after the planned source coordinate is available and before
-        // the worker can start another physical Summary request.
         self.head_changed();
         let owner = inner.clone();
         let task_work = work.clone();
@@ -1361,7 +1316,6 @@ impl CompactionCoordinator for RuntimeCompactionCoordinator {
         if !engine.supports_summary_floor()
             || !engine.supports_monotone_compaction(&history.messages)
         {
-            // Without a lower-bound proof this remains potentially useful.
             return Ok(true);
         }
         let mut optimistic = crate::model::SelectedModelInput::default();
@@ -1369,8 +1323,6 @@ impl CompactionCoordinator for RuntimeCompactionCoordinator {
         for message in history.messages.iter().skip(offset) {
             optimistic.push(message.clone());
         }
-        // Mandatory recovery can degrade request-only carryover completely;
-        // omit it for a conservative lower bound, but retain all fixed inputs.
         let assembled = crate::context::engine::assemble_context_input(
             &optimistic,
             constraints.staged_request_context,
@@ -1474,8 +1426,6 @@ impl CompactionCoordinator for RuntimeCompactionCoordinator {
                 ));
             };
             let generated = generated.clone();
-            // Cancellation can publish its owner flag before its token. Read
-            // both under the same lock that returns Installing work to Ready.
             let deferred = matches!(&outcome, CompactionDisposition::Defer(_))
                 && !state.superseded
                 && !state.cancel_requested

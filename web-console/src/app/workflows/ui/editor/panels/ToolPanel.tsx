@@ -35,7 +35,6 @@ function argumentFields(value: Value): Record<string, Value> | undefined {
   return undefined;
 }
 
-/** The form control a parameter schema asks for, as Dify's tool form. */
 function argumentKind(schema: Record<string, unknown>): ArgumentKind {
   const types = (Array.isArray(schema.type) ? schema.type : [schema.type]).filter(type => type !== 'null');
   if (types.length !== 1) return 'json';
@@ -64,8 +63,6 @@ export function ToolPanel(props: PanelProps) {
   </>;
 }
 
-/** As Dify's tool node: retry on failure, then error handling. Each retry
- * is a new invocation, approved and recorded on its own. */
 function ToolFailure(props: PanelProps & { tool: ToolNode }) {
   const tx = useTranslation(), { node, at, update } = props.tool, strategy = node.on_error ?? { type: 'stop' as const };
   const setRetry = (next?: Retry) => update(current => {
@@ -78,9 +75,7 @@ function ToolFailure(props: PanelProps & { tool: ToolNode }) {
       const owner = blockAt(document, props.block), current = owner && nodeAt(owner, props.id);
       if (current?.type !== 'tool') throw new CommandRejected('missing_node');
       const { on_error: _previous, ...rest } = current;
-      // A starting default of the result's own type, to be filled in.
       const next = type === 'stop' ? undefined : type === 'fail_branch' ? { type } : { type, value: current.result.type === 'text' ? '' : {} };
-      // Without a fail branch the node has no fail port, so its connections go.
       return replaceNodeExits(document, props.block, props.id, next ? { ...rest, on_error: next } : rest);
     });
   };
@@ -129,8 +124,6 @@ function ToolSelection(props: PanelProps & { tool: ToolNode }) {
   </Section>;
 }
 
-/** Dify's "Input variables": each parameter's name, requirement and
- * description over its control. An unset optional parameter is absent. */
 function ToolInputs(props: PanelProps & { tool: ToolNode; choice: WorkflowToolChoice; fields: Record<string, Value> }) {
   const tx = useTranslation(), { at, update } = props.tool;
   const schema = schemaObject(props.choice.input_schema), properties = schemaObject(schema?.properties) ?? {};
@@ -186,7 +179,6 @@ function ToolArgument({ name, schema, required, value, set, tool, edit }: PanelP
   </div>;
 }
 
-/** Constants share the editor's versioned draft and numeric contract. */
 function ConstantInput({ kind, name, value, invalid, address, wrapped }: {
   kind: 'integer' | 'number' | 'json'; name: string; value: unknown; invalid: boolean; address: FieldAddress; wrapped: boolean;
 }) {
@@ -218,8 +210,6 @@ function ConstantInput({ kind, name, value, invalid, address, wrapped }: {
   </div>;
 }
 
-/** Dify's collapsible "Output variables": fixed by the Tool, its declared
- * structured fields or its `text`. */
 function ToolOutputs(props: PanelProps & { tool: ToolNode }) {
   const tx = useTranslation(), { node } = props.tool, [open, setOpen] = useState(false);
   const schema = node.result.type === 'json' ? schemaObject(node.result.schema) : undefined, fields = Object.entries(schemaObject(schema?.properties) ?? {});

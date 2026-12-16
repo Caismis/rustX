@@ -1,4 +1,3 @@
-//! Hook declarations share one bounded parser and discovery fence across CFG3 and hooks/list.
 use super::{AdmittedSource, BTreeMap, LaunchFailure, Origin, Path, PathBuf, RuntimeLayer};
 use crate::local_runtime::resource_directory::{self, BoundDefinitions};
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
@@ -31,8 +30,6 @@ fn failure(path: &Path, reason: impl Into<String>) -> LaunchFailure {
     )
 }
 
-// Observe an inert Workspace resource parent without traversing it. Other
-// resource families expose its existing diagnostics; hooks authorize nothing.
 fn blocked_workspace_root(path: &Path) -> Result<Option<String>, LaunchFailure> {
     use std::os::unix::fs::MetadataExt;
     let metadata = match std::fs::symlink_metadata(path) {
@@ -61,7 +58,7 @@ fn blocked_workspace_root(path: &Path) -> Result<Option<String>, LaunchFailure> 
 }
 
 impl<'a> HookSources<'a> {
-    #[allow(clippy::too_many_lines)] // One bounded two-scope source admission and byte capture.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn capture(
         user: &Path,
         workspace: Option<&Path>,
@@ -76,8 +73,6 @@ impl<'a> HookSources<'a> {
             bound,
             user_root: user.to_path_buf(),
         };
-        // User resources follow the product root's existing physical-path
-        // policy; only Workspace authority remains lexically bound.
         let user = super::capture::normalize_missing(user)?;
         for (boundary, is_workspace) in
             std::iter::once((user, false)).chain(workspace.map(|path| (path.join(".agents"), true)))
@@ -221,8 +216,6 @@ impl<'a> HookSources<'a> {
         };
         let rules = self.rules(layer.hooks.take().as_deref(), path, workspace)?;
         merged.overlay(layer, origin, provenance);
-        // Each hook is overlaid with its own declaring document so normal
-        // CFG3 provenance and normalized metadata retain the real source.
         for rule in rules {
             let document = rule.document.clone().expect("admitted hook source");
             let base = document.parent().expect("source parent").into();
@@ -244,8 +237,6 @@ impl<'a> HookSources<'a> {
     }
 
     pub(super) fn revisions(&self) -> BTreeMap<PathBuf, String> {
-        // Preserve both observations when the Client and Server use the same
-        // path spelling. Rereads and rule provenance use their own scope.
         let mut result: BTreeMap<PathBuf, String> = BTreeMap::new();
         for scope in &self.scopes {
             for (path, revision) in &scope.revisions {

@@ -134,8 +134,6 @@ fn compiled_schema_plan_reuses_type_plan_for_exact_length_and_output() {
         let encoded = encoded(&source);
         let bytes = serde_json::to_vec(&encoded).unwrap();
         assert_eq!(lookup_work(), (0, 0));
-        // The exact byte threshold is independent of the conservative admission
-        // charge. Compare every threshold around the actual serializer output.
         for limit in bytes.len().saturating_sub(1)..=bytes.len() + 1 {
             let mut output = Capped {
                 bytes: Vec::new(),

@@ -1,4 +1,3 @@
-//! Static dependency admission against one off-side resource generation.
 use super::{
     Arc, BTreeMap, WorkflowAdmission, WorkflowAdmissionDiagnostic, WorkflowBlockProgram,
     WorkflowCatalog, WorkflowDependencyFailure, WorkflowNodeProgram, bound_workflow_diagnostic,
@@ -9,7 +8,6 @@ use crate::runtime::agent_profile::{
 };
 use crate::runtime::permission::ResourcePermissionSet;
 
-/// Node-authored Agent entry permissions win; otherwise inherit the named profile.
 #[must_use]
 pub(super) fn effective_agent_entry_resource_permissions(
     node: Option<ResourcePermissionSet>,
@@ -18,9 +16,6 @@ pub(super) fn effective_agent_entry_resource_permissions(
     node.or(profile)
 }
 
-/// Authorize/review facts for one Workflow Agent entry: profile plus the
-/// already-rendered task. Distinct tasks must produce distinct review inputs;
-/// oversized payloads fail closed through `complete_review_arguments`.
 #[must_use]
 pub(super) fn agent_entry_authorize_arguments(
     profile: &crate::runtime::subagent::SubagentName,
@@ -33,8 +28,6 @@ pub(super) fn agent_entry_authorize_arguments(
 }
 
 impl WorkflowCatalog {
-    /// Resolve every required static dependency before publication. A failed node
-    /// leaves only diagnostics, never an executable subset of the source.
     pub(crate) fn admit(
         &mut self,
         available: &crate::capabilities::AvailableToolCatalog,
@@ -59,9 +52,6 @@ impl WorkflowCatalog {
         );
     }
 
-    /// Offline candidate admission uses native leaf metadata and the exact same
-    /// dependency traversal. External sources remain Unprepared. No executors
-    /// or source owners are needed or called.
     pub(crate) fn admit_metadata(
         &mut self,
         available: &crate::capabilities::AvailableToolCatalog,
@@ -90,8 +80,6 @@ impl WorkflowCatalog {
         servers: &crate::tools::mcp::McpServerBindings,
         leaf: &dyn Fn(&crate::tools::types::ToolDefinition) -> bool,
     ) {
-        // One-shot children cannot invoke Workflows. Supplying discovered ids
-        // lets the shared resolver report scope, without a publication cycle.
         let workflows = self.entries.keys().cloned().collect();
         let authority = AgentProfileAuthority {
             tools: available,
@@ -126,9 +114,6 @@ impl WorkflowCatalog {
             entry.admission = if diagnostics.is_empty() {
                 WorkflowAdmission::Enabled(Arc::new(program))
             } else {
-                // Traversal and the shared resolver both use canonical order.
-                // The graph and profile bounds cap work; retained output is
-                // additionally capped independently of the number of failures.
                 diagnostics.truncate(program.policy().compile.nodes);
                 WorkflowAdmission::Disabled(diagnostics)
             };

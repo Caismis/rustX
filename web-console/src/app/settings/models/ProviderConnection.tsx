@@ -69,14 +69,8 @@ export function ProviderConnection({ id, scope, revision, authored, inherited, h
   const creating = !authored && !inherited;
   const canDiscardCreation = creating && unit.intent && !hasModels;
   const { endpointError, credentialError } = connectionErrors(value);
-  // Every edit stages into this detail's shared page transaction; nothing is
-  // sent on change, blur or a timer. The footer's Save is the only commit.
   const edit = (next: ProviderWrite) => { setAttempted(0); unit.edit(next); };
   useEffect(() => {
-    // The footer's Save runs this veto: an invalid connection stays a draft
-    // and the attempt notice marks the failing field. Returning the
-    // unregistration releases the veto when this editor unmounts — a dead
-    // editor must not keep blocking the page's Save with no visible error.
     return setLocal?.(false, undefined, undefined, () => {
       if (endpointError || credentialError) { setAttempted(occurrence => occurrence + 1); return false; }
       return undefined;
@@ -213,7 +207,7 @@ function connectionErrors({ base_url, credential }: ProviderWrite) {
   try {
     const url = new URL(base_url);
     endpointError = !['http:', 'https:'].includes(url.protocol) || !url.hostname || !!(url.username || url.password || url.search || url.hash);
-  } catch { /* Incomplete or invalid input stays a draft. */ }
+  } catch {  }
   const credentialError = credential.kind === 'literal' ? !credential.value.trim() || credential.value.startsWith('$')
     : credential.kind === 'environment' && !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(credential.variable);
   return { endpointError, credentialError };

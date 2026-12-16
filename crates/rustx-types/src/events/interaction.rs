@@ -400,7 +400,6 @@ impl Eq for FiniteNumber {}
 /// significant here, not decoration.
 pub const FINITE_NUMBER_WIRE_CHARS: usize = 16;
 
-/// The bit pattern of `-0.0`, which no [`FiniteNumber`] ever holds.
 const NEGATIVE_ZERO_BITS: u64 = 0x8000_0000_0000_0000;
 
 impl FiniteNumber {
@@ -413,9 +412,6 @@ impl FiniteNumber {
         if !value.is_finite() {
             return Err("the numeric value is not finite".to_owned());
         }
-        // Decided on the bits rather than with `value == 0.0`, because the
-        // float comparison this type exists to discipline is exactly the one
-        // that cannot tell the two zeros apart.
         if value.to_bits() == NEGATIVE_ZERO_BITS {
             return Ok(Self(0.0));
         }
@@ -588,9 +584,6 @@ impl schemars::JsonSchema for ExactInteger {
     }
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        // Schema construction only, not another value parser. A magnitude is
-        // either shorter than the bound, equal to it, or first differs at a
-        // smaller digit. This expresses the inclusive integer bounds as text.
         fn magnitude(bound: u64) -> String {
             let bound = bound.to_string();
             let mut alternatives = vec![
@@ -685,8 +678,6 @@ impl Serialize for ExactInteger {
     where
         S: serde::Serializer,
     {
-        // `i64::to_string` is already canonical: no `+`, no leading zeros, and
-        // no `-0`, so one value has exactly one settled spelling.
         serializer.serialize_str(&self.0.to_string())
     }
 }
@@ -1111,15 +1102,11 @@ fn validate_choice_options(
                 "{context}.options[{option_index}].label is reserved for the runtime's custom-answer controls. Replace it with a distinct authored choice; the runtime supplies the custom-answer choice."
             ));
         }
-        // Labels are presentation, and a response addresses an option by
-        // index — but two rows a human cannot tell apart are still ambiguous
-        // *to the human*, so they are refused deterministically.
         if let Some(previous_index) = labels.insert(&option.label, option_index) {
             return Err(format!(
                 "{context}.options[{option_index}].label duplicates {context}.options[{previous_index}].label. Option labels must be unique within each question. Change one of the conflicting labels."
             ));
         }
-        // A description is optional: a Human Input action is a bare button.
         if !option.description.is_empty() {
             validate_text(
                 &option.description,
@@ -1225,8 +1212,6 @@ pub fn validate_questionnaire(questionnaire: &QuestionnaireSpecification) -> Res
     let Some(first) = questionnaire.questions.first() else {
         return Err("questions must contain at least one question.".to_owned());
     };
-    // Native Ask uses IDs for correlation and permits repeated prompts. MCP
-    // elicitation and Review supply unkeyed, bounded question sets.
     let keyed = first.id.is_some();
     if !keyed && questionnaire.questions.len() > MAX_QUESTIONNAIRE_QUESTIONS {
         return Err(format!(
@@ -1280,12 +1265,6 @@ fn validate_custom(answer: &CustomAnswer) -> Result<(), String> {
     validate_text(&answer.answer, "custom answer", MAX_CUSTOM_ANSWER_CHARS)
 }
 
-/// Validates and canonicalizes one typed answer against its question's
-/// immutable declared answer shape.
-///
-/// This is the **authoritative** validation point. A Runtime Client may reject
-/// obviously invalid input earlier for the user's benefit, but nothing it does
-/// or omits changes what the runtime accepts here.
 #[allow(
     clippy::too_many_lines,
     reason = "the whole typed answer contract is one auditable match"
@@ -1393,8 +1372,6 @@ fn validate_answer(
                     multi.max_selected
                 )));
             }
-            // Canonical ascending option order, so the durable settlement of
-            // one selection set has exactly one spelling.
             Ok(QuestionnaireAnswer::Options(OptionsAnswer {
                 option_indices: selected.into_iter().collect(),
             }))
@@ -1709,8 +1686,6 @@ mod tests {
         }
     }
 
-    /// A reserved client row only exists where a custom answer does, so a
-    /// bounded MCP `enum` may legitimately offer the value `Other`.
     #[test]
     fn reserved_labels_are_scoped_to_questions_that_offer_a_custom_answer() {
         let bounded = QuestionnaireSpecification {
@@ -1861,7 +1836,6 @@ mod tests {
         }]);
         assert!(normalize_questionnaire_response(&questionnaire(), &response).is_err());
 
-        // The same custom answer against a question that forbids one.
         let mut bounded = questionnaire();
         match &mut bounded.questions[0].answer {
             AnswerSpecification::SingleChoice(single) => single.allow_custom = false,
@@ -1925,7 +1899,6 @@ mod tests {
                 "{invalid}"
             );
         }
-        // A text question has no option/custom answer shape.
         assert!(
             normalize_questionnaire_response(
                 &text,
@@ -1982,8 +1955,6 @@ mod tests {
             )
             .is_err()
         );
-        // A fractional value cannot even be spelled as an Integer answer, and
-        // a Number answer is the wrong kind for an Integer question.
         assert!(
             serde_json::from_value::<QuestionnaireAnswer>(serde_json::json!({
                 "type": "integer",
@@ -2041,7 +2012,6 @@ mod tests {
         }
     }
 
-    /// One question of the given shape, and one answer to it.
     fn scalar(answer: AnswerSpecification) -> QuestionnaireSpecification {
         QuestionnaireSpecification {
             questions: vec![QuestionSpecification {
@@ -2060,7 +2030,6 @@ mod tests {
         }])
     }
 
-    /// The single settled answer of an accepted response.
     fn settled(response: &QuestionnaireResponse) -> QuestionnaireAnswer {
         match response {
             QuestionnaireResponse::Submitted(submission) => submission.answers[0].answer.clone(),
@@ -2085,12 +2054,9 @@ mod tests {
             maximum: Some(FiniteNumber::try_new(2.25).expect("finite")),
         }));
 
-        // Exact bounds, ordinary fractional values, and negatives.
         for inside in [-1.5, -0.75, 0.0, 1.0, 2.25] {
             let accepted = normalize_questionnaire_response(&bounded, &only(number(inside)))
                 .unwrap_or_else(|error| panic!("{inside} must be in range: {error}"));
-            // Requirement 6: the accepted answer is the same semantic value,
-            // never a re-derived one.
             assert_eq!(settled(&accepted), number(inside));
         }
         for outside in [
@@ -2104,7 +2070,6 @@ mod tests {
                 "{outside} is outside the declared range"
             );
         }
-        // Only the declared side is bounded when only one bound is declared.
         let at_least = scalar(AnswerSpecification::Number(NumberAnswerSpecification {
             minimum: Some(FiniteNumber::try_new(0.0).expect("finite")),
             maximum: None,
@@ -2112,11 +2077,9 @@ mod tests {
         assert!(normalize_questionnaire_response(&at_least, &only(number(f64::MAX))).is_ok());
         assert!(normalize_questionnaire_response(&at_least, &only(number(-0.000_1))).is_err());
 
-        // A non-finite value is unconstructible, so it can never be answered.
         assert!(FiniteNumber::try_new(f64::NAN).is_err());
         assert!(FiniteNumber::try_new(f64::INFINITY).is_err());
         assert!(FiniteNumber::try_new(f64::NEG_INFINITY).is_err());
-        // An inverted interval is refused at the specification, before publication.
         assert!(
             validate_questionnaire(&scalar(AnswerSpecification::Number(
                 NumberAnswerSpecification {
@@ -2164,8 +2127,6 @@ mod tests {
         assert_eq!(plus_one.to_wire(), wire_of(TWO_POW_53).to_wire());
         assert_eq!(plus_one.to_string(), TWO_POW_53);
 
-        // The wire is not a JSON number, and a JSON number is not accepted as
-        // one: the ambiguity has no way back in through a lenient reader.
         for json_number in [
             r#"{"type":"number","value":{"value":9007199254740992}}"#,
             r#"{"type":"number","value":{"value":9007199254740993}}"#,
@@ -2174,8 +2135,6 @@ mod tests {
             assert!(decode(json_number).is_err(), "{json_number}");
         }
 
-        // And the end-to-end statement: no answer passes a `2^53` maximum and
-        // then settles as a numerically different value.
         let capped = scalar(AnswerSpecification::Number(NumberAnswerSpecification {
             minimum: None,
             maximum: Some(wire_of(TWO_POW_53)),
@@ -2199,10 +2158,6 @@ mod tests {
     /// client, from anywhere.
     #[test]
     fn every_representable_number_survives_its_own_wire_form() {
-        // The table below spells its values as decimals, which is convenient
-        // to read and is exactly the kind of thing this domain refuses to
-        // trust. Pin the ones whose identity the decimal cannot make obvious,
-        // so a mistyped literal is a failure rather than a weaker test.
         for (label, expected) in [
             ("2^53", "4340000000000000"),
             ("2^53 + 2", "4340000000000001"),
@@ -2230,16 +2185,12 @@ mod tests {
             let decoded: FiniteNumber = serde_json::from_str(&encoded)
                 .unwrap_or_else(|error| panic!("{label} encoded as {encoded}: {error}"));
             assert_eq!(decoded, subject, "{label} encoded as {encoded}");
-            // Bit equality, not just `==`: the two zeros compare equal, so a
-            // canonicalization failure has to be caught on the bits.
             assert_eq!(
                 decoded.get().to_bits(),
                 subject.get().to_bits(),
                 "{label} must round-trip bit for bit"
             );
-            // The spelling is settled, so a re-encoded value is byte-equal...
             assert_eq!(serde_json::to_string(&decoded).expect("encodes"), encoded);
-            // ...and it is the canonical text form, never a JSON number.
             assert_eq!(encoded, format!("\"{}\"", subject.to_wire()), "{label}");
             assert_eq!(subject.to_wire().len(), FINITE_NUMBER_WIRE_CHARS, "{label}");
         }
@@ -2282,7 +2233,6 @@ mod tests {
         let two_pow_63 = FiniteNumber::try_new(9_223_372_036_854_775_808.0).expect("finite");
         assert_eq!(two_pow_63.to_wire(), "43e0000000000000");
         assert_eq!(FiniteNumber::from_wire("43e0000000000000"), Ok(two_pow_63));
-        // Stated as the reviewer's invariant, on the value itself:
         assert_eq!(
             FiniteNumber::from_wire(&two_pow_63.to_wire()).expect("round trip"),
             two_pow_63
@@ -2292,8 +2242,6 @@ mod tests {
         assert_eq!(negative.to_wire(), "c3e0000000000000");
         assert_eq!(FiniteNumber::from_wire("c3e0000000000000"), Ok(negative));
 
-        // The two decimals a reader could see for that one value. rustX shows
-        // the exact one and never depends on either.
         assert_eq!(two_pow_63.to_string(), "9223372036854775808");
         let shortest_round_trip: f64 = "9223372036854776000".parse().expect("a decimal");
         #[allow(
@@ -2306,30 +2254,27 @@ mod tests {
         assert_ne!("9223372036854776000", two_pow_63.to_string());
     }
 
-    /// One semantic value, one legal spelling. A canonical wire that admitted
-    /// a second spelling would not be canonical, and the durable audit would
-    /// hold two byte forms of one fact.
     #[test]
     fn the_one_authoritative_number_parse_refuses_every_non_canonical_spelling() {
         for malformed in [
             "",
             "0",
-            "43E0000000000000",   // uppercase is a second spelling of one value
-            "0x43e0000000000000", // no prefix
-            "43e000000000000",    // 15 digits
-            "43e00000000000000",  // 17 digits
+            "43E0000000000000",
+            "0x43e0000000000000",
+            "43e000000000000",
+            "43e00000000000000",
             " 43e0000000000000",
             "43e000000000000g",
-            "9223372036854775808", // the decimal, not the wire form
+            "9223372036854775808",
         ] {
             let error = FiniteNumber::from_wire(malformed).expect_err(malformed);
             assert!(error.contains("canonical binary64 value"), "{error}");
         }
         for non_finite in [
-            "7ff0000000000000", // +Infinity
-            "fff0000000000000", // -Infinity
-            "7ff8000000000000", // NaN
-            "7fffffffffffffff", // a signalling NaN payload
+            "7ff0000000000000",
+            "fff0000000000000",
+            "7ff8000000000000",
+            "7fffffffffffffff",
         ] {
             let error = FiniteNumber::from_wire(non_finite).expect_err(non_finite);
             assert!(error.contains("finite"), "{error}");
@@ -2357,8 +2302,6 @@ mod tests {
         assert_eq!(FiniteNumber::from_wire("0000000000000000"), Ok(positive));
         let error = FiniteNumber::from_wire("8000000000000000").expect_err("non-canonical");
         assert!(error.contains("negative zero"), "{error}");
-        // And the provider-facing conversion agrees: the emitted JSON number
-        // is `0.0`, so the MCP server never sees a sign this domain dropped.
         assert_eq!(
             negative.to_json_number().expect("finite"),
             positive.to_json_number().expect("finite")
@@ -2394,7 +2337,6 @@ mod tests {
             assert_eq!(decoded, integer(value), "{value} survived the wire exactly");
         }
 
-        // The full i64 domain is answerable when the question declares it.
         let widest = scalar(AnswerSpecification::Integer(IntegerAnswerSpecification {
             minimum: Some(ExactInteger::new(i64::MIN)),
             maximum: Some(ExactInteger::new(i64::MAX)),
@@ -2434,7 +2376,6 @@ mod tests {
                 ExactInteger::parse(accepted).unwrap_or_else(|error| panic!("{accepted}: {error}"));
             assert_eq!(parsed.to_string(), accepted);
         }
-        // Fractional, exponential, signed-plus, malformed, and empty syntax.
         for refused in [
             "1.5",
             "1e3",
@@ -2454,7 +2395,6 @@ mod tests {
         ] {
             assert!(ExactInteger::parse(refused).is_err(), "{refused:?}");
         }
-        // Overflow past the 64-bit domain is refused, not truncated.
         for overflow in [
             "9223372036854775808",
             "-9223372036854775809",
@@ -2492,8 +2432,6 @@ mod tests {
             value: String::new(),
         });
 
-        // An explicit empty string is a legal answer with no minimum, and with
-        // an explicit minimum of zero.
         for permitted in [None, Some(0)] {
             let question = text(permitted);
             let accepted = normalize_questionnaire_response(&question, &only(empty.clone()))
@@ -2503,17 +2441,11 @@ mod tests {
                 empty,
                 "the empty string survives intact"
             );
-            // And it is a *submission*, not a decline: the two are distinct
-            // terminal responses and an answered question is not an absence.
             assert!(matches!(accepted, QuestionnaireResponse::Submitted(_)));
         }
 
-        // A positive minimum refuses it, exactly as it refuses any short answer.
         assert!(normalize_questionnaire_response(&text(Some(1)), &only(empty.clone())).is_err());
 
-        // Omission is the other fact, and it is not the empty string: the
-        // submission carries no entry for the question at all, which
-        // normalizes to the explicit decline response.
         let omitted = normalize_questionnaire_response(
             &text(None),
             &QuestionnaireResponse::Submitted(QuestionnaireSubmission { answers: vec![] }),
@@ -2559,12 +2491,9 @@ mod tests {
         assert!(normalize_questionnaire_response(&up_to_two, &selected(vec![])).is_ok());
         assert!(normalize_questionnaire_response(&up_to_two, &selected(vec![0, 1, 2])).is_err());
 
-        // Duplicated indices are a malformed answer, not a silent dedupe.
         assert!(normalize_questionnaire_response(&up_to_two, &selected(vec![0, 0])).is_err());
-        // Out-of-range indices can never address an option.
         assert!(normalize_questionnaire_response(&up_to_two, &selected(vec![3])).is_err());
 
-        // Impossible bounds are refused at the specification, before publication.
         assert!(validate_questionnaire(&spec(3, 2)).is_err());
         assert!(validate_questionnaire(&spec(0, 4)).is_err());
     }

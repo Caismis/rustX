@@ -1,5 +1,3 @@
-//! Durable read-domain cuts (transcript, occupancy, Trace, projection head)
-//! installed off-lock and fenced by revision.
 #[cfg(test)]
 use super::ConversationObservation;
 #[cfg(test)]
@@ -21,8 +19,6 @@ use super::{
 use crate::durable::ConversationStoreError;
 
 impl ReadDomainCut {
-    /// The worker's live refresh. A read retired by a newer revision before it
-    /// owns the connection is skipped: installation would reject its result.
     pub(crate) fn read_live(
         &self,
         store: &dyn crate::durable::ConversationStore,
@@ -41,9 +37,6 @@ impl ReadDomainCut {
                 &|| supersession.retires(self),
             )
             .map_err(|error| {
-                // The pending transaction can commit before its receipt is
-                // delivered. If only that mutation invalidated this cut,
-                // let the receipt drive the next read instead of failing it.
                 if matches!(error, ConversationStoreError::ObservationCutExpired)
                     && !supersession.retires(self)
                     && let Ok(current) = store.observation_read_cut()
@@ -152,7 +145,6 @@ pub(super) fn projection_head_view(
 }
 
 impl RuntimeClientProjection {
-    /// Capture one semantic cut. Completion never consults the moving live head.
     #[cfg(test)]
     pub(crate) fn snapshot_candidate(&self) -> Result<SnapshotCandidate, RuntimeClientError> {
         #[cfg(test)]
@@ -160,15 +152,11 @@ impl RuntimeClientProjection {
         self.capture_candidate()
     }
 
-    /// A published Source failure requires a successful worker-owned repair.
-    /// An ordinary dirty view is materialized from the checkpoint's own seed.
     pub(crate) fn request_failed_read_domains(&mut self) -> Option<(ReadDomainCut, bool)> {
         self.read_failure.as_ref()?;
         self.request_read_domains()
     }
 
-    /// Request a worker-owned hydration without requiring a subscriber.
-    /// The worker still owns physical reads and their publication fence.
     pub(crate) fn request_read_domains(&mut self) -> Option<(ReadDomainCut, bool)> {
         if self.exhausted
             || (!self.read_domains_dirty && self.read_failure.is_none())
@@ -202,7 +190,6 @@ impl RuntimeClientProjection {
         })
     }
 
-    /// Retire every outstanding read fence. Exhaustion fails the publication.
     pub(super) fn advance_read_revision(&mut self) -> bool {
         let Some(revision) = self.read_revision.checked_add(1) else {
             self.publication_failed(&super::RuntimeClientError::ProjectionExhausted);
@@ -218,7 +205,6 @@ impl RuntimeClientProjection {
         super::ReadSupersession(std::sync::Arc::clone(&self.latest_read_revision))
     }
 
-    /// Capture a finite derived cut; Store work must happen outside the host lock.
     pub(crate) fn read_domain_fence(&self) -> ReadDomainCut {
         ReadDomainCut {
             revision: self.read_revision,
@@ -252,8 +238,6 @@ impl RuntimeClientProjection {
         self.install_read_domains(cut, domains, true);
     }
 
-    /// Installation is the linearization point. A newer semantic cut retires
-    /// both successful and failed reads, leaving the newest cut dirty for repair.
     pub(crate) fn install_read_domains(
         &mut self,
         cut: &ReadDomainCut,
@@ -297,8 +281,7 @@ impl RuntimeClientProjection {
         }
         self.read_domains_dirty = false;
         let trace_changed = trace.as_mut().is_some_and(|trace| {
-            super::super::trace::repair_records(&mut trace.records, &self.snapshot); // This cache owns its original issued cut. A live refresh without
-            // Trace never clears, retags or retires its physical Source pins.
+            super::super::trace::repair_records(&mut trace.records, &self.snapshot);
             trace.read_cut.clone_from(&self.snapshot.trace.read_cut);
             self.snapshot.trace != *trace
         });
@@ -366,14 +349,6 @@ impl RuntimeClientProjection {
         }
     }
 
-    /// The snapshot and its cursor, linearized together.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RuntimeClientError::ProjectionExhausted`] once the cursor
-    /// space is exhausted: after that point the projection can no longer
-    /// fold authoritative transitions, so returning a stale read model
-    /// would silently hide dropped observations.
     #[cfg(test)]
     pub(crate) fn snapshot(
         &self,
@@ -391,7 +366,6 @@ impl RuntimeClientProjection {
         Ok((self.snapshot_ref().materialize(), self.cursor))
     }
 
-    /// Captured under the same host lock as the snapshot and subscription.
     #[cfg(test)]
     pub(crate) fn snapshot_cut(
         &self,
@@ -400,7 +374,6 @@ impl RuntimeClientProjection {
         Ok((snapshot, cursor, self.journal_through))
     }
 
-    /// Repairs missed committed pending notifications from durable authority.
     #[cfg(test)]
     pub(crate) fn repair_pending(&mut self, items: Vec<InboundItem>) {
         let pending: Vec<_> = items.iter().map(inbound_item_view).collect();

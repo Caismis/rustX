@@ -1,4 +1,3 @@
-//! Native reminder rearm extends only the approved retry context lane.
 use super::*;
 use crate::context::contribution::ContributionStart;
 use crate::context::{ContributionOpportunities, ContributorGeneration, PostToolBatchOpportunity};

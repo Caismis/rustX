@@ -61,7 +61,6 @@ it('adds a node per builtin Tool from the Tools tab, titled and described by tha
   // jsdom has no layout: the floating picker stays `visibility: hidden`, so
   // its rows are found by their text.
   fireEvent.click(screen.getByRole('button', { name: /Choose next node/ }));
-  // The Nodes tab classifies kinds; Tools lists each builtin Tool.
   expect(screen.getByText('Logic')).toBeTruthy();
   expect(screen.queryByText('Tool')).toBeNull();
   fireEvent.click(screen.getByText('Tools'));
@@ -80,7 +79,6 @@ it('lists each MCP server and Python package of the scope as a provider of its T
       result: { type: 'json', schema: { type: 'object', properties: { total: { type: 'integer' } }, required: ['total'], additionalProperties: false } } }] },
     { source_id: 'python:report-kit', kind: 'python', scope: 'workspace', state: 'preparation_failed', tools: [] },
   ];
-  // The scope's sources come first, unlisted; each is then listed alone.
   const toolCatalog = vi.fn(async (source?: string) => ({ sources: source === undefined
     ? sources.map(item => ({ ...item, state: item.state === 'listed' ? 'pending' as const : item.state, tools: [] }))
     : sources.filter(item => item.source_id === source) }));
@@ -94,7 +92,6 @@ it('lists each MCP server and Python package of the scope as a provider of its T
   }
   render(<Harness />);
   fireEvent.click(screen.getByRole('button', { name: /Choose next node/ }));
-  // The Tools tab reads unlisted registrations. Opening a source lists only that source.
   expect(toolCatalog).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('Tools'));
   expect(await screen.findByText('github')).toBeTruthy();

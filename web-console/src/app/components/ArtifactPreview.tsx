@@ -20,8 +20,6 @@ export interface PreviewIntents { openPreview: (artifact: PreviewArtifact) => vo
 export const PreviewContext = createContext<PreviewIntents | undefined>(undefined);
 export function ArtifactPreview({ artifact, resources, viewState, onViewStateChange, onDownload, visible = true }: PreviewViewStateProps & { visible?: boolean; artifact: PreviewArtifact; resources: FilePreviewLease; onDownload: () => void }) {
   const tx = useTranslation();
-  // Managed display names can be opaque IDs or alt text. Preserve their typed
-  // media semantics; filesystem deliveries still use the suffix policy.
   const managed = artifact.source.kind === 'artifact', mime = managed ? artifact.mimeType?.split(';')[0].trim().toLowerCase() : undefined;
   const typedMarkdown = mime === 'text/markdown';
   const choices = viewersForArtifact(artifact);

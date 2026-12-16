@@ -1,10 +1,3 @@
-// Fixed per-turn observation work of a subscribed native host.
-//
-// Each scenario runs complete text or tool turns through the production
-// runtime, publication and projection worker with one attached subscriber,
-// then counts every SQL statement the conversation connection executed (from
-// any thread), the bounded checkpoint-head read-backs among them, and the
-// encoded publication bytes. Counts are per settled turn after warm-up.
 use super::*;
 use crate::durable::sqlite::query_work::{self, ScopeWork};
 
@@ -96,7 +89,6 @@ struct TurnWork {
     source_signals: usize,
     records: u64,
     encoded_bytes: usize,
-    /// Delivered transitions, their read-domain facts, and their JSON bytes.
     transitions: usize,
     read_domain_facts: usize,
     delivered_bytes: usize,
@@ -313,9 +305,6 @@ async fn fixed_turn_observation_work() {
             "{kind}: {drains} source read transactions for {} signals and {events} events",
             work.source_signals
         );
-        // Journal preparation separately authenticates the result field of
-        // each completed tool. These transactions are not source drain polls;
-        // coalescing must not be required to hide them inside the event bound.
         assert_eq!(
             work.sql
                 .get("prepared_lock")
@@ -323,8 +312,6 @@ async fn fixed_turn_observation_work() {
             if tool { MEASURED_TURNS } else { 0 },
             "{kind}: exactly one field read per completed tool"
         );
-        // Each live read-back that runs is current when it owns the
-        // connection; retired ones run no SQL.
         assert_eq!(
             work.sql
                 .get("retired_checkpoint_head")

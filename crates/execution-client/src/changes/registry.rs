@@ -1,4 +1,3 @@
-//! Owns the in-flight and retained observations of one authenticated binding.
 use super::{ChangeRecording, ChangesStore};
 use crate::process::Operations;
 use rustx_execution_protocol::changes::{ChangeReply, ChangeRequest, MAX_CHANGE_BYTES};
@@ -212,7 +211,6 @@ impl Changes {
         if self.slots.available_permits() == 0 {
             self.evict_completed(&mut records);
         }
-        // Released records keep their slot while a physical worker holds them.
         let Ok(slot) = Arc::clone(&self.slots).try_acquire_owned() else {
             return ChangeReply::Unavailable;
         };
@@ -523,8 +521,6 @@ mod tests {
                 ),
             ),
         ]);
-        // Workers are gone. A new Begin at capacity must reclaim only the
-        // delivered history, leaving both cross-process claims intact.
         assert_eq!(changes.slots.available_permits(), 0);
         assert!(!records[&finished].is_history(now));
         assert!(records[&finished].is_history(claim_until));
@@ -595,8 +591,6 @@ mod tests {
         else {
             panic!("the original worker already completed before the caller retries")
         };
-        // Any additional worker would now produce an empty result. The
-        // registered delivery must return the original populated result.
         changes.scope.release(&format!("{:032x}", id.as_u128()));
         assert_eq!(
             Changes::compare(&operations, &record, 1, id),

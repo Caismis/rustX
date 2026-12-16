@@ -1,5 +1,4 @@
 .surface {
-  /* coss ui's neutral palette (packages/ui/src/styles/globals.css). */
   --a2-background: oklch(1 0 0);
   --a2-foreground: oklch(0.269 0 0);
   --a2-canvas: oklch(0.985 0 0);
@@ -27,7 +26,6 @@
   --a2-negative: oklch(0.505 0.213 27.518);
   --a2-amber: oklch(0.555 0.163 48.998);
   --a2-shadow: 0 1px 2px oklch(0 0 0 / 5%);
-  /* Keep renderer layers below the sticky composer without clipping tooltips. */
   isolation: isolate;
   min-inline-size: 0;
   margin-block: 1rem;

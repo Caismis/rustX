@@ -1,7 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Icon, addCollection, type IconifyJSON } from '@iconify/react/offline';
 
-// The Offline build never requests a remote Iconify set.
 let lucide: Promise<IconifyJSON> | undefined;
 
 export function useBundledIcons() {

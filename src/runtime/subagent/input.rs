@@ -1,6 +1,3 @@
-//! Delegations cross IPC under the reserved child's identity. Before ordinary
-//! inbound acceptance the child copies large inputs to its durable store.
-
 use std::io::Write as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -185,8 +182,6 @@ impl DelegationFrame {
                 task: task.stage(store, &cancel)?,
                 context: context.map(|text| text.stage(store, &cancel)).transpose()?,
                 attachments,
-                // The driver samples the watch again at delivery. False is
-                // the larger JSON encoding of the two possible values.
                 interaction_provider_available: false,
             };
             crate::context::resources::bounded_encoded_len(&frame, MAX_FRAME_BYTES - 1)

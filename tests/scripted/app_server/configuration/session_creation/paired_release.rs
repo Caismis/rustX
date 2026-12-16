@@ -1,6 +1,3 @@
-//! Paired #612/#613 release proof: a published synced Skill is readable by
-//! the real native tool and remains read-only to file-tool mutations.
-
 use super::{Fixture, bounded};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::Path;
@@ -120,8 +117,6 @@ impl NativeTools {
     }
 }
 
-/// Runs only against the combined #612/#613 release: the Client's separate
-/// HOME overlays the Server's home, and its `rustx` entry is a symlink.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "paired #612/#613 release proof; run test-support/prove_paired_skill_read.sh"]
 async fn synced_catalog_location_and_attachment_use_real_read() {

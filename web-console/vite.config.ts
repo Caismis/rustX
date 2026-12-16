@@ -14,7 +14,6 @@ if (host && authorityFile) {
   writeFileSync(authorityFile, authorityId, { flag: 'wx', mode: 0o600 });
 }
 export default defineConfig({
-  // Local file dependency lockfiles miss SDK content updates; couple the cached glue to its WASM.
   cacheDir: `node_modules/.vite/cad-${geometryRuntime.assets['occt-import-js.js'].sha256.slice(0, 12)}-${geometryRuntime.assets['occt-import-js.wasm'].sha256.slice(0, 12)}`,
   define: { __RUSTX_PDFJS_ASSETS__: JSON.stringify(pdfAssets()) },
   plugins: [react(), tailwindcss(), { name: 'product-host-workspaces', async closeBundle() { await host?.close(); }, async closePreviewServer() { await host?.close(); }, configureServer(server) { server.middlewares.use(workspaceHandler(host));  }, configurePreviewServer(server) { server.middlewares.use(workspaceHandler(host));  } }],
@@ -26,7 +25,6 @@ export default defineConfig({
     { find: /^@tanstack\/devtools-event-client$/, replacement: fileURLToPath(new URL('./src/app/settings/forms/inert-devtools-event-client.ts', import.meta.url)) },
     { find: /^@\//, replacement: `${fileURLToPath(new URL('./src', import.meta.url))}/` },
   ] },
-  // Prebundle lazy document engines before the first file opens; avoid a dev-server reload mid-session.
   optimizeDeps: { include: ['@fortune-sheet/react', '@fortune-sheet/core', 'exceljs', 'papaparse', 'fast-xml-parser', 'fflate', 'crc-32', 'saxes', 'yaml', 'three', 'three/addons/loaders/GLTFLoader.js', 'three/addons/loaders/STLLoader.js', 'three/addons/controls/OrbitControls.js', 'three/addons/utils/BufferGeometryUtils.js', 'meshoptimizer/simplifier', 'occt-import-js', 'robust-predicates'] },
   server: { host: '127.0.0.1', strictPort: true },
   test: {

@@ -159,7 +159,6 @@ impl UploadState {
         )
     }
 }
-/// Physical cleanup authority captured from the Session's admitted Client context.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UploadWorkspace {
@@ -220,7 +219,6 @@ fn leaf_name(label: &str) -> String {
     if name.is_empty() {
         return "file".into();
     }
-    // A long suffix can hide a device stem until the byte limit removes it.
     let stem = name
         .split('.')
         .next()
@@ -721,8 +719,6 @@ impl UploadRegistry {
     }
 }
 
-/// Read-only resolution capability. The durable Session catalog owns lifetime;
-/// cloning or dropping a runtime resolver never allocates or removes uploads.
 #[derive(Debug, Clone)]
 pub(crate) struct SessionUploadResolver {
     catalog: PathBuf,

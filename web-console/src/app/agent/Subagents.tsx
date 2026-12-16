@@ -54,8 +54,6 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
   const currentOwner = useRef(owner); currentOwner.current = owner;
   if(headerReads.current.owner !== owner) { headerReads.current.owner=owner; headerReads.current.seen.clear(); }
   const [selection, setSelection] = useState<{ owner: string; id?: string; opened: RuntimeClientAgent[]; leases?:Map<string,object>; oneShot?: Set<string>; full?: boolean }>();
-  // Visible sidebar inspections demand meters without opening or selecting a
-  // main-chat view. Their leases expire on hide, unmount, or scope replacement.
   const [observations, setObservations] = useState<{ owner: string; leases: Map<object, RuntimeClientAgent> }>();
   const observeWorkflow = useCallback((agent: RuntimeClientAgent) => {
     if (currentOwner.current !== owner || !scope.current()) return;
@@ -99,8 +97,6 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
     onMode?.('chat');
   };
   const close = (id: string) => setSelection(previous => previous?.owner === owner ? { owner, oneShot: new Set([...previous.oneShot ?? []].filter(key => key !== id)), id: previous.id === id ? undefined : previous.id, opened: previous.opened.filter(value => value.agent_id !== id), leases:new Map([...previous.leases??[]].filter(([key])=>key!==id)) } : previous);
-  // Retained off-head views refresh their own finite native header. One actual
-  // read stays charged across source/view replacement; no per-revision queue.
   useEffect(() => {
     const reads=headerReads.current, residentIds=new Set(residents.map(value=>value.agent_id));
     for(const id of reads.seen.keys()) if(!residentIds.has(id)) reads.seen.delete(id);
@@ -164,7 +160,7 @@ export function SubagentHeader({ title }: { title: string }) {
   const count = (scope.catalog?.total ?? siblings.length) + workflowEntries.length;
   const countLabel = limited && count === 0 ? tx('common:subagents.records') : tx(limited ? 'common:subagents.count-at-least' : 'common:subagents.count', { count });
   return <div className="flex flex-1 items-center gap-[10px] min-w-0">
-    {selected ? <><button className="overflow-hidden text-ellipsis whitespace-nowrap max-w-[min(360px,40%)] max-[640px]:max-w-[35%] inline-flex items-center min-w-0 min-h-[28px] px-[2px] py-[3px] border-0 bg-transparent text-muted-foreground cursor-pointer text-[14px] hover:text-foreground" onClick={() => open()}>{title}</button><span className="text-muted-foreground">/</span>
+    {selected ? <><button type="button" className="overflow-hidden text-ellipsis whitespace-nowrap max-w-[min(360px,40%)] max-[640px]:max-w-[35%] inline-flex items-center min-w-0 min-h-[28px] px-[2px] py-[3px] border-0 bg-transparent text-muted-foreground cursor-pointer text-[14px] hover:text-foreground" onClick={() => open()}>{title}</button><span className="text-muted-foreground">/</span>
       {ancestors.map(agent => <span key={agent.agent_id} className="inline-flex items-center gap-[10px] min-w-0"><SubagentMenu agents={agents.filter(sibling => sibling.parent_agent_id === agent.parent_agent_id)} selected={agent.agent_id} label={agent.title} openTitle={() => open(agent.agent_id)} openChild={open}/><span className="text-muted-foreground">/</span></span>)}
       <SubagentMenu agents={scope.oneShot?.has(selected.agent_id) ? [] : siblings} workflowChildren={workflowSiblings} selected={selected.agent_id} label={selected.title} openChild={open}/>
       {!!children.length && <SubagentMenu agents={children} label={tx('common:subagents.count', { count: children.length })} openChild={open}/>}</>

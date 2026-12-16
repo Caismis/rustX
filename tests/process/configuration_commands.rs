@@ -1,4 +1,3 @@
-//! Real binary command grammar, output framing, exit and zero-state-write contract.
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -13,8 +12,6 @@ fn run(root: &Path, arguments: &[impl AsRef<std::ffi::OsStr>]) -> Output {
         .expect("Rust configuration command")
 }
 
-// A real owned repository boundary preserves default workspace discovery
-// without letting unrelated ancestor markers select the host's /tmp workspace.
 fn isolate_workspace(root: &Path) {
     let workspace = root.join("workspace");
     std::fs::create_dir(&workspace).unwrap();
@@ -204,9 +201,6 @@ fn cfg235_binary_init_check_show_exit_and_machine_contract() {
     assert_eq!(invalid["diagnostics"][0]["path"], "$");
     assert!(invalid["diagnostics"][0]["file"].is_string());
     assert!(!Path::new(runtime_root).exists());
-    // Offline inspection is never a repair trigger (Issue #464): the
-    // automatically repairable field is still strictly reported, and neither
-    // source nor any backup storage is written.
     let user_before = std::fs::read(root.path().join("home/rustx/rustx.toml")).unwrap();
     let shown = report(
         &run(root.path(), &["config", "show", "--sources", "--json"]),
@@ -455,7 +449,6 @@ fn exact_values_reach_native_process_owners() {
     let root = tempfile::tempdir().unwrap();
     let workspace = root.path().join("workspace");
     isolate_workspace(root.path());
-    // The trimmed path names an invalid document; only the exact path is valid.
     let exact = workspace.join("settings.toml ");
     std::fs::write(workspace.join("settings.toml"), "unknown_field = true").unwrap();
     std::fs::write(
@@ -500,8 +493,6 @@ fn exact_values_reach_native_process_owners() {
             .contains("--credential-env requires an environment variable name")
     );
 
-    // The token also keeps a regressed normalized stdio invocation finite:
-    // it would fail with the *different* native stdio/token diagnostic.
     let transport = run(
         root.path(),
         &["app-server", "--listen", " stdio ", "--token-file=/unused"],
@@ -564,7 +555,6 @@ fn os_argv_non_unicode_model_document_selects_exact_file() {
     )
     .unwrap();
     let mut expected_model = fixture["models"]["example/demo-model"].clone();
-    // Native authoring writes the conservative capability default explicitly.
     expected_model["capabilities"]
         .as_table_mut()
         .unwrap()
@@ -610,8 +600,6 @@ fn os_argv_private_child_discriminator_is_exact() {
     std::fs::create_dir(root.path().join("workspace")).unwrap();
     let before = state_tree(root.path());
     let child = OsString::from("--subagent-child");
-    // Without an inherited control socket, the exact mode reaches its native
-    // startup failure. It must not reach public clap parsing.
     let output = run(root.path(), std::slice::from_ref(&child));
     lexical_failure(&output);
     assert!(

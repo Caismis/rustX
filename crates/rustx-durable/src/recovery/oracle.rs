@@ -1,9 +1,3 @@
-//! Test-only oracle for the persisted recovery frontier.
-//!
-//! Every test reconstruction recomputes the Journal fold from the first fact
-//! and asserts that it equals the persisted frontier plus its folded tail.
-//! Normal debug and release runtimes never read retained history for this.
-
 use std::cell::Cell;
 
 #[cfg(any(test, feature = "test-hooks"))]

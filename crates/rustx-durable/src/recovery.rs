@@ -138,11 +138,6 @@ pub use crate::recovery_frontier::RecoveryFrontier;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use oracle::suspend_frontier_oracle;
 
-/// The Event Journal page size of the recovery fold.
-///
-/// The fold reads only the facts after the durable recovery frontier and is
-/// O(unresolved work) in memory; the page size only bounds how much of that
-/// Journal tail is decoded at once.
 const RECOVERY_PAGE: usize = 256;
 
 /// A startup recovery failure.
@@ -178,10 +173,6 @@ impl From<ConversationStoreError> for RecoveryError {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Phase 1 — reconstruct
-// ---------------------------------------------------------------------------
-
 use crate::recovery_frontier as frontier;
 /// The durable lifecycle of the model request(s) of one attempt.
 ///
@@ -208,94 +199,24 @@ pub struct RecoveryEvidence {
     resumable: Option<RecoveredToolBatch>,
     stop_boundary: Option<crate::hooks::StopBoundary>,
     conversation_id: ConversationId,
-    /// Only canonical Assistants with unresolved physical Tool calls.
-    /// Retired and completed canonical bodies remain in their native store.
     active: Vec<MessageBlock>,
     unsettled_canonical_calls:
         std::collections::BTreeSet<rustx_types::message::types::ToolCallOccurrenceRef>,
-    /// Accepted-but-not-yet-adopted inbound, exactly as #63 committed it.
     pending: Vec<PendingInboundItem>,
-    /// Non-terminal attempts. The admission invariant permits at most one; a
-    /// durable authority that holds two is a contract violation that
-    /// reconciliation reports and fails closed on, rather than silently
-    /// settling whichever attempt happens to sort first.
     unsettled_attempts: BTreeMap<AttemptId, AttemptEvidence>,
-    /// Tool executions with durable external-start evidence, keyed by
-    /// owning attempt and call id, retained **only while their canonical
-    /// `ToolResult` may still need repair**.
-    ///
-    /// The composite key is the identity fix of the evidence model: the
-    /// durable authority does not guarantee `ToolCallId` uniqueness across
-    /// the whole conversation lifetime (only the active Surface rejects
-    /// duplicates), so evidence of historical attempts can never alias the
-    /// current unresolved call.
-    ///
-    /// A committed `ToolMessageCommitted` removes the entry; the owning
-    /// attempt's [`AttemptEvidence`] tool summary independently remembers the
-    /// historical external execution, so releasing this detail never regresses
-    /// the attempt to "never externally started".
     tool_repairs: BTreeMap<(AttemptId, ToolCallId), ToolRepairEvidence>,
-    /// Native attribution for unresolved Assistants, read from the canonical
-    /// Tool-call index and verified against its `AssistantMessageCommitted`
-    /// Journal fact. Same-named calls of different attempts never share
-    /// attribution.
     assistant_attempts: BTreeMap<MessageId, AttemptId>,
-    /// The unresolved Assistant identities, for the bounded attribution above.
     active_ids: std::collections::BTreeSet<MessageId>,
-    /// Background executions durably owned and not durably published.
     unsettled_background: Vec<BackgroundEvidence>,
-    /// Subagent children durably owned and not durably published (Issue #60).
     unsettled_subagents: Vec<SubagentEvidence>,
-    /// The highest conversation-scoped attempt ordinal that entered durable
-    /// authority, terminal or not.
     highest_attempt_ordinal: Option<u64>,
-    /// The highest background execution ordinal that entered durable
-    /// authority, published or not.
-    /// The highest subagent ordinal that entered durable authority,
-    /// published or not.
     highest_subagent_ordinal: u64,
-    /// Latest committed primary request, retained even after its Attempt settles.
     latest_primary_request: Option<RequestId>,
-    /// Canonical task selected only from the exact unresolved adoption.
     continuation_task_message: Option<MessageId>,
-    /// Whether the Event Journal contains any attempt fact at all.
     saw_any_attempt: bool,
-    /// The one adopted turn this conversation still owes a model answer for,
-    /// or `None` when it owes none.
-    ///
-    /// This is the durable **answer obligation** of
-    /// [`RuntimeEvent::InboundTurnAdopted`], never an inference from canonical
-    /// shape: the obligation is opened by the adoption transaction itself and
-    /// consumed by the first `ModelRequestStarted` or *decided* attempt
-    /// terminal that follows it. Recovery therefore continues exactly the
-    /// turns a live runtime would still owe an answer for — including a turn
-    /// adopted at a mid-attempt safe boundary, and a turn adopted while no
-    /// attempt existed yet — and never answers supplied bootstrap history,
-    /// which no adoption ever accepted.
-    ///
-    /// The recovery-generated `RestartInterrupted` terminal is deliberately
-    /// **not** such a decision (see [`Self::decides_the_turn`]): the
-    /// obligation survives it and transfers to the attempt that continues the
-    /// turn, so an arbitrarily long chain of deaths in the
-    /// adoption/request-start window never strands an accepted message.
-    ///
-    /// Only the trailing identity of the adopted batch is retained, so the
-    /// evidence stays O(1) however large the adopted batch or the lineage is.
     unanswered_adopted_turn: Option<(MessageId, Option<rustx_types::goal::GoalRef>)>,
-    /// The latest unadopted round candidate. `accept_goal_round` requires an
-    /// empty Pending Inbound queue, so at most one Goal round can await
-    /// adoption. Retaining one candidate is O(1), even if work is discarded.
-    /// This is not authority for the answer obligation until its exact
-    /// message identity occurs in `InboundTurnAdopted`.
     unadopted_goal_round: Option<(MessageId, rustx_types::goal::GoalRef)>,
-    /// Publication streams that never settled (Issue #108).
-    ///
-    /// The records carry frozen identities and the durable P/U evidence only.
-    /// Classifying them consults neither the current provider, the current
-    /// resources, nor the workspace: a stream's settlement follows from its
-    /// own frozen historical request and nothing else.
     unsettled_publications: Vec<PublicationStreamRecord>,
-    /// The facts folded by the in-memory fold regressions.
     #[cfg(any(test, feature = "test-hooks"))]
     test_journal: Vec<RuntimeEventEnvelope>,
 }
@@ -325,9 +246,6 @@ impl RecoveryEvidence {
             .iter()
             .map(|(occurrence, _)| occurrence.assistant_message_id.clone())
             .collect::<std::collections::BTreeSet<_>>();
-        // Preserve the original Surface order, then the retired occurrence
-        // order. The head also validates the native frontier before recovery
-        // can plan any writes; only unresolved Assistant bodies are loaded.
         let ordered = if missing.is_empty() {
             store.validate_head()?;
             Vec::new()
@@ -335,9 +253,6 @@ impl RecoveryEvidence {
             store.recovery_order(missing)?
         };
         for ids in ordered.chunks(64) {
-            // Native keyed reads preserve the canonical record's own size
-            // contract. Recovery must not impose compaction's 1 MiB policy on
-            // an oversized Assistant whose physical Tool call needs repair.
             active.extend(store.load_messages(ids)?);
         }
         let pending = store.load_pending()?;
@@ -362,13 +277,8 @@ impl RecoveryEvidence {
                     })
             },
         )?;
-        // Test builds compare the bounded recovery with an independent full fold.
-        // Normal debug and release runtimes never replay settled history.
         #[cfg(any(test, feature = "test-hooks"))]
         oracle::assert_matches_full_fold(store, &conversation_id, &checked);
-        // Native attribution of the unresolved Assistants: the canonical
-        // Tool-call index records the committing attempt, verified against
-        // the exact `AssistantMessageCommitted` Journal fact.
         for id in evidence.active_ids.clone() {
             if let Some(attempt) = store.canonical_assistant_owner(&id)? {
                 evidence.assistant_attempts.insert(id, attempt);
@@ -411,8 +321,6 @@ impl RecoveryEvidence {
         {
             return Ok(None);
         }
-        // An outstanding dispatch claim cannot be transferred to a new
-        // tool hook owner. Only untouched or already settled observers rejoin.
         let key = format!("{}:post", receipt.assistant);
         if store.read_hook_occurrence(&key)?.is_some()
             && store.read_hook_runs(&key)?.iter().any(|run| {
@@ -494,8 +402,6 @@ impl RecoveryEvidence {
                 return Ok(None);
             }
             if let ToolExternalLifecycle::OutcomeKnown(result) = &repair.lifecycle {
-                // A sealed result already owns its ordered Todo replacements.
-                // TodoBatch publishes from canonical blocks, even after restart.
                 if matches!(result.status, ToolExecutionStatus::OutcomeUnknown { .. }) {
                     return Ok(None);
                 }
@@ -538,14 +444,11 @@ impl RecoveryEvidence {
         }))
     }
 
-    /// Folds every Journal fact after `frontier` into it.
     fn fold_journal(
         store: &dyn ConversationStore,
         conversation_id: &ConversationId,
         mut frontier: RecoveryFrontier,
     ) -> Result<RecoveryFrontier, RecoveryError> {
-        // The bounded fold. Each page is decoded, folded, and dropped; only
-        // the unresolved working set survives a page boundary.
         let mut cursor = Some(frontier.through());
         loop {
             let page = store.read_events(cursor, RECOVERY_PAGE)?;
@@ -553,9 +456,6 @@ impl RecoveryEvidence {
                 break;
             }
             for envelope in &page.events {
-                // A previous recovery may have committed an unknown ToolResult
-                // before its attempt terminal. That exact primary ownership
-                // still proves an irreversible external outcome.
                 let owner = match RecoveryFrontier::owner_query(envelope) {
                     Some((message, call)) => {
                         store.recovery_tool_result_owner(message, call, envelope.sequence)?
@@ -576,7 +476,6 @@ impl RecoveryEvidence {
         Ok(frontier)
     }
 
-    /// Reads the one Journal fact at `sequence`.
     fn journal_fact(
         store: &dyn ConversationStore,
         sequence: u64,
@@ -605,7 +504,6 @@ impl RecoveryEvidence {
         Ok(())
     }
 
-    /// Verifies a primary-request pointer against the one Journal row it names.
     fn authenticate_primary_request(
         frontier: &RecoveryFrontier,
         fact: &mut impl FnMut(u64) -> Result<RuntimeEventEnvelope, RecoveryError>,
@@ -629,7 +527,6 @@ impl RecoveryEvidence {
         }
     }
 
-    /// Verifies an adoption-task pointer against its adoption row and canonical provenance.
     fn authenticate_continuation_task(
         frontier: &RecoveryFrontier,
         fact: &mut impl FnMut(u64) -> Result<RuntimeEventEnvelope, RecoveryError>,
@@ -668,9 +565,7 @@ impl RecoveryEvidence {
         Ok(Some(pointer.message_id.clone()))
     }
 
-    /// Materializes the evidence of a complete fold, verifying every Journal
-    /// fact the frontier names for its open work.
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // The fold plus the native reads of Phase 1.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn from_frontier(
         conversation_id: ConversationId,
         frontier: RecoveryFrontier,
@@ -795,20 +690,6 @@ impl RecoveryEvidence {
         })
     }
 
-    /// The durable per-call repair evidence answering `call_id`, attributed
-    /// to the exact owning attempt of the active Assistant message that
-    /// issued it.
-    ///
-    /// The durable authority does not guarantee `ToolCallId` uniqueness
-    /// across the conversation lifetime, so a bare call-id lookup could let
-    /// a historical attempt's evidence alias the current unresolved call.
-    /// The attribution comes from the `AssistantMessageCommitted` envelope
-    /// (see [`RecoveryEvidence::assistant_attempts`]); a message without an
-    /// attributed attempt (a bootstrapped turn) has no start evidence by
-    /// construction and answers `None` — the honest "never started" case.
-    ///
-    /// An entry exists only while the call may still need canonical repair;
-    /// a committed `ToolMessageCommitted` has released it.
     fn tool_repair_for(
         &self,
         call_id: &ToolCallId,
@@ -839,10 +720,6 @@ impl RecoveryEvidence {
             .map_or(0, |seen| seen.saturating_add(1))
     }
 }
-
-// ---------------------------------------------------------------------------
-// Phase 2 — classify
-// ---------------------------------------------------------------------------
 
 /// The deterministic classification of the crash-time attempt plane.
 ///
@@ -1038,45 +915,25 @@ pub struct RecoveryPlan {
     attempt: AttemptRecoveryClass,
     background: Vec<BackgroundRecoveryClass>,
     subagents: Vec<SubagentRecoveryClass>,
-    /// The missing canonical `ToolResult` siblings, grouped by their owning
-    /// Assistant message, in canonical model-call order.
     tool_repairs: Vec<ToolTurnRepair>,
     resume: ResumeDisposition,
     next_attempt_ordinal: u64,
     highest_subagent_ordinal: u64,
-    /// Latest committed primary request, retained even after its Attempt settles.
     latest_primary_request: Option<RequestId>,
-    /// Exact adopted input whose unanswered turn is resumed after restart.
     continuation_task_message: Option<MessageId>,
     pending_inbound: usize,
-    /// Every durably non-terminal attempt the fold observed.
-    ///
-    /// The admission invariant permits at most one, so this is normally the
-    /// same single attempt the classification names. It is retained so that a
-    /// durable authority which disagrees with that invariant is *reported*
-    /// rather than silently truncated to whichever attempt sorted first.
     unsettled_attempts: Vec<AttemptId>,
-    /// The foreground-tool external summary of the classified attempt, kept
-    /// only so the recovery-terminal diagnostic stays truthful about tool
-    /// calls whose detailed repair evidence has already been released.
-    ///
-    /// The classification itself is fully determined by the enum; this field
-    /// is diagnostic context, never class evidence.
     tool_summary: Option<ToolExternalSummary>,
     publications: Vec<rustx_publication::PublicationStreamStart>,
 }
 
-/// One structurally incomplete canonical tool turn and its repair batch.
 #[derive(Debug, Clone, PartialEq)]
 struct ToolTurnRepair {
     attempt_id: Option<AttemptId>,
-    /// The Assistant message that issued the calls.
     assistant_message_id: MessageId,
-    /// The missing siblings, in the Assistant message's own call order.
     missing: Vec<MissingToolResult>,
 }
 
-/// One missing canonical `ToolResult` and the durable evidence behind it.
 #[derive(Debug, Clone, PartialEq)]
 struct MissingToolResult {
     /// Exact position in the owning canonical Assistant.
@@ -1196,20 +1053,7 @@ impl RecoveryPlan {
                 AttemptRecoveryClass::NotStarted
             };
         };
-        // The class decision comes from the attempt's own external-history
-        // summary — the bounded request lifecycle plus the bounded
-        // foreground-tool summary. It never needs detailed historical
-        // settled `ToolExecutionResult`s: a fully canonicalized call whose
-        // repair evidence was released still contributes to the bounded
-        // external summary here.
         let summary = &attempt.tools;
-        // The still-namable calls of **this** attempt from the outstanding
-        // per-call repair evidence. A historical attempt's unresolved tool
-        // (a Class-D leftover) must never make the crash-time attempt
-        // indeterminate: the ambiguity of a settled attempt belongs to that
-        // attempt's own terminal, not to the current one. And a released
-        // entry (canonical repair already committed) can no longer be named
-        // — the lists are best-effort diagnostics, never the class evidence.
         let mut indeterminate_tools = Vec::new();
         let mut known_tools = Vec::new();
         for ((owning, call), repair) in &evidence.tool_repairs {
@@ -1226,8 +1070,6 @@ impl RecoveryPlan {
             }
         }
         match &attempt.request {
-            // The in-flight request's outcome is unknown: indeterminate,
-            // never resendable.
             ExternalRequestLifecycle::StartedOutcomeUnknown { request_id } => {
                 AttemptRecoveryClass::IndeterminateExternalOutcome {
                     attempt_id: attempt_id.clone(),
@@ -1235,14 +1077,6 @@ impl RecoveryPlan {
                     tool_calls: indeterminate_tools,
                 }
             }
-            // A tool execution with an unknown outcome is indeterminate,
-            // whatever the request plane says: no request start ever, or a
-            // durably known request outcome — the started tool may have
-            // completed its external effect, so no resend and no
-            // re-execution. Unknown dominates mixed states: a known result
-            // elsewhere never hides one started side effect whose outcome is
-            // unknown. The `model_request` field names only a request whose
-            // outcome is unknown, which neither case is.
             ExternalRequestLifecycle::NeverStarted
             | ExternalRequestLifecycle::StartedOutcomeKnown { .. }
                 if matches!(
@@ -1257,12 +1091,6 @@ impl RecoveryPlan {
                     tool_calls: indeterminate_tools,
                 }
             }
-            // **Zero** durable external-start evidence: only this state is
-            // eligible for the Class-B continuation. The repair-map guard
-            // is defensive — a summary and its repair entries are written in
-            // the same fold transition, so for an orderly journal it is
-            // implied by the summary bits; it makes "never externally
-            // started" airtight against event-order anomalies.
             ExternalRequestLifecycle::NeverStarted
                 if *summary == ToolExternalSummary::NeverStarted
                     && !evidence
@@ -1274,10 +1102,6 @@ impl RecoveryPlan {
                     attempt_id: attempt_id.clone(),
                 }
             }
-            // External work crossed a start commit and every durable
-            // outcome is known, but the canonical/attempt settlement did
-            // not commit before the crash. Never "no external start",
-            // never replayed.
             _ => {
                 let model_request = match &attempt.request {
                     ExternalRequestLifecycle::StartedOutcomeKnown {
@@ -1298,13 +1122,6 @@ impl RecoveryPlan {
         }
     }
 
-    /// Plans the canonical repair of every structurally incomplete tool turn
-    /// on the current Surface, using **only** durable evidence.
-    ///
-    /// The repair is planned from the Surface structure rather than from the
-    /// attempt plane, because an incomplete tool turn can outlive its attempt:
-    /// an already-terminal attempt (Class D) that crashed between its terminal
-    /// and its result batch must be repaired exactly the same way.
     fn plan_tool_repairs(evidence: &RecoveryEvidence) -> Vec<ToolTurnRepair> {
         let mut repairs = Vec::new();
         for message in &evidence.active {
@@ -1327,17 +1144,11 @@ impl RecoveryPlan {
                 ) {
                     continue;
                 }
-                // The exact owning attempt of this active call, from the
-                // `AssistantMessageCommitted` envelope. A call of a message
-                // with no attributed attempt (a bootstrapped turn) has no
-                // start evidence by construction.
                 let owning = evidence
                     .assistant_attempts
                     .get(&rustx_conversation::ledger::message_id_of(message));
                 let repair = evidence.tool_repair_for(&call.id, owning);
                 missing.push(match repair {
-                    // The external effect started and no outcome is durably
-                    // known: the strongest honest native status.
                     Some(ToolRepairEvidence {
                         lifecycle: ToolExternalLifecycle::StartedOutcomeUnknown,
                         tool_id,
@@ -1347,9 +1158,6 @@ impl RecoveryPlan {
                         tool_id: tool_id.clone(),
                         result: unknown_outcome_result(tool_id),
                     },
-                    // The outcome *is* durably known; the canonical message
-                    // simply never committed. The durable result is used
-                    // verbatim — no invented body, no completion race.
                     Some(ToolRepairEvidence {
                         lifecycle: ToolExternalLifecycle::OutcomeKnown(result),
                         tool_id,
@@ -1359,9 +1167,6 @@ impl RecoveryPlan {
                         tool_id: tool_id.clone(),
                         result: (**result).clone(),
                     },
-                    // Durable evidence says this sibling never started, so
-                    // nothing external happened and nothing is unknown: it was
-                    // abandoned with its owning attempt.
                     None => MissingToolResult {
                         block_index,
                         call_id: call.id.clone(),
@@ -1457,11 +1262,6 @@ impl RecoveryPlan {
         store: &dyn ConversationStore,
         clock: &dyn RuntimeClock,
     ) -> Result<RecoveryReport, RecoveryError> {
-        // A conversation admits at most one attempt at a time, so at most one
-        // attempt can be durably non-terminal. Two would mean the durable
-        // authority contradicts the admission invariant, and settling only the
-        // first would silently hide the other. Recovery reports it and fails
-        // closed instead of guessing which attempt is real.
         if self.unsettled_attempts.len() > 1 {
             return Err(RecoveryError::Unrecoverable(format!(
                 "the durable authority holds {} concurrently non-terminal attempts ({}), \
@@ -1475,11 +1275,6 @@ impl RecoveryPlan {
             )));
         }
         let mut committed = RecoveryReconciliation::default();
-        // Publication settles first. A stream that never reached canonical
-        // acceptance must stop being unsettled staging before any repair or
-        // attempt terminal is committed, so a crash inside the remaining
-        // reconciliation still leaves a state the next startup classifies
-        // exactly as truthfully.
         self.abort_publications(store, clock, &mut committed)?;
         self.repair_tool_turns(store, clock, &mut committed)?;
         crate::process_death::reach("after:repair_tool_turns");
@@ -1516,12 +1311,6 @@ impl RecoveryPlan {
         Ok(())
     }
 
-    /// **Reconciliation 1.** Completes every structurally incomplete canonical
-    /// tool turn, one atomic sibling batch per owning Assistant message.
-    ///
-    /// Before the commit the turn cannot form a valid later model request;
-    /// after it, every issued call owns exactly one committed `ToolResult`. A
-    /// durable prefix of a sibling batch is never observable.
     fn repair_tool_turns(
         &self,
         store: &dyn ConversationStore,
@@ -1569,12 +1358,7 @@ impl RecoveryPlan {
         Ok(())
     }
 
-    /// **Reconciliation 2.** Settles the one interrupted attempt, when the
-    /// classification found one.
-    ///
-    /// The diagnostic states exactly what rustX knows and what stays unknown;
-    /// it never claims the external work failed.
-    #[allow(clippy::too_many_lines)] // One per-class diagnostic match, one place.
+    #[allow(clippy::too_many_lines)]
     fn settle_interrupted_attempt(
         &self,
         store: &dyn ConversationStore,
@@ -1604,12 +1388,6 @@ impl RecoveryPlan {
                     },
                 );
                 let tools = if tool_calls.is_empty() {
-                    // No still-repairable call can be named. Distinguish the
-                    // honest readings: an unknown that is purely the model
-                    // request (no tool was ever indeterminate), versus a
-                    // started tool whose unknown outcome was already
-                    // canonically committed as `OutcomeUnknown` — which keeps
-                    // the external outcome unknowable.
                     if self.tool_summary.is_some_and(|summary| {
                         matches!(
                             summary,
@@ -1667,10 +1445,6 @@ impl RecoveryPlan {
                     },
                 );
                 let tools = if tool_calls.is_empty() {
-                    // No still-repairable call can be named. If the attempt's
-                    // summary proves tool execution happened, its outcomes
-                    // were durably known and the repairs already committed;
-                    // otherwise no tool outcome was pending at all.
                     if self
                         .tool_summary
                         .is_some_and(|summary| summary != ToolExternalSummary::NeverStarted)
@@ -1711,14 +1485,6 @@ impl RecoveryPlan {
         Ok(())
     }
 
-    /// **Reconciliation 3.** Publishes the terminal notification of every
-    /// durably owned background execution that never settled.
-    ///
-    /// The terminal Pending Inbound row and the `BackgroundTerminalPublished`
-    /// fact commit in one transaction, exactly as the live settlement path
-    /// does. The stable producer correlation and the durable
-    /// `background:{execution_id}` terminal lifecycle together make this
-    /// exactly-once across any number of restarts.
     fn publish_background_terminals(
         &self,
         store: &dyn ConversationStore,
@@ -1741,18 +1507,6 @@ impl RecoveryPlan {
         Ok(())
     }
 
-    /// **Reconciliation 4.** Publishes the terminal notice of every durably
-    /// owned subagent child that never settled (Issue #60).
-    ///
-    /// A v1 child does not survive its owning process: the notice states the
-    /// honest interrupted outcome, and the durable `subagent:{subagent_id}`
-    /// lifecycle plus the stable producer correlation make the publication
-    /// exactly-once across any number of restarts. Nothing is reattached,
-    /// relaunched, or replayed. A normal child publishes through
-    /// [`InboxStore::accept_subagent_terminal`] — the one
-    /// normal-subagent terminal authority, shared with the live settlement
-    /// path (Issue #192); a Workflow-owned child closes through its own
-    /// Workflow terminal settlement, which never creates parent inbound.
     fn publish_subagent_terminals(
         &self,
         store: &dyn ConversationStore,
@@ -1760,9 +1514,6 @@ impl RecoveryPlan {
         committed: &mut RecoveryReconciliation,
     ) -> Result<(), RecoveryError> {
         for class in &self.subagents {
-            // Physical containment of the orphan is never inferred here: the
-            // terminal records it as unproven, and only native proof later
-            // releases the exact activation.
             let timestamp = clock.now();
             match class.evidence.ownership {
                 SubagentOwnershipKind::Normal => {
@@ -1774,18 +1525,9 @@ impl RecoveryPlan {
                         &class.evidence.definition_digest,
                         timestamp,
                     );
-                    // Recovery publishes through the one normal-subagent
-                    // terminal authority (Issue #192): an interruption is a
-                    // runtime-authored terminal message, so no
-                    // successful-terminal notice accompanies it.
                     store.accept_subagent_terminal(None, draft, event)?;
                 }
                 SubagentOwnershipKind::Workflow => {
-                    // Workflow children have no parent notification phase.
-                    // Their process-local run cannot be resumed after a
-                    // crash, so close native ownership directly as an honest
-                    // interruption without replaying any node or creating
-                    // Pending Inbound.
                     let event = crate::subagent_facts::terminal_settlement(
                         &self.conversation_id,
                         &class.evidence.subagent_id,
@@ -1811,12 +1553,6 @@ impl RecoveryPlan {
         timestamp: DateTime<Utc>,
         diagnostic: &str,
     ) -> Result<(), RecoveryError> {
-        // The one terminal fact of the interrupted attempt. Its envelope
-        // carries the attempt identity so the durable
-        // `attempt:{attempt_id}` lifecycle closes; a second reconciliation
-        // after a further restart is refused by that same lifecycle, and
-        // classification never reaches this branch again because the attempt
-        // is no longer unresolved.
         let envelope = RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
@@ -1839,11 +1575,6 @@ impl RecoveryPlan {
         Ok(())
     }
 
-    /// The envelope of one recovery-generated fact.
-    ///
-    /// Recovery facts carry no attempt or turn identity: they are new facts
-    /// committed by the startup recovery phase, never retroactive claims about
-    /// what the dead attempt did.
     fn recovery_envelope(
         &self,
         event_id: EventId,
@@ -1863,10 +1594,6 @@ impl RecoveryPlan {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Phase 3 result / phase 4 permission
-// ---------------------------------------------------------------------------
 
 /// Exactly which new durable facts this recovery committed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1911,9 +1638,7 @@ pub struct RecoveryReport {
     reconciliation: RecoveryReconciliation,
     next_attempt_ordinal: u64,
     highest_subagent_ordinal: u64,
-    /// Latest committed primary request, retained even after its Attempt settles.
     latest_primary_request: Option<RequestId>,
-    /// Adopted input identity of the native recovered continuation, if any.
     continuation_task_message: Option<MessageId>,
     pending_inbound: usize,
 }
@@ -1986,10 +1711,6 @@ impl RecoveryReport {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The composed startup phase
-// ---------------------------------------------------------------------------
-
 /// Runs the complete startup recovery of one durable conversation.
 ///
 /// This is the composition of the four phases, in order, and it is the only
@@ -2040,8 +1761,6 @@ pub fn recover_owned(
     plan.background
         .retain(|job| !supervised.contains(&job.evidence.execution_id));
     let report = plan.reconcile(store, clock)?;
-    // The post-condition of the whole pipeline, re-read from the durable
-    // authority rather than from the pre-reconciliation working set.
     if !matches!(report.resume, ResumeDisposition::ResumeToolBatch(_))
         && let Some((_, tool_call_id)) = store
             .unsettled_canonical_tool_calls(Some(1))?
@@ -2056,9 +1775,6 @@ pub fn recover_owned(
     Ok(report)
 }
 
-/// The honest canonical result of a tool execution whose external outcome the
-/// runtime does not know. Recovery commits it exactly once; it never invents
-/// success and never replays the ambiguous external side effect.
 fn unknown_outcome_result(tool_id: &ToolId) -> ToolExecutionResult {
     let detail = if tool_id.as_str() == rustx_types::tools::types::CODE_MODE_TOOL_ID {
         "The runtime restarted before the script committed. Store changes were discarded. External actions may have completed and were not rolled back."
@@ -2098,8 +1814,6 @@ mod tests {
     }
 
     fn envelope(event: RuntimeEvent, attempt_id: Option<AttemptId>) -> RuntimeEventEnvelope {
-        // The fold never reads the event identity; a stable fixture id is
-        // sufficient for the state-machine regressions.
         RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
@@ -2139,8 +1853,6 @@ mod tests {
         }
     }
 
-    /// Folds `events` as consecutive Journal facts, with the native owner
-    /// attribution their `AssistantMessageCommitted` facts would record.
     fn fold_all(evidence: &mut RecoveryEvidence, events: &[RuntimeEventEnvelope]) {
         let events: Vec<_> = evidence
             .test_journal
@@ -2291,7 +2003,6 @@ mod tests {
             )
         };
         let mut evidence = base_evidence();
-        // Arbitrarily many answered rounds leave no accumulating round map.
         for revision in 2..1026 {
             let id = format!("goal-{revision}");
             fold_all(
@@ -2319,17 +2030,13 @@ mod tests {
             }),
         };
         assert_eq!(RecoveryPlan::classify(&evidence).resume(), expected);
-        // A later accepted round is not the already-adopted obligation. Its
-        // post-accounting revision must never replace the saved authority.
         fold_all(&mut evidence, &[round("goal-next-pending", 1027)]);
         assert_eq!(RecoveryPlan::classify(&evidence).resume(), expected);
-        // Adoption of a Human message cannot inherit an unmatched Goal fact.
         fold_all(&mut evidence, &[adopted(&["human"])]);
         assert_eq!(
             RecoveryPlan::classify(&evidence).resume(),
             ResumeDisposition::ContinueAdoptedTurn { goal: None }
         );
-        // Exact matching works even when the matching message isn't trailing.
         fold_all(
             &mut evidence,
             &[adopted(&["goal-next-pending", "native-result"])],
@@ -2354,10 +2061,6 @@ mod tests {
         )
     }
 
-    /// Canonical adoption commits before the attempt publishes its start fact.
-    /// A process that dies in that window leaves an adopted human turn with no
-    /// attempt evidence, and refusing to continue it would durably strand work
-    /// rustX already accepted into canonical history.
     #[test]
     fn an_adopted_unanswered_turn_without_attempt_evidence_continues() {
         let mut evidence = base_evidence();
@@ -2371,10 +2074,6 @@ mod tests {
         );
     }
 
-    /// The same trailing canonical shape with no adoption behind it — a
-    /// lineage's immutable bootstrap prefix, a fork, a persona
-    /// lineage — is supplied context, never work rustX accepted, and acquires
-    /// no answer obligation.
     #[test]
     fn a_trailing_human_message_without_an_adoption_is_not_an_adopted_turn() {
         let mut evidence = base_evidence();
@@ -2384,12 +2083,6 @@ mod tests {
         assert_eq!(plan.resume(), ResumeDisposition::PendingInboundOnly);
     }
 
-    /// The counterexample the canonical-shape rule could not see: an ordinary
-    /// multi-turn conversation whose *second* message is adopted after the
-    /// first attempt already reached its terminal. Nothing about the trailing
-    /// message distinguishes it from the first turn's answered one, and the
-    /// journal holds attempt facts, so only the obligation proves the turn is
-    /// still owed.
     #[test]
     fn a_turn_adopted_after_a_settled_attempt_continues() {
         let mut evidence = base_evidence();
@@ -2413,11 +2106,6 @@ mod tests {
         );
     }
 
-    /// The second counterexample: a live attempt drained new inbound at a safe
-    /// boundary and died before the model request that would carry it. The
-    /// attempt's own request plane still reports the *previous* request's
-    /// known outcome, so the attempt class alone would answer "nothing to
-    /// continue".
     #[test]
     fn a_turn_drained_into_a_live_attempt_continues() {
         let mut evidence = base_evidence();
@@ -2442,9 +2130,6 @@ mod tests {
         );
     }
 
-    /// The obligation is consumed by the request start that carries the turn
-    /// to the provider: from there the external-outcome plane decides, and a
-    /// completed answer is not re-answered on the next startup.
     #[test]
     fn a_request_start_consumes_the_obligation() {
         let mut evidence = base_evidence();
@@ -2465,9 +2150,6 @@ mod tests {
         );
     }
 
-    /// An attempt terminal consumes the obligation of the turn it owned, so a
-    /// turn the user cancelled before any request stays unanswered across the
-    /// restart — exactly as it does live.
     #[test]
     fn an_attempt_terminal_consumes_the_obligation() {
         let mut evidence = base_evidence();
@@ -2487,9 +2169,6 @@ mod tests {
         );
     }
 
-    /// Indeterminacy dominates an open obligation: a started external side
-    /// effect whose outcome is unknown blocks continuation even for a turn the
-    /// conversation still owes an answer for.
     #[test]
     fn an_indeterminate_outcome_blocks_an_open_obligation() {
         let mut evidence = base_evidence();
@@ -2695,9 +2374,6 @@ mod tests {
         )
     }
 
-    /// The fold is a bounded working set: a fully settled tool lifecycle —
-    /// start, outcome, canonical `ToolResult`, attempt terminal — leaves no
-    /// evidence behind, so complete history is never materialized.
     #[test]
     fn a_settled_tool_lifecycle_leaves_no_evidence() {
         let a = attempt(0);
@@ -2741,10 +2417,6 @@ mod tests {
         );
     }
 
-    /// The Finding-B prefix at the fold level: a recovery-generated
-    /// `ToolMessageCommitted` settles the canonical repair — releasing the
-    /// per-call repair evidence — while the owning attempt's **summary**
-    /// keeps the external-start evidence for the non-terminal attempt.
     #[test]
     fn recovery_repair_keeps_external_evidence_for_nonterminal_attempt() {
         let a = attempt(0);
@@ -2770,8 +2442,6 @@ mod tests {
                     Some(a.clone()),
                 ),
                 tool_started(a.clone(), "call-1"),
-                // The recovery repair commit: canonical ToolResult exists,
-                // envelope carries no attempt identity.
                 envelope(
                     RuntimeEvent::ToolMessageCommitted {
                         message_id: MessageId::new("assistant-1-recovered-tool-call-1"),
@@ -2800,9 +2470,6 @@ mod tests {
         );
     }
 
-    /// A resolved model request never returns to `NeverStarted`: the fold
-    /// transition is monotonic, so `ModelRequestStarted` +
-    /// `ModelRequestCompleted` can never be read back as \"nothing started\".
     #[test]
     fn a_resolved_request_never_returns_to_never_started() {
         let a = attempt(0);
@@ -2863,11 +2530,6 @@ mod tests {
         );
     }
 
-    /// The bounded-working-set correction at the fold level: one non-terminal
-    /// attempt that fully canonicalized **1000** tool calls across as many
-    /// turns retains exactly one bounded attempt summary and **zero**
-    /// detailed per-call repair evidence — the recovery hot detail does not
-    /// scale with the number of settled calls.
     #[test]
     fn a_long_settled_fold_retains_bounded_repair_evidence() {
         const CALLS: usize = 1000;
@@ -2919,8 +2581,6 @@ mod tests {
         );
     }
 
-    /// A terminal attempt keeps its non-canonical tool evidence (Class D) for
-    /// repair, and drops it the moment its canonical result commits.
     #[test]
     fn attempt_terminal_keeps_class_d_evidence_then_drops_it_on_repair() {
         let a = attempt(0);
@@ -2949,8 +2609,6 @@ mod tests {
                 .contains_key(&(a.clone(), ToolCallId::new("call-1"))),
             "a started call of a terminal attempt stays repairable (Class D)"
         );
-        // The recovery repair commits the canonical result; the owning
-        // attempt is already terminal, so the entry resolves immediately.
         fold_all(
             &mut evidence,
             &[envelope(
@@ -3048,7 +2706,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // Exercise one frozen frontier against independent corruption cases.
+    #[allow(clippy::too_many_lines)]
     fn reopen_keeps_settled_request_and_exact_unresolved_adoption_task() {
         use rustx_types::message::types::UserSource;
         let mut frontier = RecoveryFrontier::default();

@@ -1,5 +1,3 @@
-//! Canonical ledger, surface, and transcript regressions: initialization state.
-
 use crate::CanonicalStore;
 use crate::sqlite::test_support::*;
 use crate::sqlite::*;

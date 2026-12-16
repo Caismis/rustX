@@ -1,11 +1,9 @@
-//! Current projection metadata arrays share native immutable fragments.
 use super::{CollectionFrontier, ContentBinding, ProjectionMetadata};
 use crate::observation::bounded::CHECKPOINT_TARGET_BYTES;
 use crate::observation::metadata::{MetadataFragment, Size};
 use serde::Serialize;
 use std::sync::{Arc, Mutex, OnceLock};
 fn array_size<T: Serialize + schemars::JsonSchema>(values: &[MetadataFragment<T>]) -> Size {
-    // Check::serialize_seq reserves len + 2, then one delimiter per element.
     let mut size = Size {
         budget: values.len().checked_mul(2).and_then(|n| n.checked_add(2)),
         exact: values.len().saturating_sub(1).checked_add(2),
@@ -98,9 +96,6 @@ impl<T: Serialize + schemars::JsonSchema> ArrayCache<T> {
     }
 }
 
-/// One latest array per kind, shared only as a computation cache. A retained
-/// old seed may replace that entry but cannot change any published value.
-/// Neither the cache nor its entries retain a seed or a previous cache entry.
 #[derive(Clone, Default)]
 pub(crate) struct MetadataArrays(Arc<Mutex<LatestMetadata>>);
 pub(crate) type BindingFragments = Fragments<ContentBinding>;
@@ -113,13 +108,11 @@ struct LatestMetadata {
 struct PreparedEvidence {
     prefix: usize,
     heads: Vec<BindingFragments>,
-    // Raw bindings only: current authority resolution still runs afterwards.
     merged: Vec<MetadataFragment<ContentBinding>>,
 }
 pub(crate) struct PreparedMetadata {
     content: Arc<PreparedArray<ContentBinding>>,
     collections: Arc<PreparedArray<CollectionFrontier>>,
-    // Captured with these arrays; sorting never changes the read cut.
     read_cut: Size,
 }
 impl MetadataArrays {
@@ -146,8 +139,6 @@ impl MetadataArrays {
         )
     }
 
-    /// Ordered immutable owners authenticate the complete merge input, including
-    /// duplicates. This cache cannot authorize a resolved or historical source.
     pub(crate) fn append_evidence(
         &self,
         output: &mut Vec<MetadataFragment<ContentBinding>>,
@@ -234,7 +225,6 @@ impl ProjectionMetadata {
         collections: Option<usize>,
         content: Option<usize>,
     ) -> Option<usize> {
-        // The same conservative struct charge as FitBudget::field.
         2_usize
             .checked_add("read_cut".len() + 5)?
             .checked_add(read_cut?)?
@@ -263,9 +253,6 @@ impl ProjectionMetadata {
     }
 }
 
-/// Compose exactly the existing closed transition envelope. The event array
-/// still uses the schema-aware encoder, including opaque numbers and all native
-/// constraints. Immutable metadata fragments were validated with that codec too.
 pub(crate) fn transition_length(
     event: &crate::runtime_client::event::RuntimeClientEvent,
     event_budget: Option<usize>,

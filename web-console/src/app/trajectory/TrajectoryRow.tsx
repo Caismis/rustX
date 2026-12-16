@@ -50,10 +50,8 @@ export function TrajectoryRow({ row, index, style, activeKey, activeTurn, folded
   const workflowOpen = !!workflow && actions.openedWorkflows?.has(workflow.id) === true;
   const node = item?.type === 'WorkflowNode' ? item.workflowNode : undefined;
   const summary = row.kind === 'summary';
-  // A Request is selected on its dot, never as a row, as in Harness.
   const selected = item !== undefined && item.type !== 'RequestBoundary' && activeKey === item.display_key;
   const turn = row.turn;
-  // As in Harness, the promoted initial prompt precedes the Turn's rail.
   const initialSystem = item?.type === 'SystemPromptCell' && record?.request?.system_prompt.state === 'initial';
   const running = node ? ['running', 'waiting', 'draining'].includes(node.state.type) : record?.state === 'running';
   const focusId = item?.type === 'WorkflowNode' ? item.parent_record_id : record?.id;

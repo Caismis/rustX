@@ -77,7 +77,6 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
   const [detailsWidth, setDetailsWidth] = useState<number | null>(null);
   const [toolRequestOffset, setToolRequestOffset] = useState<number | null>(null);
   const resize = useRef<{ pointerId: number; startX: number; startWidth: number; splitWidth: number; startOffset: number } | null>(null);
-  // As in Harness, a newly selected record reopens the most recently used tab it has.
   const tabHistory = useRef<TrajectoryFacet[]>(['overview']);
   const ledger = useRef<LedgerHandle>(null);
   const focusedDisplay = useRef<string | undefined>(undefined);
@@ -118,15 +117,10 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
   const firstOutput = live?.first_output_ms;
   const timelineModel = useMemo(() => trajectoryTimeline(tx, projection, mode, { requestId, firstOutput }), [tx, projection, mode, requestId, firstOutput]);
   const executions = useMemo(() => matchingCalls(records), [records]);
-  // Loaded-window ordinals, like the Turn labels: identity stays native.
   const requestNumbers = useMemo(() => new Map(records.filter(record => record.kind === 'request').map((record, index) => [record.id, index + 1])), [records]);
   const foldableTurns = useMemo(() => new Set(projection.sections.flatMap(section => section.kind === 'turn'
     && allItems.filter(item => isInspectable(item) && !isBetweenTurnsItem(item) && item.type !== 'SystemPromptCell' && item.type !== 'RequestBoundary' && traceAttemptKey(item.record.location) === section.ownerKey).length > 1
     ? [section.ownerKey] : [])), [projection, allItems]);
-  // Timeline focus is valid only within the Trace read domain that created it.
-  // Within one epoch (prepend, lifecycle refresh) it persists as native record
-  // identities, so renumbered Turns and moved coordinates keep its ownership.
-  // A rebase onto a new epoch retires it: no stale set can dim the new domain.
   const focusedIds = focus?.epoch === cache.epoch ? focus.ids : null;
   const revision = timelineProjectionRevision(timelineModel, mode);
   const range = useMemo<TrajectoryTimeRange | null>(() => {
@@ -154,7 +148,6 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
     setSelection(current => current ? { ...current, facet } : current);
   };
 
-  // A native tool landing can arrive while a resident child Trace is hidden.
   const landingEpoch = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
     if (!cache.located || !cache.selection || landingEpoch.current === cache.epoch) return;
@@ -164,7 +157,6 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
     if (item) { setSelection(selectionOf(item)); setPendingFocus(item.display_key); }
   }, [cache.epoch, cache.located, cache.selection, allItems]);
 
-  // Selection migration only follows semantic regrouping, never a detail reply.
   useLayoutEffect(() => {
     if (selection && selectedItem) {
       const active = document.activeElement as HTMLElement | null;
@@ -187,8 +179,6 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
     else if (selection) setPendingFocus(rows.find(row => rowOwnsKey(row, selection.display_key))?.display_key);
     select();
   };
-  // Reveal a record from the inspector or the overview: unfold its Turn and
-  // its Assistant's calls, and drop a search or focus that would hide it.
   const open = (item: InspectableDisplayItem, facet?: TrajectoryFacet) => {
     const attempt = traceAttemptKey(item.record.location);
     if (attempt) setCollapsedTurns(current => { const next = new Set(current); next.delete(attempt); return next; });
@@ -202,14 +192,10 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
       && (candidate.type === 'RequestBoundary' || candidate.type === 'RecordRow'));
     if (item) open(item, facet);
   };
-  // Span Link targets: a proactive Compaction names the Turns that triggered or
-  // waited on it, resolved through the loaded projection to their display labels.
   const turnLabelOf = (attemptId: string) => {
     const section = projection.sections.find(section => section.kind === 'turn' && section.nativeAttemptId === attemptId);
     return section?.kind === 'turn' ? tx('trajectory:copy.turn-value', { p0: section.displayOrdinal }) : undefined;
   };
-  // Activating a Span Link selects the first record of that Turn, which unfolds
-  // and scrolls to it through the ordinary selection path.
   const focusTurn = (attemptId: string) => {
     const section = projection.sections.find(section => section.kind === 'turn' && section.nativeAttemptId === attemptId);
     const ownerKey = section?.kind === 'turn' ? section.ownerKey : undefined;
@@ -237,7 +223,6 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
       workflowId: node.instance.block.definition.workflow_id,
       conversationId: node.instance.block.run.conversation_id,
       selectedVisit: node.instance,
-      // Omit the prior-cut header when adopting a newer cut so exact lookup fetches fresh state/refs.
       selectedTraceNode: completeSource ? node : undefined,
       traceRoot,
       traceNodes: completeSource?.nodes,
@@ -274,7 +259,6 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
       if (openedWorkflows.has(id) && selection?.workflow_node && selection.owner_record_id === id) select();
       setWorkflowExpansion(current => { const ids = new Set(current.epoch === cache.epoch ? current.ids : []); if (!ids.delete(id)) ids.add(id); return { epoch: cache.epoch, ids }; });
     } };
-  // Harness locates a detail by its section and group: "Turn 2 · Step 1".
   const location = (() => {
     const attempt = selected&&traceAttemptKey(selected.location);
     if (!attempt) return undefined;

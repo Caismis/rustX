@@ -45,11 +45,6 @@ pub(crate) fn remaining(deadline: &ArmedDeadline) -> io::Result<Option<std::time
     }
 }
 
-/// A nonblocking `TcpStream` whose every I/O waits for readiness under the
-/// armed deadline. It never blocks an OS thread on the socket itself —
-/// readiness is established with `poll`, matching `DeadlineStream`
-/// byte-for-byte, so revocation that shuts the raw socket down wakes any
-/// in-flight wait.
 pub(crate) struct DeadlineTcp {
     stream: TcpStream,
     deadline: ArmedDeadline,

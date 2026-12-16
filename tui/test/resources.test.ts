@@ -1,13 +1,3 @@
-/**
- * The loaded-resources banner and the resource projection behind it.
- *
- * The contract under test is provenance, not layout: every name the banner
- * prints comes from a runtime-published field, a section the runtime said
- * nothing about is absent rather than empty, and a configuration reload is a fact
- * the client folds on its own — not something it infers from a capability
- * revision that did not move.
- */
-
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -41,7 +31,6 @@ describe("loaded resources", () => {
     assert.match(rendered, /^\[Skills\]$/m);
     assert.match(rendered, /^ {2}review$/m);
     assert.match(rendered, /^\[Tools\]$/m);
-    // The active catalog, alphabetically, by the model-facing name.
     assert.match(rendered, /^ {2}Builtin$/m);
     assert.match(rendered, /^ {4}bash$/m);
     assert.match(rendered, /^ {4}search$/m);
@@ -79,8 +68,6 @@ describe("loaded resources", () => {
         ],
       },
     });
-    // Root-most first, exactly as the runtime concatenated them: sorting
-    // these would misreport which instruction wins.
     assert.match(banner(state), /zeta\/AGENTS\.md, \/work\/alpha\/AGENTS\.md/);
   });
 
@@ -133,9 +120,6 @@ describe("loaded resources", () => {
       },
     });
 
-    // One event, one cursor, both halves. There is no intermediate state in
-    // which this client holds the new capability generation beside the
-    // resource generation the same reload retired.
     assert.equal(after.resources.revision, "2");
     assert.equal(after.capabilities.revision, exact(BigInt(before.capabilities.revision) + 1n));
     assert.deepEqual(
@@ -154,8 +138,6 @@ describe("loaded resources", () => {
       event: {
         type: "resource_generation_updated", model_status: { available: true, body_deferred: false },
         model: sessionModel("published-model"), approval_mode: "plan", plugins: { goal: null, todo: null, agent_status: null },
-        // A reload that only rewrote project instructions repeats the
-        // capability view it composed against, unchanged revision and all.
         capabilities: before.capabilities,
         resources: { inspection: { main: null, agents: {}, workflows: {}, sources: {}, skills: [], skill_diagnostics: [], definitions: [], resource_diagnostics: [] },
           revision: "2",

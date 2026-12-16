@@ -1,4 +1,3 @@
-//! Selected original inherited attempt fields under an immutable native cut.
 use super::RuntimeClientError;
 use crate::durable::ConversationStore;
 use crate::observation::cut::CheckpointReadCut;

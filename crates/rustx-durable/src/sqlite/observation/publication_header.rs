@@ -1,5 +1,3 @@
-//! Reuse only one transaction's successful original descriptor capture. The
-//! original body and every public byte budget still have one authoritative path.
 #[cfg(any(test, feature = "test-hooks"))]
 use super::PUBLICATION_CAPTURE_WORK;
 use super::{
@@ -42,8 +40,6 @@ impl PublicationHeader {
                     &binding.content_ref.source,
                     rustx_types::observation::content::ContentRepresentation::RawJsonUtf8,
                 )?;
-                // Match canonical_bindings' original eager integrity check of
-                // the structural representation even when raw bytes exist.
                 let structural = crate::sqlite::content::descriptor(
                     connection,
                     &conversation,

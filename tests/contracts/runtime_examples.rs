@@ -54,7 +54,6 @@ fn committed_model_example_uses_the_production_catalog_contract() {
     assert_eq!(model.context_window, 128_000);
     assert_eq!(model.max_output_tokens, 4_096);
     assert_eq!(model.compat, rustx::model::ModelCompat::default());
-    // A Model with profiles declares no model-level native parameters.
     assert!(model.request_params.is_empty());
     assert_eq!(model.default_profile.as_ref().unwrap().as_str(), "off");
     assert_eq!(model.profiles.len(), 2);
@@ -168,8 +167,6 @@ fn committed_runtime_config_selects_a_catalog_model_and_configures_runtime_polic
         vec!["parallel_review", "implement_and_review"]
     );
 
-    // Issue #544: composition uses product-default NativeToolPolicies; Bash
-    // remains ForegroundOnly without authored native_tools overlays.
     let policies = rustx::tools::NativeToolPolicies::default();
     assert_eq!(policies.read.execution, ToolExecutionPolicy::ForegroundOnly);
     assert_eq!(policies.bash.execution, ToolExecutionPolicy::ForegroundOnly);
@@ -201,7 +198,6 @@ fn committed_echo_package_has_a_valid_authored_source() {
         .collect();
     assert!(file_names.contains(&"server.py"));
     assert!(file_names.contains(&"requirements.txt"));
-    // The example declares no dependencies; rustX pins FastMCP itself.
     assert_eq!(package.requirements(), Vec::<String>::new());
 }
 
@@ -238,7 +234,6 @@ fn plug641_p7_documented_example_loads_and_routes() {
 
     let home = tempfile::tempdir().unwrap();
     let workspace = examples_root().join("agent-plugins");
-    // The example inherits a User model, just as it does in a configured Session.
     let base: toml::Value =
         toml::from_str(std::str::from_utf8(&read_example("rustx.toml")).unwrap()).unwrap();
     let config_path = home.path().join("user.toml");
@@ -260,7 +255,6 @@ fn plug641_p7_documented_example_loads_and_routes() {
         .unwrap();
     let inspection = resolved.resource_inspection();
     assert_eq!(inspection.resource_diagnostics, []);
-    // Missing native Skill collections are ordinary discovery facts.
     assert!(
         inspection
             .skill_diagnostics
@@ -432,11 +426,8 @@ fn current_product_surfaces_cannot_reintroduce_obsolete_authoring() {
         "schemas/agent.schema.json",
     ] {
         let text = std::fs::read_to_string(root.join(path)).unwrap();
-        // CLI unit tests deliberately exercise rejected historical spellings.
         let product = text.split("#[cfg(test)]").next().unwrap();
         for spelling in obsolete {
-            // Match obsolete identifiers, allowing the distinct Model-owned
-            // reasoning_profile_order / reasoningProfileOrder metadata.
             let present = if matches!(
                 spelling,
                 "reasoning_profile" | "reasoningProfile" | "ReasoningProfile"
@@ -452,9 +443,6 @@ fn current_product_surfaces_cannot_reintroduce_obsolete_authoring() {
     }
 }
 
-/// The configuration reference's Provider/Model example is real authoring: it
-/// parses through the source boundary, validates as a catalog, and resolves
-/// the documented Profile semantics.
 #[test]
 fn configuration_reference_model_example_parses_validates_and_resolves() {
     let text = std::fs::read_to_string(

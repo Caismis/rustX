@@ -58,15 +58,11 @@ export function nodeTemplate(kind: NodeKind, id: string = kind): NodeDefinition 
     case 'list': return { type: 'list', input: { type: 'reference', path: [] } };
     case 'classifier': return { type: 'classifier', model: { mode: 'session' }, input: { type: 'reference', path: [] }, instruction: [], classes: [{ id: 'class_1', label: /* i18n-raw: authored classifier default label stored in the document */ 'CLASS 1', description: [] }, { id: 'class_2', label: /* i18n-raw: authored classifier default label stored in the document */ 'CLASS 2', description: [] }] };
     case 'aggregate': return { type: 'aggregate', grouped:false, groups: [{ name: 'Group1', variables: [] }] };
-    // As Dify's Agent: the final reply is its `text` until outputs are declared.
     case 'agent': return { type: 'agent', profile: '', task: [], output: { type: 'text' } };
-    // As Dify's LLM node: an empty system prompt, then an empty user turn.
     case 'model': return { type: 'model', model: { mode: 'session' }, messages: [{ role: 'system', content: [] }, { role: 'user', content: [] }], output: { type: 'text' } };
     case 'tool': return { type: 'tool', selector: { origin: 'builtin', name: '' }, arguments: { type: 'object', fields: {} }, result: { type: 'text' } };
     case 'branch': return { type: 'branch', cases: [{ id: 'true', condition: { type: 'and', predicates: [] } }] };
-    // As Dify's Human Input: content and actions to write, and a timeout.
     case 'review': return { type: 'review', content: [], actions: [], timeout_seconds: '3600' };
-    // As Dify's defaults: ten rounds, sequential, terminate on error, flattened.
     case 'loop': return { type: 'loop', loop_count: 10, body: emptyBody(`${id}_start`) };
     case 'iteration': return { type: 'iteration', iterator: { type: 'reference', path: [] }, output: { type: 'reference', path: [] }, parallel_nums: 10, body: emptyBody(`${id}_start`) };
     case 'loop_end': return { type: 'loop_end' };
@@ -85,9 +81,6 @@ export function freshKey(names: readonly string[], base: string): string {
   for (let index=2;;index++) if (!names.includes(`${base}_${index}`)) return `${base}_${index}`;
 }
 
-/** The node IDs a new or renamed node at `path` must not take: as Dify's
- * ids, it names no node of the block, of a block around it or of a body
- * inside it, so a body never hides a variable it can read. */
 function takenIdentifiers(document: WorkflowDocument, path: BlockPath): Set<string> {
   const taken = new Set<string>();
   const inside = (block: Block) => { for (const [id, node] of Object.entries(block.nodes)) { taken.add(id); if (isContainer(node)) inside(node.body); } };
@@ -184,7 +177,6 @@ export function renameNode(document: WorkflowDocument, path: BlockPath, from: st
   if (invalid) throw new CommandRejected(invalid);
   if (takenIdentifiers(document, path).has(to)) throw new CommandRejected('duplicate_identifier');
   requireVacantNodePresentation(document, path, to);
-  // A body's own nodes are also read by its container's round fields.
   const parent = path.slice(0, -1), owner = path.at(-1)?.node;
   const outer = owner ? updateBlock(document, parent, current => ({ ...current, nodes: { ...current.nodes, [owner]: rewriteRoundReferences(current.nodes[owner], renameProducer(from, to)) } })) : document;
   const next = updateBlock(outer, path, current => {

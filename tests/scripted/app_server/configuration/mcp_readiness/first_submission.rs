@@ -1,4 +1,3 @@
-//! Submitted creation owns the native loading flight and its receipt clock.
 use super::*;
 use crate::local_runtime::composition::SubmissionIntent;
 
@@ -92,8 +91,6 @@ async fn submitted_creation_ack_does_not_wait_for_discovery_and_preserves_the_re
     };
     use crate::local_runtime::config::McpStartupPolicyDocument;
 
-    // Launch real Client supervisors before advancing the virtual MCP clock.
-    // Supervisor setup measures its timeout against the system clock.
     for cancel in [true, false] {
         let mcp = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
@@ -168,7 +165,6 @@ async fn submitted_creation_ack_does_not_wait_for_discovery_and_preserves_the_re
             tokio::time::advance(deadline.saturating_duration_since(tokio::time::Instant::now()))
                 .await;
             assert!(flight.startup.deadline().has_expired());
-            // A remote answer arriving after expiry cannot publish the source.
             mcp.control.gate.release();
             tokio::time::resume();
             let failure = bounded(flight.wait()).await.operation_result().unwrap_err();
@@ -664,8 +660,6 @@ async fn cold_branch_after_terminal_submission_failure_loads_the_selected_node_w
                     .unwrap_err(),
                 conflict
             );
-            // Retry replies are sent just before their native tasks release
-            // the host and association owners counted by the Control lane.
             let mut operations = fixture.host.request_operations();
             operations.wait_for(|count| *count == 0).await.unwrap();
             let refused = connection
@@ -751,7 +745,6 @@ async fn cold_branch_after_terminal_submission_failure_loads_the_selected_node_w
                         .active_node,
                     b.active_node
                 );
-                // Explicit A recovery uses the catalog qualified by B's load.
                 assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 3);
                 assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 3);
                 assert_eq!(mcp.control.calls.load(Ordering::SeqCst), 0);
@@ -800,8 +793,6 @@ async fn terminal_submission_failure_releases_residency_and_all_recovery_paths_r
                 0
             );
 
-            // A known WriterAbsent failure must not block another submitted
-            // creation or the ordinary cold-load admission path.
             let b = submit(&mut fixture, 1).await;
             let resident = fixture.manager.load(&b.id, None).await.unwrap();
             assert_eq!(fixture.manager.diagnostics().loaded, 1);
@@ -817,8 +808,6 @@ async fn terminal_submission_failure_releases_residency_and_all_recovery_paths_r
                         .unload(resident.conversation_id())
                         .await
                         .unwrap();
-                    // Prove ordinary load also reclaims B's physically absent
-                    // slot while A's retained error remains observable.
                     let reloaded = fixture.manager.load(&b.id, None).await.unwrap();
                     fixture
                         .manager

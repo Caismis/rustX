@@ -30,7 +30,6 @@ export interface ConversationRenderContext {
   preferences: PresentationPreferences;
   sessionInfo: SessionView | undefined;
   workspace: string | undefined;
-  /** The Agent row highlighted while the Agent list holds focus. */
   selectedAgentId: string | undefined;
   interactionFocus: InteractionRef | undefined;
   collections: readonly CollectionFrontier[] | undefined;
@@ -62,7 +61,7 @@ export class ConversationView {
 
   constructor(tui: TUI) {
     this.#tui = tui;
-    this.#loader = new Loader(tui, style.cyan, style.dim, "");
+    this.#loader = new Loader(tui, role.working, style.dim, "");
   }
 
   /** Nothing is shown and nothing is working. */
@@ -96,19 +95,11 @@ export class ConversationView {
   /** Rebuilds the visible conversation from the projection. */
   render(state: PresentationState, context: ConversationRenderContext): void {
     const { preferences } = context;
-    // Correlated once per render and shared: the transcript and the activity
-    // area must agree on which calls have a transcript anchor.
     const correlation = correlateTools(state);
 
-    // The welcome block is useful only before the first real turn. Session
-    // metadata is refreshed from the native Session projection and is never
-    // reconstructed from client or attachment identifiers.
     this.startup.clear();
     if (startupVisible(state)) {
       this.startup.addChild(new Text(renderStartup(state, context.sessionInfo, this.#tui.terminal.columns), 1, 0));
-      // What the runtime is actually running with — its project context
-      // files, its Skill catalog, its active Tools — stated once, before the
-      // first turn, entirely from the capability and resource projections.
       const resources = renderResourceBanner(state, { workspace: context.workspace });
       if (resources.length > 0) {
         this.startup.addChild(new Spacer(1));
@@ -122,9 +113,6 @@ export class ConversationView {
       this.transcript.addChild(new Spacer(1));
     }
 
-    // The activity area holds only what is *not* conversation content. A
-    // foreground tool call renders inside the assistant message that asked
-    // for it, which is what keeps one call to one card.
     this.activity.clear();
     for (const section of [
       renderOrphanExecutions(correlation, preferences),
@@ -135,8 +123,6 @@ export class ConversationView {
       if (section.length > 0) this.activity.addChild(new Text(section, 1, 0));
     }
 
-    // The native loaded task prefix and its independently advertised range.
-    // Extension absence and a deferred nonempty list remain distinct.
     this.todos.clear();
     const todos = renderTodoPanel(selectTodos(state), {
       columns: this.#tui.terminal.columns,
@@ -146,7 +132,6 @@ export class ConversationView {
 
     const status=context.threadStatus;
     const summaries = backgroundCompactionStatus(state);
-    // Waiting for a human is not work: it gets a still line, never the spinner.
     const waiting = !state.context.compaction_in_progress && status?.status.type === 'active' && status.status.activeFlags.length > 0;
     const working = state.context.compaction_in_progress ? workingStatus(state) : status?.status.type === 'active' && !waiting
       ? workingStatus({...state, pendingInteractions: []}) ?? 'Working…'

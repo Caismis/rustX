@@ -1,5 +1,3 @@
-//! Read-only evidence about the current filesystem view of a package.
-
 use std::path::{Path, PathBuf};
 
 /// A snapshot of mount points at or below a canonical directory path.
@@ -73,7 +71,6 @@ impl NestedMounts {
         // passed to getfsstat. Darwin writes at most that many records.
         let read =
             usize::try_from(unsafe { getfsstat(records.as_mut_ptr(), bytes, MNT_NOWAIT) }).ok()?;
-        // Treat a full buffer as an incomplete snapshot (the mount list grew).
         if read == 0 || read >= slots {
             return None;
         }
@@ -160,9 +157,6 @@ impl MountInventory {
         protected: &Path,
         target: &Path,
     ) -> std::collections::BTreeMap<u64, &MountRecord> {
-        // Containing mounts determine the descriptor coordinates. Every
-        // protected descendant matters, including mounts newly added there.
-        // Ordering by ID makes unrelated mount-table ordering immaterial.
         self.0
             .iter()
             .filter(|record| {
@@ -280,9 +274,6 @@ impl MountInventory {
         if source_device == target_device && destination.starts_with(protected) {
             return Some(false);
         }
-        // Mounted assets can live on another device or expose another subtree
-        // of this device. Only overlapping backing roots affect this target.
-        // Opaque namespace roots address no path, so they never overlap one.
         Some(
             !self
                 .0
@@ -374,8 +365,6 @@ fn descriptor_mount(file: &std::fs::File) -> Result<Option<u64>, ()> {
     use std::os::fd::AsRawFd as _;
     const MAX_FDINFO_BYTES: u64 = 64 * 1024;
 
-    // fdinfo's mount ID predates statx and remains available when statx is
-    // blocked. A missing ID never weakens the descriptor/address checks.
     let Ok(directory) = open(
         "/proc/self/fdinfo",
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -447,8 +436,6 @@ fn plain_absolute_path(path: &Path) -> bool {
 
 #[cfg(any(target_os = "macos", test))]
 fn add_darwin_mount(mounts: &mut Vec<PathBuf>, root: &Path, mount: PathBuf) {
-    // The APFS Data volume and its firmlinked paths (including /Users) can
-    // spell the same mount through either side of the system volume group.
     let data_volume = Path::new("/System/Volumes/Data");
     let alias = if let Ok(relative) = mount.strip_prefix(data_volume) {
         Path::new("/").join(relative)
@@ -468,8 +455,6 @@ fn decode_mount_root(encoded: &[u8], filesystem: &[u8]) -> Option<MountRoot> {
     if let Some(path) = decode_mount_point(encoded) {
         return Some(MountRoot::Path(path));
     }
-    // Namespace filesystems report a `kind:[id]` handle instead of a path.
-    // Anything else keeps the whole table unverifiable.
     if filesystem != b"nsfs" {
         return None;
     }
@@ -818,7 +803,6 @@ mod tests {
             inode: 1,
             path: path.into(),
         };
-        // A descriptor inside an opaque-root mount coordinates to nothing.
         assert_eq!(
             mounts.separates(
                 &location(11, (8, 1), "/skills"),
@@ -833,7 +817,6 @@ mod tests {
             ),
             None
         );
-        // Ordinary directories keep proving their coordinates beside the mount.
         assert_eq!(
             mounts.separates(
                 &location(11, (8, 1), "/skills"),

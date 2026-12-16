@@ -1,5 +1,3 @@
-//! Real Client bind regressions for shared and absent User Skill collections.
-
 use super::{Fixture, bounded};
 use std::collections::BTreeMap;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -77,7 +75,6 @@ async fn inquiry(fixture: &Fixture, request: Request) -> Reply {
     .unwrap()
 }
 
-/// Restore fixture permissions even if a test assertion fails.
 struct ReadOnlyDirectory {
     path: PathBuf,
     original: std::fs::Permissions,
@@ -511,8 +508,6 @@ async fn linked_attachments_are_native_when_shared_and_explicitly_rejected_on_co
                 assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
                 assert!(error.to_string().contains("nested/link.txt"));
                 assert!(error.to_string().contains(".ignore"));
-                // Only an explicit author repair permits a cold copy. No
-                // attachment is silently dropped from a successful copy.
                 std::fs::remove_file(package.join("nested/link.txt")).unwrap();
                 let copied = discover().await.unwrap().unwrap();
                 let cached = Path::new(copied.packages[0].location()).parent().unwrap();

@@ -36,8 +36,6 @@ pub struct BoundMutationTarget {
 
 impl std::fmt::Debug for BoundMutationTarget {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The logical target and whether a live ticketed owner is held —
-        // never ticket internals or payload bytes.
         formatter
             .debug_struct("BoundMutationTarget")
             .field("logical", &self.logical)
@@ -70,7 +68,6 @@ impl BoundMutationTarget {
         &self.logical
     }
 
-    /// A bound target holding the shared remote owner.
     pub(crate) fn ready(
         logical: PathBuf,
         review: Option<serde_json::Value>,
@@ -83,14 +80,10 @@ impl BoundMutationTarget {
         }
     }
 
-    /// Aborts the live ticketed preparation — the explicit
-    /// denied/cancelled-preflight cleanup. An already-consumed owner is
-    /// a no-op; the owner's drop covers every other settlement path.
     pub(crate) async fn abort(&self) {
         let _ = self.prepared.abort().await;
     }
 
-    /// The shared remote owner of the live ticketed preparation.
     pub(crate) fn prepared(&self) -> Arc<PreparedRemoteMutation> {
         self.prepared.clone()
     }
@@ -120,14 +113,6 @@ impl PreparedRemoteMutation {
             .take()
     }
 
-    /// Consumes the ticket and commits the publish crossing. A clean
-    /// pre-crossing error best-effort aborts the ticket under a detached
-    /// cancellation — a refusal that never reached the wire may leave it
-    /// live. `WriteOutcomeUnknown` sends no spurious abort: the ticket is
-    /// already consumed on whichever side published, and a second
-    /// `AbortWrite` would hit a foreign or vacant slot. Cancellation
-    /// normalization and `WriteOutcomeUnknown` → `OutcomeUnknown`
-    /// mapping are the tool's.
     pub(crate) async fn commit(
         &self,
         cancellation: &ExecutionCancellation,
@@ -154,13 +139,10 @@ impl PreparedRemoteMutation {
         }
     }
 
-    /// Whether a live ticketed preparation is still held — Debug only.
     fn live_for_debug(&self) -> bool {
         self.prepared.lock().is_ok_and(|slot| slot.is_some())
     }
 
-    /// Consumes the ticket and aborts the preparation — the explicit
-    /// denied/cancelled-preflight cleanup path.
     pub(crate) async fn abort(&self) -> std::io::Result<()> {
         let Some(prepared) = self.take() else {
             return Ok(());
@@ -168,8 +150,6 @@ impl PreparedRemoteMutation {
         self.abort_prepared_detached(&prepared).await
     }
 
-    /// One bounded abort under a detached cancellation: cleanup is never
-    /// itself cancelled away by the cancelled waiter it serves.
     async fn abort_prepared_detached(&self, prepared: &PreparedMutation) -> std::io::Result<()> {
         let detached = ExecutionCancellation::detached(
             CancellationSignal::new(),
@@ -188,11 +168,6 @@ impl Drop for PreparedRemoteMutation {
             return;
         };
         drop(slot);
-        // Arrange the abort independent of whatever waiter was cancelled:
-        // on a live runtime the dispatch runs bounded under its own
-        // detached cancellation; with no runtime the ticket honestly
-        // stays occupied on the Client until the connection drops — the
-        // capacity is never silently reused.
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let scope = self.scope.clone();
             handle.spawn(async move {
@@ -206,10 +181,6 @@ impl Drop for PreparedRemoteMutation {
     }
 }
 
-/// Maps one remote commit outcome onto the tool's terminal result: a
-/// pre-wire `Interrupted` normalizes to the settled cancellation,
-/// `WriteOutcomeUnknown` to `OutcomeUnknown` — a racing cancellation can
-/// never override it — and a clean refusal to the stable failure text.
 pub(crate) fn commit_error_result(
     path: &str,
     cancellation: &ExecutionCancellation,

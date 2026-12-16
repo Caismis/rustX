@@ -1,6 +1,3 @@
-//! Tests that stayed in the monolith because their fixtures live in
-//! monolith-only modules; assertions are unchanged.
-
 use serde::Serialize;
 use serde_json::Value;
 

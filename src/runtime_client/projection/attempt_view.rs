@@ -1,4 +1,3 @@
-//! A captured Attempt is borrowed until a public snapshot actually needs ownership.
 use super::super::{
     settings::AdmittedSettings,
     snapshot::{

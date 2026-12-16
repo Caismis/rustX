@@ -24,8 +24,6 @@ function controlledRefresh() {
     valueReads.push({ cut, domain: field.domain });
     const chunk = await nativeValue(fixture.cut, field, offset, current);
     if (cut.revision === fixture.cut.revision) return chunk;
-    // Keep selector byte lengths unchanged, while exposing which cut supplied
-    // the Inspector's actual bodies rather than relying on preview text.
     const body = atob(chunk.bytes_base64).replaceAll('output-', 'latest-').replaceAll('input-', 'fresh-');
     return { ...chunk, cut, bytes_base64: btoa(body) };
   };
@@ -85,8 +83,6 @@ it('refreshes a complete paged workflow atomically without changing the selected
   selectedVisit(ui.container);
   expect(screen.getByRole('tabpanel').textContent).toContain('output-60');
   expect(fixture.valueReads.some(read => read.cut.revision === fixture.fresh.revision)).toBe(false);
-  // A new facet read during the refresh must still use the complete old
-  // snapshot's cut, even though the outer Trace advertises the new one.
   fireEvent.click(screen.getByRole('tab', { name: 'Payload' }));
   await waitFor(() => expect(screen.getByRole('tabpanel').textContent).toContain('input-60'));
   expect(fixture.valueReads.at(-1)).toEqual({ cut: fixture.cut, domain: 'journal.input-node-0-60' });

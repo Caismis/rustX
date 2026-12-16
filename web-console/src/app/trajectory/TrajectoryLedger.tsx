@@ -23,7 +23,6 @@ export function TrajectoryLedger({ ref, rows, first, activeKey, focusKey, onFocu
 }) {
   const tx = useTranslation();
   const targets = useMemo(() => ledgerFocusTargets(rows), [rows]);
-  // As in Harness, only the Turn that owns the current selection draws its rail.
   const activeTurn = useMemo(() => {
     const row = activeKey === undefined ? undefined : rows.find(row => rowOwnsKey(row, activeKey));
     return row?.betweenTurns ? undefined : row?.turn?.ownerKey;
@@ -63,8 +62,6 @@ export function TrajectoryLedger({ ref, rows, first, activeKey, focusKey, onFocu
       .find(node => node.dataset.displayKey === restoringFocus.current);
     if (node) { node.focus({ preventScroll: true }); restoringFocus.current = undefined; }
   };
-  // A virtual range can settle in a child-only render after the parent's
-  // selection repair. Restore the mounted node without revealing offscreen rows.
   useLayoutEffect(restoreFocus);
   const requestOlder = (gapBefore?: string) => {
     if (!gapBefore && !canLoadEarlier) return;
@@ -98,15 +95,12 @@ export function TrajectoryLedger({ ref, rows, first, activeKey, focusKey, onFocu
       }
       prepend.current = null; followsTail.current = false;
     } else if (followsTail.current && rows.length) {
-      // The native scroll extent includes the composer's CSS clearance.
       pane.scrollTop = pane.scrollHeight;
     }
   }, [first, rows, virtualized, virtualizer]);
   useLayoutEffect(() => {
     const pane = viewport.current;
     if (!pane) return;
-    // Observe the content box: composer clearance changes its height even
-    // though the full-height ledger's border box stays fixed.
     const observer = new ResizeObserver(() => {
       if (followsTail.current) pane.scrollTop = pane.scrollHeight;
     });

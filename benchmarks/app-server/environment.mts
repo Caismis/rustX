@@ -18,7 +18,6 @@ assert.equal(process.platform,'linux');assert.ok(existsSync(binary));
 const ticksPerSecond=Number(execFileSync('getconf',['CLK_TCK'],{encoding:'utf8'}).trim());
 const measurements=[];
 for(const mode of [{name:'environment-one-client',clients:1,sessions:1,slow:false},{name:'environment-three-clients',clients:3,sessions:1,slow:false},{name:'environment-three-sessions',clients:3,sessions:3,slow:false},{name:'environment-one-idle-paused-client',clients:3,sessions:1,slow:true}]) {
-  // Reuse the existing empty script: every unexpected model request is a failure.
   const provider=await ProviderEmulator.start('web_config_repair');
   const root=mkdtempSync(join(tmpdir(),'rustx-environment-measure-')),home=join(root,'home'),workspace=join(root,'workspace');mkdirSync(home);mkdirSync(workspace);
   const token='environment-measurement-private-token';writeFileSync(join(root,'token'),token,{mode:0o600});
@@ -69,7 +68,6 @@ for(const mode of [{name:'environment-one-client',clients:1,sessions:1,slow:fals
     server=await launch(['--local-execution-session',sessionIds[0],'--local-execution-workspace',workspaces[0]]);
     const {child,endpoint}=server;
     const serverPid=child.pid!,settledTree=new Set(processTree(serverPid));
-    // The guardian, namespace launcher and lease watcher also belong to this tree.
     const executionPids=[...settledTree].filter(pid=>basename(readFileSync(`/proc/${pid}/cmdline`,'utf8').split('\0')[0])==='rustx-execution-client');
     assert.equal(executionPids.length,1,'The measured Session needs one admitted Execution Client');
     const [executionPid]=executionPids;

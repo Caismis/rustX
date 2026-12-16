@@ -219,9 +219,6 @@ impl From<crate::model::authoring::Compat> for ModelCompat {
     }
 }
 
-/// Resolve optional authoring overrides once, before an invocation is
-/// frozen. Endpoint/model rules never change an explicit declaration.
-/// Kept monolith-side: it consults the catalog-domain `compat` heuristics.
 pub(crate) fn compat_for_binding(
     mut compat: ModelCompat,
     protocol: ModelProtocol,
@@ -325,7 +322,6 @@ pub struct ProviderDefinition {
     pub api_key: CredentialSource,
 }
 
-/// Individually validated catalog entries, before reference closure.
 type CatalogEntries = (
     BTreeMap<ProviderId, ProviderDefinition>,
     BTreeMap<ModelRef, Arc<ModelDefinition>>,
@@ -341,7 +337,6 @@ type CatalogEntries = (
 pub struct ModelCatalog {
     providers: BTreeMap<ProviderId, ProviderDefinition>,
     models: BTreeMap<ModelRef, Arc<ModelDefinition>>,
-    // Native immutable ordinal indexes share identity bytes with the authoritative maps.
     model_ordinals: Arc<[ModelRef]>,
     profile_ordinals: Arc<[Arc<[ModelProfileId]>]>,
 }
@@ -399,8 +394,6 @@ impl ModelCatalog {
         Ok(catalog)
     }
 
-    /// Validate the authored catalog, then index only visible model choices.
-    /// Source settings may publish an empty catalog to existing Sessions.
     pub(crate) fn from_authoring(
         document: super::authoring::Catalog,
     ) -> Result<Self, ModelCatalogError> {
@@ -525,18 +518,6 @@ impl ModelCatalog {
             })
     }
 
-    /// Whether `selection` resolved against this catalog is exactly the
-    /// invocation `other_selection` resolves to against `other`.
-    ///
-    /// This is the effective request semantics an Attempt would freeze — the
-    /// resolved Profile, output budget, opaque parameters and
-    /// capabilities ([`analyze_selection`]) — together with the binding they
-    /// travel over: provider endpoint and credential source, wire model
-    /// identity, protocol, limits and compat. How a selection is authored
-    /// (an omitted versus an explicit default Profile) and catalog entries it
-    /// does not resolve through (other Models, unselected Profiles) are not
-    /// part of it. A selection that fails to resolve on either side is never
-    /// the same.
     pub(crate) fn same_invocation(
         &self,
         selection: &ModelSelection,
@@ -571,7 +552,6 @@ impl ModelCatalog {
         self.models.keys().cloned()
     }
 
-    /// Visible choices in the same order as the published catalog.
     pub(crate) fn selectable_model_refs(&self) -> impl Iterator<Item = &ModelRef> {
         self.model_ordinals.iter()
     }
@@ -786,10 +766,6 @@ impl CredentialEnvironment for MapCredentialEnvironment {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Document (wire) shapes
-// ---------------------------------------------------------------------------
-
 /// The native programmatic catalog document. TOML authoring is owned by
 /// [`super::authoring::Catalog`] and resolves into this typed representation.
 ///
@@ -855,7 +831,6 @@ pub struct ModelDocument {
     pub compat: ModelCompat,
 }
 
-/// Deserializes a map, rejecting duplicate keys instead of keeping the last.
 fn deserialize_unique_map<'de, D, V>(deserializer: D) -> Result<BTreeMap<String, V>, D::Error>
 where
     D: Deserializer<'de>,
@@ -884,10 +859,6 @@ where
 
     deserializer.deserialize_map(UniqueMap(std::marker::PhantomData))
 }
-
-// ---------------------------------------------------------------------------
-// Validation
-// ---------------------------------------------------------------------------
 
 fn validate_provider(
     id: &ProviderId,
@@ -926,9 +897,6 @@ fn validate_base_url(provider: &ProviderId, base_url: &str) -> Result<(), ModelC
     Ok(())
 }
 
-// A source may inherit its Provider from the other scope. In that case only
-// protocol-independent constraints are decidable here; composition supplies
-// the Provider's protocol before any Model can become an invocation binding.
 fn validate_model_fields(
     reference: &ModelRef,
     document: &ModelDocument,
@@ -1022,12 +990,6 @@ type ValidatedProfiles = (
     BTreeMap<ModelProfileId, ModelProfile>,
 );
 
-/// Validates the Profile contract of one Model.
-///
-/// With profiles: a nonempty collection, a declared `default_profile`, no
-/// model-level `request_params` (not even `{}`), and
-/// positive profile budgets within the Model hard maximum. Without profiles:
-/// no `default_profile`.
 fn validate_profiles(
     reference: &ModelRef,
     document: &ModelDocument,
@@ -1107,8 +1069,6 @@ fn validate_profiles(
     Ok((Some(default), profiles))
 }
 
-/// A declaration is a complete permutation, independent of default selection
-/// and of the catalog's lexical ordinal indexes. Never infer or repair it.
 fn validate_reasoning_profile_order(
     reference: &ModelRef,
     document: &ModelDocument,
@@ -1198,12 +1158,6 @@ fn validate_compat(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Errors
-// ---------------------------------------------------------------------------
-
-/// Borrowed credential-free catalog encoding. The authoritative immutable
-/// catalog remains the only owner of growing profile/model identities.
 pub(crate) struct ModelCatalogReadView<'a>(&'a ModelCatalog);
 impl ModelCatalog {
     pub(crate) fn model_count(&self) -> usize {
@@ -1815,7 +1769,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // endpoint matrix also verifies frozen overrides
+    #[allow(clippy::too_many_lines)]
     fn built_in_chat_policy_is_frozen_and_explicit_overrides_win() {
         use crate::model::invocation::ModelSelection;
         let cases = [
@@ -2106,7 +2060,7 @@ mod tests {
         }
     }
     #[test]
-    #[allow(clippy::too_many_lines)] // complete accepted/rejected permutation matrix
+    #[allow(clippy::too_many_lines)]
     fn reasoning_order_is_optional_or_a_complete_model_local_permutation() {
         for value in [document(), profiled(true), profiled(false)] {
             let catalog = catalog(value).unwrap();
@@ -2173,7 +2127,6 @@ mod tests {
             ),
         ] {
             let mut value = profiled(true);
-            // An identity in a different Model does not belong to this one.
             let mut other = value["models"]["chosen"].clone();
             other["profiles"] = json!({"foreign": {}});
             other["defaultProfile"] = json!("foreign");
@@ -2235,7 +2188,6 @@ mod tests {
         }
         let catalog = catalog(profiled(false)).unwrap();
         let model = catalog.model(&selected()).unwrap();
-        // No profile reads another's parameters.
         assert_eq!(
             Value::Object(
                 model
@@ -2290,7 +2242,6 @@ mod tests {
             let detail = invalid_profiles(value);
             assert!(detail.contains(expected), "{expected}: {detail}");
         }
-        // Profile identities are validated opaque names.
         for name in ["", "a b", "a/b"] {
             let mut value = profiled(false);
             value["models"]["chosen"]["profiles"][name] = json!({});
@@ -2299,7 +2250,6 @@ mod tests {
                 "{name:?}"
             );
         }
-        // The obsolete reasoning block is an unknown field.
         let mut value = document();
         value["models"]["chosen"]["reasoning"] =
             json!({"defaultProfile":"off","profiles":{"off":{"enabled":false}}});
@@ -2402,12 +2352,10 @@ mod tests {
         };
         for reasoning in [true, false] {
             let base = profiled(reasoning);
-            // An omitted Profile and an explicit default Profile are one invocation.
             assert!(same(&base, &implicit, &base, &explicit("balanced")));
             assert!(same(&base, &explicit("balanced"), &base, &implicit));
             let other = if reasoning { "fast" } else { "creative" };
             assert!(!same(&base, &implicit, &base, &explicit(other)));
-            // Editing an unselected Profile, or adding one, is no change.
             let mut edited = base.clone();
             edited["models"]["chosen"]["profiles"][other]["requestParams"] =
                 json!({"edited": true});
@@ -2420,7 +2368,6 @@ mod tests {
                 &explicit("balanced")
             ));
             assert!(!same(&base, &explicit(other), &edited, &explicit(other)));
-            // Moving the default changes the implicit selection only.
             let mut moved = base.clone();
             moved["models"]["chosen"]["defaultProfile"] = other.into();
             assert!(!same(&base, &implicit, &moved, &implicit));
@@ -2432,7 +2379,6 @@ mod tests {
             ));
             assert!(same(&base, &implicit, &moved, &explicit("balanced")));
         }
-        // Every effective property of the selected Profile counts.
         let base = profiled(true);
         let profile_edits: [Mutation; 3] = [
             |v| {
@@ -2445,7 +2391,6 @@ mod tests {
                     json!(null);
             },
         ];
-        // And so does every property of the binding it travels over.
         let bindings: [Mutation; 9] = [
             |v| v["providers"]["p"]["baseUrl"] = "https://other.example/v1".into(),
             |v| v["providers"]["p"]["apiKey"] = "$OTHER_KEY".into(),
@@ -2468,14 +2413,12 @@ mod tests {
                 "change {index}"
             );
         }
-        // A selection that no longer resolves is never the same.
         let mut removed = base.clone();
         removed["models"]["chosen"]["profiles"]
             .as_object_mut()
             .unwrap()
             .remove("fast");
         assert!(!same(&base, &explicit("fast"), &removed, &explicit("fast")));
-        // Explicit overrides are compared after resolution.
         let overriding = ModelSelection {
             request_params: json!({"seed": 1}).as_object().unwrap().clone(),
             ..explicit("balanced")

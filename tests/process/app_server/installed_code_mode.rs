@@ -172,7 +172,6 @@ impl InstalledRun {
     async fn script(&self, id: &str, code: &str) -> String {
         let before = self.provider.attempt_count();
         let turn = self.begin_script(id, code).await;
-        // Keep the driver's bounded notification queue flowing across turns.
         let settlement = settled(&self.client, &self.target);
         tokio::pin!(settlement);
         let state = loop {
@@ -236,8 +235,6 @@ async fn uses_the_installed_server_companions_and_reports_a_missing_worker() {
     bounded(async {
         for missing_worker in [false, true] {
             let calls = tempfile::NamedTempFile::new().unwrap();
-            // Larger than a worker IPC frame and the model preview. The script must
-            // receive the complete typed MCP result without replaying the call.
             let bytes = rustx_execution_protocol::MAX_ENCODED_FRAME_BYTES + 1;
             let mcp = McpFixture {
                 result_bytes: Some(bytes),
@@ -315,7 +312,6 @@ async fn check_full_output(run: &InstalledRun) {
     );
     assert!(!preview.contains("spill-middle"), "{preview}");
 
-    // Match the advertised path to a real file under the Client's private TMPDIR.
     let path = ignore::WalkBuilder::new(&run.client_scratch)
         .standard_filters(false)
         .build()
@@ -377,7 +373,6 @@ async fn cancellation_reaps_the_installed_worker_before_turn_settlement() {
                 2,
                 "{pids:?}"
             );
-            // The pending settlement probe uses the request ID reserved by result().
             let response = rpc(
                 &run.client,
                 101,

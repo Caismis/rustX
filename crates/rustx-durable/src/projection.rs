@@ -217,10 +217,6 @@ impl HistoricalModelInput {
             .collect()
     }
 
-    /// Visit a frozen projection in occurrence order without copying the checkpoint
-    /// or constructing an additional manifest of all Tail references.
-    /// # Errors
-    /// Rejects a checkpoint or occurrence outside the frozen selection.
     pub(crate) fn checkpoint_occurrences<'a>(
         &'a self,
         checkpoint: Option<&'a ProjectionCheckpoint>,

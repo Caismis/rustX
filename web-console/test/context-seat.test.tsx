@@ -26,11 +26,9 @@ it('keeps a background summary quiet at the frontier until it commits', async ()
   expect(view.container.querySelectorAll('[data-compaction-operation]')).toHaveLength(1);
   expect(view.container.querySelector('[data-compaction-periphery]')).toBeTruthy();
   expect(screen.getByRole('status').textContent).toContain('Summarizing previous context');
-  // A quiet indicator, never a disclosure card in the chat reading flow.
   expect(view.container.querySelector('[data-compaction-marker]')).toBeNull();
   expect(view.container.querySelector('button')).toBeNull();
   await observe({ ...base, compaction_operations: [operation('ready')] });
-  // Ready is scheduler bookkeeping, never Chat copy or a seat.
   expect(view.container.innerHTML).toBe('');
   await observe({ ...base, projection_head: projectionHead(), compaction_operations: [operation('committed', false)] });
   expect(view.container.innerHTML).toBe('');
@@ -146,7 +144,7 @@ it.each([null, 'Exact pre-commit failure'])('exact native release frees only A w
   expect(screen.getByRole('status').textContent).toBe('compactCompacting context…');
   expect(server.client.compact('A')).toBe(false);
   await observe({ ...base, compaction_count: 2, manual_compaction: { request_id: 'other-client', released: true, skipped: false, cancelled: false, error: null } });
-  expect(server.client.compact('A')).toBe(false); // Neither idle nor unrelated release owns A.
+  expect(server.client.compact('A')).toBe(false);
   expect(count()).toBe(1);
   await observe({ ...base, compaction_count: error ? 0 : 1, manual_compaction: { request_id: requestId, released: true, skipped: false, cancelled: false, error } });
   if (error) fireEvent.click(screen.getByRole('button', { name: 'compact · Compaction failed' }));
@@ -160,7 +158,7 @@ it.each([null, 'Exact pre-commit failure'])('exact native release frees only A w
     else server.reply(a);
   });
   expect(server.client.getSnapshot().views.A.compactionRequest).toBe(current);
-  expect(server.client.compact('A')).toBe(false); // A's transport settlement must not release B.
+  expect(server.client.compact('A')).toBe(false);
   expect(count()).toBe(2);
   await act(async () => server.reply(b));
 });
@@ -346,8 +344,6 @@ it('a committed checkpoint leaves the live status seat, including after remount'
   });
   expect(server.client.getSnapshot().views.A.compactionRequest?.status).toBe('succeeded');
   expect(view.container.innerHTML).toBe('');
-  // A new mounting (as after navigating back to this conversation) cannot
-  // turn the immutable historical checkpoint into a composer status again.
   view.unmount();
   const again = render(<ContextSeat client={server.client} sessionId="A"/>);
   expect(again.container.innerHTML).toBe('');

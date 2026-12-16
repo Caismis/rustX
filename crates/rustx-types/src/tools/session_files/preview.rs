@@ -171,8 +171,6 @@ pub fn read_from<R: Read>(
     })
 }
 
-/// Fill the stat-sized destination directly. Bounded slices preserve authority
-/// polling even when a complete file needs many physical reads.
 fn read_bytes(
     reader: &mut impl Read,
     allocation: usize,
@@ -193,8 +191,6 @@ fn read_bytes(
         }
     }
     data.truncate(filled);
-    // A single-byte fence preserves the complete-read max+1 check, including
-    // empty files that grow before their first physical read.
     if complete || filled < capacity {
         let mut fence = [0];
         loop {
@@ -246,7 +242,6 @@ fn page(
         let terminated = buffer[length - 1] == b'\n';
         if line >= offset {
             let segment = &buffer[..length - usize::from(terminated)];
-            // Store separators only between lines, preserving CR and empty lines.
             let separator = usize::from(!pending && lines > 0);
             if data.len() + separator + segment.len() > PAGE_BYTES {
                 return Err(too_large());

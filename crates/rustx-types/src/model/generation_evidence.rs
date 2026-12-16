@@ -101,7 +101,7 @@ impl GenerationEvidence {
         if generation == 0 {
             return None;
         }
-        #[allow(clippy::cast_precision_loss)] // Display metric; exactness is not claimed.
+        #[allow(clippy::cast_precision_loss)]
         Some(output_tokens as f64 / (generation as f64 / 1000.0))
     }
 }
@@ -114,13 +114,10 @@ impl GenerationEvidence {
 /// generation guard, so it can never inherit a replaced generation's spans.
 #[derive(Debug, Clone, Copy)]
 pub struct GenerationTiming {
-    /// The monotonic reading of this request's dispatch frontier.
     origin: u64,
     dispatch_after_start_ms: Option<u64>,
     terminal: Option<u64>,
-    /// Offset of the first observed model output.
     first: Option<u64>,
-    /// Offset of the most recent observed model output.
     last: Option<u64>,
 }
 
@@ -183,12 +180,6 @@ impl GenerationTiming {
     }
 }
 
-/// Whether one normalized model event carries generated model output.
-///
-/// Empty text deltas are explicitly excluded: some providers open a content
-/// block with an empty delta, and treating that as the first token would
-/// report a TTFT that measures the provider's framing rather than its
-/// generation.
 fn carries_model_output(event: &ModelEvent) -> bool {
     match event {
         ModelEvent::TextDelta { text, .. }
@@ -219,7 +210,6 @@ mod tests {
         }
     }
 
-    /// Offsets are measured from the dispatch frontier, not from zero.
     #[test]
     fn offsets_are_relative_to_the_dispatch_frontier() {
         let mut timing = GenerationTiming::started_at(10_000, Some(10_000));
@@ -231,7 +221,6 @@ mod tests {
         assert_eq!(evidence.terminal_ms, 1_000);
     }
 
-    /// A provider frame that carries no generated content is not output.
     #[test]
     fn framing_events_do_not_start_the_output_span() {
         let mut timing = GenerationTiming::started_at(0, Some(0));
@@ -252,7 +241,6 @@ mod tests {
         assert_eq!(timing.settle(500).first_output_ms, Some(400));
     }
 
-    /// A generation with no output keeps every output span unavailable.
     #[test]
     fn a_generation_without_output_has_no_spans() {
         let evidence = GenerationTiming::started_at(0, Some(0)).settle(750);
@@ -264,7 +252,6 @@ mod tests {
         assert_eq!(evidence.throughput_tokens_per_second(100), None);
     }
 
-    /// Derived metrics use only the authoritative endpoints.
     #[test]
     fn derived_metrics_use_authoritative_endpoints_only() {
         let evidence = GenerationEvidence {
@@ -281,7 +268,6 @@ mod tests {
         assert!((throughput - 500.0).abs() < f64::EPSILON);
     }
 
-    /// An unmeasurable decode span yields no rate rather than a huge one.
     #[test]
     fn a_zero_length_decode_span_has_no_throughput() {
         let evidence = GenerationEvidence {
@@ -294,7 +280,6 @@ mod tests {
         assert_eq!(evidence.throughput_tokens_per_second(10), None);
     }
 
-    /// A single output is both the first and the last one.
     #[test]
     fn a_single_output_settles_both_endpoints() {
         let mut timing = GenerationTiming::started_at(0, Some(0));

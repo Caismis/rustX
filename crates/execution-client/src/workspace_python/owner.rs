@@ -419,8 +419,6 @@ impl Owner {
             Ok(fixed) => fixed,
             Err(message) => {
                 if self.inputs_match(root, expected) {
-                    // The requested executable is outside Generation. Its
-                    // installation or repair must become observable on retry.
                     self.unavailable(root, message, expected.clone());
                 }
                 return;
@@ -450,9 +448,6 @@ impl Owner {
         {
             return;
         }
-        // This is the last classification before native creation dispatch.
-        // Waiting for capacity grants no permission to initialize a target
-        // another process added while this operation was suspended.
         match classify_target(&target) {
             Target::Absent => {}
             Target::Directory => {
@@ -493,17 +488,12 @@ impl Owner {
         requires: Option<&str>,
         expected: &Generation,
     ) {
-        // Snapshot after the environment exists and before its interpreters are
-        // probed. Creating `.venv` changes these stamps; a later replacement or
-        // a pin edit has not been checked and cannot be published.
         #[cfg(test)]
         pass_gate(&self.before_snapshot).await;
         let probed = generation_of(root);
         if self.shutdown.is_cancelled() || !probed.same_inputs(expected) {
             return;
         }
-        // The same snapshot authorizes inputs, probes and Ready publication.
-        // Root links are conflicts even if their resolved prefix is valid.
         if let Target::Conflict(message) = classify_target(target) {
             self.conflict(root, message, probed);
             return;
@@ -537,8 +527,6 @@ impl Owner {
                     return;
                 }
             };
-            // Retain the first witness across both probe awaits. Resampling
-            // after an alias change cannot authorize the earlier validation.
             if generation_of(root) != probed
                 || fixed.as_ref().is_some_and(|fixed| !fixed.is_current())
             {
@@ -870,7 +858,7 @@ impl Owner {
 }
 
 #[cfg(test)]
-#[allow(clippy::unnecessary_wraps)] // production returns None when HOME is missing
+#[allow(clippy::unnecessary_wraps)]
 pub(super) fn state_dir() -> Option<PathBuf> {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     if let Some(path) = std::env::var_os("RUSTX_WORKSPACE_PYTHON_STATE") {

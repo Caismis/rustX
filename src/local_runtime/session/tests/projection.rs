@@ -1,6 +1,3 @@
-//! Bounded list, summary, tree and history projections, and metadata
-//! publication that never opens a conversation store at read time.
-
 use super::super::{
     LineageSide, SESSION_LIST_PAGE_LIMIT, SESSION_NAME_LIMIT, SESSION_TREE_PAGE_LIMIT,
     SessionError, SessionNodeOrigin,
@@ -186,8 +183,6 @@ fn exact_summary_is_not_a_fuzzy_search_page() {
             .unwrap();
         earlier.push(prepared.session_id.clone());
     }
-    // Select the actual oldest row, including the public tie-break rule;
-    // wall-clock adjustments need not preserve allocation order.
     let target = earlier
         .iter()
         .min_by(|a, b| {
@@ -241,8 +236,6 @@ fn exact_and_list_summary_share_every_projected_field() {
         };
         append_history(&catalog, std::slice::from_ref(&message));
         let id = first_session(&catalog);
-        // Production persists the projection after the first canonical
-        // ordinary user commit; list/summary then read that stored line.
         if let MessageBlock::User(user) = &message
             && let Some(preview) = preview_of(user)
         {
@@ -303,8 +296,6 @@ fn an_unnamed_session_is_listed_by_its_first_user_message() {
             user("second", "and then the session picker"),
         ],
     );
-    // Production persists the projection after the first canonical
-    // ordinary user commit; the row then reads that stored line.
     let MessageBlock::User(first_message) = user("first", "  restore\n  the auth module  ") else {
         unreachable!("user helper builds a User block")
     };
@@ -350,9 +341,6 @@ fn an_unnamed_session_is_listed_by_its_first_user_message() {
     );
 }
 
-/// The derived row line is bounded and text-only: a long first message is
-/// cut with a visible mark, and a Session opened with no text at all has
-/// no line to show rather than an invented one.
 #[test]
 fn a_derived_row_line_is_bounded_and_only_ever_text() {
     let (_directory, mut catalog, _config) = open_catalog();
@@ -405,11 +393,6 @@ fn a_derived_row_line_is_bounded_and_only_ever_text() {
     );
 }
 
-/// P01–P03 fixture: `count` published Sessions, each with one ordinary
-/// user message in its root store and the projection persisted exactly as
-/// production publishes it after the first canonical commit. Even-indexed
-/// Sessions are named so all three query kinds have real subjects. More
-/// than one page of rows makes every continuation real.
 fn catalog_with_projected_sessions(count: usize) -> (TempDir, SessionCatalog, Vec<SessionId>) {
     let (directory, mut catalog, _config) = open_catalog();
     let mut sessions = Vec::new();
@@ -442,8 +425,6 @@ fn catalog_with_projected_sessions(count: usize) -> (TempDir, SessionCatalog, Ve
                 .rename(&session_id, &format!("Project {index:02}"))
                 .expect("name the Session");
         }
-        // This fixture tests paging of persisted activity, not the host
-        // wall clock's monotonicity while creating many databases.
         let activity =
             chrono::DateTime::from_timestamp(4_102_444_800 + i64::try_from(index).unwrap(), 0)
                 .unwrap();
@@ -453,14 +434,10 @@ fn catalog_with_projected_sessions(count: usize) -> (TempDir, SessionCatalog, Ve
     (directory, catalog, sessions)
 }
 
-/// The store opens — if any — of the native list/search path happen on the
-/// calling thread, so the per-thread delta brackets a call exactly; the
-/// process-wide counter would be contaminated by parallel tests.
 fn opens_on_this_thread() -> u64 {
     crate::durable::conversation_store_opens_on_this_thread()
 }
 
-// P01
 #[test]
 fn the_first_list_page_reads_persisted_projections_without_opening_a_store() {
     let (_directory, catalog, sessions) = catalog_with_projected_sessions(70);
@@ -485,7 +462,6 @@ fn the_first_list_page_reads_persisted_projections_without_opening_a_store() {
     }
 }
 
-// P02
 #[test]
 fn every_continuation_page_reads_persisted_projections_without_opening_a_store() {
     let (_directory, catalog, sessions) = catalog_with_projected_sessions(70);
@@ -505,7 +481,6 @@ fn every_continuation_page_reads_persisted_projections_without_opening_a_store()
     for (index, row) in page.sessions.iter().enumerate() {
         assert_eq!(&row.id, &sessions[69 - 64 - index]);
     }
-    // A filtered continuation pages the matching set the same way.
     let opens = opens_on_this_thread();
     let page = catalog
         .list_page(Some("topic row"), 32, 32)
@@ -516,11 +491,9 @@ fn every_continuation_page_reads_persisted_projections_without_opening_a_store()
     assert_eq!(&page.sessions[0].id, &sessions[69 - 32]);
 }
 
-// P03 (native half; the App Server half lives in the scripted protocol suite)
 #[test]
 fn searching_by_identity_name_and_projection_opens_no_store() {
     let (_directory, catalog, sessions) = catalog_with_projected_sessions(70);
-    // By SessionId substring.
     let needle: String = sessions[7].as_str().chars().take(20).collect();
     let opens = opens_on_this_thread();
     let page = catalog
@@ -537,7 +510,6 @@ fn searching_by_identity_name_and_projection_opens_no_store() {
             .all(|row| row.id.as_str().to_lowercase().contains(&needle)),
         "every identity hit matches the needle"
     );
-    // By name (Session 42 is named "Project 42").
     let opens = opens_on_this_thread();
     let page = catalog
         .list_page(Some("project 42"), 0, SESSION_LIST_PAGE_LIMIT)
@@ -550,7 +522,6 @@ fn searching_by_identity_name_and_projection_opens_no_store() {
         page.sessions[0].preview.as_deref(),
         Some("topic row 42 unique-42")
     );
-    // By projection substring (Session 69 is unnamed), case-insensitively.
     let opens = opens_on_this_thread();
     let page = catalog
         .list_page(Some("UNIQUE-69"), 0, SESSION_LIST_PAGE_LIMIT)
@@ -560,7 +531,6 @@ fn searching_by_identity_name_and_projection_opens_no_store() {
     assert_eq!(page.sessions[0].id, sessions[69]);
 }
 
-// P04
 #[test]
 fn an_empty_session_reads_as_the_identity_fallback_without_opening_a_store() {
     let (_directory, catalog, _config) = open_catalog();
@@ -583,7 +553,6 @@ fn an_empty_session_reads_as_the_identity_fallback_without_opening_a_store() {
     assert_eq!(row.preview, None);
 }
 
-// P06 (write-level half; the runtime half lives in the scripted protocol suite)
 #[test]
 fn a_second_projection_publication_is_a_write_level_no_op() {
     let (_directory, mut catalog, _config) = open_catalog();
@@ -619,7 +588,6 @@ fn a_second_projection_publication_is_a_write_level_no_op() {
     );
 }
 
-// P07 (catalog half; the rename-before-first-input half is scripted)
 #[test]
 fn a_projection_published_underneath_a_name_survives_renaming() {
     let (_directory, mut catalog, _config) = open_catalog();
@@ -655,9 +623,8 @@ fn a_projection_published_underneath_a_name_survives_renaming() {
     );
 }
 
-// P08 (native half; the agent-sourced-input half is scripted)
 #[test]
-#[allow(clippy::too_many_lines)] // One commit/ABA/coalescing audit of the same native Session.
+#[allow(clippy::too_many_lines)]
 fn branching_and_switching_the_active_node_keeps_the_root_projection() {
     let (directory, mut catalog, _config) = open_catalog();
     let history = source_history();
@@ -782,19 +749,15 @@ fn branching_and_switching_the_active_node_keeps_the_root_projection() {
     );
 }
 
-// P09
-#[allow(clippy::too_many_lines)] // One fork preview audit.
+#[allow(clippy::too_many_lines)]
 #[test]
 fn fork_carries_the_seed_projection_into_the_visibility_commit() {
     let (_directory, mut catalog, _config) = open_catalog();
     let history = vec![user("u1", "seed alpha"), user("u2", "later beta")];
     let (conversation, session, node) = append_history(&catalog, &history);
-    // Deliberately never persist the source projection: the fork must
-    // derive from the frozen seed, never copy the source row.
     let store = store_for(&catalog, &session, &conversation);
     let revision = store.load_head().expect("source head").revision;
     let source = lineage_at(&store, &conversation, revision);
-    // A fork cutting before the first user message retains no subject.
     let (fork_empty, editor) = catalog
         .prepare_fork_session(
             &state(),
@@ -836,7 +799,6 @@ fn fork_carries_the_seed_projection_into_the_visibility_commit() {
         "a fork whose cut excludes every ordinary user message has no projection"
     );
 
-    // A fork cutting before the second user message retains the first.
     let (fork, _) = catalog
         .prepare_fork_session(
             &state(),
@@ -847,9 +809,6 @@ fn fork_carries_the_seed_projection_into_the_visibility_commit() {
         .expect("prepare fork");
     assert_eq!(fork.display_preview.as_deref(), Some("seed alpha"));
 
-    // A seed whose first chronological user boundary is not ordinary:
-    // the projection subject is the first *ordinary* user message in the
-    // retained seed, even when that is a later message.
     let (_directory, catalog, _config) = open_catalog();
     let history = vec![
         status("boot", "Boot"),
@@ -874,14 +833,10 @@ fn fork_carries_the_seed_projection_into_the_visibility_commit() {
     );
 }
 
-// P14
 #[test]
 fn a_missing_projection_is_not_repaired_at_list_time() {
     let (_directory, catalog, _config) = open_catalog();
     append_history(&catalog, &[user("first", "crash window subject")]);
-    // The root store HAS a first user boundary but the projection was
-    // never persisted (the crash window): listing must not open the store
-    // to find out, and repair is an explicit seam, never a list-time one.
     let id = first_session(&catalog);
     let opens = opens_on_this_thread();
     assert_eq!(
@@ -900,16 +855,10 @@ fn a_missing_projection_is_not_repaired_at_list_time() {
     assert_eq!(row.preview, None, "no fallback repair at list time");
 }
 
-/// `/resume` pages and searches the resume-visible set only. Hidden
-/// unused shells interspersed between used Sessions open no holes, shift
-/// no offsets, duplicate no continuation rows, and are never matched by
-/// a query — even when they carry a name.
 #[test]
 fn session_list_projection_is_bounded_searchable_and_continuable() {
     let (_directory, mut catalog, _config) = open_catalog();
     let mut allocated = vec![first_session(&catalog)];
-    // Alternate used and untouched Sessions: session-1/3/5 own durable
-    // user work; session-2/4 are internal shells that stay hidden.
     for index in 0..5 {
         if index > 0 {
             let prepared = catalog
@@ -995,8 +944,6 @@ fn session_list_projection_is_bounded_searchable_and_continuable() {
         "search never reaches into hidden internal shells"
     );
 
-    // Search paginates the visible matching set with the same
-    // continuation contract.
     let searched = catalog
         .list_page(Some("paged session"), 0, 2)
         .expect("first searched page");

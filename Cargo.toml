@@ -63,7 +63,6 @@ serde = { version = "1", features = ["derive", "rc"] }
 # back as exactly the binary64 value that was written (and that JSON clients
 # print), or a native source round trip would silently move them.
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
-# Compact private observation records; already locked transitively.
 rmp-serde = "1.3.1"
 rangemap = "1.8"
 thiserror = "2"
@@ -73,7 +72,6 @@ thiserror = "2"
 pep-508 = "0.5.0"
 chumsky = "=1.0.0-alpha.8"
 uv-normalize = "0.0.40"
-# Lossless editing of user-authored TOML settings.
 toml_edit = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = { version = "0.10", features = ["serde"] }
@@ -89,10 +87,6 @@ tower = { version = "0.5", default-features = false }
 # Schemas never acquire host file/network authority from a reference URI.
 # Generated meta validators avoid retaining bundled-draft trees at runtime.
 jsonschema = { version = "0.60.2", default-features = false, features = ["macros"] }
-# Glob/Grep pattern validation compiled Server-side for model-facing
-# diagnostics; the physical engines live on the Execution Client. No `rg`
-# executable is ever spawned, and none of their defaults are part of the
-# model-facing tool contract.
 globset = "0.4.19"
 ignore = "0.4.33"
 # POSIX/bash AST for Issue #544 Bash read-only admission (ZCode semantic port).
@@ -111,7 +105,6 @@ url = "2"
 sha2 = "0.10"
 constant_time_eq = "0.4"
 jsonwebtoken = { version = "10.4", default-features = false, features = ["aws_lc_rs"] }
-# Bounded line comparisons for captured per-turn workspace changes.
 imbl = { version = "7.0.0", features = ["serde"] }
 base64 = "0.22"
 rustx-types = { path = "crates/rustx-types" }
@@ -119,11 +112,9 @@ rustx-conversation = { path = "crates/rustx-conversation" }
 rustx-publication = { path = "crates/rustx-publication" }
 rustx-durable = { path = "crates/rustx-durable" }
 rustx-workflow = { path = "crates/rustx-workflow" }
-# Workspace crates extracted from src/ (bottom-up split).
 rustx-bounded-json = { path = "crates/rustx-bounded-json" }
 rustx-bounded-file = { path = "crates/rustx-bounded-file" }
 rustx-identity = { path = "crates/rustx-identity" }
-# Bounded validation of native managed PNG image outputs.
 png = "0.18.1"
 getrandom = "0.3.4"
 caseless = "0.2.2"
@@ -153,8 +144,6 @@ rusqlite = { version = "0.40.2", features = ["bundled", "hooks", "functions", "p
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "connect"] }
 
 zip = { version = "8.6", default-features = false, features = ["deflate"] }
-# The proven descriptor-relative filesystem primitives the physical
-# Execution Client shares; there is no parallel implementation.
 rustx-confined-fs = { path = "crates/confined-fs" }
 rustx-execution-protocol = { path = "crates/execution-protocol" }
 rustx-execution-server = { path = "crates/execution-server" }
@@ -176,9 +165,6 @@ nix = { version = "0.31.3", features = ["net"] }
 rustx-execution-client = { path = "crates/execution-client", features = ["test-support"] }
 rustx-process-supervisor = { path = "crates/process-supervisor", features = ["test-support"] }
 
-# The physical structured-document decoder — production code reaches it
-# only across the Execution Client process boundary; it is linked here
-# only for parser-boundary tests.
 rustx-document-reader = { path = "crates/document-reader" }
 rusqlite = { version = "0.40.2", features = ["trace"] }
 tokio = { version = "1", features = ["test-util"] }
@@ -188,14 +174,9 @@ rustx-types = { path = "crates/rustx-types", features = ["test-fixtures"] }
 rustx-durable = { path = "crates/rustx-durable", features = ["test-hooks"] }
 
 [profile.dev.build-override]
-# Derive and proc-macro expansion dominates the serial front-end of each rustX
-# unit; hosting proc macros and build scripts optimized shortens every rustc
-# invocation that follows, at a one-time cost inside the dependency build.
 opt-level = 2
 
 [profile.test]
-# Bound non-incremental harness compilation on standard runners while
-# preserving file/line backtraces. Match incremental builds' CGU partitioning.
 debug = "line-tables-only"
 codegen-units = 256
 
@@ -204,9 +185,6 @@ codegen-units = 256
 codegen-units = 1
 
 [profile.dev.package."*"]
-# Third-party dependency debuginfo is never consumed in CI: it only inflates
-# the test binaries toward 1 GB and slows link, pack and artifact transfer.
-# Workspace members keep their own line tables via the base profiles.
 debug = false
 
 [profile.test.package."*"]

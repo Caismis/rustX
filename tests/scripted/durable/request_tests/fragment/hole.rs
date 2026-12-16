@@ -4,8 +4,6 @@ use crate::scripted_suites::durable::request_tests::fragment::shape::assert_shap
 use crate::scripted_suites::durable::request_tests::fragment::shape::shape_oracle;
 use crate::scripted_suites::durable::request_tests::fragment::shape::shape_snapshot;
 
-// Occurrence coordinates are generated only from the original RequestStart and
-// the native selected rank. There is no per-R hole table or copied binding list.
 pub fn hole_path(item: u64) -> Vec<String> {
     vec![
         "messages".into(),

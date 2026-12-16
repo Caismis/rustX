@@ -50,7 +50,6 @@ export function WorkspaceFollowGlobal({
   const tx = useTranslation();
   const actor = useSettingsActor();
   const page = usePageTransaction();
-  const setModuleReset = page?.setModuleReset;
   const unitsRef = useRef(units);
   unitsRef.current = units;
 
@@ -84,11 +83,7 @@ export function WorkspaceFollowGlobal({
     () => false,
   );
 
-  // A staged reset is page-level intent: it survives this row's unmount and
-  // remount (e.g. an Extensions filter switch) exactly like a detached draft,
-  // so a remount with one pending starts back on the pending-following view.
-  const stagedReset = scope === 'workspace' && (page?.moduleReset?.length ?? 0) > 0;
-  const [customized, setCustomized] = useState((hasOverrides || hasUnitDraft) && !stagedReset);
+  const [customized, setCustomized] = useState(hasOverrides || hasUnitDraft);
   const [confirmingReset, setConfirmingReset] = useState(false);
   const prevContext = useRef({ actor, hasOverrides });
 
@@ -101,28 +96,13 @@ export function WorkspaceFollowGlobal({
     if (hasUnitDraft) setCustomized(true);
   }, [actor, hasOverrides, hasUnitDraft]);
 
-  // On remount the pending reset's Cancel callback still points at the dead
-  // instance's setter — re-arm it with the staged mutations, not a fresh set.
-  useEffect(() => {
-    const pending = page?.moduleReset;
-    if (pending?.length) setModuleReset?.(pending, () => setCustomized(true));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // A conflicting save leaves the workspace overrides in place: the switch
-  // falls back to the honest customized view, and the row surfaces the same
-  // adopt/retry recovery the page footer would show.
   const conflict = page?.conflict;
   useEffect(() => {
     if (conflict) setCustomized(true);
   }, [conflict]);
 
-  // A refused (rejected or unknown-outcome) reset is neither "still
-  // customized" nor "following": the overrides still exist natively while
-  // the removal intent stays staged. The failure belongs to this switch — it
-  // alone owns the visible diagnosis and the retry/abandon recovery, since
-  // the field editors it would inherit from are already hidden.
-  const resetError = page?.moduleResetError;
+  const failures = page?.resetFailures ?? [];
+  const reviewRequired = failures.some(failure => failure.kind !== 'rejected');
 
   const groupRef = useRef<HTMLDivElement>(null);
   const wasConfirming = useRef(false);
@@ -139,7 +119,13 @@ export function WorkspaceFollowGlobal({
 
   if (scope !== 'workspace') return <>{children}</>;
 
-  const following = !customized;
+  const clearing = !!page && (page.saving || !page.writeReady);
+  const reviewReset = () => {
+    page?.abandonModuleReset();
+    setCustomized(true);
+    groupRef.current?.querySelector<HTMLElement>('[role="switch"]')?.focus();
+  };
+  const following = !customized || (page?.moduleResetPending === true && !conflict);
   const description = following
     ? hasOverrides
       ? tx('settings:workspace.follow-global.pending-reset')
@@ -157,6 +143,9 @@ export function WorkspaceFollowGlobal({
             <Switch
               aria-label={tx('settings:workspace.follow-global.title')}
               checked={following}
+              readOnly={clearing}
+              aria-disabled={clearing || undefined}
+              className="aria-disabled:cursor-wait aria-disabled:opacity-64"
               onCheckedChange={nextFollow => {
                 if (nextFollow) {
                   if ((hasOverrides && authoredRemovals.length > 0) || hasUnitDraft) { setConfirmingReset(true); return; }
@@ -164,7 +153,7 @@ export function WorkspaceFollowGlobal({
                   setCustomized(false);
                 } else {
                   setConfirmingReset(false);
-                  setModuleReset?.(undefined);
+                  page?.abandonModuleReset();
                   setCustomized(true);
                 }
               }}
@@ -177,13 +166,13 @@ export function WorkspaceFollowGlobal({
             control={
               <>
                 <Button variant="ghost" size="sm" data-confirm-cancel onClick={() => setConfirmingReset(false)}>{tx('settings:aria.cancel')}</Button>
-                <Button variant="destructive" size="sm" onClick={() => {
+                <Button variant="destructive" size="sm" disabled={clearing} onClick={() => {
                   setConfirmingReset(false);
-                  page?.discardDrafts();
-                  setCustomized(false);
-                  if (hasOverrides && authoredRemovals.length > 0) {
-                    setModuleReset?.(authoredRemovals, () => setCustomized(true));
-                    page?.savePage();
+                  if (hasOverrides && authoredRemovals.length > 0 && page) {
+                    page.resetModule(authoredRemovals);
+                  } else {
+                    page?.discardDrafts();
+                    setCustomized(false);
                   }
                 }}>{tx('settings:workspace.follow-global.confirm-clear')}</Button>
               </>
@@ -201,20 +190,29 @@ export function WorkspaceFollowGlobal({
             }
           />
         )}
-        {resetError && (
+        {failures.length > 0 && (
           <SettingsRow
-            label={`${tx('settings:workspace.follow-global.title')} ${tx('settings:bridge.was-not-saved')}${resetError.detail ? ` ${resetError.detail}` : ''}`}
+            label={<span role="alert">{failures.map(failure => (
+              <span key={failure.id} className="block">{failure.label} · {failure.kind === 'uncertain'
+                ? tx('settings:workspace.follow-global.unknown')
+                : failure.kind === 'conflict' ? tx('settings:unsaved.save-conflict')
+                  : `${tx('settings:bridge.was-not-saved')} ${failure.detail}`}</span>
+            ))}</span>}
             control={
               <>
-                <Button variant="ghost" size="sm" onClick={page?.abandonModuleReset}>{tx('settings:workspace.follow-global.keep-custom')}</Button>
-                <Button variant="ghost" size="sm" onClick={page?.retryModuleReset}>{tx('settings:aria.retry')}</Button>
+                <Button variant="ghost" size="sm" disabled={clearing} onClick={reviewReset}>
+                  {tx(reviewRequired ? 'settings:workspace.follow-global.review' : 'settings:workspace.follow-global.keep-custom')}
+                </Button>
+                {failures.some(failure => failure.kind === 'rejected') && (
+                  <Button variant="ghost" size="sm" disabled={clearing} onClick={page?.retryModuleReset}>{tx('settings:aria.retry')}</Button>
+                )}
               </>
             }
           />
         )}
       </SettingsGroup>
       </div>
-      {customized ? children
+      {!following ? children
         : hasOverrides ? null
           : <fieldset disabled data-following-global className="m-0 min-w-0 border-0 p-0">
             <legend className={settingsContentCss.visuallyHidden}>{tx('settings:workspace.follow-global.effective')}</legend>

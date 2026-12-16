@@ -32,8 +32,6 @@ export function createOutlines(root: Object3D, color: () => string, options?: { 
       root.traverse(item => {
         if (!(item instanceof Mesh)) return;
         meshes.push(item); check(meshes.length <= L.parts, 'limit');
-        // Alpha-tested/translucent silhouettes need a texture-aware method; keep
-        // authored materials intact and report this optional mode unavailable.
         const palette = Array.isArray(item.material) ? item.material : [item.material];
         check(palette.every(material => !material.transparent && material.opacity === 1 && material.alphaTest === 0), 'unsupported');
         const geometry = item.geometry;
@@ -96,8 +94,6 @@ export function createOutlines(root: Object3D, color: () => string, options?: { 
         geometry.setAttribute('faceA', new InterleavedBufferAttribute(buffer, 3, 3)); geometry.setAttribute('faceB', new InterleavedBufferAttribute(buffer, 3, 6));
         geometry.setAttribute('edgeKind', new InterleavedBufferAttribute(buffer, 1, 9)); geometries.add(geometry); return geometry;
       };
-      // Generated sources retain identity local transforms. Keep authored and
-      // transformed graphs on the per-occurrence normal-matrix path below.
       let packed = options?.generated === true;
       if (packed) { root.updateMatrixWorld(true); const identity = new Matrix4(); root.traverse(item => { if (!item.matrix.equals(identity)) packed = false; }); }
       const buffers = packed ? [] : data.map(buffer);
@@ -136,8 +132,6 @@ export function createOutlines(root: Object3D, color: () => string, options?: { 
         return material;
       };
       if (packed) {
-        // Admission above includes repeated occurrences: the two fixed output
-        // allocations together retain at most 65,536 * 80 bytes (5 MiB).
         for (const sided of [false, true]) {
           const members = meshes.map((mesh, id) => ({ mesh, id })).filter(({ mesh }) => doubleSide(mesh) === sided);
           const length = members.reduce((sum, { mesh }) => sum + data[unique.get(mesh.geometry)!].length, 0);

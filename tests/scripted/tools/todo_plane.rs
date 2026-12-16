@@ -1,5 +1,3 @@
-//! Native whole-list replacement and the batch authority shared with Code Mode.
-
 use super::super::{common, support::todo::TodoPlane};
 use rustx::message::types::{ContentBlockIndex, MessageBlock, ToolCallOccurrenceRef};
 use rustx::runtime::identity::{AttemptId, MessageId, ToolId};

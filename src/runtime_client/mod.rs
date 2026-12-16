@@ -123,6 +123,7 @@ pub mod types;
 #[cfg(test)]
 pub(crate) mod test_sync;
 
+pub use crate::runtime::request_history::{RequestHistory, RequestHistoryError};
 pub use attachment::RuntimeAttachment;
 pub use endpoint::RuntimeClientEndpoint;
 pub use event::{RuntimeClientEvent, RuntimeClientOutcome};
@@ -130,10 +131,6 @@ pub use host::{
     EventDelivery, EventSubscription, HostConstructionError, RuntimeClientHost,
     RuntimeClientHostConfig,
 };
-// `RequestHistory` is runtime-owned semantic state (Issue #61); the Runtime
-// Client boundary re-exports it because the host serves it to clients, but
-// the type never lives under the projection read model.
-pub use crate::runtime::request_history::{RequestHistory, RequestHistoryError};
 pub use snapshot::{
     InFlightAssistantMessage, InFlightBlock, InboundDiagnostics, InboundDrainView, InboundItemView,
     RuntimeClientAgent, RuntimeClientAttempt, RuntimeClientAttemptPhase, RuntimeClientContextView,

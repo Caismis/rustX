@@ -145,18 +145,8 @@ const FUNCTION_CLOSE: &str = "</function>";
 const PARAMETER_OPEN_PREFIX: &str = "<parameter=";
 const PARAMETER_CLOSE: &str = "</parameter>";
 
-/// The longest payload accepted inside a reserved opener. A tool name or a
-/// parameter key is an identifier; anything longer is prose that happens to
-/// begin with the reserved prefix, and bounding it keeps the opener probe
-/// constant work.
 const MAX_RESERVED_NAME_BYTES: usize = 128;
 
-/// Whether a reserved opener's payload is a plausible function name or
-/// parameter key.
-///
-/// This is what separates an emitted `<function=write_file>` from an
-/// illustrative `<function=...>`: the first names a tool, the second is an
-/// ellipsis a human wrote to mean "your function here".
 fn is_reserved_name(name: &str) -> bool {
     if name.is_empty() || name.len() > MAX_RESERVED_NAME_BYTES {
         return false;
@@ -168,10 +158,6 @@ fn is_reserved_name(name: &str) -> bool {
     leading && characters.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
-/// Matches a reserved opener at the head of `rest`, returning what follows
-/// it. The payload search is bounded by [`MAX_RESERVED_NAME_BYTES`], so an
-/// unterminated `<parameter=` in prose costs a bounded probe rather than a
-/// scan to the end of the output.
 fn reserved_opener<'a>(rest: &'a str, prefix: &str) -> Option<&'a str> {
     let after = rest.strip_prefix(prefix)?;
     let close = after
@@ -182,15 +168,11 @@ fn reserved_opener<'a>(rest: &'a str, prefix: &str) -> Option<&'a str> {
     is_reserved_name(&after[..close]).then(|| &after[close + '>'.len_utf8()..])
 }
 
-/// Whether a line opens or closes a Markdown code fence. A fence is the one
-/// piece of layout that is an explicit declaration rather than presentation:
-/// the author is marking the block as quoted.
 fn is_code_fence(line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with("```") || line.starts_with("~~~")
 }
 
-/// What one line of output settled about ownership.
 enum LineOutcome {
     /// Everything so far is reserved markup or envelope payload, and no
     /// region has closed yet. The scan continues into the next line with the
@@ -205,13 +187,6 @@ enum LineOutcome {
     Document,
 }
 
-/// The bounded recognizer state: which reserved envelopes are currently
-/// open.
-///
-/// There is no "was there prose recently" flag, because prose ownership is
-/// not something the scan re-decides. Once a line hands ownership to the
-/// document the scan is over; while it is still running, everything behind
-/// it is reserved markup or envelope payload by construction.
 #[derive(Debug, Default)]
 struct EmissionScan {
     function_open: bool,
@@ -219,15 +194,10 @@ struct EmissionScan {
 }
 
 impl EmissionScan {
-    /// Whether the scan currently stands inside a reserved envelope, where
-    /// ordinary characters are the envelope's payload rather than the
-    /// document's words.
     const fn inside_envelope(&self) -> bool {
         self.function_open || self.parameter_open
     }
 
-    /// Consumes one line of output, carrying envelope state across the call
-    /// so a region may span lines or sit entirely within one.
     fn consume_line(&mut self, line: &str) -> LineOutcome {
         if is_code_fence(line) {
             return LineOutcome::Document;
@@ -301,8 +271,6 @@ pub fn tool_protocol_emission(output: &str) -> Option<QwenReservedEnvelope> {
 mod tests {
     use super::{QwenReservedEnvelope, tool_protocol_emission};
 
-    /// The real vLLM/Qwen emission contract, complete and nested, is
-    /// recognized.
     #[test]
     fn a_complete_nested_emission_is_recognized() {
         let output = "<tool_call>\n<function=write_file>\n<parameter=path>\nnotes.txt\n\
@@ -320,9 +288,6 @@ mod tests {
         assert!(tool_protocol_emission(output).is_some());
     }
 
-    /// A partially consumed emission — the serving stack stripped the outer
-    /// envelope and left the parameter region behind — is still an emission,
-    /// pretty-printed or inline.
     #[test]
     fn a_residual_parameter_region_is_recognized() {
         for output in [
@@ -337,8 +302,6 @@ mod tests {
         }
     }
 
-    /// A parameterless call still leaks a complete function region, in
-    /// either layout, wrapped or bare.
     #[test]
     fn a_residual_function_region_is_recognized() {
         for output in [
@@ -354,8 +317,6 @@ mod tests {
         }
     }
 
-    /// Layout is not evidence in either direction: an emission wrapped
-    /// across lines at arbitrary points is the same region.
     #[test]
     fn layout_does_not_decide_recognition() {
         let compact = "<tool_call><function=write_file><parameter=path>notes.txt</parameter>\
@@ -369,8 +330,6 @@ mod tests {
         assert!(tool_protocol_emission(split).is_some());
     }
 
-    /// Exact reserved syntax quoted inside a sentence is prose. This is the
-    /// case a `contains(open) && contains(close)` rule gets wrong.
     #[test]
     fn reserved_syntax_inside_a_sentence_is_prose() {
         let output = "A parameter is encoded as <parameter=path>...</parameter>, and the \
@@ -378,8 +337,6 @@ mod tests {
         assert_eq!(tool_protocol_emission(output), None);
     }
 
-    /// The same sentence with a real-looking value rather than an ellipsis
-    /// is still a document: prose owns the reserved bytes it introduces.
     #[test]
     fn reserved_syntax_with_a_real_value_inside_a_sentence_is_prose() {
         let output = "A parameter is encoded as <parameter=path>notes.txt</parameter> in the \
@@ -389,9 +346,6 @@ mod tests {
         assert_eq!(tool_protocol_emission(function), None);
     }
 
-    /// A sentence that quotes the whole compact envelope is still a
-    /// document: `<tool_call>` is reserved markup, but it does not take
-    /// ownership back from the words that introduced it.
     #[test]
     fn a_compact_envelope_quoted_in_a_sentence_is_prose() {
         let output = "Wrap it in <tool_call><function=write_file><parameter=path>notes.txt\
@@ -399,11 +353,6 @@ mod tests {
         assert_eq!(tool_protocol_emission(output), None);
     }
 
-    /// The invariant this recognizer is built around: a line break between
-    /// explanatory prose and the syntax it introduces is presentation, so
-    /// the two spellings of one answer classify identically. Every pairing
-    /// here is the same text with the separating space swapped for a
-    /// newline.
     #[test]
     fn a_line_break_does_not_change_classification() {
         for (inline, broken) in [
@@ -437,10 +386,6 @@ mod tests {
         }
     }
 
-    /// Prose introduces an opener on one line and its closer only arrives
-    /// several lines later, inside more prose. No envelope may be left open
-    /// across the explanation and completed by the sentence that describes
-    /// the closing tag.
     #[test]
     fn an_explanation_split_across_lines_never_completes_an_envelope() {
         let output = "The opening tag is:\n<parameter=path>\nThe closing tag is </parameter>.";
@@ -449,10 +394,6 @@ mod tests {
         assert_eq!(tool_protocol_emission(function), None);
     }
 
-    /// Once the generation is writing a document, reserved bytes further
-    /// down are that document's material however they are laid out —
-    /// including a blank line or a Markdown list between the prose and the
-    /// example.
     #[test]
     fn a_document_keeps_ownership_of_later_reserved_bytes() {
         let paragraph = "Here is the syntax.\n\n<parameter=path>notes.txt</parameter>";
@@ -462,9 +403,6 @@ mod tests {
         assert_eq!(tool_protocol_emission(list), None);
     }
 
-    /// A standalone `<tool_call>` block whose body is an ellipsis is an
-    /// illustration, not a call: it contains no function or parameter
-    /// region.
     #[test]
     fn an_illustrative_tool_call_block_is_prose() {
         let output = "Qwen's tool-call syntax can look like:\n\n<tool_call>\n...\n</tool_call>\n";
@@ -477,9 +415,6 @@ mod tests {
         assert_eq!(tool_protocol_emission(compact_placeholders), None);
     }
 
-    /// A fenced code block is quoted syntax, which is how a model shows the
-    /// reader the dialect. Quotation is not emission — in either layout, and
-    /// whether or not a sentence introduces the fence.
     #[test]
     fn a_fenced_example_is_quoted_not_emitted() {
         let output = "Here is the shape:\n\n```xml\n<tool_call>\n<function=write_file>\n\
@@ -494,8 +429,6 @@ mod tests {
         assert_eq!(tool_protocol_emission(bare_fence), None);
     }
 
-    /// An unmatched opener is not a region: ordering is required, not just
-    /// co-occurrence of tokens.
     #[test]
     fn an_unmatched_or_misordered_tag_is_not_a_region() {
         assert_eq!(
@@ -512,16 +445,12 @@ mod tests {
         );
     }
 
-    /// Ordinary output that names no reserved tag at all is never inspected
-    /// into a false positive.
     #[test]
     fn ordinary_output_is_never_a_region() {
         assert_eq!(tool_protocol_emission("The file has been written."), None);
         assert_eq!(tool_protocol_emission(""), None);
     }
 
-    /// An unterminated reserved prefix in prose costs a bounded probe and
-    /// never becomes an opener.
     #[test]
     fn an_unterminated_reserved_prefix_is_not_an_opener() {
         let long = format!("<parameter={}", "a".repeat(4096));

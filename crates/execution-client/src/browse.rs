@@ -1,5 +1,3 @@
-//! Physical directory operations that need only the machine connection.
-
 use std::{
     fs, io,
     os::unix::fs::MetadataExt as _,
@@ -14,7 +12,6 @@ use rustx_execution_protocol::transport::{EncodedRecord, MAX_RECORD_BYTES, encod
 use rustx_execution_protocol::{ClientReply, is_normalized_absolute_path};
 use sha2::{Digest, Sha256};
 
-// Leave space for the Product Host JSON envelope, including a maximum-width request ID.
 const MAX_BROWSE_RECORD_BYTES: usize = MAX_RECORD_BYTES - 64;
 
 fn order(entry: &BrowseEntry) -> (bool, &str) {
@@ -84,8 +81,6 @@ fn list(
     for value in before {
         digest.update(value.to_le_bytes());
     }
-    // Directory iteration order is unspecified. Include matching symlink targets
-    // entering or leaving the listing even when the parent timestamp is unchanged.
     let mut matches = [0_u8; 32];
     let mut entries = Vec::new();
     let mut remaining = 0;

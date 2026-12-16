@@ -1,4 +1,3 @@
-//! Model waits observe committed input and exact activation settlement independently.
 use super::*;
 use crate::message::content::TextBlock;
 use crate::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
@@ -124,7 +123,6 @@ async fn targeted_wait_ignores_other_agents_and_keeps_the_captured_identity_on_e
         matches!(targeted.await.unwrap(), AgentWaitEvent::UserInput(Some((agent, activation, AgentState::Active)))
         if &agent == id && activation == admitted.subagent_id)
     );
-    // The earlier notice and report are one independent wake, still unreported.
     assert!(
         matches!(registry.wait_agent_event(None, TIMEOUT).await.unwrap(), AgentWaitEvent::Completed(snapshot)
         if snapshot.subagent_id == second.subagent_id && snapshot.state == SubagentState::Succeeded)

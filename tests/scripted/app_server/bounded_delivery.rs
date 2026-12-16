@@ -1,4 +1,3 @@
-//! Public delivery discovery remains bounded independently of original Tool C.
 use super::*;
 use crate::durable::SqliteConversationStore;
 use crate::message::types::{
@@ -63,8 +62,6 @@ async fn t08_t11_t12_t14_t19_numeric_delivery_carrier_keeps_real_stdio_and_webso
             let access = fixture.manager.session_controller().acquire_session(&session.id, None).await.unwrap();
             super::super::protocol::delivery::seal_delivery_fixture(&mut file, &crate::tools::ArtifactStore::session_root(&access.database_path), "bounded-delivery-call", original_bytes);
             let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &access.database_path).unwrap();
-            // Exercise a genuinely large retained aggregate while every immutable
-            // model input remains admissible under the native per-record limit.
             let mut originals = Vec::new();
             for index in 0..5 {
                 let message = MessageBlock::User(UserMessageBlock {
@@ -164,7 +161,6 @@ async fn t08_t11_t12_t14_t19_numeric_delivery_carrier_keeps_real_stdio_and_webso
             assert!(retained.read_events(None, 32).unwrap().events.iter().all(|entry| !matches!(entry.event, crate::events::types::RuntimeEvent::AttemptStarted { .. } | crate::events::types::RuntimeEvent::ToolExecutionStarted { .. } | crate::events::types::RuntimeEvent::ToolExecutionCompleted { .. })), "no fabricated execution facts");
             drop(retained); drop(access);
             client.close().await;
-            // The driver deliberately drops its socket rather than negotiating Close.
             match serving.await.unwrap() {
                 Ok(()) => {},
                 Err(error) if ws && matches!(error.get_ref().and_then(|error| error.downcast_ref::<tokio_tungstenite::tungstenite::Error>()), Some(tokio_tungstenite::tungstenite::Error::Protocol(tokio_tungstenite::tungstenite::error::ProtocolError::ResetWithoutClosingHandshake))) => {},

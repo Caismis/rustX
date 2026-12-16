@@ -296,12 +296,7 @@ pub fn trace_fact_requires_publication(event: &rustx_types::events::types::Runti
         | RuntimeEvent::TurnCompleted
         | RuntimeEvent::ContextContributionEmitted { .. }
         | RuntimeEvent::ModelRetryScheduled { .. }
-        // A Session configuration commit is its own between-Attempt record.
         | RuntimeEvent::ConfigurationApplied { .. }
-        // Adoption is the canonical linearization point at which inbound
-        // became a turn this conversation owes an answer for. Trace projects
-        // it as the ledger's User record, so its receipt must be published
-        // before a later owner may advance the represented prefix past it.
         | RuntimeEvent::InboundTurnAdopted { .. }
         | RuntimeEvent::AssistantMessageCommitted { .. }
         | RuntimeEvent::ToolCallRequested { .. }
@@ -348,8 +343,9 @@ pub fn trace_fact_requires_publication(event: &rustx_types::events::types::Runti
         | RuntimeEvent::AuxiliaryCallStarted { .. }
         | RuntimeEvent::AuxiliaryCallSettled { .. }
         | RuntimeEvent::AuxiliaryRetryScheduled { .. }
-        // The HookStore transaction publishes the complete decision boundary.
-        | RuntimeEvent::HookStopBoundary { .. } | RuntimeEvent::HookRunStarted { .. } | RuntimeEvent::HookRunSettled { .. }
+        | RuntimeEvent::HookStopBoundary { .. }
+        | RuntimeEvent::HookRunStarted { .. }
+        | RuntimeEvent::HookRunSettled { .. }
         | RuntimeEvent::NativeToolInvocation { .. }
         | RuntimeEvent::ToolExecutionProgress { .. }
         | RuntimeEvent::ToolExecutionDeadlineFired { .. }
@@ -368,7 +364,6 @@ pub fn trace_fact_requires_publication(event: &rustx_types::events::types::Runti
         | RuntimeEvent::WorkflowNodeSettled { .. }
         | RuntimeEvent::WorkflowAgentAdmitted { .. }
         | RuntimeEvent::WorkflowAgentOutputCommitted { .. }
-        | RuntimeEvent::WorkflowBranchSelected { .. }
-        => false,
+        | RuntimeEvent::WorkflowBranchSelected { .. } => false,
     }
 }

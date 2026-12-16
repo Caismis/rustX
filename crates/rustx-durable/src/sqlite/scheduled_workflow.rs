@@ -19,7 +19,7 @@ use rustx_types::runtime::identity::ConversationId;
 use rustx_types::runtime::workflow::{WorkflowNodeInstance, WorkflowRunId, WorkflowRunOrigin};
 use sha2::{Digest, Sha256};
 
-#[allow(clippy::needless_pass_by_value)] // Owned map_err adapter.
+#[allow(clippy::needless_pass_by_value)]
 fn sql(e: rusqlite::Error) -> ConversationStoreError {
     storage(format!("scheduled Workflow: {e}"))
 }
@@ -27,19 +27,13 @@ pub const START_KIND: &str = "scheduled_start";
 pub const EFFECT_KIND: &str = "scheduled_effect";
 const MANIFEST_KIND: &str = "scheduled-manifest";
 const PAYLOAD_KIND: &str = "scheduled-payload";
-/// The id range of one start's effects: every id starts with `{start}/` while
-/// `{start}0` is the first id after that range because `'/' < '0'`.
 fn effect_range(start: &ScheduledWorkflowStartId) -> (String, String) {
     let start = start.as_str();
     (format!("{start}/"), format!("{start}0"))
 }
-/// One effect is keyed by its start and its node, so begin, update and
-/// recovery all read it with one primary-key probe.
 fn effect_id(start: &ScheduledWorkflowStartId, node_key: &str) -> String {
     format!("{}/{node_key}", start.as_str())
 }
-/// The fixed-width sortable due key of one effect ordinal, which is how
-/// recovery pages a start's effects in admission order.
 fn ordinal_key(ordinal: u64) -> String {
     format!("{ordinal:020}")
 }
@@ -48,7 +42,6 @@ fn ordinal_of_key(key: &str) -> Result<u64, ConversationStoreError> {
         .map_err(|_| storage("invalid scheduled effect ordinal"))
 }
 
-/// The task status of one start from its durable state.
 fn status(state: &ScheduledWorkflowState) -> &'static str {
     match state {
         ScheduledWorkflowState::Accepted { .. } => crate::records::tasks::PENDING,
@@ -72,8 +65,6 @@ fn due_at(head: &ScheduledWorkflowHead) -> String {
     }
 }
 
-/// The payload's base revision: the exact contract and arguments text, kept
-/// as they were admitted.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Payload {
     contract: WorkflowDescriptor,
@@ -94,7 +85,6 @@ pub fn head(
     decode_head(&task, id)
 }
 
-/// Decode one start task's record as its head.
 fn decode_head(
     task: &crate::records::tasks::Task,
     id: &ScheduledWorkflowStartId,
@@ -123,7 +113,6 @@ pub fn head_of(
     decode_head(task, &id)?.ok_or_else(|| storage("pending scheduled identity disappeared"))
 }
 
-/// The conversation whose store owns this connection.
 fn conversation_of(c: &Connection) -> Result<ConversationId, ConversationStoreError> {
     Ok(ConversationId::new(
         c.query_row("SELECT rustx_conversation()", [], |row| {
@@ -150,7 +139,6 @@ fn save(tx: &Connection, h: &ScheduledWorkflowHead) -> Result<(), ConversationSt
         Some(&due_at(h)),
         h,
     )?;
-    // Settlement changes outstanding Scheduler capacity, even after the definition was pruned.
     super::schedule::advance_generation(tx, conversation)?;
     if let ScheduledWorkflowState::Settled { settled_at, .. } = &h.state {
         super::schedule::prune(tx, conversation, *settled_at)?;
@@ -199,7 +187,6 @@ pub fn accept_tx(
         native_quiescence_proven: false,
         result_digest: None,
     };
-    // An admission retry may recover the receipt, but must never reset a Claim.
     crate::records::tasks::create_task(
         tx,
         conversation,
@@ -251,7 +238,6 @@ pub fn accept_tx(
     Ok(h)
 }
 
-/// Wrap one exact JSON text so a document stores it verbatim.
 fn raw(json: String) -> Box<serde_json::value::RawValue> {
     serde_json::value::RawValue::from_string(json).expect("serialized JSON")
 }
@@ -273,8 +259,6 @@ pub fn prune_start(
     Ok(effects + 1)
 }
 
-/// The bounded payload of one start, or `None` for a pruned one. The result
-/// is the payload's one append revision.
 fn payload(
     tx: &Connection,
     conversation: &ConversationId,
@@ -298,9 +282,6 @@ fn payload(
     Ok(Some((base, result)))
 }
 
-/// Decode one stored payload under its read-time bounds. The contract, the
-/// arguments and the Return are each bounded separately, exactly as they were
-/// bounded at admission.
 type DecodedPayload = (
     Option<PinnedScheduledWorkflow>,
     Option<serde_json::Value>,
@@ -348,8 +329,6 @@ fn decode_payload(
     ))
 }
 
-/// The effect receipt of one node inside one start, if it exists: one probe of
-/// the task primary key.
 fn effect_at(
     tx: &Connection,
     conversation: &ConversationId,
@@ -364,8 +343,6 @@ fn effect_at(
     )
 }
 
-/// Read one page of a start's effects after `after`, each checked against the
-/// identity in its id and the start's run.
 fn read_effects(
     tx: &Connection,
     conversation: &ConversationId,
@@ -623,7 +600,6 @@ impl SqliteConversationStore {
             }
             let conversation = &store.conversation_id;
             let (from, before) = effect_range(&h.id);
-            // The last id of the range carries the highest ordinal.
             let ordinal = crate::records::tasks::read_last_due_between(
                 tx,
                 conversation,
@@ -724,8 +700,6 @@ impl SqliteConversationStore {
                 "scheduled recovery page".into(),
             ));
         }
-        // The writer publishes the Return and its digest together. Separate
-        // statements must also read them (and the effects page) at one cut.
         self.read_transaction(|tx| {
             let Some(h) = head(tx, id)? else {
                 return Ok(None);
@@ -765,7 +739,7 @@ impl SqliteConversationStore {
         })
     }
 
-    #[allow(clippy::too_many_lines)] // One recovery transaction: head, effects, and proofs at one cut.
+    #[allow(clippy::too_many_lines)]
     pub fn scheduled_workflow_recover_effects(
         &self,
         id: &ScheduledWorkflowStartId,
@@ -968,7 +942,6 @@ impl SqliteConversationStore {
                     ));
                 }
                 h.result_digest = Some(format!("{:x}", Sha256::digest(json.as_bytes())));
-                // The Return is one append revision of the payload document.
                 crate::records::documents::append_document_revision(
                     tx,
                     store.conversation_id.as_str(),
@@ -1107,8 +1080,6 @@ pub fn validate_interaction_owner(
 }
 
 impl SqliteConversationStore {
-    /// The old graph/requester is fenced out by the native caller before this
-    /// cancellation audit is committed. This never reopens a prompt waiter.
     fn close_scheduled_interactions(
         &self,
         id: &ScheduledWorkflowStartId,

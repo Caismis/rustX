@@ -1,5 +1,3 @@
-//! Connection-owner regressions: writer busy waits and presentation-read cancellation.
-
 use crate::sqlite::journal::persist_event_tx;
 use crate::sqlite::observation::tests::inspection::{
     inspection_assistant, inspection_request, inspection_result,
@@ -100,8 +98,6 @@ fn tree_fork_serves_a_client_head_cut_after_the_head_advances() {
         .unwrap();
     let head = store.observation_read_cut().unwrap();
     let lineage = store.read_lineage_cut(head.surface_revision).unwrap();
-    // Control: a plain conversation keeps serving the head cut it advertised
-    // before the next canonical append.
     store
         .append_canonical(&user_message("m3", "three"))
         .unwrap();
@@ -122,14 +118,11 @@ fn tree_fork_serves_a_client_head_cut_after_the_head_advances() {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
     )
     .unwrap();
-    // What the server's own `session/history` latest window advertises as the
-    // entry cut for every message block in this tree node.
     let advertised = fork
         .read_window_headers(&crate::reading::ConversationWindowAt::Latest, 32)
         .unwrap()
         .cut;
     assert!(advertised.read.through >= head.read.through);
-    // The node's first user prompt advances its head past the inherited prefix.
     fork.append_canonical(&user_message("m4", "four")).unwrap();
     let requested = crate::reading::EntryReadCut {
         conversation_id: child.clone(),

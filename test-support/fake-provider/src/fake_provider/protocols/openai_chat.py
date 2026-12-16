@@ -132,7 +132,7 @@ class OpenAiChatCompletionsCodec:
                 emits.append(item.data)
             elif isinstance(item, (Gate, Disconnect)):
                 emits.append(item)
-            else:  # pragma: no cover - the union is closed
+            else:
                 raise TypeError(f"unsupported script item {item!r}")
 
         if terminated:

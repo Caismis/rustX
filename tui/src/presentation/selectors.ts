@@ -132,30 +132,6 @@ export function interactionSourceName(source: InteractionSource): string {
   return source.type === "primary" ? "main" : source.agent_name;
 }
 
-// ---------------------------------------------------------------------------
-// Agent Status placement
-//
-// Agent Status is runtime-owned model-visible context. Its canonical Context
-// message stays out of the ordinary transcript, and the annotation the
-// transcript draws instead is placed from runtime facts alone:
-//
-// ```text
-// FreshInbound present   the referenced inbound message
-//                          opportunities.fresh_inbound.target_message_id
-// otherwise              the settled tool batch it followed
-//                          opportunities.post_tool_batch.transcript_anchor
-// ```
-//
-// Both identities are frozen by the runtime at the point the opportunity was
-// established, so neither can be moved afterwards by unrelated durable
-// activity. Nothing here reconstructs a position.
-//
-// Exactly one of those applies to any one composition, which is what makes
-// "every composed Agent Status has exactly one presentation anchor" a
-// property of the data rather than a rule a renderer has to remember. Nothing
-// below reads a timestamp, an array position, or a neighbouring row.
-// ---------------------------------------------------------------------------
-
 /** Where one composed Agent Status belongs, per the runtime. */
 export type AgentStatusAnchor =
   | {

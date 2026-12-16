@@ -295,7 +295,6 @@ pub(crate) struct SourceReadView<'a> {
     source: SourceDescriptor<'a>,
     state: crate::observation::capability_source::CapabilitySourceStateView,
 }
-// Opaque iterator types need not be Clone: repeat the native iterator only while serializing.
 impl Serialize for CapabilityReadSource {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         enum Tools<'a> {

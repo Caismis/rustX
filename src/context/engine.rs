@@ -23,8 +23,6 @@ use crate::runtime::inbound::FreshInboundTurn;
 use crate::runtime::types::{TokenMeasurement, TokenMeasurementSource};
 use crate::tools::types::ModelToolDefinition;
 
-/// Assemble a hypothetical context candidate using the same immutable prefix.
-/// Only newly staged facts and an admitted carryover receive new leaves.
 pub(crate) fn assemble_context_input(
     historical: &crate::model::SelectedModelInput,
     staged: &[MessageBlock],
@@ -272,8 +270,6 @@ impl ContextEngine {
         self.media = None;
     }
 
-    /// The execution owner calls this once before historical planning, then
-    /// extends it for admitted core input. Existing resources are never reread.
     pub(crate) async fn prepare_media(
         &mut self,
         historical: &crate::model::SelectedModelInput,
@@ -343,8 +339,6 @@ impl ContextEngine {
         if let Some(media) = &self.media {
             return Ok(media.clone());
         }
-        // Read-only diagnostics outside an executing generation use the same
-        // finite capture owner; they cannot advertise a frozen search proof.
         crate::model::media::MediaSnapshot::capture_selected(
             None,
             messages,
@@ -366,8 +360,6 @@ impl ContextEngine {
         media.materialize(messages).map_err(|e| malformed(&e))?;
         media.selected_images(messages).map_err(|e| malformed(&e))
     }
-    /// Materialize at the actual native mutation owner and return only its
-    /// changed indices, for updating the same persistent selected-input root.
     pub(crate) fn materialize_selected_media(
         &self,
         messages: &mut crate::model::SelectedModelInput,
@@ -529,8 +521,6 @@ impl ContextEngine {
             .is_ok_and(|rendered| self.estimator.supports_monotone_selected(&rendered))
     }
 
-    /// Summary probes only extend the already frozen transcript. They never
-    /// resolve historical media or reselect the primary request.
     pub(crate) fn supports_monotone_summary(
         &self,
         messages: &crate::model::SelectedModelInput,
@@ -592,24 +582,6 @@ impl ContextEngine {
         projection
     }
 
-    /// Reuses one provider measurement for this projection, exactly or as a
-    /// prefix anchor, or refuses it.
-    ///
-    /// Exact native input and scalar identity keep the provider's own number
-    /// with `ProviderReported` provenance. The anchored
-    /// case is the one that matters over a long conversation. The provider
-    /// measured the cost of a prefix of this context — including its
-    /// Effective System Prompt and tool definitions — so that part needs no
-    /// estimating at all, and only the canonical messages appended since are
-    /// estimated. Estimator error therefore applies to one turn's tail rather
-    /// than compounding across the entire history, which is what makes the
-    /// soft-limit decision trustworthy exactly when the conversation is long
-    /// enough for it to matter.
-    ///
-    /// The anchor is refused outright — never patched with a guessed delta —
-    /// when the Effective System Prompt or the tool definitions changed, or
-    /// when the measured identities are not an ordered prefix of this
-    /// projection (which a changed checkpoint can invalidate).
     fn reuse_measurement(
         &self,
         observed: &ProviderObservedInput,

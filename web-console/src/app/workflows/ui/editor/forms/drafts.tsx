@@ -45,8 +45,6 @@ export function useFieldDraft({ address, canonical, command, onApplied, rename: 
   const latest = useRef({ address, command, onApplied });
   latest.current = { address, command, onApplied };
   const change = (text: string) => editor.send({ type: 'DRAFT', address: latest.current.address, text });
-  /** Request the application of the current version, read from the editor
-   * (a keystroke may not have rendered yet when Save runs). */
   const apply = useRef(() => {});
   apply.current = () => {
     const current = draftAt(editor.getSnapshot().context.drafts, field);

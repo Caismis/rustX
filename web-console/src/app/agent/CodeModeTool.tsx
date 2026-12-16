@@ -56,7 +56,6 @@ export function CodeModeTool({ tool: projected, disclosure }: {
   const input = useToolInput(projected, { initiallyExpanded: choice === 'open', automaticallyExpanded: choice === 'automatic' });
   const inspect = useToolInspection(input.tool);
   if (failed && choice === undefined) setLocalChoice('automatic');
-  // Use the provisional choice for reads, then remember it when the open body mounts.
   const commitAutomatic = disclosure && disclosure.choice === undefined && choice === 'automatic' ? (body: HTMLDivElement | null) => {
     if (!body) return;
     disclosure.openOnFailure();

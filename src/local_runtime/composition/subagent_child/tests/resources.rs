@@ -1,5 +1,3 @@
-//! Frozen Resource authority survives the real selected-only child composition.
-
 use super::*;
 use crate::capabilities::ToolSourceId;
 use crate::runtime::identity::McpServerId;
@@ -91,7 +89,6 @@ async fn resource_only_child_uses_frozen_binding_despite_new_settings_and_siblin
     let child = resource_spec(root.path(), binding);
     let child: SubagentChildSpec =
         serde_json::from_slice(&serde_json::to_vec(&child).unwrap()).unwrap();
-    // A live settings reread would fail; the frozen child's own binding is complete.
     std::fs::write(root.path().join("rustx.toml"), "retired root configuration").unwrap();
     std::fs::write(
         root.path().join("workspace/rustx.toml"),

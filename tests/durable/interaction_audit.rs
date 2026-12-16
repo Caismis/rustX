@@ -27,7 +27,7 @@
 //! suite `tests/scripted/interaction/audit.rs`, because it needs the
 //! scripted model adapter.
 
-#![allow(clippy::too_many_lines)] // deterministic store scenarios stay linear
+#![allow(clippy::too_many_lines)]
 
 use chrono::{DateTime, TimeZone, Utc};
 use rustx::context::ContextGeneration;
@@ -65,10 +65,6 @@ use rustx::tools::types::{ToolCall, ToolCallStart, ToolExecutionStatus};
 use std::sync::Arc;
 use tempfile::TempDir;
 
-// ---------------------------------------------------------------------------
-// Fixtures
-// ---------------------------------------------------------------------------
-
 const CONVERSATION: &str = "conv_106bde62-e529-79cc-93cd-dd779b4ee2d1";
 
 fn fixed_time() -> DateTime<Utc> {
@@ -77,8 +73,6 @@ fn fixed_time() -> DateTime<Utc> {
         .expect("valid fixed time")
 }
 
-/// A fixed clock: every recovery-generated timestamp is deterministic, so a
-/// repeated restart produces byte-identical facts.
 #[derive(Debug, Clone, Copy)]
 struct FixedClock;
 
@@ -104,7 +98,6 @@ fn interaction_id() -> InteractionId {
     InteractionId::for_attempt(&attempt(), 1)
 }
 
-/// A retained temp directory plus the durable database path inside it.
 struct Durable {
     _dir: TempDir,
     path: std::path::PathBuf,
@@ -117,8 +110,6 @@ impl Durable {
         Self { _dir: dir, path }
     }
 
-    /// Opens the same durable conversation again. Between two `open` calls the
-    /// previous handle has been dropped, which is the crash boundary.
     fn open(&self) -> SqliteConversationStore {
         SqliteConversationStore::open(conversation_id(), &self.path).expect("open durable store")
     }
@@ -150,9 +141,6 @@ fn envelope(event_id: &str, event: RuntimeEvent) -> RuntimeEventEnvelope {
     }
 }
 
-/// The canonical durable identity of an interaction's requested fact. It is
-/// restated here rather than imported so the suite pins the wire contract
-/// instead of the implementation's private helper.
 fn requested_event_id(interaction_id: &InteractionId) -> String {
     format!("interaction-requested-event:{interaction_id}")
 }
@@ -161,13 +149,10 @@ fn settled_event_id(interaction_id: &InteractionId) -> String {
     format!("interaction-settled-event:{interaction_id}")
 }
 
-/// The exact model-issued arguments the canonical `ToolCall` of
-/// [`commit_turn_up_to_the_policy_boundary`] freezes.
 fn canonical_arguments() -> serde_json::Value {
     serde_json::json!({"path": "notes.md", "limit": 20})
 }
 
-/// The one approval subject that truthfully describes that canonical call.
 fn approval_subject() -> InteractionSubject {
     InteractionSubject::Approval {
         invocation_id: rustx::tools::types::ToolInvocationId::Agent { call_id: call_id() },
@@ -269,8 +254,6 @@ fn settled(
     )
 }
 
-/// Commits the one durable request-start transaction of a turn and returns
-/// the started request identity.
 fn start_request(
     store: &SqliteConversationStore,
     attempt_id: &AttemptId,
@@ -321,13 +304,6 @@ fn frame(
     }
 }
 
-/// One complete durable model-turn **generation**: the attempt and turn that
-/// own it, and the exact canonical Assistant `ToolCall` its publication stream
-/// froze and its Assistant message committed.
-///
-/// The interaction regressions exist to prove that an Approval audit fact is
-/// bound to one of these, not merely to a call identity that happens to be
-/// findable somewhere in canonical history.
 #[derive(Clone)]
 struct Generation {
     attempt: AttemptId,
@@ -336,8 +312,6 @@ struct Generation {
 }
 
 impl Generation {
-    /// The generation every default fixture builds: `attempt-1`, turn 1, one
-    /// canonical `call-approved` proposing `tool-alpha`/`alpha`.
     fn first() -> Self {
         Self {
             attempt: attempt(),
@@ -352,8 +326,6 @@ impl Generation {
         }
     }
 
-    /// A later generation of the same or another attempt, proposing its own
-    /// distinct canonical call.
     fn next(attempt: &str, turn: &str, call: &str) -> Self {
         Self {
             attempt: AttemptId::new(attempt),
@@ -372,7 +344,6 @@ impl Generation {
         MessageId::new(format!("{}-agent-{}", self.attempt, self.turn))
     }
 
-    /// An audit envelope pinned to exactly this generation.
     fn envelope(&self, event_id: &str, event: RuntimeEvent) -> RuntimeEventEnvelope {
         RuntimeEventEnvelope {
             attempt_id: Some(self.attempt.clone()),
@@ -409,8 +380,6 @@ impl Generation {
         )
     }
 
-    /// The one approval subject that truthfully describes this generation's
-    /// canonical call.
     fn approval_subject(&self) -> InteractionSubject {
         InteractionSubject::Approval {
             invocation_id: rustx::tools::types::ToolInvocationId::Agent {
@@ -424,13 +393,6 @@ impl Generation {
     }
 }
 
-/// Commits the exact durable prefix a real attempt reaches immediately before
-/// the pre-tool policy boundary: an attempt start (for a new attempt), one
-/// complete provider generation, and one canonical Assistant turn proposing
-/// this generation's call.
-///
-/// Nothing here is an execution authorization: no `ToolExecutionStarted`
-/// exists, which is precisely the state the interaction regressions build on.
 fn two_generations(first: &Generation, second: &Generation) -> SqliteConversationStore {
     let store = SqliteConversationStore::in_memory(conversation_id()).unwrap();
     store.initialize(&[]).unwrap();
@@ -541,7 +503,6 @@ fn commit_generation_with_request(
         .expect("canonical Assistant");
 }
 
-/// Records the durable start of one attempt.
 fn start_attempt(store: &SqliteConversationStore, attempt_id: &AttemptId) {
     store
         .append_event(RuntimeEventEnvelope {
@@ -564,9 +525,6 @@ fn commit_turn_up_to_the_policy_boundary(store: &SqliteConversationStore) {
     commit_generation(store, &generation);
 }
 
-/// An in-memory conversation committed exactly up to the pre-tool policy
-/// boundary. The canonical Assistant `ToolCall` that an approval audit subject
-/// must match already exists, and nothing has been authorized to execute.
 fn policy_boundary_store() -> SqliteConversationStore {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
     commit_turn_up_to_the_policy_boundary(&store);
@@ -606,26 +564,17 @@ fn has_tool_start(store: &SqliteConversationStore) -> bool {
         .any(|event| matches!(event, RuntimeEvent::ToolExecutionStarted { .. }))
 }
 
-/// Runs the real recovery pipeline over a freshly reopened durable store.
 fn recover_reopened(durable: &Durable) -> (SqliteConversationStore, RecoveryReport) {
     let store = durable.open();
     let report = recover(&store, &FixedClock).expect("recovery succeeds");
     (store, report)
 }
 
-// ---------------------------------------------------------------------------
-// The durable state machine of one interaction identity
-// ---------------------------------------------------------------------------
-
-/// **Regression 8 (durable half).** One interaction identity settles exactly
-/// once, and a settlement without its requested fact is refused outright.
 #[test]
 fn the_durable_authority_owns_the_interaction_state_machine() {
     let store = policy_boundary_store();
     let id = interaction_id();
 
-    // A settlement for an interaction that never durably existed asserts a
-    // decision about a prompt no user was ever shown.
     assert!(matches!(
         store.append_interaction_audit(settled(&id, InteractionSettlement::Approved)),
         Err(ConversationStoreError::InvalidReference(_))
@@ -634,7 +583,6 @@ fn the_durable_authority_owns_the_interaction_state_machine() {
     store
         .append_interaction_audit(requested(&id, approval_subject()))
         .expect("requested");
-    // The identity is spent: a second requested fact would fork the audit.
     assert!(matches!(
         store.append_interaction_audit(requested(&id, approval_subject())),
         Err(ConversationStoreError::TerminalViolation(_))
@@ -661,9 +609,6 @@ fn the_durable_authority_owns_the_interaction_state_machine() {
     );
 }
 
-/// A settlement must be a terminal its requested subject can actually
-/// produce: an Approval cannot receive questionnaire facts, and a
-/// Questionnaire cannot be approved.
 #[test]
 fn a_settlement_must_match_the_subject_it_settles() {
     let store = policy_boundary_store();
@@ -688,7 +633,6 @@ fn a_settlement_must_match_the_subject_it_settles() {
         store.append_interaction_audit(settled(&question, InteractionSettlement::Approved)),
         Err(ConversationStoreError::InvalidReference(_))
     ));
-    // Cancellation is the one terminal both subjects share.
     store
         .append_interaction_audit(settled(
             &question,
@@ -699,10 +643,6 @@ fn a_settlement_must_match_the_subject_it_settles() {
         .expect("cancellation settles either subject");
 }
 
-/// The audit facts carry a canonical durable identity derived from the
-/// interaction identity, so the requested/settled pair resolves through the
-/// unique event index instead of a Journal scan. A mismatched pair is
-/// malformed and is rejected rather than silently rewritten.
 #[test]
 fn interaction_audit_facts_carry_their_canonical_identity() {
     let store = policy_boundary_store();
@@ -726,9 +666,6 @@ fn interaction_audit_facts_carry_their_canonical_identity() {
     ));
 }
 
-/// The narrow interaction audit capability is not a general Event Journal
-/// seam: it commits the two interaction facts and refuses everything else,
-/// including the very facts that would authorize a side effect.
 #[test]
 fn the_narrow_audit_capability_commits_interaction_facts_only() {
     let store: Arc<dyn ConversationStore> = Arc::new(policy_boundary_store());
@@ -752,7 +689,6 @@ fn the_narrow_audit_capability_commits_interaction_facts_only() {
     ));
 
     let id = interaction_id();
-    // The two operations are not interchangeable either.
     assert!(matches!(
         audit.commit_interaction_settled(requested(&id, approval_subject())),
         Err(ConversationStoreError::InvalidReference(_))
@@ -769,14 +705,6 @@ fn the_narrow_audit_capability_commits_interaction_facts_only() {
         .expect("the settled fact commits through its own operation");
 }
 
-// ---------------------------------------------------------------------------
-// Regression 3 — durable approval, crash before the tool started
-// ---------------------------------------------------------------------------
-
-/// **Regression 3.** `InteractionSettled(Approved)` is durable and the process
-/// dies before `ToolExecutionStarted`. After restart the tool is **not**
-/// executed: recovery classifies the attempt as one that never crossed an
-/// external start commit, commits no start fact, and re-executes nothing.
 #[test]
 fn a_durable_approval_and_a_crash_before_tool_start_executes_nothing() {
     let durable = Durable::new();
@@ -810,9 +738,6 @@ fn a_durable_approval_and_a_crash_before_tool_start_executes_nothing() {
         "a durable approval leaves no tool call with an unknown external outcome; got {:?}",
         report.attempt_class()
     );
-    // The approved call is settled honestly rather than executed: because it
-    // never crossed a start commit, recovery commits a canonical *cancelled*
-    // result slot for it. That is the opposite of acting on the old approval.
     assert_eq!(
         report.reconciliation().repaired_tool_results,
         vec![call_id()]
@@ -833,7 +758,6 @@ fn a_durable_approval_and_a_crash_before_tool_start_executes_nothing() {
         "the tool was never executed on the authority of the old approval, got {repaired:?}"
     );
 
-    // A second restart changes nothing: the historical approval is inert.
     let (store, second) = recover_reopened(&durable);
     assert!(
         second.reconciliation().is_empty(),
@@ -842,17 +766,6 @@ fn a_durable_approval_and_a_crash_before_tool_start_executes_nothing() {
     assert!(!has_tool_start(&store));
 }
 
-// ---------------------------------------------------------------------------
-// Regression 4 — a historical approval is never restart authorization
-// ---------------------------------------------------------------------------
-
-/// **Regression 4.** The historical approval cannot be reused by current
-/// policy or runtime reconciliation.
-///
-/// After restart the interaction identity is durably spent in both
-/// directions: it can neither be re-requested nor re-settled. A current
-/// runtime that wants to run the same tool must reach a **new** live approval,
-/// which necessarily allocates a new interaction identity.
 #[test]
 fn a_historical_approval_cannot_be_replayed_as_current_authority() {
     let durable = Durable::new();
@@ -869,11 +782,6 @@ fn a_historical_approval_cannot_be_replayed_as_current_authority() {
     }
 
     let (store, report) = recover_reopened(&durable);
-    // Recovery's reconciliation vocabulary has no interaction dimension at
-    // all: an interaction is never something recovery acts on. The only
-    // repair is the canonical `Cancelled` slot the dead attempt owed (the
-    // tool never started, so its outcome is known: it did not run), and
-    // the tool still never ran.
     assert!(!has_tool_start(&store));
     assert_eq!(
         report.reconciliation().background_terminals,
@@ -884,7 +792,6 @@ fn a_historical_approval_cannot_be_replayed_as_current_authority() {
         [] as [rustx::runtime::identity::SubagentId; 0]
     );
 
-    // Re-asserting the historical decision is a typed durable violation.
     assert!(matches!(
         store.append_interaction_audit(settled(&id, InteractionSettlement::Approved)),
         Err(ConversationStoreError::TerminalViolation(_))
@@ -894,11 +801,6 @@ fn a_historical_approval_cannot_be_replayed_as_current_authority() {
         Err(ConversationStoreError::TerminalViolation(_))
     ));
 
-    // The post-restart attempt cannot even *name* the historical call: the
-    // approved `call-approved` belongs to attempt-1 turn 1, and an approval
-    // asked by a new generation must describe that generation's own canonical
-    // ToolCall. Copying the old subject verbatim is refused, which is a second,
-    // independent reason the old decision cannot be recycled.
     let fresh_generation = Generation::next("attempt-2", "1", "call-post-restart");
     let fresh = InteractionId::for_attempt(&fresh_generation.attempt, 1);
     assert_ne!(fresh, id);
@@ -910,9 +812,6 @@ fn a_historical_approval_cannot_be_replayed_as_current_authority() {
         "the new attempt cannot re-use the historical call as its own subject"
     );
 
-    // A new live approval is an ordinary new identity in the current
-    // (post-restart) attempt domain, asking about its own newly proposed call
-    // and entirely disjoint from the historical one.
     start_attempt(&store, &fresh_generation.attempt);
     commit_generation(&store, &fresh_generation);
     store
@@ -932,13 +831,6 @@ fn a_historical_approval_cannot_be_replayed_as_current_authority() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Regression 7 — process death with a pending unanswered interaction
-// ---------------------------------------------------------------------------
-
-/// **Regression 7.** A process death with a pending, unanswered interaction
-/// leaves durable evidence that the prompt existed and nothing more. Recovery
-/// synthesizes no settlement, no prompt, and no waiter.
 #[test]
 fn an_unanswered_interaction_is_evidence_and_is_never_resurrected() {
     let durable = Durable::new();
@@ -973,9 +865,6 @@ fn an_unanswered_interaction_is_evidence_and_is_never_resurrected() {
     );
     assert!(!has_tool_start(&store));
 
-    // Cold reopen may still record a settlement — but only as an explicit new
-    // fact committed by a live decision, never by recovery. Nothing above did
-    // so, and the lifecycle is still open, which is exactly the honest record.
     store
         .append_interaction_audit(settled(
             &id,
@@ -988,18 +877,6 @@ fn an_unanswered_interaction_is_evidence_and_is_never_resurrected() {
     assert!(second.reconciliation().is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// Bounded payloads
-// ---------------------------------------------------------------------------
-
-/// The approval subject stays O(1) by pinning the argument value with a digest
-/// instead of copying it — and the durable authority proves that pin is
-/// truthful rather than decorative.
-///
-/// The committed digest is asserted to be exactly the digest of the arguments
-/// the canonical `ToolCall` holds by value, computed independently from the
-/// Ledger, and a subject whose digest names any other argument value is
-/// refused by the store.
 #[test]
 fn the_approval_subject_pins_the_exact_canonical_arguments() {
     let store = policy_boundary_store();
@@ -1028,9 +905,6 @@ fn the_approval_subject_pins_the_exact_canonical_arguments() {
     };
     assert_eq!(subject_call, call_id());
 
-    // The canonical Ledger owns the exact argument value, so the digest is
-    // recomputable from durable state alone. This is the property that makes
-    // the bounded subject a real pin rather than an opaque 64-character field.
     let arguments = canonical_call_arguments(&store);
     assert_eq!(arguments, canonical_arguments());
     assert_eq!(
@@ -1039,8 +913,6 @@ fn the_approval_subject_pins_the_exact_canonical_arguments() {
         "the committed digest is the digest of the canonical ToolCall arguments"
     );
 
-    // A digest naming any other argument value is a semantically false audit
-    // record, and the durable authority refuses it outright.
     let second = InteractionId::for_attempt(&attempt(), 2);
     let InteractionSubject::Approval {
         invocation_id: rustx::tools::types::ToolInvocationId::Agent { call_id: c },
@@ -1148,8 +1020,6 @@ fn workflow_approval_pins_prepared_native_identity_without_a_canonical_leaf_call
         arguments_digest: interaction_arguments_digest(&serde_json::json!({"prepared":true})),
         reason: "exact invocation".into(),
     };
-    // Requested itself commits the exact preparation subject, with no native
-    // Prepared event and no canonical leaf ToolCall prerequisite.
     store
         .append_interaction_audit(requested(&interaction_id(), subject.clone()))
         .unwrap();
@@ -1187,8 +1057,6 @@ fn workflow_approval_pins_prepared_native_identity_without_a_canonical_leaf_call
     {
         node.visit += 1;
     }
-    // A new visit needs a new interaction identity; the prior response cannot
-    // route to it. Reusing the old interaction identity is rejected.
     assert!(
         store
             .append_interaction_audit(requested(&interaction_id(), next_visit.clone()))
@@ -1202,7 +1070,6 @@ fn workflow_approval_pins_prepared_native_identity_without_a_canonical_leaf_call
         .unwrap();
 }
 
-/// The exact argument value the canonical Assistant `ToolCall` holds by value.
 fn canonical_call_arguments(store: &SqliteConversationStore) -> serde_json::Value {
     store
         .load_canonical()
@@ -1222,12 +1089,6 @@ fn canonical_call_arguments(store: &SqliteConversationStore) -> serde_json::Valu
         .expect("the canonical Assistant proposed the approved call")
 }
 
-/// An Approval audit subject must describe the canonical `ToolCall` it names.
-///
-/// Before this contract the store accepted a structurally valid but
-/// semantically false record: an approval naming a call that was never
-/// proposed, or naming the right call with the wrong tool identity. Both are
-/// now refused by the durable authority, not by the coordinator.
 #[test]
 fn an_approval_subject_must_match_the_canonical_tool_call_it_references() {
     let store = policy_boundary_store();
@@ -1289,7 +1150,6 @@ fn an_approval_subject_must_match_the_canonical_tool_call_it_references() {
         "an approval naming a tool name the canonical ToolCall did not freeze is refused"
     );
 
-    // The truthful subject is the one the store accepts.
     store
         .append_interaction_audit(requested(
             &InteractionId::for_attempt(&attempt(), 4),
@@ -1298,16 +1158,6 @@ fn an_approval_subject_must_match_the_canonical_tool_call_it_references() {
         .expect("a subject that exactly matches the canonical ToolCall commits");
 }
 
-// ---------------------------------------------------------------------------
-// The Approval subject is bound to one durable generation, not to a call id
-// ---------------------------------------------------------------------------
-
-/// Every durable fact a rejected append must leave untouched.
-///
-/// Comparing the whole fingerprint before and after is what turns "the store
-/// returned an error" into "the store wrote nothing": the Event Journal, the
-/// canonical Ledger, and the Surface head revision are the three durable
-/// authorities an interaction append could otherwise disturb.
 #[derive(Debug, PartialEq)]
 struct DurableFingerprint {
     events: Vec<RuntimeEvent>,
@@ -1323,16 +1173,6 @@ fn fingerprint(store: &SqliteConversationStore) -> DurableFingerprint {
     }
 }
 
-/// An Approval audit subject must belong to the generation its envelope names,
-/// even when a canonical `ToolCall` with exactly the same identity and
-/// arguments is still active on the Surface.
-///
-/// Turn 1 proposes `call-approved`. Turn 2 of the same attempt then asks for an
-/// approval whose subject copies that call perfectly — same call id, tool id,
-/// name, and canonical argument digest — and pins both audit facts to turn 2.
-/// Accepting it would permanently record "turn 2 approved turn 1's `ToolCall`".
-/// The store refuses it, because the canonical publication owner of
-/// `call-approved` belongs to turn 1.
 #[test]
 fn an_approval_cannot_reference_a_canonical_tool_call_from_another_turn() {
     let first = Generation::first();
@@ -1354,9 +1194,6 @@ fn an_approval_cannot_reference_a_canonical_tool_call_from_another_turn() {
         "the refused append wrote no event, no canonical message, and no Surface revision"
     );
 
-    // The identity was not consumed and no `interaction:{id}` lifecycle row
-    // exists, so the same interaction still commits once its subject names the
-    // call its own generation actually proposed.
     store
         .append_interaction_audit(second.requested(&id, second.approval_subject()))
         .expect("the same identity commits for its own generation's call");
@@ -1365,19 +1202,12 @@ fn an_approval_cannot_reference_a_canonical_tool_call_from_another_turn() {
         .expect("and settles exactly once");
 }
 
-/// The same rule across attempts: attempt 1's canonical `ToolCall` is still
-/// active on the Surface, and attempt 2 may not approve it.
-///
-/// This is the case a bare conversation-global `call_id` lookup gets wrong,
-/// because the call really is findable in canonical history — it simply is not
-/// owned by the generation that is asking.
 #[test]
 fn an_approval_cannot_reference_a_canonical_tool_call_from_another_attempt() {
     let first = Generation::first();
     let second = Generation::next("attempt-2", "1", "call-second-attempt");
     let store = two_generations(&Generation::first(), &second);
 
-    // Attempt 1's call is unambiguously still canonical and active.
     assert!(
         store
             .load_canonical()
@@ -1410,10 +1240,6 @@ fn an_approval_cannot_reference_a_canonical_tool_call_from_another_attempt() {
     );
 }
 
-/// The exact generation commits: when the canonical `ToolCall`'s owning
-/// attempt and turn are the ones the audit envelope names, the requested and
-/// settled facts commit normally and the subject still pins the call id, tool
-/// id, name, and canonical argument digest exactly.
 #[test]
 fn an_approval_commits_in_the_exact_generation_that_proposed_its_call() {
     let second = Generation::next("attempt-1", "2", "call-second-turn");
@@ -1459,10 +1285,6 @@ fn an_approval_commits_in_the_exact_generation_that_proposed_its_call() {
     );
 }
 
-/// Interaction audit payload bounds are durable-store invariants, not
-/// coordinator conventions. Each of these payloads is a well-typed value that
-/// deserializes cleanly and that the live coordinator would never build; the
-/// store refuses every one of them.
 #[test]
 fn interaction_audit_payload_bounds_are_durable_invariants() {
     let store = policy_boundary_store();
@@ -1562,8 +1384,6 @@ fn interaction_audit_payload_bounds_are_durable_invariants() {
     );
 }
 
-/// A questionnaire settlement must satisfy the exact requested facts and retain
-/// the canonical answer decisions by value.
 #[test]
 fn a_questionnaire_settlement_must_satisfy_the_exact_requested_facts() {
     let store = policy_boundary_store();
@@ -1642,13 +1462,6 @@ fn a_questionnaire_settlement_must_satisfy_the_exact_requested_facts() {
         .expect("decline is a distinct terminal settlement");
 }
 
-/// Both facts of one interaction belong to the exact same conversation +
-/// attempt + turn envelope.
-///
-/// Before this contract the store checked only the attempt, so a settlement
-/// committed under a different turn of the same attempt was durably accepted.
-/// The durable authority now pins the turn too, rather than relying on the
-/// coordinator happening to rebuild the same turn identity.
 #[test]
 fn a_settlement_is_pinned_to_the_exact_attempt_and_turn_of_its_request() {
     let store = policy_boundary_store();
@@ -1688,15 +1501,11 @@ fn a_settlement_is_pinned_to_the_exact_attempt_and_turn_of_its_request() {
         "an audit fact with no turn cannot be pinned to its pair at all"
     );
 
-    // The exact same attempt and turn is the one settlement that commits.
     store
         .append_interaction_audit(settled(&id, InteractionSettlement::Approved))
         .expect("the settlement pinned to the requested envelope commits");
 }
 
-/// A denial settlement retains the exact client-facing reason, and a Questionnaire
-/// settlement retains the exact user answer, so the audit answers "what did
-/// the human actually decide" without consulting current policy.
 #[test]
 fn settlements_retain_the_exact_decision_by_value() {
     let store = policy_boundary_store();
@@ -1742,8 +1551,6 @@ fn settlements_retain_the_exact_decision_by_value() {
         )
     ));
 
-    // The finite approval decision has no argument channel, which is why the
-    // settlement vocabulary carries a decision and never a replacement input.
     assert_eq!(
         serde_json::to_value(ApprovalDecision::Allow).expect("serialize"),
         serde_json::json!({"type": "allow"})
@@ -1793,15 +1600,13 @@ fn review_audit_validates_exact_instance_and_remains_inert_across_reopen() {
                 .unwrap();
         }
         let before = interaction_facts(&store);
-        drop(store); // exact process-owned state loss boundary
+        drop(store);
         let (store, _) = recover_reopened(&durable);
         assert_eq!(interaction_facts(&store), before);
         assert!(!has_tool_start(&store));
     }
 }
 
-/// Provider IDs are reused by different native publication generations. Results
-/// bind to the exact Assistant occurrence, regardless of physical commit order.
 #[test]
 fn transcript_tool_occurrences_do_not_alias_across_attempts_and_reopen() {
     use rustx::durable::TranscriptItem;
@@ -1891,7 +1696,6 @@ fn transcript_tool_occurrences_do_not_alias_across_attempts_and_reopen() {
         } else {
             commit_result(&older, "old-result");
         }
-        // The result is outside both one-row Assistant pages.
         let tail = store.load_transcript_page(None, 1).unwrap();
         let b = store.load_transcript_page(tail.next_cursor, 1).unwrap();
         assert_entry(&b.entries[0], &newer, reverse.then_some("new-result"));

@@ -4,11 +4,6 @@ import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, openEmptySession, choose, connectionAction } from './shell-actions';
 import { openQuestionnaire } from './source-reading';
 
-// One native compaction workflow per locale, each locale on the other theme
-// and width: English light desktop (plus reconnect and reload) and Chinese
-// dark narrow. The Context summary card's presentation in both themes and
-// widths is compaction-summary.spec.ts; the maintenance, continuation, Stop
-// and late-output semantics do not vary by presentation.
 for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
   test(`compaction continuation, questionnaire and Harness summary ${locale} ${theme}`, async ({ page }) => {
     const fixture = await startDogfood('web_compaction');
@@ -57,7 +52,6 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
         await page.getByRole('button', { name: '主页' }).click();
       }
       const input = page.getByRole('textbox', { name: copy('Message', '消息'), exact: true });
-      // An idle Context seat renders nothing; no request occupancy is disclosed.
       await expect(page.locator('[data-context-seat]')).toHaveCount(0);
       await input.fill('/compact');
       await expect(page.getByRole('option', { name: copy('Compact compact', '压缩 compact'), exact: true })).toBeVisible();
@@ -116,7 +110,6 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
       await compactedOccupancy.click();
       await expect(page.getByRole('dialog').locator('[data-occupancy-figures]')).toHaveText(/^~/);
       await page.keyboard.press('Escape');
-      // Compaction estimates are separate from reported cumulative billing.
       const usageAfter = await dock.locator('button').allTextContents();
       expect(usageAfter.slice(0, 2)).toEqual(usageBefore.slice(0, 2));
       await expect(message).toHaveValue(draft);
@@ -143,11 +136,7 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
         height: Math.min(viewport.height, dockBox.y + dockBox.height + 8) - top,
       } });
       if (locale === 'en' && theme === 'light') {
-        // Exercise a fresh browser attachment, not only an in-place reconnect.
-        // Native maintenance has committed; reloading cannot replay /compact.
         await page.reload();
-        // This fixture uses an explicit Remote credential held only in memory,
-        // rather than the dev launcher's authenticated local bootstrap.
         await connectRemote(page, fixture.endpoint, fixture.token);
         await expect(message).toBeEditable();
         expect(requestCapacityErrors).toEqual([]);
@@ -161,8 +150,6 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
         await expect(traceInspector.getByText('The user supplied compaction-evidence-435. Preserve that fact.', { exact: true })).toBeVisible();
         await traceInspector.getByRole('button', { name: 'Close details', exact: true }).click();
         await page.getByRole('tab', { name: 'Chat', exact: true }).click();
-        // Composer drafts are browser-memory state; restore the fixture's
-        // continuation input after creating a fresh page.
         await message.fill(draft);
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -225,8 +212,6 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
       await expect(page.getByRole('heading', { name: 'Partial answer' })).toBeVisible();
       await page.getByRole('button', { name: copy('Stop', '停止'), exact: true }).click();
       await expect(page.getByRole('button', { name: copy('Stopped', '已停止'), exact: true })).toBeVisible();
-      // Release the abandoned provider stream only after native cancellation.
-      // Late output must not replace the frozen partial or enter the next turn.
       await fixture.release('stop-partial');
       await expect(page.getByRole('heading', { name: 'Partial answer' })).toHaveCount(1);
       await expect(page.getByText('This text was already released.', { exact: true })).toBeVisible();
@@ -235,8 +220,6 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
       if (await latest.isVisible()) await latest.click();
       await page.screenshot({ path: `/tmp/rustx-stopped-${locale}-${theme}.png` });
       await message.fill('Continue after stopping'); await message.press('Enter');
-      // The provider's eighth response is the actual continuation producer.
-      // Wait for its terminal fact before asserting the independently rendered text.
       await fixture.control('observations/await?kind=response_completed&count=8&timeoutMs=30000');
       await expect(page.getByText('Conversation continued after stopping.', { exact: true })).toBeVisible();
       await expect(page.getByText('This must not appear after stopping.', { exact: true })).toHaveCount(0);

@@ -1,5 +1,3 @@
-//! Server-side logical peer for one Client-owned stdio connection.
-
 use std::{
     collections::BTreeMap,
     io,

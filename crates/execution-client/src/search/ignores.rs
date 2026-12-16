@@ -1,5 +1,3 @@
-//! Load ignore rules through the same no-follow handles as the files they filter.
-
 use std::io::Read;
 use std::path::Path;
 use std::time::Instant;

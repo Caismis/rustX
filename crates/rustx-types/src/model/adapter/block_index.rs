@@ -78,7 +78,6 @@ mod tests {
     use super::BlockAllocator;
     use crate::message::types::ContentBlockIndex;
 
-    /// Allocation is sequential in first-appearance order.
     #[test]
     fn allocates_sequentially_on_first_appearance() {
         let mut allocator = BlockAllocator::new();
@@ -87,7 +86,6 @@ mod tests {
         assert_eq!(allocator.allocate(9u32), ContentBlockIndex::new(2));
     }
 
-    /// The same provider key always maps to the same canonical index.
     #[test]
     fn provider_keys_stay_stable() {
         let mut allocator = BlockAllocator::new();
@@ -97,19 +95,14 @@ mod tests {
         assert_eq!(allocator.allocate(5u32), ContentBlockIndex::new(1));
     }
 
-    /// Sparse or skipped provider keys never consume canonical indexes:
-    /// only allocated keys do.
     #[test]
     fn skipped_provider_indexes_do_not_shift_canonical_indexes() {
         let mut allocator = BlockAllocator::new();
         assert_eq!(allocator.allocate(0u32), ContentBlockIndex::new(0));
-        // Provider index 1 is never allocated.
         assert_eq!(allocator.allocate(2u32), ContentBlockIndex::new(1));
         assert_eq!(allocator.allocate(0u32), ContentBlockIndex::new(0));
     }
 
-    /// Composite provider keys (output item coordinates) stay distinct per
-    /// coordinate while a single-item key collapses its parts.
     #[test]
     fn composite_keys_are_distinct_per_coordinate() {
         let mut allocator = BlockAllocator::new();
@@ -123,7 +116,6 @@ mod tests {
         assert_eq!(allocator.allocate(message_text), ContentBlockIndex::new(0));
     }
 
-    /// `peek_next` reports the next unallocated index without allocating.
     #[test]
     fn peek_next_does_not_allocate() {
         let mut allocator = BlockAllocator::new();

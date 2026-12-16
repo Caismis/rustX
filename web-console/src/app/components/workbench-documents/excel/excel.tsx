@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** Read-only spreadsheet surface backed by browser-parsed workbook data. */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Workbook } from '@fortune-sheet/react'
 import { Button, IconWarningTriangleOutlineRegular, Tooltip } from '../primitives'
@@ -50,7 +49,6 @@ export function ExcelBody({ content, format, limits, t, loading, signal, activeS
   useEffect(() => {
     const element = workbookRef.current
     if (element === null || typeof ResizeObserver === 'undefined') return
-    // FortuneSheet measures its canvas on window resize, but pane resizing does not emit that event.
     const observer = new ResizeObserver(() => { window.dispatchEvent(new Event('resize')) })
     observer.observe(element)
     return () => { observer.disconnect() }

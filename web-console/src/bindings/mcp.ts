@@ -4,7 +4,7 @@ export function mcpTransport(definition: McpWrite['definition']): 'http' | 'stdi
   if (definition.type != null) return definition.type;
   if (definition.url != null) return 'http';
   if (definition.command != null) return 'stdio';
-  return 'stdio'; // Empty/new editor only; native validation still owns admissibility.
+  return 'stdio';
 }
 
 function canonical(value: unknown): unknown {

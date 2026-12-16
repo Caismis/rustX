@@ -1,5 +1,3 @@
-//! Opt-in offline measurement through the production composition and provider boundary.
-//! Run in a fresh process with `RUSTX_BENCH_CASE` and `RUSTX_BENCH_OUTPUT`.
 use super::*;
 use rustx::durable::{CanonicalStore, JournalStore};
 use serde_json::json;
@@ -131,14 +129,11 @@ fn verify_requests(
                 &wire["body"],
                 &request_oracle::reconstructed_body(&request, provider, endpoint),
             );
-            // Retain plain values, never a Source/store owner across final close.
             json!({"snapshot":snapshot,"request":request})
         })
         .collect()
 }
 
-/// Ordinary conformance smoke driving the composed local runtime and emulator
-/// through the `tool` (`read`) case against the independent request oracle.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn runtime_benchmark_oracle_smoke_matches_composed_tool_contract() {
     struct CleanupDir(PathBuf);
@@ -159,8 +154,6 @@ async fn runtime_benchmark_oracle_smoke_matches_composed_tool_contract() {
         return;
     };
     let endpoint = emulator.openai_base_url().clone();
-    // The `tool` case dispatches native `read`: the Session binds the same
-    // real admitted Execution Client route production composition reserves.
     let mut setup = Setup::new("emulator/chat-model");
     setup.execution = true;
     let mut driver = Driver::start_in_with_status_clock(
@@ -284,7 +277,6 @@ async fn measure_runtime() {
             emulator.await_client_disconnect().await;
             emulator.release_gate("cancel").await;
         } else if case == "stream" {
-            // Deliberate workload pacing, never synchronization for a race assertion.
             for delta in 0..128 {
                 let gate = format!("delta-{delta}");
                 emulator.await_gate(&gate).await;
@@ -330,7 +322,6 @@ async fn measure_runtime() {
     assert_eq!(requests.len(), expected_requests);
     let history_messages = driver.canonical_history();
     let text = assistant_text(&history_messages);
-    // Keep the frozen BEFORE oracle identical; this allocation is outside turn timing.
     #[allow(clippy::format_collect)]
     let expected = match case.as_str() {
         "large" => "L".repeat(32768),
@@ -369,8 +360,6 @@ async fn measure_runtime() {
     let closed_footprint = footprint(&root_path);
     lifecycle_sample(&mut lifecycle, "after_driver_drop", lifecycle_began);
     let began = Instant::now();
-    // A final read-only owner can leave committed WAL frames after shutdown.
-    // Include a normal writable open/close before deleting the allocation.
     drop(SqliteConversationStore::open(cid.clone(), &database).unwrap());
     let final_writer_close_us = began.elapsed().as_micros();
     let checkpoint_footprint = footprint(&root_path);
@@ -426,16 +415,12 @@ async fn measure_runtime() {
     .unwrap();
 }
 
-/// Marginal native canonical acceptance, without provider/context construction.
-/// A fresh process/store is required for each history size and repetition.
 #[test]
 #[ignore = "offline canonical append measurement; no timing gate"]
 fn measure_canonical_append() {
     canonical_append_measurement(false);
 }
 
-/// Reopen before each measured append; reopen cost stays in lifecycle counters,
-/// while operation counters and elapsed time surround only append itself.
 #[test]
 #[ignore = "offline cold canonical append measurement; no timing gate"]
 fn measure_cold_canonical_append() {

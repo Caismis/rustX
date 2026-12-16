@@ -19,8 +19,6 @@ async fn initial_uncommitted_physical_authority_consumes_activation_identity_on_
     .unwrap();
     assert!(events(&plane).is_empty(), "ownership has not committed");
 
-    // No ownership event names this child Conversation. The positive durable
-    // allocation fact must still prevent reuse in the parent's ordinal domain.
     let recovered = SubagentRegistry::new(plane.registry.config.clone());
     recovered.restore_agents(plane.store.as_ref()).unwrap();
     assert_eq!(
@@ -124,7 +122,6 @@ async fn recovered_physical_receipt_requires_owner_release_and_durable_proof() {
         entered.send(()).unwrap();
         released.recv().unwrap();
     }));
-    // The startup reconciler owns the exact claim before native proof becomes available.
     entry.await.unwrap();
     assert!(recovered.state.try_lock().is_ok());
     assert_start_joins_recovery_owner(&recovered);
@@ -303,8 +300,6 @@ async fn agent411_unreconciled_orphan_cannot_recover_resume_authority() {
     let plane = plane(4);
     let child = stage_exit0(&plane);
     let accepted = start(&plane, &spec("owned orphan frontier")).await;
-    // The admitted child has not completed. This intentionally bypasses the
-    // normal RecoveryPlan reconciliation to prove restore fails closed.
     let recovered = SubagentRegistry::new(plane.registry.config.clone());
     recovered.restore_agents(plane.store.as_ref()).unwrap();
     let refused = recovered
@@ -396,7 +391,7 @@ async fn agent411_crash_reconciliation_cannot_invent_physical_resume_proof() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One ordered durable prefix proves all rollback outcomes.
+#[allow(clippy::too_many_lines)]
 async fn agent411_resume_reservation_recovery_requires_rollback_containment_proof() {
     use crate::events::types::AgentActivationAdmissionPhase;
     for proof in [None, Some(false), Some(true)] {
@@ -551,8 +546,6 @@ async fn agent411_resume_reservation_recovery_requires_rollback_containment_proo
             )
             .unwrap()
             .expect("the exact inherited lease is released");
-            // Retain only the exact proof descriptors, without inheriting any
-            // unrelated descriptors from concurrently executing tests.
             let duplicate = proof.duplicate_for_test().unwrap();
             drop(proof);
             assert!(
@@ -590,9 +583,6 @@ async fn agent411_resume_reservation_recovery_requires_rollback_containment_proo
                 } if activation_id == &reserved)), "child release and an external proof are not durable rollback");
             assert_eq!(recovered.with_goal_idle(|| true), None);
             drop(duplicate);
-            // Descriptor release is not the registry's durable settlement cut.
-            // Join the existing recovery owner; never require its next Try probe
-            // to win against a concurrent fork inheriting a CLOEXEC descriptor.
             recovered.wait_recovery_reconciliation().await;
             assert_eq!(
                 recovered.unproven_settlements(),
@@ -923,8 +913,6 @@ async fn published_initialization_error_retains_live_registry_obligation_until_e
     let reopened = SubagentRegistry::new(plane.registry.config.clone());
     reopened.restore_agents(plane.store.as_ref()).unwrap();
     assert_eq!(reopened.unproven_settlements(), vec![activation]);
-    // The failed live publication has a reconciliation owner before the
-    // original authority receipt is restored.
     let reconciled = plane.registry.wait_recovery_reconciliation();
     tokio::pin!(reconciled);
     assert!(futures_util::poll!(&mut reconciled).is_pending());
@@ -993,7 +981,7 @@ fn assert_start_joins_recovery_owner(registry: &SubagentRegistry) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // Two exact allocations and one causally parked shared owner.
+#[allow(clippy::too_many_lines)]
 async fn pre_reserved_wait_settles_independently_of_another_agents_recovery() {
     use crate::runtime::subagent::physical_recovery::ParentPhysicalLease;
     let plane = plane(4);
@@ -1042,7 +1030,7 @@ async fn pre_reserved_wait_settles_independently_of_another_agents_recovery() {
         released.recv().unwrap();
     }));
     registry.start_recovery_reconciliation();
-    entry.await.unwrap(); // X's exact claim parks the shared worker off-lock.
+    entry.await.unwrap();
 
     let gate = Arc::new(CommitBoundaryHook::default());
     registry.state.lock().unwrap().authority_install_hook = Some(gate.clone());
@@ -1074,7 +1062,6 @@ async fn pre_reserved_wait_settles_independently_of_another_agents_recovery() {
         .unwrap()
         .activation_id
         .clone();
-    // Arm exact blocking proof acquisition before admission can publish Y.
     registry
         .state
         .lock()
@@ -1102,8 +1089,6 @@ async fn pre_reserved_wait_settles_independently_of_another_agents_recovery() {
     .await
     .unwrap();
     assert!(futures_util::poll!(&mut wait).is_pending());
-    // Explicit unlock releases this test-owned description even if an unrelated
-    // spawn transiently inherited a duplicate. No drop=>next-Try assumption.
     y_lock.unlock().unwrap();
     drop(y_lock);
     // The positive proof and its retained locks flow through the real exact

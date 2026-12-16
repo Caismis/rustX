@@ -1,11 +1,3 @@
-//! Issue #136 deterministic tool-cancellation phase regressions.
-//!
-//! These tests drive the real Agent Loop with explicit watch-channel gates and
-//! synchronous runtime-event observations. They prove the per-call executor
-//! start frontier, cancellation settlement arbitration, model-order
-//! preservation, and the absence of a second model turn after cancellation.
-//! Wall-clock time is used only as an outer anti-hang guard.
-
 use super::super::{common, support};
 
 use std::sync::Arc;
@@ -334,12 +326,6 @@ impl AgentExecutionObserver for CancelOnToolEvent {
     }
 }
 
-/// An executor that deliberately ignores the cancellation view and settles
-/// with a fixed late result after a release. A cancellation *request* is not
-/// a confirmed cancellation result: when the cancellation branch wins the
-/// foreground arbitration, the outcome this executor itself settled remains
-/// authoritative in the tool result slot, while the attempt still settles
-/// cancelled.
 struct LateCompletionTool {
     definition: rustx::tools::types::ToolDefinition,
     started: watch::Sender<bool>,
@@ -348,9 +334,6 @@ struct LateCompletionTool {
     result: ToolExecutionResult,
 }
 
-/// An executor that returns a physical cancellation with its own reason. The
-/// Agent Loop must preserve that reason when the physical result wins, while
-/// still canonicalizing the phase from the executor frontier.
 struct PhysicalCancelledTool {
     definition: rustx::tools::types::ToolDefinition,
     started: watch::Sender<bool>,
@@ -588,12 +571,6 @@ async fn issue136_completion_wins_before_cancellation() {
     ));
 }
 
-/// Drives the exact parked cut: the late-completion executor started, the
-/// attempt cancellation wins the foreground arbitration (proven by the
-/// cancellation-settlement pause), and only then does the executor settle
-/// with its pre-programmed result. The cancellation request is not a
-/// confirmed cancellation result, so the executor-settled status is
-/// authoritative for the tool result slot.
 async fn run_cancellation_winner_with_late_executor_outcome(
     result: ToolExecutionResult,
 ) -> (
@@ -657,8 +634,6 @@ async fn issue136_cancellation_winner_keeps_the_executor_settled_success() {
 
     let messages = tool_messages(&audit);
     assert_eq!(messages.len(), 1);
-    // The executor proved the call ran to a known completion; the earlier
-    // cancellation request must not overwrite that settled outcome.
     assert!(matches!(
         messages[0].result.status,
         ToolExecutionStatus::Success
@@ -702,8 +677,6 @@ async fn issue136_cancellation_winner_keeps_the_executor_settled_outcome_unknown
 
     let messages = tool_messages(&audit);
     assert_eq!(messages.len(), 1);
-    // The executor's honest unknown outcome is kept: a cancellation request
-    // must not overwrite it with a false `Cancelled` claim.
     let ToolExecutionStatus::OutcomeUnknown { detail } = &messages[0].result.status else {
         panic!(
             "the executor-settled unknown outcome is authoritative: {:?}",
@@ -748,8 +721,6 @@ async fn issue136_physical_result_winner_freezes_executor_cancellation_reason() 
             deliveries: Vec::new(),
             status: ToolExecutionStatus::Cancelled {
                 reason: CancellationReason::ParentCancelled,
-                // This is intentionally only a provisional executor value;
-                // the Agent Loop owns the authoritative phase.
                 phase: ToolCancellationPhase::BeforeStart,
             },
             content: Vec::new(),
@@ -879,10 +850,6 @@ async fn issue136_mixed_batch_preserves_order_and_phases() {
         vec!["call-a", "call-b", "call-c"],
         "canonical model order is independent of completion order"
     );
-    // Concurrent authorize/start (Issue #544): cancel on B's logical start can
-    // race A's in-flight executor. A is either Success (completed before the
-    // signal) or Cancelled DuringExecution; it is never BeforeStart once it
-    // has crossed the start frontier with B.
     assert!(
         matches!(
             messages[0].result.status,

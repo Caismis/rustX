@@ -101,7 +101,7 @@ pub struct OperationId(Uuid);
 
 impl OperationId {
     /// A fresh Server-assigned identifier.
-    #[allow(clippy::new_without_default)] // random generation is not a default value
+    #[allow(clippy::new_without_default)]
     #[must_use]
     pub fn new() -> Self {
         Self(Uuid::new_v4())
@@ -262,7 +262,6 @@ pub struct ProcessSpec {
 }
 
 impl fmt::Debug for ProcessSpec {
-    /// Debug output never leaks command arguments or environment contents.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProcessSpec")
             .field("cwd", &self.cwd)

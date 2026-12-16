@@ -124,13 +124,6 @@ pub fn mcp_tool_identity(
     SourceToolIdentity::new(hex)
 }
 
-/// Builds the canonical V3 preimage bytes (see the module documentation for
-/// the exact frame format).
-///
-/// Every component is length-prefixed with a fixed-width `u64`
-/// little-endian byte length, so no concatenation of two components can be
-/// confused with a different split of the same bytes, and the canonical
-/// bytes are identical on every target architecture.
 fn identity_frame(
     server_id: &McpServerId,
     name: &str,
@@ -141,9 +134,6 @@ fn identity_frame(
 ) -> Vec<u8> {
     let mut frame = Vec::new();
     let mut field = |value: &str| {
-        // Fixed-width framing: a string length always fits `u64` on every
-        // supported target, so this conversion can never fail; it is
-        // checked explicitly rather than silently truncated.
         let length = u64::try_from(value.len())
             .expect("a string byte length always fits the fixed-width u64 frame field");
         frame.extend_from_slice(&length.to_le_bytes());
@@ -200,8 +190,6 @@ fn write_canonical(value: &serde_json::Value, output: &mut String) {
         serde_json::Value::Number(number) => write_number(number, output),
         serde_json::Value::String(text) => write_string(text, output),
         serde_json::Value::Array(items) => {
-            // Array order is semantic in JSON Schema (`prefixItems`,
-            // `enum`, `required`), so it is preserved exactly.
             output.push('[');
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
@@ -212,9 +200,6 @@ fn write_canonical(value: &serde_json::Value, output: &mut String) {
             output.push(']');
         }
         serde_json::Value::Object(entries) => {
-            // The one place insertion order is deliberately discarded: keys
-            // are sorted here, by this function, rather than trusted to
-            // arrive sorted from the map implementation.
             let mut keys: Vec<&String> = entries.keys().collect();
             keys.sort_unstable();
             output.push('{');
@@ -245,8 +230,6 @@ fn write_number(number: &serde_json::Number, output: &mut String) {
         // non-finite value cannot exist in a `serde_json::Number`.
         let _ = write!(output, "{value:?}");
     } else {
-        // Unreachable for any value a JSON document can hold; fail closed
-        // to a stable token rather than panicking inside a digest.
         output.push_str("\"<unrepresentable-number>\"");
     }
 }
@@ -293,10 +276,6 @@ mod tests {
         .into_string()
     }
 
-    /// The V3 frame is frozen byte-for-byte: every field is prefixed by a
-    /// **fixed-width** `u64` little-endian length, so the canonical bytes
-    /// are identical on 32-bit and 64-bit targets. This vector must never
-    /// change; a framing change is a new identity version.
     #[test]
     fn the_v3_frame_is_frozen_byte_for_byte() {
         let frame = identity_frame(
@@ -320,16 +299,9 @@ mod tests {
         field("");
         field("execution=foreground_only");
         assert_eq!(frame, expected, "the V3 frame format is frozen");
-        // Every length prefix is exactly 8 bytes: fixed-width framing, not
-        // the target-width-dependent `usize` encoding.
         assert_eq!(&frame[..8], &20u64.to_le_bytes());
     }
 
-    /// The V3 identity digest over the frozen frame is a fixed constant.
-    /// The expected value below is reproduced independently of the
-    /// implementation (the frame format is fully specified in the module
-    /// documentation), so this test freezes the architecture-independent
-    /// V3 representation rather than the code's current output.
     #[test]
     fn the_v3_identity_digest_is_frozen() {
         assert_eq!(
@@ -359,7 +331,6 @@ mod tests {
         assert_eq!(identity(&first), identity(&second));
     }
 
-    /// Array order is semantic and is never sorted.
     #[test]
     fn array_order_is_preserved_and_changes_the_identity() {
         let ascending = serde_json::json!({"required": ["a", "b"]});
@@ -368,8 +339,6 @@ mod tests {
         assert_ne!(identity(&ascending), identity(&descending));
     }
 
-    /// Every semantic field participates: changing any one of them changes
-    /// the digest.
     #[test]
     fn every_semantic_field_participates() {
         let schema = serde_json::json!({"type": "object"});
@@ -436,8 +405,6 @@ mod tests {
         }
     }
 
-    /// Field boundaries are length-prefixed, so moving a character across a
-    /// boundary changes the digest.
     #[test]
     fn field_boundaries_are_unambiguous() {
         let schema = serde_json::json!({});
@@ -471,8 +438,6 @@ mod tests {
         assert_eq!(canonical_json(&serde_json::json!("界🙂")), "\"界🙂\"");
     }
 
-    /// Numbers use the exact integer form when the value is an integer and
-    /// the shortest round-trip form otherwise.
     #[test]
     fn numbers_are_canonical() {
         assert_eq!(canonical_json(&serde_json::json!(0)), "0");
@@ -486,8 +451,6 @@ mod tests {
         assert_eq!(canonical_json(&serde_json::Value::Null), "null");
     }
 
-    /// The canonical form is stable across a serialize/parse round trip:
-    /// re-parsing a canonical document canonicalizes to the same bytes.
     #[test]
     fn canonicalization_is_idempotent_across_a_round_trip() {
         let schema = serde_json::json!({

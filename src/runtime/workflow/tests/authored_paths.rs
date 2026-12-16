@@ -1,4 +1,3 @@
-//! Compiler-owned CFG-06 paths, including authored edge order and lexical scopes.
 use super::*;
 
 fn graph(node: WorkflowNodeDefinition, edges: Vec<WorkflowEdgeDefinition>) -> WorkflowDefinition {

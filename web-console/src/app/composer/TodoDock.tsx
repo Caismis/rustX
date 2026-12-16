@@ -1,19 +1,12 @@
 import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-// Adapted from DeepSeek Harness ui-conversation TodoPanel: empty renders nothing,
-// collapsed count summary, bounded expanded list and status glyphs. The rustX
-// Conversation owns the list; this card owns only its disclosure state and has no
-// mutation. Harness's turn-scoped plan lifetime is deliberately NOT adopted:
-// rustX Todo is the conversation-owned authority and is never cleared locally on
-// input, turn start, Assistant completion, navigation, reconnect or disclosure.
 import { useEffect, useId, useState } from 'react';
 import type { TodoTask } from '../../../../protocol/app-server/v96';
 import type { TodoDockState } from '../../bindings/composer-context';
 import { IconChecklistOutline14, IconChevronDownOutline14 } from '../../presentation/primitives/icons';
 import { StateDot } from '../../presentation/primitives/StateDot';
 
-/** Zero-count segments are omitted; a non-empty list keeps at least one. */
 function progress(tx: Translate, tasks: readonly TodoTask[]) {
  const done = tasks.filter(task => task.status === 'completed').length;
  const active = tasks.filter(task => task.status === 'in_progress').length;
@@ -26,16 +19,8 @@ export function TodoDock({ state }: { state: TodoDockState }) {
  const STATUS: Record<TodoTask['status'], string> = { pending: tx('agent:copy.pending'), in_progress: tx('agent:copy.in-progress'), completed: tx('agent:copy.completed') };
  const [collapsed, setCollapsed] = useState(true);
  const listId = useId();
- // A list that disappears and returns is a new presentation, not a restored one.
- // Ordinary non-empty updates — a task completing, a new task arriving — leave an
- // open disclosure open; only the visible list going away resets it.
  const listed = state.kind === 'current' && (state.tasks.length > 0 || !!state.deferred);
  useEffect(() => { if (!listed) setCollapsed(true); }, [listed]);
- // Harness renders no panel for an empty plan, and rustX keeps that result for
- // both native facts: extension absent and extension composed with an empty
- // current list are distinct runtime facts with one ordinary visual outcome —
- // no dock, no wrapper and no reserved composer-stack height. An empty card is
- // not capability discovery; that belongs to the capability/settings surfaces.
  if (state.kind === 'absent' || !listed) return null;
  const { tasks } = state;
  return <section className="box-border flex-none overflow-hidden my-0 mx-auto w-[calc(100%-2*var(--dsh-composer-side-clearance)-4*var(--dsh-composer-dock-inset))] max-w-[calc(var(--dsh-composer-card-max-width)-4*var(--dsh-composer-dock-inset))] flex flex-col gap-[8px] px-[12px] py-[6px] border-0 rounded-lg bg-popover shadow-[var(--shadow-sm)] [--dsh-scrollbar-thumb:var(--scroll-thumb)] [--dsh-scrollbar-thumb-hover:var(--scroll-hover)]" aria-label={tx('agent:todo-dock.to-dos')} data-todo-state="current">

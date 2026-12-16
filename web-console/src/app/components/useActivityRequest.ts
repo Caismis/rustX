@@ -7,7 +7,6 @@ import { message as uiMessage, type DisplayText } from '../../locale/translation
 type Controls = { client?: AppServerClient; sessionId?: string };
 const noSubscription = () => () => {};
 
-/** Typed domain failures are presentation copy; opaque native diagnostics stay raw. */
 function activityFailure(cause: unknown): DisplayText {
   const data = cause instanceof RpcFailure ? cause.error.data : undefined;
   switch (data?.kind) {

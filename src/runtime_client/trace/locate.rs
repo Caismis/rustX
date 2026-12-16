@@ -1,4 +1,3 @@
-//! Exact Tool-occurrence navigation from indexed native commit evidence.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -70,9 +69,6 @@ impl TraceProjection<'_> {
         self.locate_workflow_at(run_id, self.cut()?)
     }
 
-    /// Resolves an exact occurrence against a durable source-owned read cut.
-    /// # Errors
-    /// A modified locator or unavailable read cut is an explicit source error.
     pub(crate) fn locate_tool_at(
         &self,
         locator: &TraceToolLocator,

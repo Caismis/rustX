@@ -9,7 +9,6 @@ import { waitForSettingsRevision, openResourceRow, enableWorkspaceCustomization,
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
 afterEach(cleanup);
 
-/** Every product page whose editors mutate `rustx.toml` semantic units. */
 const configPages = ['Models', 'Agent', 'Tools & Permissions', 'Advanced'] as const;
 const writes = (s: ReturnType<typeof cfg3Client>) => s.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite').map(([op]) => op as Extract<Request1, { method: 'configuration/sourceWrite' }>);
 const sourcesReads = (s: ReturnType<typeof cfg3Client>) => s.request.mock.calls.filter(([op]) => op.method === 'configuration/sourcesRead');
@@ -25,9 +24,6 @@ function malformed(source: SourceSettings, scope: 'user' | 'workspace') {
   source.prospective_diagnostic = 'Source cannot be resolved; repair the diagnosed authored document.';
 }
 
-/** A native store that repairs the malformed document exactly when it receives
- * `repair_config`, as native does: the next authoritative read parses it. The
- * fixture's native write then commits the repaired document as `saved-2`. */
 function repairingClient(scope: 'user' | 'workspace') {
   const s = cfg3Client(async (op, source) => {
     if (op.method === 'configuration/sourceWrite' && op.params.mutation.kind === 'repair_config') {
@@ -41,8 +37,6 @@ function repairingClient(scope: 'user' | 'workspace') {
 }
 
 async function assertRepairIsTheOnlyConfigMutation(s: ReturnType<typeof cfg3Client>, revision: string) {
-  // Every config-backed page: the malformed document is named, and no
-  // structured editor, add action or catalog row is offered for it.
   for (const page of configPages) {
     open(page);
     await waitFor(() => expect(document.body.textContent).toMatch(/Structured editing is unavailable because .*rustx\.toml violates the source contract/));
@@ -53,15 +47,12 @@ async function assertRepairIsTheOnlyConfigMutation(s: ReturnType<typeof cfg3Clie
     }
     expect(screen.queryByRole('button', { name: /^(Add|Edit|Override|Author|Use global default|Remove) |^Save (?!Repair invalid source$|instructions$)/ })).toBeNull();
   }
-  // Extensions: the native extensions and root availability are units of the
-  // same document, and they are closed on the same terms.
   open('Extensions');
   filter('Built-in');
   expect(screen.getByText(/Fix the configuration file to edit these settings/)).toBeTruthy();
   expect(forms()).toEqual([]);
   open('Advanced');
   expect(writes(s)).toHaveLength(0);
-  // The repair form is enabled and fenced on the exact current revision.
   const repair = screen.getByRole('form', { name: 'Repair invalid source' });
   expect((repair.querySelector('textarea') as HTMLTextAreaElement).disabled).toBe(false);
   fireEvent.change(repair.querySelector('textarea')!, { target: { value: '[agent]\n' } });
@@ -75,14 +66,11 @@ it.each(['user', 'workspace'] as const)('DA-02 a malformed %s rustx.toml exposes
   render(scope === 'user'
     ? <SettingsSurface client={s.client} target={userSettingsTarget} />
     : <SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
-  // Diagnostics stay on Advanced even while the document does not parse.
   await waitForSettingsRevision(`${scope}-1`);
   open('Advanced');
   expect(await screen.findByText(MALFORMED)).toBeTruthy();
   if (scope === 'workspace') expect(forms()).toEqual(['Repair invalid source']);
   await assertRepairIsTheOnlyConfigMutation(s, `${scope}-1`);
-  // The committed repair is observed by an authoritative read, and only that
-  // observation makes structured editing available again.
   await waitForSettingsRevision('saved-2');
   expect(screen.queryByRole('form', { name: 'Repair invalid source' })).toBeNull();
   open('Tools & Permissions');
@@ -101,7 +89,6 @@ it('DA-03 a malformed rustx.toml leaves the independent MCP and named Agent docu
   malformed(s.source, 'user');
   render(<SettingsSurface client={s.client} target={userSettingsTarget} />);
   await waitForSettingsRevision('user-1');
-  // MCP: its own valid document, its own revision.
   open('Extensions');
   await openResourceModule('mcp');
   expect(screen.queryByRole('form', { name: 'Repair invalid source' })).toBeNull();
@@ -123,7 +110,6 @@ it('DA-03 a malformed rustx.toml leaves the independent MCP and named Agent docu
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(2));
   expect(writes(s)[1].params).toMatchObject({ expected_revision: 'missing', mutation: { kind: 'agent', name: 'helper', authored: { description: 'independent' } } });
-  // No structured rustx.toml mutation was ever submitted.
   expect(writes(s).some(op => op.params.mutation.kind === 'config')).toBe(false);
 });
 
@@ -147,8 +133,6 @@ it('DA-04 a malformed MCP document admits no MCP mutation and leaves rustx.toml 
   expect(writes(s)[0].params).toMatchObject({ expected_revision: 'user-1', mutation: { kind: 'config' } });
 });
 
-// ── Model identity discovery ────────────────────────────────────────────────
-
 const model = (id: string): Model => ({ provider: 'transport', id, context_window: '128000', max_output_tokens: 8192, capabilities: { input_modalities: ['text'], output_modalities: ['text'], json_schema_output: false } });
 /** The option labels of one React Aria Select, read by opening it. */
 function options(scope: HTMLElement, label: RegExp) {
@@ -159,8 +143,6 @@ function options(scope: HTMLElement, label: RegExp) {
 }
 const providerModels = () => { fireEvent.click(screen.getByRole('button', { name: 'transport →' })); return screen; };
 
-/** The Model catalog, the default-model selector and a named Agent's
- * explicit-model selector, in that order, for one rendered Settings surface. */
 async function reachableModels() {
   open('Models');
   const catalog = providerModels().queryAllByRole('listitem').map(row => row.getAttribute('aria-label')!);
@@ -186,10 +168,7 @@ it('ID-03 Workspace-authored models stay reachable in every selector when a malf
   s.source.prospective_diagnostic = 'Source cannot be resolved; repair the diagnosed authored document.';
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await waitForSettingsRevision('workspace-1');
-  // The three surfaces agree, and list exactly what this Workspace authors:
-  // nothing is invented from the malformed User document.
   expect(await reachableModels()).toEqual({ catalog: ['workspace-model'], root: ['workspace-model'], named: ['workspace-model'] });
-  // No effective value is fabricated for the identity.
   open('Models');
   const defaultToggle = screen.queryByRole('button', { name: 'Default model for new Sessions', expanded: false });
   if (defaultToggle) fireEvent.click(defaultToggle);
@@ -199,7 +178,6 @@ it('ID-03 Workspace-authored models stay reachable in every selector when a malf
   providerModels();
   await openResourceRow('workspace-model');
   expect(screen.getByRole('form', { name: 'Model workspace-model' }).dataset.authored).toBe('present');
-  // Nothing was copied into Workspace authoring.
   expect(writes(s)).toHaveLength(0);
 });
 

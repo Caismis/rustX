@@ -40,7 +40,6 @@ use support::fake::{
     success_result, tool_call_events,
 };
 
-/// A scripted model handle shared with its attempt model snapshot.
 fn fake(scripts: Vec<Vec<FakeStep>>) -> std::sync::Arc<FakeModel> {
     std::sync::Arc::new(FakeModel::new(scripts))
 }
@@ -58,9 +57,6 @@ fn request(attempt: &str, model: &std::sync::Arc<FakeModel>) -> AgentExecutionRe
                 })],
                 source: UserSource::Human,
                 kind: rustx::message::types::InboundKind::Message,
-                // A historical (non-fresh) inbound message: the M3 loop
-                // invariants are exercised without Agent Status, expressed as an
-                // explicit pure-continuation trigger.
                 timestamp: None,
             }),
         ])
@@ -70,9 +66,6 @@ fn request(attempt: &str, model: &std::sync::Arc<FakeModel>) -> AgentExecutionRe
     }
 }
 
-/// A deterministic context runtime with a window far larger than any
-/// scripted request: the mandatory M4 path is active, but no compaction or
-/// summary activity can ever trigger in these loop-contract tests.
 fn runtime(model: &std::sync::Arc<FakeModel>) -> rustx::context::ContextRuntime {
     runtime_for_snapshot(&support::attempt_model(model.clone(), "fake-model"))
 }
@@ -207,11 +200,6 @@ fn assistant_message_id(turn: u32) -> MessageId {
     MessageId::new(format!("attempt-1-agent-{turn}"))
 }
 
-// ---------------------------------------------------------------------------
-// Basic execution
-// ---------------------------------------------------------------------------
-
-/// A text-only turn completes with the exact canonical trace.
 #[tokio::test]
 async fn text_execution_completes_with_exact_trace() {
     let model = fake(vec![vec![
@@ -240,9 +228,6 @@ async fn text_execution_completes_with_exact_trace() {
             request_id: RequestId::new("request:9:attempt-1:1:1:0"),
             model: "fake-model".to_owned(),
         },
-        // Assistant streaming assembly is not an Event Journal fact
-        // (Issue #108); it lives in the durable publication plane, which the
-        // release-trace assertion below covers.
         RuntimeEvent::ModelRequestCompleted {
             owner: rustx::model::ModelRequestOwner::Agent {
                 identity: rustx::model::RequestIdentity {
@@ -293,7 +278,6 @@ async fn text_execution_completes_with_exact_trace() {
     );
 }
 
-/// Several deltas across blocks assemble in stream order.
 #[tokio::test]
 async fn several_deltas_assemble_in_stream_order() {
     let model = fake(vec![vec![
@@ -331,8 +315,6 @@ async fn several_deltas_assemble_in_stream_order() {
     assert_eq!(texts, vec!["ac", "b"], "blocks assemble in index order");
 }
 
-/// A model failure before any content fails the attempt without committing
-/// a message.
 #[tokio::test]
 async fn model_failure_before_content_fails_attempt() {
     let model = fake(vec![vec![FakeStep::Emit(fail(
@@ -415,7 +397,6 @@ async fn model_failure_before_content_fails_attempt() {
     );
 }
 
-/// A failure retains buffered output as an aborted reply before the first checkpoint.
 #[tokio::test]
 async fn model_failure_before_publication_checkpoint_retains_buffered_output() {
     let model = fake(vec![vec![
@@ -452,7 +433,6 @@ async fn model_failure_before_publication_checkpoint_retains_buffered_output() {
     );
 }
 
-/// Every scenario ends with exactly one terminal event.
 #[tokio::test]
 async fn exactly_one_terminal_event_across_scenarios() {
     let scenarios: Vec<Vec<Vec<FakeStep>>> = vec![
@@ -479,12 +459,6 @@ async fn exactly_one_terminal_event_across_scenarios() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Ordering
-// ---------------------------------------------------------------------------
-
-/// No runtime event follows the completed terminal event (asserted by
-/// `assert_single_terminal` over a full trace).
 #[tokio::test]
 async fn no_events_after_completed_terminal() {
     let model = fake(vec![vec![
@@ -503,7 +477,6 @@ async fn no_events_after_completed_terminal() {
     );
 }
 
-/// A tool turn's calls execute in block order.
 #[tokio::test]
 async fn tool_calls_execute_in_block_order() {
     let calls = [
@@ -583,8 +556,6 @@ async fn tool_calls_execute_in_block_order() {
     );
 }
 
-/// The continuation request starts only after every tool of the turn
-/// completed.
 #[tokio::test]
 async fn continuation_starts_after_tool_completion() {
     let call = ScriptedCall {
@@ -635,11 +606,6 @@ async fn continuation_starts_after_tool_completion() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Tool lifecycle
-// ---------------------------------------------------------------------------
-
-/// The exact expected trace of one tool call followed by a continuation.
 fn expected_single_tool_trace() -> Vec<RuntimeEvent> {
     vec![
         RuntimeEvent::AttemptStarted {
@@ -657,9 +623,6 @@ fn expected_single_tool_trace() -> Vec<RuntimeEvent> {
             request_id: RequestId::new("request:9:attempt-1:1:1:0"),
             model: "fake-model".to_owned(),
         },
-        // The model's tool-call *proposal* streams through the publication
-        // plane; the Event Journal records only the Tool Plane execution
-        // facts below.
         RuntimeEvent::ModelRequestCompleted {
             owner: rustx::model::ModelRequestOwner::Agent {
                 identity: rustx::model::RequestIdentity {
@@ -732,8 +695,6 @@ fn expected_single_tool_trace() -> Vec<RuntimeEvent> {
     ]
 }
 
-/// One tool call, its result, and the model continuation complete the
-/// attempt.
 #[tokio::test]
 async fn single_tool_call_then_continuation() {
     let call = ScriptedCall {
@@ -783,7 +744,6 @@ async fn single_tool_call_then_continuation() {
     assert!(matches!(result.messages()[3], MessageBlock::Assistant(_)));
 }
 
-/// The tool receives the exact canonical arguments.
 #[tokio::test]
 async fn tool_receives_exact_canonical_arguments() {
     let call = ScriptedCall {
@@ -828,7 +788,6 @@ async fn tool_receives_exact_canonical_arguments() {
     assert_single_terminal(&result.event_history);
 }
 
-/// The tool result is passed back to the model without fabricated data.
 #[tokio::test]
 async fn tool_result_passed_back_verbatim() {
     let call = ScriptedCall {
@@ -872,9 +831,6 @@ async fn tool_result_passed_back_verbatim() {
     assert_eq!(tool_message.tool_call_id, ToolCallId::new("call-1"));
 }
 
-/// An undeclared tool is attributable, so it settles in band as a failed
-/// `ToolResult`: the Assistant tool turn commits, nothing executes, and the
-/// model gets another turn to correct itself.
 #[tokio::test]
 async fn unknown_tool_settles_in_band_and_the_model_continues() {
     let call = ScriptedCall {
@@ -956,9 +912,6 @@ async fn unknown_tool_settles_in_band_and_the_model_continues() {
     );
 }
 
-/// A malformed call's provider text must not become lineage authority. The
-/// fork keeps the canonical `{}` placeholder and its recorded error, while a
-/// valid sibling call keeps the exact raw JSON needed for provider replay.
 #[tokio::test]
 async fn malformed_tool_arguments_survive_session_fork_with_valid_raw_text() {
     let conversation = "conv_36524fd8-f674-7fc2-8125-06d01fee0e18";
@@ -1186,8 +1139,6 @@ async fn malformed_tool_arguments_survive_session_fork_with_valid_raw_text() {
     );
 }
 
-/// A failing tool produces a normalized failed result that is passed back
-/// to the model; the attempt continues.
 #[tokio::test]
 async fn tool_execution_failure_is_passed_back_and_continues() {
     let call = ScriptedCall {
@@ -1245,7 +1196,6 @@ async fn tool_execution_failure_is_passed_back_and_continues() {
     );
 }
 
-/// Multiple ordered tool calls in one turn execute and continue once.
 #[tokio::test]
 async fn multiple_ordered_tool_calls_continue_once() {
     let first = ScriptedCall {
@@ -1305,15 +1255,6 @@ async fn multiple_ordered_tool_calls_continue_once() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Cancellation
-// ---------------------------------------------------------------------------
-
-/// The generic Agent Loop checkpoint applies before the first model turn:
-/// cancellation already observable at `run()` start settles cancelled with
-/// zero `TurnStarted`, zero `ModelRequestStarted`, and zero adapter
-/// requests, the single `AttemptCancelled` terminal is last, and the
-/// cancellation reason is preserved.
 #[tokio::test]
 async fn cancellation_before_start_settles_cancelled() {
     let model = fake(vec![vec![
@@ -1349,7 +1290,6 @@ async fn cancellation_before_start_settles_cancelled() {
     );
 }
 
-/// Cancellation retains streamed text as an aborted reply before settlement.
 #[tokio::test]
 async fn cancellation_during_generation_after_partial_text() {
     let model = fake(vec![vec![
@@ -1416,12 +1356,6 @@ async fn cancellation_during_generation_after_partial_text() {
     );
 }
 
-/// The exact trace of a tool call interrupted by cancellation.
-/// Cancellation interrupts waiting for a tool with structural settlement:
-/// the parked foreground execution observes the attempt signal and settles
-/// as cancelled, the cancelled result slot is committed as a canonical tool
-/// message, and only then does the attempt settle cancelled. The batch is
-/// structurally complete exactly once.
 #[tokio::test]
 async fn cancellation_interrupts_waiting_for_tool() {
     let call = ScriptedCall {
@@ -1437,8 +1371,6 @@ async fn cancellation_interrupts_waiting_for_tool() {
         FakeStep::Emit(tool_call_events(0, &call)[2].clone()),
         FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
     ]]);
-    // The parked tool is never released: `run()` must terminate without the
-    // tool voluntarily returning.
     let (tool, _never_released) =
         FakeTool::parking(common::tool("alpha", "tool-alpha"), success_result("late"));
     let mut tool_started = tool.started();
@@ -1526,10 +1458,6 @@ async fn cancellation_interrupts_waiting_for_tool() {
     );
 }
 
-/// Cancellation while waiting for a later tool call of the batch: earlier
-/// results stay recorded, the pending foreground execution settles as
-/// cancelled, and the structurally complete result batch commits in original
-/// model call order before the attempt settles cancelled.
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn cancellation_interrupts_later_tool_call() {
@@ -1650,8 +1578,6 @@ async fn cancellation_interrupts_later_tool_call() {
     );
 }
 
-/// Cancellation during continuation generation settles cancelled after the
-/// second model request started.
 #[tokio::test]
 async fn cancellation_during_continuation_generation() {
     let call = ScriptedCall {
@@ -1709,7 +1635,6 @@ async fn cancellation_during_continuation_generation() {
     );
 }
 
-/// Cancellation never produces a completed outcome.
 #[tokio::test]
 async fn cancellation_never_results_in_completed() {
     for reason in [
@@ -1748,12 +1673,6 @@ async fn cancellation_never_results_in_completed() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Continuation
-// ---------------------------------------------------------------------------
-
-/// The provider continuation state propagates losslessly into the next
-/// request and onto the committed reasoning block.
 #[tokio::test]
 async fn continuation_state_propagates_losslessly() {
     let state = ProviderContinuationState::Anthropic(AnthropicContinuation {
@@ -1818,7 +1737,6 @@ async fn continuation_state_propagates_losslessly() {
     );
 }
 
-/// Opaque continuation state passes through without inspection.
 #[tokio::test]
 async fn opaque_continuation_is_never_inspected() {
     let state = ProviderContinuationState::OpenAiResponses(
@@ -1881,8 +1799,6 @@ async fn opaque_continuation_is_never_inspected() {
     );
 }
 
-/// A model that requires continuation state but receives none fails
-/// explicitly; the loop never fabricates the missing state.
 #[tokio::test]
 async fn missing_required_continuation_fails_explicitly() {
     let call = ScriptedCall {
@@ -1936,8 +1852,6 @@ async fn missing_required_continuation_fails_explicitly() {
     );
 }
 
-/// Reasoning deltas without continuation state stay unadorned; no reasoning
-/// state is ever fabricated.
 #[tokio::test]
 async fn no_reasoning_state_is_fabricated() {
     let call = ScriptedCall {
@@ -1981,8 +1895,6 @@ async fn no_reasoning_state_is_fabricated() {
     assert_eq!(reasoning.provider_state, None, "no state fabricated");
 }
 
-/// An unsupported capability failure (the fallback-block boundary) stays a
-/// terminal model failure and never becomes text.
 #[tokio::test]
 async fn unsupported_capability_stays_terminal_failure() {
     let model = fake(vec![vec![FakeStep::Emit(fail(
@@ -2019,9 +1931,6 @@ async fn unsupported_capability_stays_terminal_failure() {
     );
 }
 
-/// The canonical final usage folds into `ModelRequestCompleted`: the
-/// terminal event's reported usage wins, else the latest usage update.
-/// Cumulative snapshots are never summed.
 #[tokio::test]
 async fn usage_folds_updates_and_terminal_usage() {
     let u1 = ModelUsage {
@@ -2036,10 +1945,6 @@ async fn usage_folds_updates_and_terminal_usage() {
         total_tokens: Some(19),
         details: None,
     };
-    // A: only a usage update, terminal usage absent.
-    // B: two updates, terminal usage absent: the latest update wins, never
-    //    a sum.
-    // C: an update plus terminal reported usage: the terminal usage wins.
     let cases: Vec<(Vec<FakeStep>, Option<ModelUsage>)> = vec![
         (
             vec![
@@ -2070,7 +1975,6 @@ async fn usage_folds_updates_and_terminal_usage() {
             ],
             Some(u2.clone()),
         ),
-        // A stream with no usage at all reports none.
         (
             vec![
                 FakeStep::Emit(started()),
@@ -2098,8 +2002,6 @@ async fn usage_folds_updates_and_terminal_usage() {
     }
 }
 
-/// A refusal is a successful stop: the committed message holds only the
-/// refusal block and provisional content is rolled back.
 #[tokio::test]
 async fn refusal_semantics_preserved() {
     let model = fake(vec![vec![
@@ -2137,11 +2039,6 @@ async fn refusal_semantics_preserved() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Replay
-// ---------------------------------------------------------------------------
-
-/// A text-only trace reconstructs `Idle → RunningModel → Completed`.
 #[tokio::test]
 async fn replay_text_execution() {
     let model = fake(vec![vec![
@@ -2162,8 +2059,6 @@ async fn replay_text_execution() {
     );
 }
 
-/// A tool trace reconstructs
-/// `Idle → RunningModel → WaitingForTool → RunningModel → Completed`.
 #[tokio::test]
 async fn replay_tool_execution() {
     let call = ScriptedCall {
@@ -2202,7 +2097,6 @@ async fn replay_tool_execution() {
     );
 }
 
-/// A failed trace reconstructs `Idle → ... → Failed`.
 #[tokio::test]
 async fn replay_failed_execution() {
     let model = fake(vec![vec![
@@ -2223,7 +2117,6 @@ async fn replay_failed_execution() {
     );
 }
 
-/// A cancelled trace reconstructs `Idle → ... → Failed`.
 #[tokio::test]
 async fn replay_cancelled_execution() {
     let model = fake(vec![vec![
@@ -2254,7 +2147,6 @@ async fn replay_cancelled_execution() {
     );
 }
 
-/// Identical fixture inputs produce identical event traces and results.
 #[tokio::test]
 async fn identical_inputs_produce_identical_traces() {
     let script = || {
@@ -2278,8 +2170,6 @@ async fn identical_inputs_produce_identical_traces() {
     assert_eq!(result_first.terminal_state, result_second.terminal_state);
 }
 
-/// Successful settlement completes the real state machine exactly once, and
-/// the terminal event is always the last recorded event.
 #[tokio::test]
 async fn successful_settlement_completes_the_machine() {
     let model = fake(vec![vec![
@@ -2299,7 +2189,6 @@ async fn successful_settlement_completes_the_machine() {
     assert_single_terminal(&result.event_history);
 }
 
-/// Model failure settles the real machine to Failed.
 #[tokio::test]
 async fn model_failure_settles_the_machine_to_failed() {
     let model = fake(vec![vec![FakeStep::Emit(fail(
@@ -2317,7 +2206,6 @@ async fn model_failure_settles_the_machine_to_failed() {
     assert!(result.terminal_state.is_terminal());
 }
 
-/// Runtime contract failure settles the real machine to Failed.
 #[tokio::test]
 async fn contract_failure_settles_the_machine_to_failed() {
     let model = fake(vec![vec![
@@ -2344,7 +2232,6 @@ async fn contract_failure_settles_the_machine_to_failed() {
     ));
 }
 
-/// Cancellation from `RunningModel` settles the real machine to Failed.
 #[tokio::test]
 async fn cancellation_from_running_model_settles_the_machine_to_failed() {
     let model = fake(vec![vec![
@@ -2373,7 +2260,6 @@ async fn cancellation_from_running_model_settles_the_machine_to_failed() {
     assert!(result.terminal_state.is_terminal());
 }
 
-/// Cancellation from `WaitingForTool` settles the real machine to Failed.
 #[tokio::test]
 async fn cancellation_from_waiting_for_tool_settles_the_machine_to_failed() {
     let call = ScriptedCall {
@@ -2412,9 +2298,6 @@ async fn cancellation_from_waiting_for_tool_settles_the_machine_to_failed() {
     assert!(result.terminal_state.is_terminal());
 }
 
-/// The replay state sequence and the actual state-machine settlement can
-/// never diverge: the replay's terminal phase equals the machine settlement
-/// for every execution scenario.
 #[tokio::test]
 async fn replay_settlement_cannot_diverge_from_machine() {
     let call = ScriptedCall {
@@ -2429,7 +2312,6 @@ async fn replay_settlement_cannot_diverge_from_machine() {
         FakeStep::Emit(tool_call_events(0, &call)[2].clone()),
     ];
     let scenarios: Vec<(std::sync::Arc<FakeModel>, ToolRegistry)> = vec![
-        // Text execution completes.
         (
             fake(vec![vec![
                 FakeStep::Emit(started()),
@@ -2438,7 +2320,6 @@ async fn replay_settlement_cannot_diverge_from_machine() {
             ]]),
             ToolRegistry::new(),
         ),
-        // Tool execution completes.
         (
             {
                 let mut tool_turn = vec![FakeStep::Emit(started())];
@@ -2459,7 +2340,6 @@ async fn replay_settlement_cannot_diverge_from_machine() {
                 tools
             },
         ),
-        // Model failure.
         (
             fake(vec![vec![FakeStep::Emit(fail(
                 rustx::model::ModelErrorKind::RateLimit,
@@ -2467,7 +2347,6 @@ async fn replay_settlement_cannot_diverge_from_machine() {
             ))]]),
             ToolRegistry::new(),
         ),
-        // Contract violation.
         (
             fake(vec![vec![
                 FakeStep::Emit(started()),
@@ -2493,7 +2372,6 @@ async fn replay_settlement_cannot_diverge_from_machine() {
     }
 }
 
-/// The replay fold rejects invalid event sequences explicitly.
 #[test]
 fn replay_rejects_invalid_sequences() {
     let attempt_id = AttemptId::new("attempt-1");
@@ -2607,10 +2485,6 @@ fn replay_ignores_auxiliary_request_facts() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Contract boundaries
-// ---------------------------------------------------------------------------
-
 /// Source convention, not a behavior proof: no file under `src/agent/`
 /// spells a provider protocol name. This deliberately limited lexical check
 /// keeps provider vocabulary out of the kernel source; it cannot see a
@@ -2662,8 +2536,6 @@ fn collect_rs_files(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// Malformed canonical model streams are rejected with an explicit
-/// contract-violation terminal failure.
 #[tokio::test]
 async fn malformed_streams_are_rejected() {
     let usage = ModelUsage {
@@ -2679,27 +2551,22 @@ async fn malformed_streams_are_rejected() {
         arguments: serde_json::json!({}),
     };
     let cases: Vec<Vec<FakeStep>> = vec![
-        // A non-terminal event after the terminal event.
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(text(0, "hi")),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
             FakeStep::Emit(text(0, "late")),
         ],
-        // A second terminal event.
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
             FakeStep::Emit(fail(rustx::model::ModelErrorKind::Timeout, "late")),
         ],
-        // A terminal completion before Started.
         vec![FakeStep::Emit(done(ModelFinishReason::Stop))],
-        // Content before Started.
         vec![
             FakeStep::Emit(text(0, "early")),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
         ],
-        // A tool-call delta referencing an unknown call.
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(ModelEvent::ToolCallArgumentsDelta {
@@ -2709,7 +2576,6 @@ async fn malformed_streams_are_rejected() {
             }),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
         ],
-        // A duplicate tool-call completion.
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(tool_call_events(0, &call)[0].clone()),
@@ -2718,15 +2584,12 @@ async fn malformed_streams_are_rejected() {
             FakeStep::Emit(tool_call_events(0, &call)[2].clone()),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
         ],
-        // A stream that ends without any terminal event.
         vec![FakeStep::Emit(started()), FakeStep::Emit(text(0, "hi"))],
-        // A skipped block index.
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(text(2, "gap")),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
         ],
-        // Usage update after the terminal event.
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
@@ -2756,7 +2619,6 @@ async fn malformed_streams_are_rejected() {
     }
 }
 
-/// An unfinished tool call at the terminal event is a contract violation.
 #[tokio::test]
 async fn unfinished_tool_call_at_terminal_is_rejected() {
     let call = ScriptedCall {
@@ -2792,11 +2654,6 @@ async fn unfinished_tool_call_at_terminal_is_rejected() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Issue #22 — conversation inbound mailbox
-// ---------------------------------------------------------------------------
-
-/// A timestamped ordinary inbound message for mailbox enqueue.
 fn inbound_user(id: &str, text: &str, source: UserSource) -> UserMessageBlock {
     UserMessageBlock {
         id: MessageId::new(id),
@@ -2813,7 +2670,6 @@ fn inbound_user(id: &str, text: &str, source: UserSource) -> UserMessageBlock {
     }
 }
 
-/// The message id of one canonical block.
 fn block_id(block: &MessageBlock) -> String {
     match block {
         MessageBlock::User(user) => user.id.to_string(),
@@ -2822,11 +2678,6 @@ fn block_id(block: &MessageBlock) -> String {
     }
 }
 
-/// The M3 ordering assertions concern the inbound/assistant/tool ledger
-/// sequence. Issue #55 also admits one native Runtime context fact for each
-/// fresh inbound step, so those facts are intentionally ignored by these
-/// legacy ordering projections while their dedicated context tests assert
-/// their canonical admission separately.
 fn non_context_block_id(block: &MessageBlock) -> Option<String> {
     if matches!(
         block,
@@ -2842,8 +2693,6 @@ fn non_context_block_id(block: &MessageBlock) -> Option<String> {
     }
 }
 
-/// Runs the attempt with the given mailbox bound as the canonical
-/// conversation mailbox of the tool runtime.
 async fn run_with_mailbox(
     model: &std::sync::Arc<FakeModel>,
     tools: ToolRegistry,
@@ -2883,9 +2732,6 @@ async fn run_with_mailbox_request(
     common::durable_agent_result(result, store.as_ref())
 }
 
-/// An attempt over a tool runtime of a different conversation is rejected
-/// structurally: the request conversation and the conversation tool runtime
-/// (and therefore its canonical mailbox) must agree.
 #[tokio::test]
 async fn conversation_mismatch_with_the_tool_runtime_is_rejected() {
     let model = fake(Vec::new());
@@ -2907,8 +2753,6 @@ async fn conversation_mismatch_with_the_tool_runtime_is_rejected() {
     assert!(matches!(error, MailboxError::ConversationMismatch { .. }));
 }
 
-/// Foreground tools with an empty mailbox preserve the exact M3 behavior:
-/// tool result batch, then the continuation, with no synthetic user message.
 #[tokio::test]
 async fn foreground_tools_with_empty_mailbox_keep_exact_behavior() {
     let call = ScriptedCall {
@@ -2974,9 +2818,6 @@ async fn foreground_tools_with_empty_mailbox_keep_exact_behavior() {
     );
 }
 
-/// Foreground tools with an inbound batch: the batch drains only after the
-/// complete tool-result batch committed, and the next model request sees
-/// both inbound messages in one continuation.
 #[tokio::test]
 async fn foreground_tools_with_inbound_batch_attach_one_ordered_batch() {
     let call = ScriptedCall {
@@ -3041,10 +2882,6 @@ async fn foreground_tools_with_inbound_batch_attach_one_ordered_batch() {
             finish_reason: ModelFinishReason::Stop,
         },
     );
-    // Canonical history before the continuation: Assistant tool call, tool
-    // result, then the distinct timestamped inbound messages in sequence
-    // order, followed by the final Assistant message. The drain never splits
-    // the tool-result batch.
     let ids: Vec<String> = result
         .messages()
         .iter()
@@ -3091,9 +2928,6 @@ async fn foreground_tools_with_inbound_batch_attach_one_ordered_batch() {
     );
 }
 
-/// The later-correction regression: enqueuing "deploy it" then "actually do
-/// not deploy it" during one running tool turn yields exactly one batch and
-/// exactly one subsequent model request observing both, in order.
 #[tokio::test]
 async fn later_correction_ships_one_batch_and_one_continuation() {
     let call = ScriptedCall {
@@ -3193,9 +3027,6 @@ async fn later_correction_ships_one_batch_and_one_continuation() {
     );
 }
 
-/// Model Stop with pending inbound is the formerly ambiguous case: the
-/// first Stop must not settle the attempt before the already-pending
-/// inbound work was observed.
 #[tokio::test]
 async fn stop_with_pending_inbound_does_not_settle_until_batch_consumed() {
     let (release, parked) = model_release();
@@ -3268,9 +3099,6 @@ async fn stop_with_pending_inbound_does_not_settle_until_batch_consumed() {
     );
 }
 
-/// The finite settlement rule: a successful no-tool turn whose safe-boundary
-/// snapshot observes an empty mailbox settles; a message enqueued after that
-/// snapshot never reopens the attempt and stays in the conversation mailbox.
 #[tokio::test]
 async fn empty_snapshot_settlement_is_finite_and_never_reopens() {
     let model = fake(vec![vec![
@@ -3296,9 +3124,6 @@ async fn empty_snapshot_settlement_is_finite_and_never_reopens() {
         1,
         "the empty snapshot permits immediate settlement"
     );
-    // Strictly after the empty-snapshot linearization point (the attempt
-    // already settled): the new message stays queued for later conversation
-    // processing; the old attempt is never reopened.
     mailbox
         .enqueue(inbound_user("msg-late-1", "new work", UserSource::Human))
         .expect("enqueue after settlement");
@@ -3320,8 +3145,6 @@ async fn empty_snapshot_settlement_is_finite_and_never_reopens() {
     );
 }
 
-/// Cancellation observable before the safe-boundary snapshot: no drain
-/// happens, the pending item stays in the mailbox, and nothing is appended.
 #[tokio::test]
 async fn cancellation_before_safe_boundary_leaves_mailbox_untouched() {
     let (release, parked) = model_release();
@@ -3377,10 +3200,6 @@ async fn cancellation_before_safe_boundary_leaves_mailbox_untouched() {
     );
 }
 
-/// Cancellation observed mid-continuation (after the drained batch already
-/// committed at the first safe boundary): the batch stays canonical exactly
-/// once, never requeued, and the attempt settles cancelled without the
-/// in-flight continuation completing.
 #[tokio::test]
 async fn cancellation_mid_continuation_keeps_drained_batch_canonical() {
     let first = ScriptedCall {
@@ -3431,9 +3250,6 @@ async fn cancellation_mid_continuation_keeps_drained_batch_canonical() {
             .enqueue(inbound_user("msg-commit-a", "committed", UserSource::Human))
             .expect("enqueue before the first safe boundary");
         first_release.send_replace(true);
-        // Turn 2 begins only after the first safe boundary drained and
-        // appended the batch; cancellation is observed during turn 2's tool
-        // wait, after the batch commit point.
         await_started(&mut second_started, "second tool started").await;
         controller_cancellation.cancel();
     });
@@ -3468,8 +3284,6 @@ async fn cancellation_mid_continuation_keeps_drained_batch_canonical() {
     );
 }
 
-/// A terminal model failure never drains the mailbox: the pending item
-/// remains available for later conversation processing.
 #[tokio::test]
 async fn terminal_model_failure_leaves_pending_inbound_untouched() {
     let (release, parked) = model_release();
@@ -3527,8 +3341,6 @@ async fn terminal_model_failure_leaves_pending_inbound_untouched() {
     );
 }
 
-/// An undeclared tool is a normal failed result, not a terminal failure, so
-/// the safe boundary after the tool batch still drains pending mailbox work.
 #[tokio::test]
 async fn unknown_tool_settles_in_band_and_drains_pending_inbound() {
     let call = ScriptedCall {
@@ -3609,9 +3421,6 @@ async fn unknown_tool_settles_in_band_and_drains_pending_inbound() {
     }));
 }
 
-/// An ordinary inbound drain preserves the pending provider continuation:
-/// the next model request retains the same continuation state when no
-/// compaction occurred.
 #[tokio::test]
 async fn continuation_retained_across_inbound_drain() {
     let state = ProviderContinuationState::Anthropic(AnthropicContinuation {
@@ -3680,9 +3489,6 @@ async fn continuation_retained_across_inbound_drain() {
     );
 }
 
-/// One attempt may consume several batches, but never more than one batch
-/// at one safe boundary: each tool turn drains exactly the items pending at
-/// its own boundary.
 #[tokio::test]
 async fn one_attempt_consumes_multiple_batches_at_different_boundaries() {
     let first = ScriptedCall {

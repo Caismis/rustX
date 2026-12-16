@@ -1,14 +1,3 @@
-//! The one physical MCP request owner: `dispatch_owned_request`.
-//!
-//! Every request one invocation sends — Resource requests, `tools/call` rounds and the
-//! SEP-2663 `tasks/get`, `tasks/update`, and `tasks/cancel` requests — goes
-//! through this one path. It owns the pre-frontier refusals, the
-//! `send_cancellable_request` external-effect frontier, request-lifecycle
-//! admission, caller progress ownership, cancellation arbitration, the
-//! local release proof, protocol poisoning, and transport-loss recording.
-//! It reports physical facts ([`super::outcome::McpPhysicalOutcome`]); the
-//! meaning of a response belongs to each caller.
-
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -29,35 +18,6 @@ use super::streamable_http;
 use super::test_sync;
 
 impl McpServerRuntime {
-    /// Dispatches **one** physical MCP request under every ownership rule of
-    /// the `ToolInvocation` that owns it, and reports the physical facts
-    /// (Issues #205, #242, #243).
-    ///
-    /// This is the whole MCP request path, and there is exactly one of it.
-    /// The pre-frontier rejections, the `send_cancellable_request`
-    /// external-effect frontier, request-lifecycle admission, progress
-    /// ownership, cancellation arbitration, the local release proof, protocol
-    /// poisoning, and transport-loss recording live here and nowhere else.
-    /// Every request one invocation sends goes through it: standard Resource
-    /// requests, the `tools/call` rounds of the MRTR driver, and the `tasks/get`, `tasks/update`, and
-    /// `tasks/cancel` requests of a remote task one of those rounds
-    /// materialized. No caller re-implements any of it, which is why the
-    /// Tasks extension adds a protocol, not a second dispatch owner.
-    ///
-    /// What this function deliberately does **not** own is the *meaning* of a
-    /// response: the outcome carries facts, and each caller applies its own
-    /// result vocabulary — a `tools/call` result, a task snapshot, an
-    /// acknowledgement — to them.
-    ///
-    /// The read side of the call gate is taken **per request**, not for the
-    /// whole invocation. The gate's guarantee is "no call or notification that
-    /// began before `close()` is still running when the write barrier is
-    /// crossed", and that stays exactly true: while a round's human
-    /// interaction or a task's poll wait is pending no request exists, and the
-    /// next request re-takes the gate and observes `closed` before it can
-    /// dispatch. Holding the gate across a human interaction — or across a
-    /// remote task's whole lifetime — would instead make runtime drain wait
-    /// for a person or for a server.
     #[allow(
         clippy::too_many_lines,
         reason = "the effect frontier and its ownership seams must stay in one function"
@@ -71,16 +31,6 @@ impl McpServerRuntime {
         started: Instant,
     ) -> McpPhysicalOutcome {
         let _call_gate = self.call_gate.read().await;
-        // ---------- before the external-effect frontier ----------
-        //
-        // Every rejection below happens while no request exists, so each one
-        // is a proven ordinary outcome: rustX can prove no remote side
-        // effect was possible, and claiming an unknown external outcome here
-        // would be dishonest in the opposite direction.
-        //
-        // A generation that already violated the protocol never serves
-        // another request as healthy, whether the violation arrived during an
-        // earlier call or while the connection was idle.
         if ownership.progress_of.is_some() && !context.authorize_call() {
             return McpPhysicalOutcome::Refused {
                 result: Box::new(failed_mcp("MCP hook authorization changed", started)),
@@ -100,17 +50,6 @@ impl McpServerRuntime {
                 detail: CLOSED.to_owned(),
             };
         }
-        // The pre-frontier cancellation checkpoint. For a `tools/call` it is
-        // also the MRTR **continuation dispatch frontier** (Issue #242); for
-        // a `tasks/get` or `tasks/update` it is the **task dispatch
-        // frontier** (Issue #243). Cancellation observed here means the
-        // request is never started, so a human response — or a poll wait —
-        // that lost the cancellation race can never create fresh remote
-        // ambiguity.
-        //
-        // The one exempt request is the cooperative `tasks/cancel`, which
-        // exists *because* cancellation won and would be self-defeating to
-        // refuse for that reason.
         if ownership.refused_by_cancellation() && context.cancellation().is_cancelled() {
             return McpPhysicalOutcome::RefusedByCancellation {
                 reason: context.cancellation().reason(),
@@ -122,9 +61,6 @@ impl McpServerRuntime {
             self.peer
                 .send_cancellable_request(request, self.invocation_request_options(context))
         );
-        // Polling the enqueue while holding the epoch guard makes a received
-        // list_changed and the effect frontier choose exactly one winner.
-        // Pending releases the guard; a later poll must validate again.
         let mut authorization_changed = false;
         let enqueued = tokio::select! {
             biased;
@@ -134,9 +70,6 @@ impl McpServerRuntime {
                 };
             }
             enqueued = std::future::poll_fn(|cx| {
-                // Hook authority can change while readiness awaits or enqueue
-                // stays Pending. Recheck at every I/O poll, before acquiring
-                // invalidation: the callback may itself inspect the catalog.
                 if ownership.progress_of.is_some() && !context.authorize_call() {
                     authorization_changed = true;
                     return std::task::Poll::Ready(None);
@@ -187,38 +120,12 @@ impl McpServerRuntime {
                 };
             }
         };
-        // ---------- the external-effect frontier is crossed ----------
-        //
-        // The request id exists for the first time here, and there is no
-        // await between the frontier and this admission, so an admitted
-        // request always has a lifecycle entry before anything can read one.
-        // The admission is this invocation's hold on that entry: dropping it
-        // — on every path out of this function — is the request-local forget
-        // point, which is why normal completion cleans up its own state
-        // instead of leaving one record per historical request behind.
         let admission = self.admit_local_request(&handle.id);
-        // This request's progress-consumer ownership, taken in the same
-        // await-free step as the admission above and released only when this
-        // frame ends — however it ends. It is what makes "a correlated
-        // response arrived" and "the dispatching caller is gone" two
-        // independent facts: the router forgets this request's progress only
-        // once both are true, so a response can never delete evidence this
-        // call has not claimed yet, and a call that exits before subscribing
-        // still leaves nothing behind.
-        //
-        // Tool and Resource requests take one. A task-control request is transport
-        // activity of rustX's own poll loop, and turning "another `tasks/get`
-        // was dispatched" into Tool progress would fabricate liveness the
-        // server never reported.
         let progress_lease = ownership.progress_of.map(|_| {
             self.handler
                 .progress
                 .lease(handle.id.clone(), handle.progress_token.clone())
         });
-        // Test-only: holds this call inside the pre-subscription window so a
-        // regression can prove that genuine remote progress arrived before
-        // the subscription registration completed. No production path
-        // installs a race, so this is a lock read that returns immediately.
         #[cfg(test)]
         if let Some(remote_name) = ownership.progress_of {
             test_sync::park_before_progress_subscription(
@@ -235,48 +142,27 @@ impl McpServerRuntime {
         // is already owned and is claimed here, including evidence the peer
         // sent before it answered.
         let mut progress = progress_lease.as_ref().map(McpProgressLease::subscribe);
-        // The rustX-owned bound on a cancellation-exempt request. `None` for
-        // every ordinary request: those are bounded by the invocation's own
-        // cancellation and deadline contract, which this adapter neither owns
-        // nor duplicates.
         #[cfg(test)]
         if is_task_poll {
             test_sync::park_task_arbitration(self.server_id.as_str(), &handle).await;
         }
-        // One absolute bound covers both the acknowledgement wait and its
-        // request-local release; observing an ACK does not restart the bound.
         let bound = ownership
             .response_bound()
             .map(|duration| tokio::time::Instant::now() + duration);
         let response = loop {
             tokio::select! {
                 biased;
-                // A correlated remote response always outranks cancellation
-                // intent: it is proven remote terminality, and this bias is
-                // the deterministic winner of the response-versus-
-                // cancellation race.
                 response = &mut handle.rx => break response,
                 () = context.cancellation().cancelled(), if ownership.arbitrated_by_cancellation() => {
-                    // Liveness evidence that already arrived is never
-                    // discarded by arbitration: it genuinely happened before
-                    // the cancellation intent won.
                     if let Some(progress) = progress.as_mut() {
                         drain_remote_progress(context, progress);
                     }
                     drop(progress);
-                    // This call stops consuming progress here, so it
-                    // relinquishes here. Consumed admission makes progress
-                    // forgettable even if settlement reports OutcomeUnknown;
-                    // remote uncertainty does not own local progress.
                     drop(progress_lease);
                     return self
                         .settle_post_frontier_cancellation(handle, admission.as_ref())
                         .await;
                 }
-                // The cancellation-exempt request's own bound. It is a
-                // rustX-owned local fact, never settlement evidence: a
-                // cooperative `tasks/cancel` that outlives it is abandoned
-                // rather than allowed to hold this invocation open.
                 () = async {
                     match bound {
                         Some(bound) => tokio::time::sleep_until(bound).await,
@@ -298,11 +184,6 @@ impl McpServerRuntime {
                         None => std::future::pending().await,
                     }
                 } => {
-                    // Genuine remote liveness evidence, forwarded through the
-                    // one generic progress seam. It refreshes the Agent
-                    // Loop's idle watchdog and can never extend the generic
-                    // hard deadline, which this adapter neither owns nor
-                    // observes.
                     if let Some(progress_item) = progress_item {
                         report_remote_progress(context, progress_item);
                     }
@@ -313,8 +194,6 @@ impl McpServerRuntime {
         if let Some(ownership) = &self.request_ownership {
             ownership.note_response_observed(&handle.id);
         }
-        // An error already observed before cleanup is independent transport
-        // evidence. Later local termination must not explain it away.
         match &response {
             Ok(Err(error)) if is_transport_loss(error) => {
                 self.note_transport_loss(&super::diagnostics::service_error(
@@ -353,24 +232,11 @@ impl McpServerRuntime {
                 }
             }
         }
-        // A correlated response winning the biased arbitration must not
-        // silently discard liveness evidence the peer already delivered on
-        // the same ordered transport: those notifications genuinely arrived
-        // before the response, and they are reported before the terminal
-        // result so the durable fact order stays terminal-last.
         if let Some(progress) = progress.as_mut() {
             drain_remote_progress(context, progress);
         }
         drop(progress);
-        // Every occurrence this call owned has now been reported, so its
-        // progress-consumer ownership ends. The correlated response already
-        // completed the remote dimension at the inbound seam, which makes
-        // this the request's terminal forget point.
         drop(progress_lease);
-        // A response that won the biased arbitration on its own is a pure
-        // response-plane outcome. Any transport error was captured before
-        // release cleanup, so that cleanup cannot explain away the error as
-        // self-inflicted or change the established arbitration facts.
         McpPhysicalOutcome::Observed {
             response: McpResponseOutcome::observed(response),
             terminated_local_request,
@@ -462,8 +328,6 @@ impl McpServerRuntime {
         mut handle: rmcp::service::RequestHandle<RoleClient>,
         admission: Option<&streamable_http::McpRequestAdmission>,
     ) -> McpPhysicalOutcome {
-        // Armed first and synchronously: from here on this request cannot
-        // reach the network even if its POST had not started yet.
         let termination = Self::terminate_local_request(admission);
         let outcome = self
             .arbitrate_post_frontier_cancellation(&mut handle, &termination)
@@ -476,30 +340,17 @@ impl McpServerRuntime {
         // without timing the network work above.
         #[cfg(test)]
         test_sync::note_awaiting_local_proof(&handle.id);
-        // The local ownership proof. Bounded by rustX-owned state alone, and
-        // a precondition of *reporting*, never a competitor to it.
         termination.settled().await;
         match outcome {
-            // A correlated remote response beat the cancellation: remote
-            // terminality is proven and the remote's own outcome is
-            // authoritative. The caller then applies its documented rule to
-            // this proven settlement.
             PostFrontierCancellation::Correlated(response) => McpPhysicalOutcome::Observed {
                 response,
                 terminated_local_request: termination.terminated_local_request(),
                 cancellation_won: true,
             },
-            // No correlated remote response exists. The request may have
-            // executed remotely and its final external outcome cannot be
-            // established.
             PostFrontierCancellation::Uncorrelated {
                 requested,
                 observed,
             } => {
-                // A transport-class failure observed here is still genuine
-                // evidence that the generation is unusable — unless this
-                // call terminated its own transport-level request, which
-                // fully explains it.
                 if !termination.terminated_local_request() {
                     match &observed {
                         Some(McpResponseOutcome::Answered(answered)) => {
@@ -558,8 +409,6 @@ impl McpServerRuntime {
         )
     }
 
-    /// Races the best-effort protocol cancellation against the two facts
-    /// that can settle this call locally.
     async fn arbitrate_post_frontier_cancellation(
         &self,
         handle: &mut rmcp::service::RequestHandle<RoleClient>,
@@ -580,7 +429,6 @@ impl McpServerRuntime {
         let requested = loop {
             tokio::select! {
                 biased;
-                // Proven remote terminality outranks every local fact.
                 response = &mut handle.rx, if observed.is_none() => {
                     let response = McpResponseOutcome::observed(response);
                     if response.is_correlated_remote_response() {
@@ -635,47 +483,20 @@ impl McpServerRuntime {
     }
 }
 
-/// How one physical MCP request participates in the ownership rules of the
-/// `ToolInvocation` that owns it (Issue #243).
 pub(super) struct McpRequestOwnership<'a> {
     catalog_epoch: Option<u64>,
-    /// The remote tool whose idle-liveness this request's progress evidences.
-    ///
-    /// `Some` for a `tools/call` or Resource request: remote progress is
-    /// genuine Tool liveness. `None` for every task-control request, because
-    /// dispatching another `tasks/get` is rustX's own transport activity and
-    /// reporting it as progress would fabricate liveness.
     progress_of: Option<&'a str>,
-    /// How local cancellation intent applies to this request.
     cancellation: McpRequestCancellation,
 }
 
-/// How local cancellation intent applies to one physical MCP request.
 enum McpRequestCancellation {
-    /// Cancellation refuses the dispatch before the effect frontier and
-    /// arbitrates the response after it. Every request of a live invocation.
     Arbitrated,
-    /// The request exists **because** cancellation already won, so
-    /// cancellation can neither refuse nor arbitrate it — doing either would
-    /// make the cooperative `tasks/cancel` unsendable exactly when it is
-    /// needed. It is bounded instead by a fixed rustX-owned wait, after which
-    /// its local half is terminated and proven released like any other.
-    Exempt {
-        /// The rustX-owned bound on awaiting the acknowledgement.
-        bound: std::time::Duration,
-    },
+    Exempt { bound: std::time::Duration },
 }
 
-/// The rustX-owned bound on the cooperative `tasks/cancel` acknowledgement.
-///
-/// It is a bound on a **best-effort remote control**, not a deadline and not
-/// settlement evidence: the acknowledgement proves nothing about the remote
-/// task either way, so the only thing this value protects is the invocation's
-/// own ability to finish reporting.
 const MCP_TASK_CANCEL_ACK_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl<'a> McpRequestOwnership<'a> {
-    /// One `tools/call` round: it owns progress, and cancellation arbitrates.
     pub(super) const fn tool_call(remote_name: &'a str, catalog_epoch: Option<u64>) -> Self {
         Self {
             catalog_epoch,
@@ -684,12 +505,10 @@ impl<'a> McpRequestOwnership<'a> {
         }
     }
 
-    /// One model-invoked Resource request, with genuine remote progress.
     pub(super) const fn resource(method: &'a str) -> Self {
         Self::tool_call(method, None)
     }
 
-    /// One catalog or task-control request: locally owned, silent, arbitrated.
     pub(super) const fn control() -> Self {
         Self {
             catalog_epoch: None,
@@ -698,12 +517,10 @@ impl<'a> McpRequestOwnership<'a> {
         }
     }
 
-    /// One `tasks/get` or `tasks/update`: locally owned, silent, arbitrated.
     pub(super) const fn task_control() -> Self {
         Self::control()
     }
 
-    /// The one cooperative `tasks/cancel` an invocation may send.
     pub(super) const fn task_cancellation() -> Self {
         Self {
             catalog_epoch: None,
@@ -714,18 +531,14 @@ impl<'a> McpRequestOwnership<'a> {
         }
     }
 
-    /// Whether observable cancellation refuses this request before dispatch.
     const fn refused_by_cancellation(&self) -> bool {
         matches!(self.cancellation, McpRequestCancellation::Arbitrated)
     }
 
-    /// Whether observable cancellation competes with this request's response.
     const fn arbitrated_by_cancellation(&self) -> bool {
         matches!(self.cancellation, McpRequestCancellation::Arbitrated)
     }
 
-    /// The rustX-owned bound on awaiting this request's response, when it has
-    /// one instead of the invocation's cancellation/deadline contract.
     const fn response_bound(&self) -> Option<std::time::Duration> {
         match self.cancellation {
             McpRequestCancellation::Arbitrated => None,

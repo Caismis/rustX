@@ -1,4 +1,3 @@
-//! Borrowed original-event capture, independent of optional body/summary layouts.
 use super::{
     Connection, ConversationStoreError, OptionalExtension, TraceAdoptionClass, TraceBootstrapFact,
     TraceFactData, TraceFactHeader, TraceFactKind, TraceFieldKind, TraceFieldSource,
@@ -75,9 +74,6 @@ fn location_attempt_source(
         return Ok(None);
     };
     let started = attempt_start(connection, event, pending)?;
-    // Native diagnostic requests may exist without a distinct AttemptStarted.
-    // Their actual J envelope owns the same original field; it does not prove
-    // that an AttemptStarted fact occurred. Keep the earliest real selector.
     let request = find(
         connection,
         concat!(
@@ -233,8 +229,6 @@ fn status(status: &Status) -> (TraceTerminalClass, TraceToolOutcome, Option<Trac
             Some(reason.as_str()),
         ),
         Status::Cancelled { .. } => {
-            // The closed cancellation labels are finite; this helper never
-            // formats a free-form original result or diagnostic.
             let text = cancel_detail(status);
             return (
                 TraceTerminalClass::Cancelled,
@@ -265,7 +259,7 @@ fn position(
         [id.as_str()],
     )
 }
-#[allow(clippy::too_many_lines)] // Closed dispatch of native lifecycle ownership.
+#[allow(clippy::too_many_lines)]
 fn terminal_owner(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
@@ -477,7 +471,7 @@ fn adoption(
         unanimous_agent: unanimous.then_some(sender).flatten(),
     })
 }
-#[allow(clippy::too_many_lines)] // Keep the closed mapping from Journal events to Trace facts together.
+#[allow(clippy::too_many_lines)]
 fn core_data(
     connection: &Connection,
     event: &RuntimeEventEnvelope,

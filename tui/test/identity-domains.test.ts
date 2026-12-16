@@ -56,7 +56,6 @@ const longBody = Array.from({ length: 40 }, (_, index) => `line ${index}`).join(
   "\n",
 );
 
-/** The state `/expand all` produces when every domain holds `same`. */
 function allExpanded() {
   return withExpandedInteractions(
     withExpandedBackgroundExecutions(
@@ -93,10 +92,6 @@ function backgroundCard(preferences = defaultPreferences()): string {
   );
 }
 
-/**
- * One approval whose reason carries the same marker the other two cards do,
- * so a cross-toggle would be visible rather than merely possible.
- */
 function interactionCard(preferences = defaultPreferences()): string {
   const interaction = approvalInteraction(COLLIDING);
   if (interaction.request.kind.type !== "approval") {
@@ -154,7 +149,6 @@ describe("identity domains never alias", () => {
     assert.equal(isBackgroundExecutionExpanded(preferences, COLLIDING), true);
     assert.equal(isInteractionExpanded(preferences, INTERACTION), true);
 
-    // Collapsing one leaves the other two exactly as they were.
     preferences = withToggledToolCall(preferences, COLLIDING);
     assert.equal(isToolCallExpanded(preferences, COLLIDING), false);
     assert.equal(isBackgroundExecutionExpanded(preferences, COLLIDING), true);
@@ -224,10 +218,6 @@ describe("identity domains never alias", () => {
   });
 
   it("relies on no naming convention to tell the domains apart", () => {
-    // See also below: `exec_7` filed as a ToolCallId stays a ToolCallId.
-    // `call_*` / `exec_*` are incidental wire spellings. The domains are kept
-    // apart by structure, so an id that looks like the *other* domain still
-    // behaves as the domain it was filed under.
     const misleading = withToggledToolCall(defaultPreferences(), "exec_64692f59-5f7d-7854-920b-7d2afa58aafd");
     assert.equal(isToolCallExpanded(misleading, "exec_64692f59-5f7d-7854-920b-7d2afa58aafd"), true);
     assert.equal(isBackgroundExecutionExpanded(misleading, "exec_64692f59-5f7d-7854-920b-7d2afa58aafd"), false);
@@ -235,8 +225,6 @@ describe("identity domains never alias", () => {
   });
 
   it("changes no semantic display fact", () => {
-    // Whatever the preferences say, the runtime's own settlement, duration,
-    // and truncation report identically.
     const preferences = withToggledToolCall(defaultPreferences(), COLLIDING);
     for (const rendered of [foregroundCard(), foregroundCard(preferences)]) {
       assert.match(rendered.split("\n")[0] ?? "", /ok/);
@@ -248,8 +236,6 @@ describe("identity domains never alias", () => {
 });
 
 describe("/expand addresses one domain at a time", () => {
-  // The parser is the unit under test; the dispatcher only needs a state to
-  // consider itself attached. No command below reaches the runtime.
   const dispatcher = new CommandDispatcher({
     host: {} as never,
     session: { state: stateOf() } as never,
@@ -266,8 +252,6 @@ describe("/expand addresses one domain at a time", () => {
       kind: "preference",
       preference: { type: "expand_call", callId: "call-7" },
     });
-    // Even when the string looks like an execution id: there is no search
-    // across namespaces and no "first match wins".
     assert.deepEqual(await expand("exec_05cd92d5-1932-7bdc-beaf-0d97db6118c5"), {
       kind: "preference",
       preference: { type: "expand_call", callId: "exec_05cd92d5-1932-7bdc-beaf-0d97db6118c5" },

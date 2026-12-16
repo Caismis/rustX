@@ -28,7 +28,6 @@ it('rejects excessive declared entry size before allocating its output', () => {
 });
 
 it('rejects aggregate expansion before inflating the first member', () => {
-  // Harmless fake DEFLATE payloads: each declaration fits the entry/ratio bounds.
   const bytes = zip(Array.from({ length: 3 }, (_, i) => ({ name: `part${i}`, data: 'x'.repeat(170000), size: 32 * 1024 * 1024 })));
   let at = bytes.readUInt32LE(bytes.length - 6);
   for (let i = 0; i < 3; i++) {
@@ -51,7 +50,6 @@ it('rejects a small unused high-ratio member before ExcelJS loading', async () =
 });
 
 it.each([0, 16])('rejects actual expansion beyond declared size %s with a fixed output buffer', size => {
-  // Only 64 KiB actually expands; both headers understate it consistently.
   expect(() => archive(zip([{ name: 'unused', data: 'x'.repeat(64000), compress: true, size }]))).toThrow();
   expect(inflateSync).toHaveBeenCalledOnce();
   expect(vi.mocked(inflateSync).mock.calls[0][1]?.out?.byteLength).toBe(size + 1);

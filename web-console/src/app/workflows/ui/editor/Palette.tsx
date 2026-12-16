@@ -11,7 +11,6 @@ import { editorCss } from './editorCss';
 export function Palette({ at, tools, omit, onChoose, onClose, insertion = false }: { at: { x: number; y: number }; tools: readonly WorkflowToolChoice[]; omit: readonly NodeKind[]; onChoose: (choice: NodeChoice) => void; onClose: () => void; insertion?: boolean }) {
   const tx = useTranslation();
   const root = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null);
-  // Take the keyboard after the opening gesture has settled.
   useEffect(() => { const frame = requestAnimationFrame(() => input.current?.focus()); return () => cancelAnimationFrame(frame); }, []);
   useEffect(() => {
     const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) onClose(); };

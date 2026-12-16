@@ -91,7 +91,6 @@ function reviewQuestionRow(questions: QuestionSpecification[] | undefined, outco
   };
   return undefined;
 }
-/** An answer as the person saw it: option labels rather than indices. */
 function label(questions: QuestionSpecification[] | undefined, entry: QuestionnaireAnswerEntry | undefined): unknown {
   if (!entry) return undefined;
   const { answer } = entry, shape = questions?.[entry.question_index]?.answer;

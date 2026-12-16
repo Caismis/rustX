@@ -1,4 +1,3 @@
-//! Installed provider and worker boundaries for the deferred tool contracts.
 use super::*;
 use rustx::tools::background::BackgroundLifecycle;
 use tokio::io::AsyncWriteExt as _;
@@ -468,8 +467,6 @@ fn database(run: &Run) -> rusqlite::Connection {
 
 async fn restart(run: &mut Run) {
     run.server.kill().await.unwrap();
-    // The local Execution Client can outlive its Server until the supervisor
-    // publishes physical settlement. Never race that receipt with startup.
     let machine =
         rustx_execution_protocol::SessionId::new("ses_00000000-0000-7000-8000-000000000000");
     let runtime = run.fixture.root.path().join("runtime");

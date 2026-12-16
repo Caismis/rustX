@@ -84,9 +84,6 @@ impl SessionDirectory {
 }
 
 impl SessionOwnership {
-    /// Every root/child claim enters one global map before it is visited. The
-    /// borrowed freeze must cover catalog reading, traversal and the caller's
-    /// subsequent use of these facts (cut capture or deletion revision).
     pub(crate) fn inspect(
         root: &ProductRoot,
         _freeze: &OwnershipSnapshot,

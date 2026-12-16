@@ -1,4 +1,3 @@
-//! Session reuse, bounded reads, and immutable user repository regressions.
 use super::*;
 
 #[tokio::test]

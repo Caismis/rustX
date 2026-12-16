@@ -120,7 +120,6 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
         show(directory);
       } catch (error) {
         signal.throwIfAborted();
-        // An explicit missing result permits a manual retry of the original name.
         if (error instanceof WorkspaceHostError && error.kind === 'not-found') setUncertain(undefined);
         throw error;
       }

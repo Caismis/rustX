@@ -1,5 +1,3 @@
-//! Typed auxiliary index rows and their bounded queries.
-
 use super::super::{journal::find_event_sequence, sqlite_error};
 
 use super::{

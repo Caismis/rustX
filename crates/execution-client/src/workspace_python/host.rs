@@ -1,5 +1,3 @@
-//! Host environment and executable discovery belong to the physical Client.
-
 use super::{GUARD_MESSAGE_KEY, PythonSelection};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

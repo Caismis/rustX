@@ -1,4 +1,3 @@
-//! Real durable fixtures; gates are completion/queue boundaries, never sleeps.
 use super::*;
 use crate::durable::{AuxiliarySettlementCommit, ConversationStore};
 use crate::durable::{
@@ -262,7 +261,7 @@ async fn archive_v6_contract_preserves_accepted_contributions_and_journal_vocabu
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One gated cross-authority history cut.
+#[allow(clippy::too_many_lines)]
 async fn archive_cut_excludes_live_writes_and_later_descendants() {
     let (directory, catalog, _) = open_catalog();
     let secret_text = "literal user text: Authorization: Bearer sk-authored-123";
@@ -441,7 +440,7 @@ async fn archive_enumerates_more_than_256_unique_settled_references() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // Artifact identity, streaming and failure lifecycle.
+#[allow(clippy::too_many_lines)]
 async fn archive_streams_deduplicated_large_artifact_and_rejects_missing_bytes() {
     let (directory, catalog, _) = open_catalog();
     let (conversation, session, _) = append_history(&catalog, &[]);
@@ -489,8 +488,6 @@ async fn archive_streams_deduplicated_large_artifact_and_rejects_missing_bytes()
     while received < 8 * crate::session_archive::CHUNK_BYTES {
         received += streaming.recv().await.unwrap().unwrap().len();
     }
-    // Incompressible artifact bytes have started; cancel waits for the native
-    // reader/container worker to exit, including a capacity-blocked writer.
     streaming.cancel().await;
     let cut =
         SessionArchiveProducer::prepare(directory.path(), &session, &CancellationToken::new())
@@ -619,8 +616,6 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
         "some_unknown_future_secret_key":"ARCHIVE_UNKNOWN_SECRET"
     }))
     .unwrap();
-    // The inspection request's opaque continuation belongs to a distinct
-    // actual started request and its committed output, not arbitrary history.
     let history = store.load_canonical().unwrap();
     let mut prior = snapshot.clone();
     prior.canonical_frontier =
@@ -851,7 +846,6 @@ fn archive_global_ownership_rejects_same_child_across_sessions_before_cut() {
     for selected in [&session, &other.session_id] {
         assert_ownership_rejected_before_archive_capture(root.path(), selected);
     }
-    // Ambiguity still wins if traversal sees an unavailable allocation first.
     fs::remove_dir_all(foreign_path).unwrap();
     for selected in [&session, &other.session_id] {
         assert_ownership_rejected_before_archive_capture(root.path(), selected);
@@ -882,7 +876,7 @@ fn archive_global_ownership_rejects_two_parents_and_cycles_before_cut() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // Real durable events across every Journal status carrier.
+#[allow(clippy::too_many_lines)]
 async fn archive_tool_status_diagnostics_are_excluded_but_canonical_tool_history_is_exact() {
     use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::EventId;
@@ -1063,8 +1057,6 @@ async fn archive_managed_output_projects_journal_but_preserves_canonical_tool() 
         messages[2]["result"]["managed_output"]["diagnostic"],
         partial_diagnostic
     );
-    // The Partial diagnostic intentionally survives in canonical history; the
-    // archive no longer exports a Journal authority that could leak it.
     assert!(!files.contains_key(&format!("sessions/{conversation}/journal.jsonl")));
 }
 
@@ -1142,7 +1134,7 @@ async fn archive_message_backed_incomplete_at_cut_stays_frozen_after_source_term
     inherited_turn_archive(true).await;
 }
 
-#[allow(clippy::too_many_lines)] // Ordered native commits, two real lineage copies and decoded ZIP assertions.
+#[allow(clippy::too_many_lines)]
 async fn inherited_turn_archive(member: bool) {
     use crate::durable::reading::{ConversationTurnId, InheritedTurnOutcome};
     use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
@@ -1218,7 +1210,6 @@ async fn inherited_turn_archive(member: bool) {
     catalog
         .publish_session(&prepared, SessionNodeOrigin::New)
         .unwrap();
-    // Destination exists before the source terminal commit. No timing race or sleep.
     if member {
         store
             .append_event(event(
@@ -1240,7 +1231,6 @@ async fn inherited_turn_archive(member: bool) {
     let source_before = store.conversation_read_cut().unwrap();
     let source_events = store.read_events(None, 64).unwrap().events;
     for copy in 0..2 {
-        // Opening the persisted destination proves provenance survives reopen.
         let destination = SqliteConversationStore::open(
             prepared.conversation_id.clone(),
             &prepared.database_path,
@@ -1291,8 +1281,6 @@ async fn inherited_turn_archive(member: bool) {
                 "{name}"
             );
         }
-        // Request inspection stays in the archive; a lineage destination owns
-        // no request of its own, so its stream is present and empty.
         assert_eq!(
             records(&files, &prepared.conversation_id, "requests"),
             [] as [serde_json::Value; 0]

@@ -7,7 +7,6 @@ export async function selectCossOption(trigger: Locator, value: string): Promise
   await trigger.page().getByRole('option').and(trigger.page().locator(`[data-value="${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`)).click();
 }
 
-/** Reads the values a coss Select offers, opening and dismissing its popup. */
 export async function readCossOptions(trigger: Locator): Promise<string[]> {
   await trigger.click();
   const options = trigger.page().locator('[role="option"]');

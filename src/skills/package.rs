@@ -149,13 +149,6 @@ impl SkillPackage {
         &self.definition.name
     }
 
-    /// Builds one plugin-qualified Skill package.
-    ///
-    /// The runtime identity is `<manifest.name>:<raw skill name>` and is
-    /// applied to the `SkillId`, the package name, the catalog entry and the
-    /// provenance together, so root, subagent and Workflow selection all see
-    /// one name. The validated frontmatter definition is preserved verbatim
-    /// and is never re-validated against the qualified name.
     pub(crate) fn from_plugin(
         provenance: &PluginProvenance,
         root: &Path,
@@ -282,12 +275,10 @@ impl SkillPackage {
         &self.location
     }
 
-    /// Instruction path as offered by the source collection, before publication.
     pub(crate) fn offered_source(&self) -> &Path {
         &self.offered_source
     }
 
-    /// The resolved regular file captured during discovery.
     pub(crate) fn instruction_source(&self) -> &Path {
         &self.instruction_source
     }
@@ -297,7 +288,6 @@ impl SkillPackage {
     pub fn disable_model_invocation(&self) -> bool {
         self.definition.disable_model_invocation
     }
-    /// Frozen normalized definition metadata for the configuration Journal.
     pub(crate) fn definition(&self) -> serde_json::Value {
         serde_json::to_value(&self.definition).expect("validated Skill definition serializes")
     }
@@ -333,7 +323,6 @@ impl SkillDiscoveryConfig {
 /// or shadowed on the way there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SkillDiscoveryOutcome {
-    /// Workspace directories and named facts read by the admitted Client.
     pub(crate) observed_workspace: super::tree::ObservedSkillDirectories,
     /// Winning malformed identities, retained for source inventory and shadowing.
     pub invalid: Vec<SkillProvenance>,
@@ -348,7 +337,6 @@ pub struct SkillDiscoveryOutcome {
 }
 
 impl SkillDiscoveryOutcome {
-    /// Revision of the discoverable definitions, independent of body or asset bytes.
     pub(crate) fn revision(&self) -> String {
         use sha2::{Digest, Sha256};
         let facts = serde_json::to_vec(&(
@@ -376,7 +364,6 @@ pub struct SkillDiscovery {
     cancellation: crate::runtime::CancellationSignal,
 }
 
-/// A valid definition or an invalid declared file for source inspection.
 #[derive(Debug, Clone)]
 struct Candidate {
     source: SkillSource,
@@ -388,7 +375,6 @@ struct Candidate {
     bound: bool,
 }
 
-/// A User-source discovery shared by concurrent work on one binding.
 #[derive(Debug, Clone)]
 pub(crate) struct UserSkillCapture {
     root: AutomaticSkillRoot,
@@ -438,7 +424,6 @@ impl SkillMarkerChanged {
 #[error("User Skill marker must be a regular file")]
 struct SkillMarkerNotRegular;
 
-/// An actionable Host cold-copy limit, safe to expose at bind.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
 pub(crate) struct SkillColdCopyLimit {
@@ -499,8 +484,6 @@ fn bound_user_frontmatter(
     signal: &crate::runtime::CancellationSignal,
 ) -> io::Result<(Vec<u8>, Option<FileMetadata>)> {
     use super::frontmatter::{BUFFER_BYTES, prefix};
-    // Package directory aliases are permitted, but the package marker itself
-    // must obey the same no-follow rule as its synchronized attachments.
     let package = offered.file_name().is_some_and(|name| name == "SKILL.md");
     let source = if package {
         offered.to_owned()
@@ -596,7 +579,6 @@ impl SkillDiscovery {
             .expect("native Skill observation reports collection errors as diagnostics")
     }
 
-    /// Captures Workspace packages in the authenticated Client filesystem.
     pub(crate) fn discover_bound(
         &self,
         endpoint: &std::sync::Arc<
@@ -615,8 +597,6 @@ impl SkillDiscovery {
         observed: &mut Option<SkillWatchObservation>,
     ) -> io::Result<(SkillDiscoveryOutcome, SkillDiscoveryOutcome)> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-        // Host User definitions remain authoritative. The Client copy is
-        // synchronized before any Client-visible catalog path is published.
         let mut user_sync = None;
         for root in self
             .config
@@ -664,7 +644,6 @@ impl SkillDiscovery {
         })
     }
 
-    /// Reread the captured definition facts without transferring User assets.
     pub(crate) fn verify_bound(
         &self,
         endpoint: &crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
@@ -768,9 +747,6 @@ fn user_home_from_collection(root: &Path) -> io::Result<&Path> {
         })
 }
 
-/// Inspect User candidates with the same bounded frontmatter policy used by
-/// discovery. Invalid definitions keep diagnostics, but their attachments
-/// must not be traversed or transferred during bind.
 pub(crate) fn capture_user_skills(
     root: &Path,
     cancellation: &crate::runtime::CancellationSignal,
@@ -795,12 +771,6 @@ pub(crate) fn capture_user_skills(
 }
 
 impl SkillDiscoveryOutcome {
-    /// Admits the plugin-qualified packages of the enabled whole-package
-    /// bindings into this already-merged native outcome.
-    ///
-    /// A native identity that already owns the exact qualified name keeps it;
-    /// the plugin namespace itself is already resolved by the binding
-    /// precedence, so no second shadowing rule exists here.
     pub(crate) fn admit_plugin_packages(&mut self, packages: Vec<SkillPackage>) {
         for package in packages {
             if self
@@ -845,7 +815,6 @@ impl SkillDiscoveryOutcome {
     }
 }
 
-/// First valid definition wins. Repeated aliases of one file are inert.
 fn merge_candidates(
     candidates: Vec<Candidate>,
     mut diagnostics: Vec<SkillDiagnostic>,
@@ -1045,9 +1014,6 @@ fn collect_automatic_source(
             }
             inspected => inspected,
         };
-        // A refused marker has no authority over the target it linked to.
-        // Keep its diagnostic under its offered path, even when an accepted
-        // definition already names that same canonical target.
         let identity = if inspected.as_ref().err().is_some_and(|error| {
             error
                 .get_ref()
@@ -1117,7 +1083,6 @@ fn collect_automatic_source(
     Ok(candidates)
 }
 
-/// Parses, validates, and hashes one Skill instruction file.
 fn discover_package(
     path: &Path,
     offered: &Path,
@@ -1176,9 +1141,6 @@ fn discover_package(
     ))
 }
 
-/// Checks one Skill name against the Agent Skills naming recommendations:
-/// 1-64 characters, lowercase letters, numbers, and hyphens only, no
-/// leading/trailing or consecutive hyphens.
 pub(crate) fn validate_skill_name(name: &str) -> Result<(), String> {
     let count = name.encode_utf16().count();
     if !(1..=MAX_SKILL_NAME_CHARS).contains(&count) {
@@ -1200,7 +1162,6 @@ pub(crate) fn validate_skill_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The parsed and shape-validated `SKILL.md` frontmatter.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 struct Frontmatter {
     name: String,
@@ -1212,7 +1173,6 @@ struct Frontmatter {
     disable_model_invocation: bool,
 }
 
-/// Reads the YAML block using Pi's delimiter and newline conventions.
 pub(crate) fn parse_frontmatter_yaml(markdown: &str) -> Result<serde_yaml_ng::Value, String> {
     let markdown = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
     let normalized;
@@ -1514,7 +1474,6 @@ mod frontmatter_tests {
         );
     }
 
-    /// #280 (5): a missing automatic root is a benign empty set.
     #[test]
     fn cfg280_missing_automatic_roots_are_benign_empty_sets() {
         let (_temp, base, workspace) = workspace_fixture();
@@ -1537,8 +1496,6 @@ mod frontmatter_tests {
         );
     }
 
-    /// #280 (11): one malformed package is excluded; unrelated valid
-    /// packages in the same source still publish.
     #[test]
     fn cfg280_one_malformed_package_never_suppresses_valid_ones() {
         let (_temp, _base, workspace) = workspace_fixture();
@@ -1557,8 +1514,6 @@ mod frontmatter_tests {
         ));
     }
 
-    /// #280 (13)(14)(16): workspace shadows global regardless of the order
-    /// the roots are configured in, and the shadow is retained as provenance.
     #[test]
     fn cfg280_workspace_shadows_global_independently_of_configured_order() {
         let (_temp, base, workspace) = workspace_fixture();
@@ -1692,8 +1647,6 @@ mod frontmatter_tests {
             let linked = collection.join(linked_name);
             std::fs::create_dir(&linked).unwrap();
             std::os::unix::fs::symlink(&real_marker, linked.join("SKILL.md")).unwrap();
-            // Two admitted directory aliases must still collapse to one real
-            // definition; neither may suppress the rejected marker diagnostic.
             std::os::unix::fs::symlink(collection.join(real_name), collection.join("zzzz-alias"))
                 .unwrap();
             let captured =
@@ -1792,8 +1745,6 @@ mod frontmatter_tests {
         );
     }
 
-    /// A source root that exists but cannot be scanned excludes only that
-    /// source; every other source still publishes.
     #[test]
     fn cfg280_an_unusable_source_root_excludes_only_that_source() {
         let (_temp, base, workspace) = workspace_fixture();
@@ -1845,8 +1796,6 @@ mod frontmatter_tests {
         assert_eq!(names(&outcome.packages), vec!["alpha", "middle", "zeta"]);
     }
 
-    /// #280 (22): the obsolete rustX-config-relative Skill root is not a
-    /// discovery location, a fallback, or a migration path.
     #[test]
     fn cfg280_the_legacy_config_relative_skill_root_is_never_read() {
         let (_temp, base, workspace) = workspace_fixture();
@@ -1917,8 +1866,6 @@ mod frontmatter_tests {
             ),
         ]))
         .discover();
-        // The alias is not a second Skill plane: it publishes the identical
-        // generation, down to the shadowed provenance location.
         assert_eq!(canonical, aliased);
         let expected_shadow = home
             .join(".agents/skills/foo/SKILL.md")
@@ -1937,8 +1884,6 @@ mod frontmatter_tests {
                     .expect("utf-8 workspace")
             );
             assert_eq!(provenance.shadowed.len(), 1);
-            // The admitted location is the canonical host path, never the
-            // aliased spelling discovery was handed.
             assert_eq!(provenance.shadowed[0].location, expected_shadow);
             assert_eq!(
                 outcome.packages[0].location(),
@@ -1992,8 +1937,6 @@ mod frontmatter_tests {
         assert_eq!(snapshot.catalog_entries(), []);
         assert_eq!(snapshot.visible_bindings(), []);
         assert_eq!(snapshot.bindings().len(), 1);
-        // The package is hidden from the catalog but still tracked, so its
-        // host location participates in snapshot equality.
         assert_eq!(snapshot.locations().len(), 1);
         assert!(snapshot.locations()[0].ends_with("private-guide/SKILL.md"));
     }

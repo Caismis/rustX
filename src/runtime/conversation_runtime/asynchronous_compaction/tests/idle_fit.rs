@@ -1,5 +1,3 @@
-//! Idle installation prices the next start's canonical permission context.
-
 use super::*;
 use crate::message::types::{ContextKind, UserMessageBlock};
 use crate::model::{ModelInputMessage, ModelProtocol};
@@ -69,8 +67,6 @@ struct IdleFixture {
     with_reminder: u64,
 }
 
-/// Hold idle maintenance while real background generation and physical join
-/// settle, then release that slot only after choosing the exact fit boundary.
 async fn ready_fixture() -> IdleFixture {
     let directory = tempfile::tempdir().unwrap();
     let original: Vec<_> = ["idle-old-one", "idle-old-two"]
@@ -100,7 +96,6 @@ async fn ready_fixture() -> IdleFixture {
     }
     runtime.activate();
     let (admission, work, generated) = generate_ready(&runtime).await;
-    // Installation must use current authority, not the capture's Full Access mode.
     runtime.inner.lock_state().config.effective_approval_mode = ApprovalMode::Automatic;
     let (context, mut request) = current_input(&runtime);
     let mut projected = vec![ModelInputMessage::Derived(
@@ -487,7 +482,6 @@ async fn idle_install_prices_rearmed_user_reminder_and_commits_only_checkpoint()
 }
 
 async fn assert_later_start_owns_reminder(fixture: &IdleFixture) {
-    // A later real start owns allocation and canonical admission of that body.
     set_model_window(&fixture.runtime, &fixture.model, 100_000);
     fixture
         .runtime

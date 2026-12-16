@@ -46,8 +46,6 @@ export function FieldDialog({ document, address, keys, original, schema, require
   const choose = (type: FieldType) => {
     setChoosing(false);
     if (type === form.type) return;
-    // A different type starts from its own template; text that only that
-    // type understands is reset.
     change({ type, options: [], maxLength: '', defaultText: '', defaultJson: type === 'array' ? '[]' : '{}', itemType: 'string',
       schemaJson: JSON.stringify(type === 'object' && schema?.type === 'object' ? schema : schemaTemplate('object'), null, 2) });
   };
@@ -68,7 +66,6 @@ export function FieldDialog({ document, address, keys, original, schema, require
         const fields = (Array.isArray(previous.required) ? previous.required : []).filter(field => field !== key);
         return { ...previous, properties: { ...schemaObject(previous.properties), [key]: property }, required: form.required ? [...fields, key] : fields };
       });
-      // A new field goes last, as authors expect from "Add".
       return !original && target ? setOrder(next, target, [...keys, key]) : next;
     };
     try { apply(document); } catch (failure) {
@@ -146,7 +143,6 @@ export function FieldDialog({ document, address, keys, original, schema, require
   </Modal>;
 }
 
-/** The value an optional field takes when the caller leaves it out. */
 function DefaultValue({ id, form, change, problem }: { id: string; form: FieldForm; change: (patch: Partial<FieldForm>) => void; problem?: string }) {
   const tx = useTranslation(), label = tx('workflows:fields.default');
   const control = `${id}-default-control`;

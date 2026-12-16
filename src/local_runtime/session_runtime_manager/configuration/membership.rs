@@ -120,8 +120,6 @@ impl SessionRuntimeManager {
         let mut failure = None;
         loop {
             if let Some((revision, attempt)) = failure {
-                // A failed attempt is final. Only a new edit, explicit submission
-                // or successful reconciliation may unblock its queued work.
                 if gate.desired() != revision {
                     failure = None;
                     runtime.resume_membership_admission();

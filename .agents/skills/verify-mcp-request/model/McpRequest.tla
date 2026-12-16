@@ -30,8 +30,6 @@ Cancel ==
     /\ s.admitted /\ ~s.cancelled
     /\ s' = [s EXCEPT !.cancelled = TRUE, !.stoppedBeforeSend = s.phase = "waiting"]
 
-\* The last response check after the cancellation race. A local notification
-\* result or a closed channel gives no evidence about the remote effect.
 Decide ==
     /\ s.cancelled /\ s.decision = "pending"
     /\ \E fact \in {"result", "rpcError", "localCancel", "ended", "none"} :

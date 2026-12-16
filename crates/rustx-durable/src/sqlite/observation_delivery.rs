@@ -5,8 +5,6 @@ use rustx_types::observation::content::CanonicalContentLocator;
 use rustx_types::runtime::identity::ConversationId;
 use rustx_types::tools::{session_files::SessionFileReference, types::ToolExecutionStatus};
 
-/// A failed outer call can retain successful nested Present effects. A direct
-/// failure, an unsealed reference or a mismatched child cannot authorize them.
 pub(super) fn committed(tool: &rustx_types::message::types::ToolMessageBlock) -> bool {
     use rustx_types::tools::types::ToolInvocationId;
     let success = tool.result.status == ToolExecutionStatus::Success;

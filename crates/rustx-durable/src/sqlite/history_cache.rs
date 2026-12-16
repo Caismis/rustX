@@ -1,5 +1,3 @@
-//! Connection-local validation of cached projected history.
-
 use super::statements::FixedStatements;
 use super::{Arc, AtomicU64, Connection, ConversationStoreError, Mutex, Ordering, storage};
 

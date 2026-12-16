@@ -34,7 +34,6 @@ impl std::error::Error for AuxiliaryBusy {}
 /// Capacity shared by every participating Conversation in a native process.
 #[derive(Debug)]
 pub struct ProcessCapacity {
-    // Composite reservations and their rollback are indivisible to contenders.
     reservation: Mutex<()>,
     total: Arc<Semaphore>,
     general: Arc<Semaphore>,
@@ -144,15 +143,11 @@ impl ConversationCapacity {
         self.reserve(false)
     }
 
-    // Only native Runtime/Compaction code can select this admission class.
     pub fn reserve_compaction(&self) -> Result<CallPermit, AuxiliaryBusy> {
         self.reserve(true)
     }
 
     fn reserve(&self, compaction: bool) -> Result<CallPermit, AuxiliaryBusy> {
-        // Declared first, so every partial permit drops before this guard on
-        // refusal or unwinding. No contender can mistake rollback for Busy.
-        // The critical section never waits for permits or physical work.
         let _reservation = self.reservation_guard();
         let process_total = take(&self.process.total, CapacityDomain::ProcessTotal)?;
         let process_general = if compaction {
@@ -216,15 +211,11 @@ impl ConversationCapacity {
 /// A consumer's reply/observer handle must never own or release this value.
 #[derive(Debug)]
 pub struct CallPermit {
-    // Declaration order releases in reverse acquisition order.
     _writer: OwnedSemaphorePermit,
     _conversation_general: Option<OwnedSemaphorePermit>,
     _conversation_total: OwnedSemaphorePermit,
     _process_general: Option<OwnedSemaphorePermit>,
     _process_total: OwnedSemaphorePermit,
-    // Actual releases only increase availability and need no reservation lock.
-    // Notify last, so even a contender refused during a release sees its wake
-    // after all actual permits are available.
     _wake: CapacityRelease,
 }
 
@@ -252,8 +243,6 @@ mod tests {
     use super::*;
     use std::sync::Barrier;
 
-    // Successful workers return their permits rather than releasing them. Every
-    // contender therefore observes the same admission wave, not serial reuse.
     fn contend(
         conversations: Vec<ConversationCapacity>,
         compaction: bool,
@@ -278,9 +267,6 @@ mod tests {
                         .expect("spawn capacity contender")
                 })
                 .collect();
-            // No worker enters the fixed-count barrier until every spawn has
-            // succeeded. A spawn panic drops these senders, so existing workers
-            // exit instead of deadlocking scoped-thread cleanup at the barrier.
             let start = Arc::new(Barrier::new(workers.len() + 1));
             for release in releases {
                 release.send(start.clone()).unwrap();
@@ -422,7 +408,6 @@ mod tests {
         assert_eq!(process.total.available_permits(), 0);
         assert_eq!(process.writers.available_permits(), 0);
 
-        // Releasing only the protected class cannot refund a general permit.
         drop(protected);
         let (unexpected, refused) = contend(conversations.clone(), false);
         assert!(unexpected.is_empty());
@@ -464,8 +449,6 @@ mod tests {
                 CapacityDomain::ConversationGeneral => (&conversation.general, 3),
                 CapacityDomain::RequiredWriter => (&process.writers, 32),
             };
-            // Isolate each layer, including the otherwise unreachable writer
-            // shortage, without replacing the production acquisition path.
             let blocker = semaphore.clone().try_acquire_many_owned(limit).unwrap();
             let before = available(&conversation);
             let (admitted, refused) = contend(vec![conversation.clone(); 3], compaction);
@@ -520,8 +503,6 @@ mod tests {
         let admitted = std::thread::spawn(move || {
             let _ = finished.send(competing.reserve_general());
         });
-        // B actually encountered the process reservation lock while A held
-        // the last general permit; no scheduling delay stands in for ordering.
         observed(lock_blocked).await;
         assert!(!changes.has_changed().unwrap());
         release.send(()).unwrap();
@@ -532,8 +513,6 @@ mod tests {
         let replacement = observed(result).await.unwrap();
         admitted.join().unwrap();
 
-        // None of the original 23 owners released. B uses A's rollback slot,
-        // without a false Busy result or a synthetic capacity notification.
         assert_eq!(available(&contender), [8, 0, 3, 2, 8]);
         assert!(!changes.has_changed().unwrap());
         drop(replacement);

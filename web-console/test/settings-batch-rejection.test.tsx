@@ -25,12 +25,10 @@ it('a page save that rejects one unit and commits the next still reports the rej
   fireEvent.change(screen.getByLabelText('Maximum concurrent subagents'), { target: { value: '7' } });
   fireEvent.click(saveButton());
 
-  // Both independent units are submitted once each, the rejected one first.
   await waitFor(() => expect(writes(s)).toHaveLength(2));
   expect(writes(s).map(op => op.params.mutation.kind === 'config' && op.params.mutation.mutation.unit)).toEqual(['model_timeout', 'capacity']);
   await waitFor(() => expect(saveButton().disabled).toBe(false));
 
-  // The settled page still identifies the rejected unit and keeps its draft.
   expect(screen.getByText(/native rejected the timeout/)).toBeTruthy();
   expect((screen.getByLabelText('Response start timeout (seconds)') as HTMLInputElement).value).toBe('19');
   expect(writes(s)).toHaveLength(2);

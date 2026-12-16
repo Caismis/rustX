@@ -224,8 +224,6 @@ fn immutable_capability_owner_preserves_raw_pages_and_historical_cut_on_replacem
     assert_eq!(pages.total, 5);
     assert!(!pages.items[0].deferred);
     assert!(pages.items[1].deferred && pages.items[2].deferred);
-    // Structural pages preserve opaque JSON numbers. A wide number alone is
-    // not an invalid row; the preceding 33-item container exceeds admission.
     assert!(!pages.items[3].deferred);
     assert_eq!(
         pages.items[3].value.as_ref().unwrap()["input_schema"],

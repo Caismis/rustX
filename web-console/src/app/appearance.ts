@@ -14,6 +14,6 @@ export function applyTheme(theme: Theme) {
   };
   update();
   system?.addEventListener('change', update);
-  try { localStorage.setItem(KEY, theme); } catch { /* Optional preference. */ }
+  try { localStorage.setItem(KEY, theme); } catch {  }
   return () => system?.removeEventListener('change', update);
 }

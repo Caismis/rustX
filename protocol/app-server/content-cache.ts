@@ -31,11 +31,8 @@ export class ContentCache {
       if (!sameContentRef(chunk.content_ref, ref) || chunk.offset !== offset || chunk.readable_end !== ref.readable_end || bytes.length > 65_536
         || chunk.end_offset !== offset + bytes.length || chunk.end_offset > ref.readable_end || offset < ref.readable_end && bytes.length === 0
         || chunk.complete !== (chunk.end_offset === ref.readable_end) || (chunk.next_offset ?? undefined) !== (chunk.complete ? undefined : chunk.end_offset)) throw new Error('Invalid authoritative content chunk.');
-      // Concurrent reads of the same exact range replace one cache entry.
       this.bytes -= this.ranges.get(key)?.length ?? 0;
       this.ranges.delete(key); this.ranges.set(key, bytes); this.bytes += bytes.length;
-      // Empty and tiny ranges still retain locator metadata and must have a
-      // count bound independent of their decoded byte weight.
       while (this.bytes > this.byteLimit || this.ranges.size > ContentCache.RANGE_LIMIT) {
         const oldest = this.ranges.keys().next().value!;
         this.bytes -= this.ranges.get(oldest)!.length; this.ranges.delete(oldest);

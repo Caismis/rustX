@@ -7,21 +7,14 @@ from typing import Any, Iterable, Protocol, Union
 
 from fake_provider.scenario import Chunk, Disconnect, Gate
 
-#: One encoded emission. Bytes are written and flushed; `Gate` suspends the
-#: response until the control API releases it; `Disconnect` closes the
-#: connection abruptly. Keeping the control items *inside* the encoded stream
-#: is what makes "gate after chunk 2" mean exactly that on the wire.
 Emit = Union[bytes, Gate, Disconnect]
 
 
 class ProtocolCodec(Protocol):
     """Encodes scenario semantics into one provider wire protocol."""
 
-    #: The protocol identifier, matching rustX's `ModelProtocol` spelling.
     name: str
-    #: The request path rustX's adapter for this protocol sends to.
     default_path: str
-    #: The response content type of a successful streamed response.
     content_type: str
 
     def model_of(self, body: dict[str, Any]) -> str | None:

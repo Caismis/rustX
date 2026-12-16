@@ -1,6 +1,3 @@
-//! Operations on one exact attachment's live runtime. The connection owner
-//! has already admitted the request and started the native operation; this
-//! family runs inside that operation and maps its typed outcome to the wire.
 use std::sync::Arc;
 
 use super::Route;
@@ -68,7 +65,7 @@ async fn artifact_read(
     .map_err(|_| domain(ErrorData::OperationFailed))?
 }
 
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)] // Explicit native operation owners.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(super) async fn dispatch_runtime(
     method: Method,
     route: Arc<Route>,
@@ -769,7 +766,6 @@ pub(super) async fn dispatch_runtime(
                 .attachment
                 .with_control_authority(|owner| owner.interrupt_turn(&turn_id)),
         ),
-        // `Family::of` routes only runtime operations here.
         _ => Err(domain(ErrorData::OperationFailed)),
     }
 }

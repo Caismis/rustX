@@ -2,7 +2,6 @@ const fixtureOrigin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 
 import { test, expect } from '@playwright/test';
 import { expectStableScreenshot } from './screenshot';
 import { compareScreenshot, decodePng } from '../screenshot-comparator';
-// Each reference owns a fresh context/page, including its renderer paint caches.
 for (const mode of ['settled', 'streaming', 'tools', 'error', 'approval', 'questionnaire', 'selectors']) test(`Harness Agent ${mode} reference uses native snapshots`, { tag: mode === 'settled' ? ['@smoke'] : [] }, async ({ page }) => {
  const errors: string[] = [];
  page.on('pageerror', error => errors.push(error.message));
@@ -21,7 +20,6 @@ for (const mode of ['settled', 'streaming', 'tools', 'error', 'approval', 'quest
      await page.locator('[data-tool-call-id="edit-1"] [data-disclosure-row]').click();
    }
    if (mode === 'questionnaire') {
-     // A single-choice answer advances to the next question.
      await page.getByRole('radio', { name: 'Keep native' }).click();
      await page.getByRole('checkbox', { name: 'Native contracts' }).click();
    }
@@ -103,7 +101,6 @@ test('composer geometry grows, caps, scrolls once and shrinks across desktop and
     expect((await geometry()).height).toBe(36);
     await page.keyboard.press('Escape');
   }
-  // Wrapping responds to actual editor width, including the sidebar/mobile axis.
   await page.setViewportSize({ width: 1440, height: 1000 });
   await input.fill('Content driven growth responds to a narrower composer without resetting the draft. '.repeat(4));
   const desktop = (await geometry()).height;
@@ -127,8 +124,6 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 390])
     const stack = page.locator('[data-composer-context-stack]');
     const primary = page.locator('[data-composer-primary]');
     const shot = async (state: string) => {
-      // This fixture compares dock geometry in the latest-reading pose. A
-      // prior button's automatic scroll can leave a half-pixel reader offset.
       const reader = page.locator('[data-conversation-scroll]').first();
       await reader.evaluate(element => { element.scrollTop = element.scrollHeight; });
       await expect.poll(() => reader.evaluate(element => element.scrollTop === element.scrollHeight - element.clientHeight)).toBe(true);
@@ -180,7 +175,6 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 390])
     await input.press('Enter'); await expect(input).toHaveValue('');
     await input.fill('Steer through the existing native operation.'); await input.press('Control+Enter'); await expect(input).toHaveValue('');
     expect(await page.evaluate(() => window.composerFixture.submissions())).toEqual(['inbound/queue', 'inbound/queue', 'turn/steer']);
-    // A real picker gesture and receipt path; the toolbar accessory stays quiet.
     await page.getByRole('button', { name: 'Add', exact: true }).click();
     const chooser = page.waitForEvent('filechooser'); await page.locator('#command-file').click();
     await (await chooser).setFiles({ name: 'review.txt', mimeType: 'text/plain', buffer: Buffer.from('Review notes') });
@@ -193,8 +187,6 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 390])
       const before = await stack.screenshot({ animations: 'disabled', caret: 'hide', scale: 'css' });
       await reader.evaluate(element => { element.scrollTop = 0; });
       await paint();
-      // Invalidate the fade in the sticky pose, then restore the identical
-      // reading pose. Compare real pixels, never a retry against a baseline.
       const stickyInvalidation = await page.addStyleTag({ content: '[data-composer-seat], [data-composer-seat]::before { background-image: linear-gradient(red, red) !important; }' });
       await paint();
       await stickyInvalidation.evaluate(element => element.parentNode?.removeChild(element));
@@ -207,9 +199,6 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 390])
       await test.info().attach('composer-before-sticky-repaint', { body: before, contentType: 'image/png' });
       await test.info().attach('composer-after-sticky-repaint', { body: after, contentType: 'image/png' });
       expect(comparison.totalChanged, comparison.report).toBe(0);
-      // Re-record the fade after demoting its seat at the flow origin. The old
-      // gradient could settle on a different raster with identical geometry
-      // and styles; two identical screenshots alone cannot detect that history.
       const invalidation = await page.addStyleTag({ content: `
         [data-composer-seat] { transform: none !important; }
         [data-composer-seat], [data-composer-seat]::before {
@@ -246,7 +235,6 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 390])
       const before = await model.screenshot({ animations: 'disabled', caret: 'hide', scale: 'css' });
       await reader.evaluate(element => { element.scrollTop = 0; });
       await paint();
-      // Controlled paint invalidation, not a timer or a retry against a reference.
       await model.locator(':scope > span').evaluateAll(nodes => nodes.forEach(node => { (node as HTMLElement).style.color = 'red'; }));
       await paint();
       await model.locator(':scope > span').evaluateAll(nodes => nodes.forEach(node => { (node as HTMLElement).style.removeProperty('color'); }));
@@ -286,9 +274,6 @@ test('restored Session-scoped drafts are measured on mount and shrink on identit
   await expect.poll(() => input.evaluate(node => node.clientHeight === parseFloat(getComputedStyle(node).maxHeight))).toBe(true);
 });
 
-/** The composer's model/profile menu is the product's submenu user: on a
- * phone-width viewport both of its layers stay inside the viewport, the page
- * never scrolls sideways, and keyboard and pointer both reach the profiles. */
 test('ModelSelect panes stay usable inside a narrow viewport', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 390, height: 844 });
@@ -296,14 +281,11 @@ test('ModelSelect panes stay usable inside a narrow viewport', async ({ page }) 
   const trigger = page.getByRole('button', { name: 'Model and thinking effort' });
   const profile = page.getByRole('menuitem', { name: 'Thinking effort', exact: true });
   const submenu = page.getByRole('menu').filter({ has: page.getByRole('menuitemradio', { name: 'deliberate', exact: true }) });
-  /** Whether a surface lies wholly inside the viewport's 12px margin, and the page still has no horizontal scroll. */
   const contained = (locator: typeof submenu) => locator.evaluate(el => {
     const r = el.getBoundingClientRect();
     return r.left >= 11.5 && r.top >= 11.5 && r.right <= innerWidth - 11.5 && r.bottom <= innerHeight - 11.5 && document.documentElement.scrollWidth <= innerWidth;
   });
 
-  // Keyboard: the menu opens on Model, the arrows reach the profile row, and
-  // ArrowRight enters its submenu.
   await trigger.focus(); await page.keyboard.press('Enter');
   await expect(page.getByText('Reading native models…')).toHaveCount(0);
   await expect(trigger).toBeFocused();
@@ -311,16 +293,13 @@ test('ModelSelect panes stay usable inside a narrow viewport', async ({ page }) 
   await expect(page.getByRole('menuitem', { name: 'Model', exact: true })).toBeFocused();
   await page.keyboard.press('ArrowDown'); await expect(profile).toBeFocused();
   await expect(profile).toHaveCSS('outline-style', 'none');
-  // The named default is one strength, without a duplicate Profile option.
   await page.keyboard.press('ArrowRight'); await expect(page.getByRole('menuitemradio', { name: 'deliberate', exact: true })).toBeFocused();
   expect(await contained(submenu)).toBe(true);
   await expect(page.getByRole('menuitemradio', { name: 'deliberate', exact: true })).toHaveCSS('outline-style', 'none');
   await page.keyboard.press('ArrowDown'); await expect(page.getByRole('menuitemradio', { name: 'brief', exact: true })).toBeFocused();
-  // Escape closes the submenu first, then the menu, and focus returns to the trigger.
   await page.keyboard.press('Escape'); await expect(submenu).toHaveCount(0); await expect(profile).toBeFocused();
   await page.keyboard.press('Escape'); await expect(page.getByRole('menu')).toHaveCount(0); await expect(trigger).toBeFocused();
 
-  // Pointer: the same submenu opens from a click, inside the viewport.
   await trigger.click(); await profile.click();
   await expect(page.getByRole('menuitemradio', { name: 'brief', exact: true })).toBeVisible();
   expect(await contained(submenu)).toBe(true);
@@ -348,7 +327,6 @@ for (const locale of ['en', 'zh'] as const) for (const theme of ['light', 'dark'
       : { input: '消息', queue: '排队', steer: '插话', send: '发送', commands: '添加', attach: '添加' };
     const input = page.getByRole('textbox', { name: names.input, exact: true });
     const primary = page.locator('[data-composer-primary]');
-    // The busy-Enter preference is configured in General Settings.
     await expect(page.getByRole('button', { name: /Enter while running|运行时 Enter/ })).toHaveCount(0);
     await page.evaluate(() => window.composerFixture.running(true));
     await input.fill('Queue by default'); await expect(primary).toHaveAccessibleName(names.queue);
@@ -373,9 +351,7 @@ for (const locale of ['en', 'zh'] as const) for (const theme of ['light', 'dark'
     await page.getByRole('button', { name: names.commands, exact: true }).click();
     await expect(page.getByRole('listbox')).toBeVisible(); await input.press('Escape');
     await expect(page.getByRole('listbox')).toHaveCount(0);
-    // A dismissed menu's Escape cannot be the first press of cancellation.
     await input.press('Escape'); expect(await page.evaluate(() => window.composerFixture.cancellations())).toEqual([]);
-    // Focus outside the supported editor invalidates that arm.
     await page.getByRole('button', { name: names.commands, exact: true }).focus(); await page.keyboard.press('Escape'); await input.focus();
     await page.evaluate(() => window.composerFixture.holdCancellation());
     await input.press('Escape'); await input.press('Escape');

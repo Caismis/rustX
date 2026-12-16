@@ -115,7 +115,6 @@ it.each(['sequence', 'duration'] as const)('%s Turn boundaries belong to their o
     traceRecord(4, { kind: 'attempt', request: null, location: { attempt_id: 'empty' }, timing: at(400) }),
     traceRecord(5, { kind: 'step', request: null, location: { attempt_id: 'empty', step_id: 's' }, timing: at(410) }),
     traceRecord(6, { kind: 'attempt', request: null, location: { attempt_id: 'b' }, timing: at(500) }),
-    // Deliberately out of timestamp order: first input is not earliest activity.
     traceRecord(7, { kind: 'tool', request: null, location: { attempt_id: 'b', step_id: 's' }, timing: { ...at(1100), duration_ms: '100' } }),
     traceRecord(8, { location: { attempt_id: 'b', step_id: 's' }, timing: at(1000) }),
     traceRecord(9, { location: { attempt_id: 'untimed', step_id: 's' }, timing: { started_at: 'unavailable' } }),
@@ -132,7 +131,6 @@ it.each(['sequence', 'duration'] as const)('%s Turn boundaries belong to their o
     expect(boundary.at).toBeGreaterThanOrEqual(model.start);
     expect(boundary.at).toBeLessThanOrEqual(model.end);
   }
-  // Compression removes both intra-Turn gaps and the gap between Turns.
   expect(model.boundaries.map(b => b.at)).toEqual(mode === 'sequence' ? [0, 2, 4] : [100, 200]);
   expect(trajectoryTimeline(translator('en'), projectTrajectory(translator('en'), records.slice(4, 6)), mode)).toBeNull();
 });

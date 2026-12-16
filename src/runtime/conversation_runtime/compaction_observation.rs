@@ -1,11 +1,7 @@
-//! Durable asynchronous compaction facts published without manual/Attempt ownership.
-
 use super::RuntimeInner;
 use crate::context::ContextError;
 use crate::events::types::RuntimeEvent;
 
-/// Reconcile only bounded indexed native operation statuses after the prior
-/// process has lost ownership. No Summary worker or request is reconstructed.
 pub(super) fn reconcile_compaction_restart(
     store: &dyn crate::durable::ConversationStore,
     clock: &dyn crate::runtime::types::RuntimeClock,
@@ -49,7 +45,6 @@ pub(super) fn reconcile_compaction_restart(
 }
 
 impl RuntimeInner {
-    /// Publish the initial native lifecycle and status as one durable fact pair.
     pub(super) fn publish_compaction_admission(
         &self,
         status: crate::context::operation::CompactionOperationStatus,

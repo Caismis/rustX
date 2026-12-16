@@ -115,7 +115,6 @@ fn deletion_uncertain_visibility_never_cleans_and_recovery_confirms_same_record(
     drop(catalog);
     let mut catalog = reopen_catalog(dir.path());
     assert_eq!(catalog.document.deletions[&preview.session_id], record);
-    // A failed recovery publication cannot confer cleanup authority either.
     catalog.arm_write_fault_before_rename();
     assert!(matches!(
         catalog.recover_delete(&preview.session_id),
@@ -161,8 +160,6 @@ fn session_deletion_reclaims_committed_image_without_a_published_reference() {
             .write_image_data(&[128])
             .unwrap();
     }
-    // An image read can be cancelled after storage commits but before
-    // publishing its ImageReference.
     let id = store.put_bounded(&bytes).unwrap();
     assert_eq!(store.read_bounded(&id).unwrap(), bytes);
     assert!(
@@ -224,8 +221,6 @@ fn deletion_cleanup_owns_frozen_plan_without_root_guard_and_identity_is_absorbin
     for path in &paths {
         assert!(ConversationAccess::existing(&root, path).is_err());
     }
-    // A conflicting root snapshot can be acquired AND held for the entire
-    // recursive cleanup. This proves no cleanup operation needs a global guard.
     let freeze = root.freeze_ownership().unwrap();
     let cleaned = work.run();
     assert!(cleaned.is_ok());
@@ -403,8 +398,6 @@ fn deletion_process_death_after_commit_and_mid_cleanup_converges_without_discove
             paths.iter().filter(|p| p.exists()).count(),
             if boundary == "logical_commit" { 2 } else { 1 }
         );
-        // Corrupt unrelated live storage: ownership discovery now fails. The
-        // frozen cleanup must still complete without opening any live store.
         let active = catalog
             .snapshot(
                 &catalog
@@ -461,7 +454,7 @@ async fn deletion_recursive_worker_releases_controller_catalog_and_never_finishe
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One source/cascade/survivor end-to-end contract.
+#[allow(clippy::too_many_lines)]
 fn deletion_tree_and_children_cascade_but_fork_and_external_resources_survive() {
     let (dir, mut catalog, _) = open_catalog();
     let (conversation, session, node) = append_history(&catalog, &source_history());
@@ -613,7 +606,6 @@ fn deletion_cleanup_path_failure_preserves_external_data_and_retries_same_work()
         catalog.finish_delete(&work.record, result),
         SessionDeleteResult::CommittedCleanupPending { .. }
     ));
-    // The bad deletion residue must not prevent access to the active Session.
     let active = catalog
         .snapshot(
             &catalog
@@ -638,10 +630,6 @@ fn deletion_cleanup_path_failure_preserves_external_data_and_retries_same_work()
     ));
 }
 
-/// B12: Session deletion removes only the Session-private allocations it owns.
-/// A settled durable Agent adds no workspace blocker, a child admitted after
-/// the preview is a stale revision, and the shared Session workspace and the
-/// Agent's file effects in it survive the completed deletion.
 #[test]
 fn deletion_never_removes_the_shared_session_workspace() {
     let (dir, mut catalog, preview) = fixture();
@@ -900,8 +888,6 @@ fn catalog_generation_rejects_stale_metadata_and_planned_publication() {
     );
 }
 
-/// Capacity suite: this test's value comes from its scale, so FAST skips
-/// `::scale::` and FULL runs it (tests/README.md, "Capacity tests").
 mod scale {
     use super::*;
 
@@ -971,7 +957,6 @@ fn deletion_allocator_watermarks_advance_past_skipped_orphan_ids() {
 
 #[tokio::test]
 async fn deletion_stale_control_response_requires_a_new_preview_token() {
-    // Deliberate durable-owner test: no live product runtime or mutation API.
     use crate::app_server::session_deletion::SessionDeletionResult as Wire;
     use crate::app_server::session_deletion::project as project_session_deletion;
     use crate::local_runtime::session_controller::SessionController;
@@ -1045,7 +1030,6 @@ fn issue422_deletion_membership_changes_once_before_cleanup_even_when_uncertain(
             committed.unwrap()
         };
         assert_eq!(log.next_after(sequence), None);
-        // A failed cleanup still leaves membership removed and does not announce it twice.
         assert!(matches!(
             catalog.finish_delete(&work.record, Err(std::io::Error::other("gated cleanup"))),
             SessionDeleteResult::CommittedCleanupPending { .. }
@@ -1104,9 +1088,7 @@ fn temporary_outputs_keep_writer_exclusion_and_cleanup_only_the_owned_session() 
         .unwrap()
         .to_owned();
     drop(additional);
-    // External unlink never releases a writer's ConversationAccess pin.
     std::fs::remove_dir_all(&namespace).unwrap();
-    // Deterministic handoff: only a detached writer holds ConversationAccess.
     drop(output);
     drop(access);
     let SessionDeleteResult::Preview { preview } = catalog.delete_preview(&preview.session_id)

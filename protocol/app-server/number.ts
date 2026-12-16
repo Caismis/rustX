@@ -84,10 +84,6 @@ export const FINITE_NUMBER_WIRE_CHARS = 16;
 const CANONICAL_WIRE = /^[0-9a-f]{16}$/;
 const NEGATIVE_ZERO_WIRE = "8000000000000000";
 
-/**
- * One reusable 8-byte view. The conversions are synchronous and never yield,
- * so the buffer cannot be observed between a write and its read.
- */
 const BITS = new DataView(new ArrayBuffer(8));
 
 /** A `Number` value that is not a legal member of the runtime's domain. */
@@ -172,7 +168,6 @@ export function finiteNumberDecimal(value: number): string {
   return Number.isInteger(value) ? BigInt(value).toString() : String(value);
 }
 
-/** The inclusive bounds of the runtime's canonical `Integer` domain. */
 const I64_MIN = -(2n ** 63n);
 const I64_MAX = 2n ** 63n - 1n;
 
@@ -230,7 +225,6 @@ export function readNumberDraft(draft: string): NumberDraftReading {
   const match = NUMBER_DRAFT.exec(spelling);
   if (match === null) return { kind: "malformed" };
   const [, integerDigits = "", fractionDigits = "", exponentSign, exponentDigits] = match;
-  // `.` and `e3` match the pattern but spell no digits, so they are not numbers.
   if (integerDigits.length + fractionDigits.length === 0) return { kind: "malformed" };
 
   const value = Number(spelling);
@@ -296,7 +290,6 @@ function isExactBinary64Whole(value: bigint): boolean {
 
 /** What one `Integer` draft denotes, or why it denotes nothing submittable. */
 export type IntegerDraftReading =
-  /** The canonical decimal text the runtime parses, and its exact value. */
   | { readonly kind: "value"; readonly value: bigint; readonly wire: ExactInteger }
   /** Not the canonical decimal syntax of a whole number. */
   | { readonly kind: "malformed" }

@@ -1,14 +1,12 @@
-//! Project the public request inspection shape from one frozen request.
-
 use std::cell::RefCell;
 
 use rustx_types::runtime::identity::{ConversationId, RequestId};
 use serde_json::Value;
 
 use super::{
-    Connection, ConversationStoreError, FrozenMessages, HEADER_PAGE_MAX, ObservationValueChunk,
-    OptionalExtension, RequestObservationField, RequestObservationHeader, RequestObservationPage,
-    field_path, params, sqlite_error, storage, validate_start,
+    Connection, ConversationStoreError, FrozenMessages, ObservationValueChunk, OptionalExtension,
+    RequestObservationField, RequestObservationHeader, RequestObservationPage, field_path, params,
+    sqlite_error, storage, validate_start,
 };
 use crate::observation::{RequestObservationKey, cut::CollectionFrontier};
 use crate::read_layout::{ObservationReadError, SeekableObservationSource};
@@ -39,8 +37,6 @@ impl RequestReadCache {
         through: u64,
     ) -> Result<&RequestRead, ConversationStoreError> {
         validate_start(connection, sequence, through)?;
-        // The start position identifies the immutable request within this store.
-        // Discard the cached source after either connection modifies the database.
         let data_version: u64 = connection
             .query_row_cached("PRAGMA data_version", [], |row| row.get(0))
             .map_err(|error| sqlite_error(&error, error.to_string()))?;
@@ -202,9 +198,6 @@ impl RequestRead {
         limit: usize,
     ) -> Result<RequestObservationPage, ConversationStoreError> {
         field_path(path)?;
-        if limit == 0 || limit > HEADER_PAGE_MAX {
-            return Err(ConversationStoreError::InvalidContentRange);
-        }
         let (total, children) = self
             .source
             .inspection_children(path, offset, limit)

@@ -46,7 +46,6 @@ interface Props {
   openPlugin?: (focus: PluginFocus) => void;
 }
 
-/** Retain each module's presentation independently of its source transactions. */
 type TransferNotice = {
   scope: string;
   name: string;
@@ -73,7 +72,6 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const linked = useSyncExternalStore(associations.subscribe, associations.getSnapshot);
   const sessionAssociation = executionSession && linked.entries.get(executionSession.id);
   const clientWorkspace = clientCatalogWorkspace(sessionAssociation);
-  // Only an explicit choice or the session's valid association selects a Workspace; never the first row.
   const associated = clientWorkspace && workspaces.some(row => row.id === clientWorkspace) ? clientWorkspace : undefined;
   const [pickedTab, setTab] = useState<'workspace' | 'global' | undefined>(initialWorkspace ? 'workspace' : undefined);
   const [pickedWorkspace, setWorkspace] = useState(initialWorkspace);
@@ -95,7 +93,6 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const hostOwner = catalog && JSON.stringify([catalog.authorityId, catalog.endpoint]);
   const [catalogRefresh, setCatalogRefresh] = useState(0);
   const candidateOwner = `${client.getSnapshot().endpoint}|${client.getSnapshot().authorityRevision}`;
-  // An open Skill detail survives a catalog refresh; only a changed owner remounts it.
   const browserKey = JSON.stringify([candidateOwner, hostOwner, client.getSnapshot().generation, workspaceId, workspace?.location, sessionCandidate?.id, sessionCandidate?.cwd]);
   const boundKey = JSON.stringify([browserKey, catalogRefresh]);
   const { actor: globalActor, transport } = useSettingsTarget(client, userSettingsTarget, host, visible && showingWorkspace && module !== 'skills');
@@ -277,8 +274,6 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   useLayoutEffect(() => { refreshCurrentWorkspace.current = refresh; });
   const refreshTransferredWorkspace = (scope: string, token: number) => {
     if (scope !== liveTransferWorkspace.current) return;
-    // A refresh would revoke a newer editable dialog. Let that dialog
-    // close first, then refresh the workspace that owned the old request.
     if (liveTransfer.current !== undefined && liveTransfer.current !== token) setOwedTransferRefresh(scope);
     else refreshCurrentWorkspace.current();
   };
@@ -311,7 +306,6 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         if (result.kind !== 'write') throw unavailable();
         revision = result.commit.acknowledgement.revision;
       }
-      // Record the acknowledged revision before requesting normalized fields.
       committed?.(revision);
       refresh();
     };

@@ -1,7 +1,5 @@
-//! One deterministic dual-model compaction policy, resolved from admitted models.
 use super::{CompactionBudgets, ContextConfig, ContextError, ContextErrorKind};
 
-/// The resolved policy belongs to Context; it is not authored configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CompactionPolicy {
     pub primary: ContextConfig,
@@ -9,7 +7,6 @@ pub(crate) struct CompactionPolicy {
     pub maximum_summary_output: u32,
 }
 
-/// Visible JSON must have room in addition to an explicit reasoning budget.
 const VISIBLE_SUMMARY_OUTPUT: u32 = 1_024;
 
 /// Five percent, rounded upward. The cap keeps very large advertised windows
@@ -92,8 +89,6 @@ impl CompactionPolicy {
         let keep_recent = u64::try_from((u128::from(hard) * 15).div_ceil(100))
             .expect("a fraction of u64 fits u64")
             .min(20_000);
-        // Reserve total summary output, including possible reasoning. Profile
-        // controls remain frozen; this is only a valid per-request output cap.
         let automatic_output = u64::from(summary_output_capability)
             .min((summary_window / 4).max(1))
             .min((hard / 4).max(1));

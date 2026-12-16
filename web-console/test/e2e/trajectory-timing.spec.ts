@@ -18,12 +18,8 @@ for (const width of [1440, 390]) {
         gradient: css.backgroundImage,
       };
     });
-    // As in Harness, the block is TTFT then decoding; the split is placed by
-    // the native first-output position, 720 ms into a 2000 ms request.
     expect(geometry.ttft.trim()).toBe('36%');
     expect(geometry.gradient).toContain('linear-gradient');
-    // The 9-second Journal/reference domain cannot stretch the 2-second request
-    // (Harness insets each block by a 1px gap on either side).
     expect(Math.abs(geometry.width + 2 - geometry.domain * 2000 / 9000)).toBeLessThan(0.5);
     const missing = page.getByRole('region', { name: 'Missing bridge' }).locator('[data-timeline-span="request"]');
     await expect(missing).toBeVisible();

@@ -1,4 +1,3 @@
-//! Artifact copying preserves the same immutable native history as an ordinary copy.
 use super::*;
 use crate::durable::reading::{ConversationWindowAt, InheritedTurnOutcome};
 use crate::durable::{
@@ -463,7 +462,7 @@ fn fork_does_not_inherit_overlapping_auxiliary_execution_after_source_deletion()
     assert!(reopened.snapshot(&source_session).is_err());
 }
 
-#[allow(clippy::too_many_lines)] // Verify every seed field and native reading surface before and after reopening.
+#[allow(clippy::too_many_lines)]
 fn verify_copy(copy: &PreparedLineage, expected: &LineageSeed, artifact: bool, count: usize) {
     for _ in 0..2 {
         // Each iteration closes the SQLite store, then reads only destination authority.
@@ -756,8 +755,6 @@ fn artifact_tree_preserves_selected_occupancy_and_native_history_after_restart()
         let (_root, catalog, _) = open_catalog();
         let (store, cut) = source(&catalog, artifact);
         let session_id = catalog.document.sessions.keys().next().unwrap().clone();
-        // The first cut predates the retained compaction and the newer request.
-        // Selecting source latest occupancy would give 64 instead of 32 tokens.
         for count in [1, 2] {
             let selected = if count == 1 {
                 store

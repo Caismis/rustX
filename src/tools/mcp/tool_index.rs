@@ -1,4 +1,3 @@
-//! Private, file-backed indexes for a single tools/list traversal.
 use super::{CanonicalMcpTool, McpError};
 use rusqlite::{Connection, params};
 use std::io;

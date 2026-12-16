@@ -50,7 +50,7 @@ export class ServerCallbacks {
       if (!object(params.interaction) || !object(params.interaction.interaction) || !conversation(params.interaction.interaction.conversation_id) || typeof params.interaction.interaction.interaction_id !== 'string') throw Error('Invalid interaction callback.');
     }
     const call = record as unknown as Call;
-    if (this.pending.has(call.id)) return true; // live replay retains invocation identity
+    if (this.pending.has(call.id)) return true;
     if (this.pending.size >= 128) throw Error('Server-request capacity exceeded.');
     const controller = new AbortController();
     this.pending.set(call.id, { call, controller });
@@ -68,7 +68,7 @@ export class ServerCallbacks {
         }).then(
           result => { if (this.pending.get(call.id) === entry) return this.send({ jsonrpc:'2.0', id:call.id, result: result ?? null }); },
           () => { if (this.pending.get(call.id) === entry) return this.send({ jsonrpc:'2.0', id:call.id, error:{code:-32000,message:'Host Tool handler failed'} }); },
-        ).catch(() => {}); // connection owner reports transport failure
+        ).catch(() => {});
       }
     }
     return true;
@@ -81,8 +81,6 @@ export class ServerCallbacks {
     await this.send(response === undefined
       ? { jsonrpc:'2.0', id, error:{code:-32000,message:'Interaction declined'} }
       : { jsonrpc:'2.0', id, result:response });
-    // Sending is not native settlement. Only resolution or a fresh read can
-    // establish absence; never replay an uncertain response on reconnect.
   }
   clear() {
     for (const pending of this.pending.values()) pending.controller.abort();

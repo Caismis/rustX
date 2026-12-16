@@ -1,7 +1,3 @@
-//! Recovery inside one logical model step: transient retries against the
-//! latest frozen input, context-overflow compact-and-retry, and the shared
-//! semantic corrective-generation budget.
-
 use super::compaction::{CompactionInput, CompactionNeed, CompactionOutcome};
 use super::request::PreparedModelTurn;
 use super::stream::ModelInvocation;
@@ -17,10 +13,6 @@ use crate::model::error::{ModelError, ModelErrorKind};
 use crate::model::generation::GenerationFailure;
 use crate::runtime::identity::RequestId;
 
-/// Computes one deterministic transient retry delay. The ordinal passed here
-/// is the count of the transient retry (one-based), not the shared actual
-/// request ordinal, because an overflow recovery may occur between transient
-/// attempts without resetting this exponential sequence.
 #[must_use]
 pub(super) fn transient_retry_delay_ms(retry_count: u32, retry_after_ms: Option<u64>) -> u64 {
     retry_after_ms.map_or_else(
@@ -33,33 +25,14 @@ pub(super) fn transient_retry_delay_ms(retry_count: u32, retry_after_ms: Option<
     )
 }
 
-/// The provider-independent class of one semantic generation anomaly.
-///
-/// A semantic anomaly is a fact about the *generation*, never about the
-/// request that carried it: the physical generation happened and its output
-/// is unusable. The three classes below are the complete set, they are
-/// recognized from the typed [`ModelErrorKind`] alone, and they share one
-/// corrective-generation budget precisely because they are the same kind of
-/// fact.
-///
-/// Nothing here reads a provider message, a provider code, or a finish-reason
-/// string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SemanticGenerationAnomaly {
-    /// The generation's tool intent could not cross `ToolCall` acceptance.
     MalformedToolProposal,
-    /// One generated channel deterministically degenerated into repetition.
     Degenerated,
-    /// A generation budget was exhausted before the generation completed.
     BudgetExceeded,
 }
 
 impl SemanticGenerationAnomaly {
-    /// Classifies one normalized model failure.
-    ///
-    /// Returns `None` for every transport, request, cancellation, and
-    /// context-window failure: those are not defects of the generation and
-    /// keep their own existing recovery architecture untouched.
     pub(super) fn classify(error: &ModelError) -> Option<Self> {
         match error.kind {
             ModelErrorKind::MalformedToolProposal => Some(Self::MalformedToolProposal),
@@ -69,12 +42,6 @@ impl SemanticGenerationAnomaly {
         }
     }
 
-    /// The bounded generic instruction the corrective generation carries.
-    ///
-    /// It states the failure *class* and what to do instead. It never
-    /// contains the discarded output: a repetition loop quoted back to the
-    /// model is a few-shot example of the exact failure, and a truncated
-    /// answer replayed as context is the same mistake in another form.
     pub(super) const fn instruction(self) -> &'static str {
         match self {
             Self::MalformedToolProposal => {
@@ -97,52 +64,15 @@ impl SemanticGenerationAnomaly {
     }
 }
 
-/// The semantic-generation recovery state of one logical model step.
-///
-/// The distinction this type exists to make explicit is **semantic
-/// generation** versus **actual request**. A semantic anomaly authorizes one
-/// *corrective generation*; an actual provider request is merely one attempt
-/// to realize it. A transport failure, a rate limit, a timeout, or a
-/// context-overflow recovery inside that corrective generation produces
-/// another actual request of the *same* semantic generation, so the
-/// corrective hint belongs to the generation and must survive every one of
-/// them.
-///
-/// One budget serves every anomaly class. There is no per-class counter, so
-/// no ordering of malformed proposals, degeneration, and budget exhaustion
-/// can produce a third semantic generation for the same logical step.
-///
-/// Lifetime, exactly:
-///
-/// - **created** by [`Self::authorize`], when a semantic anomaly is observed
-///   and the step's budget still allows a corrective generation;
-/// - **carried** by every actual request built while it is pending —
-///   [`Self::pending_hint`] borrows, it never takes, so no request
-///   construction can consume it;
-/// - **cleared** by [`Self::resolve`], the moment the corrective generation
-///   produces a canonical model outcome;
-/// - **discarded** with the replaced logical-step working set
-///   (`LogicalStep::begin`) at every logical-model-step boundary, together
-///   with the spent budget, so it can never reach a later step.
-///
-/// The budget lives here too, for the same reason: it is semantic state of
-/// the step, not of any one request.
 #[derive(Debug, Default)]
 pub(super) struct SemanticGenerationRecovery {
-    /// Corrective generations already authorized in this logical step.
     corrective_generations: u32,
-    /// The bounded corrective hint owned by the corrective generation that
-    /// has not yet resolved.
     pub(super) pending_hint: Option<CorrectiveHint>,
 }
 
-/// The bounded request-only corrective context of one corrective generation.
 #[derive(Debug, Clone)]
 pub(super) struct CorrectiveHint {
-    /// The generic instruction of the anomaly class.
     pub(super) anomaly: SemanticGenerationAnomaly,
-    /// The bounded provider-independent reason recorded with the discarded
-    /// generation.
     pub(super) reason: String,
 }
 
@@ -165,25 +95,16 @@ impl SemanticGenerationRecovery {
         true
     }
 
-    /// The corrective hint every actual request realizing the pending
-    /// corrective generation must carry.
     pub(super) const fn pending_hint(&self) -> Option<&CorrectiveHint> {
         self.pending_hint.as_ref()
     }
 
-    /// The pending corrective generation reached a canonical model outcome.
-    /// Its hint has served its purpose and must not reach the tool-result
-    /// continuation that follows.
     pub(super) fn resolve(&mut self) {
         self.pending_hint = None;
     }
 }
 
 impl AgentExecution<'_> {
-    /// Replays the currently frozen logical-step semantics for another actual
-    /// request. No Context Assembly, status generation, `FreshInbound`
-    /// admission, contributor evaluation, or live-state sampling occurs here.
-    /// Only the actual-request identity and scheduled delay change.
     pub(super) async fn retry_frozen_model_turn(
         &mut self,
         request_ordinal: u32,
@@ -209,8 +130,6 @@ impl AgentExecution<'_> {
         snapshot
             .tool_associations
             .rebind_request(&snapshot.request_id);
-        // A genuine new request introduces no context; same-request recovery
-        // retains the original snapshot in the durable start authority.
         snapshot.request_context_ids.clear();
         let prepared = PreparedModelTurn {
             #[cfg(feature = "issue-387-profile")]
@@ -228,7 +147,6 @@ impl AgentExecution<'_> {
         self.consume_invocation(started).await
     }
 
-    /// Compile an explicitly authorized semantic version, then make it current at start.
     async fn start_recovered_model_turn(
         &mut self,
         request_ordinal: u32,
@@ -277,7 +195,6 @@ impl AgentExecution<'_> {
         if self.cancellation.is_cancelled() {
             return Err(self.cancelled_terminal());
         }
-        // Retire the abandoned publication before opening another generation.
         if let Err(error) = self.abort_publication() {
             return Err(Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
@@ -301,26 +218,6 @@ impl AgentExecution<'_> {
             .await
     }
 
-    /// The bounded compact-and-retry path after a context overflow.
-    ///
-    /// The compaction must retire the continuation-owning turn completely
-    /// (the constraint is passed to the context engine), the pending
-    /// continuation is then invalidated, and the retry request uses the
-    /// smaller projection with its own deterministic retry-specific
-    /// provisional/committed message identity
-    /// `{attempt}-agent-{turn}-retry-{retry_number}`.
-    ///
-    /// The retry is not a new admitted dynamic-context step. It reuses the
-    /// already accepted context generation, status fact, Skill system section,
-    /// and contributor output; the historical projection and request identity
-    /// advance because compaction happened.
-    ///
-    /// The retry returns its own provisional identity, assembler and terminal.
-    /// The failed reply stays in history as an aborted message and its proposed
-    /// tool calls stay outside model input and execution.
-    ///
-    /// If the retry also overflows, no second compaction occurs: the attempt
-    /// settles with the second overflow error as its final model failure.
     pub(super) async fn retry_after_overflow(
         &mut self,
         overflow_error: &ModelError,
@@ -333,9 +230,6 @@ impl AgentExecution<'_> {
                 reason: self.cancellation.reason(),
             });
         }
-        // The abandoned publication is a durable predecessor of this retry.
-        // It must settle before compaction, a retry snapshot/start commit, or
-        // the second adapter invocation can occur.
         if let Err(error) = self.abort_publication() {
             return Err(Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
@@ -353,26 +247,7 @@ impl AgentExecution<'_> {
                 ))
             })?;
         let must_cover = self.continuation_owner.clone();
-        // ContextWindowExceeded is a rejected provider request, not evidence
-        // that a successful model invocation observed the fresh inbound
-        // batch. Keep the pending constraint through overflow compaction;
-        // the retry reuses the already-admitted context generation without
-        // rerunning assembly.
         let fresh = self.pending_fresh_inbound.clone();
-        // The provider has just measured what this runtime only estimated.
-        // The recovery compaction plans against that measurement, not
-        // against the estimate the provider rejected: without this the
-        // retry aims at exactly the budget that already failed, and a
-        // conversation whose content this estimator under-counts overflows
-        // again.
-        //
-        // The measurement is read from the typed report the model adapter
-        // attached when it classified the rejection. The agent loop never
-        // reads the provider's prose: an unstructured diagnostic carries
-        // unrelated large integers, and one of those mistaken for an input
-        // count would produce a correction ratio that shrinks every budget
-        // below usefulness. No report means the conservative unquantified
-        // correction, which is exactly the honest answer.
         let estimate_correction = self
             .measurements
             .last_request_estimated_input
@@ -387,7 +262,6 @@ impl AgentExecution<'_> {
             request: &request,
             estimated_input,
         };
-        // The measured overflow establishes a new installation boundary.
         self.logical_step.deferred_compaction = None;
         let joined = self
             .wait_for_background_compaction(&compaction_input, Some(estimate_correction))
@@ -415,18 +289,11 @@ impl AgentExecution<'_> {
                 Err(terminal) => return Err(terminal),
             }
         }
-        // The cancellation check here is a cheap fast path only: it avoids
-        // emitting `ModelRetryScheduled` once cancellation is already
-        // observable. The retry's actual cancellation arbitration is the
-        // same `start_model_turn` gate every other model request uses.
         if self.cancellation.is_cancelled() {
             return Err(Terminal::Cancelled {
                 reason: self.cancellation.reason(),
             });
         }
-        // The successful compaction already invalidated the incompatible
-        // opaque provider continuation exactly once, inside
-        // `perform_compaction`; this path never clears it a second time.
         self.emit(RuntimeEvent::ModelRetryScheduled {
             failed_request_id: failed_request_id.clone(),
             retry_number,
@@ -438,23 +305,10 @@ impl AgentExecution<'_> {
         if let Some(terminal) = self.durable_failure_terminal_from_state() {
             return Err(terminal);
         }
-        // The retry is another actual provider request: it stages only the
-        // newly eligible native reminder; ordinary context stays committed
-        // under its original identities. It freezes its own Request Snapshot and
-        // passes through the one cancellation-vs-start arbitration exactly
-        // like the first request of the turn.
         self.start_recovered_model_turn(retry_number, next_request_ordinal)
             .await
     }
 
-    /// Settles one rejected physical generation.
-    ///
-    /// The typed fact becomes one normalized provider-independent
-    /// [`ModelError`] whose diagnostic this runtime authored, exactly one
-    /// durable `ModelRequestFailed` is recorded for the request that
-    /// produced it, and the error is returned so the caller can send it
-    /// through the ordinary logical-step recovery state machine. Nothing
-    /// here decides recovery, and nothing here can commit.
     pub(super) fn settle_generation_anomaly(
         &mut self,
         assembler: &ModelEventAssembler,
@@ -470,16 +324,11 @@ impl AgentExecution<'_> {
             .expect("generation anomaly pause lock")
             .as_ref()
         {
-            // The rejected generation is durably settled and no corrective
-            // generation has been authorized yet. A test can make
-            // cancellation observable exactly at that cut.
             pause.park();
         }
         Ok(error)
     }
 
-    /// Settles the failed request's publication before recording a transient
-    /// retry schedule so the next request can open its own stream.
     pub(super) fn schedule_transient_retry(
         &mut self,
         failed_request_id: RequestId,
@@ -524,10 +373,6 @@ impl AgentExecution<'_> {
             .expect("retry backoff pause lock")
             .as_ref()
         {
-            // `schedule_transient_retry` has already committed the schedule;
-            // parking here additionally freezes the absolute deadline before
-            // the test releases the wait, making manual-clock advancement an
-            // exact proof of the delay rather than a timing hint.
             pause.park();
         }
         tokio::select! {

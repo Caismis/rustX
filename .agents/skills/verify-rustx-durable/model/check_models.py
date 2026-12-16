@@ -6,7 +6,7 @@ import tempfile
 
 MODEL = Path(__file__).resolve().parent
 sys.path.insert(0, str(MODEL.parents[3] / "test-support"))
-from formal_checks import check_lean, check_tlc, check_versions
+from formal_checks import DURABLE_MODELS, check_lean, check_tlc, check_versions
 
 REPLAY_MUTATIONS = [
     ("CommittedFrontier", "s.started < s.frontier", "TRUE"),
@@ -88,5 +88,9 @@ def verify(name, mutations, end):
 
 if __name__ == "__main__":
     check_versions()
-    verify("FinalSettlement", SETTLEMENT_MUTATIONS, "Fairness ==")
-    verify("CodeModeReplay", REPLAY_MUTATIONS, "Progress ==")
+    cases = {
+        "FinalSettlement": (SETTLEMENT_MUTATIONS, "Fairness =="),
+        "CodeModeReplay": (REPLAY_MUTATIONS, "Progress =="),
+    }
+    for name in DURABLE_MODELS:
+        verify(name, *cases[name])

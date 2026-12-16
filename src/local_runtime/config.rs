@@ -110,7 +110,6 @@ impl Default for SubagentsDocument {
 /// The generation-owned subagent capacity used when the document omits it.
 pub const DEFAULT_MAX_CONCURRENT_SUBAGENTS: usize = 4;
 
-// Root and named Agent profiles share spelling and lowering for common fields.
 macro_rules! agent_profile_document {
     ($(#[$doc:meta])* $name:ident, $default_skills:expr, { $($fields:tt)* }) => {
         $(#[$doc])*
@@ -488,14 +487,8 @@ impl CurrentRuntimeConfig {
         Ok(())
     }
 
-    /// Validate the runtime's resource configuration even if its catalog
-    /// has no model for a new Session yet.
     pub(crate) fn validate_resources(&self) -> Result<(), CurrentRuntimeConfigError> {
         self.validate_authored().map_err(|failure| failure.error)?;
-        // Duplicate MCP identity is structurally impossible: `mcpServers` is
-        // a keyed map. Normalization is the remaining semantic gate, and it
-        // runs here so a malformed entry fails at parse time rather than at
-        // composition time.
         self.mcp_bindings()?;
         Ok(())
     }
@@ -566,7 +559,6 @@ impl CurrentRuntimeConfig {
         Ok(())
     }
 
-    /// Validates one independent profile admission domain.
     pub(super) fn validate_subagent_admission(
         label: &str,
         admission: &[SubagentName],
@@ -695,8 +687,6 @@ pub(super) fn resolve_mcp_bindings(
                 McpServerBinding {
                     credentials,
                     transport,
-                    // Issue #544: MCP invocation policy is product-default
-                    // ForegroundOnly; tool-level execution overlays are gone.
                     policy: ToolInvocationPolicy::default(),
                     permissions: document.permissions,
                     tool_permissions: document
@@ -714,8 +704,6 @@ pub(super) fn resolve_mcp_bindings(
         .collect()
 }
 
-/// Validate and normalize one definition independently of policy target closure.
-/// Runtime binding and authored (including shadowed) entries share this owner.
 pub(super) fn resolve_mcp_entry(
     server_id: &McpServerId,
     document: &McpServerDocument,

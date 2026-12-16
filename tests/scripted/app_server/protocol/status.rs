@@ -1,4 +1,3 @@
-//! Thread status reads and instance notifications observe native owners only.
 use super::*;
 use crate::app_server::thread_status::ThreadStatus;
 use crate::local_runtime::session_runtime_manager::ResidencyState;
@@ -31,18 +30,14 @@ pub(super) async fn read(
                         ..
                     },
                 ..
-            }) => {
-                // A transient observer/source lock is a valid public refusal.
-                // Native recovery publishes a fresh proof even at the same level.
-                loop {
-                    if let NotificationMethod::ThreadStatusChanged(entry) =
-                        connection.next_notification().await.notification
-                        && &entry.thread_id == id
-                    {
-                        break;
-                    }
+            }) => loop {
+                if let NotificationMethod::ThreadStatusChanged(entry) =
+                    connection.next_notification().await.notification
+                    && &entry.thread_id == id
+                {
+                    break;
                 }
-            }
+            },
             other @ Response::Failure(_) => panic!("Thread read: {other:?}"),
         }
     }
@@ -138,7 +133,6 @@ async fn thread_status_cold_reads_running_settlement_and_unload_need_no_attachme
         done.await;
         let settled = next_status(&connection, &id, &ThreadStatus::Idle).await;
         assert!(settled.revision > running.revision);
-        // Losing the only instance observer has no execution authority.
         drop(connection);
         drop(runtime);
         drop(managed);
@@ -213,9 +207,6 @@ async fn thread_status_native_fault_is_absorbing_and_cannot_be_cleared_by_reads(
     .await;
 }
 
-/// A metadata-only lock holder emits no native activity watch notification.
-/// The failed public capture must arrange recovery without polling or blocking
-/// the Coordinator, and metadata pages must remain independently readable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn thread_status_busy_metadata_lock_recovers_without_a_semantic_wake() {
     for source in 0..4 {
@@ -226,15 +217,10 @@ async fn thread_status_busy_metadata_lock_recovers_without_a_semantic_wake() {
         let id = f.id(0).await;
         let connection = AppServerConnection::new(f.host.clone());
         initialize(&connection).await;
-        // Park only after the observer's initial successful capture has fully
-        // returned. No in-flight capture can race the baseline/subscription or
-        // publish an old recovery while the test holds a native source lock.
         let probe = f.manager.probe(&id);
         probe.status_before_wait.arm();
         let managed = f.load(0).await.unwrap().unwrap();
         probe.status_before_wait.entered().await;
-        // Use that completed native publication as the baseline. A separate
-        // strong read could need recovery while its observer is parked here.
         let before = next_status(&connection, &id, &ThreadStatus::Idle).await;
         let mut changes = f.manager.status_notifications();
         let gate = std::sync::Arc::new(Gate::default());
@@ -267,8 +253,6 @@ async fn thread_status_busy_metadata_lock_recovers_without_a_semantic_wake() {
         assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
         drop(release);
         held.await.unwrap();
-        // Resume the actual wait, not an unconditional capture: recovery must
-        // be driven by the failed read's retained wake without a semantic change.
         probe.status_before_wait.release();
         loop {
             if let ThreadStatusEvent::Changed(status)=changes.recv().await.unwrap()
@@ -299,8 +283,6 @@ async fn unload_waits_for_native_status_recovery_to_release_the_writer() {
         let resident = managed.resident.upgrade().unwrap();
         let status_read = resident.status_read.lock().await;
 
-        // A busy read wakes the actual observer. Force its capture to
-        // encounter the same contention before allowing recovery to proceed.
         assert!(matches!(
             f.manager.thread_statuses(vec![id.clone()]).await,
             Err(
@@ -344,8 +326,6 @@ async fn archive_idle_probe_never_holds_registry_while_another_thread_is_observe
         let a_id = f.id(0).await;
         let b_id = f.id(1).await;
         let probe = f.manager.probe(&a_id);
-        // Arm before observer startup so even an initial recovery cannot pass
-        // the gate and become a later unaccounted Coordinator lock contender.
         probe.status_before_recovery.arm();
         let a = f.load(0).await.unwrap().unwrap();
         let b = f.load(1).await.unwrap().unwrap();
@@ -374,8 +354,6 @@ async fn archive_idle_probe_never_holds_registry_while_another_thread_is_observe
         let archiving = tokio::spawn(async move { manager.archive_thread(id, true).await });
         super::super::gate_entered(&probe.archive_before_idle).await;
 
-        // Both A's Coordinator and the actual archive probe boundary remain
-        // parked until these unrelated strong and metadata reads complete.
         assert_eq!(read(&connection, &b_id).await.status, ThreadStatus::Idle);
         let MethodResult::Sessions { sessions, .. } = call(
             &connection,
@@ -412,9 +390,6 @@ async fn archive_idle_probe_never_holds_registry_while_another_thread_is_observe
         );
         assert!(!archiving.is_finished());
         assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
-        // The deliberate Unavailable observation wakes a recovery reader.
-        // Keep it and the empty admission pass outside Coordinator while the
-        // first archive claim runs; contention may legitimately refuse a claim.
         probe.status_before_recovery.entered().await;
         drop(release_native);
         held.await.unwrap();

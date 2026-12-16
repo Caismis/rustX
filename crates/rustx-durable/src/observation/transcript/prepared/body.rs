@@ -1,4 +1,3 @@
-//! Immutable body normalization, independent of the current native response facts.
 use super::{
     Arc, CHECKPOINT_TARGET_BYTES, Capture, ConversationId, OnceLock, PreparedCapture,
     RuntimeClientTranscriptEntry,
@@ -14,7 +13,6 @@ pub struct Value {
     item: RuntimeClientTranscriptItem,
 }
 
-/// Serialize the three immutable body fields without copying the native row.
 #[derive(Serialize)]
 struct BodyFields<'a> {
     tool_calls: &'a [ForegroundToolExecution],
@@ -40,8 +38,6 @@ pub struct Decoration {
     completed_response: Option<crate::observation::turn::CompletedResponseView>,
 }
 pub(super) const DECORATION_FALLBACK_ITEM_BYTES: usize = 2048;
-/// Two optional fields are admitted at 2048 bytes of conservative preflight
-/// budget each; their keys, option wrappers, boolean and separators add 91.
 pub(super) const DECORATION_FALLBACK_BYTES: usize = 4_187;
 pub(super) const FALLBACK_BODY_BYTES: usize =
     crate::observation::bounded::CHECKPOINT_ITEM_BYTES - DECORATION_FALLBACK_BYTES;
@@ -78,9 +74,6 @@ fn inline<S: Serialize, T: Serialize + serde::de::DeserializeOwned>(
     value: &S,
     raw_limit: usize,
 ) -> Option<Inline<T>> {
-    // The body has already consumed its exact conservative part of the whole
-    // row's admission. Reject an oversized decoration before encoding/parsing
-    // a value that the original whole-row branch cannot admit.
     let raw_required = crate::observation::preflight::required_budget(value, raw_limit)?;
     #[cfg(any(test, feature = "test-hooks"))]
     INLINE_NORMALIZATIONS.with(|work| work.set(work.get() + 1));
@@ -124,8 +117,6 @@ struct Normalized {
 }
 fn measure(value: &impl Serialize, limit: usize) -> Option<(usize, usize)> {
     let required = crate::observation::preflight::required_budget(value, limit)?;
-    // The same admission walk was just completed; keep the original capped
-    // JSON writer for exact length and representability without walking twice.
     let length = crate::observation::bounded::encoded_len_admitted(value, limit)?;
     Some((length, required.max(length)))
 }
@@ -303,8 +294,6 @@ pub fn capture(
     {
         let required = body.required + decoration.required - 2;
         let encoded = body.encoded + decoration.encoded - 1;
-        // The first, whole-row bounded_clone branch succeeds. Its result
-        // then uses the original final item_budget without new metadata.
         if required > capture.item_budget() {
             return (None, Some(4));
         }
@@ -322,8 +311,6 @@ pub fn capture(
             safe,
         );
     }
-    // Decoration admission is a fixed 2048-byte operation with no Capture
-    // side effects. Body replay retains item -> Tool-page admission order.
     let (body, body_fit) = capture.prepared(&owner.fallback, |capture| owner.fallback(capture));
     let Some(body) = body.into_owned() else {
         capture.content.truncate(content);
@@ -347,8 +334,6 @@ pub fn capture(
         return (None, Some(4));
     };
     capture.remaining -= body_bytes + decoration_bytes - 1;
-    // The fallback's normalized body was measured once. Only the current
-    // scalar decoration needs another safe-integer charge.
     let decoration_fit = crate::observation::preflight::required_safe_integer_budget(
         &projected.decoration,
         CHECKPOINT_TARGET_BYTES,
@@ -438,8 +423,6 @@ mod tests {
 
     #[test]
     fn transcript_admitted_normalization_keeps_container_and_json_rejection() {
-        // The prepared raw pass and the capped writer each visit the value
-        // once; the original parse/count/typed normalization still run.
         let calls = Cell::new(0);
         let value = vec!["water 水", "escaped\n\""];
         let counted = Counted {

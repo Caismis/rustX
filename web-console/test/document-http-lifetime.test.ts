@@ -56,8 +56,6 @@ it.each(['before ready', 'after ready'] as const)('observation cancellation %s w
     const observation = timing === 'after ready' ? await work : undefined;
     controller.abort(); await aborted.promise;
     ready.resolve();
-    // The ready frame traverses the HTTP carrier while teardown is still gated.
-    // A hint cannot trigger publication after cancellation.
     changed(); expect(hints).not.toHaveBeenCalled();
     let retired = false; const retirement = observation?.close().then(() => { retired = true; });
     if (timing === 'before ready') { await processedReady.promise; await new Promise<void>(resolve => setImmediate(resolve)); expect(terminal).not.toHaveBeenCalled(); }

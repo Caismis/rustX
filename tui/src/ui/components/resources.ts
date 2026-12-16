@@ -1,43 +1,3 @@
-/**
- * The loaded-resources banner shown once, before the first turn.
- *
- * ```text
- * [Context]
- *   AGENTS.md, /project/AGENTS.md
- *
- * [Skills]
- *   commit, review, release
- *
- * [Tools]
- *   bash, edit, find, grep, read, write
- * ```
- *
- * It answers one question — *what is this runtime actually running with?* —
- * and it answers it entirely from what the runtime published. Every name
- * below is a projection field:
- *
- * ```text
- * Context   RuntimeClientResourcesView.context_files
- * Skills    CapabilityView.skills
- * Tools     CapabilityView.tools        (the active, model-visible set)
- * ```
- *
- * Nothing here reads a file, walks a directory, or infers a resource the
- * runtime did not name. A section the runtime published nothing for is
- * absent, not empty: `[Skills]` with no skills under it would be this client
- * asserting that a Skill catalog exists.
- *
- * `Tools` is the *active* catalog rather than the available one, because
- * availability is not activation: a tool the runtime can construct but did
- * not put in front of the model is not something this session is running
- * with. `/tools` shows both, with the distinction spelled out.
- *
- * Paths are shortened for display only. A shortened path is still the same
- * path — workspace-relative when the file is inside the workspace, `~`-based
- * when it is under the home directory, absolute otherwise — and the full
- * value stays one `/status` away.
- */
-
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
@@ -65,9 +25,6 @@ export function renderResourceBanner(
 ): string {
   const sections: string[] = [];
 
-  // Context files keep the runtime's own order — root-most to workspace, the
-  // order it concatenated them in — because that order is what decides which
-  // instruction wins. Sorting them alphabetically would misreport precedence.
   const contextFiles = (state.resources.context_files ?? []).map((file) =>
     displayPath(file.path, context.workspace),
   );
@@ -99,7 +56,6 @@ export function renderResourceBanner(
   const main = inspection?.main;
   if (main != null) {
     if (main.agents.length) sections.push(section("Agents", main.agents));
-    // Admission and derived exposure determine the available controls.
     if (main.agent_controls.length) {
       sections.push(section("Agent controls · derived", main.agent_controls.map((tool) => tool.name)));
     }
@@ -118,12 +74,10 @@ export function renderResourceBanner(
   return sections.join("\n\n");
 }
 
-/** One `[Name]` heading over its own compact, comma-joined list. */
 function section(name: string, items: readonly string[]): string {
   return `${style.heading(`[${name}]`)}\n${role.meta(`  ${items.join(", ")}`)}`;
 }
 
-/** Locale-stable ordering, so the same catalog always reads the same way. */
 function sorted(items: readonly string[]): string[] {
   return [...items].sort((left, right) => left.localeCompare(right));
 }

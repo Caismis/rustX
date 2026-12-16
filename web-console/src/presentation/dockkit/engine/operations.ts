@@ -1,13 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * The operation engine: one pure `applyOp` that returns the next state plus the
- * operations that undo it. No React, no DOM, no ambient state — replaying the
- * same operations over the same initial state always yields the same result,
- * because every id an operation creates travels inside the operation.
- *
- * Interaction limits (pane count, drag preview coalescing) are not enforced
- * here; they belong to the interaction layer (`constraints.ts` and the UI).
- */
 import type {
   ApplyResult, FloatRect, LayoutOp, LayoutState, NodeId, PaneId, PaneNode, TabId,
 } from '../contract/types.ts'
@@ -16,7 +7,6 @@ import {
   insertAt, keysOf, neighbourTabId, normalizeSizes, onlyTabId, paneWithTabs, removeAt, replaceInParent, withNodes, withTabs,
 } from './tree.ts'
 
-/** Capture the focus facts of `paneIds` plus global focus, as the operation that restores them. */
 function focusSnapshot(state: LayoutState, paneIds: readonly PaneId[]): LayoutOp {
   const paneActiveTabs: Record<PaneId, TabId | undefined> = {}
   for (const id of paneIds) paneActiveTabs[id] = getPane(state, id).activeTabId
@@ -28,33 +18,27 @@ function focusSnapshot(state: LayoutState, paneIds: readonly PaneId[]): LayoutOp
   }
 }
 
-/** Move `paneId` to the top of the floating z order. */
 function raise(floats: readonly PaneId[], paneId: PaneId): PaneId[] {
   return [...floats.filter(id => id !== paneId), paneId]
 }
 
-/** Keep `activePaneId` on a live pane after `state` lost the focused one. */
 function reseatFocus(state: LayoutState, removedPaneId: PaneId): LayoutState {
   if (state.activePaneId !== removedPaneId) return state
   return { ...state, activePaneId: firstDockPaneId(state) }
 }
 
-/** A fresh empty docked pane. */
 function emptyDockPane(id: PaneId): PaneNode {
   return { kind: 'pane', id, host: 'dock', tabs: [], activeTabId: undefined, rect: undefined }
 }
 
-/** Reject an id that a creating operation expects to be free. */
 function assertFreeNode(state: LayoutState, id: NodeId): void {
   if (state.nodes[id] !== undefined) throw new Error(`layout: node ${id} already exists`)
 }
 
-/** Reject a tab id that an opening operation expects to be free. */
 function assertFreeTab(state: LayoutState, id: TabId): void {
   if (state.tabs[id] !== undefined) throw new Error(`layout: tab ${id} already exists`)
 }
 
-/** Give `paneId` an empty sibling along `axis`. */
 function applySplit(state: LayoutState, op: Extract<LayoutOp, { type: 'split' }>): ApplyResult {
   const pane = getPane(state, op.paneId)
   if (pane.host !== 'dock') throw new Error('layout: split requires a docked pane')
@@ -66,8 +50,6 @@ function applySplit(state: LayoutState, op: Extract<LayoutOp, { type: 'split' }>
     const index = parent.children.indexOf(op.paneId)
     const at = op.direction === 'after' ? index + 1 : index
     const children = insertAt(parent.children, at, op.newPaneId)
-    // The reference pane's share is halved between it and the new pane; the two
-    // halves are equal, so the sizes align with `children` whichever side it took.
     const sizes = parent.sizes.flatMap((size, i) => (i === index ? [size / 2, size / 2] : [size]))
     return {
       state: withNodes(state, { [op.newPaneId]: newPane, [parent.id]: { ...parent, children, sizes } }),
@@ -79,8 +61,6 @@ function applySplit(state: LayoutState, op: Extract<LayoutOp, { type: 'split' }>
   }
 
   assertFreeNode(state, op.newSplitId)
-  // The reference pane's slot takes the new split; compute that swap before the
-  // split node exists, or `findParent` would find the split itself.
   const rehomed = replaceInParent(state, op.paneId, op.newSplitId)
   const children = op.direction === 'after' ? [op.paneId, op.newPaneId] : [op.newPaneId, op.paneId]
   return {
@@ -92,7 +72,6 @@ function applySplit(state: LayoutState, op: Extract<LayoutOp, { type: 'split' }>
   }
 }
 
-/** Drop an empty pane; a two-child split collapses into its surviving child. */
 function applyMerge(state: LayoutState, op: Extract<LayoutOp, { type: 'merge' }>): ApplyResult {
   const pane = getPane(state, op.paneId)
   if (pane.tabs.length > 0) throw new Error('layout: merge requires an empty pane')
@@ -145,7 +124,6 @@ function applyMerge(state: LayoutState, op: Extract<LayoutOp, { type: 'merge' }>
   }
 }
 
-/** Add a new tab to a docked pane and focus it. */
 function applyOpenTab(state: LayoutState, op: Extract<LayoutOp, { type: 'openTab' }>): ApplyResult {
   const pane = getPane(state, op.paneId)
   if (pane.host !== 'dock') throw new Error('layout: openTab requires a docked pane')
@@ -160,7 +138,6 @@ function applyOpenTab(state: LayoutState, op: Extract<LayoutOp, { type: 'openTab
   }
 }
 
-/** Put one tab record back where it was, without stealing focus. */
 function applyInsertTab(state: LayoutState, op: Extract<LayoutOp, { type: 'insertTab' }>): ApplyResult {
   const pane = getPane(state, op.paneId)
   if (pane.host !== 'dock') throw new Error('layout: insertTab requires a docked pane')
@@ -175,7 +152,6 @@ function applyInsertTab(state: LayoutState, op: Extract<LayoutOp, { type: 'inser
   }
 }
 
-/** Destroy a tab and its content state; a floating host pane goes with its only tab. */
 function applyCloseTab(state: LayoutState, op: Extract<LayoutOp, { type: 'closeTab' }>): ApplyResult {
   const tab = getTab(state, op.tabId)
   const pane = findTabPane(state, op.tabId)
@@ -207,11 +183,6 @@ function applyCloseTab(state: LayoutState, op: Extract<LayoutOp, { type: 'closeT
   }
 }
 
-/**
- * Put a pane back, with the tab records it owned. A docked pane returns empty
- * (its tabs return through `insertTab`, as `closeTab` records them); a floating
- * pane returns with its one tab, or empty.
- */
 function applyInsertPane(state: LayoutState, op: Extract<LayoutOp, { type: 'insertPane' }>): ApplyResult {
   assertFreeNode(state, op.pane.id)
   if (op.pane.tabs.length !== op.tabs.length) throw new Error('layout: insertPane tab records do not match the pane')
@@ -268,7 +239,6 @@ function applyInsertPane(state: LayoutState, op: Extract<LayoutOp, { type: 'inse
   }
 }
 
-/** Move a tab to a different docked pane and focus it there. */
 function applyMoveTab(state: LayoutState, op: Extract<LayoutOp, { type: 'moveTab' }>): ApplyResult {
   const from = findTabPane(state, op.tabId)
   if (from.host !== 'dock') throw new Error('layout: moveTab source must be docked; use unfloat')
@@ -288,7 +258,6 @@ function applyMoveTab(state: LayoutState, op: Extract<LayoutOp, { type: 'moveTab
   }
 }
 
-/** Move a tab within its own pane. */
 function applyReorderTab(state: LayoutState, op: Extract<LayoutOp, { type: 'reorderTab' }>): ApplyResult {
   const pane = findTabPane(state, op.tabId)
   const from = pane.tabs.indexOf(op.tabId)
@@ -299,7 +268,6 @@ function applyReorderTab(state: LayoutState, op: Extract<LayoutOp, { type: 'reor
   }
 }
 
-/** Focus a tab, its pane, and raise that pane when floating. */
 function applyFocusTab(state: LayoutState, op: Extract<LayoutOp, { type: 'focusTab' }>): ApplyResult {
   const pane = findTabPane(state, op.tabId)
   const focus = focusSnapshot(state, [pane.id])
@@ -308,7 +276,6 @@ function applyFocusTab(state: LayoutState, op: Extract<LayoutOp, { type: 'focusT
   return { state: { ...focused, activePaneId: pane.id, floats }, inverse: [focus] }
 }
 
-/** Focus a pane and raise it when floating. */
 function applyFocusPane(state: LayoutState, op: Extract<LayoutOp, { type: 'focusPane' }>): ApplyResult {
   const pane = getPane(state, op.paneId)
   const focus = focusSnapshot(state, [])
@@ -316,7 +283,6 @@ function applyFocusPane(state: LayoutState, op: Extract<LayoutOp, { type: 'focus
   return { state: { ...state, activePaneId: pane.id, floats }, inverse: [focus] }
 }
 
-/** Record the net result of a divider drag. */
 function applyResize(state: LayoutState, op: Extract<LayoutOp, { type: 'resize' }>): ApplyResult {
   const split = getSplit(state, op.splitId)
   if (op.sizes.length !== split.children.length) throw new Error('layout: resize sizes do not match the split')
@@ -327,7 +293,6 @@ function applyResize(state: LayoutState, op: Extract<LayoutOp, { type: 'resize' 
   }
 }
 
-/** Take a tab out of the docked tree into a new floating pane on top. */
 function applyFloat(state: LayoutState, op: Extract<LayoutOp, { type: 'float' }>): ApplyResult {
   getTab(state, op.tabId)
   const from = findTabPane(state, op.tabId)
@@ -353,7 +318,6 @@ function applyFloat(state: LayoutState, op: Extract<LayoutOp, { type: 'float' }>
   }
 }
 
-/** Return a floating pane's only tab to a docked pane and destroy the floating pane. */
 function applyUnfloat(state: LayoutState, op: Extract<LayoutOp, { type: 'unfloat' }>): ApplyResult {
   const pane = getPane(state, op.paneId)
   const rect = floatRect(pane)
@@ -371,13 +335,11 @@ function applyUnfloat(state: LayoutState, op: Extract<LayoutOp, { type: 'unfloat
   }
 }
 
-/** Give a floating pane a new rectangle, focus it, and raise it: the one operation a drag of it records. */
 function reshapeFloat(state: LayoutState, pane: PaneNode, rect: FloatRect): LayoutState {
   const reshaped = withNodes(state, { [pane.id]: { ...pane, rect } })
   return { ...reshaped, activePaneId: pane.id, floats: raise(reshaped.floats, pane.id) }
 }
 
-/** Record the net result of dragging a floating pane, which also focuses and raises it. */
 function applyMoveFloat(state: LayoutState, op: Extract<LayoutOp, { type: 'moveFloat' }>): ApplyResult {
   const pane = getPane(state, op.paneId)
   const rect = floatRect(pane)
@@ -387,7 +349,6 @@ function applyMoveFloat(state: LayoutState, op: Extract<LayoutOp, { type: 'moveF
   }
 }
 
-/** Record the net result of resizing a floating pane, which also focuses and raises it. */
 function applyResizeFloat(state: LayoutState, op: Extract<LayoutOp, { type: 'resizeFloat' }>): ApplyResult {
   const pane = getPane(state, op.paneId)
   const rect = floatRect(pane)
@@ -398,7 +359,6 @@ function applyResizeFloat(state: LayoutState, op: Extract<LayoutOp, { type: 'res
   }
 }
 
-/** Restore focus facts a previous operation displaced. */
 function applyRestoreFocus(state: LayoutState, op: Extract<LayoutOp, { type: 'restoreFocus' }>): ApplyResult {
   const inverse = focusSnapshot(state, keysOf(op.paneActiveTabs))
   for (const paneId of op.floats) {

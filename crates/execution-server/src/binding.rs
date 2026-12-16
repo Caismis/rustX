@@ -1,5 +1,3 @@
-//! Binding reservations, paired admission, and shared connection ownership.
-
 use super::*;
 
 fn valid_machine_paths(paths: &MachinePaths) -> bool {
@@ -27,7 +25,6 @@ fn receive_peer_hello(
         Control(Version),
     }
 
-    // Inspect the revision before decoding the fields that changed in v13.
     let wire: Box<serde_json::value::RawValue> = channel.receive(Some(deadline))?;
     let version: LaneVersion =
         serde_json::from_str(wire.get()).map_err(|_| io::ErrorKind::InvalidData)?;
@@ -116,19 +113,8 @@ pub struct Binding {
     pinned_tls: Option<rustx_execution_transport::PinnedTls>,
 }
 
-/// The shared arbitration state behind one [`Binding`]: the phase and
-/// live connection linearize under one mutex, reached identically
-/// through the binding and through any [`LocalConnection`] it already
-/// handed out — a `LocalConnection` owns a share, it does not borrow.
 pub(super) struct ConnectionOwner {
-    /// The one binding state lock — phase, the live pair, and the
-    /// single pending attempt all linearize here.
     inner: Mutex<Inner>,
-    /// Wakes a verified [`ControlHello`] whose correct nonce arrived
-    /// while its data lane's channel was still being stored — the
-    /// challenge reply is already on the wire, so an honest peer can
-    /// legitimately beat the store; it parks here, bounded by the
-    /// attempt's own deadline, never holding the state lock.
     pair_ready: Condvar,
 }
 
@@ -150,13 +136,6 @@ impl ConnectionOwner {
             && inner.connection.as_ref() == Some(connection)
     }
 
-    /// Ends the live pair identified by its data lane.
-    ///
-    /// Only the currently live data connection can detach the binding:
-    /// a stale or foreign disconnect is ignored. The seized shutdown
-    /// handles of both lanes are returned for the caller to invoke
-    /// after locks release — a detached pair's control lane dies with
-    /// its data lane, never lingers answering polls.
     pub(super) fn disconnect(&self, connection: &ConnectionId, recoverable: bool) -> FencedHandles {
         let mut inner = self.inner();
         if inner.phase == BindingPhase::Live && inner.connection.as_ref() == Some(connection) {
@@ -166,11 +145,6 @@ impl ConnectionOwner {
         }
     }
 
-    /// Ends the live pair identified by its *control* lane — the lane
-    /// ended or lied. The pair detaches identically to a data-lane
-    /// loss: never a release, never a replacement — and the seized data
-    /// handle lets the caller interrupt a data exchange that may be
-    /// blocked mid-read.
     pub(super) fn detach_control(
         &self,
         connection: &ConnectionId,
@@ -217,8 +191,6 @@ impl ConnectionOwner {
         self.inner().settlement == PhysicalSettlement::Confirmed
     }
 
-    /// The fence half of [`Binding::fence`] on the shared owner:
-    /// terminal `Revoked`, every lane's handle seized.
     pub(super) fn fence(&self) -> FencedHandles {
         let mut inner = self.inner();
         inner.phase = BindingPhase::Revoked;
@@ -235,11 +207,6 @@ impl ConnectionOwner {
         )
     }
 
-    /// Discards the pending pairing attempt `attempt` — a watchdog's
-    /// deadline expiry or peer-signal discard. A committed attempt is
-    /// untouched; the reservation stays `Reserved` either way. Dropping
-    /// the attempt closes its watchdog's cancel pipe, and every parked
-    /// verifier is woken to judge the now-empty slot.
     fn discard_pending(&self, attempt: u64) {
         let mut inner = self.inner();
         if inner
@@ -252,10 +219,6 @@ impl ConnectionOwner {
         }
     }
 
-    /// Drops a pending attempt whose absolute deadline has passed —
-    /// lazily, inside whatever lock hold observes it — waking parked
-    /// verifiers so they judge the now-empty slot. Returns whether a
-    /// pending attempt remains.
     fn pending_alive(&self, inner: &mut Inner) -> bool {
         if inner
             .pending
@@ -287,19 +250,8 @@ struct Inner {
     /// peer that no dispatch thread currently holds, without waiting on
     /// the data lock.
     stream: Option<ChannelShutdown>,
-    /// The live control lane, committed atomically with the pair: its
-    /// identity for lane-loss arbitration, its own shutdown duplicate,
-    /// and the cloneable [`ControlHandle`] the endpoint hands out.
     control: Option<LiveControl>,
-    /// The pairing half under negotiation — only ever while
-    /// `phase == Reserved`. It holds the data lane's physical channel
-    /// and shutdown handle so a pending half survives the accept worker
-    /// returning, and never becomes dispatchable: nothing can send on it
-    /// until the control lane commits the pair.
     pending: Option<PendingPair>,
-    /// The monotonic pairing-attempt identity — incremented per data
-    /// admission so a stale watchdog or a replaced half can never touch
-    /// the attempt that superseded it.
     next_attempt: u64,
     recovery: Option<RecoveryProof>,
     closing: bool,
@@ -369,9 +321,6 @@ fn detached_retention_covers_either_detection_order() {
         transport::{CONTROL_FRAME_TIMEOUT, CONTROL_POLL_INTERVAL},
     };
 
-    // A turn already in flight can consume a full frame deadline. The
-    // following idle poll and its deadline detect the missing direction.
-    // This model assumes scheduling advances within each frame budget.
     let detection_skew = CONTROL_FRAME_TIMEOUT * 2 + CONTROL_POLL_INTERVAL;
     assert!(detection_skew <= Duration::from_secs(20));
     let first = Instant::now();
@@ -429,46 +378,23 @@ impl Inner {
     }
 }
 
-/// The live control lane the pair committed.
 struct LiveControl {
-    /// The lane's own connection identity.
     connection: ConnectionId,
-    /// Its shutdown duplicate — fencing wakes a blocked control read.
     shutdown: ChannelShutdown,
-    /// The command path independent of the data lane's lock.
     handle: ControlHandle,
 }
 
-/// One pairing attempt under negotiation: the data lane validated and
-/// answered, the control lane not yet proven.
 struct PendingPair {
-    /// The unique attempt identity — watchdogs and channel stores match
-    /// on it, so a superseded attempt dies cleanly.
     attempt: u64,
     /// SHA-256 verifier of the issued challenge; the nonce itself is
     /// never stored.
     verifier: [u8; 32],
-    /// The absolute pairing deadline — the one 5-second budget armed at
-    /// the data lane's accept, covering every lane's wait.
     deadline: Instant,
-    /// The data lane's connection identity, reserved for the commit.
     connection: ConnectionId,
-    /// The Client-local filesystem paths reported on the data lane.
     paths: MachinePaths,
-    /// The capabilities the data Hello claimed.
     capabilities: BTreeSet<Capability>,
-    /// The held data channel — `None` only in the narrow window between
-    /// pending allocation and the worker storing the stream, a state a
-    /// replacement or fence can still discard safely.
     channel: Option<RecordChannel>,
-    /// The data lane's shutdown duplicate — a fence or discard closes
-    /// the physical stream — stored with the channel.
     shutdown: Option<ChannelShutdown>,
-    /// The watchdog's cancel pipe write end — `None` until
-    /// `watch_pending` installs it. Dropping the attempt — commit,
-    /// discard, or fence — hangs the read end up so the parked watcher
-    /// exits immediately instead of sleeping until data traffic or the
-    /// deadline arrives.
     wake: Option<std::os::fd::OwnedFd>,
 }
 
@@ -478,7 +404,6 @@ struct PendingPair {
 pub struct FencedHandles(Vec<ChannelShutdown>);
 
 impl FencedHandles {
-    /// The empty seizure — nothing live to interrupt.
     const EMPTY: Self = Self(Vec::new());
 
     /// Shuts every seized lane down. Idempotent and best-effort: an
@@ -581,15 +506,7 @@ impl Binding {
         }
     }
 
-    /// Both lanes authenticate the credential before checking the reserved
-    /// machine identity. The data lane also checks the startup paths and
-    /// required capabilities.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Reject`] matching the first failed check. Rejects
-    /// never echo the submitted credential.
-    #[allow(clippy::too_many_arguments)] // one Hello's fixed field set
+    #[allow(clippy::too_many_arguments)]
     fn check_identity(
         &self,
         inner: &Inner,
@@ -649,11 +566,6 @@ impl Binding {
         Ok(())
     }
 
-    /// The phase check every lane's commit shares — under one mutex
-    /// hold with the identity checks, so concurrent Hellos linearize.
-    /// Once detached, the independent pairing check requires the live
-    /// instance's memory-only proof. The absolute window also bounds each
-    /// wait at the control commit.
     fn check_phase(inner: &Inner) -> Result<(), Reject> {
         Self::check_phase_at(inner, Instant::now())
     }
@@ -680,19 +592,6 @@ impl Binding {
         }
     }
 
-    /// Allocates one pending pairing attempt for a validated data
-    /// [`Hello`]: a fresh single-attempt challenge nonce, the attempt
-    /// identity, and the absolute pairing deadline — the same 5-second
-    /// budget the caller armed at accept time, covering every lane's
-    /// wait. An attempt consumes nothing: `phase` stays `Reserved`
-    /// until the control lane commits the pair, and a second data Hello
-    /// while an attempt is live is refused — never a supersession — so
-    /// a dead first half can hold the reservation only until its own
-    /// bounded deadline expires it.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Reject`] matching the first failed check.
     pub(super) fn allocate_pending(
         &self,
         hello: &Hello,
@@ -725,11 +624,6 @@ impl Binding {
                 "handshake deadline expired",
             ));
         }
-        // Expire a stale attempt before judging liveness; a live one is
-        // never superseded — a second authenticated data claim while a
-        // negotiation is underway is refused outright, so the honest
-        // pair's half cannot be evicted and at most one pending attempt
-        // (and one watchdog) exists per binding.
         if self.inner.pending_alive(&mut inner) {
             return Ok(Err(Reject::AlreadyConnected));
         }
@@ -753,13 +647,6 @@ impl Binding {
         Ok(Ok((nonce, attempt, self.admission(), deadline)))
     }
 
-    /// Stores the answered data lane's channel and shutdown handle into
-    /// the pending attempt — the second half of
-    /// [`Self::allocate_pending`] after the challenge reply is on the
-    /// wire — and wakes any verified `ControlHello` already parked on
-    /// [`ConnectionOwner::pair_ready`] waiting for exactly this. A dead
-    /// attempt refuses the store: its channel is the caller's to close,
-    /// and the peer's stale nonce can never pair.
     pub(super) fn store_pending_channel(
         &self,
         attempt: u64,
@@ -779,18 +666,6 @@ impl Binding {
         }
     }
 
-    /// Commits the live pair on a validated [`ControlHello`]: the nonce
-    /// must verify against the pending attempt's verifier, the attempt
-    /// must be inside its absolute deadline, and the transition to
-    /// `Live` happens exactly once under the one mutex — the pending
-    /// channel, identity, and capabilities move out as the data half of
-    /// the committed pair.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Reject::InvalidPairing`] for any nonce problem —
-    /// missing, expired, mismatched, or replayed — or the identity
-    /// check's own [`Reject`].
     pub(super) fn commit_pair(
         &self,
         hello: &ControlHello,
@@ -811,17 +686,8 @@ impl Binding {
         )?;
         let offered: [u8; 32] = Sha256::digest(hello.connection_nonce.as_bytes()).into();
         Self::check_phase(&inner)?;
-        // Waits for the data lane's channel store under the pairing
-        // budget: a correct nonce proves the challenge reply reached
-        // the peer — it is on the wire before `store_pending_channel`
-        // runs — so an honest control lane can legitimately arrive in
-        // the narrow delivery window. It parks on `pair_ready` with
-        // the state lock released; a wrong nonce never waits and never
-        // burns the honest attempt.
         let attempt = loop {
             Self::check_phase(&inner)?;
-            // An expired attempt is discarded first: a nonce presented
-            // past the pairing budget is invalid, never honoured late.
             if !self.inner.pending_alive(&mut inner) {
                 return Err(Reject::InvalidPairing);
             }
@@ -832,9 +698,6 @@ impl Binding {
             if pending.channel.is_some() {
                 break pending.attempt;
             }
-            // One absolute budget spans both lanes: the armed pairing
-            // deadline from the data accept bounds this commit — the
-            // control lane's own armed deadline can only tighten it.
             let budget = inner.clamp_cutoff(pending.deadline.min(deadline));
             let remaining = budget.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -852,12 +715,6 @@ impl Binding {
             .take()
             .expect("attempt held under the same lock hold");
         debug_assert_eq!(pending.attempt, attempt);
-        // Recheck the data peer's liveness at the commit itself — never
-        // rely on the asynchronous watchdog having already won: buffered
-        // bytes or a close on the held lane both prove death or a
-        // protocol violation, and either kills the attempt before the
-        // pair ever lives. Dropping `pending` on refusal closes the held
-        // channel and wakes its watchdog.
         let peer_gone = pending
             .shutdown
             .as_ref()
@@ -1237,9 +1094,6 @@ impl Binding {
             credential,
         ) {
             Err(error) => {
-                // The bound socket is removed only while it is still the
-                // socket this call created — dev/inode proof through the
-                // retained directory descriptor, never a blind unlink.
                 if let Ok(proof) = socket_stat {
                     socket_slot.remove_if(&proof);
                 }
@@ -1412,9 +1266,6 @@ impl Binding {
         mut channel: RecordChannel,
         deadline: Instant,
     ) -> io::Result<ChannelAccept> {
-        // The shutdown handles are duplicated before the handshake takes
-        // the channel's only borrow: one for the stored lane, one for
-        // the pending watchdog's poll.
         let lane_handle = channel.shutdown_handle()?;
         let hello = match receive_peer_hello(&mut channel, deadline)? {
             Ok(hello) => hello,
@@ -1438,8 +1289,6 @@ impl Binding {
                             return Err(error);
                         }
                         if !self.store_pending_channel(attempt, channel, lane_handle) {
-                            // A superseding attempt won the store race:
-                            // this peer's nonce is already dead.
                             return Ok(ChannelAccept::Pending);
                         }
                         self.watch_pending(attempt, watch, deadline, nix::unistd::pipe)?;
@@ -1467,16 +1316,11 @@ impl Binding {
                     deadline,
                 ) {
                     Ok(commit) => {
-                        // The control lane's admission is delivered
-                        // under `min(first, second)` — a late second
-                        // half can never stretch the one pairing budget.
                         let reply = ControlHelloReply::Ok(commit.admission.clone());
                         let delivery = commit.deadline.min(deadline);
                         let sent = encode_record(&reply)
                             .and_then(|encoded| channel.send(&encoded, Some(delivery)));
                         if let Err(error) = sent {
-                            // Committed but undelivered: detach the pair
-                            // and interrupt both lanes.
                             self.inner
                                 .disconnect(
                                     &commit.connection,
@@ -1516,18 +1360,6 @@ impl Binding {
         }
     }
 
-    /// Spawns the pending attempt's watchdog: it polls the held data
-    /// lane's duplicated handle — buffered peer bytes and a peer close
-    /// are equally proof of death or a protocol violation — and discards
-    /// the attempt on either signal or at the absolute pairing deadline.
-    /// The reservation stays `Reserved` whatever the watchdog observes.
-    /// One bounded thread per attempt — and at most one attempt per
-    /// Session — never a queue.
-    ///
-    /// A cancel pipe wakes the watcher immediately when the attempt is
-    /// settled another way: commit, discard, or fence drops the
-    /// `PendingPair` and the write end with it, so the thread exits at
-    /// once instead of sleeping until data traffic or the deadline.
     pub(super) fn watch_pending(
         &self,
         attempt: u64,
@@ -1535,8 +1367,6 @@ impl Binding {
         deadline: Instant,
         cancel_pipe: impl FnOnce() -> nix::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)>,
     ) -> io::Result<()> {
-        // A pending channel must have a watchdog unless the attempt has
-        // already settled. Discard this attempt if setup fails at either step.
         let discard = |_: &io::Error| self.inner.discard_pending(attempt);
         let (cancel_read, cancel_write) = cancel_pipe()
             .map_err(io::Error::from)
@@ -1547,7 +1377,6 @@ impl Binding {
                 Some(pending) if pending.attempt == attempt => {
                     pending.wake = Some(cancel_write);
                 }
-                // The attempt already settled — nothing to watch.
                 _ => return Ok(()),
             }
         }
@@ -1571,9 +1400,6 @@ impl Binding {
                     match nix::poll::poll(&mut fds, timeout) {
                         Ok(0) => break,
                         Ok(_) => {
-                            // The cancel pipe readable means the attempt
-                            // settled elsewhere — exit without touching
-                            // anything.
                             if fds[1].revents().is_some_and(|events| !events.is_empty()) {
                                 return;
                             }
@@ -1601,7 +1427,7 @@ impl Binding {
 /// A `Pending` data half is real and held — its challenge was
 /// delivered — but the pair is not live: the caller keeps accepting
 /// for the control lane inside the same absolute budget.
-#[allow(clippy::large_enum_variant)] // one accept per handshake — size is irrelevant
+#[allow(clippy::large_enum_variant)]
 pub enum ChannelAccept {
     /// The data half validated and its challenge was delivered; the
     /// held channel awaits the pairing control lane.
@@ -1612,27 +1438,15 @@ pub enum ChannelAccept {
     Rejected(Reject),
 }
 
-/// The data half a committed pair releases — the held channel plus the
-/// reserved identity it was validated under.
 pub(super) struct PairCommit {
-    /// The held data channel, dispatchable now.
     channel: RecordChannel,
-    /// The data lane's reserved connection identity.
     connection: ConnectionId,
-    /// The Client-local filesystem paths reported on the data lane.
     paths: MachinePaths,
-    /// The capabilities the data Hello claimed.
     capabilities: BTreeSet<Capability>,
-    /// The shared admission both lanes' replies carry.
     admission: MachineAdmission,
-    /// The data lane's armed pairing deadline — carried through so the
-    /// control lane's admission delivery is clamped to
-    /// `min(first, second)` and a late second half can never stretch the
-    /// one bounded budget.
     pub(super) deadline: Instant,
 }
 
-/// Generates a fresh server-side connection identity from OS randomness.
 fn fresh_connection_id() -> io::Result<ConnectionId> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(io::Error::other)?;

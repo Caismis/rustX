@@ -1,7 +1,6 @@
 use crate::durable::observation::EnvelopeNativeObservation;
 use super::*;
 use crate::runtime_client::host::{ClientInner, commit_display};
-// Isolated reconstruction from published source; no original unpushed work recovered.
 
 use crate::runtime_client::checkpoint::{CheckpointPage, RuntimeClientCheckpoint};
 use base64::Engine as _;

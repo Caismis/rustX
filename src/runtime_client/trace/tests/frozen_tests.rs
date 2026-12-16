@@ -1,4 +1,3 @@
-// Captured native C/J cuts retain distinct positive canonical and execution evidence.
 use super::*;
 use crate::durable::{CanonicalStore, ObservationStore};
 

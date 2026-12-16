@@ -1,6 +1,3 @@
-//! Transient preparation certificates belong to a selected-input lineage, never
-//! to a public message ID or a durable observation domain. They retain only the
-//! latest input and share immutable owners with it. Edits and old cuts are misses.
 use std::sync::Arc;
 
 use crate::model::SelectedModelInput;
@@ -121,8 +118,6 @@ pub(crate) fn take_work() -> Work {
 #[cfg(test)]
 pub(crate) mod tests;
 
-/// Locks the selected input's preparation cell and exposes the engine-side
-/// [`RequestCache`] stored inside it.
 pub(crate) fn lock(messages: &crate::model::SelectedModelInput) -> Guard<'_> {
     Guard {
         guard: messages
@@ -132,7 +127,6 @@ pub(crate) fn lock(messages: &crate::model::SelectedModelInput) -> Guard<'_> {
     }
 }
 
-/// Deref'd view of the [`RequestCache`] living in the preparation cell.
 pub(crate) struct Guard<'a> {
     guard: std::sync::MutexGuard<'a, rustx_types::model::selected_input::InputPreparation>,
 }

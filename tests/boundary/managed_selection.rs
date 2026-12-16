@@ -1,5 +1,3 @@
-//! CFG-03 × `FastMCP` 4: real prepared sources enter the single frozen Agent
-//! registry. Source failure and exposure filtering remain independent.
 #![cfg(unix)]
 
 use std::sync::{Arc, Mutex};
@@ -25,9 +23,6 @@ use rustx::runtime::types::CancellationReason;
 use rustx::tools::python::python_server_id;
 use support::fake::{FakeStep, ScriptedCall, fake_model, tool_call_events};
 
-/// Hold the real build owner after uv has physically settled, before the
-/// store can publish the immutable source. The network/package manager is
-/// setup, not a clock that decides whether publication was correctly ordered.
 struct PreparationRunner {
     runner: RunnerBackedProcessRunner,
     staged: Mutex<Option<oneshot::Sender<std::path::PathBuf>>>,
@@ -49,8 +44,6 @@ impl SupervisedProcessRunner for PreparationRunner {
                     .iter_mut()
                     .find(|(key, _)| key == "UV_CACHE_DIR")
             {
-                // The same optional acceptance cache used by the isolated
-                // process harness. uv still resolves and builds real packages.
                 *directory = cache.into_string().expect("UTF-8 test wheel cache path");
                 spec.command_environment
                     .push(("UV_OFFLINE".into(), "1".into()));
@@ -84,7 +77,6 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
         SourceExposure, SourcePolicyDocument, SourceToolSelection,
     };
 
-    // CI's boundary jobs provide uv; absence must not make this acceptance green.
     let exact = SourceToolSelection::exact(vec!["ping".into()]).unwrap();
     for (source_selection, admitted) in [
         (SourcePolicyDocument::DIRECT_ALL, true),
@@ -159,8 +151,6 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
         coordinator.install_python_store(store);
         let preparing = coordinator.clone();
         let mut owner = tokio::spawn(async move { preparing.prepare_candidate().await });
-        // This acknowledgement, not an elapsed-time budget over uv resolution,
-        // establishes that the owner reached the pre-publication boundary.
         let staging = tokio::select! {
             staged = staged_rx => staged.expect("source preparation reaches publication"),
             outcome = &mut owner => panic!("candidate completed before publication gate: {outcome:?}"),
@@ -179,8 +169,6 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
                 .iter()
                 .any(|tool| tool.name == "ping")
         );
-        // Later workspace edits must not change the source whose availability
-        // and executor are about to be published together.
         let source_path = root.join(".agents/tools/healthy/server.py");
         let original_source = std::fs::read(&source_path).unwrap();
         std::fs::write(
@@ -404,8 +392,6 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
             ));
         }
         std::fs::write(&source_path, original_source).unwrap();
-        // A failed source cannot fabricate an exact-selected identity or
-        // publish a fallback over the last successfully admitted registry.
         inputs.agent_activation = AgentActivation {
             profile: {
                 let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();

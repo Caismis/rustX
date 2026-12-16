@@ -6,8 +6,6 @@ use super::*;
 use crate::local_runtime::session_deletion::DeletionTargetSnapshot;
 use crate::runtime::identity::{AgentId, SubagentId};
 
-/// Current native Agent admission fixture. Workflow children have no durable
-/// continuation authority and keep their finite Workflow owner unchanged.
 pub(crate) fn admit_agent(
     mut envelope: crate::events::types::RuntimeEventEnvelope,
 ) -> (
@@ -63,9 +61,6 @@ pub(crate) fn admit_agent(
     panic!("fixture requires native Agent ownership")
 }
 
-/// Admits one durable native Agent child bound to the shared Session
-/// workspace `<root>/external-project`. A `settled` child also publishes its
-/// physically proven terminal, so it holds no deletion barrier.
 pub(crate) fn child(
     root: &std::path::Path,
     parent: &SqliteConversationStore,
@@ -235,7 +230,6 @@ fn deletion_nested_durable_children_restart_without_owning_the_shared_workspace(
     )
     .unwrap();
     let grandchild = child(directory.path(), &child_store, 1, false);
-    // Unreferenced child storage is not an ownership edge.
     let unrelated = ConversationId::new("conv_924dfff8-a386-7858-88ff-2bfe3c6f79cd");
     let path = crate::runtime::subagent::session_store_path(directory.path(), &session);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -491,7 +485,6 @@ fn deletion_duplicate_and_cyclic_child_identity_fail_closed() {
         .append_agent_admission(event.clone(), &authority)
         .unwrap();
     assert!(DeletionTargetSnapshot::inspect(root.path(), &session).is_err());
-    // Simulate a tampered durable child reference without following or creating it.
     let path = crate::runtime::subagent::session_store_path(root.path(), &session);
     drop(child_store);
     let connection = rusqlite::Connection::open(&path).unwrap();
@@ -573,7 +566,6 @@ fn deletion_wal_management_reads_preserve_application_state() {
     activity(&writer, 480);
     let head = writer.load_head().unwrap();
     let journal = writer.read_events(None, 100).unwrap();
-    // Include committed, uncheckpointed WAL frames while the writer stays open.
     assert!(
         database
             .with_file_name("store.sqlite-wal")
@@ -1080,8 +1072,6 @@ fn deletion_alias_startup_authors_one_canonical_session_allocation() {
     assert!(ProductController::acquire(&real).is_ok());
 }
 
-// Inspection alone permits live allocations. Destructive tests explicitly
-// acquire the separate exclusion and retain both authorities through the check.
 fn destructive_target(
     root: &std::path::Path,
     session: &SessionId,

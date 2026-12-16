@@ -22,8 +22,6 @@ fn reserve(bytes: usize) -> bool {
 #[global_allocator]
 static ALLOCATOR: BoundedAllocator = BoundedAllocator;
 
-// This is the standard System allocator contract with one atomic requested-
-// bytes reservation. No allocator path allocates or unwinds itself.
 #[allow(unsafe_code)]
 unsafe impl GlobalAlloc for BoundedAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {

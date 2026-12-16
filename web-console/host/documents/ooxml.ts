@@ -21,8 +21,6 @@ function xml(bytes: Buffer | undefined, open: (tag: SaxesTagNS) => void, text = 
   const source = new TextDecoder(encoding, { fatal: true }).decode(bytes);
   parser.write(source).close();
 }
-/** Hyperlinks are inert text destinations, not resources to fetch during preview.
- * Conversion has no network access; the PDF viewer renders no link actions. */
 function externalHyperlink(tag: SaxesTagNS): boolean {
   if (attribute(tag, 'TargetMode') !== 'External'
     || !['http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink',

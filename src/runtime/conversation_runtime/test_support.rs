@@ -1,6 +1,3 @@
-//! Shared fixtures of the `ConversationRuntime` domain tests: headless runtime
-//! construction over scripted models, durable seeds, and observation waits.
-
 use crate::durable::CanonicalStore;
 use crate::durable::JournalStore;
 use crate::durable::ProjectionStore;
@@ -19,9 +16,6 @@ pub(super) fn fixture_activation(
     activation
 }
 
-/// A Builtin-only frozen named-agent specification for registry-level
-/// tests: resolution is the resolver's concern, so a registry test
-/// supplies its already-frozen result.
 pub(super) fn test_resolved_subagent(
     agent: &str,
 ) -> crate::runtime::subagent::ResolvedSubagentSpec {
@@ -98,8 +92,6 @@ pub(super) use crate::tools::types::{
 };
 pub(super) use futures_util::future::BoxFuture;
 
-/// Adopts one accepted inbound item with the durable answer obligation the
-/// adoption transaction requires.
 pub(super) fn adopt_accepted(
     store: &dyn ConversationStore,
     accepted: &crate::durable::AcceptedInbound,
@@ -135,9 +127,6 @@ pub(super) fn request_snapshots(history: &RequestHistory) -> Vec<crate::model::R
     snapshots
 }
 
-/// A headless runtime fixture: the conversation runtime with zero
-/// Runtime Client attachments, over a scripted model adapter and an
-/// optional runtime-owned observation bridge the test folds itself.
 pub(super) struct HeadlessFixture {
     pub(super) _dir: tempfile::TempDir,
     pub(super) runtime: ConversationRuntime,
@@ -145,9 +134,6 @@ pub(super) struct HeadlessFixture {
     pub(super) pending: Option<Arc<PendingObservations>>,
 }
 
-/// The outer liveness guard of a deterministic ordering proof: the
-/// synchronization below is exact, so this only turns a defect that
-/// breaks the ordering into a failure instead of a hang.
 pub(super) async fn within_liveness_guard<F: std::future::Future>(
     label: &str,
     future: F,
@@ -255,10 +241,6 @@ pub(super) fn text_content(text: &str) -> Vec<UserContentBlock> {
     })]
 }
 
-/// Test-only policy used by the real `ConversationRuntime` interaction
-/// shutdown regression. It is deliberately a concrete one-shot policy:
-/// production runtime construction derives approval from its effective
-/// `ApprovalMode` and has no policy factory in its public configuration.
 pub(super) struct RuntimeAskPolicy;
 
 impl PreToolPolicy for RuntimeAskPolicy {
@@ -296,7 +278,6 @@ pub(super) fn text_turn_script(text: &str) -> Vec<FakeStep> {
     ]
 }
 
-/// A real structured Summary response, using `goal` as the fixture's retained fact.
 pub(super) fn summary_turn_script(goal: &str) -> Vec<FakeStep> {
     let response = serde_json::json!({
         "goal": goal,
@@ -309,7 +290,6 @@ pub(super) fn summary_turn_script(goal: &str) -> Vec<FakeStep> {
     text_turn_script(&response.to_string())
 }
 
-/// Builds the conversation runtime of one headless fixture.
 pub(super) async fn headless_runtime(
     dir: &tempfile::TempDir,
     scripts: Vec<Vec<FakeStep>>,
@@ -340,11 +320,7 @@ pub(super) struct HeadlessRuntimeOptions {
     pub(super) project_context_files: Vec<crate::runtime::ProjectContextFile>,
     pub(super) agent_profile: Option<String>,
     pub(super) workflow_catalog: crate::runtime::WorkflowCatalog,
-    /// Explicit Root Workflow authority for headless scheduled-execution
-    /// tests: the fixture has no `rustx.toml` authoring layer.
     pub(super) root_workflows: std::collections::BTreeSet<crate::runtime::workflow::WorkflowId>,
-    /// Install a subagent registry — scheduled workflow execution requires
-    /// one (`native Workflow registry unavailable` otherwise).
     pub(super) with_subagents: bool,
     pub(super) mcp_servers: std::collections::BTreeMap<
         crate::runtime::identity::McpServerId,
@@ -377,7 +353,6 @@ impl Default for HeadlessRuntimeOptions {
     }
 }
 
-/// Skill context fixtures explicitly admit the native lazy-load dependency.
 pub(super) fn with_native_read(mut registry: ToolRegistry) -> ToolRegistry {
     let read = crate::tools::native::subagent_child_definition(
         "read",
@@ -388,8 +363,6 @@ pub(super) fn with_native_read(mut registry: ToolRegistry) -> ToolRegistry {
     registry
 }
 
-/// The configurable headless fixture variant used by exact context-input
-/// regressions without changing the defaults of the broad runtime suite.
 #[allow(
     clippy::too_many_lines,
     reason = "complete headless runtime fixture composition"
@@ -502,9 +475,6 @@ pub(super) async fn headless_runtime_with_options(
         coordinator.current_snapshot(),
     )
     .with_workflow_catalog(options.workflow_catalog);
-    // Injecting test Workflow authority replaces the capability snapshot
-    // `Arc`, so the same `Arc` is pushed back into the coordinator: the
-    // runtime's ownership check requires them to be pointer-identical.
     let resources = if options.root_workflows.is_empty() {
         Arc::new(resources)
     } else {
@@ -539,9 +509,6 @@ pub(super) async fn headless_runtime_with_options(
         explicit_model: true,
         agent_id: AgentId::new("agent-a"),
         model: scripted_session_model(adapter),
-        // Headless fixtures that are not permission tests use Full Access so
-        // fake Builtin tools are not Plan-elevated into Denied (Issue #544).
-        // Plan/Automatic fixtures must set the mode explicitly.
         approval_mode: options.approval_mode,
         model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
@@ -566,9 +533,6 @@ pub(super) async fn headless_runtime_with_options(
     (runtime, model)
 }
 
-/// Builds the conversation runtime of one headless fixture over a supplied
-/// durable authority. The runtime derives its mailbox from this same
-/// authority binding.
 pub(super) async fn headless_runtime_over_store(
     dir: &tempfile::TempDir,
     conversation_id: &str,
@@ -578,8 +542,6 @@ pub(super) async fn headless_runtime_over_store(
         .await
 }
 
-/// The same durable-authority fixture with explicit model scripts and an
-/// optional coordinator probe, for the M9c supervision regressions.
 pub(super) async fn headless_runtime_over_store_with(
     dir: &tempfile::TempDir,
     conversation_id: &str,
@@ -598,9 +560,6 @@ pub(super) async fn headless_runtime_over_store_with(
     .await
 }
 
-/// The same durable-authority fixture with an explicit model deadline.
-/// Long-lived parked-provider tests use this to keep their deterministic
-/// channel/barrier ordering independent of full-suite wall-clock load.
 pub(super) async fn headless_runtime_over_store_with_policy(
     dir: &tempfile::TempDir,
     conversation_id: &str,
@@ -676,9 +635,6 @@ pub(super) async fn headless_runtime_over_store_with_policy(
     (runtime, model)
 }
 
-/// Builds the same headless runtime fixture with a conversation-owned
-/// subagent registry, so the runtime-level durability sink is exercised
-/// instead of only the registry's isolated publication policy.
 pub(super) async fn headless_runtime_over_store_with_subagents(
     dir: &tempfile::TempDir,
     conversation_id: &str,
@@ -714,11 +670,6 @@ pub(super) async fn headless_runtime_over_store_with_subagents(
     (runtime, model, subagents)
 }
 
-/// A runtime construction config over one store, with a subagent
-/// registry built over the same tool runtime and a deliberately
-/// configurable registry identity (ownership-domain validation tests).
-/// Returns the registry alongside the config so a test can commit
-/// children into it before attempting construction.
 #[allow(clippy::too_many_lines)]
 pub(super) async fn subagent_runtime_config_with_registry(
     dir: &tempfile::TempDir,
@@ -848,9 +799,6 @@ pub(super) fn stage_runtime_test_child(
     )
 }
 
-/// A headless fixture whose runtime has the runtime-owned observation
-/// bridge installed (no Runtime Client exists): the test folds
-/// `ConversationObservation`s from the shared queue.
 pub(super) async fn headless_fixture_with(probe: Option<CoordinatorProbe>) -> HeadlessFixture {
     let dir = tempfile::tempdir().expect("temp dir");
     let (runtime, model) = headless_runtime(&dir, vec![one_turn_script()], None, probe).await;
@@ -858,8 +806,6 @@ pub(super) async fn headless_fixture_with(probe: Option<CoordinatorProbe>) -> He
     runtime
         .install_fixture_observation_bridge(&pending)
         .expect("first bridge install");
-    // The bridge installed over the inert runtime; activation is the
-    // cut, exactly as in the interactive composition.
     runtime.activate();
     HeadlessFixture {
         _dir: dir,
@@ -873,7 +819,6 @@ pub(super) async fn headless_fixture() -> HeadlessFixture {
     headless_fixture_with(None).await
 }
 
-/// A runtime-source inbound message with runtime-assigned metadata.
 pub(super) fn runtime_inbound_message(id: &str) -> crate::message::types::UserMessageBlock {
     crate::message::types::UserMessageBlock {
         id: crate::runtime::identity::MessageId::new(id),
@@ -975,8 +920,6 @@ pub(super) fn recovered_manual_receipt(
     original
 }
 
-/// Waits until an observation satisfying the predicate reaches the
-/// queue; returns every observation drained up to and including it.
 pub(super) async fn await_observation(
     pending: &PendingObservations,
     mut predicate: impl FnMut(&ConversationObservation) -> bool,
@@ -1019,8 +962,6 @@ pub(super) fn project_file(
     }
 }
 
-/// Whether an internal runtime event is one of the terminal settlement
-/// events of an attempt.
 pub(super) fn is_terminal_event(event: &crate::events::types::RuntimeEvent) -> bool {
     matches!(
         event,
@@ -1108,8 +1049,6 @@ impl crate::tools::executor::ToolExecutor for GatedBackgroundExecutor {
     }
 }
 
-/// Commits one conversation-owned background execution through the
-/// authoritative registry of the runtime's tool runtime.
 pub(super) fn commit_background(
     runtime: &ConversationRuntime,
     executor: &Arc<dyn crate::tools::executor::ToolExecutor>,
@@ -1148,8 +1087,6 @@ pub(super) fn commit_background(
     execution_id
 }
 
-// Shared native child invariant for ordinary Subagents and Workflow Agents.
-// Parent admission is held solely to keep the fixture occurrence pending.
 pub(super) fn assert_pending_mutation_preserves_child(
     runtime: &ConversationRuntime,
     subagents: &crate::runtime::subagent::SubagentRegistry,
@@ -1197,10 +1134,6 @@ pub(super) fn assert_pending_mutation_preserves_child(
     assert_eq!(subagents.snapshot(child_id).unwrap(), before);
 }
 
-/// A foreground tool that starts, parks until cancellation is observable,
-/// and then reads the cancellation **cause from its execution context's
-/// authority** — exactly what a real cancellable executor does when it
-/// normalizes its own terminal status.
 pub(super) struct CauseProbeTool {
     pub(super) started: tokio::sync::watch::Sender<bool>,
     pub(super) observed: Arc<std::sync::Mutex<Option<CancellationReason>>>,
@@ -1269,8 +1202,6 @@ impl crate::tools::executor::ToolExecutor for CauseProbeTool {
     }
 }
 
-/// Builds the one-tool-call model script the parked foreground-probe
-/// regressions (cancellation cause, deadline, settlement) drive.
 pub(super) fn cause_probe_registry_and_script(
     tool: Arc<dyn ToolExecutor>,
 ) -> (crate::tools::executor::ToolRegistry, Vec<FakeStep>) {
@@ -1379,10 +1310,6 @@ impl ToolExecutor for SettleGateProbeTool {
                 started.send_replace(true);
                 context.cancellation.cancelled().await;
                 cancel_observed.send_replace(true);
-                // The settlement gate models late physical settlement
-                // evidence: the outcome is already decided, but the
-                // settlement plane's drive of the operation does not
-                // resolve until the executor's settlement is real.
                 let mut released = settle_gate.subscribe();
                 released
                     .wait_for(|is_released| *is_released)
@@ -1458,9 +1385,6 @@ impl ToolExecutor for DetachedConfirmGateTool {
         context: ToolExecutionContext<'a>,
     ) -> crate::tools::executor::ToolExecutionHandle<'a> {
         self.started.send_replace(true);
-        // The physical completion plane can never resolve: this
-        // execution settles through its settlement authority or not at
-        // all.
         let completion: BoxFuture<'a, crate::tools::types::ToolExecutionResult> =
             Box::pin(std::future::pending());
         let cancel_observed = self.cancel_observed.clone();
@@ -1469,9 +1393,6 @@ impl ToolExecutor for DetachedConfirmGateTool {
             Box::pin(async move {
                 context.cancellation.cancelled().await;
                 cancel_observed.send_replace(true);
-                // The executor's settlement evidence arrives only when
-                // its physical cancellation path has genuinely run to
-                // its end.
                 let mut released = settle_gate.subscribe();
                 released
                     .wait_for(|is_released| *is_released)
@@ -1504,15 +1425,6 @@ impl ToolExecutor for DetachedConfirmGateTool {
     }
 }
 
-/// A foreground executor modelling the one VALID `Unconfirmed` case
-/// (Issue #204 drain cut): a remote external effect with fully
-/// reclaimed local ownership. `start` returns a completion plane that
-/// parks forever; its settlement plane reports `Unconfirmed` promptly
-/// once it observes the cancellation request. The fixture spawns no
-/// task, thread, or process: when the settlement plane returns, every
-/// rustX-owned local execution ownership of the call has already
-/// settled, and only the remote external effect beyond rustX's
-/// ownership domain remains uncertain — so runtime drain may complete.
 pub(super) struct DetachedUnconfirmedTool {
     pub(super) started: tokio::sync::watch::Sender<bool>,
     pub(super) cancel_observed: tokio::sync::watch::Sender<bool>,
@@ -1554,8 +1466,6 @@ impl ToolExecutor for DetachedUnconfirmedTool {
             Box::pin(async move {
                 context.cancellation.cancelled().await;
                 cancel_observed.send_replace(true);
-                // Local rustX execution ownership fully settled; only
-                // the remote effect's terminality is unprovable.
                 crate::tools::executor::ToolSettlement::Unconfirmed {
                     detail: "the dispatched operation crossed the external-effect frontier; \
                              remote terminality cannot be proven"
@@ -1570,9 +1480,6 @@ impl ToolExecutor for DetachedUnconfirmedTool {
     }
 }
 
-/// The execution-fact sequence of one call within one event list, in
-/// journal order — the drain-cut counterpart of the scripted suite's
-/// fact-sequence audit.
 pub(super) fn drain_call_facts(events: &[RuntimeEvent], call_id: &ToolCallId) -> Vec<&'static str> {
     events
         .iter()
@@ -1671,15 +1578,10 @@ impl ToolExecutor for GuardViolationTool {
         let cancellation = context.cancellation.clone();
         crate::tools::executor::ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
-                // The operation future owns this guard: dropping the
-                // operation drops the guard.
                 let _drop_guard = drop_guard;
                 started.send_replace(true);
                 context.cancellation.cancelled().await;
                 cancel_observed.send_replace(true);
-                // The contract violation under test: the cancellation
-                // request was observed, yet the operation — and with it
-                // the settlement plane — never settles.
                 std::future::pending::<()>().await;
                 unreachable!("the contract-violating execution never settles")
             }),
@@ -1752,8 +1654,6 @@ async fn missing_native_event_receipt_reports_observation_failure() {
             event.observation.is_some(),
             "the real durable writer supplies evidence"
         );
-        // Lose the complete native evidence after commit, as when a family
-        // witness cannot be constructed. The observer reports the missing receipt.
         crate::agent::observer::AgentExecutionObserver::observe_event(
             &observer,
             &attempt,
@@ -1773,8 +1673,6 @@ async fn missing_native_event_receipt_reports_observation_failure() {
     assert_eq!(store.read_events(None, 8).unwrap().events.len(), 2);
 }
 
-/// The probe-armed variant of [`runtime_with_model_at`] (Issue #12, M9b
-/// deterministic race tests).
 pub(super) async fn runtime_with_model_probe_at(
     dir: &tempfile::TempDir,
     conversation_id: &str,
@@ -1853,7 +1751,6 @@ pub(super) async fn runtime_with_model_probe_at(
     .map(|runtime| (runtime, model))
 }
 
-/// The conversation-runtime-only variant of [`runtime_with_model_at`].
 pub(super) async fn runtime_at(
     dir: &tempfile::TempDir,
     conversation_id: &str,
@@ -1922,19 +1819,6 @@ pub(super) fn seed_user(id: &str, text: &str) -> MessageBlock {
     })
 }
 
-// -----------------------------------------------------------------
-// Issue #12 (M9a) — the runtime half of durable startup recovery
-//
-// The durable-evidence and classification regressions live in
-// `tests/issue12_recovery.rs`; these are the ones that need a real
-// admission and a driven model turn. The crash boundary is the same
-// everywhere: an exact committed durable prefix written through a store
-// handle that is then dropped, followed by a fresh runtime over the same
-// database.
-// -----------------------------------------------------------------
-
-/// Seeds an exact durable crash prefix at the path `runtime_at` uses, and
-/// returns the durable database path so a test can reopen it afterwards.
 pub(super) fn seed_crash_prefix(
     dir: &tempfile::TempDir,
     conversation_id: &str,

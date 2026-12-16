@@ -39,8 +39,6 @@ export const functions: Readonly<Record<string, readonly string[]>> = {
 const formatters = new Map([
   FormatNumberImplementation, FormatCurrencyImplementation, FormatDateImplementation, PluralizeImplementation,
 ].map(formatter => [formatter.name, formatter]));
-// These four SDK functions consume resolved scalar arguments. Only our resolver
-// can read surface data or select a function to invoke.
 const formatContext = new DataContext(new DataModel(), '/');
 const expressions = new ExpressionParser();
 const parsedTemplates = new Map<string, ExpressValue[]>();

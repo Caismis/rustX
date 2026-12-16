@@ -37,7 +37,6 @@ pub const fn user_source_label(source: &UserSource) -> &'static str {
     }
 }
 
-/// Projects an artifact reference without its storage location.
 fn image_artifact(image: &ImageReference) -> TraceArtifact {
     TraceArtifact {
         artifact_id: image.artifact_id.clone(),
@@ -51,9 +50,6 @@ fn file_artifact(file: &FileReference) -> TraceArtifact {
     TraceArtifact {
         artifact_id: file.artifact_id.clone(),
         image: false,
-        // Display metadata recorded by the producing Tool. It is a label, and
-        // it never decides whether the artifact is an image: canonical block
-        // type does that, so a file named `.png` stays a file.
         name: file.name.clone(),
         mime_type: file.mime_type.clone(),
     }
@@ -301,8 +297,6 @@ pub fn tool_result_blocks(result: &ToolExecutionResult) -> (Vec<TraceContentBloc
             ToolResultContent::Text(text) => Some(TraceContentBlock::Text {
                 text: TraceText::detail(&text.text),
             }),
-            // Tool-owned structured output stays structured, so the browser
-            // can offer a JSON reader instead of an escaped string.
             ToolResultContent::Json { value } => Some(TraceContentBlock::Json {
                 value: TraceJson::bounded(value),
             }),

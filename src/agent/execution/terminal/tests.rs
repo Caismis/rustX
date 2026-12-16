@@ -12,10 +12,6 @@ use crate::scripted_suites::common::{capability_lease, tool_runtime_with_store};
 use crate::tools::executor::ToolRegistry;
 use std::sync::Arc;
 
-/// A terminal Event Journal append is a required durable publication.
-/// If it fails, the execution settlement candidate remains available to
-/// the caller, but neither the local event projection nor an observer may
-/// fabricate the uncommitted terminal fact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn terminal_event_append_failure_never_fabricates_terminal_fact() {
     let adapter = Arc::new(ScriptedAdapter::new(vec![vec![
@@ -35,8 +31,6 @@ async fn terminal_event_append_failure_never_fabricates_terminal_fact() {
         ))
         .expect("in-memory store"),
     );
-    // The final answer is one atomic transaction on this branch. Reject that
-    // transaction and its subsequent honest failure terminal independently.
     store.arm_fail_next_terminal_event();
     store.arm_fail_next_terminal_event();
     let tool_runtime = tool_runtime_with_store(

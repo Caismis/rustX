@@ -1,5 +1,3 @@
-//! Auxiliary audit tables, indexes, and their creation.
-
 use super::{Connection, ConversationStoreError};
 
 pub const AUXILIARY_SCHEMA: &str = r"

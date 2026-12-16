@@ -5,8 +5,6 @@ use std::sync::Arc;
 #[cfg(test)]
 pub(crate) mod probe;
 
-/// Native capability composition awaiting its Conversation bindings at admission.
-/// This value only installs contributors; all step work uses `ContextAssembly`.
 pub(crate) struct NativeContextComposition {
     status: Option<AgentStatusEngine>,
 }
@@ -281,12 +279,8 @@ pub struct NativeAgentExtensions {
     #[cfg(test)]
     #[serde(skip)]
     pub(crate) test_contributors: Vec<probe::ProbeConfig>,
-    /// The frozen Agent Status extension configuration, when this
-    /// composition includes the extension.
     #[serde(default)]
     agent_status: Option<AgentStatusConfig>,
-    /// The frozen Todo extension configuration, when this composition
-    /// includes the extension (Issue #259).
     #[serde(default)]
     todo: Option<TodoExtensionConfig>,
     #[serde(default)]
@@ -296,7 +290,6 @@ pub struct NativeAgentExtensions {
 }
 
 impl NativeAgentExtensions {
-    /// Installs the context capabilities selected by this admitted composition.
     pub(crate) fn register_domain_context(
         &self,
         assembly: &mut crate::context::ContextAssembly,
@@ -420,25 +413,6 @@ impl NativeAgentExtensions {
             && self.scheduler.is_none()
     }
 
-    /// Reads this composition back out of the runtime extension owners a
-    /// materialization produced.
-    ///
-    /// The Agent Status engine a composition materializes carries the exact
-    /// frozen contributor configuration it was built from, and whether that
-    /// engine exists at all *is* the composed/absent fact; the conversation's
-    /// `ConversationTodoList` exists for exactly as long as the Todo
-    /// extension is composed, and its presence *is* that fact. Reading the
-    /// owners back therefore yields the composition they were built from —
-    /// **if** they were all built from the same one.
-    ///
-    /// That "if" is the whole point of this function since Issue #259. It is
-    /// no longer how anything *reads* the composition — the conversation tool
-    /// runtime stores the one frozen value, and
-    /// [`ConversationRuntime::native_extensions`](crate::runtime::ConversationRuntime::native_extensions)
-    /// returns it directly. It is how the `ConversationRuntime`
-    /// ownership-transfer boundary **proves** that every materialized facet
-    /// followed from that single stored decision, so a projection can never
-    /// describe a composition the runtime is not actually running.
     #[must_use]
     pub(crate) fn from_materialized(
         status_engine: Option<&AgentStatusEngine>,
@@ -495,7 +469,6 @@ impl NativeAgentExtensions {
         let NativeAgentExtensions {
             #[cfg(test)]
                 test_contributors: _,
-            // Agent Status contributes context, never a Tool.
             agent_status: _,
             todo,
             goal,
@@ -514,14 +487,6 @@ impl NativeAgentExtensions {
         names
     }
 
-    /// The [`ExtensionToolPlane`] shape a correctly materialized runtime of
-    /// this composition must have (Issue #259).
-    ///
-    /// The `ConversationRuntime` ownership-transfer boundary compares the
-    /// coordinator's actual plane against this value, which is how a
-    /// coordinator composed from a *different* conversation's materialization
-    /// is refused instead of quietly serving a Tool surface the attached
-    /// conversation owns no state for.
     #[must_use]
     pub(crate) fn expected_tool_plane(&self) -> ExtensionToolPlaneShape {
         ExtensionToolPlaneShape {
@@ -719,14 +684,11 @@ impl ExtensionToolPlane {
         }
     }
 
-    /// The composition-identifying shape of this plane, for the
-    /// `ConversationRuntime` construction invariant.
     #[must_use]
     pub(crate) const fn shape(&self) -> ExtensionToolPlaneShape {
         self.shape
     }
 
-    /// The registrations this plane contributes to the model Tool set.
     #[must_use]
     pub(crate) fn registrations(&self) -> &[crate::tools::executor::ToolRegistration] {
         &self.registrations
@@ -799,10 +761,8 @@ impl ExtensionToolPlane {
 /// plane while its active registry is empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExtensionToolPlaneShape {
-    /// Whether the surface carries the `todo_write` Tool.
     pub(crate) todo: bool,
     pub(crate) goal: bool,
-    /// Partial or altered Goal commands are neither an absent nor a complete surface.
     pub(crate) invalid_goal: bool,
 }
 
@@ -837,27 +797,6 @@ impl ExtensionToolPlaneShape {
         self
     }
 
-    /// The extension Tool authority one **currently published** capability
-    /// generation actually carries (Issue #259).
-    ///
-    /// This reads the active model-facing registry — the executable authority
-    /// an attempt really runs against — rather than the plane a coordinator
-    /// was configured with. "Configured to publish Todo" and "Todo has been
-    /// published into the currently executable generation" are different
-    /// facts, and only the second one lets the model call `todo`.
-    ///
-    /// Identity is the **exact canonical [`ToolDefinition`]** the extension
-    /// owns, never the model-facing name: a same-named MCP Tool, or a `todo_write`
-    /// whose schema, origin, or execution policies differ, is not the Todo
-    /// extension's authority and must not satisfy the invariant.
-    ///
-    /// The match is exhaustive over the Tool-providing half of the closed
-    /// composition, built from the very registrations
-    /// [`ExtensionToolPlane::of_materialized_owners`] publishes — so there is
-    /// no second, hand-maintained list of extension Tool identities anywhere,
-    /// and `ConversationRuntime` never learns a Tool id of its own.
-    ///
-    /// [`ToolDefinition`]: crate::tools::types::ToolDefinition
     #[must_use]
     pub(crate) fn of_published_registry(registry: &crate::tools::executor::ToolRegistry) -> Self {
         let published = registry.definitions();
@@ -949,8 +888,6 @@ mod tests {
                 serde_json::from_value(serde_json::json!({"time": {"timezone": "Asia/Shanghai"}}))
                     .unwrap(),
             ),
-            // Issue #259: Todo is framed too, so a role that composes it is a
-            // different definition from one that does not.
             NativeAgentExtensions::with_agent_status(
                 serde_json::from_value(serde_json::json!({})).unwrap(),
             ),
@@ -967,10 +904,6 @@ mod tests {
         );
     }
 
-    /// The Runtime Client effective-extension projection reads the frozen
-    /// composition back off the owners it materialized. That round trip is
-    /// the whole reason there is only one source of truth, so it is proven
-    /// for every semantic composition rather than assumed.
     #[test]
     fn ext256_materialized_owners_recover_the_exact_frozen_composition() {
         for composition in [
@@ -992,9 +925,6 @@ mod tests {
             NativeAgentExtensions::with_todo(),
         ] {
             let engine = composition.agent_status_engine(Arc::new(crate::context::SystemClock));
-            // The Todo owner a composition materializes is the conversation's
-            // own list; its presence is the composed/absent fact, exactly as
-            // the status engine's is.
             let todos = composition.todo().map(|_| {
                 crate::tools::todo::ConversationTodoList::new(
                     crate::runtime::identity::ConversationId::new(
@@ -1010,8 +940,6 @@ mod tests {
         }
     }
 
-    /// The frozen composition is what crosses the subagent process
-    /// boundary, so it must survive its real serialization contract exactly.
     #[test]
     fn ext256_the_frozen_composition_survives_its_wire_contract() {
         for composition in [
@@ -1032,7 +960,6 @@ mod tests {
         name.parse().expect("a real IANA timezone")
     }
 
-    /// One Agent Status composition, spelled as the three facts that matter.
     fn status(
         time: bool,
         timezone: Option<chrono_tz::Tz>,
@@ -1119,8 +1046,6 @@ mod tests {
             "an omitted zone is the same inactive configuration"
         );
 
-        // The source-definition question is a different question, and its
-        // answer deliberately did not change.
         let authored = [
             disabled_utc.authored_digest_framing(),
             disabled_shanghai.authored_digest_framing(),
@@ -1136,9 +1061,6 @@ mod tests {
         );
     }
 
-    /// An **enabled** Time contributor's effective zone is behavior and still
-    /// identifies the profile, and the already-correct normalization of an
-    /// omitted zone survives the disabled-case correction.
     #[test]
     fn sub258_an_enabled_time_contributor_still_frames_its_effective_timezone() {
         assert_ne!(

@@ -1,4 +1,3 @@
-//! Multi-edge graphs use native nodes; no authored container owns parallelism.
 use super::*;
 fn empty_return() -> WorkflowNodeDefinition {
     WorkflowNodeDefinition::Return {
@@ -205,7 +204,6 @@ async fn joins_wait_for_selected_paths_run_once_and_skip_inactive_returns() {
     let context = workflow_test_context(&plane);
     let (_, cancellation) = workflow_cancellation();
     let mut policy = WorkflowPolicy::default();
-    // Five authored nodes, but only four will ever be admitted on this path.
     policy.run.steps = 4;
     let program = WorkflowProgram::compile_with_policy(
         WorkflowId::parse("test_workflow").unwrap(),

@@ -45,7 +45,6 @@ impl DeletionTargetSnapshot {
             .map_err(invalid)?;
         let nodes = selected.nodes;
         let conversations = selected.conversations;
-        // The same freeze protects this durable read and the revision.
         for owned in &conversations {
             let store = SqliteConversationStore::open_existing(
                 owned.conversation_id.clone(),
@@ -88,11 +87,6 @@ fn invalid(error: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::other(error.to_string())
 }
 
-/// Validates the closed native ownership vocabulary and the remaining native
-/// deletion barriers. This is neither a text search nor a second subagent
-/// lifecycle persistence system: an activation terminal without native
-/// physical proof, or an activation admission whose rollback was not proven,
-/// keeps the Session undeletable. Removing a projection is never proof.
 fn check_native_ownership(
     store: &SqliteConversationStore,
     check: impl Fn() -> std::io::Result<()>,
@@ -138,9 +132,6 @@ fn check_native_ownership(
     barriers.finish()
 }
 
-/// The native ownership facts one parent journal folds into: durable Agent
-/// identity and execution binding, committed activations, and the physical
-/// settlement and admission barriers that keep a Session undeletable.
 #[derive(Default)]
 struct OwnershipBarriers {
     agents: BTreeMap<AgentId, (ConversationId, std::path::PathBuf)>,
@@ -194,8 +185,6 @@ impl OwnershipBarriers {
                         }
                     }
                     (false, SubagentOwnershipKind::Normal) => {
-                        // A resumed activation keeps its Agent's identity and
-                        // frozen execution binding exactly.
                         if self.agents.get(&child_agent_id)
                             != Some(&(child_conversation_id, workspace))
                         {
@@ -252,8 +241,6 @@ impl OwnershipBarriers {
     }
 }
 
-// Explicit length-delimited semantic vocabulary. No event envelopes or catalog
-// serialization enter this digest. Collection tags/counts make it unambiguous.
 fn ownership_revision(
     root: &ProductRoot,
     session: &SessionId,

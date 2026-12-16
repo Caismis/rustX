@@ -1,5 +1,3 @@
-//! The immutable active capability snapshot.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,10 +35,6 @@ pub struct CapabilitySnapshot {
     resolved_profile: Option<Arc<crate::runtime::agent_profile::ResolvedAgentProfile>>,
     selected_skill_entries: Arc<[crate::skills::SkillCatalogEntry]>,
     effective_environment: ToolEnvironment,
-    /// The physical MCP lease authority paired with this exact immutable
-    /// capability generation. It is deliberately part of the snapshot
-    /// rather than read from mutable coordinator-current state at attempt
-    /// admission.
     mcp_lease_authority: Arc<McpRuntimeLeaseAuthority>,
     /// The MCP server bindings of this exact generation (Issue #145): the
     /// configured set plus the synthesized managed-Python-package bindings
@@ -94,8 +88,6 @@ impl core::fmt::Debug for CapabilitySnapshot {
 }
 
 impl CapabilitySnapshot {
-    /// Replace inert discovery metadata without changing executable capability
-    /// identity or its physical resource owners.
     pub(crate) fn with_skills(mut self, skills: Arc<SkillSnapshot>) -> Self {
         if self.skills == skills {
             return self;
@@ -128,7 +120,6 @@ impl CapabilitySnapshot {
         self.resolved_profile.as_deref()
     }
 
-    /// Builds the immutable snapshot from the prepared candidate pieces.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -157,7 +148,6 @@ impl CapabilitySnapshot {
         }
     }
 
-    /// This generation with another effective Tool environment.
     #[cfg(test)]
     pub(crate) fn with_effective_environment(&self, environment: ToolEnvironment) -> Self {
         Self {
@@ -209,8 +199,6 @@ impl CapabilitySnapshot {
         self.resolved_profile().map(|profile| &profile.routes)
     }
 
-    /// Prepared script calls share the exact registrations used for direct
-    /// calls and fixed Workflow leaves. Pending namespaces have no entries yet.
     pub(crate) fn script_registrations(
         &self,
     ) -> impl Iterator<Item = crate::tools::executor::ToolRegistration> + '_ {
@@ -285,8 +273,6 @@ impl CapabilitySnapshot {
         &self.effective_environment
     }
 
-    /// Acquires the physical MCP leases paired with this immutable
-    /// capability generation.
     pub(crate) fn hook_mcp_binding(
         &self,
         id: &crate::runtime::identity::McpServerId,
@@ -372,10 +358,6 @@ impl CapabilitySnapshot {
     pub fn to_capabilities_manifest(&self) -> CapabilitiesManifest {
         CapabilitiesManifest {
             revision: self.revision,
-            // Manifest provenance is the complete immutable capability set.
-            // Model visibility is projected separately through the Skill
-            // snapshot's Skill-level visible catalog; `disable-model-
-            // invocation` must not erase runtime ownership.
             skills: self.skills.bindings().to_vec(),
             tools: self
                 .tool_registry

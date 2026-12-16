@@ -1,4 +1,3 @@
-//! Measure the production SQL's work, independently of machine timing.
 use super::*;
 use crate::sqlite::test_support::{envelope, store};
 use crate::{CanonicalStore, ConversationStore, ObservationStore};
@@ -17,9 +16,6 @@ fn append(connection: &Connection, sequence: &mut u64, instance: &WorkflowNodeIn
         event,
     );
     event.sequence = *sequence;
-    // Complete typed Journal envelopes in the real schema. These cost fixtures
-    // bypass unrelated append projections; ordinary Store/cut behavior is tested
-    // in the parent module with the native append API.
     connection.execute(
         "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,id,context,kind,at) VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(position),0) FROM conversation_entries)+?1,0,'test_journal',0)",
         params![event.sequence,event.event_id.as_str(),event.conversation_id.as_str(),event.timestamp.to_rfc3339(),serde_json::to_string(&event).unwrap()],
@@ -180,8 +176,6 @@ fn completed_visit_queries_have_constant_work_and_preserve_exact_cuts() {
     let mut sequence = 0;
     start_run(&connection, &mut sequence, &instance);
     let mut visits = Vec::new();
-    // A legal 42-static-node graph: root Start/Loop/Return and 100 child
-    // iterations of Start + 38 Templates = 3,903 visits / 4,003 steps.
     for root in ["start", "loop", "return"] {
         instance.node = root.into();
         visits.push((
@@ -296,9 +290,6 @@ fn absent_visit_facts_and_run_headers_ignore_unrelated_later_history() {
                 ));
             }
             assert!(costs.iter().all(|cost| *cost < 200), "{costs:?}");
-            // Empty indexes at the searched key can take a different seek
-            // path. The absolute cap applies in both cases. Once the tail is
-            // populated, growing it must execute exactly the same work.
             if later > 0 {
                 let expected = populated_costs.get_or_insert_with(|| costs.clone());
                 assert_eq!(&costs, expected, "{later} later runs");

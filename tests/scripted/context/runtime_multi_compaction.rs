@@ -1,42 +1,3 @@
-//! Issue #27: multi-attempt compaction validation through the final durable
-//! `ConversationRuntime` path — the multi-attempt **runtime integration**
-//! complement to `runtime_integration.rs`.
-//!
-//! Every test here drives at least two committed compactions through the
-//! production `ConversationRuntime` → `AgentExecution` → `ContextRuntime`
-//! composition — never against the context engine or `ConversationState` in
-//! isolation — because the contracts under test are composition facts:
-//! historical request reconstruction across later compactions, Runtime
-//! Client detach/reattach projection ownership, continuation ownership
-//! across attempts, and the frozen session summary model. The internal
-//! pipeline transition they exercise is owned by `compaction_pipeline.rs`;
-//! nothing here re-proves its state machine.
-//!
-//! The Issue #27 evidence asserted byte for byte:
-//!
-//! - the Message Ledger retains every Original, while summaries belong to
-//!   checkpoints and each rebuilt request excludes its retired span;
-//! - every actual primary request is reconstructible from its frozen
-//!   Request Snapshot plus the historical Surface — including requests taken
-//!   *before* later compactions rewrote the active surface;
-//! - the second compaction operates on the already-compacted surface: its
-//!   summary span retires the still-active first summary;
-//! - provider continuation never leaks across an attempt boundary,
-//!   propagates exactly within an attempt, and is invalidated exactly once
-//!   by a committed compaction, with the continuation-owning tool unit
-//!   retired completely;
-//! - client attach/detach is projection ownership only: compactions commit
-//!   while no client is attached, canonical reads answer while detached, and
-//!   a fresh attachment replays the continuous history;
-//! - under `auxiliary.mode = "session"`, a `model_set` linearized while
-//!   an attempt is parked mid-turn cannot change that attempt's summary
-//!   model (the session-mode complement of Issue #42's explicit-mode freeze
-//!   test).
-//!
-//! Every ordering is established by an explicit synchronization point —
-//! watch channels, observation-stream predicates, exact-condition waits —
-//! never by a delay.
-
 use super::super::{common, support};
 
 use std::sync::Arc;
@@ -72,11 +33,8 @@ use support::model::{
 };
 use support::runtime_client_fixture::RuntimeClientFixture;
 
-/// The outer liveness guard: waiting is exact (watch channels and the
-/// observation stream), so this only bounds a pathological stall.
 const LIVENESS: Duration = Duration::from_mins(2);
 
-/// A fixed deterministic status clock.
 #[derive(Debug, Clone, Copy)]
 struct FixedStatusClock;
 
@@ -88,15 +46,11 @@ impl AgentStatusClock for FixedStatusClock {
     }
 }
 
-/// Builds the closed status engine with its deterministic in-crate counting
-/// seam. The seam is shared through fresh-attempt construction, while
-/// quarantine itself remains attempt-local.
 fn counting_status_engine(seam: rustx::context::AgentStatusTestSeam) -> AgentStatusEngine {
     AgentStatusEngine::new(AgentStatusConfig::default(), Arc::new(FixedStatusClock))
         .with_test_seam(seam)
 }
 
-/// Receives from the observation stream until the predicate matches.
 async fn receive_until(
     subscription: &EventSubscription,
     mut predicate: impl FnMut(&RuntimeClientProtocolEvent) -> bool,
@@ -118,7 +72,6 @@ async fn receive_until(
     .expect("the observation stream must not stall")
 }
 
-/// Whether one delivered event is the terminal attempt settlement.
 fn settled(event: &RuntimeClientProtocolEvent) -> bool {
     event
         .event
@@ -127,7 +80,6 @@ fn settled(event: &RuntimeClientProtocolEvent) -> bool {
         .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
 }
 
-/// Fail at the actual semantic outcome before waiting for request transfer.
 fn assert_last_attempt_completed(events: &[RuntimeClientProtocolEvent]) {
     for event in events.iter().rev() {
         for fact in event.event.facts() {
@@ -146,8 +98,6 @@ fn assert_last_attempt_completed(events: &[RuntimeClientProtocolEvent]) {
     panic!("missing attempt settlement");
 }
 
-/// The committed compaction generations carried by `ContextCompacted`
-/// events, in delivery order.
 fn compaction_generations(events: &[RuntimeClientProtocolEvent]) -> Vec<u64> {
     events
         .iter()
@@ -211,7 +161,6 @@ fn text(value: &str) -> Vec<UserContentBlock> {
     })]
 }
 
-/// One scripted model invocation emitting `value` and completing with Stop.
 fn turn_text(value: String) -> Vec<FakeStep> {
     vec![
         FakeStep::Emit(ModelEvent::Started),
@@ -226,7 +175,6 @@ fn turn_text(value: String) -> Vec<FakeStep> {
     ]
 }
 
-/// A successful Summary is one schema-valid JSON object, rendered only after acceptance.
 fn summary_turn(value: &str) -> Vec<FakeStep> {
     turn_text(
         serde_json::json!({
@@ -241,7 +189,6 @@ fn summary_turn(value: &str) -> Vec<FakeStep> {
     )
 }
 
-/// Bounded, nonperiodic prior output makes a later Summary a real reduction.
 fn historical_output(label: &str) -> String {
     use std::fmt::Write as _;
     let mut entries = String::new();
@@ -251,8 +198,6 @@ fn historical_output(label: &str) -> String {
     format!("{label}: {entries}")
 }
 
-/// One scripted invocation that fails immediately with a provider-reported
-/// context-window overflow.
 fn overflow_turn() -> Vec<FakeStep> {
     vec![
         FakeStep::Emit(ModelEvent::Started),
@@ -272,7 +217,6 @@ fn overflow_turn() -> Vec<FakeStep> {
     ]
 }
 
-/// Attaches one client and subscribes it to the full observation stream.
 fn attach(host: &RuntimeClientHost) -> (RuntimeAttachment, EventSubscription) {
     let attachment = host
         .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
@@ -284,7 +228,6 @@ fn attach(host: &RuntimeClientHost) -> (RuntimeAttachment, EventSubscription) {
     (attachment, subscription)
 }
 
-/// Submits one inbound message through the attachment control channel.
 async fn submit(attachment: &RuntimeAttachment, id: u64, value: &str) {
     let response = attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -298,7 +241,6 @@ async fn submit(attachment: &RuntimeAttachment, id: u64, value: &str) {
     );
 }
 
-/// Waits for the durable request-fact read to expose the expected count.
 async fn await_request_history_len(host: &RuntimeClientHost, expected: usize) {
     tokio::time::timeout(LIVENESS, async {
         loop {
@@ -320,8 +262,6 @@ async fn await_request_history_len(host: &RuntimeClientHost, expected: usize) {
     .expect("request history transfer must settle");
 }
 
-/// Waits until the runtime is idle again and returns its current working
-/// Message Ledger projection.
 async fn await_ledger(
     host: &RuntimeClientHost,
     store: &dyn rustx::durable::ConversationStore,
@@ -340,8 +280,6 @@ async fn await_ledger(
     .expect("the runtime must re-own the conversation state after settlement")
 }
 
-/// Reconstructs one retained snapshot by position in an on-demand durable
-/// read result.
 fn reconstruct_at(host: &RuntimeClientHost, index: usize) -> (RequestSnapshot, ModelRequest) {
     let history = host.request_history();
     let snapshot = common::request_snapshots(&history)[index].clone();
@@ -351,7 +289,6 @@ fn reconstruct_at(host: &RuntimeClientHost, index: usize) -> (RequestSnapshot, M
     (snapshot, request)
 }
 
-/// Only provider-visible typed content, excluding immutable source provenance.
 fn request_wire(messages: &rustx::model::SelectedModelInput) -> String {
     serde_json::to_string(
         &messages
@@ -362,12 +299,10 @@ fn request_wire(messages: &rustx::model::SelectedModelInput) -> String {
     .unwrap()
 }
 
-/// Serializes canonical messages for byte-content marker assertions.
 fn wire<T: serde::Serialize>(messages: &T) -> String {
     serde_json::to_string(messages).expect("canonical messages serialize")
 }
 
-/// The number of committed compaction-summary messages in one message list.
 fn projection_count(store: &dyn rustx::durable::ConversationStore) -> usize {
     store
         .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
@@ -375,7 +310,6 @@ fn projection_count(store: &dyn rustx::durable::ConversationStore) -> usize {
         .len()
 }
 
-/// The same assertion over the provider-neutral request representation.
 fn mixed_compaction_summaries(messages: &rustx::model::SelectedModelInput) -> usize {
     messages
         .iter()
@@ -388,7 +322,6 @@ fn mixed_compaction_summaries(messages: &rustx::model::SelectedModelInput) -> us
         .count()
 }
 
-/// Whether one message is an admitted Agent Status runtime-context fact.
 fn is_agent_status(message: &MessageBlock) -> bool {
     matches!(
         message,
@@ -411,8 +344,6 @@ fn is_permission_reminder(message: &MessageBlock) -> bool {
         })])
 }
 
-/// Every tool call in one message list has its result, every result follows
-/// its call, and neither ever appears without the other.
 fn assert_tool_units_complete(messages: &rustx::model::SelectedModelInput, context: &str) {
     let mut calls: Vec<String> = Vec::new();
     let mut results: Vec<String> = Vec::new();
@@ -451,25 +382,8 @@ fn anthropic_state(signature: &str) -> ProviderContinuationState {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Repeated proactive compaction
-// ---------------------------------------------------------------------------
-
-/// **Repeated proactive compaction through the runtime.**
-///
-/// Three attempts over an explicit-summary session model with a small
-/// primary window: attempts 2 and 3 each commit exactly one proactive
-/// compaction before admission. The test asserts the whole Issue #27
-/// canonical-evidence contract: distinct frozen snapshots R1/R2/R3 with
-/// strictly advancing Surface revisions, byte-exact historical
-/// reconstruction of every request — including R1 and R2 *after* the second
-/// compaction rewrote the active surface — ledger retention of everything,
-/// and exclusion of retired spans from every rebuilt request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_runtime() {
-    // Soft input limit: 4096 (window) - 512 (reserve) - 128 (output) = 3456
-    // tokens ≈ 13_824 serialized bytes. One 16_000-byte assistant filler
-    // pushes the next attempt's baseline projection past it.
     const WINDOW: u64 = 4_096;
     const OUTPUT: u32 = 128;
     const FILLER_BYTES: usize = 16_000;
@@ -478,11 +392,11 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     let filler_two = format!("FILLER-TWO-MARKER {}", "y".repeat(FILLER_BYTES));
 
     let adapter: Arc<FakeModel> = Arc::new(FakeModel::new(vec![
-        turn_text(filler_one.clone()),                      // R1
-        summary_turn("SUMMARY-ONE covers filler one"),      // compaction #1
-        turn_text(filler_two.clone()),                      // R2
-        summary_turn("SUMMARY-TWO supersedes summary one"), // compaction #2
-        turn_text("final answer".to_owned()),               // R3
+        turn_text(filler_one.clone()),
+        summary_turn("SUMMARY-ONE covers filler one"),
+        turn_text(filler_two.clone()),
+        summary_turn("SUMMARY-TWO supersedes summary one"),
+        turn_text("final answer".to_owned()),
     ]));
     let primary = FixtureModel::text(
         "fixture/primary-model",
@@ -525,29 +439,24 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     let host = &fixture.host;
     let (attachment, subscription) = attach(host);
 
-    // Attempt 1: the small request never compacts.
     submit(&attachment, 1, "turn one").await;
     let first_events = receive_until(&subscription, settled).await;
     assert_last_attempt_completed(&first_events);
     await_request_history_len(host, 1).await;
     let (_, r1_early) = reconstruct_at(host, 0);
 
-    // Attempt 2 commits compaction #1 proactively, before admission.
     submit(&attachment, 2, "turn two").await;
     let events_two = receive_until(&subscription, settled).await;
     assert_last_attempt_completed(&events_two);
     await_request_history_len(host, 2).await;
-    // R1 and R2 both reconstruct byte-exactly *after* compaction #1.
     let (_, r1_mid) = reconstruct_at(host, 0);
     let (_, r2_mid) = reconstruct_at(host, 1);
 
-    // Attempt 3 commits compaction #2 on the already-compacted surface.
     submit(&attachment, 3, "turn three").await;
     let events_three = receive_until(&subscription, settled).await;
     assert_last_attempt_completed(&events_three);
     await_request_history_len(host, 3).await;
 
-    // Exactly five actual model invocations: three primaries, two summaries.
     let requests = adapter.requests();
     assert_eq!(requests.len(), 5, "three primaries plus two summaries");
     assert_eq!(requests[0].model(), "primary-model");
@@ -556,9 +465,6 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     assert_eq!(requests[3].model(), "summary-model");
     assert_eq!(requests[4].model(), "primary-model");
 
-    // Summary requests are the canonical one-off shape: the resolved summary
-    // invocation, no tools or continuation, with the schema prompt frozen
-    // separately from the deterministic retired-span input.
     for summary_request in [&requests[1], &requests[3]] {
         assert_eq!(
             summary_request.tools,
@@ -583,9 +489,6 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     );
     assert!(summary_two_input.contains("FILLER-TWO-MARKER"));
 
-    // R1 observed the original status. R2's contributor decision is frozen
-    // before compaction retires that status, so it does not regenerate it;
-    // R3 sees no active status and admits a fresh one.
     let r1_wire = request_wire(&requests[0].messages);
     assert!(r1_wire.contains("turn one"));
     assert!(r1_wire.contains("Current time:"));
@@ -619,8 +522,6 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     assert!(r3_wire.contains("turn three"));
     assert!(r3_wire.contains("Current time:"));
 
-    // Three distinct frozen snapshots with strictly advancing Surface
-    // revisions, one per attempt, never a retry.
     let history = host.request_history();
     let snapshots = common::request_snapshots(&history);
     assert_eq!(snapshots.len(), 3);
@@ -644,8 +545,6 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     assert!(snapshots[0].canonical_frontier < snapshots[1].canonical_frontier);
     assert!(snapshots[1].canonical_frontier < snapshots[2].canonical_frontier);
 
-    // Historical reconstruction is byte-exact and stable across the second
-    // compaction: R1 and R2 reconstruct identically before and after it.
     let (_, r1_late) = reconstruct_at(host, 0);
     let (_, r2_late) = reconstruct_at(host, 1);
     let (_, r3_late) = reconstruct_at(host, 2);
@@ -656,11 +555,6 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     assert_eq!(r2_late, requests[2]);
     assert_eq!(r3_late, requests[4]);
 
-    // The Message Ledger retains everything; the active surface exclusions
-    // above came from Surface revisions, never from destructive rewrites.
-    // Commit order per attempt: the fresh inbound commits at turn start, the
-    // proactive compaction's summary belongs to its checkpoint, admitted
-    // context commits at request start, and the assistant commits at completion.
     let ledger = await_ledger(
         host,
         fixture.runtime.tool_runtime().durable_store().as_ref(),
@@ -696,8 +590,6 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     assert!(!ledger_wire.contains("SUMMARY-ONE covers filler one"));
     assert!(ledger_wire.contains("Current time:"));
 
-    // The external projection reports exactly two committed compactions in
-    // generation order, attributed to the attempts that committed them.
     let compacted: Vec<(String, u64)> = events_two
         .iter()
         .chain(&events_three)
@@ -742,8 +634,6 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
         2
     );
 
-    // The closed engine captured and evaluated exactly once per
-    // fresh-inbound step; no overflow or summary path reran it.
     assert_eq!(status_seam.capture_count(AgentStatusModuleId::Time), 3);
     assert_eq!(status_seam.evaluate_count(AgentStatusModuleId::Time), 3);
     assert_eq!(
@@ -755,7 +645,6 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
         3
     );
 
-    // The session model was never contaminated by summary traffic.
     let view = fixture.runtime.model_view();
     assert_eq!(
         view.configured,
@@ -773,22 +662,6 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     );
 }
 
-// ---------------------------------------------------------------------------
-// Repeated overflow compaction: continuation + tool-unit integrity
-// ---------------------------------------------------------------------------
-
-/// **Repeated overflow compaction with continuation and tool turns.**
-///
-/// Two attempts each overflow exactly once and compact-and-retry, with a
-/// multi-turn tool batch in between. The test asserts: continuation never
-/// crosses an attempt boundary, propagates exactly within an attempt into
-/// the overflowed request, and is invalidated exactly once by the committed
-/// compaction; the continuation-owning tool unit retires completely (no
-/// orphan call, no orphan result) and lands complete inside the summary
-/// input; the second compaction combines the first summary with new eligible
-/// source; and the overflow retry reuses its step's admitted context
-/// generation while rebuilding from its own post-compaction Surface
-/// revision.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_complete_tool_units()
  {
@@ -802,12 +675,9 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     let cross_attempt = anthropic_state("cross-attempt");
     let intra_attempt = anthropic_state("intra-attempt");
 
-    // Block 0 carries the continuation annotation; the tool call is block 1
-    // (the exact layout proven by the m4 continuation suite).
     let call_events = tool_call_events(1, &call);
     let adapter = Arc::new(
         FakeModel::new(vec![
-            // Attempt 1 completes holding continuation state; it must not leak.
             vec![
                 FakeStep::Emit(ModelEvent::Started),
                 FakeStep::Emit(ModelEvent::ContinuationState {
@@ -823,7 +693,6 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
                     usage: None,
                 }),
             ],
-            // Attempt 2 turn 1: a tool-call turn carrying continuation state.
             vec![
                 FakeStep::Emit(ModelEvent::Started),
                 FakeStep::Emit(ModelEvent::ContinuationState {
@@ -838,17 +707,11 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
                     usage: None,
                 }),
             ],
-            // Attempt 2 turn 2 request 0: scripted provider overflow.
             overflow_turn(),
-            // Compaction #1 (must cover the continuation-owning tool unit).
             summary_turn("SUMMARY-ONE covers the tool turn"),
-            // Attempt 2 turn 2 retry.
             turn_text("recovered after one".to_owned()),
-            // Attempt 3 turn 1 request 0: scripted provider overflow.
             overflow_turn(),
-            // Compaction #2 combines the first summary and newly eligible source.
             summary_turn("SUMMARY-TWO supersedes summary one"),
-            // Attempt 3 turn 1 retry.
             turn_text("recovered after two".to_owned()),
         ])
         .with_protocol(ModelProtocol::AnthropicMessages),
@@ -895,7 +758,6 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     let requests = adapter.requests();
     assert_eq!(requests.len(), 8, "six primaries plus two summaries");
 
-    // The continuation contract.
     assert_eq!(
         requests[0].continuation, None,
         "the first request of a conversation never fabricates continuation"
@@ -921,7 +783,6 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     assert_eq!(requests[6].continuation, None);
     assert_eq!(requests[7].continuation, None);
 
-    // Tool definitions reached the tool turn; the summary stays one-off.
     assert_eq!(requests[1].tools.len(), 1);
     for summary_request in [&requests[3], &requests[6]] {
         assert_eq!(
@@ -939,25 +800,20 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
         );
     }
 
-    // No request ever carries half a tool unit.
     for (index, request) in requests.iter().enumerate() {
         assert_tool_units_complete(&request.messages, &format!("request {index}"));
     }
 
-    // Compaction #1 retired the continuation-owning tool unit completely:
-    // the retry observes the summary and its newly admitted native reminder.
     let retry_two = request_wire(&requests[4].messages);
     assert_eq!(requests[4].messages.len(), 2, "[sum1, permission]");
     assert!(retry_two.contains("SUMMARY-ONE covers the tool turn"));
     assert!(!retry_two.contains("call-1"));
     assert!(!retry_two.contains("TOOL-RESULT-OK"));
 
-    // The summary input carried the complete retired tool unit.
     let summary_one = request_wire(&requests[3].messages);
     assert!(summary_one.contains("call-1"));
     assert!(summary_one.contains("TOOL-RESULT-OK"));
 
-    // Compaction #2 includes the prior Summary and new source.
     let summary_two = request_wire(&requests[6].messages);
     assert!(
         summary_two.contains("SUMMARY-ONE covers the tool turn"),
@@ -968,8 +824,6 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
         "the second compaction retires the preceding canonical reminder as new source"
     );
 
-    // The second retry observes the new summary, retained preceding answer,
-    // fresh inbound, admitted status, and new native permission reminder.
     let retry_three = request_wire(&requests[7].messages);
     assert_eq!(
         requests[7].messages.len(),
@@ -987,8 +841,6 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     assert!(retry_three.contains("turn three"));
     assert!(retry_three.contains("Current time:"));
 
-    // Six frozen snapshots: att1×1, att2×3 (tool turn + overflow + retry),
-    // att3×2 (overflow + retry).
     let history = host.request_history();
     let snapshots = common::request_snapshots(&history);
     assert_eq!(snapshots.len(), 6);
@@ -1026,9 +878,6 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     assert_eq!(snapshots[4].identity.retry_number, 0);
     assert_eq!(snapshots[5].identity.retry_number, 1);
 
-    // Each overflow pair is one turn: the retry reuses the admitted context
-    // generation (modules never recaptured or reevaluated) but rebuilds from its own
-    // post-compaction Surface revision.
     assert_eq!(snapshots[2].identity.turn, snapshots[3].identity.turn);
     assert_reminder_activation_refresh(&snapshots[2], &snapshots[3], &requests[4]);
     assert_ne!(
@@ -1046,13 +895,10 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
         snapshots[5].history_cut.activation
     );
 
-    // The frozen snapshots carry the exact per-request continuation facts.
     assert_eq!(snapshots[2].continuation, Some(intra_attempt));
     assert_eq!(snapshots[3].continuation, None);
     assert_eq!(snapshots[5].continuation, None);
 
-    // Every actual primary request reconstructs byte-exactly after both
-    // compactions committed.
     let expected = [
         &requests[0],
         &requests[1],
@@ -1069,8 +915,6 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
         );
     }
 
-    // The ledger retains the retired tool unit and canonical reminders;
-    // both summaries belong exclusively to checkpoints.
     let ledger = await_ledger(
         host,
         fixture.runtime.tool_runtime().durable_store().as_ref(),
@@ -1098,7 +942,6 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     assert!(!ledger_wire.contains("SUMMARY-ONE covers the tool turn"));
     assert!(!ledger_wire.contains("SUMMARY-TWO supersedes summary one"));
 
-    // Exactly two committed compactions, attributed in generation order.
     let compacted: Vec<(String, u64)> = events
         .iter()
         .flat_map(|event| event.event.facts())
@@ -1133,8 +976,6 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
         .expect("snapshot");
     assert_eq!(snapshot.context.compaction_count, 2);
 
-    // Status capture/evaluation ran exactly once per fresh-inbound step; the
-    // post-tool turn and both retries did nothing.
     assert_eq!(status_seam.capture_count(AgentStatusModuleId::Time), 3);
     assert_eq!(status_seam.evaluate_count(AgentStatusModuleId::Time), 3);
     assert_eq!(
@@ -1147,19 +988,6 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     );
 }
 
-// ---------------------------------------------------------------------------
-// Client ownership: detach/reattach around committed compactions
-// ---------------------------------------------------------------------------
-
-/// **Compaction and canonical truth are runtime-owned, not client-owned.**
-///
-/// Compaction #1 commits while *no* client is attached (the inbound was
-/// admitted directly through the runtime). Canonical reads —
-/// `request_history`, `reconstruct_request`, `snapshot` — answer while
-/// detached. A fresh attachment gets a new projection identity and replays
-/// the continuous history from cursor 0, including the compaction committed
-/// in the detached window; compaction #2 then commits under the new
-/// attachment with the history continuous throughout.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
     let adapter = Arc::new(FakeModel::new(vec![
@@ -1181,13 +1009,11 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
     let (attachment_a, subscription_a) = attach(host);
     let attachment_a_id = attachment_a.attachment_id().clone();
 
-    // Attempt 1 under the first attachment.
     submit(&attachment_a, 1, &historical_output("first")).await;
     let first_events = receive_until(&subscription_a, settled).await;
     assert_last_attempt_completed(&first_events);
     await_request_history_len(host, 1).await;
 
-    // Detach the only client; its handle is revoked immediately.
     attachment_a.detach();
     let rejected = attachment_a
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -1200,8 +1026,6 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
         "a detached handle cannot control the runtime: {rejected:?}"
     );
 
-    // With zero attachments the runtime itself admits and settles attempt 2,
-    // committing compaction #1.
     fixture
         .runtime
         .submit_inbound(text("second"))
@@ -1223,7 +1047,6 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
         1
     );
 
-    // Canonical reads answer while no client is attached.
     let requests = adapter.requests();
     assert_eq!(requests.len(), 4, "att1 + att2 overflow + summary + retry");
     let history = host.request_history();
@@ -1246,14 +1069,8 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
     assert_eq!(detached_snapshot.context.compaction_count, 1);
     assert_eq!(detached_snapshot.messages.len(), 7);
 
-    // A fresh attachment is a new projection binding over the same
-    // continuous truth — never a transfer of semantic ownership.
     let (attachment_b, subscription_b) = attach(host);
     assert_ne!(attachment_b.attachment_id(), &attachment_a_id);
-    // The replay from cursor 0 carries the compaction committed while no
-    // client was attached. Drain the replay exactly: both settled attempts
-    // are observed before any new submission, so the next `receive_until`
-    // can only match the *live* settlement of attempt 3.
     let mut replayed_settlements = 0;
     let replay = receive_until(&subscription_b, |event| {
         if settled(event) {
@@ -1268,7 +1085,6 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
         "the replay carries the compaction committed in the detached window"
     );
 
-    // Compaction #2 commits under the new attachment.
     submit(&attachment_b, 2, "third").await;
     let live = receive_until(&subscription_b, settled).await;
     assert_last_attempt_completed(&live);
@@ -1319,7 +1135,6 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
         "bounded pages retain the whole canonical directory"
     );
 
-    // The full history is continuous: five snapshots, all reconstructible.
     let requests = adapter.requests();
     assert_eq!(requests.len(), 7);
     let history = host.request_history();
@@ -1369,24 +1184,11 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Session-mode summary race
-// ---------------------------------------------------------------------------
-
-/// **`auxiliary.mode = "session"` freezes the attempt's summary model.**
-///
-/// Issue #42 proved the explicit-mode freeze; this is the session-mode
-/// complement. An attempt admitted with model A parks mid-stream; a valid
-/// `model_set` to B linearizes after that admission. The parked request, the
-/// compaction summary it triggers, and the overflow retry all stay on A —
-/// in session mode the summary model *is* the attempt's frozen primary.
-/// The next admitted attempt resolves B.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn session_summary_mode_freezes_the_attempt_summary_model_against_mid_attempt_updates() {
     let (release, receiver) = model_release();
     let adapter = Arc::new(FakeModel::new(vec![
         turn_text(historical_output("one")),
-        // Attempt 2 parks inside its first stream, then overflows.
         vec![
             FakeStep::Emit(ModelEvent::Started),
             FakeStep::ParkUntilReleased(receiver),
@@ -1432,14 +1234,12 @@ async fn session_summary_mode_freezes_the_attempt_summary_model_against_mid_atte
     await_request_history_len(host, 1).await;
 
     submit(&attachment, 2, "second").await;
-    // The attempt is provably inside its first model stream.
     let mut parked = adapter.parked();
     tokio::time::timeout(LIVENESS, parked.wait_for(|parked| *parked))
         .await
         .expect("the model must park")
         .expect("the park watch stays open");
 
-    // The update linearizes strictly after the attempt's admission.
     host.model_set(SessionModelConfig::of(
         ModelRef::parse("fixture/model-b").expect("valid reference"),
     ))
@@ -1474,7 +1274,6 @@ async fn session_summary_mode_freezes_the_attempt_summary_model_against_mid_atte
         "the overflow retry stays inside the frozen attempt snapshot"
     );
 
-    // The update is live for future attempts only.
     let view = fixture.runtime.model_view();
     assert_eq!(
         view.configured,

@@ -1,0 +1,9 @@
+[
+  ["ForegroundReleased", "foreground' = FALSE", "foreground' = foreground"],
+  ["ShutdownKeepsJob", "job' = job", "job' = \"none\""],
+  ["Custody", "job' = job", "job' = IF job = \"live\" THEN \"stopping\" ELSE job"],
+  ["SiblingIsolation", "caller \\in {\"root\", \"workflow\"}", "caller # \"idle\""],
+  ["AdmissionClosed", "parent = \"open\" /\\ job' = \"live\"", "job' = \"live\""],
+  ["ParentJoined", "job \\in {\"none\", \"settled\"}", "job # \"live\""],
+  ["lean:isolation", "Access owner (epoch+1) caller", "Access owner (epoch+1) (some epoch)"]
+]

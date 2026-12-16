@@ -1,5 +1,3 @@
-/** Searchable native Session graph selector. */
-
 import {
   fuzzyMatch,
   matchesKey,
@@ -17,10 +15,8 @@ import {
   type PopupContent,
 } from "./popup-frame.ts";
 
-/** Default body rows when rendered without a frame (component tests). */
 const DEFAULT_BODY_HEIGHT = 24;
 
-/** Physical rows one tree entry costs: the item row and its metadata row. */
 const TREE_ENTRY_ROWS = 2;
 
 export type TreeSelection =
@@ -117,7 +113,6 @@ export class TreeSelector implements PopupContent, Focusable {
   }
 
   invalidate(): void {
-    // The selector has no cached render state.
   }
 
   /** The popup's frame title. */
@@ -187,7 +182,6 @@ export class TreeSelector implements PopupContent, Focusable {
 
   render(width: number): string[] {
     const visible = this.items();
-    // The interactive header always renders first: hint, then the query row.
     const header = [
       role.meta("Select a node to activate it, or a user boundary to create a new node."),
       `${role.meta("Search:")} ${this.#query}${this.focused ? role.accent("▌") : ""}`,
@@ -202,9 +196,6 @@ export class TreeSelector implements PopupContent, Focusable {
         .map((line) => truncateToWidth(line, width, "…"));
     }
 
-    // The list owns the first claim on the remaining body rows, anchored on
-    // the selected entry; the load-more hint is subordinate and yields first
-    // under constrained heights.
     const tail: string[] = [];
     if (this.#nodeCursor.state === "active" || this.#historyCursor.state === "active") {
       tail.push(role.meta("↓ load more native tree/history rows"));

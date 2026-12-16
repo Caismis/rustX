@@ -1,6 +1,3 @@
-//! Root composition over the real MCP stdio fixture: tool materialization,
-//! scripted model turns, and capability availability (mcp-fixture builds).
-
 use std::sync::Arc;
 
 use super::{LocalConversationCore, LocalRuntimeDependencies};
@@ -86,12 +83,12 @@ fn final_answer_script() -> Vec<FakeStep> {
     ]
 }
 
-#[allow(clippy::too_many_lines)] // Composes the real test runtime and its resource fixtures.
+#[allow(clippy::too_many_lines)]
 async fn compose_fixture(test_name: &str, arguments: serde_json::Value) -> ComposedFixture {
     compose_fixture_with_scripts(test_name, arguments, None, None).await
 }
 
-#[allow(clippy::too_many_lines)] // Composes the real test runtime and its resource fixtures.
+#[allow(clippy::too_many_lines)]
 async fn compose_fixture_with_scripts(
     test_name: &str,
     arguments: serde_json::Value,
@@ -148,9 +145,6 @@ compat = { chat_reasoning_replay = "omit" }
 
     let echo_call_count_file = root.path().join("echo-call-count");
     let executable = std::env::current_exe().expect("test executable");
-    // Tool-execution composition fixtures must not sit on Plan: MCP defaults
-    // are ExternalOrDelegated and Plan denies them without elevation_reason,
-    // so the parent never commits a ToolResult or continues into turn two.
     let mut config_document = serde_json::json!({"agent_id": "agent-parent", "approval_mode": "full_access", "mcp_servers": {
             SERVER_NAME: {
                 "command": executable,
@@ -273,10 +267,6 @@ fn journal(fixture: &ComposedFixture) -> Vec<RuntimeEvent> {
         .collect()
 }
 
-/// The real local composition publishes a non-empty named-subagent
-/// intrinsic and an MCP fixture tool into one frozen request surface.
-/// The parent then calls only MCP, commits its result, and continues; the
-/// mere presence of `subagent` never enters child execution.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn named_subagent_and_mcp_share_one_frozen_parent_generation() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -376,9 +366,6 @@ async fn named_subagent_and_mcp_share_one_frozen_parent_generation() {
     fixture.runtime.shutdown().await.expect("runtime shutdown");
 }
 
-/// A structurally complete MCP call with invalid business arguments still
-/// crosses canonical assembly and reaches the ordinary strict preflight
-/// rejection; the fixture executor is never entered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn malformed_mcp_arguments_remain_a_normal_preflight_rejection() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -456,8 +443,6 @@ async fn malformed_mcp_arguments_remain_a_normal_preflight_rejection() {
     fixture.runtime.shutdown().await.expect("runtime shutdown");
 }
 
-/// One real startup catalog whose completion is controlled independently of
-/// the model gate. The protocol and composition still use their production path.
 #[derive(Clone)]
 struct HeadlessStartupServer {
     catalog: Arc<std::sync::Mutex<HeadlessStartupCatalog>>,
@@ -543,8 +528,6 @@ async fn headless_startup_server(
     (endpoint, task, control)
 }
 
-/// Initial selected MCP discovery is an initialization prerequisite for every
-/// frontend. Advancing time beyond the removed grace cannot admit a request.
 #[tokio::test]
 async fn first_request_waits_for_complete_selected_mcp_discovery() {
     let gate = Arc::new(crate::tools::mcp::test_sync::ConnectOwnershipPause::default());
@@ -598,10 +581,8 @@ async fn first_request_waits_for_complete_selected_mcp_discovery() {
     let _ = server.await;
 }
 
-/// The public headless first-submit entry owns the clock before composition
-/// waits for MCP; its first provider request receives the complete selection.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One real public composition and first-submission transaction.
+#[allow(clippy::too_many_lines)]
 async fn headless_first_submission_waits_ten_seconds_for_exact_selected_tools() {
     use crate::scripted_suites::common::{FixtureReply, FixtureServer as ProviderServer};
 

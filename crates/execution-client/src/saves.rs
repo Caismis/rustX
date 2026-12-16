@@ -1,5 +1,3 @@
-//! Client-owned physical storage for bounded transfers of text and binary output.
-
 use std::{
     collections::HashMap,
     io::{self, Read},
@@ -22,15 +20,10 @@ use sha2::{Digest, Sha256};
 
 use crate::bash_capture::{CaptureFile, Captures};
 
-/// One small terminal fact per Save operation, retained for this binding.
-/// The optional locator index supports cold reads without retaining a file
-/// descriptor, the chunk machine, or its physical capture permit.
 struct Retired(Connection);
 
 impl Retired {
     fn new() -> rusqlite::Result<Self> {
-        // A private, disk-backed temporary database, like the Process/MCP
-        // identity index. Its owner spans reconnects within this generation.
         let db = Connection::open("")?;
         db.execute_batch("CREATE TABLE saves(id BLOB PRIMARY KEY, locator TEXT UNIQUE, receipt BLOB NOT NULL, identity TEXT) WITHOUT ROWID")?;
         Ok(Self(db))
@@ -91,9 +84,6 @@ impl Retired {
 
     fn cleanup(&self, files: &Captures) -> io::Result<()> {
         use std::os::unix::fs::MetadataExt as _;
-        // Revocation and final shutdown can both close the same registry.
-        // Walk the locator index one row at a time so each verified unlink
-        // can retire its own obligation, even when another file fails.
         let mut next = self
             .0
             .prepare(
@@ -187,8 +177,6 @@ impl Saves {
         }
         let Some(retired) = &self.retired else { return };
         self.entries.retain(|_, entry| {
-            // Only an indexed receipt commits the publication. On a failed
-            // index write the staged file is still ours to reap after idle.
             if !entry.capture.deadline_passed(now) {
                 return true;
             }
@@ -227,9 +215,6 @@ impl Saves {
                 {
                     return refused(code);
                 }
-                // A receipt write may have failed after storage sealed the file.
-                // Retrying that same Publish must finish indexing it, without
-                // publishing another file or replacing its locator.
                 let reply = if let (
                     SaveRequest::Publish {
                         length,
@@ -286,8 +271,6 @@ impl Saves {
                     } => None,
                     _ => return reply,
                 };
-                // A failed write keeps ownership and blocks reallocation. A
-                // successful one is the linearization point, before reply I/O.
                 if retired.insert(&reply, identity.as_deref()).is_err() {
                     return refused(SaveCode::StorageUnavailable);
                 }
@@ -315,8 +298,6 @@ impl Saves {
                     if (len, hash, kind) != (length, sha256, extent) {
                         return refused(SaveCode::DigestMismatch);
                     }
-                    // Reconcile an ambiguous reply only while the indexed file is
-                    // still the same sealed output. Never recreate missing bytes.
                     if self
                         .with_published(locator, &key.owner.conversation, |_, _| ())
                         .is_err()
@@ -413,9 +394,6 @@ impl Saves {
         reply
     }
 
-    /// Publish one already selected search through this binding's capture
-    /// allocator, seal verification and receipt index. The local producer
-    /// streams raw chunks without the hosted-import envelope's size limit.
     pub(crate) fn publish_search(
         &mut self,
         conversation: &ConversationId,
@@ -496,7 +474,6 @@ impl Saves {
                 })?;
             Ok(path)
         })();
-        // Keep a failed unlink owned so the normal reaper can retry it.
         if result.is_err() {
             storage.published = None;
         }

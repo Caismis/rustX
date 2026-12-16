@@ -1,4 +1,3 @@
-//! Required effect receipts at the same executor frontiers used by Tool runs.
 use super::lifecycle::{
     ClaimedScheduledWorkflow, ScheduledEffectKind, ScheduledEffectOwner, bounded_reason,
 };

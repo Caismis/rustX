@@ -10,7 +10,7 @@
 //! suite.
 
 #![cfg(unix)]
-#![allow(clippy::similar_names)] // scripted fixture names are intentionally similar
+#![allow(clippy::similar_names)]
 
 use std::time::Duration;
 
@@ -56,9 +56,6 @@ fn json_content(result: &ToolExecutionResult) -> serde_json::Value {
     panic!("expected a JSON result content block");
 }
 
-/// The number of result spill files in the conversation's managed
-/// tool-output root (the `results/` directory; `tasks/` holds background
-/// live output, a deliberately separate lifecycle).
 fn spill_count(fixture: &crate::common::NativeFixture) -> usize {
     std::fs::read_dir(fixture.runtime.tool_output().root().unwrap())
         .expect("managed tool-output results root")
@@ -411,8 +408,6 @@ async fn bash_cancellation_terminates_descendants_of_the_process_group() {
     let hold_path = workspace.join("descendant-hold.fifo");
     let desc_pid_path = workspace.join("descendant.pid");
     let ready = SignalPipe::new(&ready_path);
-    // Keep the write end open across cancellation; dropping on panic/unwind
-    // releases any remaining blocked `read` without signaling raw numeric PIDs.
     let _hold_guard = SignalReleaseGuard(SignalPipe::new(&hold_path));
     let command = format!(
         "sh -c 'printf \"%s\\n\" \"$$\" > {}; printf R > {}; IFS= read -r _ < {}' & wait",
@@ -482,8 +477,6 @@ async fn bash_cancellation_terminates_descendants_of_the_process_group() {
             let pre_pgid = getpgid(Some(Pid::from_raw(descendant_pid)))
                 .ok()
                 .map(Pid::as_raw);
-            // Always release the native gate so the owned supervisor settles
-            // before any assertion can fail.
             gate.write_all(b"go").await.unwrap();
             (
                 descendant_pid,
@@ -595,8 +588,6 @@ async fn bash_cancellation_does_not_kill_unrelated_processes() {
             let _ = self.0.wait();
         }
     }
-    // An unrelated process in the test's own process group held by its own
-    // piped stdin (released/killed when UnrelatedGuard drops).
     let mut unrelated = UnrelatedGuard(
         Command::new("/bin/sh")
             .args(["-c", "read hold"])
@@ -642,9 +633,6 @@ async fn bash_cancellation_does_not_kill_unrelated_processes() {
         result.status,
         ToolExecutionStatus::Cancelled { .. }
     ));
-    // The tool's TERM/KILL path (grace included) completed before the tool
-    // returned and targets only the owned process group; the unrelated
-    // process in the test's own group must still be running.
     assert!(
         unrelated.0.try_wait().expect("try_wait").is_none(),
         "the unrelated process (pid {unrelated_pid}) must survive group cancellation"
@@ -661,7 +649,6 @@ async fn bash_background_cancellation_uses_the_same_process_group_path() {
     let workspace = fixture.runtime.workspace().root().to_path_buf();
     let ready_path = workspace.join("bg-ready");
     let ready = SignalPipe::new(&ready_path);
-    // Readiness is OS-backed; no user-shell trap must beat the TERM grace.
     let command = format!("printf R > {}; while :; do :; done", ready_path.display());
     let registry = fixture.runtime.background().clone();
     let executor = fixture
@@ -699,7 +686,6 @@ async fn bash_background_cancellation_uses_the_same_process_group_path() {
     assert_eq!(running.state, BackgroundLifecycle::Running);
     let cancelling = registry.cancel(&execution_id).expect("cancel");
     assert_eq!(cancelling.state, BackgroundLifecycle::Cancelling);
-    // The terminal settlement follows the cancellation path.
     let terminal = tokio::time::timeout(
         Duration::from_secs(15),
         registry.wait_until_terminal(&execution_id),
@@ -742,8 +728,6 @@ async fn bash_background_cancellation_uses_the_same_process_group_path() {
     let observed = index(|event| matches!(event, Event::TerminalObserved));
     let published = index(|event| matches!(event, Event::TerminalPublished));
     let reaped = index(|event| matches!(event, Event::DirectChildReaped));
-    // The sender logs publication after writing the frame; receiver logging
-    // may precede it. Only causal owner order is a runtime invariant.
     assert!(
         term < settled
             && settled < published
@@ -893,7 +877,6 @@ async fn bash_natural_exit_beats_late_cancel_in_the_registry() {
 fn bash_excludes_server_environment_and_applies_configured_overrides() {
     let test_env = std::env::var("RUSTX_SENTINEL_TEST").is_ok();
     if test_env {
-        // Check the actual Client output in the isolated process.
         let fixture = native_fixture_with_execution(vec![(
             "RUSTX_AUTHORIZED".to_owned(),
             "visible".to_owned(),
@@ -908,9 +891,6 @@ fn bash_excludes_server_environment_and_applies_configured_overrides() {
         assert_eq!(json_content(&result)["output"], "absent:visible\n");
         return;
     }
-    // Outer run: re-execute this test with a sentinel secret injected into
-    // the Server test process, then prove the bound Client only sees
-    // the admitted configuration.
     let exe = std::env::current_exe().expect("current exe");
     let output = std::process::Command::new(exe)
         .arg("--exact")
@@ -929,8 +909,6 @@ fn bash_excludes_server_environment_and_applies_configured_overrides() {
     );
 }
 
-/// Small output stays fully in memory: ordinary bounded text, no spill
-/// file, no artifact, no truncation.
 #[tokio::test]
 async fn bash_small_output_creates_no_spill() {
     let fixture = native_fixture_with_execution(Vec::new());
@@ -957,12 +935,7 @@ async fn bash_small_output_creates_no_spill() {
     assert_eq!(spill_count(&fixture), 0, "no spill file exists");
 }
 
-/// Oversized textual output stays textual: the model-facing previews stay
-/// bounded, the complete combined output spills into exactly one managed
-/// tool-output file addressed by its absolute path inside the ordinary
-/// textual result, and the file is readable and searchable through the
-/// ordinary native Read/Grep tools.
-#[allow(clippy::too_many_lines)] // one scenario: spill, then prove read/search access
+#[allow(clippy::too_many_lines)]
 #[tokio::test]
 async fn bash_large_output_spills_to_managed_output() {
     let fixture = native_fixture_with_execution(Vec::new());
@@ -1102,8 +1075,6 @@ async fn bash_non_utf8_output_spills_as_deterministic_text() {
     assert!(text.text.contains(":1:"), "{}", text.text);
 }
 
-/// A ready descendant keeps the invocation alive after its shell exits. Only
-/// explicit cancellation should signal the owned process group.
 async fn cancel_with_owned_descendant(fixture: &crate::common::NativeFixture, command: &str) {
     let ready = SignalPipe::new(&fixture.runtime.workspace().root().join("descendant-ready"));
     let cancellation = CancellationSignal::new();
@@ -1134,7 +1105,6 @@ async fn bash_cancellation_reaches_a_descendant_holding_the_pipe() {
     cancel_with_owned_descendant(&fixture, "(while kill -0 $$ 2>/dev/null; do :; done; printf R > descendant-ready; exec sleep 30) & exit 0").await;
 }
 
-/// Redirecting both pipes cannot let a descendant escape cancellation.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn bash_redirected_descendant_does_not_settle_and_is_terminated() {
@@ -1165,13 +1135,10 @@ async fn bash_redirected_descendant_does_not_settle_and_is_terminated() {
         .trim()
         .parse()
         .expect("pgid");
-    // The owned process group is quiescent and the descendant is gone.
     wait_for_group_death(pgid).await;
     wait_for_process_death(descendant_pid).await;
 }
 
-/// A short-lived redirected descendant that exits naturally lets the owned
-/// group quiesce and the shell's natural exit settles the command as `Success`.
 #[tokio::test]
 async fn bash_natural_descendant_completion_settles_success() {
     let fixture = native_fixture_with_execution(Vec::new());
@@ -1232,8 +1199,6 @@ async fn bash_descendant_replacement_keeps_the_invocation_active() {
         .trim()
         .parse()
         .expect("pgid");
-    // A is gone; the whole owned domain (B included) is terminal after the
-    // explicit cancellation.
     wait_for_process_death(a_pid).await;
     wait_for_group_death(pgid).await;
     wait_for_process_death(b_pid).await;
@@ -1569,13 +1534,13 @@ async fn background_cancel_at_native_gate() {
     else {
         panic!("accepted")
     };
-    ready.read().await; // Trap is installed before this byte is emitted.
+    ready.read().await;
     assert_eq!(
         registry.cancel(&execution_id).unwrap().state,
         BackgroundLifecycle::Cancelling
     );
     let (mut gate, _) = listener.accept().await.unwrap();
-    gate.read_exact(&mut [0]).await.unwrap(); // Inner owns TERMINATE, has not sent TERM.
+    gate.read_exact(&mut [0]).await.unwrap();
     assert_eq!(
         registry.snapshot(&execution_id).unwrap().state,
         BackgroundLifecycle::Cancelling
@@ -1589,7 +1554,7 @@ async fn background_cancel_at_native_gate() {
         "{before}"
     );
     gate.write_all(b"go").await.unwrap();
-    entered.read().await; // Actual Bash trap delivery, independent of Job intent.
+    entered.read().await;
     assert_eq!(
         registry.snapshot(&execution_id).unwrap().state,
         BackgroundLifecycle::Cancelling
@@ -1685,15 +1650,12 @@ async fn ordinary_environment_cannot_arm_supervisor_term_gate() {
             cancellation.cancel();
             entered.read().await;
         };
-        // The readiness byte also proves the control value was removed before Bash.
         let command = format!(
             "test -z \"${{RUSTX_TEST_BEFORE_TERM_SOCKET+x}}\" || exit 7; trap 'printf T > {}; exit 0' TERM; printf R > {}; while :; do :; done",
             entered_path.display(), ready_path.display()
         );
         let (result, ()) = tokio::join!(run_tool_with_cancellation(&fixture, "bash", serde_json::json!({"command": command}), cancellation.clone()), controller);
         assert!(matches!(result.status, ToolExecutionStatus::Cancelled { .. }), "{result:?}");
-        // Physical settlement closes the observation interval. Any connection
-        // attempted before TERM would still be queued, even if its peer exited.
         assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }).await.expect("ordinary environment cancellation must settle");
 }

@@ -1,4 +1,3 @@
-//! Final node contracts cross the native Check, Explain and execution surfaces.
 use super::*;
 use crate::local_runtime::configuration::settings::SourceTarget;
 use crate::local_runtime::launch::{HostEnvironment, LaunchRequest};

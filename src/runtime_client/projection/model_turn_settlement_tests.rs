@@ -10,8 +10,6 @@ fn apply_split_model_member(
     witness: &crate::durable::observation::ObservationEventWitness,
     canonical: Option<Arc<crate::durable::CanonicalObservationBatch>>,
 ) {
-    // Independent former per-member receipt shape, kept inside one outer test
-    // publication so byte/cursor differences do not hide semantic differences.
     let mut member = family.clone();
     member.transition = NativeObservationTransition::Single(witness.clone());
     member.journal_range = Some((witness.sequence, witness.sequence));
@@ -21,7 +19,7 @@ fn apply_split_model_member(
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // The real native family and its independent ordered-member oracle.
+#[allow(clippy::too_many_lines)]
 fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_large_adoption() {
     for pending_count in [0, 1, 9] {
         let (mut actual, store) = initialized_source_projection();

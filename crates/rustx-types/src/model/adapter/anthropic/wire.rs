@@ -148,11 +148,6 @@ pub fn parse_event(data: &str) -> Result<WireEvent, WireParseError> {
     }
 }
 
-/// Reads the required content-block `index` field as a `u32`.
-///
-/// Missing, negative, non-integer, and overflowing values are all rejected:
-/// the index is required for deterministic block association and must never
-/// default to `0`.
 fn required_index(value: &serde_json::Value, event: &'static str) -> Result<u32, WireParseError> {
     match value.get("index") {
         None => Err(WireParseError::MissingIndex(event)),
@@ -165,7 +160,7 @@ fn required_index(value: &serde_json::Value, event: &'static str) -> Result<u32,
 
 /// The `message` object of `message_start`.
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)] // fields preserved for provider wire-shape fidelity
+#[allow(dead_code)]
 pub struct WireMessage {
     #[serde(default)]
     pub id: Option<String>,
@@ -182,7 +177,7 @@ pub struct WireMessage {
 /// `redacted_thinking` blocks carry their opaque provider state in `data`
 /// (the provider wire field); no synthetic field is invented.
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)] // `input` preserved for wire-shape fidelity
+#[allow(dead_code)]
 pub struct WireContentBlock {
     #[serde(rename = "type", default)]
     pub block_type: Option<String>,
@@ -223,7 +218,7 @@ pub struct WireDelta {
 /// The `delta` object of `message_delta`, plus the top-level `stop_details`
 /// carried by refusal terminations.
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)] // `sequence` preserved for wire-shape fidelity
+#[allow(dead_code)]
 pub struct WireMessageDelta {
     #[serde(default, rename = "stop_reason")]
     pub reason: Option<String>,
@@ -239,7 +234,7 @@ pub struct WireMessageDelta {
 /// reason other than `refusal`; on a refusal it names the policy category and
 /// carries a human-readable, not-stable explanation.
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)] // `category`/`stop_details_type` preserved for wire fidelity
+#[allow(dead_code)]
 pub struct WireStopDetails {
     #[serde(rename = "type", default)]
     pub stop_details_type: Option<String>,
@@ -252,8 +247,6 @@ pub struct WireStopDetails {
 /// The `usage` object. `message_delta` usage snapshots are cumulative; they
 /// are never summed.
 #[derive(Debug, Clone, Deserialize)]
-// `cache_creation_input_tokens` preserved for wire-shape fidelity; the field
-// names mirror the provider wire schema by design.
 #[allow(dead_code, clippy::struct_field_names)]
 pub struct WireUsage {
     #[serde(default)]
@@ -295,27 +288,23 @@ pub struct WireError {
 mod tests {
     use super::{WireEvent, WireParseError, parse_event};
 
-    /// Unknown top-level event types do not crash the parser.
     #[test]
     fn unknown_top_level_events_are_tolerated() {
         let event = parse_event(r#"{"type": "future_event", "payload": [1, 2]}"#).expect("parse");
         assert!(matches!(event, WireEvent::Unknown));
     }
 
-    /// A missing `type` is also tolerated as an unknown event.
     #[test]
     fn missing_type_is_tolerated() {
         let event = parse_event(r#"{"sequence_number": 1}"#).expect("parse");
         assert!(matches!(event, WireEvent::Unknown));
     }
 
-    /// Malformed JSON is a hard parse failure, not an unknown event.
     #[test]
     fn malformed_json_is_a_parse_error() {
         assert!(parse_event("not json").is_err());
     }
 
-    /// Known event families decode with their fields.
     #[test]
     fn known_events_decode() {
         let event = parse_event(
@@ -332,8 +321,6 @@ mod tests {
         }
     }
 
-    /// A content-block event without an `index` is a hard parse error, never
-    /// an implicit zero.
     #[test]
     fn missing_index_is_a_parse_error() {
         for json in [
@@ -348,7 +335,6 @@ mod tests {
         }
     }
 
-    /// Non-integer, negative, and overflowing indexes are hard parse errors.
     #[test]
     fn invalid_index_is_a_parse_error() {
         for index in [r#""0""#, r"-1", r"1.5", r"4294967296"] {
@@ -362,8 +348,6 @@ mod tests {
         }
     }
 
-    /// `message_delta` preserves top-level `stop_details` and cumulative usage
-    /// including thinking-token details.
     #[test]
     fn message_delta_preserves_stop_details_and_thinking_tokens() {
         let event = parse_event(
@@ -394,7 +378,6 @@ mod tests {
         }
     }
 
-    /// `redacted_thinking` blocks carry their opaque state in `data`.
     #[test]
     fn redacted_thinking_block_decodes_data() {
         let event = parse_event(

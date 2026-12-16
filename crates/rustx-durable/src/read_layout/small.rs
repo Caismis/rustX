@@ -1,15 +1,8 @@
-//! Compact bounded navigation metadata for at most 16 KiB of original JSON.
-//! Original bytes stay in their Source-owned carrier; this is never an authority.
-use super::{MEMORY_INDEX_BYTES, Node, NodeRecord, ObservationReadError};
+use super::{MEMORY_INDEX_BYTES, Node, NodeRecord, ObservationReadError, PageLimit};
 
-// A one-byte leaf plus separators is the densest valid JSON tree. A Source
-// with B bytes has at most (B+1)/2 nodes, including the root. This is a bound
-// on the completed exact encoding, not a serializer's size estimate.
 const MAX_NODES: usize = MEMORY_INDEX_BYTES.div_ceil(2);
 const _: () = assert!(MEMORY_INDEX_BYTES <= u16::MAX as usize);
 const _: () = assert!(MAX_NODES.is_power_of_two());
-// Vec capacity tops out at the power-of-two node bound. Include seal-time
-// child counts and decoded key capacities in the existing 1 MiB allowance.
 const _: () = assert!(
     MAX_NODES * (std::mem::size_of::<CompactRecord>() + std::mem::size_of::<u64>())
         + 2 * MEMORY_INDEX_BYTES
@@ -180,13 +173,13 @@ impl SmallIndex {
             ))
     }
 
-    pub fn children(&self, parent: u64, offset: u64, limit: usize) -> Vec<(u64, u64)> {
+    pub fn children(&self, parent: u64, offset: u64, limit: PageLimit) -> Vec<(u64, u64)> {
         self.nodes
             .iter()
             .filter(|record| {
                 record.parent.map(u64::from) == Some(parent) && u64::from(record.ordinal) >= offset
             })
-            .take(limit)
+            .take(limit.get())
             .map(|record| (u64::from(record.id), u64::from(record.ordinal)))
             .collect()
     }
@@ -246,7 +239,7 @@ mod tests {
             nodes: valid.clone(),
         };
         index.seal(3, 2).unwrap();
-        assert_eq!(index.children(0, 0, 32), vec![(1, 0), (2, 1)]);
+        assert_eq!(index.children(0, 0, PageLimit::MAX), vec![(1, 0), (2, 1)]);
         for mutation in 0..7 {
             let mut index = SmallIndex {
                 nodes: valid.clone(),

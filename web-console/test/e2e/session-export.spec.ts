@@ -9,7 +9,6 @@ import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, expectSettled } from './shell-actions';
 import { wireProbe } from './wire-probe';
 function logicalArchive(path: string) {
-  // Test-only decoder. Production has no import/restore path.
   return JSON.parse(execFileSync('python3', ['-c', `import zipfile,json,sys,base64
 with zipfile.ZipFile(sys.argv[1]) as z:
  print(json.dumps({n:base64.b64encode(z.read(n)).decode() for n in sorted(z.namelist())}))`, path], { encoding: 'utf8' }));

@@ -1,6 +1,3 @@
-//! Tree forks share immutable Ledger entries with their ancestors. The local
-//! conversation view still owns the Journal and all new writes.
-
 use super::{Connection, ConversationStoreError, SqliteConversationStore, sqlite_error, storage};
 use crate::reading::{ConversationTurnId, LineageReadCut, TurnReadingProvenance};
 use crate::sqlite::statements::FixedStatements;
@@ -186,8 +183,6 @@ impl FrozenParent {
     }
 }
 
-/// The tree operation already captured the parent's lineage. Its first page
-/// can reuse that evidence without a second walk through the parent.
 pub(super) fn remember_parent(path: &Path, cut: &LineageReadCut, ledger: u64, projection: u64) {
     if let Ok(database) = Database::identify(path) {
         let parent = FrozenParent {

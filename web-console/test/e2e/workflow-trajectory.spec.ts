@@ -24,8 +24,6 @@ for (const width of [1440, 390])
     await details.getByRole('tab', { name: 'Result', exact: true }).click();
     await expect(details.getByRole('tabpanel')).toContainText('output-60');
     const epoch = await page.evaluate(() => window.workflowColdTrace.epoch());
-    // The timeline stays above the mobile Inspector overlay; its history
-    // control invokes the same real cold Load Earlier path as the ledger.
     await page.getByRole('region', { name: 'Trajectory timeline', exact: true })
       .getByRole('button', { name: 'Load earlier history', exact: true }).click();
     const admit = async (offset: number) => {
@@ -34,8 +32,6 @@ for (const width of [1440, 390])
       expect(await page.evaluate(() => window.workflowColdTrace.epoch())).toBe(epoch);
       await expect(ledger.locator('[data-workflow-node]')).toHaveCount(0);
       await expect(root).not.toHaveAttribute('aria-selected', 'true');
-      // Retired reader content must not remain visible or be replaced by root
-      // details while the complete replacement node set is still pending.
       await expect(page.getByRole('tabpanel').filter({ hasText: 'output-60' })).toHaveCount(0);
       await page.evaluate(offset => window.workflowColdTrace.release(offset), offset);
     };
@@ -85,8 +81,6 @@ for (const width of [1440, 390])
     await page.getByRole('button', { name: 'Refresh workflow snapshot', exact: true }).click();
     for (const offset of [32, 64]) {
       await expect.poll(() => page.evaluate(() => window.workflowTraceRefresh.requested())).toContain(offset);
-      // The next page gate proves the prior page returned. Give React its paint
-      // turn before checking that no intermediate prefix migrated selection.
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
       await expect(ledger).toHaveAttribute('aria-rowcount', '78');
       await expect(selected).toHaveAttribute('aria-selected', 'true');
@@ -127,12 +121,9 @@ for (const width of [1440, 390])
       await expect(ledger.locator('[data-workflow-node]')).toHaveCount(0);
       await first.focus();
       await first.press('ArrowRight');
-      // 121 visits exceed both the native page size (32) and virtualization threshold (100).
       await expect(ledger).toHaveAttribute('aria-rowcount', '126');
       const start = ledger.locator('[data-workflow-node="node-0-0"]');
       await expect(start).toBeVisible();
-      // The node kind and name belong inside the parent's branch, with the
-      // same output column as the parent, ordinary tools and sibling nodes.
       const kind = start.getByText(tx('common:workflow.kind.start'), { exact: true });
       const parentName = (await first.getByText('test_flow', { exact: true }).boundingBox())!;
       const kindBox = (await kind.boundingBox())!;

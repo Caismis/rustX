@@ -137,7 +137,6 @@ impl ScopeCapability {
     }
 }
 impl AgentProfileDiagnostic {
-    /// Copy the typed fact without external preparation payloads.
     pub(crate) fn redacted(&self) -> Self {
         match self {
             Self::Tool(reason) => Self::Tool(reason.redacted()),
@@ -248,11 +247,6 @@ impl ResolvedAgentProfile {
     }
 }
 
-/// Runtime-owned capabilities composed from a profile's `agents` and
-/// `workflows` admissions and source-wide Resource authority: the five Agent
-/// controls, Workflow Tools and three MCP Resource helpers. They are never part of the
-/// ordinary selectable universe, so no allowlist, exclusion or whitelist can
-/// name, enable or suppress them.
 pub(crate) fn is_profile_composed(definition: &ToolDefinition) -> bool {
     definition.origin == ToolOrigin::Builtin
         && (crate::tools::native::is_agent_control(&definition.name)
@@ -266,14 +260,6 @@ pub(crate) fn is_profile_composed(definition: &ToolDefinition) -> bool {
                 .starts_with(crate::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX))
 }
 
-/// Resolves one Agent's Skill dimension against the admitted catalog.
-///
-/// Both polarities read exactly the same admitted catalog, and only its
-/// *metadata* entries: a resolved selection names Skills, it never loads one,
-/// and the existing lazy Read path stays the only way a `SKILL.md` body
-/// reaches a model. The eligible set is already Skill-level filtered, so a
-/// package declaring `disable-model-invocation` is never widened by the
-/// root's automatic selection.
 fn select_skills(
     selection: &AgentSkillSelection,
     catalog: &SkillSnapshot,
@@ -373,8 +359,6 @@ fn compose_groups(
         }
     }
     compose_supervision(routes, selection, scope, false);
-    // A helper can be direct when any admitted server is direct. Dispatch
-    // still uses only the bindings eligible for the selected route.
     let resources = routes
         .sources
         .values()
@@ -929,7 +913,6 @@ mod tests {
         root.tools
             .sources
             .insert(source.clone(), SourcePolicyDocument::DIRECT_ALL);
-        // Exercise the full preset independently of which services a test host registered.
         let template = available()
             .definitions()
             .into_iter()
@@ -1077,18 +1060,14 @@ mod tests {
 mod composition_tests {
     use super::*;
     use crate::local_runtime::config::AgentProfileDocument;
-    /// Issue #462 A05: Root and named Profiles reject every explicitly
-    /// authored Agent control name instead of silently ignoring it.
     #[test]
     fn agent_controls_cannot_be_authored_in_root_or_named_profiles() {
         for control in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
-            // Strict named-resource parsing refuses it at the file boundary.
             let error = crate::local_runtime::agent_resources::parse(&format!(
                 "description = 'd'\ninstructions = 'i'\n[tools]\nnative = {{read = 'direct', '{control}' = 'direct'}}"
             ))
             .expect_err("an authored Agent control is invalid");
             assert!(error.contains("automatic"), "{control}: {error}");
-            // The shared profile boundary refuses it for either kind.
             let mut document = crate::local_runtime::config::AgentProfileDocument::default();
             document.tools.native = [
                 ("read".into(), SourceExposure::Direct),
@@ -1137,8 +1116,6 @@ mod composition_tests {
             &CapabilityAvailability::new(),
         )
         .unwrap();
-        // The whole Agent control group is composed from `agents`, exactly
-        // once each, independently of the ordinary native selection.
         for name in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
             assert_eq!(
                 selected.iter().filter(|tool| tool.name == name).count(),
@@ -1221,9 +1198,8 @@ mod composition_tests {
         );
     }
 
-    /// Each Agent owns its prompt visibility over one frozen catalog.
     #[test]
-    #[allow(clippy::too_many_lines)] // one contract, proven end to end in order
+    #[allow(clippy::too_many_lines)]
     fn cfg332_root_visibility_and_named_visibility_are_independent() {
         let directory = tempfile::tempdir().unwrap();
         let global = directory.path().join("home/rustx/.agents/skills");
@@ -1261,7 +1237,6 @@ mod composition_tests {
             })
             .discover();
         let skills = SkillSnapshot::from_discovery(discovered);
-        // The catalog owns four packages; one is model-ineligible.
         assert_eq!(skills.packages().len(), 4);
         assert_eq!(
             skills
@@ -1295,16 +1270,12 @@ mod composition_tests {
             ..crate::local_runtime::config::builtin_root_profile()
         };
         let root = resolve_agent_profile(&root_document.lower().unwrap(), &authority);
-        // Only the explicitly selected eligible Skills are visible.
-        // `internal-only` is never widened by automatic root selection.
         assert_eq!(root.skills, ["backend-conventions", "rust-review"]);
         assert_eq!(
             root.diagnostics,
             [] as [crate::runtime::agent_profile::AgentProfileDiagnostic; 0]
         );
 
-        // Root visibility removes nothing from the catalog: a named Agent
-        // selects its independent profile against the same frozen catalog.
         let named = resolve_agent_profile(
             &crate::local_runtime::agent_resources::parse(
                 "description = 'r'\ninstructions = 'i'\n\
@@ -1328,7 +1299,6 @@ mod composition_tests {
             "Root selection must never delete a Skill from the generation catalog"
         );
 
-        // (17): a named Agent cannot select a model-ineligible package either.
         let ineligible = resolve_agent_profile(
             &crate::local_runtime::agent_resources::parse(
                 "description = 'r'\ninstructions = 'i'\nskills = ['internal-only']",
@@ -1346,9 +1316,6 @@ mod composition_tests {
             }]
         );
 
-        // (10)(21): selection is not loading. Nothing a resolver produced —
-        // for the root or for a named child — contains a `SKILL.md` body, and
-        // the rendered catalog is metadata plus a host location only.
         let rendered = crate::skills::render_skill_catalog(
             skills.catalog_entries(),
             crate::skills::SkillReadTool::Read,
@@ -1367,8 +1334,6 @@ mod composition_tests {
         assert!(rendered.contains("<location>"));
     }
 
-    /// #280 (16): the resolved selection and its diagnostics are canonical
-    /// under a deliberately permuted exact selection.
     #[test]
     fn cfg280_root_selection_is_order_independent() {
         let tools = AvailableToolCatalog::metadata(

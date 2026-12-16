@@ -37,11 +37,11 @@
       },
       {
         "owner": "AppSurface",
-        "hash": "c217dbe709ec"
+        "hash": "faae1f522d23"
       },
       {
         "owner": "AppSurface",
-        "hash": "a873b82c9075"
+        "hash": "cebb8948486e"
       },
       {
         "owner": "AppSurface",
@@ -53,37 +53,37 @@
       },
       {
         "owner": "AppSurface",
-        "hash": "4f5c40b182b2"
+        "hash": "dc9ae8f22b89"
       },
       {
         "owner": "AppSurface",
-        "hash": "9e865eab7a45"
+        "hash": "9694187dd494"
       },
       {
         "owner": "AppSurface",
-        "hash": "72b8749ea876"
+        "hash": "50cffba1c616"
       }
     ],
     "src/app/DocumentTitle.tsx": [
       {
         "owner": "DocumentTitle",
-        "hash": "7b36d66bf374"
+        "hash": "fa1e03e2d973"
       }
     ],
     "src/app/SessionDeletion.tsx": [
       {
         "owner": "SessionDeletion",
-        "hash": "f3c3c66682eb"
+        "hash": "a00ec88bc978"
       }
     ],
     "src/app/agent/AgentComposer.tsx": [
       {
         "owner": "AgentComposer",
-        "hash": "86ceaeffeb83"
+        "hash": "51d7e3d289c1"
       },
       {
         "owner": "AgentComposer",
-        "hash": "f1dc980da8b8"
+        "hash": "5ccfef83783d"
       },
       {
         "owner": "AgentComposer",
@@ -95,11 +95,11 @@
       },
       {
         "owner": "AgentComposer",
-        "hash": "810cf38c5aa1"
+        "hash": "1ba12ea9ef38"
       },
       {
         "owner": "AgentComposer",
-        "hash": "453b01f07939"
+        "hash": "0dc9b88bb696"
       }
     ],
     "src/app/agent/AgentControls.tsx": [
@@ -113,91 +113,91 @@
       },
       {
         "owner": "AgentControls",
-        "hash": "5f163d76ec6e"
+        "hash": "f6e807c12d8f"
       },
       {
         "owner": "AgentControls",
-        "hash": "2dbe5ee8a885"
+        "hash": "05791e84c822"
       },
       {
         "owner": "AgentControls",
-        "hash": "62160e58b442"
+        "hash": "0474b30cf6f0"
       }
     ],
     "src/app/agent/BackgroundJobItem.tsx": [
       {
         "owner": "BackgroundJobItem",
-        "hash": "a35b6f4ca43b"
+        "hash": "634ec75e2dae"
       },
       {
         "owner": "BackgroundJobItem",
-        "hash": "51bedb075ad2"
+        "hash": "0ae7aa510901"
       },
       {
         "owner": "BackgroundJobItem",
-        "hash": "197577379b46"
+        "hash": "e9d0aa9fb9b3"
       }
     ],
     "src/app/agent/BackgroundJobs.tsx": [
       {
         "owner": "BackgroundJobsSection",
-        "hash": "3b4be1c1fbd3"
+        "hash": "e9bf676b021d"
       },
       {
         "owner": "BackgroundJobsSection",
-        "hash": "385992066beb"
+        "hash": "054243e33e03"
       },
       {
         "owner": "BackgroundJobsSection",
-        "hash": "7dfeb8568303"
+        "hash": "fdeca548d6ad"
       },
       {
         "owner": "BackgroundJobsSection",
-        "hash": "e599fcd8f8be"
+        "hash": "4afcaffdc70f"
       }
     ],
     "src/app/agent/BtwPanel.tsx": [
       {
         "owner": "BtwPanel",
-        "hash": "01a764d9b5fc"
+        "hash": "388e74bca7e0"
       },
       {
         "owner": "BtwPanel",
-        "hash": "d538e9033835"
+        "hash": "bc49a7e39532"
       }
     ],
     "src/app/agent/CanonicalTool.tsx": [
       {
         "owner": "CanonicalTool",
-        "hash": "113dc7d590c6"
+        "hash": "57d0f58a1a18"
       }
     ],
     "src/app/agent/ConversationLive.tsx": [
       {
         "owner": "ConversationLive",
-        "hash": "2f5596acd204"
+        "hash": "8aa883e12117"
       },
       {
         "owner": "ConversationLive",
-        "hash": "b57e9a8a2f22"
+        "hash": "2afd5df51994"
       },
       {
         "owner": "ConversationLive",
-        "hash": "5cdf2708aae0"
+        "hash": "8f81f25fde33"
       },
       {
         "owner": "ConversationLive",
-        "hash": "90598a24448c"
+        "hash": "9b86b2a1f66a"
       }
     ],
     "src/app/agent/Interactions.tsx": [
       {
         "owner": "Interactions",
-        "hash": "c6460108c355"
+        "hash": "286b4a29b646"
       },
       {
         "owner": "Interactions",
-        "hash": "42ba5d056a78"
+        "hash": "7c074afee290"
       },
       {
         "owner": "PendingQuestionnaire",
@@ -213,11 +213,11 @@
     "src/app/agent/SessionPanel.tsx": [
       {
         "owner": "useOverlayDismissal",
-        "hash": "8bfa72e0d50b"
+        "hash": "bbf14ac803f6"
       },
       {
         "owner": "useFocusReturn",
-        "hash": "8facde783d70"
+        "hash": "e53811f06ff4"
       }
     ],
     "src/app/agent/SubagentCatalog.tsx": [
@@ -227,11 +227,11 @@
       },
       {
         "owner": "SubagentMenu",
-        "hash": "4b54f76eb175"
+        "hash": "51f516424d67"
       },
       {
         "owner": "SubagentMenu",
-        "hash": "213e74930bd4"
+        "hash": "7a71856487cf"
       }
     ],
     "src/app/agent/SubagentChat.tsx": [
@@ -241,65 +241,65 @@
       },
       {
         "owner": "SubagentChat",
-        "hash": "5da97a39c2c6"
+        "hash": "2ef4f0075656"
       },
       {
         "owner": "SubagentChat",
-        "hash": "1e975e105d4d"
+        "hash": "21bf54cda8f2"
       }
     ],
     "src/app/agent/SubagentTrajectory.tsx": [
       {
         "owner": "SubagentTrajectory",
-        "hash": "9c1003da387a"
+        "hash": "4ab05bd85299"
       },
       {
         "owner": "SubagentTrajectory",
-        "hash": "a5a97f779c40"
+        "hash": "f3ec18d5a454"
       }
     ],
     "src/app/agent/Subagents.tsx": [
       {
         "owner": "SubagentScope",
-        "hash": "a005a731f4b7"
+        "hash": "a17e9829340f"
       },
       {
         "owner": "WorkflowSubagentAside",
-        "hash": "190c803ff4dd"
+        "hash": "fe061c5025e9"
       }
     ],
     "src/app/agent/TranscriptContinuation.tsx": [
       {
         "owner": "TranscriptContinuation",
-        "hash": "7ae9e61e9c95"
+        "hash": "6590f5b7d7c1"
       }
     ],
     "src/app/agent/TurnDeliveries.tsx": [
       {
         "owner": "NativeTurnDeliveries",
-        "hash": "cff952d223a0"
+        "hash": "ce12132e2512"
       },
       {
         "owner": "NativeTurnDeliveries",
-        "hash": "214c81acfb12"
+        "hash": "2a0908b2897c"
       }
     ],
     "src/app/agent/TurnNavigator.tsx": [
       {
         "owner": "TurnNavigator",
-        "hash": "b56eadeb1b5e"
+        "hash": "b343a0a5a30f"
       },
       {
         "owner": "TurnNavigator",
-        "hash": "e309abfd1c61"
+        "hash": "421cb257ae65"
       },
       {
         "owner": "TurnNavigation",
-        "hash": "069ece87d6c5"
+        "hash": "9f3140bd5bce"
       },
       {
         "owner": "TurnRail",
-        "hash": "2a59764bb900"
+        "hash": "6516ff12ad51"
       }
     ],
     "src/app/agent/TurnTail.tsx": [
@@ -309,13 +309,13 @@
       },
       {
         "owner": "CopyMessage",
-        "hash": "2eede6e39130"
+        "hash": "3e59ab5bb8af"
       }
     ],
     "src/app/agent/message-version-reading.ts": [
       {
         "owner": "useMessageVersions",
-        "hash": "20dc266398d9"
+        "hash": "85effa57093d"
       }
     ],
     "src/app/agent/session-panel-state.ts": [
@@ -327,19 +327,19 @@
     "src/app/agent/useCompactionHistory.ts": [
       {
         "owner": "useCompactionHistory",
-        "hash": "8964856895c7"
+        "hash": "b24da7a47ac6"
       }
     ],
     "src/app/agent/useComposerContent.ts": [
       {
         "owner": "useComposerContent",
-        "hash": "ddee278e73f2"
+        "hash": "59d53136936b"
       }
     ],
     "src/app/agent/useWorkflowContent.ts": [
       {
         "owner": "useWorkflowContent",
-        "hash": "579ca5d7e7c1"
+        "hash": "87e8ee41e89b"
       }
     ],
     "src/app/agent/user-message-edit.ts": [
@@ -357,7 +357,7 @@
     "src/app/components/ActivityCards.tsx": [
       {
         "owner": "AgentCard",
-        "hash": "2112fca12cff"
+        "hash": "937d4e2af1b5"
       },
       {
         "owner": "AgentCard",
@@ -365,41 +365,41 @@
       },
       {
         "owner": "AgentCard",
-        "hash": "64eaa1deecc1"
+        "hash": "81052812a7da"
       },
       {
         "owner": "AgentCard",
-        "hash": "997bc6ad06aa"
+        "hash": "6652d58d1b52"
       },
       {
         "owner": "AgentCard",
-        "hash": "e4594d258437"
+        "hash": "9c9210c61189"
       }
     ],
     "src/app/components/Artifact.tsx": [
       {
         "owner": "Artifact",
-        "hash": "fdfb1c004429"
+        "hash": "b5d24e664b4f"
       }
     ],
     "src/app/components/ArtifactPreview.tsx": [
       {
         "owner": "ArtifactPreview",
-        "hash": "6189b8ed7e77"
+        "hash": "25200c7968c5"
       },
       {
         "owner": "ArtifactPreview",
-        "hash": "2aa0f288c8a7"
+        "hash": "7bfdca6a079b"
       },
       {
         "owner": "ArtifactPreview",
-        "hash": "ff51936b8df1"
+        "hash": "e65288a320c4"
       }
     ],
     "src/app/components/Workbench.tsx": [
       {
         "owner": "Workbench",
-        "hash": "521786abc132"
+        "hash": "059f404d0f67"
       },
       {
         "owner": "Workbench",
@@ -407,41 +407,41 @@
       },
       {
         "owner": "Workbench",
-        "hash": "57d5ec1cb246"
+        "hash": "da9d60e22270"
       },
       {
         "owner": "Workbench",
-        "hash": "f70110ed796c"
+        "hash": "9eba70f45f51"
       },
       {
         "owner": "Workbench",
-        "hash": "6dbbd819b86d"
+        "hash": "f5baa6a8d8e0"
       },
       {
         "owner": "Workbench",
-        "hash": "492d75695a99"
+        "hash": "074152b4050b"
       },
       {
         "owner": "Workbench",
-        "hash": "39524c3084ae"
+        "hash": "c539f2ab169b"
       },
       {
         "owner": "Workbench",
-        "hash": "7acc2dda622a"
+        "hash": "0971c67e18d1"
       },
       {
         "owner": "Workbench",
-        "hash": "83ff7aac50b0"
+        "hash": "9015dfef340e"
       },
       {
         "owner": "Workbench",
-        "hash": "f34f486b2101"
+        "hash": "9fece187d246"
       }
     ],
     "src/app/components/WorkbenchFiles.tsx": [
       {
         "owner": "WorkspaceFiles",
-        "hash": "7a433a787c3d"
+        "hash": "3dccf61829b3"
       },
       {
         "owner": "WorkspaceFile",
@@ -449,15 +449,15 @@
       },
       {
         "owner": "WorkspaceFile",
-        "hash": "3a5bc7fdc0ce"
+        "hash": "3562e2270055"
       },
       {
         "owner": "WorkspaceFile",
-        "hash": "dccbd877622a"
+        "hash": "b5952b6a2cc0"
       },
       {
         "owner": "WorkspaceFile",
-        "hash": "a2e63131c985"
+        "hash": "31c81d5d1666"
       },
       {
         "owner": "WorkspaceFile",
@@ -465,13 +465,13 @@
       },
       {
         "owner": "OpenFileApp",
-        "hash": "f8adc5e12025"
+        "hash": "4bebb202645c"
       }
     ],
     "src/app/components/documents/GeometryDocument.tsx": [
       {
         "owner": "GeometryDocument",
-        "hash": "b92cb3458322"
+        "hash": "c345b9ce1a05"
       }
     ],
     "src/app/components/documents/ImagePreview.tsx": [
@@ -483,15 +483,15 @@
     "src/app/components/documents/PdfPreview.tsx": [
       {
         "owner": "PdfPreview",
-        "hash": "fd17ccb568d8"
+        "hash": "140dbf40832e"
       },
       {
         "owner": "<module>",
-        "hash": "f67a06fcbcb2"
+        "hash": "0ac4ed24c020"
       },
       {
         "owner": "<module>",
-        "hash": "57ba33e42689"
+        "hash": "2b6c33ef23e4"
       },
       {
         "owner": "<module>",
@@ -501,7 +501,7 @@
     "src/app/components/documents/geometry/GeometryPreview.tsx": [
       {
         "owner": "GeometryPreview",
-        "hash": "fb36b4befe98"
+        "hash": "61f7be9e985b"
       },
       {
         "owner": "GeometryPreview",
@@ -515,49 +515,49 @@
       },
       {
         "owner": "ImageBody",
-        "hash": "e8d5989710af"
+        "hash": "55e7922cd5ca"
       }
     ],
     "src/app/components/workbench-documents/excel/excel.tsx": [
       {
         "owner": "ExcelBody",
-        "hash": "9d83e6574d87"
+        "hash": "ce12b1a152c5"
       },
       {
         "owner": "ExcelBody",
-        "hash": "30b60d9b44fa"
+        "hash": "d394ce305cbc"
       }
     ],
     "src/app/components/workbench-documents/html/HtmlBody.tsx": [
       {
         "owner": "HtmlFrame",
-        "hash": "9d5e9041721f"
+        "hash": "2946822fc6ce"
       },
       {
         "owner": "HtmlFrame",
-        "hash": "6ea88c6019b7"
+        "hash": "df0e077e907f"
       }
     ],
     "src/app/components/workbench-documents/resources.tsx": [
       {
         "owner": "WorkspaceImage",
-        "hash": "ab4d2780ee02"
+        "hash": "9810f167a62a"
       }
     ],
     "src/app/components/workbench-documents/zoom/ZoomControls.tsx": [
       {
         "owner": "<module>",
-        "hash": "82c6394d233e"
+        "hash": "413a609deedc"
       }
     ],
     "src/app/components/workbench-documents/zoom/ZoomViewport.tsx": [
       {
         "owner": "ZoomViewport",
-        "hash": "263aced19725"
+        "hash": "a0cc586b2110"
       },
       {
         "owner": "ZoomViewport",
-        "hash": "467b9f5ebd16"
+        "hash": "499ba413c758"
       }
     ],
     "src/app/composer/ComposerAttachments.tsx": [
@@ -567,7 +567,7 @@
       },
       {
         "owner": "DraftImage",
-        "hash": "059d1356caed"
+        "hash": "76529b4ab006"
       }
     ],
     "src/app/composer/GoalDock.tsx": [
@@ -589,23 +589,23 @@
       },
       {
         "owner": "GoalDock",
-        "hash": "f529a02c58af"
+        "hash": "186ad459781a"
       },
       {
         "owner": "GoalDock",
-        "hash": "bec5a2343e93"
+        "hash": "76e3ca153864"
       }
     ],
     "src/app/composer/ModelPicker.tsx": [
       {
         "owner": "ModelPicker",
-        "hash": "12c3420a4964"
+        "hash": "d152d4ea9c44"
       }
     ],
     "src/app/composer/QueueDock.tsx": [
       {
         "owner": "QueueThumb",
-        "hash": "96fb72d132a6"
+        "hash": "198234a6ee29"
       },
       {
         "owner": "QueueDock",
@@ -613,51 +613,51 @@
       },
       {
         "owner": "QueueDock",
-        "hash": "dca191ff7eb8"
+        "hash": "593b94b216f6"
       },
       {
         "owner": "QueueDock",
-        "hash": "f7398898aaa8"
+        "hash": "4736bf644601"
       },
       {
         "owner": "QueueDock",
-        "hash": "264db7c416da"
+        "hash": "0ef484e500ab"
       }
     ],
     "src/app/composer/TodoDock.tsx": [
       {
         "owner": "TodoDock",
-        "hash": "21054654a474"
+        "hash": "72f2a6e7b66e"
       }
     ],
     "src/app/new-conversation/ConversationComposer.tsx": [
       {
         "owner": "ConversationComposer",
-        "hash": "8af732ea1084"
+        "hash": "e7ff59e02505"
       },
       {
         "owner": "ConversationComposer",
-        "hash": "bb7f6baba690"
+        "hash": "70947d3c8706"
       }
     ],
     "src/app/resources/HooksPage.tsx": [
       {
         "owner": "HooksPage",
-        "hash": "c894b64c713a"
+        "hash": "ad41dee04fb7"
       }
     ],
     "src/app/resources/ResourceSurface.tsx": [
       {
         "owner": "ResourcePage",
-        "hash": "dfdd19552a13"
+        "hash": "c9abc672ef38"
       },
       {
         "owner": "ResourcePage",
-        "hash": "4fd74e66949d"
+        "hash": "7aa250d657d2"
       },
       {
         "owner": "ResourcePage",
-        "hash": "05a979605136"
+        "hash": "db6386d723fe"
       }
     ],
     "src/app/resources/mcp/McpEditor.tsx": [
@@ -667,17 +667,17 @@
       },
       {
         "owner": "Editor",
-        "hash": "f2f5a5b68994"
+        "hash": "ffaaf6fd10e2"
       },
       {
         "owner": "Editor",
-        "hash": "e8e9c371beca"
+        "hash": "6e394daafb86"
       }
     ],
     "src/app/resources/mcp/McpFormFields.tsx": [
       {
         "owner": "DraftText",
-        "hash": "fa4df84b0fee"
+        "hash": "2df33d8ffd84"
       },
       {
         "owner": "DraftText",
@@ -693,27 +693,27 @@
     "src/app/resources/plugins/PluginsPage.tsx": [
       {
         "owner": "PluginsPage",
-        "hash": "dfdd19552a13"
+        "hash": "c9abc672ef38"
       },
       {
         "owner": "PluginInventory",
-        "hash": "0e82fb6fb1ce"
+        "hash": "503894ff8d55"
       },
       {
         "owner": "PluginInventory",
-        "hash": "b214f9ec0fca"
+        "hash": "04e6dee6bd86"
       }
     ],
     "src/app/resources/plugins/usePluginCatalog.ts": [
       {
         "owner": "usePluginCatalog",
-        "hash": "f14c5f1fa667"
+        "hash": "c2d6f72478df"
       }
     ],
     "src/app/resources/shared/ResourceBrowser.tsx": [
       {
         "owner": "ResourceBrowser",
-        "hash": "caaa562bb988"
+        "hash": "7cf3941e6ec0"
       },
       {
         "owner": "ResourceBrowser",
@@ -723,27 +723,27 @@
     "src/app/resources/skills/SkillDetail.tsx": [
       {
         "owner": "SkillDetail",
-        "hash": "d8db4ebf219e"
+        "hash": "1540cce31340"
       },
       {
         "owner": "SkillDetail",
-        "hash": "03cdd3f77819"
+        "hash": "8a89ab44d2d3"
       },
       {
         "owner": "SkillDetail",
-        "hash": "8830b1de7398"
+        "hash": "cadce6917d53"
       }
     ],
     "src/app/resources/skills/useSkillCatalog.ts": [
       {
         "owner": "useSkillCatalog",
-        "hash": "80f39332b74f"
+        "hash": "9e93f3ed1e0f"
       }
     ],
     "src/app/resources/subagents/AgentEditor.tsx": [
       {
         "owner": "AgentEditor",
-        "hash": "fff15282b8bd"
+        "hash": "ce623a8ce3bc"
       }
     ],
     "src/app/scheduler/SessionTasks.tsx": [
@@ -761,11 +761,11 @@
     "src/app/scheduler/TaskManagerPage.tsx": [
       {
         "owner": "useNarrowViewport",
-        "hash": "a8748231361c"
+        "hash": "c390d093bae1"
       },
       {
         "owner": "TaskManagerPage",
-        "hash": "677e5980ae5f"
+        "hash": "f56fab00ba68"
       },
       {
         "owner": "TaskManagerPage",
@@ -775,53 +775,49 @@
     "src/app/settings/ScopeToolbar.tsx": [
       {
         "owner": "ScopeToolbar",
-        "hash": "f4052aec3a33"
+        "hash": "4c7b4daef3f5"
       }
     ],
     "src/app/settings/SettingsFeedback.tsx": [
       {
         "owner": "SettingsNotice",
-        "hash": "be39a036f197"
+        "hash": "5a4f24fdb9df"
       }
     ],
     "src/app/settings/SettingsScopeMenu.tsx": [
       {
         "owner": "SettingsScopeMenu",
-        "hash": "3e1ada520c9e"
+        "hash": "51beedda89d5"
       }
     ],
     "src/app/settings/WorkspaceFollowGlobal.tsx": [
       {
         "owner": "WorkspaceFollowGlobal",
-        "hash": "ca52dfcb4750"
+        "hash": "4eac4680c22d"
       },
       {
         "owner": "WorkspaceFollowGlobal",
-        "hash": "972fd58fc5dd"
+        "hash": "b2d652601dc4"
       },
       {
         "owner": "WorkspaceFollowGlobal",
-        "hash": "3f3b96b92884"
-      },
-      {
-        "owner": "WorkspaceFollowGlobal",
-        "hash": "3c6f9bea0bff"
+        "hash": "bd7e8ab2eb4d"
       }
     ],
     "src/app/settings/advanced/AutoRepair.tsx": [
       {
         "owner": "AutoRepairSection",
-        "hash": "77aabe85936b"
+        "hash": "21decccb6db2"
       },
       {
         "owner": "AutoRepairSection",
-        "hash": "4530495d033a"
+        "hash": "0bfbb2000627"
       }
     ],
     "src/app/settings/forms/bridge.tsx": [
       {
         "owner": "PageTransactionProvider",
-        "hash": "22f7d614dbdb"
+        "hash": "d174bed3bbdc"
       },
       {
         "owner": "PageTransactionProvider",
@@ -833,11 +829,11 @@
       },
       {
         "owner": "PageTransactionProvider",
-        "hash": "b2638ce81c25"
+        "hash": "5ff8a35ec112"
       },
       {
         "owner": "PageTransactionProvider",
-        "hash": "2d81cc964317"
+        "hash": "7517e82558da"
       },
       {
         "owner": "useUnitEditing",
@@ -845,7 +841,7 @@
       },
       {
         "owner": "useUnitEditing",
-        "hash": "34f7d3c7449c"
+        "hash": "797897587755"
       },
       {
         "owner": "useUnitEditing",
@@ -853,109 +849,109 @@
       },
       {
         "owner": "TypedUnitForm",
-        "hash": "14f22604fd21"
+        "hash": "317e9ca4da69"
       }
     ],
     "src/app/settings/forms/guard.tsx": [
       {
         "owner": "NavigationGuardProvider",
-        "hash": "93f56ca13b84"
+        "hash": "e162eb8e7418"
       }
     ],
     "src/app/settings/machines/react.ts": [
       {
         "owner": "useSettingsTarget",
-        "hash": "14118a08d042"
+        "hash": "35b9050bd941"
       },
       {
         "owner": "useSessionConfiguration",
-        "hash": "f9dfc24eea44"
+        "hash": "da610deeadbf"
       }
     ],
     "src/app/settings/models/ProviderConnection.tsx": [
       {
         "owner": "ProviderConnection",
-        "hash": "e03506e280f2"
+        "hash": "8725a614853d"
       }
     ],
     "src/app/trajectory/TrajectoryInspector.tsx": [
       {
         "owner": "CopyAction",
-        "hash": "72363111c9de"
+        "hash": "a3cc18d2e26d"
       },
       {
         "owner": "TrajectoryInspector",
-        "hash": "2ee427b2a4c7"
+        "hash": "4d7b77bd800f"
       }
     ],
     "src/app/trajectory/TrajectoryLedger.tsx": [
       {
         "owner": "TrajectoryLedger",
-        "hash": "aa816f7ec01f"
+        "hash": "6c8d6d7dc21e"
       }
     ],
     "src/app/trajectory/TrajectoryTimeline.tsx": [
       {
         "owner": "TimelineInteraction",
-        "hash": "a9dbb80979e9"
+        "hash": "ff313a233ca6"
       },
       {
         "owner": "TimelineInteraction",
-        "hash": "1b1f65f4ba5c"
+        "hash": "39fe50c204ca"
       }
     ],
     "src/app/workflows/run-canvas/ConversationRunCanvasHost.tsx": [
       {
         "owner": "ConversationRunCanvasHost",
-        "hash": "979c1ccb8f08"
+        "hash": "c311dc5c04ab"
       },
       {
         "owner": "ConversationRunCanvasHost",
-        "hash": "73b910bf6773"
+        "hash": "7b1aa9854693"
       }
     ],
     "src/app/workflows/run-canvas/WorkflowRunCanvas.tsx": [
       {
         "owner": "VisitFieldPanel",
-        "hash": "5d5f1d8598ed"
+        "hash": "81f6ac97e81e"
       },
       {
         "owner": "WorkflowRunCanvas",
-        "hash": "c3be25258ea7"
+        "hash": "0cd126d3abdc"
       },
       {
         "owner": "WorkflowRunCanvas",
-        "hash": "6f0be1a163cd"
+        "hash": "eec74c0f8f7e"
       },
       {
         "owner": "WorkflowRunCanvas",
-        "hash": "172bd680b56f"
+        "hash": "3447a8180c2d"
       },
       {
         "owner": "WorkflowRunCanvas",
-        "hash": "cbf525f7392d"
+        "hash": "d6c69b4549a5"
       },
       {
         "owner": "WorkflowRunCanvas",
-        "hash": "c62d70f01893"
+        "hash": "141b1303b48b"
       },
       {
         "owner": "WorkflowRunCanvas",
-        "hash": "351f2588eb86"
+        "hash": "cac31a4ec3bd"
       },
       {
         "owner": "WorkflowRunCanvas",
-        "hash": "8774d2c7d23f"
+        "hash": "0d13884a7f39"
       },
       {
         "owner": "WorkflowRunCanvas",
-        "hash": "8b0eb0943844"
+        "hash": "ea96fdfecd89"
       }
     ],
     "src/app/workflows/ui/editor/Canvas.tsx": [
       {
         "owner": "<module>",
-        "hash": "1afa993f8232"
+        "hash": "a308ca81c9d1"
       },
       {
         "owner": "<module>",
@@ -963,39 +959,39 @@
       },
       {
         "owner": "<module>",
-        "hash": "983916e97f08"
+        "hash": "b9d8dc186e0c"
       },
       {
         "owner": "<module>",
-        "hash": "2f7aceb7f2a4"
+        "hash": "e21c9ae07ec7"
       },
       {
         "owner": "<module>",
-        "hash": "c9b0a37c39a8"
+        "hash": "53309bdab524"
       },
       {
         "owner": "<module>",
-        "hash": "d3e32a12e3fe"
+        "hash": "12c5a8b6b0bd"
       },
       {
         "owner": "<module>",
-        "hash": "c62ee7acfdca"
+        "hash": "e6ff8e8be2ab"
       }
     ],
     "src/app/workflows/ui/editor/Inspector.tsx": [
       {
         "owner": "Inspector",
-        "hash": "8870f1b2a245"
+        "hash": "9213c7b2535f"
       },
       {
         "owner": "Inspector",
-        "hash": "ca69efffde1c"
+        "hash": "037b16c7eea8"
       }
     ],
     "src/app/workflows/ui/editor/NextStep.tsx": [
       {
         "owner": "NextStep",
-        "hash": "93acd12a7eab"
+        "hash": "1169a04da7ee"
       }
     ],
     "src/app/workflows/ui/editor/Palette.tsx": [
@@ -1005,61 +1001,61 @@
       },
       {
         "owner": "Palette",
-        "hash": "6840a845e80d"
+        "hash": "dd33b663e8e1"
       }
     ],
     "src/app/workflows/ui/editor/WorkflowEditor.tsx": [
       {
         "owner": "WorkflowEditor",
-        "hash": "71376ca29255"
+        "hash": "ed4fbfb9ea60"
       },
       {
         "owner": "WorkflowEditor",
-        "hash": "48a809d02337"
+        "hash": "b2209e95cd30"
       },
       {
         "owner": "WorkflowEditor",
-        "hash": "bb035c5b783b"
+        "hash": "8f8470771cfd"
       },
       {
         "owner": "WorkflowEditor",
-        "hash": "687626265cca"
+        "hash": "5cd1719b8faa"
       },
       {
         "owner": "WorkflowEditor",
-        "hash": "7af8affafd75"
+        "hash": "237d3f2de8a1"
       }
     ],
     "src/app/workflows/ui/editor/WorkflowNode.tsx": [
       {
         "owner": "<module>",
-        "hash": "3fc50f36f469"
+        "hash": "58729579460b"
       }
     ],
     "src/app/workflows/ui/editor/forms/CodeSignatureButton.tsx": [
       {
         "owner": "CodeSignatureButton",
-        "hash": "80b51f248531"
+        "hash": "9667c3fbb27f"
       }
     ],
     "src/app/workflows/ui/editor/forms/ModelSelection.tsx": [
       {
         "owner": "useModelChoices",
-        "hash": "7348b487c2dc"
+        "hash": "1361fe455b2b"
       }
     ],
     "src/app/workflows/ui/editor/forms/PromptEditor.tsx": [
       {
         "owner": "Sync",
-        "hash": "1f611896ce13"
+        "hash": "3d50b5301379"
       },
       {
         "owner": "Sync",
-        "hash": "0b055cbd63eb"
+        "hash": "b10aae3d9d17"
       },
       {
         "owner": "Sync",
-        "hash": "dd4925f505a6"
+        "hash": "616d856611b6"
       }
     ],
     "src/app/workflows/ui/editor/forms/ReferencePicker.tsx": [
@@ -1069,17 +1065,17 @@
       },
       {
         "owner": "ReferencePicker",
-        "hash": "8e2bf0acebbb"
+        "hash": "2422f310617d"
       },
       {
         "owner": "ReferencePicker",
-        "hash": "93a447907062"
+        "hash": "949156be80f4"
       }
     ],
     "src/app/workflows/ui/editor/forms/analysis.ts": [
       {
         "owner": "useCandidateAnalysis",
-        "hash": "27390076f74c"
+        "hash": "ac791cccd8b1"
       }
     ],
     "src/app/workflows/ui/editor/forms/drafts.tsx": [
@@ -1097,21 +1093,21 @@
     "src/app/workflows/ui/editor/forms/useReferenceSchema.ts": [
       {
         "owner": "useReferenceSchema",
-        "hash": "692b0fa821dd"
+        "hash": "c7ad3160ebcc"
       }
     ],
     "src/app/workflows/ui/editor/note/NoteNode.tsx": [
       {
         "owner": "Sync",
-        "hash": "48bb8aed0738"
+        "hash": "18581e2237cd"
       },
       {
         "owner": "Sync",
-        "hash": "d632c1ea85fd"
+        "hash": "34180fb5d752"
       },
       {
         "owner": "useFormat",
-        "hash": "c354468ca79e"
+        "hash": "73f0652119f8"
       },
       {
         "owner": "LinkBar",
@@ -1125,81 +1121,81 @@
       },
       {
         "owner": "WorkflowLibrary",
-        "hash": "f683ed89b8cb"
+        "hash": "4a61bb9d147c"
       },
       {
         "owner": "WorkflowLibrary",
-        "hash": "1f1a1433bb19"
+        "hash": "3c90e4eca957"
       }
     ],
     "src/app/workflows/ui/library/dialogs.tsx": [
       {
         "owner": "InfoDialog",
-        "hash": "218aa834a87b"
+        "hash": "d16ec5b35a5a"
       }
     ],
     "src/components/ui/popover.tsx": [
       {
         "owner": "PopoverPopup",
-        "hash": "67417ff87408"
+        "hash": "65f6fddb8c79"
       }
     ],
     "src/presentation/agent/ModelSelect.tsx": [
       {
         "owner": "ModelSelect",
-        "hash": "16f7a1e7a213"
+        "hash": "b435b4f39a45"
       }
     ],
     "src/presentation/agent/RunningStatus.tsx": [
       {
         "owner": "<module>",
-        "hash": "95e575148314"
+        "hash": "019b21d2bc05"
       }
     ],
     "src/presentation/agent/StepGroup.tsx": [
       {
         "owner": "useStableLiveTitle",
-        "hash": "3abca7c4cbd9"
+        "hash": "3068e5b78752"
       }
     ],
     "src/presentation/agent/searchable-hidden.ts": [
       {
         "owner": "useSearchableHidden",
-        "hash": "fef79b7d2c08"
+        "hash": "0f3bb8f186be"
       }
     ],
     "src/presentation/attachments/AttachmentRail.tsx": [
       {
         "owner": "AttachmentRail",
-        "hash": "0723db028cf4"
+        "hash": "914b6a77bf88"
       }
     ],
     "src/presentation/dockkit/components/DockSurface.tsx": [
       {
         "owner": "Surface",
-        "hash": "d6bfd009fb5e"
+        "hash": "1c01b75d308f"
       },
       {
         "owner": "Surface",
-        "hash": "cfdfe581482a"
+        "hash": "05e384217a88"
       }
     ],
     "src/presentation/dockkit/components/TabLayout.tsx": [
       {
         "owner": "TabHost",
-        "hash": "b875c8362fec"
+        "hash": "20861335f490"
       }
     ],
     "src/presentation/dockkit/components/TabMenu.tsx": [
       {
         "owner": "TabMenu",
-        "hash": "d8769604770d"
+        "hash": "bf159e763600"
       }
     ],
     "src/presentation/dockkit/components/pointer.ts": [
       {
         "owner": "useGesture",
-        "hash": "ceb5e864e634"
+        "hash": "0cafb66d6ce5"
       }
     ],
     "src/presentation/layout/AppFrame.tsx": [
@@ -1215,167 +1211,167 @@
     "src/presentation/markdown/ExpressBlueprint.tsx": [
       {
         "owner": "ExpressBlueprint",
-        "hash": "c785676ffe20"
+        "hash": "e73c5c6a7484"
       }
     ],
     "src/presentation/markdown/ExpressGeneration.tsx": [
       {
         "owner": "Reveal",
-        "hash": "0f3aae9e20ee"
+        "hash": "c86850eed9b6"
       }
     ],
     "src/presentation/markdown/vendor/playground/a2ui/catalog/renderers/content.tsx": [
       {
         "owner": "StreamWords",
-        "hash": "477125f8d4dc"
+        "hash": "ce1d9b03912b"
       }
     ],
     "src/presentation/markdown/vendor/playground/a2ui/catalog/renderers/map/map-canvas.tsx": [
       {
         "owner": "MapCanvas",
-        "hash": "4d487c5b69a6"
+        "hash": "ba7847c6cd29"
       },
       {
         "owner": "MapCanvas",
-        "hash": "92a0fd60b6be"
+        "hash": "5cb024318393"
       },
       {
         "owner": "MapCanvas",
-        "hash": "6056eb89f936"
+        "hash": "d325a0304a22"
       }
     ],
     "src/presentation/markdown/vendor/playground/a2ui/catalog/renderers/maps.tsx": [
       {
         "owner": "PlaceList",
-        "hash": "a707e9184cf2"
+        "hash": "2c3b49a880d5"
       }
     ],
     "src/presentation/markdown/vendor/playground/a2ui/catalog/renderers/use-bound.ts": [
       {
         "owner": "useBound",
-        "hash": "7fcfba8ee7c9"
+        "hash": "e03ccff54d12"
       }
     ],
     "src/presentation/primitives/BundledIcon.tsx": [
       {
         "owner": "useBundledIcons",
-        "hash": "aec2be1b320a"
+        "hash": "8b89cffd6dcf"
       }
     ],
     "src/presentation/primitives/ConnectionIndicator.tsx": [
       {
         "owner": "ConnectionIndicator",
-        "hash": "da753aaf3132"
+        "hash": "58fcf17f02ae"
       }
     ],
     "src/presentation/primitives/DialogSurface.tsx": [
       {
         "owner": "DialogSurface",
-        "hash": "9be9dd98e3c9"
+        "hash": "b2451890fad4"
       }
     ],
     "src/presentation/primitives/HoverCard.tsx": [
       {
         "owner": "HoverCard",
-        "hash": "d9ebf7cf8db5"
+        "hash": "717b91aa754a"
       },
       {
         "owner": "HoverCard",
-        "hash": "13ae9d1fe111"
+        "hash": "a35e06f6f96a"
       },
       {
         "owner": "HoverCard",
-        "hash": "3c0b7fd2fad5"
+        "hash": "95f9b8614b5b"
       },
       {
         "owner": "HoverCard",
-        "hash": "29584e1e9a03"
+        "hash": "9c45f1fe3150"
       },
       {
         "owner": "HoverCard",
-        "hash": "a464a049ed5f"
+        "hash": "6be77c2e3127"
       }
     ],
     "src/presentation/primitives/JsonTree.tsx": [
       {
         "owner": "JsonTree",
-        "hash": "715d0f237387"
+        "hash": "13bbd047d8df"
       },
       {
         "owner": "JsonTree",
-        "hash": "9a2046aae5a3"
+        "hash": "688aaca3f87a"
       }
     ],
     "src/presentation/primitives/Marquee.tsx": [
       {
         "owner": "useHoverMarquee",
-        "hash": "8d7f88564631"
+        "hash": "06c4c87f2242"
       }
     ],
     "src/presentation/primitives/Menu.tsx": [
       {
         "owner": "NativeMenuButton",
-        "hash": "31d24163c88e"
+        "hash": "94adf1ae2e9b"
       },
       {
         "owner": "SubmenuRow",
-        "hash": "7b5c32aa3da5"
+        "hash": "ba7ff57aefed"
       },
       {
         "owner": "SubmenuRow",
-        "hash": "43d8849c4702"
+        "hash": "f6a803c87cf0"
       },
       {
         "owner": "SubmenuRow",
-        "hash": "b36a16be2df3"
+        "hash": "72bf3b7efc6c"
       },
       {
         "owner": "SubmenuRow",
-        "hash": "840c4d6aeac9"
+        "hash": "190e1f6a0ca4"
       },
       {
         "owner": "Menu",
-        "hash": "474ef620be6e"
+        "hash": "705d3935956d"
       },
       {
         "owner": "Menu",
-        "hash": "e0645eef7f4e"
+        "hash": "995df58f1b5a"
       },
       {
         "owner": "Menu",
-        "hash": "56700470adff"
+        "hash": "7bb522ea820b"
       },
       {
         "owner": "Menu",
-        "hash": "e26db53356cc"
+        "hash": "e0b5eee03797"
       },
       {
         "owner": "Menu",
-        "hash": "1038065ea2a3"
+        "hash": "24f4eedee9db"
       },
       {
         "owner": "Menu",
-        "hash": "d9a63f52be88"
+        "hash": "f01d3b35e51d"
       }
     ],
     "src/presentation/primitives/Toast.tsx": [
       {
         "owner": "Emitter",
-        "hash": "b5ed6f41e24a"
+        "hash": "94188b2444c2"
       },
       {
         "owner": "Emitter",
-        "hash": "41f9fb0690b6"
+        "hash": "241f4b41d765"
       },
       {
         "owner": "AnchorProbe",
-        "hash": "7ca73dd04fa1"
+        "hash": "a2455984c3a2"
       }
     ],
     "src/presentation/primitives/Tooltip.tsx": [
       {
         "owner": "Tooltip",
-        "hash": "90929d653875"
+        "hash": "d235724ea78a"
       },
       {
         "owner": "Tooltip",
@@ -1391,17 +1387,17 @@
     "src/presentation/settings/SettingsPageShell.tsx": [
       {
         "owner": "SettingsPageFooter",
-        "hash": "7c07c6f40bbf"
+        "hash": "194a9047692c"
       }
     ],
     "src/presentation/settings/SettingsRoot.tsx": [
       {
         "owner": "SettingsPanel",
-        "hash": "cb85ecf5e67d"
+        "hash": "8d3362aa8866"
       },
       {
         "owner": "useNavigationFocusHandoff",
-        "hash": "72239f3065fe"
+        "hash": "0d360532375f"
       }
     ],
     "src/presentation/sidebar/HomeSidebar.tsx": [
@@ -1413,13 +1409,13 @@
     "src/presentation/workspace/Rows.tsx": [
       {
         "owner": "useTitleMarquee",
-        "hash": "e83cf1559595"
+        "hash": "3955da113976"
       }
     ],
     "src/presentation/workspace/WorkspaceBrowser.tsx": [
       {
         "owner": "WorkspaceBrowser",
-        "hash": "821096043d80"
+        "hash": "945ae487751d"
       }
     ],
     "src/workspaces/RenameSession.tsx": [
@@ -1431,7 +1427,7 @@
     "src/workspaces/WorkspaceFolderDialog.tsx": [
       {
         "owner": "WorkspaceFolderDialog",
-        "hash": "372a12f6a4e8"
+        "hash": "69bf0e5ec9f0"
       }
     ],
     "src/workspaces/WorkspaceNavigation.tsx": [
@@ -1441,11 +1437,11 @@
       },
       {
         "owner": "LiveSessionNode",
-        "hash": "78a1d4d4b1a3"
+        "hash": "95f6436b271a"
       },
       {
         "owner": "LiveSessionNode",
-        "hash": "c9260d7f870b"
+        "hash": "48de9b7a8d85"
       }
     ]
   }

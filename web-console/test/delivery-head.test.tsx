@@ -72,7 +72,6 @@ it.each([
  owned=false;ui.rerender(view());
  if(settle==='hidden')await act(async()=>settleRetired());
  owned=true;ui.rerender(view());
- // The parent keeps its loaded prefix, but does not keep the old read's busy state.
  expect((ui.getByRole('button',{name:'Show more'}) as HTMLButtonElement).disabled).toBe(false);
  expect(ui.getByRole('button',{name:'Show all 16 delivered files'})).toBeTruthy();
  if(settle==='returned')await act(async()=>settleRetired());

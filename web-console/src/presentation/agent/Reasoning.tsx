@@ -6,7 +6,6 @@ import { IconThinkOutline14 } from '../primitives/icons';
 import { MarkdownText } from '../markdown/MarkdownText';
 import { TextShimmer } from '../primitives/TextShimmer';
 
-/** Advance the running preview only when a paragraph's first line is complete. */
 function previewLine(text: string, running: boolean): string {
  if (!running) return text.split('\n', 1)[0];
  let summary = '', paragraphStart = 0;

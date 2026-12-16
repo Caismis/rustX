@@ -51,7 +51,6 @@ pub fn attach(
     value: &mut ObservationEventWitness,
     cursor: crate::TranscriptCursor,
 ) -> Result<Vec<u8>, ConversationStoreError> {
-    // The original json_set guard applied to JSON bytes before the T patch.
     codec::public_length(value, 16384 - 128)?;
     value.transcript_cursor = Some(cursor);
     codec::public_length(value, 16384)?;

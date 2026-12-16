@@ -69,8 +69,6 @@ fn schema_versions(connection: &Connection) -> Result<(i64, i64), ConversationSt
     ))
 }
 
-/// Triggers can observe or change intermediate native/derived rows. Preserve
-/// those SQL programs' ordering, including TEMP triggers and dynamic DDL.
 fn no_custom_triggers(connection: &Connection) -> Result<bool, ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     GUARD_SCANS.with(|count| count.set(count.get() + 1));
@@ -89,7 +87,7 @@ pub struct Entry<'a> {
     pub trace_total: u64,
 }
 
-#[allow(clippy::struct_excessive_bools)] // Independent domain availability and two fixed native owner preparations.
+#[allow(clippy::struct_excessive_bools)]
 struct Row {
     members: Option<observation_members::Captured>,
     execution: Option<observation_execution::Captured>,
@@ -107,7 +105,7 @@ pub struct Inserted {
     pub facts: append_facts::Facts,
 }
 
-#[allow(clippy::too_many_arguments)] // Fixed native append plus its request/publication owner proof.
+#[allow(clippy::too_many_arguments)]
 pub fn prepared(
     guard: &Guard,
     transaction: &Transaction<'_>,
@@ -123,8 +121,6 @@ pub fn prepared(
             "native prepared event lost its owning transaction".into(),
         ));
     }
-    // Auxiliary lifecycle indexing and configuration transcript capture retain
-    // main's native-first order. Agent turns keep the prepared single INSERT.
     if event.event.is_auxiliary_model_request()
         || matches!(
             event.event,
@@ -246,8 +242,6 @@ fn prepare(
         || matches!(event.event, RuntimeEvent::InboundTurnAdopted { .. });
     let turn = turn_required
         .then(|| {
-            // Pending Turn preparation has no SQL writes; even the adoption
-            // prompt is returned for the same final INSERT.
             super::optional_display_value(observation_turn::prepare(
                 transaction,
                 event,

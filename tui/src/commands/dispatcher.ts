@@ -15,28 +15,6 @@ import { editSourcePolicy, sourcePolicyUsage } from './source-policy.ts';
 import { isAttemptActive } from "../presentation/state.ts";
 import { archiveDestination } from "../app-server/archive.ts";
 import { renderRepairInspection, type SourceRepairObservation } from "../presentation/source-repairs.ts";
-/**
- * The command/input dispatcher.
- *
- * ```text
- * editor submission
- *   -> parseCommandLine
- *        |
- *        +-- a command  -> render projection state, or invoke ONE canonical
- *        |                 Runtime Client operation
- *        +-- plain text -> submit_inbound
- * ```
- *
- * The dispatcher produces *typed presentation intents* — an inspection view,
- * transient feedback, an overlay to open, or a quit request — rather than
- * touching the terminal itself. That keeps it testable without a real
- * terminal and keeps Pi at the outermost layer.
- *
- * What it must never do: read `rustx.toml`, resolve a credential, execute a
- * tool, read a `SKILL.md`, compose an Agent Status, drain a mailbox, or reach
- * a provider. Every one of those is Rust-owned, and several are reachable
- * only through operations this file calls.
- */
 
 import type { AppServerHost } from "../app-server/host.ts";
 import type { AppServerSession } from "../app-server/session.ts";
@@ -52,7 +30,6 @@ import type { CatalogModelView, SessionModelConfig, SessionSettings, SessionUser
 const AUXILIARY_USAGE =
   "usage: /model auxiliary clear | follow | set <provider/model> | profile lowest | profile model_default | profile set <id> | profile clear";
 
-/** Native model identity (ModelId): nonempty segments without whitespace. */
 function isNativeModelId(value: string): boolean {
   return value.length > 0 && value.split("/").every((segment) => segment.length > 0) && !/\p{White_Space}/u.test(value);
 }
@@ -81,8 +58,6 @@ export class CommandDispatcher {
   #jobRead?: object;
   readonly #jobPages = new WeakMap<AppServerSession, { activeOnly: boolean; cursor: string }>();
   #context: DispatcherContext;
-  // A retained command is one submission until its response is classified.
-  // Other controls and commands (including on a replacement attachment) remain usable.
   readonly #agentMessageSubmissions = new WeakSet<AppServerSession>();
   readonly #observationReads = new WeakMap<AppServerSession,object>();
   readonly #contentDecoders = new WeakMap<AppServerSession, { identity: string; end: number; extent?:number; representation?:string;view?:object; decoder: InstanceType<typeof TextDecoder> }>();
@@ -361,7 +336,6 @@ export class CommandDispatcher {
           return inspect('Deferred content bytes', `${offset}–${offset + range.bytes.length} / ${ref.readable_end} bytes\n${text}\n${range.next === undefined ? 'End of content.' : `/content ${index + 1} ${range.next} loads the next byte range.`}`);
         }
         case "/files":
-          // One bounded native transcript page; older pages load on request.
           return { kind: "choose_delivery", page: await session.deliveryPage() };
         case "/model-position": {
           const values=argument.trim().split(/\s+/);
@@ -639,8 +613,6 @@ export class CommandDispatcher {
     return inspect(
       "Session",
       [
-        // An unnamed Session has no name line rather than a placeholder one:
-        // the identity below is what it is actually known by.
         ...(refreshed.name == null ? [] : [`name ${refreshed.name}`]),
         `session ${refreshed.id}`,
         `active node ${refreshed.active_node}`,
@@ -676,7 +648,6 @@ export class CommandDispatcher {
     const text = (hasBudget ? words.slice(2) : words).join(" ");
     if (action === "create") {
       if (!text) return transient("error", "usage: /goal create [--budget <rounds>] <objective>");
-      // The native control owns activation and the returned revision.
       const view = await session.goal({
         action: "create",
         objective: text,
@@ -780,8 +751,6 @@ export class CommandDispatcher {
 
   async #configuration(session: AppServerSession, argument: string): Promise<CommandOutcome> {
     if (argument !== "settings") return transient("error", "usage: /session [settings]");
-    // Native commits saved configuration at the Session's own safe boundary;
-    // this is inspection only.
     const application = await session.readConfiguration();
     return inspect("Session settings", [
       renderSettings(session.state, await session.configuration()),
@@ -824,8 +793,6 @@ export class CommandDispatcher {
   }
 
   async #tree(session: AppServerSession): Promise<CommandOutcome> {
-    // The graph is a durable catalog read and the boundaries are a live Surface
-    // read: two owners, two requests, and no third place that could disagree.
     const host = this.#context.host;
     const [current, tree, page] = await Promise.all([
       host.readSession(session.sessionId),
@@ -858,8 +825,6 @@ export class CommandDispatcher {
     state: PresentationState,
     argument: string,
   ): Promise<CommandOutcome> {
-    // `show` is answered from the projection alone; every other spelling
-    // needs the runtime's authoritative catalog.
     if (/^profile(?:\s|$)/.test(argument)) {
       const parts = argument.split(/\s+/);
       const clear = parts.length === 2 && parts[1] === "clear";
@@ -894,9 +859,6 @@ export class CommandDispatcher {
       if (verb === "set") {
         if (parts.length !== 3) return transient("error", AUXILIARY_USAGE);
         const modelId = parts[2]!;
-        // Never treat the first catalog page as the full catalog. Verify the
-        // bounded native identity here; native model_set remains the authority
-        // for whether that identity is currently selectable.
         if (!isNativeModelId(modelId)) {
           return transient("error", `${modelId} is not a valid native model identity.`);
         }
@@ -1028,8 +990,6 @@ export class CommandDispatcher {
         : [
             `session model -> ${updated.configured.model}; ${selectionNote}`,
           ];
-      // Leave a visible line for the unanswered-request warning within the
-      // transient surface's three-line bound.
       if (!session.modelSelectionOutcomeUnknown) modelFeedback.push(`capabilities: ${updated.effective == null ? "unavailable" : capabilitySummary(updated.effective)}`);
       return transient(
         "info",

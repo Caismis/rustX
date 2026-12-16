@@ -1,4 +1,3 @@
-/** The standalone example runs against the actual process in the normal TUI CI lane. */
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {existsSync,mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';

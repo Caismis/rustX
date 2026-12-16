@@ -1,7 +1,5 @@
-/** Exact browser authority for carrier requests: an IP literal for this socket, never a DNS name. */
 import { isIP } from 'node:net';
 
-/** Canonical IP literal: IPv4-mapped IPv6 becomes its IPv4, IPv6 is compressed. */
 function ipLiteral(value: string): string | undefined {
   if (isIP(value) === 4) return value;
   if (isIP(value) !== 6) return undefined;
@@ -24,8 +22,6 @@ function host(header: string): { name: string; port: string } | undefined {
   return { name: url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname, port: url.port };
 }
 
-/** The Origin names this socket's authority. A TLS-terminating proxy keeps
- * Host, so https and http Origins compare by host[:port] alone. */
 function origin(value: string, target: { name: string; port: string }): boolean {
   let url: URL;
   try { url = new URL(value); } catch { return false; }

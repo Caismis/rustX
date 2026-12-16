@@ -1,4 +1,3 @@
-//! Test-only native receipt notices; original events are read outside callbacks.
 use crate::durable::{
     ConversationStore,
     observation::NativeObservationBatch,
@@ -197,7 +196,6 @@ impl PublicationProjectionCommit for NativeJournalRecorder {
     }
 }
 
-/// One scalar notice and an original Journal cursor; never a client projection ACK.
 pub(crate) struct OriginalJournal {
     recorder: Arc<NativeJournalRecorder>,
     journal: watch::Receiver<u64>,
@@ -256,7 +254,6 @@ impl OriginalJournal {
     ) -> RuntimeEventEnvelope {
         loop {
             if let Some(event) = self.next_page().await.into_iter().find(&matches) {
-                // Later original rows in this same bounded page remain unread.
                 self.after = event.sequence;
                 return event;
             }

@@ -46,8 +46,6 @@ interface Input { client: AppServerClient; settings: SettingsNavigationActor; ho
 type NavigationEvent = Extract<ShellNavigationEvent, { type: 'OPEN' | 'DRAFT' | 'HOME' | 'WORKFLOWS' | 'SCHEDULES' | 'SETTINGS' | 'RESOURCES' }>;
 interface WorkflowLeave { event: NavigationEvent }
 export interface ShellNavigationContext extends Omit<Input, 'route'> {
-  // Home keeps its editor and controls across primary pages. Executable
-  // conversation transitions establish their own control identity.
   binding: number; control: object; route: ShellRoute; pending?: Pending; error?: string;
   /** Explicit navigation intent, independent of a draft's retained identity. */
   intentRevision: number;
@@ -103,8 +101,6 @@ function sessionRecoveryCurrent(client: AppServerClient, sessionId: string) {
   return client.isAttachmentPreparing(sessionId)
     || client.isAttachmentControlCurrent(sessionId, client.getSnapshot().views[sessionId]?.attachmentObservation);
 }
-/** A selected Session owns local input before it owns executable controls.
- * Ordinary selection and History Return share this target-bound publication. */
 function pendingSessionDraft(context: ShellNavigationContext, pending: Pending, sessionId: string, intentRevision = context.intentRevision) {
   const route = { kind: 'session-draft' as const, sessionId };
   const destination = pending.destination;
@@ -119,8 +115,6 @@ function pendingSessionDraft(context: ShellNavigationContext, pending: Pending, 
     route, draftSession: { sessionId, intent: pending, intentRevision,
       wasAdmitted: pending.recovery === true && !replacing && context.draftSession?.wasAdmitted === true } };
 }
-/** Disposable preparation owns publication only. Native calls below are finite
- * lifecycle commands: aborting this actor retires admission, never settlement. */
 async function prepare(input: { client: AppServerClient; host: ProductHostWorkspaces; workspaces: WorkspaceAuthority; pending: Pending; parent: { send(event: ShellNavigationEvent): void } }, signal: AbortSignal): Promise<Prepared> {
   const { client, pending } = input, destination = pending.destination;
   const current = () => !signal.aborted && authorityCurrent(client, pending);
@@ -141,9 +135,6 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
           const [location] = await input.workspaces.classify([resolved.cwd], native.endpoint, observation, signal);
           if (!observation.current() || !location.authorized) return empty;
         }
-        // Creation may finish while Workspace authorization is suspended.
-        // Revalidate that Session against fresh lifecycle state before Home,
-        // including deletion that settled during the same authorization wait.
         const created = firstSubmissions(client).draft(String(destination.binding))?.session;
         if (!created) return { pending, route };
         route = { kind: 'session-draft', sessionId: created.id };
@@ -152,10 +143,6 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
       const sessionId = route.sessionId;
       const view = native.views[sessionId];
       if (!view || view.deleting || view.deletionRecovery) return empty;
-      // Attachment intent is native execution authority, not ownership of the
-      // retained local editor. Uncertain settlement can release that intent.
-      // A disconnected Home is a local draft/recovery surface, never executable.
-      // Reconnect and attachment admission remain exclusively lifecycle-owned.
       if (native.connection !== 'connected') return { pending, route: { kind: 'session-draft', sessionId } };
       const summary = view.summary ?? native.sessions.find(row => row.id === sessionId)
         ?? await client.readSessionSummary(sessionId);
@@ -168,23 +155,15 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
       const executable = client.isAttachmentControlCurrent(sessionId, latest.attachmentObservation);
       return { pending, route: { kind: executable ? 'session' : 'session-draft', sessionId }, observation: executable ? latest.attachmentObservation : undefined };
     } catch {
-      // A remembered identity cannot substitute for fresh authorization.
       return empty;
     }
   }
   if (destination.kind === 'creation') {
-    // Observe the native FirstSubmissions owner; this actor never creates,
-    // attaches or executes the draft. A Home return can replace publication
-    // interest while the original creation and Send continue to settle.
     return await new Promise<Prepared>((resolve, reject) => {
       const inspect = () => {
         const flow = firstSubmissions(client).draft(destination.binding);
         if (flow?.session) input.parent.send({ type: 'CREATION.KNOWN', pending, sessionId: flow.session.id });
-        // A known Session outlives recovery or discard of its first input.
-        // Neither action creates or attaches that Session again.
         if (flow && !flow.session && ['failed', 'rejected', 'uncertain', 'discarded', 'paused'].includes(flow.phase)) { cleanup(); reject(flow.error ?? new Error('Conversation preparation stopped.')); return; }
-        // FirstSubmissions advances past attaching only after its native port
-        // has completed the handoff. Do not replace that port's control fence.
         if (flow?.session && flow.phase !== 'attaching') {
           const observation = client.getSnapshot().views[flow.session.id]?.attachmentObservation;
           if (client.isAttachmentControlCurrent(flow.session.id, observation)) {
@@ -212,15 +191,11 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
         if (!await scope.openNode(requestedNode, requestedConversation)) throw new RetiredPreparation();
       }
       if (pending.recovery) {
-        // Automatic navigation owns publication only. Lifecycle alone decides
-        // whether transport recovery may Open; unresolved effects are not retried.
         await client.waitForAttachment(sessionId, current);
       } else if (destination.kind === 'restore-session' && firstSubmissions(client).session(sessionId) && !['admitted', 'discarded'].includes(firstSubmissions(client).session(sessionId)!.phase)) {
         if (firstSubmissions(client).session(sessionId)!.phase === 'attaching') await client.waitForAttachment(sessionId, current);
         if (!client.isAttachmentControlCurrent(sessionId, client.getSnapshot().views[sessionId]?.attachmentObservation)) return { pending, route: { kind: 'session-draft', sessionId } };
       } else if (!client.isAttachmentControlCurrent(sessionId, client.getSnapshot().views[sessionId]?.attachmentObservation)) {
-        // Native attachment evidence admits publication; supplementary metadata
-        // settlement continues in Session Lifecycle after this disposable read.
         await new Promise<void>((resolve, reject) => {
           void client.attach(sessionId, requestedNode, current, () => {
             const proof = client.getSnapshot().views[sessionId]?.attachmentObservation;
@@ -266,8 +241,6 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
     }
   }
   const observation = readyObservation ?? client.getSnapshot().views[sessionId]?.attachmentObservation;
-  // Ready was proved by the native checkpoint/subscription handoff. A later
-  // same-claim resync disables controls but does not undo that navigation proof.
   if ((destination.kind === 'session' || destination.kind === 'restore-session') && !readyObservation && !client.isAttachmentControlCurrent(sessionId, observation)) throw new RetiredPreparation();
   return { pending, route: { kind: 'session', sessionId }, observation, content, replay };
 }
@@ -297,8 +270,6 @@ export const shellNavigationMachine = setup({
       const next = input.parent.getSnapshot().context.route;
       if (next === route) return;
       route = next;
-      // Reconnect can reach the native attach while Settings owns the view.
-      // Returning Home must sample that proof even without a new native event.
       if (route.kind === 'session-draft') observe();
     });
     observe();
@@ -405,8 +376,6 @@ export const shellNavigationMachine = setup({
         ? userMessageRetry(context.client.getSnapshot().views[destination.sessionId], destination.locator, destination.replacementText)
         : destination.kind === 'transition' && destination.action === 'retry' && destination.response
           ? responseRetry(context.client.getSnapshot().views[destination.sessionId], destination.response) : undefined;
-      // Local selection never borrows another Session's editor or authority.
-      // Its own executable promotion retains this same binding.
       return { ...((destination.kind === 'restore-session' || destination.kind === 'session') ? pendingSessionDraft(context, pending, destination.sessionId) : {}), pending, retry, dismissedSidebar: undefined, command: undefined, error: undefined };
     }),
     creationKnown: assign(({ context, event }) => event.type === 'CREATION.KNOWN' ? { route: { kind: 'session-draft' as const, sessionId: event.sessionId }, draftSession: { sessionId: event.sessionId, intent: event.pending, intentRevision: context.intentRevision, wasAdmitted: false } } : {}),
@@ -414,9 +383,6 @@ export const shellNavigationMachine = setup({
     retire: assign({ dismissedSidebar: () => undefined, retry: () => undefined, draftSession: () => undefined, pending: () => undefined, command: () => undefined, error: () => undefined }),
     retirePreparation: assign(({ context }) => {
       const native = context.client.getSnapshot();
-      // Losing a carrier retires this invocation, not the selected editor.
-      // Its next connection may establish a new publication proof; explicit
-      // cancellation, replacement navigation and authority change still retire it.
       const retained = selectedSessionDraft(context) && native.authorityRevision === context.draftSession!.intent.authority
         && (native.connection !== 'connected' || native.generation !== context.draftSession!.intent.generation);
       return { dismissedSidebar: undefined, retry: undefined, draftSession: retained ? context.draftSession : undefined,
@@ -425,8 +391,6 @@ export const shellNavigationMachine = setup({
     commit: assign(({ context, event }) => {
       const output = (event as unknown as { output: Prepared }).output;
       if (output.pending.destination.kind === 'fork-session') return { dismissedSidebar: undefined, pending: undefined, error: output.warning, publication: { intent: output.pending, control: context.control, sidebar: false } };
-      // Refocus/admission preserves the logical editor. Explicit executable
-      // Node/Branch/Retry transitions still publish a fresh editor identity.
       const returning = output.pending.destination.kind === 'home';
       const creating = output.pending.destination.kind === 'creation';
       const preserveDraft = creating || (returning ? sameEditorDestination(context.home, output.route)
@@ -435,9 +399,6 @@ export const shellNavigationMachine = setup({
       // Returning or promoting the same logical editor cannot retire an
       // admitted submission. Native proof still gates executable controls.
       const control = preserveDraft ? context.control : {};
-      // Home revalidation retains the original selection's intent and revision.
-      // Recovery of a cold explicit selection must not turn it into a saved
-      // startup selection before Native publishes executable controls.
       const restoringCommitted = returning && context.home.kind === 'session'
         && 'sessionId' in output.route && context.home.sessionId === output.route.sessionId;
       const draftSession = output.route.kind === 'session-draft'
@@ -459,8 +420,6 @@ export const shellNavigationMachine = setup({
     fail: assign(({ event }) => ({ dismissedSidebar: undefined, retry: undefined, pending: undefined, error: actionError((event as unknown as { error: unknown }).error) })),
     draft: assign(({ context, event }) => {
       if (event.type !== 'DRAFT' && event.type !== 'DRAFT.WORKSPACE') return {};
-      // Registered Workspace metadata refines a resident draft. A completed or
-      // native-owned submission is a different draft when New Conversation is chosen.
       const flow = firstSubmissions(context.client).draft(String(context.binding));
       const submitted = !!(flow?.session || flow?.existingSessionId);
       const resident = context.route.kind === 'new-conversation' && !context.pending && (!flow || !submitted && ['rejected', 'discarded'].includes(flow.phase));
@@ -484,8 +443,6 @@ export const shellNavigationMachine = setup({
   id: 'shellNavigation', initial: 'idle',
   invoke: [{ id: 'nativeAuthority', src: 'authority', input: ({ context, self }) => ({ client: context.client, parent: self }) }],
   context: ({ input }) => ({ ...input, binding: 0, intentRevision: 0, control: {}, home: input.route && isHomeRoute(input.route) ? input.route : { kind: 'new-conversation' }, route: input.route ?? { kind: 'new-conversation' }, generation: input.client.getSnapshot().generation, authority: input.client.getSnapshot().authorityRevision }),
-  // Adoption can precede the replay acknowledgement. Retire presentation on
-  // either ordering without depending on a mounted Chat surface.
   always: [
     { guard: ({ context }) => isHomeRoute(context.route) && context.home !== context.route, actions: assign(({ context }) => ({ home: context.route as ConversationRoute })) },
     { guard: ({ context }) => !!context.retry && responseRetryReady(context.retry, context.client.getSnapshot().views[context.retry.view.id]), actions: assign({ retry: () => undefined }) },

@@ -1,0 +1,7 @@
+[
+  ["CompletionWins", "~finished /\\ ~cancelled", "~cancelled"],
+  ["CancellationWins", "~finished /\\ ~cancelled", "~finished"],
+  ["AttemptDetached", "(Private /\\ ~finished)", "(~finished)"],
+  ["SameLog", "log' = log", "log' = \"replacement\""],
+  ["lean:onlyJobStops", "!adopted ||", "adopted ||"]
+]

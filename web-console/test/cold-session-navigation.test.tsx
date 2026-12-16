@@ -81,7 +81,7 @@ for (const origin of ['session', 'workflows'] as const) for (const settlement of
     expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(sourceInput ? 1 : 0);
     expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare')).toHaveLength(1);
     expect(f.sourceIntake.snapshot()).toBe(sourceFiles);
-    expect(f.editor().readOnly).toBe(true); // The captured first submission owns this editor revision.
+    expect(f.editor().readOnly).toBe(true);
 
     if (settlement !== 'B-before-A') {
       await act(async () => server.reply(sourceInput ?? sourceUpload));
@@ -138,8 +138,6 @@ it.each(['failure', 'cancel'] as const)('cold navigation %s retains B local file
   expect(f.ui.getByText('B-local.txt')).toBeTruthy();
   expect(server.client.target('A')).toBe(f.target);
   expect(server.requests.filter(row => ['session/submissionIntent', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
-  // Returning to an already attached A is an explicit normal route replacement.
-  // Local B files neither enter A nor remain in the selected intake registry.
   await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session A' })));
   expect(f.editor().value).toBe(''); expect(f.ui.queryByText('B-local.txt')).toBeNull();
   expect(server.client.attachmentIntakes.size).toBe(1);
@@ -266,8 +264,6 @@ it.each(['lost Attach ACK', 'known Attach refusal', 'released before Attach'] as
   };
   expectUnopened();
   if (late) { await act(async () => oldSocket.deliver(late)); expectUnopened(); }
-  // A deliberate later selection still owns the existing explicit Open path;
-  // automatic publication must neither invoke it nor disable it globally.
   await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session B' })));
   await waitFor(() => expect(server.client.isAttachmentControlCurrent('B', server.client.getSnapshot().views.B.attachmentObservation)).toBe(true));
   await waitFor(() => expect(f.ui.container.querySelector('[data-shell-route]')?.getAttribute('data-shell-route')).toBe('session'));

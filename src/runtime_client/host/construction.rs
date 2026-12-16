@@ -1,4 +1,3 @@
-//! Host construction over a live runtime, a child activation or durable authorities.
 use super::bootstrap::bootstrap_live_projection;
 use super::bootstrap::durable_projection;
 use super::bootstrap::install_bootstrap_bridge;
@@ -45,10 +44,8 @@ impl RuntimeClientHost {
     ///
     /// # Bootstrap linearization
     ///
-    /// After the binding claim the host performs exactly one fallible
-    /// step: the runtime's observation bridge handshake
-    /// (`ConversationRuntime::install_observation_bridge`), which
-    /// installs the observation queue and every subsystem seam and
+    /// The runtime's `install_client_observation_bridge` claims both
+    /// bindings, installs the observation queue and every subsystem seam and
     /// captures the bootstrap snapshot at one global cut, under the one
     /// coordinator lock and over an inert runtime. The projection then
     /// mirrors that snapshot as pure seed state — publishing nothing and
@@ -154,8 +151,6 @@ impl RuntimeClientHost {
             #[cfg(test)]
             worker_turns: Arc::new(tokio::sync::watch::channel(0).0),
         });
-        // Durable-only reads have no producer or followable stream. The
-        // physical read closure owns all work; no detached worker is started.
         Ok(Self { inner })
     }
 
@@ -163,23 +158,6 @@ impl RuntimeClientHost {
         config: RuntimeClientHostConfig,
         activation: Option<crate::runtime::identity::SubagentId>,
     ) -> Result<Self, HostConstructionError> {
-        // ---- Ownership commit: the one-time binding claim. ----
-        //
-        // The claim is the linearization point that gates every later
-        // step: a second construction fails here before touching the
-        // runtime, and this construction is the only one that can proceed.
-        if !config.runtime.claim_client_binding() {
-            return Err(HostConstructionError::RuntimeClientAlreadyBound {
-                conversation_id: config.runtime.conversation_id().clone(),
-            });
-        }
-
-        // ---- The one fallible step after the claim: the bridge handshake.
-        //
-        // The runtime installs the observation queue and every subsystem
-        // observation seam and captures the bootstrap snapshot at one
-        // global cut. On failure the claim is released: a rejected
-        // construction must leave no trace.
         let replay_limit = config
             .replay_limit
             .unwrap_or(super::super::projection::RUNTIME_CLIENT_REPLAY_LIMIT_DEFAULT);
@@ -187,26 +165,7 @@ impl RuntimeClientHost {
         let pending = Arc::new(PendingObservations::new());
         let seed = install_bootstrap_bridge(&config.runtime, &pending)?;
 
-        // ---- Infallible wiring: from here construction always succeeds. ----
-        //
-        // The projection mirrors the runtime's authoritative seed exactly
-        // — current Surface working set, session model, capability snapshot, and
-        // pending inbound — entirely as snapshot state. No seeded fact is
-        // routed through `RuntimeClientProjection::apply`, so bootstrap
-        // allocates no cursor and publishes no event: the first cursor
-        // belongs to a real post-activation transition. (The background
-        // seed is provably empty by the ownership-transfer invariant: a
-        // `ConversationRuntime` is constructed only over a pristine
-        // tool-runtime background plane, and the transfer then refuses
-        // dispatch commits while its mailbox is bound inactive.)
         let mut projection = bootstrap_live_projection(&seed, store.as_ref(), replay_limit);
-        // The effective native Agent Extension composition of the runtime
-        // this host is bound to (Issue #256). It is read from the runtime's
-        // own materialized extension owners, so a root host projects the
-        // composition frozen at `LocalConversationCore::compose` and a
-        // subagent-child host projects the one its `ResolvedSubagentSpec`
-        // carried — with no configuration document, resource generation, or
-        // Agent Status observation anywhere on the path.
         projection.set_effective_plugins(super::super::settings::EffectivePlugins::project(
             &config.runtime.native_extensions(),
         ));
@@ -267,16 +226,10 @@ impl RuntimeClientHost {
                 },
             ));
         }
-        // Only the projection worker: activating the conversation runtime
-        // is the composition's explicit next step, never a side effect of
-        // binding a client.
         inner.ensure_worker();
         Ok(Self { inner })
     }
 
-    /// Creates the host with the test-only projection linearization hooks
-    /// installed. Only available under `#[cfg(test)]`; never used by
-    /// production code.
     #[cfg(test)]
     pub(crate) fn with_probe(
         config: RuntimeClientHostConfig,

@@ -35,7 +35,6 @@ for (const width of [2000,390]) test(`data nodes edit, connect and persist with 
     await page.getByRole('button',{name:'data_nodes',exact:true}).click();await expect(page).toHaveTitle(/rustX$/);
     await expect(canvas(page).locator('.react-flow__node')).toHaveCount(9);
 
-    // Template input keys use the existing versioned rename/draft transaction.
     await activate(card(page,'left'));
     await panel(page).getByRole('textbox',{name:'Variable name',exact:true}).fill('question');
     await panel(page).getByRole('textbox',{name:'Variable name',exact:true}).press('Enter');
@@ -56,7 +55,6 @@ for (const width of [2000,390]) test(`data nodes edit, connect and persist with 
     await expect(template.locator('.cm-line')).toHaveText(['{{ question | upper }}!']);
     await page.screenshot({path:`/tmp/rustx-data-template-${width}.png`});
 
-    // Primitive list filtering needs no field path; operations have fixed order.
     await activate(card(page,'list'));
     await panel(page).getByRole('switch',{name:'Filter',exact:true}).click();
     await selectCossOption(panel(page).getByRole('combobox',{name:'Operator',exact:true}), 'greater_equal');
@@ -67,7 +65,6 @@ for (const width of [2000,390]) test(`data nodes edit, connect and persist with 
     const limit=panel(page).getByRole('textbox',{name:'Take first N items',exact:true});await limit.fill('2');await limit.press('Enter');
     await page.screenshot({path:`/tmp/rustx-data-list-${width}.png`});
 
-    // A renamed grouped output rewrites the Return's structured selector.
     await activate(card(page,'merge'));
     await panel(page).getByRole('switch',{name:'Aggregation groups',exact:true}).click();
     const output=panel(page).getByRole('textbox',{name:'Output name',exact:true});await output.fill('answer');await output.press('Enter');
@@ -89,7 +86,6 @@ for (const width of [2000,390]) test(`data nodes edit, connect and persist with 
     }
     await page.screenshot({path:`/tmp/rustx-data-classifier-${width}.png`});
 
-    // Code has its own configuration and lowers to the native Bash Tool contract.
     await activate(card(page,'repeat'));
     await panel(page).getByRole('button',{name:'Add parallel node on Next step',exact:true}).click();
     const chooser=page.getByRole('dialog',{name:'Choose a workflow node',exact:true});
@@ -108,7 +104,6 @@ for (const width of [2000,390]) test(`data nodes edit, connect and persist with 
     await command.scrollIntoViewIfNeeded();
     await page.screenshot({path:`/tmp/rustx-data-code-${width}.png`});
 
-    // Assignment is available in its real scope: a Loop body with variables.
     const inner=canvas(page).locator(`.react-flow__node[data-id="${viewId([{node:'repeat'}],'start')}"]`);
     const add=inner.locator('[data-handleid="next"] button');await add.focus();await add.press('Enter');
     const palette=(await page.getByRole('dialog').boundingBox())!;expect(palette.y+palette.height).toBeLessThanOrEqual(page.viewportSize()!.height);

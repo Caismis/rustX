@@ -205,7 +205,6 @@ test('file tree and source tabs preserve their own view state and use Harness to
   await tree.getByRole('button', { name: 'test.py', exact: true }).click();
   await expect(panel.getByRole('tab', { name: 'test.py', exact: false })).toHaveCount(1);
   await expect(wrap).toHaveAttribute('aria-pressed', 'false');
-  // The path came from the native test Host. Change the real file, then explicitly reload it.
   const { writeFileSync } = await import('node:fs');
   await expect(file.locator('[data-path-label]')).toHaveAttribute('title', /rustx-workbench-browser-/);
   const cwd = await file.locator('[data-path-label]').getAttribute('title');
@@ -230,8 +229,6 @@ test('file tree and source tabs preserve their own view state and use Harness to
   await page.reload(); await page.locator('[data-preview-toggle]').click();
   await expect(panel.getByRole('tab', { name: 'test.py', exact: false })).toHaveAttribute('aria-selected', 'true');
   const filesTab = panel.getByRole('tab', { name: '文件', exact: false });
-  // Restored sidebar geometry can still move after the viewport change.
-  // Activate the tab with its keyboard contract, clear of its nested Close.
   await filesTab.focus(); await filesTab.press('Enter');
   await expect(filesTab).toHaveAttribute('aria-selected', 'true');
   await panel.getByRole('button', { name: 'src', exact: true }).click();

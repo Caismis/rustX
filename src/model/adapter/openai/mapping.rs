@@ -32,8 +32,6 @@ pub(crate) fn normalize_error(error: OpenAIError) -> ModelError {
             }
             _ => provider_error(failure),
         };
-        // A broad permanent type prohibits repeating the frozen request, but
-        // must not replace the specific code used by semantic recovery.
         if permanently_invalid_code(failure.provider_type.as_deref())
             || is_permanent_quota(failure.provider_type.as_deref(), "")
         {
@@ -44,9 +42,6 @@ pub(crate) fn normalize_error(error: OpenAIError) -> ModelError {
     normalize_sdk_error(error)
 }
 
-/// Normalize a failure for the actual protocol's structured-format field.
-/// A generic bad request, or provider prose mentioning a field, is not
-/// sufficient evidence that the native output feature was rejected.
 pub(crate) fn normalize_error_for_format(
     error: OpenAIError,
     field: &str,
@@ -440,8 +435,6 @@ pub(crate) fn explicitly_retryable_provider_code(code: Option<&str>) -> bool {
     })
 }
 
-/// Explicit permanent structured evidence takes precedence over a generic
-/// server status or a second transient field in a provider envelope.
 pub(crate) fn permanently_invalid_code(code: Option<&str>) -> bool {
     code.is_some_and(|code| {
         matches!(
@@ -513,7 +506,8 @@ fn sdk_status_disposition(
             }
         }
         ModelErrorKind::ProviderError => {
-            if !permanently_invalid_code(provider_code) && !is_permanent_quota(provider_code, message)
+            if !permanently_invalid_code(provider_code)
+                && !is_permanent_quota(provider_code, message)
                 && (retryable_server_status(
                     reqwest::StatusCode::from_u16(status).unwrap_or_default(),
                 ) || explicitly_retryable_provider_code(provider_code))
@@ -531,12 +525,6 @@ fn sdk_status_disposition(
         | ModelErrorKind::ContextWindowExceeded
         | ModelErrorKind::Cancelled
         | ModelErrorKind::Transport
-        // Generation defects — a malformed tool proposal, a degenerate
-        // generation, an exhausted generation budget — have their own
-        // bounded Agent-Loop semantic recovery and never join the transient
-        // budget. The last two are runtime-owned classifications an adapter
-        // never produces from provider evidence; the arm exists so the
-        // contract is stated in one place rather than by a wildcard.
         | ModelErrorKind::MalformedToolProposal
         | ModelErrorKind::GenerationDegenerated
         | ModelErrorKind::GenerationBudgetExceeded => ModelRetryDisposition::Never,
@@ -635,7 +623,6 @@ pub(crate) fn normalize_chat_usage(usage: &serde_json::Value) -> Option<ModelUsa
     )
 }
 
-/// Shared `OpenAI` usage normalization. A partial report remains a partial report.
 pub(crate) fn normalize_usage(
     usage: &serde_json::Value,
     input_field: &str,

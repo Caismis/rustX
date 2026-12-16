@@ -29,8 +29,6 @@ export function modelStepMessageId(step: ModelStepKey) {
 
 export function retryMessageId(step: ModelStepKey, requestId: string) {
   const { attempt_id: attempt, step_id: turn } = step;
-  // RequestIdentity in rustx-types freezes both IDs from the same physical
-  // ordinal. The budget-local retry_index can reset when recovery mode changes.
   const bytes = new TextEncoder();
   const prefix = `request:${bytes.encode(attempt).length}:${attempt}:${bytes.encode(turn).length}:${turn}:`;
   if (!requestId.startsWith(prefix)) return undefined;

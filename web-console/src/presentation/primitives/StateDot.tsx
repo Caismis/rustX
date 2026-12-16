@@ -21,11 +21,8 @@ export function StateDot({ state, size = 10, className }: {
   className?: string | undefined
 }) {
   if (state === 'ongoing') {
-    return <Spinner className={className} width={size} height={size} role={undefined} aria-label={undefined} aria-hidden="true" data-state="ongoing" />
+    return <Spinner className={className} width={size} height={size} aria-hidden="true" data-state="ongoing" />
   }
-  // Positioning comes from the consumer when it supplies one (e.g. TerminalBlock's
-  // absolute runState): `relative` would win the cascade over `absolute` in the
-  // tailwind stylesheet order, silently pulling the dot back into flow.
   const positioned = className !== undefined && /\b(absolute|fixed|sticky|relative)\b/.test(className)
   return (
     <span

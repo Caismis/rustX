@@ -1,4 +1,3 @@
-//! Actual manager/native runtime execution, no synthetic Human request.
 use super::*;
 use crate::runtime::workflow::scheduled::lifecycle::*;
 
@@ -110,8 +109,6 @@ async fn scheduler85_native_runtime_executes_pure_workflow_once_without_an_attem
     bounded(async {
         let mut f = Fixture::with_session_count(None, 1).await;
         f.install_scheduled_workflow("Native execution");
-        // A fallback to wall time would make this freshly admitted Schedule
-        // older than the 30-day retention window when its Workflow settles.
         let clock = Arc::new(Clock(Mutex::new(DateTime::UNIX_EPOCH)));
         f.manager.schedule_clock = clock.clone();
         let resident = f.load(0).await.unwrap().unwrap();
@@ -562,8 +559,6 @@ async fn reopened_workflow(claim_before_reopen: bool) {
                 )
                 .await
                 .unwrap();
-            // Host restart retires both process-local source snapshots and
-            // adopted bindings before native resolution reads changed files.
             *f.manager.applications.lock() =
                 crate::local_runtime::configuration::application::ApplicationState::default();
             f.manager
@@ -626,8 +621,6 @@ async fn scheduled_native_effect(kind: ScheduledEffectKind) {
         let mut f=Fixture::with_session_count(if kind==ScheduledEffectKind::Agent {Some("review")} else {None},1).await;
         f.gates[0].release();
         let empty=serde_json::json!({"type":"object","properties":{},"additionalProperties":false});
-        // The default is small enough for the schema. Rendering the references
-        // yields a task larger than the inline threshold on the scheduled path.
         let part = format!("{}\"🦀\n", "t".repeat(4096));
         let input = if kind == ScheduledEffectKind::Agent {
             serde_json::json!({"type":"object","properties":{"part":{"type":"string","default":part}},"additionalProperties":false})
@@ -646,9 +639,6 @@ async fn scheduled_native_effect(kind: ScheduledEffectKind) {
             let path=f.workspaces[0].join(".agents/agents/reviewer.toml");std::fs::create_dir_all(path.parent().unwrap()).unwrap();std::fs::write(path,"description='Review'\ninstructions='Return the Workflow output'\n").unwrap();
             let path=f.workspaces[0].join("rustx.toml");let mut config:toml::Value=toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();config["agent"].as_table_mut().unwrap().insert("agents".into(),vec![toml::Value::from("reviewer")].into());std::fs::write(path,toml::to_string(&config).unwrap()).unwrap();
         }
-        // A scheduled native tool effect dispatches through the Session's
-        // real execution route — bound only for the Tool kind, which is the
-        // one that issues `read`.
         let mut execution=if kind==ScheduledEffectKind::Tool {Some(f.start_execution(0).await)} else {None};
         let clock=Clock::new();f.manager.schedule_clock=clock.clone();let resident=f.load(0).await.unwrap().unwrap();let runtime=resident.inspect_runtime().unwrap();let created=scheduled(&f).await;clock.add(60);
         let ScheduleOperationResult::Admission(ScheduleAdmission::WorkflowAdmitted{start,..})=f.manager.schedule_operation(&f.sessions[0].id,&f.sessions[0].active_node,due(&f,&created)).await.unwrap() else {panic!("native effect acceptance")};
@@ -849,9 +839,6 @@ async fn scheduler85_review_reconcile_preserves_live_completed_return_and_digest
     .await;
 }
 
-/// A runtime the Scheduler alone starts cold takes over its Session's
-/// configuration application like a client load does: a healthy replacement
-/// recovers the commit its predecessor left uncertain and notifies observers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_scheduler_cold_start_recovers_the_configuration_application() {
     bounded(async {
@@ -907,7 +894,6 @@ async fn a_scheduler_cold_start_recovers_the_configuration_application() {
             let manager = f.manager.clone();
             tokio::spawn(async move { manager.run_schedule_driver().await })
         };
-        // Only the Scheduler starts the replacement; no client loads it.
         changed.changed().await.unwrap();
         let replacement = f.manager.configuration_runtime(&id).unwrap();
         assert!(replacement.durability_failure().is_none());
@@ -924,11 +910,6 @@ async fn a_scheduler_cold_start_recovers_the_configuration_application() {
     .await;
 }
 
-/// Issue #606 (P2 evidence): the scheduled command preparation — frozen
-/// model/resources/approval inputs, capability lease and the durable Claimed
-/// intent — provably completes **before** the `claim_scheduled_start`
-/// critical section: a barrier parked after prep still observes the durable
-/// start unclaimed while the slot owner is live.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn scheduler85_prep_completes_before_the_claim_critical_section() {
     bounded(async {
@@ -957,7 +938,6 @@ async fn scheduler85_prep_completes_before_the_claim_critical_section() {
         else {
             panic!("native admission")
         };
-        // Parked after preparation, before the Claim critical section.
         tokio::task::spawn_blocking(move || gate.wait_entered())
             .await
             .unwrap();

@@ -46,7 +46,7 @@ impl HostEnvironment {
     ///
     /// # Errors
     /// Rejects relative HOME.
-    #[allow(clippy::needless_pass_by_value)] // captured path inputs transfer together
+    #[allow(clippy::needless_pass_by_value)]
     pub fn from_paths(launch_directory: PathBuf, home: PathBuf) -> Result<Self, String> {
         if !home.is_absolute() {
             return Err("HOME must be an absolute path".into());

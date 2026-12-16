@@ -3,7 +3,6 @@ import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, openEmptySession, choose } from './shell-actions';
 
-/** Both elements sit in the same anchored transcript seat. */
 async function expectSharedAnchor(reply: Locator, notice: Locator) {
   const anchor = (element: Locator) => element.evaluate(el => el.closest('[data-chat-anchor-key]')?.getAttribute('data-chat-anchor-key') ?? null);
   await expect.poll(async () => {
@@ -12,10 +11,6 @@ async function expectSharedAnchor(reply: Locator, notice: Locator) {
   }).toBe(true);
 }
 
-// One native retry workflow per locale, each locale on the other theme and
-// width: English light desktop (plus reload) and Chinese dark narrow. Both
-// locales' retry copy across every theme and width is pinned by
-// test/model-retry.test.tsx; the retry semantics do not vary by presentation.
 for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
   test(`native timeout retry disclosure ${locale} ${theme}`, { tag: locale === 'en' ? ['@smoke'] : [] }, async ({ page }) => {
     const fixture = await startDogfood('web_timeout_retry');
@@ -44,7 +39,6 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
       await fixture.gate('timeout-partial');
       await expect(page.getByText(partial, { exact: true })).toBeVisible();
       await fixture.gate('retry-started');
-      // The timed-out attempt's client has gone; unpark its response so that step settles.
       await fixture.release('timeout-partial');
       await expect(notices).toHaveCount(1);
       await expect(active.locator('summary')).toHaveText(copy('Retrying model request (attempt 1/3)', '正在重试模型请求（第 1/3 次）'));
@@ -64,7 +58,6 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
       await expect(stoppedTurns).toHaveCount(0);
       await expect(failures).toHaveCount(0);
       await expect(page.getByText(partial, { exact: true })).toHaveCount(0);
-      // The disclosure stays open when it moves into the reply's durable seat.
       await expect(notices.first()).toHaveAttribute('open');
       await expectSharedAnchor(recovered, notices.first());
       expect(await notices.first().evaluate(el => {

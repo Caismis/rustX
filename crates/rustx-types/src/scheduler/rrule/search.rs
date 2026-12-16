@@ -20,14 +20,9 @@ pub(super) struct Segment {
 }
 
 fn timestamp(seconds: i64) -> Timestamp {
-    // Jiff reserves room for every possible offset at the top of year 9999.
-    // The final zone offset continues to the four-digit calendar boundary.
     Timestamp::from_second(seconds).unwrap_or(Timestamp::MAX)
 }
 
-/// Partition a UTC window into constant-offset runs. A forward transition
-/// leaves a hole in wall time. At a backward transition remove the duplicate
-/// part of the *later* run, even when the query starts inside the fold.
 pub(super) fn wall_segments(
     zone: &TimeZone,
     mut utc: Range<i64>,
@@ -70,8 +65,6 @@ pub(super) fn wall_segments(
     })
 }
 
-/// A run is a sorted, random-access sequence. COUNT consumes whole runs, so
-/// even the last minute of a centuries-long schedule can be found directly.
 pub(super) struct Search {
     query: Query,
     remaining: Option<i64>,

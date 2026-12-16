@@ -1,4 +1,3 @@
-//! Root Trace headers use the same immutable cut in live and cold readers.
 use super::*;
 use crate::message::content::FileReference;
 use crate::observation::bounded::decode_domain_value;
@@ -149,9 +148,6 @@ fn adopted_files() -> (
         .unwrap()
         .history_cut()
         .unwrap();
-    // Each accepted message has a small canonical header. The real native
-    // adoption aggregates 32 file headers into one Trace record larger than
-    // the 16 KiB checkpoint-item budget, but below the Trace record budget.
     for message in 0..4 {
         store
             .accept_inbound(crate::durable::InboundDraft {
@@ -182,9 +178,6 @@ fn adopted_files() -> (
     (store, early, gap)
 }
 
-/// A configuration-only history and one interleaved with an Attempt count
-/// every configuration record, and a change naming a Tool far larger than
-/// the Trace header bound still commits a readable record.
 #[test]
 fn configuration_records_are_counted_and_unbounded_names_stay_readable() {
     use crate::runtime::configuration_commit::{

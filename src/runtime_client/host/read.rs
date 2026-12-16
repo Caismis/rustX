@@ -1,4 +1,3 @@
-//! Bounded content, collection and selected-value reads at an exact checkpoint cut.
 use super::{
     Arc, ClientInner, ConversationRuntime, InteractionRef, RuntimeClientCursor, RuntimeClientError,
     RuntimeClientResult, TranscriptFieldSource,
@@ -108,8 +107,6 @@ pub(super) fn model_name_page_item(
         content: Vec::new(),
     }
 }
-/// Native metadata keys have fixed names; numeric segments select bounded
-/// source ordinals, never an ambiguous opaque JSON object key.
 pub(super) fn source_domain_path(domain: &str) -> Option<(Vec<String>, bool)> {
     if matches!(
         domain,
@@ -120,8 +117,6 @@ pub(super) fn source_domain_path(domain: &str) -> Option<(Vec<String>, bool)> {
     if domain == "resources.inspection" {
         return Some((vec!["inspection".into()], true));
     }
-    // A selected instance owns exactly one frozen profile. Read this row
-    // without walking the generation's growing named-profile inventory.
     if domain == "resources.inspection.main" {
         return Some((vec!["inspection".into(), "main".into()], true));
     }
@@ -1224,8 +1219,6 @@ impl ClientInner {
             selected.splice(0..0, ["todos".into(), format!("@{item_offset}")]);
         }
         let mut chunk = source.read(cut, domain, item_offset, &selected, offset, max_bytes)?;
-        // Source layout paths are internal selectors. The public range identity
-        // retains the caller's path within its exact domain and item.
         chunk.path = path.to_vec();
         Ok(chunk)
     }
@@ -1345,8 +1338,6 @@ impl ClientInner {
         Ok(None)
     }
 
-    /// Resolve only a committed successful Tool delivery in this exact viewed
-    /// lineage. A browser supplies canonical coordinates, never a file path.
     pub(crate) fn session_file_reference(
         &self,
         locator: &crate::observation::content::CanonicalContentLocator,
@@ -1359,7 +1350,6 @@ impl ClientInner {
             .map_err(RuntimeClientError::observation_store_error)
     }
 
-    /// Resolve the addressed session's immutable object without exposing its path.
     pub(crate) fn artifact_read(
         &self,
         id: &crate::runtime::identity::ArtifactId,

@@ -1,4 +1,3 @@
-//! A repeated explicit selection is inert across every Application lifecycle.
 #![allow(clippy::large_futures)]
 
 use super::*;
@@ -81,8 +80,6 @@ async fn assert_noop(f: &Fixture, stage: Option<&NoopStage>) {
     let id = &f.sessions[0].id;
     let runtime = f.manager.configuration_runtime(id).unwrap();
     let host = f.manager.configuration_host(id).unwrap();
-    // The caller parks execution at native admission. Checkpoint reads are
-    // pure and cannot publish a repair or change the measured cursor.
     let settings = f.manager.sessions.read_settings(id).await.unwrap();
     let selection = settings.1.model.clone().unwrap();
     let catalog = f.archive_root.join("sessions/catalog.json");
@@ -231,8 +228,6 @@ async fn identical_explicit_selection_is_inert_during_an_attempt() {
             .unwrap();
         assert!(runtime.has_current_attempt());
         stage.set("native admitted checkpoint");
-        // The positive idle publication was established before admission;
-        // the native admitted receipt is serviceable before execution starts.
         let crate::runtime_client::EventDelivery::Event(event) = subscription.try_next() else {
             panic!("original admitted attempt publication");
         };
@@ -257,9 +252,6 @@ async fn identical_explicit_selection_is_inert_during_an_attempt() {
         *work_host.lock().unwrap() = None;
         f.close().await;
     });
-    // Keep the actual execution/release guards alive until the deadline's
-    // diagnostic is captured. Cancelling first can advance the very owner
-    // whose blocked stage this failure must identify.
     let result = tokio::time::timeout(std::time::Duration::from_secs(30), work.as_mut()).await;
     if result.is_err()
         && let Some(host) = diagnostic_host.lock().unwrap().as_ref()
@@ -348,9 +340,6 @@ async fn inherited_current_selection_commits_explicit_intent_then_becomes_inert(
         let explicit = f.manager.sessions.read_settings(id).await.unwrap();
         assert_eq!(explicit.0, before.0 + 1);
         assert_eq!(explicit.1.model, Some(view.configured));
-        // Composition already froze the inherited invocation into the retained
-        // runtime binding. Persisting explicit intent changes the catalog, not
-        // that identical resolved invocation.
         assert_eq!(
             crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
                 &runtime

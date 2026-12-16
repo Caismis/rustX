@@ -61,8 +61,6 @@ test('places promoted steers, direct steer and next-turn input at model adoption
     await expect(chat.getByText('Answered the separate follow-up.', { exact: true })).toBeVisible();
     const snapshot = await checkpoint();
     const messages = snapshot.messages;
-    // Trace/provider input follows the ledger. Check the durable chat cursor
-    // order independently, including the assistant output completed after Send.
     const ledgerIds = messages.filter(message => message.role === 'user' || message.role === 'assistant').map(message => message.id);
     const chatIds = (snapshot.transcript.entries ?? []).flatMap(entry => entry.item.type === 'message'
       && ledgerIds.includes(entry.item.message.id) ? [entry.item.message.id] : []);

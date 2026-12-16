@@ -126,13 +126,11 @@ mod imp {
 
     use super::{CONTROL_ENV, GATE_ENV, GATE_NTH_ENV};
 
-    /// The one control connection back to the owning parent test.
     struct Control {
         writer: Mutex<UnixStream>,
         reader: Mutex<BufReader<UnixStream>>,
     }
 
-    /// The boundary this process was started to die at.
     struct Gate {
         boundary: String,
         nth: usize,
@@ -240,17 +238,12 @@ mod imp {
 
     pub fn reach_event(prefix: &str, event: &RuntimeEvent) {
         let Some(gate) = gate() else { return };
-        // The gate is armed for at most one boundary, so the event type is
-        // only ever rendered when this process might actually park.
         if !gate.boundary.starts_with(prefix) {
             return;
         }
         reach(&format!("{prefix}:{}", event_type(event)));
     }
 
-    /// The wire discriminant of one runtime event, which is also its boundary
-    /// name: boundary keys are derived from the durable event contract instead
-    /// of a second hand-maintained vocabulary.
     fn event_type(event: &RuntimeEvent) -> String {
         serde_json::to_value(event)
             .ok()

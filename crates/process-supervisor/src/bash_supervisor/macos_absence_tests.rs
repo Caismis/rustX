@@ -32,7 +32,7 @@ async fn next_frame(
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One native retained-anchor/absence/terminal proof.
+#[allow(clippy::too_many_lines)]
 async fn expired_absence_observation_can_recover_without_signaling_a_released_group() {
     // Keep Darwin's short Unix socket path limit independent of TMPDIR.
     let dir = tempfile::tempdir_in("/tmp").expect("fixture directory");
@@ -78,7 +78,6 @@ async fn expired_absence_observation_can_recover_without_signaling_a_released_gr
     assert!(crate::supervised_unit::send_terminate(&mut stream).await);
     let mut signals = Vec::new();
     let mut failures = Vec::new();
-    // The gate is reached only after fallback signaling and anchor release.
     let (mut peer, _) = tokio::time::timeout(Duration::from_secs(20), gate.accept())
         .await
         .expect("outer reaches absence observation")

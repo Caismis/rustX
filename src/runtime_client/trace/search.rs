@@ -1,4 +1,3 @@
-//! Trajectory text search over original journal and canonical records.
 use super::{TRACE_PAGE_LIMIT, TraceProjection, ensure_page_bound};
 use crate::durable::ConversationStoreError;
 use crate::durable::presentation::{FactQuery, FactScope};

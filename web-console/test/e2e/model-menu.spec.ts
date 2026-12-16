@@ -5,7 +5,6 @@ const geometry = (page: Page) => page.locator('textarea').evaluate(element => {
  const rect = element.getBoundingClientRect(), scroll = document.querySelector('[data-conversation-scroll]')!;
  return { x: rect.x, y: rect.y, height: rect.height, scroll: scroll.scrollTop };
 });
-/** Observe painted frames while a real client write/read is held by the fixture. */
 async function stablePendingFrames(page: Page) {
  return page.evaluate(async () => {
   const original = document.querySelector('[data-model-menu]')!, rows = [...original.querySelectorAll('[role="menuitemradio"]')];
@@ -41,8 +40,6 @@ for (const width of [1440, 390]) test(`DSH model and effort panes retain layout 
   await page.evaluate(async () => { await Promise.allSettled(document.getAnimations().map(animation => animation.finished)); });
  }
  await expect(page.getByText(/Saved message 19:/)).toBeVisible();
- // The saved fixture's old model is absent from the new catalog: choose a
- // published model first, using the same native client path as every switch.
  await trigger.click();
  if (await page.getByRole('menuitem', { name: copy('Model', '模型'), exact: true }).isVisible()) await page.getByRole('menuitem', { name: copy('Model', '模型'), exact: true }).click();
  await page.getByRole('menuitemradio', { name: 'fixture/native', exact: true }).click();

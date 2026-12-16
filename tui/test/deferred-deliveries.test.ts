@@ -1,4 +1,3 @@
-/** Client correlation and presentation ownership; actual native socket authority is proved in Rust. */
 import assert from 'node:assert/strict';
 import {it} from 'node:test';
 import {isDeliveryCancelled} from '../src/app-server/client.ts';
@@ -20,7 +19,6 @@ it('finite delivery discovery preserves the source cut, ninth original index, se
   assert.deepEqual(first.params,{target:h.target,agent_id:null,cut,domain:'transcript.entries',offset:0,limit:32});
   h.transport.respond(first.id,{type:'checkpoint_page',page:{cursor:'0',read_cut:cut,domain:'transcript.entries',total:'0',items:[],next_offset:null,collections:[]}});
   const page=await pending;assert.deepEqual(page.records[0]?.file,original);assert.equal(page.records[0]?.conversationId,h.target.conversation_id);
-  // The collection continuation is native source evidence; exercise its actual ninth ordinal.
   const collection=page.collections![0]!;
   const next=h.session.deliveryCollection(collection),request=(await h.transport.log.awaitMethod('conversation/checkpointPage',2))[1]!;
   if(request.method!=='conversation/checkpointPage')throw new Error('method');assert.deepEqual(request.params,{target:h.target,agent_id:null,cut,domain:head.domain,offset:8,limit:8});
@@ -57,7 +55,6 @@ it('finite delivery discovery preserves the source cut, ninth original index, se
   h.transport.respond(cancel.id, { type: 'delivery_cancel', accepted: true });
   h.transport.respondError(range.id, { code: -32000, message: 'Cancelled', data: { kind: 'delivery_cancelled' } });
   await assert.rejects(pendingRange, isDeliveryCancelled);
-  // Even a valid version and the same bytes cannot substitute a different native file on close.
   const pageData = { type: 'session_file_range', version: 'stable', bytes: 1, offset: 0, eof: true, data: 'QQ==' };
   let firstRange = true;
   const responses = t.mock.method(h.client, 'callDelivery', async () => {

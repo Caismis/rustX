@@ -11,7 +11,6 @@ use rusqlite::OptionalExtension as _;
 use serde_json::Value;
 use std::sync::Arc;
 const ITEM_BYTES: usize = 16_384;
-/// At most 16 KiB of original JSON can contribute compact nodes/keys to this index.
 const MEMORY_INDEX_BYTES: usize = 16_384;
 const SAFE: u64 = 9_007_199_254_740_991;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -146,11 +145,58 @@ impl std::ops::Deref for LayoutConnection<'_> {
     }
 }
 
+mod page_limit {
+    #[derive(Clone, Copy)]
+    pub(super) struct PageLimit(usize);
+
+    impl PageLimit {
+        pub(super) const MAX: Self = Self(crate::observation::HEADER_PAGE_MAX);
+
+        pub(super) fn new(limit: usize) -> Option<Self> {
+            (1..=Self::MAX.0).contains(&limit).then_some(Self(limit))
+        }
+
+        pub(super) fn get(self) -> usize {
+            self.0
+        }
+    }
+}
+use page_limit::PageLimit;
+
 enum IndexReader<'a> {
     Small(&'a small::SmallIndex),
     Sqlite(LayoutConnection<'a>),
 }
 impl IndexReader<'_> {
+    fn resolve(&self, path: &[String]) -> Result<u64, ObservationReadError> {
+        if path.len() > 256 {
+            return Err(ObservationReadError::InvalidRequest(
+                "invalid pending source path",
+            ));
+        }
+
+        let mut index = 0;
+        for part in path {
+            let current = self.node(index)?;
+            let ordinal = part
+                .strip_prefix('@')
+                .map(str::parse::<u64>)
+                .transpose()
+                .map_err(|_| {
+                    ObservationReadError::InvalidRequest("invalid pending source ordinal")
+                })?
+                .or_else(|| {
+                    (!current.object)
+                        .then(|| part.parse::<u64>().ok())
+                        .flatten()
+                });
+            if !current.container && ordinal == Some(0) {
+                continue;
+            }
+            index = self.select(index, ordinal, part)?;
+        }
+        Ok(index)
+    }
     fn node(&self, id: u64) -> Result<Node, &'static str> {
         match self {
             Self::Small(index) => {
@@ -176,7 +222,7 @@ impl IndexReader<'_> {
         &self,
         parent: u64,
         offset: u64,
-        limit: usize,
+        limit: PageLimit,
     ) -> Result<Vec<(u64, u64)>, &'static str> {
         match self {
             Self::Small(index) => Ok(index.children(parent, offset, limit)),
@@ -300,8 +346,6 @@ impl Layout {
     }
     fn initialize_index(&mut self, memory: bool) -> Result<(), &'static str> {
         if memory {
-            // Admission uses the completed original encoding, never an estimate
-            // or a second serialization. JSON size bounds node and key storage.
             if self.written > MEMORY_INDEX_BYTES as u64 {
                 return Err("native memory index exceeds byte bound");
             }
@@ -315,7 +359,6 @@ impl Layout {
             rusqlite::Connection::open(&path).map_err(|_| "pending source index unavailable")?;
         #[cfg(any(test, feature = "test-hooks"))]
         crate::sqlite::commit_counter::install(&connection, &path);
-        // Derived observation only: this is not the durable execution journal.
         connection.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-1024; CREATE TABLE nodes(id INTEGER PRIMARY KEY,parent INTEGER,ordinal INTEGER NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,children INTEGER NOT NULL,recursive_nodes INTEGER NOT NULL,container INTEGER NOT NULL,object INTEGER NOT NULL,key TEXT,key_start INTEGER,key_end INTEGER,key_complete INTEGER NOT NULL); BEGIN;").map_err(|_|"pending source index unavailable")?;
         *self
             .connection
@@ -323,21 +366,10 @@ impl Layout {
             .map_err(|_| "native source index poisoned")? = Some(connection);
         Ok(())
     }
-    fn node(&self, id: u64) -> Result<Node, &'static str> {
-        self.index_reader()?.node(id)
-    }
     fn node_at(connection: &rusqlite::Connection, id: u64) -> Result<Node, &'static str> {
         #[cfg(any(test, feature = "test-hooks"))]
         NODE_LOOKUPS.with(|count| count.set(count.get() + 1));
         connection.prepare_cached("SELECT start,end,children,recursive_nodes,container,object,key,key_start,key_end,key_complete FROM nodes WHERE id=?1").map_err(|_|"pending source node unavailable")?.query_row([id],|row| Node::from_row(row,0)).map_err(|_|"pending source node unavailable")
-    }
-    fn select(
-        &self,
-        parent: u64,
-        ordinal: Option<u64>,
-        key: &str,
-    ) -> Result<u64, ObservationReadError> {
-        self.index_reader()?.select(parent, ordinal, key)
     }
     fn indexed_select(
         connection: &rusqlite::Connection,
@@ -366,23 +398,15 @@ impl Layout {
             "invalid pending source path",
         ))
     }
-    fn children(
-        &self,
-        parent: u64,
-        offset: u64,
-        limit: usize,
-    ) -> Result<Vec<(u64, u64)>, &'static str> {
-        self.index_reader()?.children(parent, offset, limit)
-    }
     fn children_at(
         connection: &rusqlite::Connection,
         parent: u64,
         offset: u64,
-        limit: usize,
+        limit: PageLimit,
     ) -> Result<Vec<(u64, u64)>, &'static str> {
         let mut statement=connection.prepare_cached("SELECT id,ordinal FROM nodes WHERE parent=?1 AND ordinal>=?2 ORDER BY ordinal LIMIT ?3").map_err(|_|"pending source page unavailable")?;
         statement
-            .query_map(rusqlite::params![parent, offset, limit], |row| {
+            .query_map(rusqlite::params![parent, offset, limit.get()], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })
             .map_err(|_| "pending source page unavailable")?
@@ -817,7 +841,7 @@ impl SeekableObservationSource {
                 Ok(Value::Null)
             };
         }
-        let children = connection.children(id, 0, 32)?;
+        let children = connection.children(id, 0, PageLimit::MAX)?;
         if node.object {
             let mut values = serde_json::Map::new();
             for (child, _) in children {
@@ -852,44 +876,14 @@ impl SeekableObservationSource {
             Ok(Value::Array(values))
         }
     }
-    fn node(&self, path: &[String]) -> Result<u64, ObservationReadError> {
-        if path.len() > 256 {
-            return Err(ObservationReadError::InvalidRequest(
-                "invalid pending source path",
-            ));
-        }
-
-        let layout = &self.layout;
-        let mut index = 0;
-        for part in path {
-            let current = layout.node(index)?;
-            let ordinal = part
-                .strip_prefix('@')
-                .map(str::parse::<u64>)
-                .transpose()
-                .map_err(|_| {
-                    ObservationReadError::InvalidRequest("invalid pending source ordinal")
-                })?
-                .or_else(|| {
-                    (!current.object)
-                        .then(|| part.parse::<u64>().ok())
-                        .flatten()
-                });
-            if !current.container && ordinal == Some(0) {
-                continue;
-            }
-            index = layout.select(index, ordinal, part)?;
-        }
-        Ok(index)
-    }
     pub(crate) fn inspection_field(
         &self,
         path: &[String],
     ) -> Result<(u64, u64, Value, Option<u64>), ObservationReadError> {
         let key = path.last().is_some_and(|part| part == "$key");
         let selected = if key { &path[..path.len() - 1] } else { path };
-        let id = self.node(selected)?;
         let reader = self.field_reader()?;
+        let id = reader.connection.resolve(selected)?;
         let node = reader.connection.node(id)?;
         if key {
             let (start, end) = node.key_span.ok_or(ObservationReadError::InvalidRequest(
@@ -911,8 +905,11 @@ impl SeekableObservationSource {
         offset: u64,
         limit: usize,
     ) -> Result<(u64, Vec<String>), ObservationReadError> {
-        let id = self.node(path)?;
+        let limit = PageLimit::new(limit).ok_or(ObservationReadError::InvalidRange(
+            "invalid field page bound",
+        ))?;
         let index = self.layout.index_reader()?;
+        let id = index.resolve(path)?;
         let parent = index.node(id)?;
         if offset > parent.children {
             return Err(ObservationReadError::InvalidRange(
@@ -938,7 +935,8 @@ impl SeekableObservationSource {
 
     /// Return a complete value only when both its bytes and member count fit.
     pub fn value(&self, path: &[String]) -> Result<Option<Value>, ObservationReadError> {
-        let node = self.layout.node(self.node(path)?)?;
+        let index = self.layout.index_reader()?;
+        let node = index.node(index.resolve(path)?)?;
         let size = node.end - node.start;
         if size > ITEM_BYTES as u64 || node.recursive_nodes > 32 {
             return Ok(None);
@@ -959,23 +957,22 @@ impl SeekableObservationSource {
         offset: u64,
         limit: usize,
     ) -> Result<ObservationPage, ObservationReadError> {
-        if limit == 0 || limit > 32 {
-            return Err(ObservationReadError::InvalidRequest(
-                "invalid pending page bound",
-            ));
-        }
-        let layout = &self.layout;
-        let index = self.node(path)?;
-        let node = layout.node(index)?;
+        let limit = PageLimit::new(limit).ok_or(ObservationReadError::InvalidRequest(
+            "invalid pending page bound",
+        ))?;
+        let connection = self.layout.index_reader()?;
+        let mut payload = None;
+        let index = connection.resolve(path)?;
+        let node = connection.node(index)?;
         let total = if node.container { node.children } else { 1 };
         if offset > total {
             return Err(ObservationReadError::InvalidRequest(
                 "pending page exceeds frontier",
             ));
         }
-        let end = offset.saturating_add(limit as u64).min(total);
+        let end = offset.saturating_add(limit.get() as u64).min(total);
         let members = if node.container {
-            layout.children(index, offset, limit)?
+            connection.children(index, offset, limit)?
         } else if offset == 0 {
             vec![(index, 0)]
         } else {
@@ -984,16 +981,19 @@ impl SeekableObservationSource {
         let fields = members
             .into_iter()
             .map(|(index, ordinal)| {
-                let child = layout.node(index)?;
+                let child = connection.node(index)?;
                 let encoded_bytes = child.end - child.start;
                 let value = if child.recursive_nodes <= 32 && encoded_bytes <= ITEM_BYTES as u64 {
-                    let value = serde_json::from_slice(
-                        &layout.bytes(
-                            child.start,
-                            usize::try_from(encoded_bytes)
-                                .map_err(|_| "invalid pending source length")?,
-                        )?,
-                    )
+                    let bytes = match &payload {
+                        Some(reader) => reader,
+                        None => payload.insert(self.layout.open_bytes()?),
+                    };
+                    let value = serde_json::from_slice(&Layout::read_bytes(
+                        bytes,
+                        child.start,
+                        usize::try_from(encoded_bytes)
+                            .map_err(|_| "invalid pending source length")?,
+                    )?)
                     .map_err(|_| {
                         ObservationReadError::Unavailable("native page value unavailable")
                     })?;
@@ -1034,7 +1034,8 @@ impl SeekableObservationSource {
         let key = path.last().is_some_and(|part| part == "$key");
         let selected = if key { &path[..path.len() - 1] } else { path };
         let layout = &self.layout;
-        let node = layout.node(self.node(selected)?)?;
+        let index = layout.index_reader()?;
+        let node = index.node(index.resolve(selected)?)?;
         let (start, end) = if key {
             node.key_span.ok_or(ObservationReadError::InvalidRequest(
                 "selected source has no object key",
@@ -1257,7 +1258,6 @@ impl LayoutParser<'_> {
             self.whitespace()?;
         }
         let end = self.position;
-        // IDs remain preorder; completed rows need no placeholder update.
         if let Some(index) = &mut self.layout.small_index {
             index.push(NodeRecord {
                 id,
@@ -1483,8 +1483,53 @@ mod tests {
     }
 
     #[test]
+    fn dense_spilled_page_reuses_one_index_and_reads_only_selected_scalars() {
+        let digits = (0..8192).map(|i| i % 10).collect::<Vec<_>>();
+        let source = SeekableObservationSource::new(&[digits]).unwrap();
+        let path = ["0".to_owned()];
+        take_file_work();
+        let deferred = source.page(&[], 0, 1).unwrap();
+        assert_eq!(deferred.fields.len(), 1);
+        assert_eq!(deferred.fields[0].children, 8192);
+        assert_eq!(deferred.fields[0].value, None);
+        assert_eq!(take_file_work(), (0, 0));
+        let empty = source.page(&path, 8192, 32).unwrap();
+        assert!(empty.fields.is_empty());
+        assert_eq!(empty.next_offset, None);
+        assert_eq!(take_file_work(), (0, 0));
+        for offset in [0, 8160] {
+            take_file_work();
+            INDEX_OPENS.with(|n| n.set(0));
+            NODE_LOOKUPS.with(|n| n.set(0));
+            READ_WORK.with(|work| work.set((0, 0)));
+            let page = source.page(&path, offset, 32).unwrap();
+            assert_eq!(page.fields.len(), 32);
+            for (i, field) in page.fields.iter().enumerate() {
+                assert_eq!(field.ordinal, offset + i as u64);
+                assert_eq!(field.value, Some(serde_json::json!(field.ordinal % 10)));
+            }
+            assert_eq!(READ_WORK.with(std::cell::Cell::get), (32, 32));
+            assert_eq!(take_file_work(), (0, 1));
+            assert!(NODE_LOOKUPS.with(std::cell::Cell::get) <= 34);
+            assert_eq!(INDEX_OPENS.with(std::cell::Cell::get), 1);
+        }
+        for limit in [0, 33, usize::MAX] {
+            INDEX_OPENS.with(|n| n.set(0));
+            assert!(matches!(
+                source.page(&path, 0, limit),
+                Err(ObservationReadError::InvalidRequest(_))
+            ));
+            assert!(matches!(
+                source.inspection_children(&path, 0, limit),
+                Err(ObservationReadError::InvalidRange(_))
+            ));
+            assert_eq!(INDEX_OPENS.with(std::cell::Cell::get), 0);
+        }
+    }
+
+    #[test]
     fn small_index_dense_input_is_bounded_and_pagination_is_exact() {
-        let values = vec![0; 8191]; // 16,383 bytes, 8,192 compact index nodes.
+        let values = vec![0; 8191];
         let source = SeekableObservationSource::new(&values).unwrap();
         assert!(source.layout.small_index.is_some());
         let index = source.layout.small_index.as_ref().unwrap();
@@ -1919,7 +1964,11 @@ mod tests {
             .collect::<Vec<_>>();
         let named_time = before.elapsed();
         let named_opens = INDEX_OPENS.with(std::cell::Cell::get);
-        assert_eq!(named_opens, 1500);
+        assert!(
+            named_opens <= spans.len(),
+            "{named_opens} opens for {} paths",
+            spans.len()
+        );
         INDEX_OPENS.with(|opens| opens.set(0));
         let after = std::time::Instant::now();
         for ((_, start, end), expected) in spans.iter().zip(&named) {

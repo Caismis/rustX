@@ -17,11 +17,8 @@ import { editorCss } from './editorCss';
 import { Popover, PopoverPopup } from '@/components/ui/popover';
 
 type Port = ControlPort;
-/** The vertical middle of the 34px source tile. */
 const SOURCE_MIDDLE = 17;
 
-/** Dify's Line: straight to the first port, then curving down to each later
- * one, with a short tick where each line meets a port. */
 function NextLine({ anchors }: { anchors: readonly number[] }) {
   const y = SOURCE_MIDDLE;
   return <svg className={editorCss.nextLine} width={24} height={(anchors.at(-1) ?? y) + 4} aria-hidden="true">
@@ -48,8 +45,6 @@ export function NextStep({ document, block, source, tools, edit, onSelect }: {
   const ports: readonly Port[] = sourceNode ? portsOf(sourceNode) : [];
   const [openPort, setOpenPort] = useState<Port>();
   const trigger = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null);
-  // As Dify's next-step Line: one SVG connector from the source tile to each
-  // port, meeting a labelled port at its label, as Dify's branch rows do.
   const portList = useRef<HTMLDivElement>(null), [anchors, setAnchors] = useState<number[]>([]);
   useLayoutEffect(() => {
     const element = portList.current;
@@ -62,7 +57,6 @@ export function NextStep({ document, block, source, tools, edit, onSelect }: {
       return next.length === current.length && next.every((value, index) => value === current[index]) ? current : next;
     });
     measure();
-    // Size changes move the ports; measure only then, never on every render.
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
@@ -76,7 +70,6 @@ export function NextStep({ document, block, source, tools, edit, onSelect }: {
   if (!ports.length) return null;
 
   const targetsFor = (port: Port) => edgesOf(owner).filter(edge => edge.from === sourceId && edgePort(edge) === port).map(edge => edge.to);
-  // An Agent route or a Human Input action is named by its own ID.
   const portLabel = (port: Port) => sourceNode?.type === 'branch' ? branchPortLabel(sourceNode, port)
     : sourceNode?.type === 'classifier' ? sourceNode.classes.find(item => item.id === port)?.label || port
       : sourceNode?.type === 'agent' && sourceNode.routes?.some(route => route.id === port) ? port

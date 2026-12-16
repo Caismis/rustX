@@ -77,7 +77,6 @@ async fn permission_task_never_promotes_an_initial_runtime_notice_into_authority
     reopened.shutdown().await.unwrap();
 }
 
-/// Capture the actual native authorization input; the executor stays unreachable.
 #[derive(Default)]
 struct PermissionTaskCapture {
     tasks: std::sync::Mutex<Vec<crate::runtime::permission::PermissionTaskEvidence>>,
@@ -882,8 +881,6 @@ async fn permission_reminder_survives_compaction_then_cancel_or_failed_request_s
         )
         .await;
         runtime.activate();
-        // Successful compaction must shrink real retained history, including
-        // the structured Summary's fixed headings.
         runtime
             .submit_inbound(text_content(
                 &"First native user request and its retained historical facts; ".repeat(32),
@@ -997,7 +994,6 @@ async fn permission_reminder_reconstructs_from_primary_request_and_context_activ
             let (runtime, model) = headless_runtime(&dir, scripts, None, None).await;
             runtime.activate();
             for attempt in 0..2 {
-                // Keep enough real history for one strictly shrinking Summary.
                 runtime
                     .submit_inbound(text_content(
                         &"native user task and its retained historical facts; ".repeat(32),
@@ -1073,8 +1069,6 @@ async fn permission_reminder_reconstructs_from_primary_request_and_context_activ
     }
 }
 
-/// The runtime rejects a `SubagentRegistry` that belongs to another
-/// conversation's ownership domain before anything is claimed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn construction_rejects_a_registry_for_another_conversation() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -1107,8 +1101,6 @@ async fn construction_rejects_a_registry_for_another_conversation() {
     );
 }
 
-/// The runtime rejects a `SubagentRegistry` whose parent agent identity
-/// disagrees with the runtime's own agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn construction_rejects_a_registry_for_another_parent_agent() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -1137,10 +1129,6 @@ async fn construction_rejects_a_registry_for_another_parent_agent() {
     );
 }
 
-/// A child-scoped runtime never owns a subagent registry — the registry
-/// is a parent-plane authority. The `role + subagents` combination is
-/// rejected at construction before any claim (docs/invariants.md,
-/// Issue #606).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn construction_rejects_a_child_role_holding_a_subagent_registry() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -1181,9 +1169,6 @@ async fn construction_rejects_a_child_role_holding_a_subagent_registry() {
             "a WorkflowAgentRun role holding a registry is rejected: {error}"
         );
     }
-    // A `SubagentChild` keeps its registry: a middle runtime is both the
-    // child of its parent and the parent of deeper children (nested
-    // delegation), so construction must accept the combination.
     let (_subagents, mut config, _) = subagent_runtime_config_with_registry(
         &dir,
         "conv_efeaf863-95c1-73d9-8623-5a766b1967be",
@@ -1203,9 +1188,6 @@ async fn construction_rejects_a_child_role_holding_a_subagent_registry() {
         .expect("the accepted nested-delegation runtime shuts down");
 }
 
-/// A registry that already owns a committed child record can be
-/// independently committed before runtime construction; the constructor
-/// must not silently adopt it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn construction_rejects_a_non_pristine_registry_with_committed_children() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -1224,8 +1206,6 @@ async fn construction_rejects_a_non_pristine_registry_with_committed_children() 
         &AgentId::new("agent-a"),
     )
     .await;
-    // A standalone registry over the unbound mailbox can commit a child
-    // before any runtime exists.
     let (staged, _peer) = stage_runtime_test_child(&dir.path().join("pre-constructed-child"));
     subagents.push_staged_override(staged);
     let accepted = match subagents
@@ -1293,8 +1273,6 @@ async fn construction_rejects_a_non_pristine_registry_with_committed_children() 
     );
 }
 
-/// The matching pristine registry is accepted: construction keeps its
-/// normal composition behavior.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn construction_accepts_a_matching_pristine_registry() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -1358,10 +1336,6 @@ async fn a_standalone_subagent_commit_winning_the_transfer_race_rejects_construc
     let (staged, _peer) = stage_runtime_test_child(&dir.path().join("race-child"));
     subagents.push_staged_override(staged);
 
-    // The standalone commit task: prepares privately and parks inside
-    // the off-lock ownership commit boundary (the CommitBoundaryHook),
-    // proving it crossed the mailbox standalone decision with the
-    // mailbox still unbound.
     let commit_registry = subagents.clone();
     let committer = tokio::spawn(async move {
         let prepared = commit_registry
@@ -1409,10 +1383,6 @@ async fn a_standalone_subagent_commit_winning_the_transfer_race_rejects_construc
     .expect("commit-boundary liveness")
     .expect("commit-boundary entered");
 
-    // Start the constructor only now: static domain validation passes,
-    // the mailbox is bound to the runtime's Inactive lifecycle, and the
-    // post-claim pristine arbitration sees the exact committing owner
-    // without waiting for its parked durability operation.
     let constructor = tokio::spawn(async move { ConversationRuntime::new(config) });
     let construction = tokio::time::timeout(std::time::Duration::from_secs(10), constructor)
         .await
@@ -1439,8 +1409,6 @@ async fn a_standalone_subagent_commit_winning_the_transfer_race_rejects_construc
         "a standalone child commit that won the transfer must make the constructor reject: {construction:?}"
     );
 
-    // The committed child remains owned by the standalone registry; the
-    // constructor never adopted it and never spawned anything.
     let snapshots = subagents.all_snapshots();
     assert_eq!(snapshots.len(), 1, "exactly the standalone child is owned");
     assert_eq!(
@@ -1451,8 +1419,6 @@ async fn a_standalone_subagent_commit_winning_the_transfer_race_rejects_construc
         !tool_runtime.mailbox().is_bound_inactive(),
         "the failed constructor rolled back the mailbox binding"
     );
-    // Exactly one durable ownership fact exists — no duplicate child
-    // ownership event from the constructor.
     let ownership_facts = store
         .read_events(None, 64)
         .expect("events")
@@ -1482,11 +1448,6 @@ async fn a_standalone_subagent_commit_winning_the_transfer_race_rejects_construc
         .expect("settled");
 }
 
-/// The opposite side of the same total order: a runtime ownership claim
-/// that wins first binds the canonical mailbox to the runtime's
-/// `Inactive` lifecycle, so a later standalone `SubagentRegistry::commit`
-/// is refused by the lifecycle before it can publish anything. The
-/// constructor observes a pristine plane and succeeds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_runtime_claim_winning_first_refuses_the_later_standalone_commit() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -1506,15 +1467,9 @@ async fn a_runtime_claim_winning_first_refuses_the_later_standalone_commit() {
     )
     .await;
 
-    // The runtime ownership claim wins first: construction succeeds on
-    // the pristine plane and binds the mailbox Inactive.
     let _runtime = ConversationRuntime::new(config).expect("construction succeeds");
     assert!(subagents.is_pristine());
 
-    // A later standalone subagent start is refused by the runtime-owned
-    // Inactive lifecycle at `prepare` — the same lifecycle gate that
-    // guards the ownership commit, and the earliest point of the start
-    // path — so nothing is ever spawned or published.
     let error = subagents
         .prepare(
             &crate::runtime::subagent::SubagentStartSpec {
@@ -1567,11 +1522,6 @@ async fn a_runtime_claim_winning_first_refuses_the_later_standalone_commit() {
     );
 }
 
-/// A quarantine belongs to one attempt, not to the conversation's
-/// launch-scoped status template. The first real runtime attempt loses
-/// its Time contribution to a deterministic capture failure; the next
-/// attempt is constructed through the coordinator's normal path and
-/// retries Time with a fresh engine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn runtime_constructs_a_fresh_status_engine_for_each_attempt() {
     let seam = crate::context::AgentStatusTestSeam::new();
@@ -1734,9 +1684,6 @@ async fn code_mode_directory_survives_restart_and_resets_at_compaction() {
     }
 }
 
-/// A cold reopen publishes current resource authority for a new attempt,
-/// while the old compaction summary and old `RequestSnapshot` remain exact
-/// historical values. Reopen does not synthesize a resource-change fact.
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_reopen_uses_current_resources_without_rewriting_history() {
@@ -1907,9 +1854,6 @@ async fn preactivation_mcp_settlement_failure_is_replayed_and_fences_activation(
         None,
         HeadlessRuntimeOptions {
             mcp_servers: std::collections::BTreeMap::from([(server_id, binding)]),
-            // The helper retires and settles this generation before it
-            // constructs ConversationRuntime, so the callback installed
-            // by the runtime must replay an already-authoritative failure.
             pre_activation_mcp_close_probe: Some(close),
             ..HeadlessRuntimeOptions::default()
         },
@@ -2021,8 +1965,6 @@ async fn mcp_settlement_failure_wins_deterministic_activation_race() {
 
     let activation_runtime = runtime.clone();
     let activation = tokio::spawn(async move { activation_runtime.activate() });
-    // The gate proves activation has not acquired the coordinator lock or
-    // crossed Inactive -> Running yet.
     activation_gate.wait_entered();
 
     runtime.inner.capability.retire_current_mcp_runtimes();
@@ -2290,8 +2232,6 @@ async fn agent_and_project_instructions_extend_default_system_authority() {
     runtime.shutdown().await.unwrap();
 }
 
-/// A runtime whose capability coordinator and tool runtime disagree on
-/// ownership is rejected at construction.
 #[test]
 fn construction_validates_ownership() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -2447,10 +2387,6 @@ fn construction_outside_execution_runtime_fails_typed() {
     ));
 }
 
-/// A public runtime composition rejects an invalid model timeout policy
-/// before it initializes storage or claims either ownership plane. The
-/// same untouched tool-runtime/capability bundle can immediately build a
-/// valid runtime afterwards.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(
     clippy::too_many_lines,
@@ -2559,12 +2495,6 @@ async fn invalid_model_timeout_policy_fails_before_runtime_ownership_transfer() 
         .expect("valid runtime admits no work and shuts down cleanly");
 }
 
-/// A public runtime composition rejects an invalid tool
-/// execution-liveness policy (Issue #204) before it initializes storage
-/// or claims either ownership plane: a zero hard deadline would admit an
-/// execution that can never live, and a zero idle window would fire at
-/// every observation. The same untouched tool-runtime/capability bundle
-/// can immediately build a valid runtime afterwards.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(
     clippy::too_many_lines,
@@ -2670,15 +2600,6 @@ async fn invalid_tool_deadline_policy_fails_before_runtime_ownership_transfer() 
         .expect("valid runtime admits no work and shuts down cleanly");
 }
 
-/// Issue #12 (M9a): an incomplete Assistant tool-call durable tail is
-/// **repaired**, not refused.
-///
-/// The M8 gate returned `RecoveryRequired` here, which left the
-/// conversation permanently unusable. M9a supersedes it: the missing
-/// canonical sibling is committed from durable evidence — this call has
-/// no `ToolExecutionStarted` fact at all, so it provably never ran and is
-/// recorded as parent-cancelled rather than as an unknown outcome — and
-/// the recovered pending inbound keeps its exact durable identity.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn incomplete_tool_tail_is_repaired_and_pending_remains_intact() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -2717,9 +2638,6 @@ async fn incomplete_tool_tail_is_repaired_and_pending_remains_intact() {
     )
     .await
     .expect("M9a repairs the incomplete tool turn instead of refusing it");
-    // The classification is Class D: no attempt ever entered durable
-    // authority in this fixture, so nothing is terminalized — only the
-    // structure is repaired.
     assert_eq!(
         runtime.recovery().attempt_class(),
         &crate::runtime::recovery::AttemptRecoveryClass::NotStarted
@@ -2731,8 +2649,6 @@ async fn incomplete_tool_tail_is_repaired_and_pending_remains_intact() {
     );
     assert_eq!(runtime.recovery().pending_inbound(), 1);
 
-    // The repaired turn is canonical and structurally complete, and the
-    // recovered pending inbound kept its exact durable identity.
     let active = runtime
         .coordinator_active_ids()
         .expect("the coordinator owns the recovered state while idle");
@@ -2776,8 +2692,6 @@ async fn incomplete_tool_tail_is_repaired_and_pending_remains_intact() {
     );
 }
 
-/// Issue #63 (Blocker 1, test B): a structurally complete tool group is
-/// a recovery-safe boundary; the runtime reconstructs and admits normally.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn complete_tool_group_is_recoverable_and_admits_normally() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -2811,7 +2725,6 @@ async fn complete_tool_group_is_recoverable_and_admits_normally() {
     .expect("a complete tool group is recovery-safe");
     runtime.activate();
 
-    // Normal admission is allowed and the attempt settles.
     let admission = runtime
         .submit_inbound(text_content("hello"))
         .await
@@ -2826,7 +2739,6 @@ async fn complete_tool_group_is_recoverable_and_admits_normally() {
     );
 }
 
-/// Durable compaction reopens the exact typed projection and canonical working set.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn durable_compaction_projection_reopens_as_one_state() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -2842,9 +2754,6 @@ async fn durable_compaction_projection_reopens_as_one_state() {
             crate::durable::SqliteConversationStore::open(conversation_id.clone(), &store_path)
                 .expect("open");
         store.initialize(&seed).expect("seed");
-        // A summary is durable only through the complete compaction
-        // transition: immutable checkpoint content, activation/head, operation receipt,
-        // and completion fact share one transaction.
         store
             .commit_projection(
                 crate::scripted_suites::support::context::checkpoint_commit_fixture(
@@ -2883,13 +2792,6 @@ async fn durable_compaction_projection_reopens_as_one_state() {
     );
 }
 
-/// Issue #12 (M9a), Test A (runtime half): an idle runtime recovered with
-/// pending inbound admits it by itself.
-///
-/// No Runtime Client is constructed, no attachment exists, and no client
-/// request is made: activation alone is enough, because the durable
-/// Pending Inbound Inbox *is* the queue of accepted-but-unadopted work.
-/// There is deliberately no separate "recovery queue".
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recovered_pending_inbound_is_auto_admitted_with_zero_clients() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -2928,7 +2830,6 @@ async fn recovered_pending_inbound_is_auto_admitted_with_zero_clients() {
         crate::runtime::recovery::ResumeDisposition::PendingInboundOnly
     );
 
-    // Activation is the only trigger. Nothing submits, nothing attaches.
     runtime.activate();
     runtime.attempt_settlement(0).await;
 
@@ -2953,12 +2854,6 @@ async fn recovered_pending_inbound_is_auto_admitted_with_zero_clients() {
     );
 }
 
-/// Issue #12 (M9a), recovery Class B: an attempt that crashed before any
-/// external start commit lets the already-canonical turn continue.
-///
-/// The continuation runs as a **new** attempt over the existing canonical
-/// history: the `UserMessage` is neither re-adopted nor duplicated, and
-/// the model sees exactly the recovered turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn class_b_restart_continues_the_adopted_turn_without_duplicating_it() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -2995,7 +2890,6 @@ async fn class_b_restart_continues_the_adopted_turn_without_duplicating_it() {
                     },
                 ))
                 .expect("attempt started");
-            // CRASH: no request start, no tool start.
         },
     );
     let adopted_id = adopted_id.expect("adopted");
@@ -3043,8 +2937,6 @@ async fn class_b_restart_continues_the_adopted_turn_without_duplicating_it() {
             .any(|block| block.canonical_id() == Some(&adopted_id)),
         "the continuation carries the recovered canonical turn"
     );
-    // The continuation is a genuinely new attempt, above every durable
-    // ordinal.
     assert_eq!(
         runtime.recovery().next_attempt_ordinal(),
         1,
@@ -3052,11 +2944,6 @@ async fn class_b_restart_continues_the_adopted_turn_without_duplicating_it() {
     );
 }
 
-/// Issue #12 (M9b), recovery Class B reaching the same gate: the
-/// recovered pending continuation drives the attempt to the identical
-/// model-turn start arbitration. Cancelling there is again
-/// cancellation-before-start — the same gate, the same adjudication, the
-/// same never-started outcome.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn class_b_recovery_uses_the_same_model_turn_start_gate() {
     use crate::agent::execution::test_sync::StartBoundaryPause;
@@ -3090,7 +2977,6 @@ async fn class_b_recovery_uses_the_same_model_turn_start_gate() {
                     },
                 ))
                 .expect("attempt started");
-            // CRASH: no request start, no tool start.
         },
     );
     let (pause, pre_start, _) = StartBoundaryPause::install(true, false);
@@ -3113,8 +2999,6 @@ async fn class_b_recovery_uses_the_same_model_turn_start_gate() {
         .expect("bridge");
     runtime.activate();
 
-    // The recovered continuation attempt is parked immediately before the
-    // start arbitration — the same boundary as a fresh inbound turn.
     pre_start.await_park(1).await;
     let attempt = AttemptId::for_conversation(&conversation, 1);
     runtime
@@ -3251,14 +3135,6 @@ fn seed_started_model_request(
     snapshot.request_id
 }
 
-/// Issue #12 (M9a), recovery Class C: a restart after a committed
-/// request start starts **nothing**.
-///
-/// The proof is deterministic rather than a timed absence: a new
-/// user-driven turn is submitted and awaited, and because at most one
-/// attempt runs per conversation, its settlement happens-after any
-/// recovery-initiated attempt would have. Exactly one provider request
-/// exists at that point, so recovery issued none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn class_c_restart_issues_no_provider_request_of_its_own() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -3271,7 +3147,6 @@ async fn class_c_restart_issues_no_provider_request_of_its_own() {
         &[],
         |store, conversation_id| {
             seed_started_model_request(store, conversation_id, &dead);
-            // CRASH: the provider may or may not have executed this request.
         },
     );
 
@@ -3297,8 +3172,6 @@ async fn class_c_restart_issues_no_provider_request_of_its_own() {
     );
 
     runtime.activate();
-    // New user-driven work is still admissible: the ambiguity belongs to
-    // the old request, not to the conversation.
     runtime
         .submit_inbound(text_content("a new turn"))
         .await
@@ -3311,19 +3184,8 @@ async fn class_c_restart_issues_no_provider_request_of_its_own() {
     );
 }
 
-/// Issue #12 (M9a), recovery Class E: a restart after a **durably
-/// completed** model request — whose canonical Assistant message never
-/// committed — starts nothing either.
-///
-/// The provider already executed the request; rustX durably observed the
-/// outcome. The proof mirrors Class C: a new user-driven turn is
-/// submitted and awaited, and because at most one attempt runs per
-/// conversation, its settlement happens-after any recovery-initiated
-/// attempt would have. Exactly one provider request exists at that
-/// point, so the recovered runtime itself initiated no replacement
-/// request — and it fabricated no Assistant body.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One native restart observation and actual-request settlement scenario.
+#[allow(clippy::too_many_lines)]
 async fn class_e_restart_issues_no_replacement_request() {
     let dir = tempfile::tempdir().expect("temp dir");
     let conversation = ConversationId::new("conv_0224cd71-1cda-74e4-8010-dad3ad2ce447");
@@ -3336,8 +3198,6 @@ async fn class_e_restart_issues_no_replacement_request() {
         |store, conversation_id| {
             let request = seed_started_model_request(store, conversation_id, &dead);
             append_completed_request(store, conversation_id, &dead, &request);
-            // CRASH: the provider outcome is durably known, but the
-            // canonical Assistant message never committed.
         },
     );
 
@@ -3364,9 +3224,6 @@ async fn class_e_restart_issues_no_replacement_request() {
     );
 
     runtime.activate();
-    // A later user-driven turn proceeds according to the intended runtime
-    // semantics — startup itself must not replay the missing Assistant
-    // turn.
     runtime
         .submit_inbound(text_content("a new turn"))
         .await
@@ -3379,8 +3236,6 @@ async fn class_e_restart_issues_no_replacement_request() {
     );
 }
 
-/// Issue #12 (M9a), Test L (runtime half): a restart never reuses an
-/// `AttemptId` that already appears in durable history.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restart_allocates_an_attempt_id_past_durable_history() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -3437,8 +3292,6 @@ async fn a_restart_allocates_an_attempt_id_past_durable_history() {
         .expect("accepted");
     runtime.attempt_settlement(0).await;
 
-    // The durable Event Journal is the proof: the new attempt's start
-    // fact carries an identity that never appeared before.
     let store = crate::durable::SqliteConversationStore::open(conversation.clone(), &store_path)
         .expect("reopen");
     let mut started = Vec::new();
@@ -3469,7 +3322,6 @@ async fn a_restart_allocates_an_attempt_id_past_durable_history() {
     assert_eq!(new_attempt.conversation_ordinal(&conversation), Some(3));
 }
 
-// frontier, lifecycle drain, and child driver rather than a projected fixture.
 async fn finish_finite_workflow_child(
     dir: &tempfile::TempDir,
     registry: &crate::runtime::subagent::SubagentRegistry,
@@ -3525,8 +3377,6 @@ async fn finish_finite_workflow_child(
         read_parent_frame(&mut peer).await.unwrap(),
         Some(ParentFrame::Delegate(_))
     ));
-    // Delegate receipt is the ownership gate. No terminal can publish until
-    // this peer supplies the result after the transaction fault is armed.
     if abandon_publication {
         store.arm_fail_event_times(3);
     }
@@ -3612,7 +3462,7 @@ async fn finite_workflow_committed_physical_proof_survives_runtime_reopen() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One lease boundary covers live owner exclusion and both shutdown outcomes.
+#[allow(clippy::too_many_lines)]
 async fn finite_workflow_recovery_tracks_physical_obligation_until_exact_owner_proof() {
     use crate::events::types::{RuntimeEvent, SubagentOwnershipKind, SubagentTerminalState};
     use crate::runtime::subagent::physical_recovery::ChildPhysicalLease;
@@ -3648,9 +3498,6 @@ async fn finite_workflow_recovery_tracks_physical_obligation_until_exact_owner_p
         .join("physical-settlement")
         .join(accepted.subagent_id.as_str());
         std::fs::create_dir_all(&incarnation).unwrap();
-        // The real original driver has already reaped. This fixture retains
-        // the exact native receipt writer lease to prove a receipt alone can
-        // never permit overlap with a surviving physical incarnation.
         let lease = ChildPhysicalLease::for_test(
             incarnation,
             accepted.subagent_id.clone(),
@@ -3723,9 +3570,6 @@ async fn finite_workflow_recovery_tracks_physical_obligation_until_exact_owner_p
         assert!(!shutdown.is_finished());
         drop(lease);
         registry.reconcile_recovered_settlements();
-        // Drain can already own this activation's reconciliation pass. A
-        // synchronous competing pass does not join it; wait for the actual
-        // drain result before asserting its durable proof and released capacity.
         let shutdown_result = shutdown.await.unwrap();
         let events = store.read_events(None, 128).unwrap().events;
         assert!(events.iter().any(|event| matches!(
@@ -3880,4 +3724,31 @@ async fn abandoned_workflow_publication_keeps_inspection_on_retained_history() {
         runtime.shutdown().await.is_err(),
         "inspection must not clear publication uncertainty"
     );
+}
+
+#[tokio::test]
+async fn late_job_owner_conflict_releases_both_runtime_claims() {
+    let dir = tempfile::tempdir().unwrap();
+    let conversation = ConversationId::new("conv_3e98d554-da03-7c85-899c-22164a246018");
+    let store = crate::durable::SqliteConversationStore::in_memory(conversation.clone()).unwrap();
+    let agent = AgentId::new("agent-a");
+    let (_, config, _) = subagent_runtime_config_with_registry(
+        &dir,
+        conversation.as_str(),
+        Arc::new(store),
+        &conversation,
+        &agent,
+        &agent,
+    )
+    .await;
+    let tools = config.tool_runtime.clone();
+    let capability = config.capability.clone();
+    tools.background().bind_job_owner(agent, Vec::new).unwrap();
+
+    let error = ConversationRuntime::new(config).unwrap_err();
+    assert!(
+        matches!(error, ConversationRuntimeError::Storage(ref message) if message.contains("Job ownership"))
+    );
+    assert!(!tools.is_conversation_runtime_bound());
+    assert!(!capability.is_conversation_runtime_bound());
 }

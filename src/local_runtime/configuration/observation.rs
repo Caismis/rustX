@@ -110,7 +110,6 @@ pub(super) fn inline_value(
         .map_err(|error| error.to_string())
 }
 
-/// Encoded bytes alone cannot admit arbitrarily many small display objects.
 fn count_bounded(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Array(items) => items.len() <= 32 && items.iter().all(count_bounded),
@@ -145,9 +144,6 @@ pub(crate) fn revision(source: &SourceSettings) -> Result<String, String> {
     digest(source)
 }
 pub(crate) fn digest(source: &impl Serialize) -> Result<String, String> {
-    // JSON escaping can emit one or two bytes per write. Hash the same exact
-    // stream in finite blocks instead of invoking SHA-256 for each escape on
-    // every revision validation. This neither caches nor omits source evidence.
     let mut hash = io::BufWriter::with_capacity(8_192, Hash(Sha256::new()));
     serde_json::to_writer(&mut hash, source).map_err(|e| e.to_string())?;
     let hash = hash.into_inner().map_err(|e| e.to_string())?;
@@ -192,9 +188,6 @@ pub(crate) fn encode(
         total: 0,
         bytes: Vec::with_capacity(limit),
     };
-    // The range keeps only requested bytes, but still counts the complete exact
-    // encoding. Batch tiny escaped-string writes with the same finite scratch
-    // bound used by revision hashing; do not allocate the full field.
     let mut writer = io::BufWriter::with_capacity(8_192, &mut range);
     crate::observation::structural_json::to_writer(&mut writer, value)
         .map_err(|e| e.to_string())?;
@@ -569,7 +562,6 @@ pub struct SessionSettingsChunk {
     #[schemars(range(max = 9_007_199_254_740_991_u64))]
     pub next_offset: Option<u64>,
 }
-// Session-authored source content can carry references and credentials.
 fn projected_settings(
     settings: &crate::local_runtime::session::SessionPersistentState,
 ) -> crate::local_runtime::session::SessionPersistentState {

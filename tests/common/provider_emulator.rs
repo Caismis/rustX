@@ -16,7 +16,7 @@
 //!   -> finish()                              assert the scenario report
 //! ```
 
-#![allow(dead_code)] // each helper is used by some conformance tests
+#![allow(dead_code)]
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -33,11 +33,6 @@ use tokio::process::{Child, Command};
 /// toolchain in the pipeline can never be reported as a green boundary run.
 pub const REQUIRE_VARIABLE: &str = "RUSTX_REQUIRE_PROVIDER_EMULATOR";
 
-/// The `uv` executable a uv-dependent boundary test needs.
-///
-/// `None` means the calling test must return without exercising its
-/// boundary, which only a local checkout without the toolchain may do: with
-/// [`REQUIRE_VARIABLE`] set, absence panics instead.
 pub fn required_uv(boundary: &str) -> Option<PathBuf> {
     uv_prerequisite(
         std::env::var_os("PATH").as_deref(),
@@ -46,8 +41,6 @@ pub fn required_uv(boundary: &str) -> Option<PathBuf> {
     )
 }
 
-/// [`required_uv`] over explicit inputs, so the mandatory path is testable
-/// without mutating the process environment.
 pub fn uv_prerequisite(
     path: Option<&std::ffi::OsStr>,
     required: bool,
@@ -68,13 +61,8 @@ pub fn uv_prerequisite(
     uv
 }
 
-/// The upper bound on a control-plane barrier wait. Deadlock protection
-/// only: ordering is always established by the observation itself, and a
-/// scenario that starts child processes can take tens of seconds to reach a
-/// gate while the whole suite shares the CPU and disk.
 const AWAIT_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// A running scenario in the external provider process.
 pub struct ProviderEmulator {
     child: Option<Child>,
     client: reqwest::Client,
@@ -85,8 +73,6 @@ pub struct ProviderEmulator {
 }
 
 impl ProviderEmulator {
-    /// Attach a benchmark driver to the provider owned by its external controller.
-    /// The controller alone starts, shuts down and reaps this sibling process.
     pub fn externally_owned(ready: &serde_json::Value, scenario: &str) -> Self {
         assert_eq!(ready["ready"], true);
         assert_eq!(ready["scenario"], scenario);
@@ -115,10 +101,6 @@ impl ProviderEmulator {
         Self::start_with_workspace(scenario, None).await
     }
 
-    /// Starts the scenario with the workspace root of the runtime under test,
-    /// substituting the `{workspace}` placeholder of scripted tool-call
-    /// arguments. Scenarios may use it to exercise absolute paths while the
-    /// native file tools also accept cwd-relative paths.
     pub async fn start_with_workspace(
         scenario: &str,
         workspace: Option<&std::path::Path>,
@@ -178,8 +160,6 @@ impl ProviderEmulator {
         assert_eq!(ready["ready"], serde_json::json!(true), "{ready}");
         assert_eq!(ready["scenario"], serde_json::json!(scenario), "{ready}");
 
-        // The remaining stdout (the final report) is drained so the child
-        // never blocks on a full pipe.
         let report_sink = Arc::clone(&stderr);
         tokio::spawn(async move {
             let mut rest = String::new();
@@ -213,24 +193,10 @@ impl ProviderEmulator {
         format!("{}/v1", self.base_url())
     }
 
-    /// Blocks until the provider reaches a named gate.
-    ///
-    /// This is a real barrier inside the provider process, not a poll: it
-    /// returns only once the gate has been reached, so an action performed
-    /// afterwards is provably ordered after everything the gate follows.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the gate is never reached within the deadlock timeout.
     pub async fn await_gate(&self, name: &str) -> serde_json::Value {
         self.await_gate_with_timeout(name, AWAIT_TIMEOUT).await
     }
 
-    /// Wait for a gate after a bounded, unusually large fixture preparation.
-    /// This changes only the control barrier, never the native request policy.
-    ///
-    /// # Panics
-    /// The provider is unreachable or the gate is not reached within `timeout`.
     pub async fn await_gate_with_timeout(
         &self,
         name: &str,
@@ -240,11 +206,6 @@ impl ProviderEmulator {
             .await
     }
 
-    /// Blocks until the provider observes the client closing the connection.
-    ///
-    /// # Panics
-    ///
-    /// Panics when no disconnect is observed within the deadlock timeout.
     pub async fn await_client_disconnect(&self) -> serde_json::Value {
         self.await_observation("client_disconnected", None, AWAIT_TIMEOUT)
             .await
@@ -274,11 +235,6 @@ impl ProviderEmulator {
         body
     }
 
-    /// Releases a named gate, letting the suspended response continue.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the scenario declares no such gate.
     pub async fn release_gate(&self, name: &str) {
         let response = self
             .client
@@ -296,11 +252,6 @@ impl ProviderEmulator {
         );
     }
 
-    /// Every provider request the runtime actually sent, in arrival order.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the control API is unreachable.
     pub async fn requests(&self) -> Vec<serde_json::Value> {
         let body: serde_json::Value = self
             .client
@@ -317,24 +268,11 @@ impl ProviderEmulator {
             .clone()
     }
 
-    /// The captured provider diagnostics.
     #[must_use]
     pub fn diagnostics(&self) -> String {
         self.stderr.lock().expect("stderr lock").clone()
     }
 
-    /// Shuts the provider down and asserts the scenario was satisfied:
-    /// every declared step's request matched, in order, with no unexpected
-    /// request, **and** every scripted response reached its terminal state.
-    /// A response still suspended at an unreleased gate is not success.
-    ///
-    /// The child's exit status is asserted too, so a green report and a red
-    /// exit code can never disagree silently.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the scenario report is not `ok`, quoting the exact
-    /// provider-side failures, or when the process exits unsuccessfully.
     pub async fn finish(mut self) {
         let report: serde_json::Value = self
             .client
@@ -375,10 +313,6 @@ impl ProviderEmulator {
         }
     }
 
-    /// Stop an intentionally interrupted adaptive scenario after every
-    /// actually matched response settled. This is not normal completion: the
-    /// scenario must remain incomplete and the provider must report its
-    /// expected nonzero exit. Any mismatch or unfinished response still fails.
     pub async fn finish_expected_partial(mut self) -> serde_json::Value {
         let report: serde_json::Value = self
             .client
@@ -437,7 +371,6 @@ impl Drop for ProviderEmulator {
     }
 }
 
-/// The uv project root of the emulator.
 fn project_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-support/fake-provider")
 }

@@ -1,4 +1,3 @@
-//! Fixed Tool input and result contracts; native invocation owns execution.
 use super::WorkflowExecutionContext;
 use super::{
     Deserialize, RuntimeEvent, RuntimeEventEnvelope, Serialize, Utc, Value, WorkflowNodeInstance,
@@ -21,12 +20,6 @@ pub(super) fn eligible(definition: &ToolDefinition) -> bool {
             .id
             .as_str()
             .starts_with(super::WORKFLOW_TOOL_ID_PREFIX)
-        // `todo` is deliberately absent from this list. It is no longer an
-        // ordinary Builtin capability at all, so it never appears in the
-        // available catalog a Workflow selector resolves against and is
-        // refused one step earlier, as an unknown ordinary identity
-        // (Issue #259). Naming it here too would imply it could otherwise
-        // have been selected.
         && !(definition.origin == crate::tools::types::ToolOrigin::Builtin
             && (crate::tools::native::is_agent_control(&definition.name)
                 || crate::tools::native::is_domain_control(&definition.name)))
@@ -183,9 +176,6 @@ impl WorkflowToolProjection {
     }
 }
 
-/// Code must still return its declared JSON object. Discard only insignificant
-/// JSON padding while reading a large original, never whitespace inside strings
-/// or between adjacent scalar tokens (which could repair invalid JSON).
 fn read_code_stdout(
     store: &crate::tools::ArtifactStore,
     reference: &StdoutRef,
@@ -243,7 +233,6 @@ pub fn selectable_builtin_tools() -> Vec<WorkflowToolChoice> {
     .filter(|(definition, policy)| {
         definition.origin == crate::tools::types::ToolOrigin::Builtin
             && *policy == crate::tools::deadline::ForegroundPolicy::Leaf
-            // A Workflow asks a person through its Review node.
             && definition.name != crate::tools::ASK_USER_TOOL_NAME
             && eligible(definition)
     })
@@ -273,11 +262,6 @@ pub fn selectable_builtin_tools() -> Vec<WorkflowToolChoice> {
 }
 
 impl WorkflowRuntime {
-    /// One exact admitted registration through the standard native
-    /// invocation path and the invoking Session's execution binding.
-    /// External Tools keep their own admitted materialization contract.
-    /// `retry` numbers this call of the visit; the flag says whether the
-    /// call's physical settlement is proven, as only then may it be handled.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn invoke_tool(
         &self,
@@ -450,7 +434,6 @@ pub(super) fn typed_result(
     result
 }
 
-/// The committed result schema of one declared Tool result.
 pub(super) fn tool_result_schema(result: &WorkflowToolResult) -> Value {
     match result {
         WorkflowToolResult::Json { schema } => schema.clone(),
@@ -463,7 +446,6 @@ pub(super) fn tool_result_schema(result: &WorkflowToolResult) -> Value {
     }
 }
 
-/// Project one Tool execution through its declared result contract.
 pub(super) fn tool_result_project(
     result: &WorkflowToolResult,
     execution: &crate::tools::types::ToolExecutionResult,
@@ -518,8 +500,6 @@ pub(super) fn tool_result_project(
 
 pub use rustx_workflow::tool_result::WorkflowToolResult;
 
-/// The result a Tool declares: structured when its output schema is a
-/// Workflow object contract, otherwise its text.
 pub(crate) fn tool_result_declared(output_schema: Option<&Value>) -> WorkflowToolResult {
     match output_schema {
         Some(schema)

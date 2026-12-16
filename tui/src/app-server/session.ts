@@ -159,7 +159,6 @@ export class AppServerSession {
     checkpoint: () => this.#checkpoint,
     state: () => this.#state,
   });
-  // Bounded native readers, fenced by this Session's epoch and target.
   get deferredJournalFields() { return this.#reads.deferredJournalFields; }
   get deferredAttemptIdentities() { return this.#reads.deferredAttemptIdentities; }
   get observationCollections() { return this.#reads.observationCollections; }
@@ -385,10 +384,6 @@ export class AppServerSession {
     return () => this.#closedListeners.delete(listener);
   }
 
-  // -------------------------------------------------------------------------
-  // Notification routing
-  // -------------------------------------------------------------------------
-
   /**
    * Folds one routed notification, if it addresses exactly this attachment.
    *
@@ -405,16 +400,9 @@ export class AppServerSession {
       return true;
     }
     if (notification.method === "session/summaryInvalidated" || notification.method === "session/ownershipRetired") {
-      // Both explicit catalog_changed values are valid. The TUI holds
-      // no live catalog/summary cache: `/resume` reads the catalog afresh every
-      // time it opens, so there is nothing here to repair. The notification is
-      // accepted and declined — never folded into the conversation projection,
-      // and never treated as invalid protocol input.
       return false;
     }
     if (notification.method === "configuration/sourceRepairChanged" || notification.method === "schedule/changed" || notification.method === "thread/status/changed" || notification.method === "thread/status/resyncRequired") {
-      // Source-scoped (Issue #464): it addresses a configuration source, never
-      // a Session, and is never folded into conversation presentation.
       return false;
     }
     if (notification.method === "command/exec/outputDelta" || notification.method === "fs/changed") return false;
@@ -450,14 +438,11 @@ export class AppServerSession {
         return true;
       }
       case "auxiliary/segment":
-        return false; // Optional output has no TUI product and never advances Projection.
+        return false;
       case "session/closed":
         this.#serverClosed = true;
         this.#observation.retire();
         this.#epoch += 1;
-        // Residency ended. That is a statement about this attachment's
-        // observability, not a runtime outcome: nothing here fabricates a
-        // settled attempt, an answered interaction, or a completed tool.
         for (const listener of [...this.#closedListeners]) {
           listener();
         }
@@ -469,10 +454,6 @@ export class AppServerSession {
       }
     }
   }
-
-  // -------------------------------------------------------------------------
-  // Turn and interaction
-  // -------------------------------------------------------------------------
 
   /** Submits one inbound message. Acceptance, never completion. */
   async submitInbound(
@@ -521,7 +502,7 @@ export class AppServerSession {
       target, operation_id: operation, files: [{ name, size: bytes.byteLength }],
     }, "upload_prepared");
     check();
-    try { await this.#client.uploadCarrier(transfer, [new Blob([Uint8Array.from(bytes)])], policy, this.#client.uploadEndpoint); } catch { /* Repair the exact operation; never resend bytes. */ }
+    try { await this.#client.uploadCarrier(transfer, [new Blob([Uint8Array.from(bytes)])], policy, this.#client.uploadEndpoint); } catch {  }
     check();
     const { outcome } = await this.#call("session/uploadStatus", { target, operation_id: operation }, "upload_status");
     check();
@@ -532,8 +513,6 @@ export class AppServerSession {
   /** Requests cancellation of the current attempt. Acceptance, not settlement. */
   async cancelCurrentAttempt(): Promise<string> {
     if (!this.cancellationReady) throw new Error('Session attachment is unavailable.');
-    // The native coordinator selects its current Attempt under its admission
-    // lock. A retained observation cannot establish that owner's absence.
     const turnId = this.#state.attempt?.attemptId;
     if (!turnId) throw Error('No exact active Turn is available.');
     const accepted = await this.#client.call(
@@ -559,10 +538,6 @@ export class AppServerSession {
     await this.#client.callbacks.answer(interaction);
   }
 
-  // -------------------------------------------------------------------------
-  // Authoritative reads
-  // -------------------------------------------------------------------------
-
   /** Loads the next older page without changing the live event cursor. */
   async loadOlderTranscript(
     limit = TRANSCRIPT_PROJECTION_PAGE_LIMIT,
@@ -574,9 +549,6 @@ export class AppServerSession {
     const epoch = this.#epoch;
     const page = await this.transcriptPage(beforeCursor, limit);
     if (epoch !== this.#epoch || this.#state.transcriptNextCursor !== beforeCursor) {
-      // A page belongs to the exact boundary requested. A live refresh can
-      // replace that window without replacing attachment ownership. Neither
-      // that stale page nor its next cursor may be spliced into the new window.
       return false;
     }
     this.#state = mergeTranscriptPage(this.#state, page);
@@ -661,8 +633,6 @@ export class AppServerSession {
       throw new Error('Catalog read belongs to a retired model binding or attachment.');
     }
     this.#modelCatalogPage=page;
-    // Browsing reads finite native headers only. Giant identities and incomplete
-    // profile heads remain explicit source descriptors, never automatic reads.
     const models: NonNullable<ModelCatalogView['models']> = [];
     for (const item of page.items) {
       const value = item.value as (NonNullable<ModelCatalogView['models']>[number] & {profilesDeferred?: boolean}) | null;
@@ -710,7 +680,6 @@ export class AppServerSession {
     try {
       const receipt=await this.#call('session/selectModel',{target:this.#target,choice},'model_set');
       if(this.#released||this.#serverClosed||epoch!==this.#epoch)throw new Error('Model acknowledgement belongs to a retired observation; reread native authority. Not replayed.');
-      // Confirmation never requires materializing a growing model identity or its defaults.
       return receipt;
     }catch(error){
       if(isUncertainOutcome(error))this.#unknownModelSelections.add(this.sessionId);
@@ -735,13 +704,9 @@ export class AppServerSession {
       if (this.#released || this.#serverClosed || epoch !== this.#epoch) {
         throw new Error("Model acknowledgement belongs to a retired observation; reread native authority. Not replayed.");
       }
-      // A response confirms this operation, but is not an ordered observation.
-      // Only native events and snapshots update the Session or Attempt view.
       return await this.modelGet();
     } catch (error) {
       if (isUncertainOutcome(error)) this.#unknownModelSelections.add(this.sessionId);
-      // Readback repairs the projection, not the outcome of an unanswered
-      // request. Native work can survive its waiter and commit after a snapshot.
       if (!this.#released && !this.#serverClosed) await this.resync().catch(() => {});
       throw error;
     } finally {
@@ -755,10 +720,6 @@ export class AppServerSession {
     const epoch=this.#epoch;
     return materializeEffective(result.projection,async(reference,offset)=>(await this.#call('session/effectiveConfigurationValueRead',{target:this.#target,reference,offset,max_bytes:65536},'configuration_value_chunk')).chunk,()=>!this.#released&&epoch===this.#epoch);
   }
-
-  // -------------------------------------------------------------------------
-  // Finite Jobs and durable Agents
-  // -------------------------------------------------------------------------
 
   /** Commit native cancellation intent; lifecycle and physical settlement remain observed facts. */
   async cancelJob(jobId: ToolExecutionId) {
@@ -830,10 +791,6 @@ export class AppServerSession {
     if (receipt.agent_id !== agentId) throw new Error('Agent interruption receipt named another native owner.');
     return receipt;
   }
-
-  // -------------------------------------------------------------------------
-  // Repair and release
-  // -------------------------------------------------------------------------
 
   /**
    * Takes a fresh authoritative snapshot and replaces the projection.
@@ -920,10 +877,6 @@ export class AppServerSession {
     return (await this.#call("session/switchNode", { target: this.#target, node_id: nodeId }, "session")).session;
   }
 
-  // -------------------------------------------------------------------------
-  // Internals
-  // -------------------------------------------------------------------------
-
   #enqueueRepair(): void {
     void this.resync().catch(() => {});
   }
@@ -932,9 +885,6 @@ export class AppServerSession {
     cursor: RuntimeClientCursor,
     event: Parameters<typeof reduce>[1]["event"],
   ): void {
-    // An event at or before the installed cursor is already described by the
-    // snapshot; folding it again would double-apply a fact. Cursors are exact
-    // u64 decimal text, so this is a numeric comparison and never a string one.
     if (compareExact(cursor, this.#state.cursor) <= 0) {
       return;
     }

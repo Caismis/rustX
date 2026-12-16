@@ -1,5 +1,3 @@
-//! The typed model-facing input contract of the native Write tool.
-
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -16,7 +14,6 @@ pub(in crate::tools::native) struct WriteInput<'a> {
 }
 
 impl<'a> WriteInput<'a> {
-    /// Deserializes one canonical Write invocation.
     pub(in crate::tools::native) fn parse(
         arguments: &'a serde_json::Value,
     ) -> Result<Self, String> {

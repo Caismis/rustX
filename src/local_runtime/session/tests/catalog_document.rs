@@ -1,9 +1,4 @@
-//! Catalog document schema, Session-owned model metadata, and the visibility
-//! commit protocol under injected write faults.
-
 use super::*;
-
-// P15
 
 #[test]
 fn accepted_model_configuration_is_catalog_metadata_for_runtime_replacement() {
@@ -148,8 +143,6 @@ fn catalog_fault_before_rename_keeps_memory_and_file_on_old_document() {
         before
     );
 
-    // The failed metadata mutation did not poison the catalog: absent
-    // runtime quiescence, the same attachment remains usable.
     let retried = catalog
         .rename(&before.id, "published after retry")
         .expect("ordinary metadata remains usable after pre-commit failure");
@@ -189,11 +182,6 @@ fn catalog_fault_after_rename_keeps_memory_coherent_and_reports_uncertain_durabi
     );
 }
 
-// Issue #386: the post-commit summary invalidation follows the Catalog
-// *visibility* point, not the durability barrier. A pre-visibility failure
-// announces nothing; a visible-but-durability-uncertain publication is a
-// real metadata change and must not be lost merely because the API
-// returned `Err`.
 #[test]
 fn projection_invalidation_follows_visibility_not_the_durability_barrier() {
     let (_directory, mut catalog, _config) = open_catalog();

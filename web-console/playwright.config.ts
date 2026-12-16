@@ -4,7 +4,6 @@ const fixturePort = Number(process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174);
 const previewURL = `http://127.0.0.1:${previewPort}`;
 const fixtureURL = `http://127.0.0.1:${fixturePort}`;
 const wsEndpoint = process.env.RUSTX_BROWSER_WS_ENDPOINT;
-// Discovery (`--list`) launches no browser, so it alone needs no container.
 if (!wsEndpoint && !process.argv.includes('--list')) throw new Error('Use pnpm test:e2e or pnpm test:e2e:update: references require the pinned browser container.');
 export default defineConfig({
   testDir: './test/e2e', testMatch: '*.spec.ts', workers: 1, timeout: 120_000,

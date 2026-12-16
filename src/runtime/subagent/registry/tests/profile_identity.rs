@@ -1,26 +1,11 @@
-//! Frozen effective execution profile identity across ownership commit,
-//! workflow ownership, and recovery (SUB-258).
-
 use super::*;
 use crate::runtime::ToolCallId;
 
-/// Issue #258 — the effective execution-profile identity is a **durable**
-/// execution fact.
-///
-/// A named role is only the child's *default* profile: an authorized
-/// invocation override may replace its tools, Skills, or extensions for
-/// exactly this child. `definition_digest` cannot express that, so the
-/// ownership commit carries the effective profile identity too, and the
-/// value the durable fact holds, the value the live projection reports,
-/// and the value a terminal record still reports are one value.
 #[tokio::test]
 async fn sub258_ownership_commit_records_the_frozen_effective_profile_digest() {
     let plane = plane(4);
     let child = stage_exit0(&plane);
 
-    // A specialized child: the frozen contract differs from the role's
-    // defaults, so its profile identity differs from a default child's
-    // while its definition identity does not.
     let mut spec = start_spec("inspect");
     spec.authority.resolved.extensions = crate::extensions::NativeAgentExtensions::none();
     let expected = spec.authority.resolved.profile_digest();
@@ -66,7 +51,6 @@ async fn sub258_ownership_commit_records_the_frozen_effective_profile_digest() {
         "the live projection reports the committed identity"
     );
 
-    // Terminal settlement is a lifecycle transition, not a re-derivation.
     child
         .complete(ChildResultStatus::Succeeded, Some("done"))
         .await;
@@ -83,8 +67,6 @@ async fn sub258_ownership_commit_records_the_frozen_effective_profile_digest() {
     );
 }
 
-/// A Workflow-owned child preserves it identically: ownership kind
-/// changes the terminal domain, never the committed identity.
 #[tokio::test]
 async fn sub258_a_workflow_owned_child_commits_the_same_profile_identity() {
     let plane = plane(4);
@@ -123,12 +105,6 @@ async fn sub258_a_workflow_owned_child_commits_the_same_profile_identity() {
     drop(child);
 }
 
-/// Recovery restores the **committed** identity and derives nothing.
-///
-/// The durable evidence deliberately names a definition and a profile no
-/// live resolution in this process could produce, so a projection that
-/// recomputed from the current role definition or the current resource
-/// generation could not possibly reproduce them.
 #[tokio::test]
 async fn sub258_recovery_restores_the_committed_profile_identity_without_recomputing_it() {
     let plane = plane(4);

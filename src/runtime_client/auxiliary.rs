@@ -1,5 +1,3 @@
-//! Bounded auxiliary Call/request audit pages at one captured Journal cut.
-
 use super::checkpoint::CheckpointPage;
 use crate::durable::ConversationStore;
 use crate::model::auxiliary::{
@@ -60,7 +58,7 @@ fn complete_item_with_identity(
     Ok(item)
 }
 
-#[allow(clippy::too_many_lines)] // Validate one bounded native page before publication.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn page(
     store: &dyn ConversationStore,
     cut: &CheckpointReadCut,
@@ -80,8 +78,6 @@ pub(crate) fn page(
     }) {
         return Err(RuntimeClientError::ReadCutExpired);
     }
-    // The audit uses only Journal authority. A missing optional Source cut is
-    // independent, but a present Source cut must still identify this exact J.
     let audit_cut = AuxiliaryAuditCut {
         journal: cut.through,
     };
@@ -580,7 +576,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // One end-to-end maximal-encoding contract.
+    #[allow(clippy::too_many_lines)]
     fn maximal_escaping_identity_and_u64_usage_remain_page_readable() {
         let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
         store.initialize(&[]).unwrap();

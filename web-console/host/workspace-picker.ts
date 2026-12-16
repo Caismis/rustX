@@ -46,7 +46,7 @@ class WorkspaceConnection {
         const { id, result } = JSON.parse(event.data);
         if (!Number.isSafeInteger(id)) throw new Error('Invalid workspace response ID');
         const entry = this.pending.get(id);
-        if (!entry) return; // A cancelled request may already have a reply in flight.
+        if (!entry) return;
         if (typeof result?.Err?.code === 'string' && typeof result.Err.message === 'string') {
           entry.fail(result.Err.code === 'registered-elsewhere' && typeof result.Err.registered_path === 'string'
             ? new WorkspaceRegisteredElsewhere(result.Err.registered_path)
@@ -88,7 +88,7 @@ class WorkspaceConnection {
       };
       const abort = () => {
         if (entry.dispatched && !this.closed) {
-          try { this.socket.send(JSON.stringify({ cancel: id })); } catch { /* The socket has ended. */ }
+          try { this.socket.send(JSON.stringify({ cancel: id })); } catch {  }
         }
         entry.fail(signal.reason);
       };

@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted source; see PROVENANCE.md. */
-/** Content-sized model collapse for the composer's two control groups. */
 
 /**
  * Show the model label in full when the controls share a line. Otherwise the
@@ -14,7 +13,6 @@
  */
 export function observeControlRow(row: HTMLElement): () => void {
   const measure = (): void => {
-    // Always measure expanded demand, including text changed while collapsed.
     row.removeAttribute('data-model-compact')
     row.style.removeProperty('--dsh-composer-model-max')
     const style = getComputedStyle(row)

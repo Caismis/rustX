@@ -51,7 +51,6 @@ impl core::fmt::Display for ArtifactError {
 
 impl std::error::Error for ArtifactError {}
 
-/// The synchronized allocation state of one artifact store.
 #[derive(Debug)]
 struct ArtifactStoreState {
     next: u64,
@@ -84,7 +83,6 @@ impl ArtifactStore {
         self
     }
 
-    /// The synchronized allocation state.
     fn state(&self) -> std::sync::MutexGuard<'_, ArtifactStoreState> {
         self.state
             .lock()
@@ -191,7 +189,6 @@ impl ArtifactStore {
                 .open(self.root.join(format!("{id}.reserved")));
             match file {
                 Ok(file) => {
-                    // Consume the identity even if a later durability barrier fails.
                     state.next = next;
                     let persist = || -> std::io::Result<()> {
                         let mut owner = File::options()
@@ -209,7 +206,6 @@ impl ArtifactStore {
                     return Ok(id);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    // Another handle sharing the Session directory consumed this slot.
                     state.next = next;
                 }
                 Err(_) => {
@@ -254,9 +250,6 @@ impl ArtifactStore {
         validate_id(id)?;
         #[cfg(test)]
         before_ownership();
-        // Writer admission precedes publication of bytes. Readers open .bin
-        // BEFORE consulting this reservation, so they cannot lock a reservation
-        // whose writer has not yet published bytes. No reader can defeat admission.
         let reservation = File::options()
             .read(true)
             .write(true)
@@ -333,8 +326,6 @@ impl ArtifactStore {
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(root.join(format!("{}.bin", id.as_str())))?;
-        // Never acquire reservation ownership without an already-published byte
-        // file. Its publication proves writer-exclusive ownership came first.
         let reservation = File::options()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -440,7 +431,6 @@ impl ArtifactStore {
         Ok(id)
     }
 
-    /// The physical path of an allocated artifact.
     fn path_of(&self, id: &ArtifactId) -> PathBuf {
         self.root.join(format!("{}.bin", id.as_str()))
     }
@@ -485,8 +475,6 @@ impl ArtifactWriter {
             .map_err(|error| ArtifactError::WriteFailed(error.to_string()))
     }
 
-    // A copied Original must retain the source seal, not certify a changed
-    // destination as new content during its final durability pass.
     fn finish_copy(mut self, original: &seal::Seal) -> Result<(), ArtifactError> {
         seal::settle(
             &mut self.file,
@@ -667,8 +655,6 @@ mod tests {
                 writer.write_all(b"legitimate execution succeeds").unwrap();
                 writer.finish().unwrap();
             });
-            // Identity is durable; writer is parked just before admission. A
-            // reader must not acquire a reservation lock while bytes are absent.
             boundary.recv().unwrap();
             assert!(ArtifactStore::open_archive_reader(dir.path(), &id).is_err());
             assert_eq!(
@@ -676,8 +662,6 @@ mod tests {
                 0
             );
             release.send(()).unwrap();
-            // Exactly the old dangerous boundary: .bin is now visible and
-            // open_writer has not returned. The reservation is already exclusive.
             boundary.recv().unwrap();
             assert!(store.path_of(&id).is_file());
             assert!(ArtifactStore::open_archive_reader(dir.path(), &id).is_err());
@@ -887,7 +871,6 @@ mod tests {
         assert!(file.stream_verified(|_| Ok(())).is_err());
         let cached = open().unwrap();
         assert_eq!(cached.read_range(0, 1).unwrap(), &bytes[..1]);
-        // Changing an unrelated digest invalidates proof even for the first page.
         std::fs::OpenOptions::new()
             .write(true)
             .open(dir.path().join(format!("{id}.reserved")))

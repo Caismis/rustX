@@ -47,22 +47,14 @@ macro_rules! native_control {
 /// semantics as an explicit detach, and never anything more). The handle
 /// is intended for use by one task at a time.
 pub struct RuntimeAttachment {
-    /// The attachment identity.
     attachment_id: AttachmentId,
-    /// Residency owns the host. An external handle cannot extend its lifetime.
     inner: Weak<ClientInner>,
-    /// Whether this attachment can only observe the projection.
     read_only: bool,
-    /// Host-owned registration authority, shared with final auxiliary transfer.
     authority: Arc<Mutex<bool>>,
-    /// The active event subscription (created by the subscribe path),
-    /// polled by `next_event` / `try_next_event`.
     subscription: Mutex<Option<EventSubscription>>,
 }
 
 impl RuntimeAttachment {
-    /// Linearize a synchronous native mutation against this attachment's close.
-    /// The closure must not await or detach the attachment.
     pub(crate) fn with_control_authority<T>(
         &self,
         commit: impl FnOnce(&Arc<ClientInner>) -> Result<T, RuntimeClientError>,
@@ -254,8 +246,6 @@ impl RuntimeAttachment {
             .await
     }
 
-    /// Capture native operation authority at admission. Only a server-owned
-    /// operation lease may retain this handle; it is not an external attachment.
     pub(crate) fn operation_authority(&self) -> Result<Arc<ClientInner>, RuntimeClientError> {
         self.access(true)
     }
@@ -327,7 +317,6 @@ impl RuntimeAttachment {
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
         self.access(true)?.cancel_interaction(interaction).await
     }
-    /// Creates the attachment handle over the shared host state.
     pub(crate) fn new(
         attachment_id: AttachmentId,
         inner: &Arc<ClientInner>,
@@ -358,7 +347,7 @@ impl RuntimeAttachment {
     /// The `initialize` method is the one semantic operation this handle
     /// cannot serve: admission happened when the attachment was created,
     /// and re-initializing is an `invalid_request`.
-    #[allow(clippy::too_many_lines)] // request dispatch remains one semantic boundary
+    #[allow(clippy::too_many_lines)]
     pub fn handle_request(&self, request: RuntimeClientRequest) -> RuntimeClientResponse {
         let id = request.id();
         let Some(inner) = self.inner.upgrade() else {
@@ -547,7 +536,7 @@ impl RuntimeAttachment {
     /// Handles a request whose semantic operation may await runtime-owned
     /// settlement. In particular, a successful shutdown response means the
     /// conversation runtime is already quiescent.
-    #[allow(clippy::too_many_lines)] // Exhaustive typed protocol dispatch.
+    #[allow(clippy::too_many_lines)]
     pub async fn handle_request_async(
         &self,
         request: RuntimeClientRequest,
@@ -838,9 +827,6 @@ impl RuntimeAttachment {
         } else {
             *self.authority.lock().expect("attachment authority") = false;
         }
-        // Take the handle out under the attachment lock and drop it after
-        // releasing that lock: dropping a subscription acquires the host
-        // lock, and no path may hold the attachment lock across it.
         let previous = self
             .subscription
             .lock()
@@ -849,9 +835,6 @@ impl RuntimeAttachment {
         drop(previous);
     }
 
-    /// Stores the delivery handle of a fresh subscription, releasing any
-    /// previous one outside the attachment lock (dropping a subscription
-    /// acquires the host lock).
     pub(crate) fn store_subscription(&self, subscription: EventSubscription) {
         let previous = self
             .subscription
@@ -861,7 +844,6 @@ impl RuntimeAttachment {
         drop(previous);
     }
 
-    /// Builds the correlated response of a failed request.
     fn error_response(
         id: super::types::RequestId,
         error: RuntimeClientError,

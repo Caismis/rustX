@@ -71,7 +71,6 @@ fn every_increment_matches_full_allocator_with_native_priority_and_collisions() 
                         expected,
                         "{protocol:?} at {index}"
                     );
-                    // End each occurrence before the next repeated raw ID.
                     plan.pending.remove(id.as_str());
                 } else {
                     break;

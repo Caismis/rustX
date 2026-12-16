@@ -45,8 +45,6 @@ fn anthropic_base_url() -> String {
     .expect("base url")
 }
 
-/// The live invocation configuration: no request parameters, so anything a
-/// live run observes on the wire came from translation, not configuration.
 fn live_invocation(
     protocol: ModelProtocol,
     model: &str,
@@ -84,7 +82,6 @@ fn live_request(protocol: ModelProtocol, model: &str) -> ModelRequest {
     live_request_with_storage(protocol, model, ResponsesStorageMode::Stored)
 }
 
-/// A live request with an explicit Responses storage/continuation mode.
 fn live_request_with_storage(
     protocol: ModelProtocol,
     model: &str,
@@ -120,8 +117,6 @@ fn live_request_with_storage(
     }
 }
 
-/// Runs one live invocation and asserts the required lifecycle: Started,
-/// normalized content, and a legitimate terminal event.
 async fn run_live(adapter: &dyn ModelAdapter, request: ModelRequest) {
     use futures_util::StreamExt;
     let cancellation = rustx::runtime::CancellationSignal::new();

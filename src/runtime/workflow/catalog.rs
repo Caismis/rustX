@@ -1,5 +1,3 @@
-//! Workflow discovery catalog and dependency-admission types.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
@@ -63,11 +61,9 @@ impl WorkflowAdmissionDiagnostic {
 /// One immutable catalog; enabled identities are derived, never separately authored.
 #[derive(Debug, Clone, Default)]
 pub struct WorkflowCatalog {
-    /// Authority for additional session sources, even in an empty generation.
     deployment_policy: super::WorkflowPolicy,
     pub(crate) locations: BTreeMap<WorkflowId, crate::runtime::resources::ResourceLocation>,
     pub(crate) discovery_diagnostics: Vec<crate::runtime::resources::RuntimeResourceLoadError>,
-    /// Source diagnostics only: never part of a program, Tool schema or run.
     pub(crate) presentation_diagnostics:
         BTreeMap<WorkflowId, Vec<crate::runtime::resources::RuntimeResourceLoadError>>,
     pub(super) entries: BTreeMap<WorkflowId, WorkflowEntry>,
@@ -156,9 +152,6 @@ impl WorkflowCatalog {
         self.entries.get(id).map(|entry| &entry.source)
     }
 
-    /// The winning file is enabled only by the raw selection of the scope that
-    /// owns it. A Global entry never enables the Workspace file that shadows
-    /// it, and a Workspace entry never enables a Global file.
     #[must_use]
     pub(crate) fn enabled_by_owning_scope(
         &self,

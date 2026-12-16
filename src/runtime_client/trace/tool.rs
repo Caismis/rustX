@@ -28,15 +28,9 @@ use crate::observation::trace::types::{
 };
 use crate::tools::types::{ManagedOutputContinuation, ToolCall};
 
-/// One native Tool contract that identifies an argument field as a program.
 struct NativeSourceContract {
-    /// The stable native `ToolId`, which is the contract's identity. The
-    /// model-facing *name* is deliberately not used: a name is presentation,
-    /// while the `ToolId` is what the capability set guarantees.
     tool_id: &'static str,
-    /// The argument field the contract states is program source.
     field: &'static str,
-    /// The language the contract fixes, when it fixes one.
     language: Option<&'static str>,
 }
 
@@ -76,8 +70,6 @@ const NATIVE_SOURCE_CONTRACTS: &[NativeSourceContract] = &[
     },
 ];
 
-/// Program source carried by this call's arguments, when a native contract
-/// identifies one.
 #[must_use]
 pub(super) fn native_source(call: &ToolCall) -> Option<TraceToolSource> {
     let contract = NATIVE_SOURCE_CONTRACTS
@@ -91,7 +83,6 @@ pub(super) fn native_source(call: &ToolCall) -> Option<TraceToolSource> {
     })
 }
 
-/// Projects recorded managed-output facts, including the native locator.
 fn managed_output(continuation: &ManagedOutputContinuation) -> TraceManagedOutput {
     match continuation {
         ManagedOutputContinuation::Complete { locator } => TraceManagedOutput {
@@ -118,7 +109,6 @@ fn managed_output(continuation: &ManagedOutputContinuation) -> TraceManagedOutpu
     }
 }
 
-/// Projects one canonical Tool message as inspectable result detail.
 #[must_use]
 pub(super) fn tool_result(message: &ToolMessageBlock) -> TraceToolResult {
     let result = &message.result;
@@ -131,8 +121,6 @@ pub(super) fn tool_result(message: &ToolMessageBlock) -> TraceToolResult {
             .map(TraceText::detail),
         blocks,
         blocks_truncated: blocks_truncated || attachments_truncated,
-        // Authoritative execution duration, measured by the execution itself
-        // rather than derived from two presentation timestamps.
         duration_ms: result.duration_ms,
         exit_code: result.exit_code,
         attachments,
@@ -144,12 +132,6 @@ pub(super) fn tool_result(message: &ToolMessageBlock) -> TraceToolResult {
     }
 }
 
-/// Assembles Tool detail from the three separate native authorities.
-///
-/// `call` is the canonical proposal, `started` is the durable start fact,
-/// and `message` is the canonical result. Each may be absent independently,
-/// and the resulting lifecycle states exactly what is proven.
-/// A mandatory identity that exceeds the bound omits the entire detail unit.
 #[must_use]
 pub(super) fn tool_detail(
     call_id: &crate::runtime::identity::ToolCallId,
@@ -181,11 +163,6 @@ pub(super) fn tool_detail(
     })
 }
 
-/// The historical definition of one Tool inside one request's frozen catalog.
-///
-/// The definition comes from the request the call belongs to, so a Tool whose
-/// schema changed after the call still inspects with the schema the model
-/// actually saw.
 #[must_use]
 pub(super) fn historical_definition(
     snapshot: &crate::model::snapshot::RequestSnapshot,
@@ -222,7 +199,6 @@ mod tests {
         }
     }
 
-    /// The Bash contract fixes both the source field and its language.
     #[test]
     fn bash_command_is_recognized_shell_source() {
         let source = native_source(&call(
@@ -235,7 +211,6 @@ mod tests {
         assert_eq!(source.text.text, "ls -la\necho done");
     }
 
-    /// The Write contract fixes a source field but no language.
     #[test]
     fn write_content_is_source_without_a_claimed_language() {
         let source = native_source(&call(
@@ -248,7 +223,6 @@ mod tests {
         assert_eq!(source.text.text, "fn main() {}");
     }
 
-    /// A tool outside the native contract list carries no source view.
     #[test]
     fn other_tools_have_no_source_contract() {
         assert!(native_source(&call("tool-read", serde_json::json!({ "path": "a" }))).is_none());
@@ -262,7 +236,6 @@ mod tests {
         );
     }
 
-    /// A contract field holding a non-string value is not source.
     #[test]
     fn a_non_string_contract_field_is_not_source() {
         assert!(native_source(&call("tool-bash", serde_json::json!({ "command": 7 }))).is_none());
@@ -283,7 +256,6 @@ mod tests {
         assert!(native_source(&model_call).is_none());
     }
 
-    /// Every contract names a stable native Tool identity, never a name.
     #[test]
     fn contracts_are_keyed_by_native_tool_identity() {
         for contract in NATIVE_SOURCE_CONTRACTS {

@@ -59,11 +59,6 @@ pub const MAX_PROJECTED_DOCUMENT_BYTES: usize = 64 * 1024 * 1024;
 /// `SecurityLimits` below.
 pub const DOCUMENT_DECODE_TIMEOUT_SECS: u64 = 30;
 
-// The rustX-owned format whitelist, source classification, and
-// extension-based classifier are protocol-level shared policy: the
-// Execution Client and the native Read tool must name exactly the same
-// `DocumentFormat`, so the types live in `rustx-execution-protocol` and
-// are re-exported here for callers of the decoder.
 pub use rustx_execution_protocol::{DocumentFormat, SourceKind, classify_source};
 
 /// The exact MIME type handed to xberg. rustX chooses the decoder by
@@ -126,16 +121,13 @@ fn extraction_config() -> ExtractionConfig {
             // The maximum growth of any accumulated string during
             // extraction.
             max_content_size: MAX_PROJECTED_DOCUMENT_BYTES,
-            // The parser-loop iteration budget.
             max_iterations: 10_000_000,
             // The XML element/entity nesting budget for OOXML part
             // parsing (xberg enforces the larger of the two depth
             // fields).
             max_xml_depth: 256,
             max_nesting_depth: 64,
-            // The maximum length of one XML entity/attribute token.
             max_entity_length: 1024 * 1024,
-            // The XLSX cell budget.
             max_table_cells: 200_000,
             // No consumer on the whitelisted decode paths (they guard
             // xberg's standalone archive extractor, which rustX never
@@ -279,9 +271,6 @@ pub fn decode(bytes: Vec<u8>, format: DocumentFormat) -> Result<String, DecodeEr
         )));
     };
 
-    // The projection cap is re-verified on the owned parser string before
-    // it can leave: `max_content_size` is the parser's own accounting and
-    // this check is the rustX-owned bound behind it.
     let mut content = document.content;
     if content.len() > MAX_PROJECTED_DOCUMENT_BYTES {
         return Err(DecodeError::Failed(String::from(
@@ -291,10 +280,6 @@ pub fn decode(bytes: Vec<u8>, format: DocumentFormat) -> Result<String, DecodeEr
     if content.trim().is_empty() {
         return Err(DecodeError::NoTextLayer);
     }
-    // The trailing-newline form of the projection is a rustX choice: the
-    // renderer's trailing blank newlines are dropped so the projected line
-    // sequence ends at the last content line. The owned string is
-    // truncated in place — never cloned.
     let keep = content.trim_end_matches('\n').len();
     content.truncate(keep);
     Ok(content)
@@ -347,31 +332,23 @@ mod tests {
                 "{name} must stay on the text path"
             );
         }
-        // No extension and dotfiles stay on the text path.
         assert_eq!(classify_source(Path::new("Makefile")), SourceKind::Text);
         assert_eq!(classify_source(Path::new(".docx")), SourceKind::Text);
-        // Only the final extension participates.
         assert_eq!(
             classify_source(Path::new("report.pdf.txt")),
             SourceKind::Text
         );
     }
 
-    /// The bounded acquisition accepts a source exactly at the limit and
-    /// never buffers more than limit+1 bytes.
     #[test]
     fn bounded_reader_accepts_exactly_the_limit() {
         let bytes: Vec<u8> = (0..=255u8).cycle().take(64).collect();
         let read = read_source_limited(std::io::Cursor::new(bytes.clone()), 64);
         assert_eq!(read.expect("at the limit is accepted"), bytes);
-        // An empty source is trivially within the bound.
         let read = read_source_limited(std::io::Cursor::new(Vec::new()), 8);
         assert_eq!(read.expect("empty is accepted"), [] as [u8; 0]);
     }
 
-    /// The production [`read_source`] is bound to the document cap; the
-    /// generic bounded read behind it is exercised here at a small fixture
-    /// limit so the limit+1 boundary is testable without a 32 MiB buffer.
     fn read_source_limited<R: std::io::Read>(
         reader: R,
         limit: usize,
@@ -387,8 +364,6 @@ mod tests {
         Ok(bytes)
     }
 
-    /// The bounded acquisition rejects a source one byte over the limit;
-    /// the buffered result never exceeds the bound.
     #[test]
     fn bounded_reader_rejects_one_byte_over_the_limit() {
         let bytes = vec![7u8; 9];
@@ -399,9 +374,6 @@ mod tests {
         );
     }
 
-    /// `read_source` enforces the production bound: a source larger than
-    /// [`MAX_DOCUMENT_SOURCE_BYTES`] is rejected by the read itself. The
-    /// oversized tail is produced lazily — no 32 MiB buffer is allocated.
     #[test]
     fn bounded_reader_rejects_past_the_document_bound() {
         struct Endless;
@@ -415,8 +387,6 @@ mod tests {
         assert!(matches!(read, Err(SourceError::OverLimit)));
     }
 
-    /// The source bound is enforced at the direct decode API too: bytes
-    /// acquired outside [`read_source`] cannot reach the parser.
     #[test]
     fn decode_rejects_an_oversized_source_before_parsing() {
         let bytes = vec![0u8; MAX_DOCUMENT_SOURCE_BYTES + 1];
@@ -424,8 +394,6 @@ mod tests {
         assert!(matches!(error, DecodeError::SourceTooLarge));
     }
 
-    /// A committed fixture decodes to deterministic nonempty Markdown
-    /// through the real parser — the same decode path the product runs.
     #[test]
     fn decode_projects_a_whitelisted_document() {
         let bytes = std::fs::read(fixture("docx/small.docx")).expect("committed fixture");
@@ -434,8 +402,6 @@ mod tests {
         assert!(!text.ends_with('\n'));
     }
 
-    /// A text-less document reports the honest no-text-layer failure, never
-    /// an OCR fallback — no OCR pipeline is compiled in.
     #[test]
     fn decode_refuses_a_text_less_document() {
         let bytes = std::fs::read(fixture("pdf/scanned-no-text.pdf")).expect("committed fixture");
@@ -443,14 +409,12 @@ mod tests {
         assert!(matches!(error, DecodeError::NoTextLayer));
     }
 
-    /// A corrupt whitelisted source is a parser failure, not a panic.
     #[test]
     fn decode_reports_a_corrupt_document() {
         let error = decode(vec![b'%'; 256], DocumentFormat::Pdf).expect_err("corrupt source");
         assert!(matches!(error, DecodeError::Failed(_)));
     }
 
-    /// One committed corpus fixture inside the repository.
     fn fixture(name: &str) -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/fixtures/read/documents")

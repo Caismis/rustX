@@ -1,4 +1,3 @@
-//! One immutable native Workflow cut and its finite display header.
 use crate::runtime::workflow::read_model::{WorkflowRunView, WorkflowSnapshot};
 use serde::{Serialize, Serializer};
 use std::sync::{Arc, OnceLock};
@@ -45,8 +44,6 @@ impl WorkflowReadSource {
             let mut runs = Vec::with_capacity(self.original.runs.len());
             let mut collections = Vec::with_capacity(self.original.runs.len() + 1);
             for (ordinal, run) in self.original.runs.iter().enumerate() {
-                // Serialize only borrowed scalar metadata before copying any
-                // identifiers. Native retained instance bodies stay in the Arc.
                 let Some(bytes) = super::bounded::bounded_item_bytes(&RunHeader(run), 4096) else {
                     continue;
                 };
@@ -157,7 +154,7 @@ mod tests {
     };
 
     #[test]
-    #[allow(clippy::too_many_lines)] // One native cut and all its original pagination assertions.
+    #[allow(clippy::too_many_lines)]
     fn t14_t15_workflow_source_retains_native_order_and_finite_cut_headers() {
         let node = crate::runtime::workflow::test_instance("observation", "node");
         let instances = (0..73)

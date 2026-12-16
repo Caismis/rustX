@@ -173,8 +173,6 @@ def install_ui(source: Path, target: Path, revision: str) -> None:
     runtime_modules(source, "dev", ["open"], target / "dev/node_modules")
     runtime_modules(source, "tui", ["@earendil-works/pi-tui", "ajv", "ajv-formats"], target / "tui/node_modules")
     runtime_modules(source, "web-console", ["node-pty", "saxes", "@deepseek-ai/libreoffice-kit"], web / "node_modules")
-    # The Product Host and the shared protocol modules resolve their own bare
-    # imports from the installation root, not from a sibling project.
     runtime_modules(source, "web-console", ["@noble/hashes"], target / "node_modules")
     copy(source / "tui/THIRD_PARTY_NOTICES.md", target / "tui/THIRD_PARTY_NOTICES.md")
 
@@ -192,7 +190,6 @@ def archive(directory: Path, path: Path, epoch: int) -> str:
             with tarfile.open(fileobj=compressed, mode="w") as tar:
                 tar.add(directory, arcname=directory.name, filter=normalized)
     checksum = digest(temporary)
-    # Publish only a complete archive and preserve any earlier release.
     path.hardlink_to(temporary)
     return checksum
 
@@ -266,8 +263,6 @@ def main() -> None:
     revision = output("git", "rev-parse", "HEAD")
     if output("git", "status", "--porcelain", "--untracked-files=normal"):
         parser.error("Use a clean source checkout before building a versioned archive.")
-    # A versioned Server, Client or combined archive must speak the same
-    # machine and Session-context protocol.
     run("cargo", "run", "--quiet", "--locked", "-p", "rustx-execution-protocol",
         "--example", "verify_bound_resource_protocol",
         "--target-dir", str(client if args.product == "rustx-client" else server))

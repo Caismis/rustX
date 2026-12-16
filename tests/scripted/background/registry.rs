@@ -1,16 +1,4 @@
-//! M5 background execution tests.
-//!
-//! These tests prove the conversation-owned background registry contracts:
-//! deterministic `exec_N` allocation, the two-stage dispatch ownership
-//! commit, the cancel-vs-completion linearization rule, exactly-once
-//! terminal settlement and mailbox publication, bounded progress
-//! snapshots, cross-conversation isolation, the Job control
-//! intrinsic, the mailbox boundary races for terminal inbound
-//! notifications, and the runtime-owned Agent Status background section.
-//! All concurrency is driven by explicit gates (watches and channels); no
-//! wall-clock sleep proves any invariant.
-
-#![allow(clippy::similar_names)] // scripted fixture names are intentionally similar
+#![allow(clippy::similar_names)]
 
 use super::super::{common, support};
 use support::context_runtime as runtime;
@@ -47,7 +35,6 @@ use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, fake_model, success_result, tool_call_events,
 };
 
-/// A fixed runtime clock.
 #[derive(Debug, Clone, Copy)]
 struct FixedRuntimeClock(chrono::DateTime<chrono::Utc>);
 
@@ -63,8 +50,6 @@ fn utc(rfc3339: &str) -> chrono::DateTime<chrono::Utc> {
         .with_timezone(&chrono::Utc)
 }
 
-/// A controlled deterministic executor: reports scripted progress, parks
-/// until released or cancelled, and always settles.
 struct ControlledExecutor {
     started: tokio::sync::watch::Sender<bool>,
     release: Option<tokio::sync::watch::Sender<bool>>,
@@ -182,8 +167,6 @@ fn background_invocation(tool: &str) -> ToolInvocation {
     }
 }
 
-/// A background fixture: isolated workspace/artifacts, a shared mailbox, a
-/// fixed clock, and an optional recording event sink.
 struct BackgroundFixture {
     _dir: tempfile::TempDir,
     registry: ConversationBackgroundRegistry,
@@ -258,7 +241,6 @@ fn cancelled() -> ToolExecutionResult {
     }
 }
 
-/// Dispatch one execution to completion through the fixture.
 async fn dispatch_to_terminal(fixture: &BackgroundFixture) -> ToolExecutionId {
     let (executor, started) = ControlledExecutor::instant(success());
     let mut started = started;
@@ -280,7 +262,6 @@ async fn dispatch_to_terminal(fixture: &BackgroundFixture) -> ToolExecutionId {
     execution_id
 }
 
-/// Durable UUID identity is independent of registry admission order.
 #[tokio::test]
 async fn execution_ids_are_unique_and_order_uses_admission_metadata() {
     let fixture = background_fixture("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
@@ -303,7 +284,6 @@ async fn execution_ids_are_unique_and_order_uses_admission_metadata() {
     );
 }
 
-/// The runner cannot begin before the dispatch commit gate is released.
 #[tokio::test]
 async fn runner_cannot_begin_before_commit_gate() {
     let fixture = background_fixture("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
@@ -316,7 +296,6 @@ async fn runner_cannot_begin_before_commit_gate() {
             rustx::tools::environment::ToolEnvironment::new(),
         )
         .expect("prepare");
-    // The runner is parked behind the gate: no execution work has begun.
     assert!(
         !*started.borrow(),
         "the runner must not begin before the commit gate"
@@ -331,9 +310,6 @@ async fn runner_cannot_begin_before_commit_gate() {
     await_background_started(&mut started, "runner started only after the commit gate").await;
 }
 
-/// Dispatch vs attempt cancellation: cancellation before the ownership
-/// commit rolls the prepared dispatch back — no accepted result, no
-/// detached execution.
 #[tokio::test]
 async fn cancellation_before_ownership_commit_rolls_back() {
     let fixture = background_fixture("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
@@ -372,9 +348,6 @@ async fn cancellation_before_ownership_commit_rolls_back() {
     );
 }
 
-/// Ownership commit vs attempt cancellation: the commit winner means the
-/// background stays conversation-owned and the accepted result commits even
-/// when the attempt cancels afterwards.
 #[tokio::test]
 async fn ownership_commit_wins_over_later_attempt_cancellation() {
     let fixture = background_fixture("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
@@ -399,7 +372,6 @@ async fn ownership_commit_wins_over_later_attempt_cancellation() {
     else {
         panic!("accepted");
     };
-    // Attempt cancellation after the commit cannot reclaim the work.
     attempt_cancellation.cancel();
     await_background_started(&mut started, "conversation-owned runner still starts").await;
     let snapshot = registry.snapshot(&execution_id).expect("snapshot");
@@ -408,7 +380,6 @@ async fn ownership_commit_wins_over_later_attempt_cancellation() {
         ToolResultContent::Json { value } => value.clone(),
         other => panic!("expected JSON, got {other:?}"),
     };
-    // Issue #162: the accepted result returns the finite Job identity.
     assert_eq!(
         accepted["job_id"],
         serde_json::json!(job_id),
@@ -429,15 +400,12 @@ async fn ownership_commit_wins_over_later_attempt_cancellation() {
     assert!(note.contains("job_kill("));
 }
 
-/// Natural completion before cancel: completion wins, and a later cancel is
-/// an idempotent no-op returning the terminal snapshot.
 #[tokio::test]
 async fn natural_completion_wins_over_later_cancel() {
     let fixture = background_fixture("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
     let execution_id = dispatch_to_terminal(&fixture).await;
     let terminal = fixture.registry.snapshot(&execution_id).expect("snapshot");
     assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
-    // The terminal transition published exactly one inbound message.
     let batch = fixture
         .mailbox
         .select_pending_batch()
@@ -453,7 +421,6 @@ async fn natural_completion_wins_over_later_cancel() {
         .mailbox
         .adopt_pending_batch(&batch, None)
         .expect("adopt");
-    // A later cancel is an idempotent no-op returning the terminal snapshot.
     let after_cancel = fixture
         .registry
         .cancel(&execution_id)
@@ -469,9 +436,6 @@ async fn natural_completion_wins_over_later_cancel() {
     );
 }
 
-/// Cancel transition before completion: cancellation intent commits first,
-/// the executor observes the signal and proves cancellation settlement, and
-/// the registry settles `Cancelled` with its retained reason.
 #[tokio::test]
 async fn cancel_before_completion_wins_settlement() {
     let fixture = background_fixture("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
@@ -493,7 +457,6 @@ async fn cancel_before_completion_wins_settlement() {
     await_background_started(&mut started, "runner started").await;
     let cancelling = registry.cancel(&execution_id).expect("cancel");
     assert_eq!(cancelling.state, BackgroundLifecycle::Cancelling);
-    // The runner observes its background cancellation and settles.
     let settled = wait_for_state(&registry, &execution_id, BackgroundLifecycle::Cancelled).await;
     assert_eq!(settled.state, BackgroundLifecycle::Cancelled);
     let batch = fixture
@@ -504,7 +467,6 @@ async fn cancel_before_completion_wins_settlement() {
     assert_eq!(batch.items().len(), 1);
 }
 
-/// Repeated cancel is idempotent and never destructive.
 #[tokio::test]
 async fn repeated_cancel_is_idempotent() {
     let fixture = background_fixture("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
@@ -535,7 +497,6 @@ async fn repeated_cancel_is_idempotent() {
     assert_eq!(terminal.state, BackgroundLifecycle::Cancelled);
 }
 
-/// Starting executions can be cancelled.
 #[tokio::test]
 async fn starting_can_be_cancelled() {
     let fixture = background_fixture("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
@@ -554,7 +515,6 @@ async fn starting_can_be_cancelled() {
     let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
         panic!("accepted");
     };
-    // Cancel immediately after commit, before the runner begins.
     let snapshot = registry.cancel(&execution_id).expect("cancel");
     assert_eq!(snapshot.state, BackgroundLifecycle::Cancelling);
     let terminal = tokio::time::timeout(
@@ -577,15 +537,12 @@ async fn starting_can_be_cancelled() {
     );
 }
 
-/// Exactly one terminal transition and exactly one terminal mailbox
-/// publication, even under duplicate settlement calls.
 #[tokio::test]
 async fn one_terminal_transition_and_one_publication_only() {
     let fixture = background_fixture("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
     let execution_id = dispatch_to_terminal(&fixture).await;
     let terminal = fixture.registry.snapshot(&execution_id).expect("snapshot");
     assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
-    // Duplicate settlement is an idempotent no-op.
     fixture.registry.finish(&execution_id, &success());
     fixture.registry.finish(&execution_id, &cancelled());
     let batch = fixture
@@ -612,8 +569,6 @@ async fn one_terminal_transition_and_one_publication_only() {
     );
 }
 
-/// Background progress updates the registry's latest bounded snapshot and
-/// emits the canonical execution fact through the narrow event seam.
 #[tokio::test]
 async fn background_progress_updates_the_latest_snapshot() {
     let fixture = background_fixture("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
@@ -680,7 +635,6 @@ async fn background_progress_updates_the_latest_snapshot() {
     wait_for_state(&registry, &execution_id, BackgroundLifecycle::Succeeded).await;
 }
 
-/// Terminal records remain queryable for the conversation lifetime.
 #[tokio::test]
 async fn terminal_records_remain_queryable() {
     let fixture = background_fixture("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
@@ -695,8 +649,6 @@ async fn terminal_records_remain_queryable() {
     }
 }
 
-/// Another conversation's registry cannot inspect or cancel the execution
-/// id: cross-conversation access is structurally impossible.
 #[tokio::test]
 async fn cross_conversation_isolation() {
     let fixture_a = background_fixture("conv_bf9033a7-86e2-71aa-8314-b791ebfdbfec");
@@ -746,10 +698,6 @@ async fn await_background_started(
     .expect("background start channel stays open");
 }
 
-// ---------------------------------------------------------------------------
-// Loop integration: background dispatch, terminal inbound, Agent Status
-// ---------------------------------------------------------------------------
-
 fn started() -> ModelEvent {
     ModelEvent::Started
 }
@@ -770,8 +718,6 @@ fn scripted(id: &str, tool_id: &str, name: &str, arguments: serde_json::Value) -
     }
 }
 
-/// Runs the loop over the given tool registry and tool runtime; the runtime
-/// owns the canonical conversation mailbox the loop drains.
 async fn run_with_mailbox(
     model: &std::sync::Arc<FakeModel>,
     tools: ToolRegistry,
@@ -806,9 +752,6 @@ fn tool_messages(result: &AgentExecutionResult) -> Vec<ToolMessageBlock> {
         .collect()
 }
 
-/// Background completion after the originating attempt settled does not
-/// alter that attempt: the attempt result is frozen and the terminal
-/// notification lands in the conversation mailbox.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)]
 async fn background_completion_after_attempt_terminal_does_not_alter_the_attempt() {
@@ -841,8 +784,6 @@ async fn background_completion_after_attempt_terminal_does_not_alter_the_attempt
             FakeStep::Emit(done(ModelFinishReason::Stop)),
         ],
     ]);
-    // The background executor parks until the test releases it; the
-    // attempt must never wait for the detached terminal.
     let (tool, release_bg) = FakeTool::parking(
         common::tool_policies("bg", "tool-bg", ToolExecutionPolicy::BackgroundOnly),
         success_result("bg"),
@@ -873,7 +814,6 @@ async fn background_completion_after_attempt_terminal_does_not_alter_the_attempt
     let execution_id = tool_runtime.background().all_snapshots()[0]
         .execution_id
         .clone();
-    // Issue #162: the accepted result returns the finite Job identity.
     assert_eq!(accepted["job_id"], "1000");
     let committed_count = result.messages().len();
     let terminal_events = result
@@ -882,9 +822,6 @@ async fn background_completion_after_attempt_terminal_does_not_alter_the_attempt
         .filter(|event| matches!(event, RuntimeEvent::AttemptCompleted { .. }))
         .count();
 
-    // The detached execution settles only after the attempt settled; the
-    // terminal notification lands in the conversation mailbox and the
-    // settled attempt is never altered.
     release_bg.send_replace(true);
     let settled = wait_for_state(
         tool_runtime.background(),
@@ -918,9 +855,6 @@ async fn background_completion_after_attempt_terminal_does_not_alter_the_attempt
     );
 }
 
-/// Terminal inbound before the safe-boundary snapshot joins that batch: a
-/// foreground parking call holds the batch open while the detached runner
-/// completes, so the drain observes the terminal message.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)]
 async fn terminal_inbound_before_snapshot_joins_the_batch() {
@@ -971,11 +905,6 @@ async fn terminal_inbound_before_snapshot_joins_the_batch() {
 
     let controller_registry = tool_runtime.background().clone();
     let controller = tokio::spawn(async move {
-        // The detached runner is running; release it while the foreground
-        // call still parks. The terminal state transition and its inbound
-        // enqueue share one registry critical section, so observing the
-        // terminal registry state deterministically means the enqueue
-        // already committed before the safe-boundary snapshot of this turn.
         await_background_started(&mut bg_started, "bg started").await;
         release_bg.send_replace(true);
         let execution_id = controller_registry
@@ -1000,9 +929,6 @@ async fn terminal_inbound_before_snapshot_joins_the_batch() {
     .expect("run terminates");
     controller.await.expect("controller task");
 
-    // The terminal inbound arrived before the safe-boundary snapshot and
-    // joined the drained batch: the continuation request carries it as a
-    // canonical user message.
     let requests = model.requests();
     assert_eq!(requests.len(), 2);
     let inbound_in_continuation = requests[1]
@@ -1021,13 +947,6 @@ async fn terminal_inbound_before_snapshot_joins_the_batch() {
     ));
 }
 
-// ---------------------------------------------------------------------------
-// Finite Job controls
-// ---------------------------------------------------------------------------
-
-/// Foreground-only Job controls report the canonical finite Job snapshot
-/// and support idempotent physically settled cancellation through the
-/// conversation background registry.
 #[tokio::test]
 async fn job_tools_output_and_kill() {
     let fixture = common::native_fixture();
@@ -1039,8 +958,6 @@ async fn job_tools_output_and_kill() {
             Vec::new,
         )
         .unwrap();
-    // Dispatch one parking detached Tool execution through the Job owner's
-    // registry.
     let (executor, mut started, _release) = ControlledExecutor::parking(success());
     let registry = fixture.runtime.background().clone();
     let prepared = registry
@@ -1082,11 +999,8 @@ async fn job_tools_output_and_kill() {
     };
     assert_eq!(snapshot["job"]["status"], "cancelled");
     assert_eq!(snapshot["outcome"], "stopped");
-    // Repeated cancel is idempotent.
     let again = common::run_tool(&fixture, "job_kill", serde_json::json!({"job_id": "1000"})).await;
     assert_eq!(again.status, ToolExecutionStatus::Success);
-    // Deterministic settlement synchronization through the registry's own
-    // state-version watch, never scheduler-yield polling.
     let settled = registry
         .wait_until_terminal(&execution_id)
         .await
@@ -1105,8 +1019,6 @@ async fn job_tools_output_and_kill() {
     );
 }
 
-/// Unknown execution ids (including another conversation's ids, which are
-/// indistinguishable) return a normal failed tool result.
 #[tokio::test]
 async fn job_unknown_and_foreign_ids_fail_normally() {
     let fixture = common::native_fixture();
@@ -1126,8 +1038,6 @@ async fn job_unknown_and_foreign_ids_fail_normally() {
     assert!(matches!(foreign.status, ToolExecutionStatus::Failed { .. }));
 }
 
-/// Job controls are fixed to foreground-only sequential execution: it
-/// can never be dispatched to the background registry.
 #[test]
 fn job_control_is_never_background_dispatchable() {
     let fixture = common::native_fixture();
@@ -1156,13 +1066,6 @@ fn job_control_is_never_background_dispatchable() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Agent Status background built-in section
-// ---------------------------------------------------------------------------
-
-/// The closed engine owns the runtime background section in deterministic
-/// source order; the renderer shows ids, tool names, and states without full
-/// output.
 #[test]
 fn agent_status_background_section_rendering() {
     use rustx::context::status::{
@@ -1246,18 +1149,12 @@ fn agent_status_background_section_rendering() {
     assert_eq!(*omitted_count, 0);
     let rendered = render_agent_status(&status);
     assert!(rendered.contains("Background jobs:"));
-    // Issue #162: the identity vocabulary is kind + id, the same handle the
-    // model passes to Job controls.
     assert!(rendered.contains("- job 1000 | bash | starting"));
     assert!(rendered.contains("- job 1001 | bash | running | compiling workspace"));
     assert!(rendered.contains("- job 1002 | grep | cancelling"));
-    // Full output never appears: the rendered status carries identities and
-    // states only.
     assert!(!rendered.contains("BackgroundExecutionSnapshot"));
 }
 
-/// Only active executions appear in the active snapshot used by Agent
-/// Status, in execution-allocation order.
 #[tokio::test]
 async fn agent_status_active_snapshot_excludes_terminal_entries() {
     let fixture = background_fixture("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
@@ -1286,21 +1183,16 @@ async fn agent_status_active_snapshot_excludes_terminal_entries() {
     assert_eq!(active[0].state, BackgroundLifecycle::Running);
 }
 
-/// A fresh terminal runtime inbound turn carries an Agent Status snapshot
-/// showing the remaining active tasks only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fresh_terminal_inbound_status_shows_remaining_active_tasks() {
     assert_terminal_inbound_status(false).await;
 }
 
-/// Separate model generations and explicitly ordered background admission
-/// deterministically reverse allocation order relative to task completion.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn terminal_inbound_status_survives_reversed_background_allocation() {
     assert_terminal_inbound_status(true).await;
 }
 
-/// Order this fixture's two admissions while the production batch remains concurrent.
 struct OrderedBackgroundAdmission {
     first_started: tokio::sync::watch::Receiver<bool>,
     second_tool: ToolId,
@@ -1364,8 +1256,6 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
     script.extend([
         vec![
             FakeStep::Emit(started()),
-            // Park after both jobs were admitted so B1 enqueues its terminal
-            // inbound after the preceding safe-boundary snapshot.
             FakeStep::ParkUntilReleased(model_release_rx),
             FakeStep::Emit(ModelEvent::TextDelta {
                 block_index: rustx::message::types::ContentBlockIndex::new(0),
@@ -1411,8 +1301,6 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
 
     let controller_registry = tool_runtime.background().clone();
     let controller = tokio::spawn(async move {
-        // The tool-result continuation parks after both admits and the
-        // preceding safe-boundary selection committed.
         model_parked
             .wait_for(|is_parked| *is_parked)
             .await
@@ -1443,12 +1331,6 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
             .find(|job| job.tool_id.as_ref() == &ToolId::new("tool-b2"))
             .expect("b2 owns a background execution")
             .job_id;
-        // B1 settles while the second model generation is parked. The
-        // terminal registry transition and its inbound enqueue share one
-        // registry critical section, so observing the terminal registry
-        // state deterministically means the enqueue already committed
-        // before the model is released and after the preceding safe-boundary
-        // snapshot.
         release_b1.send_replace(true);
         wait_for_state(
             &controller_registry,
@@ -1551,7 +1433,6 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
     ));
 }
 
-/// A foreground tool-result continuation carries no Agent Status.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn foreground_tool_continuation_has_no_agent_status() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -1613,8 +1494,6 @@ async fn foreground_tool_continuation_has_no_agent_status() {
     );
 }
 
-/// The background section participates in the projection fingerprint and
-/// the full request token estimate, and never satisfies `keep_recent_tokens`.
 #[test]
 fn background_status_accounting() {
     use rustx::context::engine::ContextConfig;
@@ -1702,10 +1581,6 @@ fn background_status_accounting() {
         estimator.estimate_selected(&without_status.messages, "", &[]),
         "keep_recent_tokens is unaffected by the status size"
     );
-    // keep_recent_tokens is measured over conversation content only, and
-    // the Effective System Prompt is outside the conversation-estimation
-    // boundary entirely: the same ordered messages estimate identically
-    // regardless of the request-time prompt.
     assert_eq!(
         estimator.estimate_conversation_input(&[]),
         estimator.estimate_selected(&without_status.messages, "", &[]),
@@ -1745,8 +1620,6 @@ impl ToolExecutor for SettlementOnlyExecutor {
     }
 }
 
-/// Detached cancellation must drive independent settlement, preserving every
-/// terminal meaning and publishing once even under repeated terminal signals.
 #[tokio::test]
 async fn issue206_background_consumes_typed_settlement_without_completion() {
     for with_sink in [false, true] {

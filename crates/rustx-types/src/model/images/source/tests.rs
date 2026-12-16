@@ -17,7 +17,6 @@ fn rgba_png(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
 fn jpeg_exif_rotation_is_applied_once_and_only_png_is_frozen() {
     let mut bytes = Vec::new();
     let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 96);
-    // Little-endian TIFF IFD with one SHORT entry, Orientation = 6 (90° CW).
     encoder
         .set_exif_metadata(vec![
             0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
@@ -56,7 +55,6 @@ fn jpeg_exif_rotation_is_applied_once_and_only_png_is_frozen() {
             height: 16
         }
     );
-    // Restoring a source as if it were a previously validated variant must fail.
     let wrong: FrozenImage = serde_json::from_slice(&serde_json::to_vec(&bytes).unwrap()).unwrap();
     assert!(wrong.measurement().is_err());
     assert!(prepare_image(bytes.clone(), Some(OsStr::new("png"))).is_err());

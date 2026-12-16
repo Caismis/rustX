@@ -25,8 +25,6 @@ const SLICE_TIME: Duration = Duration::from_millis(20);
 const PROBE_TOOLS: usize = 512;
 const PROBE_BYTES: usize = 1024 * 1024;
 
-// Mutable continuation belongs exclusively to the scanning future. In
-// particular, a yield inside a large peer page keeps its unconsumed tail.
 struct CatalogPages {
     tools: ToolIndex,
     cursor: Option<String>,
@@ -163,7 +161,6 @@ impl McpServerRuntime {
         let server = self.server_display.clone();
         let instructions = self.instructions.clone();
         let capabilities = self.capabilities;
-        // Drop the receiver on cancellation so a blocking writer stops on its next row.
         let (sender, _receiver) = tokio::sync::oneshot::channel::<()>();
         let build = tokio::task::spawn_blocking(move || {
             ManagementCatalog::build(&index, server, capabilities, instructions, || {
@@ -184,7 +181,6 @@ impl McpServerRuntime {
         }
     }
 
-    /// A short connectivity probe cannot publish its prefix as a catalog.
     pub(crate) async fn management_catalog(
         &self,
         probe: bool,
@@ -211,8 +207,6 @@ impl McpServerRuntime {
         }
     }
 
-    /// Keep the physical request owner alive through deadline cancellation.
-    /// Dropping a dispatched control request would skip local release proof.
     pub(in crate::tools::mcp) async fn list_tools_for_invocation(
         &self,
         context: &dyn McpProtocolContext,

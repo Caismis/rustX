@@ -185,12 +185,6 @@ export class HumanInputController {
    * the exact `InteractionRef` it was collected for.
    */
   sync(state: PresentationState): void {
-    // A dismissal is scoped to the exact dismissed interaction and to the
-    // queue as it stood then. A distinct arrival supersedes the dismissal:
-    // the newly required human input takes the focus (the surface was
-    // dismissed, so no in-progress panel is interrupted) and the surface
-    // reopens, while the dismissed interaction stays pending and unanswered.
-    // The move itself is presentation-only — it emits no response.
     const dismissed = this.#dismissed;
     if (dismissed !== undefined) {
       if (
@@ -243,8 +237,6 @@ export class HumanInputController {
           response: { type: "declined" },
         }),
       onDismiss: (interaction) => {
-        // Scope the dismissal to this exact interaction and to the queue as
-        // it stands now, so a later distinct arrival supersedes it.
         this.#dismissed = {
           interaction,
           known: new Set(
@@ -259,14 +251,11 @@ export class HumanInputController {
       },
       onInterrupt: () => void this.#port.interrupt(),
       onNavigate: (interaction) => {
-        // Navigation is presentation-only: it moves the focus and redraws.
         this.#focus = interaction;
         const current = this.#port.session()?.state;
         if (current !== undefined) this.#port.render(current);
       },
       onToggleExpand: (interaction) => {
-        // Disclosure only: the same preference domain `/expand interaction`
-        // uses, never a second approval gate.
         this.#port.applyPreference({ type: "expand_interaction", interaction });
       },
       onChange: () => this.#port.requestRender(),
@@ -344,8 +333,6 @@ export class HumanInputController {
     const body = this.#body;
     if (body && body.session === source && body.stamp === stamp) state = { ...state, pendingInteractions: state.pendingInteractions.map(item => sameInteractionRef(item.interaction, body.interaction) ? body.body : item) };
     else if (body) { this.#body = undefined; this.#bodyRead++; }
-    // Settling the focused interaction advances focus deterministically, and
-    // an empty queue drops it.
     this.#focus = reconcileInteractionFocus(state.pendingInteractions, this.#focus);
     return state;
   }

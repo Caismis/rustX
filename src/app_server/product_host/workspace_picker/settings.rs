@@ -1,5 +1,3 @@
-//! Scratch for one authenticated Workspace picker connection. Only commit can
-//! reach the configuration owner. Disconnect drops every unfinished upload.
 use super::{Failure, SourceMutation, Uuid, io};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
@@ -7,8 +5,6 @@ use std::{collections::HashMap, sync::Mutex, time::Duration};
 use tokio::time::Instant;
 
 const CHUNK: usize = 64 * 1024;
-// One source can expand to six JSON bytes per input byte (\u0000), plus
-// the mutation envelope. Reserve this much scratch across active uploads.
 const SCRATCH_BYTES: u64 = 6 * rustx_bounded_file::MAX_RESOURCE_BYTES + CHUNK as u64;
 pub(super) const IDLE: Duration = Duration::from_secs(60);
 
@@ -134,7 +130,6 @@ impl Upload {
             return Err(invalid());
         }
         let mutation = serde_json::from_slice(&self.bytes).map_err(|_| invalid())?;
-        // The browser's ordinary edit path never has transfer authority.
         if matches!(mutation, SourceMutation::ResourceTransfer { .. }) != resource_transfer {
             return Err(invalid());
         }

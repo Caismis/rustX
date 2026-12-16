@@ -1,4 +1,3 @@
-//! Offline presentation of the Workflow owner's candidate admission facts.
 use super::diagnostics::{Report, Validity};
 use super::launch::{HostEnvironment, LaunchRequest};
 use crate::runtime::workflow::WorkflowId;
@@ -32,8 +31,6 @@ pub(super) fn inspect(
         return report;
     };
 
-    // Inspecting a particular identity selects its diagnostic even when the
-    // malformed resource was harmless to unrelated offline composition.
     if let Some(error) = launch.workflows.invalid().get(id) {
         let failure = super::diagnostics::LaunchFailure::resource(error.clone());
         report.validity = Validity::Invalid;

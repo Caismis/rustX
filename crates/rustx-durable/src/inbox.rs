@@ -247,7 +247,6 @@ pub struct AdoptedBatch {
     pub adoption: Option<RuntimeEventEnvelope>,
 }
 
-/// Scoped fixture control for adoption's persisted bytes; absent in production.
 #[cfg(test)]
 pub(crate) mod adoption_time {
     use chrono::{DateTime, Utc};
@@ -259,11 +258,9 @@ pub(crate) mod adoption_time {
         static FIXED: Cell<Option<DateTime<Utc>>> = const { Cell::new(None) };
     }
 
-    /// Restore the current thread's prior fixture clock, including on unwind.
     #[must_use]
     pub(crate) struct Guard {
         previous: Option<DateTime<Utc>>,
-        // The guard must be dropped on the thread whose override it owns.
         _thread: PhantomData<Rc<()>>,
     }
 
@@ -317,7 +314,6 @@ pub fn inbound_adoption_event(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        // The durable owner allocates the identity with the sequence.
         event_id: EventId::new(""),
         sequence: 0,
         conversation_id: conversation_id.clone(),
@@ -382,12 +378,6 @@ impl ConversationStoreBinding {
     }
 }
 
-/// Commits the durable background-ownership fact of one detached execution
-/// through a store handle, rejecting every other event payload.
-///
-/// The narrow capability must not become a general Event Journal seam: the
-/// background plane may commit exactly the one execution fact that grants it
-/// the right to start a detached side effect, and nothing else.
 fn commit_background_ownership_through(
     store: &(impl ConversationStore + ?Sized),
     ownership: crate::store::journal::BackgroundOwnership,
@@ -395,16 +385,6 @@ fn commit_background_ownership_through(
     store.append_background_ownership(ownership)
 }
 
-/// Accepts one subagent terminal publication through a store handle,
-/// rejecting every other event payload and every non-runtime-authored
-/// notice.
-///
-/// The narrow capability must not become a general multi-inbound seam: the
-/// subagent plane may commit exactly its terminal report, its
-/// runtime-authored terminal notice when the terminal succeeded, and the
-/// one dependent terminal fact, in one transaction — nothing else
-/// (Issue #192). The store itself owns the complete legal-state
-/// validation; these checks are the capability's own cheap refusal.
 fn accept_subagent_terminal_through(
     store: &(impl ConversationStore + ?Sized),
     notice: Option<InboundDraft>,
@@ -462,12 +442,6 @@ fn commit_agent_activation_admission_through(
     store.append_event(event)
 }
 
-/// Commits the durable subagent-ownership fact of one child through a store
-/// handle, rejecting every other event payload.
-///
-/// The narrow capability must not become a general Event Journal seam: the
-/// subagent plane may commit exactly the one execution fact that grants a
-/// child the right to begin detached semantic work, and nothing else.
 fn commit_subagent_ownership_through(
     store: &(impl ConversationStore + ?Sized),
     event: RuntimeEventEnvelope,
@@ -487,8 +461,6 @@ fn commit_subagent_ownership_through(
     }
 }
 
-/// Commits exact native recovery proof without creating another child terminal
-/// or canonical inbound message.
 fn commit_subagent_physical_settlement_through(
     store: &(impl ConversationStore + ?Sized),
     event: RuntimeEventEnvelope,
@@ -510,11 +482,6 @@ fn commit_subagent_physical_settlement_through(
     store.append_event(event)
 }
 
-/// Commits the durable terminal-settlement fact of a Workflow-owned child
-/// through a store handle. Unlike `SubagentTerminalPublished`, this fact has
-/// no inbound message: `WorkflowRuntime` consumes the child result directly and
-/// the durable transition exists only to close the ownership lifecycle and
-/// preserve terminal evidence.
 fn commit_subagent_terminal_through(
     store: &(impl ConversationStore + ?Sized),
     event: RuntimeEventEnvelope,
@@ -542,11 +509,6 @@ fn commit_subagent_terminal_through(
     store.commit_subagent_terminal(event)
 }
 
-/// Commits a successful Workflow Agent's validated value and its native child
-/// terminal lifecycle fact in one durable transaction. The two facts are
-/// deliberately a narrow compound transition: a Workflow child has no
-/// parent inbound notification, and neither fact may become a separate
-/// settled/delivered authority phase.
 fn commit_workflow_agent_terminal_through(
     store: &(impl ConversationStore + ?Sized),
     terminal: RuntimeEventEnvelope,
@@ -574,12 +536,6 @@ fn commit_workflow_agent_terminal_through(
     store.commit_workflow_agent_terminal(terminal, output)
 }
 
-/// Commits one durable interaction audit fact through a store handle,
-/// rejecting every other event payload.
-///
-/// The narrow capability must not become a general Event Journal seam: the
-/// interaction plane may commit exactly the two semantic facts that make a
-/// human decision auditable, and nothing else.
 fn commit_interaction_audit_through(
     store: &(impl ConversationStore + ?Sized),
     event: RuntimeEventEnvelope,
@@ -1031,9 +987,6 @@ impl ConversationInteractionAudit for StoreInteractionAudit {
     }
 }
 
-/// Erases the full store behind the narrow capability exposed by one binding.
-/// The wrapper carries the same store handle; it does not create another
-/// durable authority or another identity domain.
 struct StoreInboundCapability {
     store: Arc<dyn ConversationStore>,
 }

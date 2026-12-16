@@ -88,8 +88,6 @@ fn exact_matching_wins_even_when_the_fuzzy_view_would_be_ambiguous() {
 
 #[test]
 fn exact_and_fuzzy_matches_resolve_independently_per_edit() {
-    // Edit 1 has one exact hit; edit 2 only exists in the fuzzy view.
-    // Each resolves on its own; both ranges come from the original.
     let original = "\u{2018}same\u{2019}\n'same'\n\u{2018}other\u{2019}";
     let updated = apply(original, &[edit("'same'", "one"), edit("'other'", "two")]).unwrap();
     assert_eq!(updated, "\u{2018}same\u{2019}\none\ntwo");
@@ -152,14 +150,11 @@ fn an_unsafe_partial_normalization_range_is_refused() {
         apply("a\u{FB03}b", &[edit("fi", "x")]),
         Err(EditFailure::UnsafeNormalization { index: 0 })
     );
-    // But the full ligature's normalized form is a safe range.
     assert_eq!(apply("a\u{FB03}b", &[edit("ffi", "x")]).unwrap(), "axb");
 }
 
 #[test]
 fn fuzzy_anchors_still_apply_to_original_bytes() {
-    // A combining-mark reorder must not corrupt the source: the planned
-    // range is provenance-mapped back to the original snapshot.
     let original = "caf\u{0065}\u{0301} done";
     let updated = apply(original, &[edit("cafe\u{0301}", "cafe")]).unwrap();
     assert_eq!(updated, "cafe done");
@@ -167,8 +162,6 @@ fn fuzzy_anchors_still_apply_to_original_bytes() {
 
 #[test]
 fn fuzzy_ambiguity_is_reported_with_its_occurrence_count() {
-    // Neither is an exact anchor; in the fuzzy view both normalize
-    // identically, so the single edit is ambiguous.
     assert_eq!(
         apply("\u{2018}a\u{2019}\n\u{2019}a\u{2018}", &[edit("'a'", "x")]),
         Err(EditFailure::Ambiguous {
@@ -248,7 +241,6 @@ fn exact_miss_and_nfkc_expansion_have_a_separate_capacity_refusal() {
             occurrences: DecimalU64::new(MAX_FUZZY_PROJECTION_ENTRIES as u64),
         })
     );
-    // One scalar per input character fits, but each ligature expands to three.
     let expanded = "ﬃ".repeat(MAX_FUZZY_PROJECTION_ENTRIES / 3 + 1);
     assert_eq!(
         apply(&expanded, &[edit("fi", "x")]),
@@ -258,9 +250,6 @@ fn exact_miss_and_nfkc_expansion_have_a_separate_capacity_refusal() {
 
 #[test]
 fn a_pathological_combining_run_is_bounded_not_unbounded() {
-    // A long run of combining marks is the reorder-buffer stress case:
-    // it stays under the provenance cap and simply works — the bound
-    // exists so a deliberately hostile source refuses rather than grow.
     let mut source = String::from("base ");
     for _ in 0..64 {
         source.push('\u{0301}');

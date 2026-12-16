@@ -72,8 +72,6 @@ pub(crate) use package_sync::RetainedPlugin;
 pub struct LocalExecutionEndpoint {
     authority: EndpointAuthority,
     lifetime: crate::runtime::CancellationSignal,
-    /// The data lane of the one admitted Client. A recovered pair replaces
-    /// only an already-detached lane of the same authorized instance.
     connection: Mutex<Option<LocalConnection>>,
     connection_released: Arc<tokio::sync::Notify>,
     accept_stop: tokio_util::sync::CancellationToken,
@@ -99,12 +97,7 @@ pub struct LocalExecutionEndpoint {
     /// signal. Management callers never take it: they still answer
     /// `WouldBlock` immediately.
     agent_writer: Arc<Semaphore>,
-    /// The reserved logical workspace — trusted catalog identity,
-    /// recorded once at claim time, never probed on disk.
     workspace: PathBuf,
-    /// The committed pair's admission — set once when the Live
-    /// connection lands; the operation-identity source for every
-    /// managed process this endpoint dispatches.
     admission: std::sync::OnceLock<rustx_execution_protocol::Admission>,
     user_root: std::sync::OnceLock<PathBuf>,
     managed_output: std::sync::OnceLock<bool>,
@@ -125,7 +118,6 @@ pub struct LocalExecutionEndpoint {
     recovery_fence: Option<rustx_execution_server::RecoveryFence>,
 }
 
-/// A physical Client cache pin carried by the copied Skill packages.
 #[derive(Debug)]
 pub(crate) struct UserSkillLease {
     endpoint: Arc<LocalExecutionEndpoint>,
@@ -147,8 +139,6 @@ impl UserSkillLease {
 
 impl PartialEq for UserSkillLease {
     fn eq(&self, other: &Self) -> bool {
-        // Lease IDs represent independent readers of the same physical
-        // Client. They are never part of a Skill's semantic identity.
         Arc::ptr_eq(&self.endpoint, &other.endpoint)
     }
 }
@@ -183,8 +173,6 @@ enum Settlement {
     Finished(Result<(), Arc<io::Error>>),
 }
 
-/// The endpoint publishes its physical startup owner under the same lock as
-/// retirement. The lease holds no mutex while the child is started or reaped.
 struct SettlementState {
     phase: Settlement,
     startup: ClientStartup,
@@ -310,10 +298,6 @@ struct ReservedExecutionEndpoint {
 
     listener: ExecutionListener,
     bootstrap: PathBuf,
-    /// The fd-and-dirfd proof of the bundle `create_new` wrote at
-    /// reservation. `Drop` removes the file only while `fstatat` still
-    /// matches this proof — a foreign replacement is never unlinked and
-    /// a FIFO at the path can never block teardown.
     bundle: rustx_execution_server::PublishedBundle,
     /// The private directory owning the local composition's socket and
     /// bootstrap. A remote-mode endpoint publishes its bundle into an
@@ -621,8 +605,6 @@ impl LocalExecutionEndpoint {
         self.store(admitted)
     }
 
-    /// Stores only the current paired data lane. Separate accept workers can
-    /// finish out of order after loss and recovery; the binding owns that cut.
     fn store(
         &self,
         admitted: rustx_execution_server::ChannelAccept,
@@ -636,7 +618,6 @@ impl LocalExecutionEndpoint {
                         rustx_execution_protocol::Reject::RecoveryRequired,
                     ));
                 }
-                // Operation identity and capability coverage remain frozen.
                 let _ = self
                     .managed_output
                     .set(connection.supports(Capability::ManagedOutput));
@@ -661,8 +642,6 @@ impl LocalExecutionEndpoint {
                         && matches!(state.phase, Settlement::Closing | Settlement::Revoking)
                 };
                 if cleanup_only {
-                    // A logically closed owner can accept its old Client only
-                    // to obtain physical cleanup. dispatch_open stays false.
                     if self
                         .reservation()
                         .binding
@@ -682,8 +661,6 @@ impl LocalExecutionEndpoint {
                         .revocation_cutoff()
                         .map_or(command_deadline, |host| command_deadline.min(host));
                     let mut result = self.fence_connection_by(cutoff);
-                    // A prior lane may have failed while this authenticated pair
-                    // was being committed. Join that attempt before using the new lane.
                     if result.is_err()
                         && self.reservation().binding.control().is_some()
                         && matches!(
@@ -809,9 +786,6 @@ impl LocalExecutionEndpoint {
             }
     }
 
-    /// The input owner's final receipt poll waits for data capacity before
-    /// leaving the sequence to binding teardown. Called from the blocking
-    /// exchange worker under the same absolute wire deadline.
     pub(crate) fn finish_input_receipt_by(
         &self,
         request: &rustx_execution_protocol::process::ProcessRequest,
@@ -822,7 +796,6 @@ impl LocalExecutionEndpoint {
         })
     }
 
-    /// Bind a Client-verified log to its operation. A path never rebinds.
     pub(crate) fn bind_bash_output(
         &self,
         path: &Path,
@@ -865,7 +838,6 @@ impl LocalExecutionEndpoint {
         }
     }
 
-    /// The operation of a log this binding published, never one derived from the path.
     pub(crate) fn bash_output_key(
         &self,
         path: &Path,
@@ -965,9 +937,6 @@ impl LocalExecutionEndpoint {
         })
     }
 
-    /// Capture the bound Workspace document under the same data budget as
-    /// other authorized reads. A missing leaf is meaningful only after the
-    /// live Client has proved the Workspace directory.
     pub(crate) fn workspace_document(
         &self,
         relative: &Path,
@@ -1038,7 +1007,6 @@ impl LocalExecutionEndpoint {
         })
     }
 
-    /// Inspect the Client-visible `~/rustx` root and an optional fresh probe.
     pub(crate) fn inspect_user_skill_root(
         &self,
         probe: Option<String>,
@@ -1074,7 +1042,6 @@ impl LocalExecutionEndpoint {
         mut read: impl FnMut(&mut LocalConnection, &Path) -> io::Result<T>,
     ) -> io::Result<T> {
         let relative = workspace_entry(self.workspace(), path)?;
-        // Retry lane admission only. The dispatched callback can commit a write.
         self.with_bounded_data_connection(deadline, |connection| Ok(read(connection, &relative)))?
     }
 
@@ -1148,8 +1115,6 @@ impl LocalExecutionEndpoint {
             admission_deadline,
             Some(cancellation),
             |connection| {
-                // Once sent, this exchange must consume its reply before the
-                // data lane can serve another request.
                 let wire_deadline = Instant::now() + Self::MCP_ENVIRONMENT_BUDGET;
                 connection.mcp_environment(request, wire_deadline, || {
                     cancellation
@@ -1236,8 +1201,6 @@ impl LocalExecutionEndpoint {
                 .await
             {
                 RetainedRelease::Released => return,
-                // A sync can keep the data lane for many acknowledged
-                // chunks. Cleanup waits behind it without revoking readers.
                 RetainedRelease::Busy => {}
                 RetainedRelease::Failed => {
                     self.cut_pair_if_open();
@@ -1247,9 +1210,6 @@ impl LocalExecutionEndpoint {
         }
     }
 
-    // Release is idempotent on the incarnation that accepted the record.
-    // An owner keeps that endpoint through transient capacity and lane loss.
-    // If revoke has already closed admission, it owns the remaining cleanup.
     async fn release_retained_record(
         self: &Arc<Self>,
         wait: Duration,
@@ -1316,7 +1276,6 @@ impl LocalExecutionEndpoint {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             if connection.select_context(id).is_err() {
-                // Refresh selection from the Client after same-instance lane recovery.
                 connection.resume_context(id.clone(), self.workspace.clone())?;
             }
             dispatch(connection)
@@ -1598,8 +1557,6 @@ impl LocalExecutionEndpoint {
             {
                 return connection.poll_watch(id, path);
             }
-            // Reattachment follows physical retirement of the Client's
-            // old watchers, and says nothing about what changed in the gap.
             Ok(WatchChange {
                 id,
                 changed_paths: Vec::new(),
@@ -1801,28 +1758,7 @@ impl LocalExecutionEndpoint {
         })
     }
 
-    /// One admitted Agent page dispatch — `document` selects the
-    /// whitelisted document decode, `false` the plain text page — for a
-    /// caller that already holds the shared `data` budget and the
-    /// `writer` permit. Both are retained through settlement: `data` so
-    /// the in-flight accounting covers the whole exchange, `writer` so
-    /// the next admitted Agent dispatch cannot interleave on the wire.
-    ///
-    /// The caller is a blocking worker: waiting on the connection lock
-    /// is honest serialization — at most one in-flight non-agent
-    /// exchange — never a queue. `deadline` is the caller's one absolute
-    /// wire budget, carried unchanged into the exchange; `admit` runs
-    /// after the request is encoded and the binding's live check passes,
-    /// before a single request byte — its error never retires the
-    /// connection; `sent` runs after the full frame is written.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same gating kinds as [`read_lines`](Self::read_lines)
-    /// plus the `admit` error verbatim — a cancelled caller — and
-    /// [`io::ErrorKind::TimedOut`] when the deadline lapses, which
-    /// retires the connection.
-    #[allow(clippy::too_many_arguments)] // one admitted exchange's full context
+    #[allow(clippy::too_many_arguments)]
     fn read_page_admitted(
         &self,
         path: &Path,
@@ -1851,19 +1787,7 @@ impl LocalExecutionEndpoint {
         })
     }
 
-    /// One admitted Agent search dispatch — the shared file-universe
-    /// traversal rooted at `path` narrowed by `spec` — for a caller that
-    /// already holds the shared `data` budget and the `writer` permit,
-    /// under the same contract as
-    /// [`read_page_admitted`](Self::read_page_admitted). `path` may name
-    /// an absolute Client location outside the workspace; the workspace
-    /// root itself is a legal search root, unlike page operations.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same gating kinds as
-    /// [`read_page_admitted`](Self::read_page_admitted).
-    #[allow(clippy::too_many_arguments)] // one admitted exchange's full context
+    #[allow(clippy::too_many_arguments)]
     fn search_admitted(
         &self,
         path: &Path,
@@ -1880,11 +1804,6 @@ impl LocalExecutionEndpoint {
         })
     }
 
-    /// The bounded whole-file backing of [`SessionExecutionScope::image_bytes`]:
-    /// resolves the already-interpreted absolute `path` once through the
-    /// lexical workspace gate, then assembles the file from bounded
-    /// `ReadRange` exchanges under the same deadline, permits, and
-    /// per-request `with_active` cancellation grant as a page dispatch.
     fn image_bytes_admitted(
         &self,
         path: &Path,
@@ -1910,15 +1829,6 @@ impl LocalExecutionEndpoint {
         })
     }
 
-    /// The admitted prepare half of one Agent write: resolves the
-    /// already-interpreted `path` once for the Client, then dispatches
-    /// `PrepareWrite` — or
-    /// `BeginWrite`/`WriteChunk` for an over-chunk payload — with the
-    /// caller's `WriteExpectation` under the shared deadline and
-    /// per-request `with_active` cancellation grant. The returned
-    /// [`PreparedMutation`] holds no Server-side state: the ticket and
-    /// the retained physical target live on the Client, and the caller
-    /// later commits or aborts it by ticket.
     #[allow(clippy::too_many_arguments)]
     fn prepare_write_admitted(
         &self,
@@ -1946,10 +1856,6 @@ impl LocalExecutionEndpoint {
         })
     }
 
-    /// The admitted prepare half of one Agent edit — the
-    /// [`prepare_write_admitted`](Self::prepare_write_admitted) contract
-    /// for a `PrepareEdit` whose typed refusals surface as
-    /// `rustx_execution_server::RefusedEdit`-downcastable errors.
     #[allow(clippy::too_many_arguments)]
     fn prepare_edit_admitted(
         &self,
@@ -1975,10 +1881,6 @@ impl LocalExecutionEndpoint {
         })
     }
 
-    /// The admitted commit of one ticketed [`PreparedMutation`] — the
-    /// publish crossing itself — under the caller's cancellation grant
-    /// and absolute deadline. The `Written` stamp is projected to the
-    /// Server-facing `FileMetadata`.
     fn commit_prepared_admitted(
         &self,
         prepared: &rustx_execution_server::PreparedMutation,
@@ -1995,9 +1897,6 @@ impl LocalExecutionEndpoint {
         })
     }
 
-    /// The admitted abort of one ticketed [`PreparedMutation`]: removes
-    /// the Client-side preparation while the binding still admits the
-    /// frame.
     fn abort_prepared_admitted(
         &self,
         prepared: &rustx_execution_server::PreparedMutation,
@@ -2052,8 +1951,6 @@ impl LocalExecutionEndpoint {
             machine, id, lane, ..
         } = &self.authority
         {
-            // Terminal context cleanup can hold the shared lane while awaiting
-            // CloseContext. Callers with closed admission can join it directly.
             if self.lifetime.is_cancelled() || !self.dispatch_open() {
                 return Err(io::Error::new(
                     io::ErrorKind::NotConnected,
@@ -2072,7 +1969,6 @@ impl LocalExecutionEndpoint {
                         "Session execution unavailable: execution context is closed",
                     ));
                 }
-                // The pair's data lock covers both selection and dispatch.
                 connection.select_context(id)?;
                 dispatch(connection)
             });
@@ -2119,8 +2015,6 @@ impl LocalExecutionEndpoint {
                 && matches!(&self.authority, EndpointAuthority::Reserved(reserved)
                     if reserved.binding.may_recover() || reserved.binding.control().is_some());
             if recovering {
-                // The replacement installation wakes waiters. Do not wake
-                // a waiting dispatch for its own observation of this gap.
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
                     "execution pair is recovering",
@@ -2154,8 +2048,6 @@ impl LocalExecutionEndpoint {
         std::mem::take(&mut self.test_hooks.lock().unwrap().expire_bash_capture_query)
     }
 
-    /// The shared authority binding behind this endpoint — test-facing:
-    /// fencing asserts the phase it drove.
     #[cfg(test)]
     fn binding(&self) -> &Binding {
         match &self.authority {
@@ -2253,8 +2145,6 @@ impl LocalExecutionEndpoint {
             ClientStartup::Owned | ClientStartup::Unconfirmed(_) => false,
         };
         if startup_settled && binding.revocation_confirmed() {
-            // The receipt met the cutoff. Join any owner still closing
-            // the transport and releasing the durable recovery fence.
             if matches!(state.phase, Settlement::Revoking) {
                 #[cfg(test)]
                 self.settlement_joined.notify_one();
@@ -2331,8 +2221,6 @@ impl LocalExecutionEndpoint {
             Settlement::Open | Settlement::Closing => state.phase = Settlement::Revoking,
         }
         drop(state);
-        // The machine binding authenticates a recovered lane as the same Client.
-        // Only cleanup may address an old context through that lane.
         let result = machine
             .with_bounded_data_connection(deadline, |connection| Ok(connection.close_context(id)))
             .and_then(std::convert::identity)
@@ -2370,8 +2258,6 @@ impl LocalExecutionEndpoint {
         result
     }
 
-    /// Own or join this incarnation's terminal settlement. The result
-    /// survives deletion cancellation and remains available to Host drain.
     pub(super) fn fence_connection_by(&self, deadline: Instant) -> io::Result<()> {
         if let EndpointAuthority::Context { machine, id, .. } = &self.authority {
             return self.settle_machine_context(machine, id, deadline);
@@ -2427,9 +2313,6 @@ impl LocalExecutionEndpoint {
             match &state.phase {
                 Settlement::Open | Settlement::Closing => {
                     if binding.may_recover() {
-                        // A live-instance credential can still identify the
-                        // cleanup owner. Keep the durable fence and allow
-                        // only the close path to accept its recovery.
                         state.phase = Settlement::Closing;
                         return Err(io::Error::new(
                             io::ErrorKind::NotConnected,
@@ -2442,8 +2325,6 @@ impl LocalExecutionEndpoint {
                 Settlement::Finished(result) => return settlement_result(result),
             }
         }
-        // Startup consumed only time from the caller's cutoff. The control
-        // command retains its own shorter deadline once it can be dispatched.
         let command_deadline =
             Instant::now() + rustx_execution_protocol::transport::CONTROL_COMMAND_TIMEOUT;
         let result = self
@@ -2533,21 +2414,15 @@ impl LocalExecutionEndpoint {
         let binding = &self.reservation().binding;
         let fenced = binding.fence();
         self.accept_stop.cancel();
-        // Close an idle stored pair in order. A newly paired Client may
-        // still be opening its context while an older pair occupies the slot.
         if let Ok(mut guard) = self.connection.try_lock()
             && let Some(connection) = guard.as_mut()
         {
             connection.close();
         }
-        // Interrupt every fenced lane, including an opening context or an
-        // in-flight request that owns the slot.
         fenced.shutdown();
         self.connection_released.notify_waiters();
     }
 
-    /// Called only by the owner of the reaped local helper. Terminal wire
-    /// results and the helper's exit status supply no replacement authority.
     #[cfg(target_os = "linux")]
     fn retire_dead_local_domain(&self) -> io::Result<()> {
         let mut state = self.settlement.lock().expect("execution settlement");
@@ -2599,9 +2474,6 @@ impl LocalExecutionEndpoint {
             match control.cancel_process_by(key, deadline) {
                 Ok(rustx_execution_protocol::ProcessCancelDisposition::Unknown) => break,
                 Ok(_) => return,
-                // Losing a cancellation receipt may leave the requested
-                // operation cancelled already. A new lane can ask about the
-                // exact same key, with the original deadline still in force.
                 Err(error)
                     if Instant::now() < deadline
                         && rustx_execution_protocol::transport::recoverable_lane_loss(&error)
@@ -2676,8 +2548,6 @@ impl LocalExecutionEndpoint {
             })
         };
         let mut reply = exchange();
-        // Conflict confirms the Client retained the file for this identity.
-        // Keep the original deadline and never retry an uncertain exchange.
         if matches!(reply, Ok(ProcessReply::Conflict { .. })) {
             reply = exchange();
         }
@@ -2686,8 +2556,6 @@ impl LocalExecutionEndpoint {
         }
     }
 
-    /// A local cleanup failure can retire an active pair. Once terminal
-    /// settlement owns it, that owner needs the control lane for Revoke.
     pub(crate) fn cut_pair_if_open(&self) {
         let state = self.settlement.lock().expect("execution settlement");
         if matches!(state.phase, Settlement::Open) {
@@ -2695,9 +2563,6 @@ impl LocalExecutionEndpoint {
         }
     }
 
-    /// A child reports successful cleanup only after its own receipts or the
-    /// physical binding's terminal settlement. The decision to fence a live
-    /// pair is serialized with the terminal owner's claim.
     fn finish_child_cleanup(&self, deadline: Instant) -> io::Result<()> {
         let state = self.settlement.lock().expect("execution settlement");
         if matches!(state.phase, Settlement::Open) {
@@ -2791,7 +2656,6 @@ impl LocalExecutionEndpoint {
         self.cut_pair_locked(self.settlement.lock().expect("execution settlement"));
     }
 
-    /// Fence the current execution owner without taking the data lock.
     fn cut_pair_locked(&self, state: MutexGuard<'_, SettlementState>) {
         match &self.authority {
             EndpointAuthority::Reserved(reservation) => reservation.binding.fence().shutdown(),
@@ -2856,16 +2720,6 @@ impl Drop for LocalExecutionEndpoint {
     }
 }
 
-/// The ticketed [`PreparedMutation`](rustx_execution_server::PreparedMutation)
-/// built inside the blocking worker: it owns the validated reply *and*
-/// its cleanup from the instant it exists, so a discarded result — a
-/// waiter cancelled mid-dispatch, a failed handoff — never strands the
-/// ticket. [`take`](OwnedPrepared::take) hands the ticket to the caller
-/// and disarms; any other drop runs the abort on a short-lived detached
-/// thread. When the abort cannot reach the Client — a full budget, a
-/// dead connection — the guard fails closed by retiring the connection
-/// so the Client's drop clears the stranded ticket, instead of
-/// advertising capacity that was never cleaned.
 struct OwnedPrepared {
     prepared: rustx_execution_server::PreparedMutation,
     endpoint: Arc<LocalExecutionEndpoint>,
@@ -2965,12 +2819,6 @@ impl LocalExecutionEndpoint {
     }
 }
 
-/// Resolves `path` to a workspace-relative file target, purely lexically:
-/// the workspace is the exact prefix the binding reserved, never
-/// canonicalized or statted. A relative path must be normal components
-/// only; an absolute path must strip the reserved workspace exactly —
-/// `..` or `.` anywhere (including after the prefix), the workspace
-/// root itself, an empty path, and any control or NUL byte are refused.
 fn workspace_relative(workspace: &Path, path: &Path) -> io::Result<PathBuf> {
     confined_relative(workspace, path, u8::is_ascii_control)
 }
@@ -3022,9 +2870,6 @@ fn confined_relative(
             "path is outside the Session workspace",
         )
     };
-    // `components()`/`strip_prefix()` silently normalize interior `.` and
-    // repeated separators, so the raw spelling is checked first: no `.`
-    // or `..` segment and no byte the calling operation disallows.
     let raw = path.as_os_str().as_bytes();
     if raw.is_empty()
         || raw.iter().any(forbidden)
@@ -3052,11 +2897,6 @@ fn confined_relative(
     Ok(relative.to_path_buf())
 }
 
-/// `workspace_relative` for the query operations, which may name the
-/// workspace root itself: only the exact reserved absolute path or a
-/// bare `.` spell the root — an embedded `.`/`..` anywhere is still
-/// refused. The result is the empty relative path the Client reads as
-/// "the root itself".
 pub(crate) fn workspace_entry(workspace: &Path, path: &Path) -> io::Result<PathBuf> {
     if path.as_os_str() == workspace.as_os_str() || path.as_os_str().as_bytes() == b"." {
         return Ok(PathBuf::new());
@@ -3064,8 +2904,6 @@ pub(crate) fn workspace_entry(workspace: &Path, path: &Path) -> io::Result<PathB
     confined_relative(workspace, path, |byte| *byte == 0)
 }
 
-/// Projects a verified wire `FileStamp` onto the shared product shape —
-/// used by replies whose wire file type is implicitly regular.
 fn project_stamp(stamp: FileStamp) -> rustx_confined_fs::FileMetadata {
     rustx_confined_fs::FileMetadata {
         is_directory: false,
@@ -3079,8 +2917,6 @@ fn project_stamp(stamp: FileStamp) -> rustx_confined_fs::FileMetadata {
     }
 }
 
-/// Projects a validated wire stamp onto the shared product shape —
-/// the kind becomes the boolean triple the wire contract carries.
 fn project_metadata(entry: EntryStamp) -> rustx_confined_fs::FileMetadata {
     rustx_confined_fs::FileMetadata {
         is_directory: entry.kind == EntryKind::Directory,
@@ -3108,9 +2944,6 @@ fn project_line_end(end: rustx_execution_protocol::LineEnd) -> rustx_confined_fs
     }
 }
 
-/// Projects a validated wire text page onto the shared product shape —
-/// the wire `LineEnd` mirrors the scanner's [`rustx_confined_fs::PageEnd`]
-/// one to one, and the stamped source size is the page's original bytes.
 fn project_lines(
     page: LinesPage,
 ) -> (rustx_confined_fs::FileMetadata, rustx_confined_fs::TextPage) {
@@ -3125,9 +2958,6 @@ fn project_lines(
     (metadata, page)
 }
 
-/// Projects a validated wire document page onto the shared product
-/// shape — `source` becomes the entry stamp while `logical_bytes`, the
-/// decoded Markdown length, is the page's original bytes.
 fn project_document(
     page: DocumentPage,
 ) -> (rustx_confined_fs::FileMetadata, rustx_confined_fs::TextPage) {
@@ -3142,7 +2972,6 @@ fn project_document(
     (metadata, page)
 }
 
-/// Projects a validated wire page onto the shared product shape.
 fn project_page(listing: DirectoryListing) -> rustx_confined_fs::DirectoryPage {
     rustx_confined_fs::DirectoryPage {
         entries: listing
@@ -3204,7 +3033,6 @@ impl SessionExecutionScope {
             route: ExecutionRoute::Fixed(endpoint),
         }
     }
-    /// Freeze a finite management operation to its admitted generation.
     pub(crate) fn pin(&self) -> io::Result<Self> {
         Ok(Self {
             session: self.session.clone(),
@@ -3223,10 +3051,6 @@ impl SessionExecutionScope {
         None
     }
 
-    /// The Session's published endpoint, resolved at dispatch time — a
-    /// lookup, never a claim. An absent, preparing, fenced, or dropped
-    /// endpoint is `NotConnected`; the scope itself is never proof of
-    /// admission.
     pub(crate) fn endpoint(&self) -> io::Result<Arc<LocalExecutionEndpoint>> {
         let unavailable = || {
             io::Error::new(
@@ -3261,8 +3085,6 @@ impl SessionExecutionScope {
         {
             return Ok(Some(locator));
         }
-        // Only the Client knows its private temporary root. An unbound path
-        // may be an ordinary copy, even outside the workspace.
         if !matches!(endpoint.authority, EndpointAuthority::Delegated { .. }) {
             return Ok(None);
         }
@@ -3342,38 +3164,6 @@ impl SessionExecutionScope {
         .await
     }
 
-    /// One bounded logical-text page of `path` through the Session's
-    /// admitted Client — `document` selects the whitelisted structured
-    /// document decode, `false` the plain text scan. `path` is the
-    /// already-interpreted absolute target; the endpoint's lexical
-    /// workspace gate resolves it once, and the verified page is returned
-    /// with the source stamp discarded after validation.
-    ///
-    /// Admission is one shared budget: at most
-    /// [`MAX_DATA_RECORDS_PER_CONNECTION`] data exchanges — Agent pages
-    /// and management queries together — may be queued or in flight on
-    /// the connection; a full budget is `WouldBlock`, never an unbounded
-    /// queue. An admitted dispatch then waits for the single writer
-    /// permit on the async side under one absolute
-    /// [`PAGE_REQUEST_TIMEOUT`] deadline and biased cancellation — the
-    /// wait holds no blocking-pool thread. The synchronous exchange runs
-    /// on the blocking pool with both permits retained through
-    /// settlement; cancellation is linearized by `with_active` inside
-    /// the exchange's admit gate — after the request is encoded and the
-    /// binding's live check passes, before the first request byte — and
-    /// by the biased race afterwards: a cancelled post-dispatch exchange
-    /// is still awaited to wire settlement (or the deadline) so the
-    /// reply accounting is never abandoned.
-    ///
-    /// # Errors
-    ///
-    /// Returns `NotConnected` when the Session has no live endpoint,
-    /// `WouldBlock` for an immediate request when the shared data budget is full,
-    /// `io::ErrorKind::Interrupted` when cancellation wins any cut,
-    /// `io::ErrorKind::TimedOut` when the absolute deadline lapses, and
-    /// the endpoint's own gating and typed-exchange errors otherwise —
-    /// including the `rustx_execution_server::PhysicalError`-downcastable
-    /// refusal of a semantic source failure.
     pub(crate) async fn read_page(
         &self,
         path: &Path,
@@ -3487,18 +3277,6 @@ impl SessionExecutionScope {
         .await
     }
 
-    /// The Session's bounded whole-file bytes for `path` — the physical
-    /// image path of native `read`, assembled from pinned, bounded
-    /// [`ReadRange`](rustx_execution_protocol::ClientRequest::ReadRange)
-    /// exchanges under the image source budget. The connection checks the
-    /// stamp and size via `read_bounded_file`. The Agent validates the image.
-    ///
-    /// # Errors
-    ///
-    /// The [`dispatch_data`](Self::dispatch_data) kinds plus the
-    /// connection's own: `FileTooLarge` for a source over the bound,
-    /// typed `Stale`/`denied`/`not-found` refusals, and a retired
-    /// `InvalidData` for a contradictory peer.
     pub(crate) async fn image_bytes(
         &self,
         path: &Path,
@@ -3507,8 +3285,6 @@ impl SessionExecutionScope {
         let worker_path = path.to_path_buf();
         self.dispatch_data(
             cancellation,
-            // An accepted image batch can exceed the eight wire slots.
-            // Wait before acquiring a slot or reading any image bytes.
             DataCapacity::WaitForSlot,
             move |endpoint, data, writer, deadline, worker_cancellation| {
                 endpoint.image_bytes_admitted(
@@ -3523,15 +3299,6 @@ impl SessionExecutionScope {
         .await
     }
 
-    /// The admitted Client runs `find`, `ls` and `grep` from an absolute root.
-    /// It controls traversal and projects the records. The Server derives
-    /// model-facing notices from the verified page.
-    ///
-    /// # Errors
-    ///
-    /// The [`dispatch_data`](Self::dispatch_data) kinds plus the
-    /// connection's own: typed `NotFound`/`Denied`/`Conflict`/budget
-    /// refusals, and a retired `InvalidData` for a contradictory peer.
     pub(crate) async fn search(
         &self,
         root: &Path,
@@ -3561,20 +3328,6 @@ impl SessionExecutionScope {
         .await
     }
 
-    /// The prepare half of one Agent write through the Session's
-    /// admitted Client: `path` is the already-interpreted absolute
-    /// target the lexical gate resolves once. `reader` must yield exactly
-    /// `len` bytes. Larger payloads stream through `BeginWrite`/`WriteChunk`
-    /// on the same dispatch. Nothing is published before the commit grant.
-    ///
-    /// `expectation` is `Current` for the model write — the
-    /// pre-authorization retain, never a permission to publish.
-    ///
-    /// # Errors
-    ///
-    /// The [`dispatch_data`](Self::dispatch_data) kinds plus the
-    /// connection's own: typed confinement/refusal errors and a retired
-    /// `InvalidData` for a contradictory peer.
     pub(crate) async fn prepare_write_reader(
         &self,
         path: &Path,
@@ -3615,12 +3368,6 @@ impl SessionExecutionScope {
         .map(OwnedPrepared::take)
     }
 
-    /// The prepare half of one Agent edit — the
-    /// [`prepare_write_reader`](Self::prepare_write_reader) contract for a
-    /// `PrepareEdit` carrying the model's typed replacements. The
-    /// `RefusedEdit`-downcastable refusal preserves the typed
-    /// [`rustx_execution_protocol::EditRefusal`] the tool renders into
-    /// its stable diagnostic.
     pub(crate) async fn prepare_edit(
         &self,
         path: &Path,
@@ -3659,16 +3406,6 @@ impl SessionExecutionScope {
         .map(OwnedPrepared::take)
     }
 
-    /// The commit of one ticketed preparation — the publish crossing.
-    ///
-    /// Once the `CommitWrite` frame starts on the data wire, a listener
-    /// on the invocation's cancellation forwards `CancelMutation` over
-    /// the paired control lane — an independent physical path the data
-    /// exchange cannot jam. A `CommitCancelled`-downcastable result is
-    /// the Client's proven clean pre-publish cancel; a
-    /// `WriteOutcomeUnknown`-downcastable error means the outcome
-    /// cannot be known and must be reported honestly, never retried and
-    /// never overridden by a racing cancellation.
     pub(crate) async fn commit_prepared(
         &self,
         prepared: &rustx_execution_server::PreparedMutation,
@@ -3676,10 +3413,6 @@ impl SessionExecutionScope {
     ) -> io::Result<rustx_confined_fs::FileMetadata> {
         let prepared = prepared.clone();
         let ticket = prepared.ticket;
-        // The listener arms only once the request is on the wire (`sent`
-        // fires the start gate), runs on the paired control lane, and is
-        // awaited to physical settlement — a racing cancellation is
-        // never dropped mid-command.
         let endpoint = self.endpoint()?;
         let control = endpoint.control();
         let (started_send, mut started_recv) = tokio::sync::oneshot::channel::<()>();
@@ -3746,11 +3479,6 @@ impl SessionExecutionScope {
                 },
             )
             .await;
-        // Settlement: releasing `done_send` disarms the listener; when
-        // cancellation already fired, awaiting the watcher waits out the
-        // in-flight `cancel_mutation` — its reply is the Client-side
-        // arbitration, while the CommitWrite reply carried in `result`
-        // is the authoritative Server-side verdict.
         drop(done_send);
         if let Some(watcher) = watcher {
             let _ = watcher.await;
@@ -3758,10 +3486,6 @@ impl SessionExecutionScope {
         result
     }
 
-    /// The abort of one ticketed preparation — removes the Client-side
-    /// preparation. The caller passes the cancellation view it has; a
-    /// detached owner passes a detached one so cleanup is never itself
-    /// canceled away.
     pub(crate) async fn abort_prepared(
         &self,
         prepared: &rustx_execution_server::PreparedMutation,
@@ -3791,35 +3515,11 @@ impl SessionExecutionScope {
         if result.is_err()
             && let Ok(endpoint) = self.endpoint()
         {
-            // The ticket may still be live on the Client: fail closed
-            // rather than advertising freed capacity that was never
-            // cleaned.
             endpoint.cut_pair_if_open();
         }
         result
     }
 
-    /// One admitted data dispatch's shared admission: the endpoint's
-    /// non-owning resolution, the bounded data budget, and the single
-    /// writer permit awaited on the async side under one absolute
-    /// [`PAGE_REQUEST_TIMEOUT`] deadline with biased cancellation — the
-    /// wait holds no blocking-pool thread. The synchronous `work` runs
-    /// on the blocking pool with both permits retained through
-    /// settlement; cancellation is linearized by `with_active` inside
-    /// `work`'s per-request admit gates — after the request is encoded
-    /// and the binding's live check passes, before the first request
-    /// byte — and by the biased race afterwards: a cancelled
-    /// post-dispatch exchange is still awaited to wire settlement (or
-    /// the deadline) so the reply accounting is never abandoned.
-    ///
-    /// # Errors
-    ///
-    /// Returns `NotConnected` when the Session has no live endpoint,
-    /// `WouldBlock` while the shared data budget is full,
-    /// `io::ErrorKind::Interrupted` when cancellation wins any cut,
-    /// `io::ErrorKind::TimedOut` when the absolute deadline lapses, and
-    /// whatever `work` returns — including the endpoint's gating and
-    /// typed-exchange errors.
     async fn dispatch_data<T: Send + 'static>(
         &self,
         cancel: &ExecutionCancellation,
@@ -3882,9 +3582,6 @@ impl SessionExecutionScope {
                     .map_err(|_| io::Error::other("execution data slots are closed"))?,
             },
         };
-        // Only admitted work waits, and the wait never parks a blocking
-        // worker: cancellation wins ties; an elapsed deadline is an
-        // honest timeout, not a release.
         let writer = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(cancelled_before_dispatch()),
@@ -3916,8 +3613,6 @@ impl SessionExecutionScope {
             }
             work(endpoint, data, writer, deadline, worker_cancellation)
         });
-        // Keep the correlated reply for effectful exchanges. In particular,
-        // a successful Begin still owns a candidate after cancellation.
         match exchange.await {
             Ok(result) => result,
             Err(error) => Err(io::Error::other(format!(
@@ -3928,15 +3623,6 @@ impl SessionExecutionScope {
 }
 
 impl SessionExecutionScope {
-    /// [`dispatch_data`](Self::dispatch_data) with one different settlement
-    /// rule, used only by the mutation commit: when cancellation wins the
-    /// biased race the settled worker outcome still takes precedence —
-    /// a confirmed `Written` stays confirmed, a
-    /// `WriteOutcomeUnknown` stays unknown, and a clean pre-wire refusal
-    /// stays a refusal — a racing cancellation never masks the true
-    /// outcome. `Interrupted` can still surface only from the
-    /// pre-dispatch checks or the worker's own pre-byte admit gate —
-    /// cases where provably nothing crossed.
     async fn dispatch_settled<T: Send + 'static>(
         &self,
         cancel: &ExecutionCancellation,
@@ -3959,8 +3645,6 @@ impl SessionExecutionScope {
     }
 }
 
-/// The admission-time cancellation error every Agent data dispatch maps
-/// to the tool's cancelled result.
 fn cancelled_before_dispatch() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "read cancelled before dispatch")
 }
@@ -4014,23 +3698,14 @@ impl Drop for ReservedExecutionEndpoint {
     }
 }
 
-/// The claimable state of one Session's execution endpoint.
 struct Slot {
-    /// The catalog workspace captured at claim; compared exactly, never
-    /// re-derived while the slot lives.
     workspace: PathBuf,
-    /// The transport fixed by the first claim — a claim for the other
-    /// mode is refused, never swapped.
     phase: Mutex<Phase>,
 }
 
 enum Phase {
-    /// Claimed; the private endpoint is being prepared on a blocking task.
     Preparing,
-    /// The one published endpoint; every later claim returns this value.
     Published(Arc<LocalExecutionEndpoint>),
-    /// Admission is terminally closed. Keep any published endpoint for
-    /// settlement until a successful durable deletion can remove it.
     Closed(Option<Arc<LocalExecutionEndpoint>>),
 }
 
@@ -4071,19 +3746,11 @@ impl Slot {
     }
 }
 
-/// The claim a caller won under the registry mutex.
 enum Claim {
-    /// The previously published endpoint; never replaced.
     Existing(Arc<LocalExecutionEndpoint>),
-    /// The worker prepares and publishes the endpoint on this slot.
     Create(Arc<Slot>),
 }
 
-/// Per-process claim registry for local execution endpoints.
-///
-/// Session admission is fenced by residency state — a draining manager or a
-/// Session under retirement — never by endpoint status. Endpoint drop order
-/// guarantees teardown only outside locks.
 #[derive(Default)]
 pub(super) struct SessionExecutionRegistry {
     slots: Mutex<HashMap<SessionId, Arc<Slot>>>,
@@ -4091,7 +3758,6 @@ pub(super) struct SessionExecutionRegistry {
     machine: machine_environment::MachineEnvironment,
 }
 
-/// The standalone Agent owns its machine and one context on that machine.
 pub(crate) struct StandaloneExecution {
     scope: SessionExecutionScope,
     machine: Arc<LocalExecutionEndpoint>,
@@ -4265,8 +3931,6 @@ impl SessionExecutionRegistry {
             .ok_or_else(|| error("Session has no execution endpoint"))
     }
 
-    /// Preserve the distinction between an unclaimed Session and one
-    /// whose claimed Workspace cannot currently answer a physical read.
     pub(super) fn configuration_endpoint(
         &self,
         session: &SessionId,
@@ -4283,8 +3947,6 @@ impl SessionExecutionRegistry {
         }
     }
 
-    /// Close a Session's admission and return its settlement owner without
-    /// doing IPC. A concurrent Host drain can take the same owner.
     pub(super) fn close_session_admission(
         &self,
         session: &SessionId,
@@ -4329,8 +3991,6 @@ impl SessionExecutionRegistry {
         });
     }
 
-    /// Remove only a closed, settled claim after durable absence. A
-    /// failed revocation stays in the inventory for Host drain.
     pub(super) fn retire(&self, session: &SessionId) {
         self.retire_claim(session, None);
     }
@@ -4386,8 +4046,6 @@ impl SessionRuntimeManager {
         if expected_workspace.is_some_and(|path| path.as_os_str() != settings.cwd.as_os_str()) {
             return Err(error("workspace is not the Session's reserved workspace"));
         }
-        // Under the same catalog visibility cut: residency admission is
-        // the only authority that may fence a claim.
         let registry = self.registry.0.lock().expect("registry mutex");
         if registry.draining {
             return Err(RuntimeManagerError::Draining);
@@ -4396,7 +4054,6 @@ impl SessionRuntimeManager {
             return Err(RuntimeManagerError::LoadingCancelled);
         }
         self.execution.claim(session, settings.cwd.clone())
-        // Both guards release here, before any I/O or await.
     }
 
     /// Returns the Session's already-published local execution endpoint
@@ -4431,8 +4088,6 @@ impl SessionRuntimeManager {
             if registry.retiring_sessions.contains(session) {
                 return Err(error("Session retirement has fenced runtime admission"));
             }
-            // The residency guard releases before the registry lookup;
-            // no mutex is held while the slot's phase is read.
         }
         self.execution.endpoint(session)
     }
@@ -4455,8 +4110,6 @@ impl SessionRuntimeManager {
         }
     }
 
-    /// A restart loses its in-memory slots. Only a Session without a
-    /// durable physical claim may use authored Workspace configuration.
     pub(in crate::local_runtime) fn configuration_endpoint(
         &self,
         session: &SessionId,
@@ -4485,10 +4138,6 @@ impl SessionRuntimeManager {
         Ok(())
     }
 
-    /// Selects the authority for a read-only configuration catalog.
-    /// Workspaces managed by the local composition require Client authority
-    /// even between bindings. A reserved Workspace with an exact Session
-    /// pins that binding's generation.
     pub(crate) fn source_catalog_scope(
         &self,
         session: Option<&SessionId>,
@@ -4832,8 +4481,6 @@ mod tests {
         let slot = create(&registry, &session, &workspace);
         assert!(registry.close_session_admission(&session).is_none());
         let endpoint = Arc::new(reserve_test_machine(&session));
-        // The prepared endpoint is real but its binding is still Reserved;
-        // publication is refused, and the stale endpoint never goes live.
         assert_eq!(endpoint.binding().status().phase, BindingPhase::Reserved);
         assert!(!slot.publish(&endpoint));
         drop(endpoint);
@@ -4866,7 +4513,6 @@ mod tests {
             endpoint.close_dispatch_by(cutoff);
             if publish_before_wait {
                 starting.take().unwrap().finish(None);
-                // Even a caller with a longer budget must honor the Host cut.
                 assert_eq!(
                     endpoint
                         .fence_connection_by(cutoff + Duration::from_secs(60))
@@ -4967,8 +4613,6 @@ mod tests {
         manager.shutdown_workspace_machine().await.unwrap();
     }
 
-    /// A real controller, catalog and manager: two cold Sessions recorded
-    /// against one canonical workspace, durable only — never loaded.
     async fn fixture(count: usize) -> (tempfile::TempDir, SessionRuntimeManager, Vec<SessionId>) {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
@@ -5042,7 +4686,6 @@ mod tests {
         client
     }
 
-    /// A scripted metadata answer for exactly one `GetMetadata` request.
     fn answer_metadata(mut client: UnixStream, expected: &Path) -> UnixStream {
         let request: ClientRequest = read_session_request(&mut client).unwrap();
         let ClientRequest::GetMetadata { relative_path } = request else {
@@ -5068,7 +4711,6 @@ mod tests {
         client
     }
 
-    /// A scripted page answer for exactly one `ReadDirectory` request.
     fn answer_directory(mut client: UnixStream, expected: &Path) -> UnixStream {
         let request: ClientRequest = read_session_request(&mut client).unwrap();
         let ClientRequest::ReadDirectory {
@@ -5113,8 +4755,6 @@ mod tests {
         client
     }
 
-    /// The client-side `ControlHello` a paired test lane carries: the
-    /// data Hello's exact identity plus the challenge the Server issued.
     fn scripted_machine_paths() -> rustx_execution_protocol::machine::MachinePaths {
         rustx_execution_protocol::machine::MachinePaths {
             cwd: "/client".into(),
@@ -5150,12 +4790,6 @@ mod tests {
         })
     }
 
-    /// The minimal control-lane loop a scripted peer runs so the paired
-    /// binding stays live: each `ControlPoll` carries a fresh nonce and
-    /// the receipt for the previous request; `Health` echoes, `Revoke`
-    /// acknowledges, and `CancelMutation` answers `Unknown` — these
-    /// scripted peers stage no local mutations. The loop ends with the
-    /// lane.
     fn control_peer_loop(peer: UnixStream) {
         control_peer_loop_with(peer, |_| ());
     }
@@ -5224,7 +4858,6 @@ mod tests {
         }
     }
 
-    /// Asserts the peer socket holds no further bytes.
     fn wire_is_quiet(client: &mut UnixStream) {
         client.set_nonblocking(true).unwrap();
         let mut byte = [0u8; 1];
@@ -5248,8 +4881,6 @@ mod tests {
     async fn the_endpoint_dispatches_one_bounded_read_for_its_own_session() {
         let (_root, manager, sessions) = fixture(2).await;
 
-        // A lookup never creates: unknown and unreserved Sessions get an
-        // explicit absence and no registry state is allocated.
         let unknown = SessionId::generate();
         assert!(manager.execution_endpoint(&unknown).is_err());
         assert!(manager.execution_endpoint(&sessions[0]).is_err());
@@ -5276,7 +4907,6 @@ mod tests {
         );
         assert!(manager.execution_endpoint(&sessions[1]).is_err());
 
-        // Session A dispatches: the scripted peer answers a checked reply.
         let answer = std::thread::spawn(move || answer_range(client, Path::new("blob")));
         let first_endpoint = endpoint.clone();
         let range = tokio::task::spawn_blocking(move || {
@@ -5290,8 +4920,6 @@ mod tests {
         assert_eq!(range.metadata.revision, "a".repeat(64));
         let client = answer.join().unwrap();
 
-        // A caller's absolute path inside the workspace strips the exact
-        // reserved prefix before dispatch.
         let answer = std::thread::spawn(move || answer_range(client, Path::new("blob")));
         let second_endpoint = endpoint.clone();
         let range = tokio::task::spawn_blocking(move || {
@@ -5303,8 +4931,6 @@ mod tests {
         assert_eq!(range.bytes, b"ab");
         let mut client = answer.join().unwrap();
 
-        // The root itself is a legal query target but never a file:
-        // `read_range` denies it along with the empty path.
         for path in [endpoint.workspace().to_owned(), PathBuf::new()] {
             assert_eq!(
                 endpoint.read_range(&path, 0, 64, None).unwrap_err().kind(),
@@ -5313,15 +4939,11 @@ mod tests {
             );
         }
 
-        // Foreign and traversal paths are refused before any request byte
-        // is written.
         for path in [
             PathBuf::from("/etc/hostname"),
             PathBuf::from("../escape"),
             endpoint.workspace().join("../escape"),
             endpoint.workspace().join("a/../../x"),
-            // `components()`/`strip_prefix()` would silently normalize
-            // the interior `.` away — the raw segment must be refused.
             endpoint.workspace().join("./blob"),
             PathBuf::from("a/./blob"),
             PathBuf::from("a\0b"),
@@ -5335,8 +4957,6 @@ mod tests {
         wire_is_quiet(&mut client);
     }
 
-    /// The metadata and directory dispatches share the same serialization
-    /// and lexical gate; the workspace root itself is legal for them only.
     #[tokio::test]
     async fn the_endpoint_dispatches_workspace_queries_for_its_own_session() {
         let (_root, manager, sessions) = fixture(1).await;
@@ -5351,7 +4971,6 @@ mod tests {
             control_peer_loop,
         );
 
-        // Leaf and root metadata, then a bounded page of the root.
         let answer = std::thread::spawn(move || answer_metadata(client, Path::new("link")));
         let metadata = endpoint.entry_metadata(Path::new("link")).unwrap();
         assert!(metadata.is_symlink && !metadata.is_file);
@@ -5369,13 +4988,10 @@ mod tests {
         assert_eq!(page.next_offset, None);
         let client = answer.join().unwrap();
 
-        // A bare `.` spells the same root only for the queries.
         let answer = std::thread::spawn(move || answer_metadata(client, Path::new("")));
         endpoint.entry_metadata(Path::new(".")).unwrap();
         let mut client = answer.join().unwrap();
 
-        // Foreign and traversal paths are refused before any request byte
-        // is written.
         for path in [
             PathBuf::from("/etc/hostname"),
             PathBuf::from("../escape"),
@@ -5874,8 +5490,6 @@ mod tests {
                 .unwrap();
         let release_at = received_at + CONTROL_FRAME_TIMEOUT + Duration::from_millis(50);
         assert!(release_at < deadline);
-        // The channel proves delivery first. The timer advances only the
-        // deadline interval; the peer cannot issue the receipt until released.
         tokio::time::sleep_until(tokio::time::Instant::from_std(release_at)).await;
         assert!(!settling.is_finished());
         release.send(()).unwrap();
@@ -5883,8 +5497,6 @@ mod tests {
         assert!(endpoint.binding().revocation_confirmed());
     }
 
-    /// A control peer that reports each `CancelProcess` key on `seen` and
-    /// answers only once `ack` releases it, with `disposition`.
     fn held_cancel_control_peer(
         mut peer: UnixStream,
         seen: &std::sync::mpsc::Sender<rustx_execution_protocol::process::ProcessOperationKey>,
@@ -5943,11 +5555,6 @@ mod tests {
         }
     }
 
-    /// Runs a parked data exchange on a real admitted pair, then delivers the
-    /// keyed cancel with `cancel_operation`. The data peer observes the request
-    /// on the wire and parks; the control peer holds its acknowledgement until
-    /// the test releases it. Returns the observed cancel key, the endpoint, and
-    /// the data-exchange result joiner.
     #[allow(clippy::type_complexity)]
     fn parked_cancel_rig(
         disposition: rustx_execution_protocol::ProcessCancelDisposition,
@@ -5977,8 +5584,6 @@ mod tests {
             generation: admission.generation,
             operation: OperationId::new(),
         };
-        // The data peer reads the request off the wire, reports it, and keeps
-        // the stream open until the test releases it.
         let data_peer = std::thread::spawn(move || {
             let mut client = client;
             let _request: ClientRequest = read_session_request(&mut client).unwrap();
@@ -6022,9 +5627,6 @@ mod tests {
         assert!(exchange.join().unwrap().is_err());
     }
 
-    /// A delivered, known cancellation keeps the admitted pair live: no fence,
-    /// the control lane stays attached, and the parked exchange is unaffected
-    /// by the cancel itself.
     #[test]
     fn a_delivered_known_cancel_keeps_the_pair_live() {
         let (endpoint, key, seen, ack, release, exchange, data_peer) = parked_cancel_rig(
@@ -6166,13 +5768,6 @@ mod tests {
         assert!(machine_owner(&endpoint).control().is_some());
     }
 
-    /// A busy exchange parks on the reply read holding the connection's
-    /// data lock; the fence must still complete — atomically and without
-    /// ever waiting on that lock — by interrupting the physical stream,
-    /// and the revoked binding must refuse every later admission without
-    /// the peer ever cooperating. `PAGE_REQUEST_TIMEOUT` is 60 s: every
-    /// completion below is awaited on a 10 s channel bound, comfortably
-    /// proving the fence did not wait out the pending request.
     #[test]
     fn a_busy_peer_cannot_stall_the_fence_and_the_binding_stays_revoked() {
         let registry = SessionExecutionRegistry::default();
@@ -6183,9 +5778,6 @@ mod tests {
             scripted_context(&session, &workspace, read_capabilities(), control_peer_loop);
         assert!(slot.publish(&endpoint));
 
-        // Park a real dispatch on the reply read: the peer takes the
-        // request off the wire — proving the exchange is in flight and
-        // the data lock is held — then deliberately never answers.
         let dispatched = endpoint.clone();
         let (parked_tx, parked_rx) = std::sync::mpsc::channel::<()>();
         let exchange = std::thread::spawn(move || {
@@ -6198,9 +5790,6 @@ mod tests {
             request => panic!("unexpected in-flight request: {request:?}"),
         }
 
-        // The fence runs on its own thread only so the test can bound its
-        // completion: a fence that waited on the held data lock would
-        // park for the whole 60-second exchange deadline.
         let (fenced_tx, fenced_rx) = std::sync::mpsc::channel::<()>();
         let owner = match &endpoint.authority {
             EndpointAuthority::Context { machine, .. } => machine.clone(),
@@ -6218,13 +5807,9 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the fence never waits on a busy exchange");
 
-        // The interrupted exchange surfaces an I/O error — the raw
-        // shutdown woke its reply read — long before its deadline.
         let result = exchange.join().expect("the dispatch thread exits");
         assert!(result.is_err(), "a fenced exchange cannot complete");
 
-        // The binding is terminally revoked: a second well-formed Hello is
-        // refused, and no admission ever lands on this endpoint again.
         let mut second =
             UnixStream::connect(socket_path(&bundle(machine_owner(&endpoint)))).unwrap();
         let (accepted, _) = match machine_owner(&endpoint).listener() {
@@ -6286,9 +5871,6 @@ mod tests {
         ]))
     }
 
-    /// An independently-created scope over `registry` for `session` —
-    /// every scope built for the same Session routes through the same
-    /// endpoint and therefore shares its permits.
     fn scope_for(
         registry: &Arc<SessionExecutionRegistry>,
         session: &SessionId,
@@ -6299,9 +5881,6 @@ mod tests {
         }
     }
 
-    /// A checked `Lines` reply for `path`: one trailing newline, so the
-    /// page is `Complete` with the file's own bytes — the size equals
-    /// the text length, the exact accounting a whole first page needs.
     fn lines_reply(path: &Path) -> ClientReply {
         let text = format!("{}\n", path.display());
         ClientReply::Lines {
@@ -6318,9 +5897,6 @@ mod tests {
         }
     }
 
-    /// Waits until the endpoint's shared data budget drains to
-    /// `remaining` free permits — bounded so a stuck dispatch fails the
-    /// test instead of hanging it.
     async fn wait_data_slots(endpoint: &Arc<LocalExecutionEndpoint>, remaining: usize) {
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             while endpoint.data_slots.available_permits() != remaining {
@@ -6331,7 +5907,6 @@ mod tests {
         .expect("data slot budget reached");
     }
 
-    /// A scripted peer for exactly one `ReadLines` request.
     fn answer_lines(mut client: UnixStream, expected: &Path) -> UnixStream {
         let request: ClientRequest = read_session_request(&mut client).unwrap();
         let ClientRequest::ReadLines { relative_path, .. } = request else {
@@ -6573,7 +6148,6 @@ mod tests {
         let manager = unselected_mcp_config_manager(dir.path());
         let command =
             "phase='pre_tool_use'\ndeadline_seconds=1\n[handler]\ntype='command'\nargv=['true']\n";
-        // The Server mount deliberately disagrees with the selected Client.
         std::fs::create_dir_all(workspace.join(".agents/hooks")).unwrap();
         std::fs::write(
             workspace.join(".agents/hooks/gate.toml"),
@@ -6821,7 +6395,6 @@ selection = "all"
         );
         assert!(unselected.credentials.resolve().is_err());
 
-        // Missing or denied Client grants mark the binding hydrated so follow-up steps never re-ask.
         assert!(
             crate::tools::mcp::hydrate_client_credentials(
                 &denied_id,
@@ -7117,19 +6690,9 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         drop(registry);
     }
 
-    /// The shared data budget and the single writer permit are per
-    /// *connection*: eight admitted Agent dispatches — one holding the
-    /// wire, seven waiting on the async side — exhaust the budget, so a
-    /// ninth scope's dispatch is `WouldBlock` with a quiet wire. A
-    /// cancelled waiter releases its permit and writes no frame; every
-    /// released exchange returns its own path's bytes — no
-    /// cross-accounting between queued dispatches.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn agent_page_dispatches_share_one_bounded_writer_budget() {
         let (registry, session, endpoint, mut client, _workspace, _dir) = admitted_lines_endpoint();
-        // The parked peer: each request's path is reported, the reply is
-        // held until the test releases it — so exactly one dispatch is
-        // on the wire while the rest wait.
         let (arrived_tx, mut arrived_rx) = tokio::sync::mpsc::unbounded_channel::<PathBuf>();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let peer = std::thread::spawn(move || {
@@ -7162,14 +6725,10 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 )
             }));
         }
-        // All eight admitted: the shared budget is exhausted.
         wait_data_slots(&endpoint, 0).await;
-        // One is on the wire; the rest wait on the writer permit.
         let active = arrived_rx.recv().await.expect("the first request arrived");
         assert_eq!(endpoint.data_slots.available_permits(), 0);
 
-        // The ninth admitted-scope dispatch — an independently created
-        // scope — is refused by the spent budget, before the wire.
         let ninth_scope = scope_for(&registry, &session);
         let ninth_cancellation = crate::runtime::ExecutionCancellation::detached(
             crate::runtime::CancellationSignal::new(),
@@ -7181,8 +6740,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
 
-        // Cancel one waiter: its permit returns and no frame is ever
-        // written for its path.
         let active_index: usize = active
             .to_str()
             .unwrap()
@@ -7200,8 +6757,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         );
         wait_data_slots(&endpoint, 1).await;
 
-        // Release every exchange in arrival order; the cancelled path
-        // never reaches the wire and each reply belongs to its request.
         release_tx.send(()).unwrap();
         let mut served = vec![active];
         while served.len() < MAX_DATA_RECORDS_PER_CONNECTION - 1 {
@@ -7237,18 +6792,9 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         wire_is_closed(&mut client);
     }
 
-    /// The independent control lane is never charged against the data
-    /// budget: eight real `read_page` futures own every data permit —
-    /// one exchange parked on the wire, seven waiting — a ninth
-    /// dispatch is `WouldBlock`, and *while that stands* fresh
-    /// bidirectional health proofs and a real cancel receipt still
-    /// round-trip on the paired control lane, before any data drains.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_control_lane_progresses_while_every_data_permit_is_parked() {
         let (registry, session, endpoint, mut client, _workspace, _dir) = admitted_lines_endpoint();
-        // The parked peer: each request's path is reported, the reply is
-        // held until the test releases it — every data permit stays
-        // genuinely occupied by a live exchange.
         let (arrived_tx, mut arrived_rx) = tokio::sync::mpsc::unbounded_channel::<PathBuf>();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let peer = std::thread::spawn(move || {
@@ -7311,8 +6857,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         control.health().unwrap();
         assert_eq!(endpoint.data_slots.available_permits(), 0);
 
-        // Drain every exchange in arrival order — the budget unwinds
-        // exactly, one reply per held request.
         release_tx.send(()).unwrap();
         let mut served = vec![first];
         while served.len() < MAX_DATA_RECORDS_PER_CONNECTION {
@@ -7336,7 +6880,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[allow(clippy::too_many_lines)] // Keep the admitted wire sequence and competing writer order together.
+    #[allow(clippy::too_many_lines)]
     async fn cancelled_preparation_waits_for_the_competing_writer_before_abort() {
         let (registry, session, endpoint, mut client, _workspace, _dir) =
             admitted_endpoint(BTreeSet::from([
@@ -7448,10 +6992,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         drop(peer.join().unwrap());
     }
 
-    /// An `admit` refusal runs after encode + the binding check but
-    /// before the first request byte: the caller's error returns
-    /// verbatim, the wire stays quiet, and the connection serves the
-    /// next dispatch normally — a refused admission never retires.
     #[test]
     fn a_refused_page_admission_writes_no_frame_and_keeps_the_connection() {
         let (_registry, _session, endpoint, mut client, _workspace, _dir) =
@@ -7476,7 +7016,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         assert_eq!(error.to_string(), "read cancelled before dispatch");
         wire_is_quiet(&mut client);
 
-        // The connection stayed live: an ordinary page dispatch works.
         let answer = std::thread::spawn(move || answer_lines(client, Path::new("note")));
         let page = endpoint
             .read_lines(Path::new("note"), 1, None, None)
@@ -7487,10 +7026,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         wire_is_quiet(&mut client);
     }
 
-    /// An absolute deadline carried into the exchange bounds the whole
-    /// round trip: an already-expired budget writes nothing, returns
-    /// `TimedOut`, and retires the connection — a partial reply
-    /// accounting can never be trusted.
     #[test]
     fn an_expired_page_deadline_times_out_and_retires_the_connection() {
         let (_registry, _session, endpoint, mut client, _workspace, _dir) =
@@ -7520,7 +7055,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         wire_is_closed(&mut client);
     }
 
-    /// A detached caller token for Agent data dispatches.
     fn detached_cancellation() -> ExecutionCancellation {
         ExecutionCancellation::detached(
             crate::runtime::CancellationSignal::new(),
@@ -7528,8 +7062,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         )
     }
 
-    /// A checked `Range` reply: `bytes` at `offset`, `next_offset`
-    /// continuing the file, stamped `size`/`revision`/`identity`.
     fn range_reply(
         offset: u64,
         bytes: &[u8],
@@ -7552,8 +7084,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         }
     }
 
-    /// A scripted peer for one `ReadRange` request answered by `reply`,
-    /// returned for assertion.
     fn answer_range_reply(
         mut client: UnixStream,
         reply: &ClientReply,
@@ -7566,10 +7096,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         (client, request)
     }
 
-    /// A source whose stamped size exceeds the image source budget
-    /// is refused after exactly one `ReadRange` — `FileTooLarge`, no
-    /// follow-up request, and the honest refusal never retires the
-    /// connection: the next dispatch is served normally.
     #[tokio::test]
     async fn an_oversized_image_source_reads_one_range_and_stays_live() {
         let (registry, session, endpoint, mut client, workspace, _dir) = admitted_ranges_endpoint();
@@ -7611,7 +7137,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let mut client = peer.join().unwrap();
         wire_is_quiet(&mut client);
 
-        // The honest oversize refusal kept the connection live.
         let answer = std::thread::spawn(move || {
             answer_range_reply(
                 client,
@@ -7629,9 +7154,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         wire_is_quiet(&mut client);
     }
 
-    /// A file replaced between chunks surfaces as the peer's typed
-    /// `conflict` — an honest refusal that never publishes assembled
-    /// bytes and never retires the connection.
     #[tokio::test]
     async fn a_replacement_between_image_chunks_is_an_honest_conflict() {
         let (registry, session, endpoint, client, workspace, _dir) = admitted_ranges_endpoint();
@@ -7677,7 +7199,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let mut client = peer.join().unwrap();
         wire_is_quiet(&mut client);
 
-        // A typed refusal stays live: the next dispatch is served.
         let answer = std::thread::spawn(move || {
             answer_range_reply(
                 client,
@@ -7701,10 +7222,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         wire_is_quiet(&mut client);
     }
 
-    /// A reply stamped differently than the pinned first chunk — same
-    /// revision, another identity — is a peer that cannot account for
-    /// its bytes: the assembled image is never returned and the
-    /// connection retires.
     #[tokio::test]
     async fn a_stamped_mismatch_between_image_chunks_retires_the_connection() {
         let (registry, session, endpoint, client, workspace, _dir) = admitted_ranges_endpoint();
@@ -7747,11 +7264,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         wire_is_closed(&mut client);
     }
 
-    /// A verified `SearchPage` crosses the scope's bounded dispatch; a
-    /// peer that cannot account for its search — a match count beyond
-    /// the requested limit, or `hit_limit` without a proven further
-    /// match — retires the connection rather than publish dishonest
-    /// records.
     #[tokio::test]
     async fn a_search_page_is_verified_and_a_dishonest_one_retires() {
         let (registry, session, endpoint, mut client, workspace, _dir) =
@@ -7780,7 +7292,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 },
             )
             .unwrap();
-            // Dishonest: the count exceeds the requested limit.
             let Ok(ClientRequest::Search { .. }) = read_session_request(&mut client) else {
                 panic!("expected a second search request");
             };
@@ -7827,9 +7338,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         wire_is_closed(&mut client);
     }
 
-    /// One scripted `SearchPage` case: a peer answers `Search` with
-    /// `reply`; `accepted` selects verified-`Ok`-and-quiet-wire versus
-    /// `InvalidData`-and-retired.
     async fn search_case(
         spec: rustx_execution_protocol::SearchSpec,
         reply: ClientReply,
@@ -7866,8 +7374,6 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         drop(registry);
     }
 
-    /// Scripted replies cover context-only pages, interrupted scans and
-    /// invalid continuation accounting that must retire the connection.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn search_reply_accounting_is_verified_before_trust() {
         use rustx_execution_protocol::{SearchIncomplete, SearchStop};

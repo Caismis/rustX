@@ -7,8 +7,6 @@ import { followRoot } from './source-reading';
 
 const READING_PREPARATION_MS = 360_000;
 
-// Building 300 durable Attempts is preparation, with its own fixture budget.
-// Browser/race assertions retain the repository's 120-second deadline and gates.
 const test = base.extend<{ readingScenario: string; reading: { fixture: Awaited<ReturnType<typeof startDogfood>>; id: string; forkId: string; sourceNode: string; sourceMessage: string; sourceCursor: string; pass: () => void } }>({
   readingScenario: ['web_reading_surface', { option: true }],
   reading: [async ({ readingScenario }, use) => {
@@ -18,8 +16,6 @@ const test = base.extend<{ readingScenario: string; reading: { fixture: Awaited<
     let inFlight: number | undefined;
     const recent: { attempt: number; admissionMs: number; settlementMs: number }[] = [];
     let following: Awaited<ReturnType<typeof followRoot>> | undefined;
-    // Observe the existing fixture deadline only. This neither cancels nor
-    // retries native work; it preserves bounded evidence if setup never returns.
     let fixture: Awaited<ReturnType<typeof startDogfood>> | undefined;
     let prepared = false;
     let diagnosed = false;
@@ -46,8 +42,6 @@ const test = base.extend<{ readingScenario: string; reading: { fixture: Awaited<
     const attached = await remote.client.call('thread/resume', {threadId:(await remote.readSession(id)).active_conversation_id}, 'attached');
     phase = 'checkpoint/subscribe';
     following = await followRoot(remote, attached.target);
-    // Every terminal barrier is a real native event. Seeding does not repeatedly
-    // rebuild full snapshots or synthesize any history entry.
     for (let i = 0; i < 300; i++) {
       inFlight = i;
       phase = 'inbound/queue';
@@ -95,8 +89,6 @@ const test = base.extend<{ readingScenario: string; reading: { fixture: Awaited<
   }, { timeout: READING_PREPARATION_MS }],
 });
 
-// Gates delay transport replies, not native history or semantic owners.
-// They prove visible pending/error states without sleep-based race assertions.
 test('native distant reading rail, detached/latest follow and measured width in both locales', async ({ page, reading }) => {
   const { fixture, id } = reading;
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
@@ -133,19 +125,15 @@ test('native distant reading rail, detached/latest follow and measured width in 
     await page.locator(`button[data-session-id="${id}"]`).click();
     const rail = page.getByRole('navigation', { name: 'Turn navigation' }), viewport = page.locator('[data-conversation-scroll]').first();
     const railScroll = (top: number) => rail.locator(':scope > div').first().evaluate((el, top) => { el.scrollTop = top; }, top);
-    // Cold durable history may already satisfy the initial reading window before
-    // attachment. Wait for that bounded fill, then measure only later requests.
     await expect(page.getByRole('button', { name: 'Load earlier', exact: true })).toBeEnabled();
     const initialReads = await page.evaluate(() => (window as any).readingTransport.requests);
-    // Every native turn has a mark; following the latest output places the newest in view.
     const newest = rail.locator('[data-turn-ordinal="300"]');
     await expect(newest).toBeInViewport();
     await expect(rail.locator('[data-turn-ordinal="1"]')).toHaveCount(0);
-    await expect(rail.locator('[data-turn-id]').first()).toBeVisible(); // latest native page 257..300
+    await expect(rail.locator('[data-turn-id]').first()).toBeVisible();
     await newest.hover();
     await expect(page.getByRole('tooltip')).toContainText('Reading 299');
     await expect(page.getByRole('tooltip')).toContainText('Native reading answer 299');
-    // A rejected history read fails visibly and stays recoverable.
     await railScroll(1900);
     const errorMark=rail.locator('[data-turn-ordinal="200"]');
     await page.evaluate(() => { (window as any).readingTransport.fail=true; }); await errorMark.click();
@@ -153,8 +141,6 @@ test('native distant reading rail, detached/latest follow and measured width in 
     await page.evaluate(() => { (window as any).readingTransport.fail=false; });
     await page.locator('[data-turn-navigator]').getByRole('button', { name: 'Reload turns' }).click();
     await expect(page.locator('[data-turn-navigator]').getByRole('alert')).toHaveCount(0);
-    // A distant unloaded mark reads its outline page and exactly one bounded
-    // native Turn window; no intervening history is materialized.
     await railScroll(0);
     const mark = rail.locator('[data-turn-ordinal="1"]');
     await expect(mark).toHaveAccessibleName('Load and jump to turn 1');
@@ -166,20 +152,13 @@ test('native distant reading rail, detached/latest follow and measured width in 
     await expect(page.getByRole('tooltip')).toContainText('Reading 0');
     await page.evaluate(() => { const s=(window as any).readingTransport; s.gate=false; s.held.shift()(); });
     await expect(mark).toHaveAttribute('aria-current', 'true');
-    // The first loaded Turn opens on its own row; its prompt is on an earlier page.
     const target = page.locator('[data-chat-anchor-key]').filter({ hasText: 'Native reading answer 0' }).first();
     await expect(page.getByText(/Native reading answer 0\n/).first()).toBeVisible();
     await expect.poll(async () => Math.abs(await target.evaluate(el => el.getBoundingClientRect().top) - await viewport.evaluate(el=>el.getBoundingClientRect().top))).toBeLessThan(3);
-    // Manual reading across user prompts and message spacing must keep one
-    // highlighted native turn, in both directions, without a navigation click.
     await page.mouse.move(10, 10);
     const stops = await viewport.evaluate(el => {
       const owners = [...el.querySelectorAll<HTMLElement>('[data-chat-turn-owner]')].filter(row => !row.closest('[hidden]'));
       const offset = el.scrollTop - el.getBoundingClientRect().top - Math.min(96, el.clientHeight * 0.2);
-      // Test a boundary inside the loaded window: the transcript opens inside
-      // the preceding Turn above the scroll range, and reaching that top edge
-      // pages in older history (Harness auto-paging), which shifts every later
-      // offset. The reading-line rule is the same for any rendered boundary.
       const boundaries = owners.flatMap((row, at) => at > 0 && row.dataset.chatTurnOwner !== owners[at - 1].dataset.chatTurnOwner ? [at] : []);
       const at = boundaries[Math.floor(boundaries.length / 2)]!;
       let startAt = at - 1;
@@ -215,7 +194,6 @@ test('native distant reading rail, detached/latest follow and measured width in 
     await page.screenshot({ path: '/tmp/rustx-history-main-continuation.png' });
     await page.getByRole('button', { name: 'Return to latest', exact: true }).click();
     await expect.poll(()=>viewport.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop)).toBeLessThan(3);
-    // Ordinary detached state has no historical jump/cache-limit prerequisite.
     await viewport.evaluate(el=>{el.scrollTop=100;el.dispatchEvent(new Event('scroll'));});
     await expect(page.getByRole('button', { name: 'Return to latest', exact: true })).toBeVisible();
     await page.getByLabel('Message', { exact: true }).fill('Stream reading'); await page.getByRole('button', { name: 'Send', exact: true }).click();
@@ -224,14 +202,10 @@ test('native distant reading rail, detached/latest follow and measured width in 
     await expect(page.getByText(/Detached output/).last()).toHaveCount(1);
     expect(await viewport.evaluate(el=>el.scrollTop)).toBe(before);
     await page.getByRole('button', { name: 'Return to latest', exact: true }).click();
-    // Establish following mode at its layout boundary before emitting the next
-    // gated chunk; then independently verify that this new output stays followed.
     await expect(page.getByRole('button', { name: 'Return to latest', exact: true })).toHaveCount(0);
     await expect.poll(()=>viewport.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop)).toBeLessThan(3);
     await fixture.release('reading-latest'); await expect(page.getByText(/Following output/).last()).toHaveCount(1);
     await expect.poll(()=>viewport.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop)).toBeLessThan(3);
-    // Both physical handles use the measured column; persisted intent restores
-    // after the mobile column temporarily clamps it.
     const right=page.getByRole('slider',{name:'Resize conversation from the right'});
     await expect(right).toBeVisible(); const initial=Number(await right.getAttribute('aria-valuenow')), box=(await right.boundingBox())!;
     await page.mouse.move(box.x+box.width/2,box.y+100);await page.mouse.down();await page.mouse.move(box.x+box.width/2+24,box.y+100);await page.mouse.up();
@@ -244,7 +218,6 @@ test('native distant reading rail, detached/latest follow and measured width in 
     await openSettingsPage(page, 'General');
     await choose(page.getByRole('region', { name: 'Settings', exact: true }), 'Language', '中文');
     await page.getByRole('button', { name: '主页', exact: true }).click();
-    // As in Harness, a narrow reading column has no rail.
     await expect(page.getByRole('navigation',{name:'轮次导航'})).toBeHidden();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     await page.setViewportSize({width:1440,height:1000});

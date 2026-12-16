@@ -14,7 +14,6 @@ export interface SurfaceContext {
 }
 
 export type SurfaceEvent =
-  /** Open one listed file through the port that listed it. */
   | { type: 'OPEN'; id: string; port: WorkflowScopePort }
   | LibraryCreated | { type: 'LIBRARY.CHANGED' }
   | { type: 'BACK' }
@@ -47,7 +46,6 @@ export const workflowSurfaceMachine = setup({
     }),
     close: enqueueActions(({ context, enqueue }) => {
       if (context.editor) enqueue(stopChild(context.editor));
-      // The library re-lists when it is shown again.
       enqueue.assign({ editor: undefined, leaving: undefined });
     }),
     proceed: ({ context }) => { if (context.leaving?.kind === 'external') context.leaving.proceed(); },
@@ -65,7 +63,6 @@ export const workflowSurfaceMachine = setup({
   },
   initial: 'library',
   on: {
-    // Leaving the route keeps a clean editor for return; unsaved edits ask first.
     LEAVE: [
       { guard: 'holds', target: '.confirming', actions: assign(({ event }) => ({ leaving: { kind: 'external' as const, proceed: event.proceed, cancelled: event.cancelled } })) },
       { actions: ({ event }) => event.proceed() },

@@ -206,7 +206,6 @@ fn witness_request((event, facts): PreparedEvent<'_>) -> WitnessRequest<'_> {
     (event, facts.and_then(|facts| facts.witness.as_ref()))
 }
 
-/// Read the witnesses for the at most four facts in one native transaction.
 fn stored_events(
     connection: &Connection,
     inputs: &[WitnessRequest<'_>],

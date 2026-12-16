@@ -64,8 +64,6 @@ fn parse_entries(
         .collect())
 }
 
-/// A path written relative to a Workspace or Session document can refer to
-/// a sibling under the admitted Workspace. It cannot become a host path.
 fn resolve_stdio_paths(
     definition: &mut McpAuthoring,
     base: &Path,
@@ -79,9 +77,6 @@ fn resolve_stdio_paths(
             return Err("stdio path is not a Client path");
         }
         if path.is_absolute() {
-            // Absolute names are interpreted only by the Client. Reject
-            // lexical escapes and platform-specific prefixes rather than
-            // silently treating them as usable Client paths.
             if path
                 .components()
                 .any(|part| !matches!(part, Component::RootDir | Component::Normal(_)))
@@ -144,7 +139,6 @@ fn resolve_stdio_paths(
     Ok(())
 }
 
-/// Read only the supplied owners. User-only discovery never inspects a Workspace.
 pub(crate) fn load(user_root: &Path, workspace: Option<&Path>) -> McpCatalog {
     load_with_workspace(Some(user_root), workspace, super::settings::read_document)
 }
@@ -188,8 +182,6 @@ pub(super) fn load_with_workspace(
         let entries = match parsed {
             Ok(entries) => entries,
             Err(error) => {
-                // An unreadable higher collection cannot expose lower credentials
-                // through fallback. Its unknown identities are unavailable as a scope.
                 if !user {
                     for entry in catalog.definitions.values_mut() {
                         *entry = Err(error.clone());
@@ -553,8 +545,6 @@ args = ["--require", "dotenv/config", "/bin/server.js", "--model=gpt-4.1-mini", 
     #[test]
     fn user_discovery_does_not_read_workspace_overrides() {
         let dir = tempfile::tempdir().unwrap();
-        // The workspace argument is canonical authority; model the production
-        // binding point instead of passing an aliased temporary root.
         let root = dir.path().canonicalize().unwrap();
         let user = root.join("user");
         std::fs::create_dir_all(&user).unwrap();

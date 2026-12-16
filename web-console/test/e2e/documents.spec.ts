@@ -33,14 +33,11 @@ test('real authorized advanced documents, isolated hostile HTML and original dow
     Object.assign(window, { Worker: ObservedWorker, documentWorkers: live, documentUrls: urls });
   });
   const panel = page.getByRole('complementary', { name: 'Previews', exact: true });
-  // Harness delivery summaries show four cards per result until expanded.
   const expandDeliveries = async () => { for (const toggle of await page.getByRole('button', { name: /^(Show all \d+ delivered files|展开全部 \d+ 个交付文件)$/ }).all()) await toggle.click(); };
   const open = async (name: string) => {
     await expandDeliveries();
     const office=name.endsWith('.docx')||name.endsWith('.pptx');
     const index=names.indexOf(name);
-    // Admission headers are not physical derivation settlement. Observe the
-    // original operation's complete terminal body before the DOM render budget.
     const derivation=office?page.waitForResponse(response=>response.request().method()==='POST'
       &&response.url().endsWith('/product-host/document-preview')&&response.request().postDataJSON()?.request?.source?.delivery_index===index):undefined;
     await page.getByRole('button', { name: `Preview ${name} in sidebar`, exact: true }).click(); await expect(panel).toBeVisible();
@@ -86,8 +83,6 @@ test('real authorized advanced documents, isolated hostile HTML and original dow
     await expect(page.getByText('Documents delivered.', { exact: true })).toBeVisible();
     await expectSettled(page, wire);
     await expect(page.locator('[data-turn-deliveries] [data-delivery-card]')).toHaveCount(4);
-    // Delivery cards belong to a settled Turn. A separate live response must
-    // not replace them or disturb a document opened from that original Turn.
     await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Keep document previews active');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await fixture.gate('document-stream');
@@ -96,9 +91,6 @@ test('real authorized advanced documents, isolated hostile HTML and original dow
     await open('sample.pdf'); await expect(panel.locator('[data-pdf-page="1"] .textLayer')).toContainText('page 1');
     const viewport = page.locator('[data-conversation-scroll]').first();
     await viewport.hover();
-    // Opening an earlier delivery can already reveal the top of the history.
-    // Establish a scrollable bottom first, then detach with a real user gesture
-    // covering the measured distance rather than assuming a fixed page height.
     await expect.poll(() => viewport.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
     await page.mouse.wheel(0, await viewport.evaluate(el => el.scrollHeight));
     await expect.poll(() => viewport.evaluate(el => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop))).toBeLessThan(1);
@@ -107,7 +99,6 @@ test('real authorized advanced documents, isolated hostile HTML and original dow
     await page.mouse.wheel(0, -distanceToTop);
     await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBe(0);
     await expect(page.getByRole('button', { name: 'Return to latest', exact: true })).toBeVisible();
-    // The original user message remains the reading anchor during live growth.
     const readingCard = page.getByRole('article', { name: 'Your message', exact: true }).getByText('Preview advanced files', { exact: true });
     await expect(readingCard).toBeInViewport({ ratio: 1 });
     const streamingPosition = await readingCard.evaluate(el => el.getBoundingClientRect().top);
@@ -178,8 +169,6 @@ test('real authorized advanced documents, isolated hostile HTML and original dow
     }
     for (const width of [390, 1440]) {
       await page.setViewportSize({ width, height: 1000 });
-      // Establish the reading baseline after the measured responsive columns
-      // finish reflowing; a transient narrow sidebar width is not that baseline.
       const sidebar = width === 390 ? 0 : 280;
       await expect(page.locator('[data-harness-frame]')).toHaveCSS('grid-template-columns', `56px ${sidebar}px ${width - 56 - sidebar}px 0px`);
       await page.getByRole('button', { name: 'Preview sample.pdf in sidebar', exact: true }).scrollIntoViewIfNeeded();
@@ -189,9 +178,6 @@ test('real authorized advanced documents, isolated hostile HTML and original dow
       await expect(panel.locator('[data-pdf-page="1"] .textLayer')).toContainText('page 1');
       if (width === 390) await page.screenshot({ animations: 'disabled', path: info.outputPath('pdf-narrow.png') });
       await close();
-      // Worker/URL cleanup can complete while AppFrame's existing grid-track
-      // transition is still resizing Chat. Assert its final seat, then the
-      // unchanged reading position published by ChatViewport's layout frame.
       await expect(page.locator('[data-harness-frame]')).toHaveCSS('grid-template-columns', `56px ${sidebar}px ${width - 56 - sidebar}px 0px`);
       await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeCloseTo(scroll, 0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

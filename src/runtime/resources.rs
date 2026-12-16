@@ -23,8 +23,6 @@ use crate::runtime::workflow::WorkflowCatalog;
 pub(crate) const PROJECT_CONTEXT_FILENAME: &str = "AGENTS.md";
 const MAX_RESOURCE_DIAGNOSTIC_BYTES: usize = 4096;
 
-// The authoring scope a resource identity was discovered in. (A plain
-// comment: this wire type's schema carries no description.)
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
@@ -61,7 +59,6 @@ pub struct ProjectContextFile {
     pub content: String,
 }
 
-/// All instruction readers and capture verification remove exactly one UTF-8 BOM.
 pub(crate) fn strip_instruction_bom(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
 }
@@ -121,10 +118,6 @@ pub struct RuntimeConfiguration {
     pub authored: crate::local_runtime::configuration::generation::AuthoredConfiguration,
 }
 
-/// The context binding of a configuration candidate: the complete
-/// configuration the candidate generation carries and the project instruction
-/// sources resolved with it. Composition of that configuration is the
-/// application configuration owner's concern.
 pub(crate) struct ContextBinding {
     pub(crate) configuration: RuntimeConfiguration,
     pub(crate) project_context_files: Vec<ProjectContextFile>,
@@ -146,26 +139,13 @@ pub struct RuntimeResourceSnapshot {
     agent_profile: Option<Arc<str>>,
     context_assembly: ContextAssembly,
     capability: Arc<CapabilitySnapshot>,
-    /// The exact immutable named-subagent catalog admitted into this
-    /// generation (Issue #144).
     subagents: Arc<AgentCatalog>,
     resolved_agents: std::collections::BTreeMap<
         SubagentName,
         Arc<crate::runtime::agent_profile::ResolvedAgentProfile>,
     >,
-    /// The immutable discovered Workflow programs of this generation.
     workflows: Arc<WorkflowCatalog>,
     managed_python: ManagedPythonCatalog,
-    /// The capability-source availability state belonging to the *same*
-    /// generation (Issue #144).
-    ///
-    /// Subagent resolution must distinguish "this generation does not
-    /// authorize that capability" from "the optional source that would
-    /// provide it is currently unavailable". `CapabilitySnapshot` stays
-    /// focused on executable capability identity — its revision advances
-    /// only when the executable set changes — so the control-plane
-    /// availability that answers the second question is carried here,
-    /// alongside the catalog that needs it.
     capability_availability: CapabilityAvailability,
 }
 
@@ -185,9 +165,6 @@ impl core::fmt::Debug for RuntimeResourceSnapshot {
 }
 
 impl RuntimeResourceSnapshot {
-    /// Rebuild only the live capability plane over this exact adopted binding.
-    /// Authored inputs, provider bindings and context remain the values this
-    /// generation already owns.
     pub(crate) fn prepare_catalog_update(
         &self,
         capability: PreparedCapabilityCandidate,
@@ -224,11 +201,6 @@ impl RuntimeResourceSnapshot {
         snapshot
     }
 
-    /// Rebinds this generation's context: its configuration is replaced by
-    /// the binding's complete configuration and the root profile, project
-    /// instructions and agent profile are re-derived from it. The inert Skill
-    /// catalog is replaced; executable Tools, environments and providers remain
-    /// shared unchanged.
     pub(crate) fn with_context_binding(&self, binding: &ContextBinding) -> Result<Self, String> {
         self.configuration.as_ref().ok_or("missing configuration")?;
         let mut snapshot = self.clone();
@@ -259,8 +231,6 @@ impl RuntimeResourceSnapshot {
         };
         snapshot.configuration = Some(Arc::new(binding.configuration.clone()));
         snapshot.resolve_profiles();
-        // Context adoption does not recover an external source. Keep the
-        // runtime-owned failure until a successful catalog generation replaces it.
         Arc::make_mut(&mut snapshot.inspection)
             .resource_diagnostics
             .extend(
@@ -273,17 +243,12 @@ impl RuntimeResourceSnapshot {
         Ok(snapshot)
     }
 
-    /// The same generation carrying `configuration`, an independently
-    /// composed unit (shared capacity, execution policy, Model Catalog). The
-    /// old snapshot and all of its physical resources remain immutable; the
-    /// caller decides whether the change advances the revision.
     pub(crate) fn with_configuration(&self, configuration: RuntimeConfiguration) -> Self {
         let mut snapshot = self.clone();
         snapshot.configuration = Some(Arc::new(configuration));
         snapshot
     }
 
-    /// This generation with another effective Tool environment.
     #[cfg(test)]
     pub(crate) fn with_effective_environment(
         &self,
@@ -331,9 +296,6 @@ impl RuntimeResourceSnapshot {
         self
     }
 
-    /// Test-only resolved Root profile carrying an explicit Workflow
-    /// authority list — the headless fixture has no `rustx.toml` authoring
-    /// layer, so scheduled-workflow preparation needs the list injected.
     #[cfg(test)]
     pub(crate) fn with_test_root_workflows(
         mut self,
@@ -366,7 +328,6 @@ impl RuntimeResourceSnapshot {
         self
     }
 
-    /// Preserve configuration identity while resolving newly admitted demand.
     pub(crate) fn with_admitted_capability(
         mut self,
         capability: Arc<CapabilitySnapshot>,
@@ -584,8 +545,6 @@ impl RuntimeResourceSnapshot {
         self
     }
 
-    /// Completes a fully prepared generation after its compatible capability
-    /// candidate has committed.
     #[must_use]
     pub(crate) fn from_prepared(
         revision: RuntimeResourceRevision,
@@ -659,8 +618,6 @@ impl RuntimeResourceSnapshot {
         self.agent_profile.as_deref()
     }
 
-    /// One static System input for execution, compaction budgeting and
-    /// configuration comparison, derived from this admitted generation.
     pub(crate) fn native_system_input(&self) -> crate::context::NativeContextInput {
         crate::context::NativeContextInput {
             core_runtime_identity: Some(format!(
@@ -743,8 +700,6 @@ pub struct PreparedRuntimeResources {
     capability: PreparedCapabilityCandidate,
 }
 
-/// The non-capability half of a prepared resource candidate after the
-/// capability candidate has been moved into its commit boundary.
 #[derive(Clone)]
 pub(crate) struct PreparedRuntimeResourceData {
     pub(crate) configuration: Option<Arc<RuntimeConfiguration>>,
@@ -763,8 +718,6 @@ pub(crate) struct PreparedRuntimeResourceData {
 }
 
 impl PreparedRuntimeResourceData {
-    /// Replaces the candidate's context with `binding`'s complete
-    /// configuration and project instruction sources.
     pub(crate) fn set_context_binding(&mut self, binding: &ContextBinding) {
         if let Some(configuration) = &mut self.configuration {
             *configuration = Arc::new(binding.configuration.clone());
@@ -852,8 +805,6 @@ impl PreparedRuntimeResources {
             capability,
         } = self;
         let capability_availability = capability.availability().clone();
-        // Finalize all generation facts before capability commit. Publication
-        // moves these values unchanged; no resolver runs after the commit.
         let enabled = workflows.enabled_ids();
         let authority = crate::runtime::agent_profile::AgentProfileAuthority {
             tools: capability.available_tools(),
@@ -1040,8 +991,6 @@ pub(crate) fn validate_project_resource_path(
             Err(e) => Err(e),
         }
     }
-    // A capture depends on the path it authorizes even when authorization
-    // fails, so that repairing the path recaptures it.
     rustx_bounded_file::record_read(path);
     // The owner supplies the canonical workspace captured at launch. Do not
     // recanonicalize that authority: replacing the workspace itself with a

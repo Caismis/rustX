@@ -361,8 +361,6 @@ impl ModelRequest {
     }
 }
 
-/// Normalized token accounting for one generation.
-///
 impl ModelRequest {
     /// SHA-256 of provider-visible semantic content, excluding execution identities.
     /// # Panics
@@ -386,8 +384,6 @@ impl ModelRequest {
     }
 }
 
-// The tuple is already in durable fingerprint order. Serialize directly into
-// the digest, including opaque values whose key order is part of the bytes.
 pub fn fingerprint_metadata(fields: &impl Serialize) -> String {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
@@ -398,7 +394,7 @@ pub fn fingerprint_metadata(fields: &impl Serialize) -> String {
 mod tests {
     use super::{ModelProtocol, ModelUsage, UsageDetails};
     #[test]
-    #[allow(clippy::too_many_lines)] // One fixture covering every content representation.
+    #[allow(clippy::too_many_lines)]
     fn borrowed_fingerprint_bytes_match_the_original_value_representation() {
         use crate::message::content::{FileReference, ImageReference, TextBlock, UploadedFileRef};
         use crate::message::types::{AssistantContentBlock, ReasoningBlock, UserContentBlock};
@@ -521,7 +517,6 @@ mod tests {
         );
     }
 
-    /// Protocol discriminators are stable strings, never Rust debug output.
     #[test]
     fn protocol_discriminators_are_stable() {
         let cases = [
@@ -541,7 +536,6 @@ mod tests {
         }
     }
 
-    /// Usage round-trips including optional details.
     #[test]
     fn usage_round_trip() {
         let usage = ModelUsage {
@@ -646,9 +640,6 @@ mod continuation_work_tests {
         assert!(!CanonicalMessageRef::of(&scope, &output).matches(&MessageBlock::Assistant(wrong)));
     }
 
-    /// Repeated continuation validation must not rescan or rehash the covered
-    /// prefix: the candidate index and the incremental semantic digest live in
-    /// the selected input's shared preparation cell.
     #[test]
     fn continuation_validation_is_incremental_across_calls_and_appends() {
         let mut request = crate::model::snapshot::tests::simple_request(
@@ -692,23 +683,17 @@ mod continuation_work_tests {
         request
             .messages
             .push(ModelInputMessage::Canonical(output.clone()));
-        // First validation warms the incremental state: the covered prefix is
-        // the 129 owners accepted before the produced output.
         assert_eq!(request.continuation_boundary().unwrap(), Some(129));
-        // The marginal cost of one more call hashes only the matched candidate;
-        // it never re-scans or rehashes the covered prefix.
         take_hash_work();
         assert_eq!(request.continuation_boundary().unwrap(), Some(129));
         let one_call = take_hash_work();
         assert!(one_call.0 > 0 && one_call.1 > 0);
-        // Request prepare and snapshot freeze re-enter this path repeatedly.
         take_hash_work();
         for _ in 0..4 {
             assert_eq!(request.continuation_boundary().unwrap(), Some(129));
             assert!(!request.reconcile_continuation().unwrap());
         }
         assert_eq!(take_hash_work(), (8 * one_call.0, 8 * one_call.1));
-        // Appending a suffix does not raise the marginal validation cost.
         let MessageBlock::Assistant(mut suffix) = output.clone() else {
             unreachable!()
         };
@@ -721,8 +706,6 @@ mod continuation_work_tests {
         take_hash_work();
         assert_eq!(request.continuation_boundary().unwrap(), Some(129));
         assert_eq!(take_hash_work(), one_call);
-        // A covered-prefix edit revokes the incremental caches: the request
-        // fixture fingerprint no longer matches the covered input.
         let mut changed = request.clone();
         changed.messages[0] = crate::model::snapshot::tests::simple_request(
             ModelProtocol::AnthropicMessages,
@@ -734,9 +717,6 @@ mod continuation_work_tests {
         assert!(changed.continuation_boundary().is_err());
     }
 
-    /// One occurrence citing the same accepted-output source twice is evidence
-    /// duplication, not an ambiguous mapping; two distinct occurrences citing
-    /// it once each remains ambiguous.
     #[test]
     fn duplicated_provenance_on_one_occurrence_is_not_ambiguous() {
         use crate::model::projected::{
@@ -791,11 +771,8 @@ mod continuation_work_tests {
                 transformations: vec![SemanticTransformation::Summary],
             })
         };
-        // A single occurrence carrying the same provenance twice maps exactly
-        // once and produces the accepted-output boundary.
         request.messages.push(derived(2));
         assert_eq!(request.continuation_boundary().unwrap(), Some(1));
-        // A second distinct occurrence citing the same source is ambiguous.
         request.messages.push(derived(1));
         assert!(
             request

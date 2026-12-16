@@ -30,9 +30,6 @@ fn row(cursor: u64, bytes: usize) -> PreparedTranscriptRow {
     PreparedTranscriptRow::new(conversation(), (entry(cursor, bytes)).into())
 }
 
-// Corrected page algorithm, independent of the row-owner replay and its index
-// mapping. A rejected whole-row copy falls back to an out-of-line message body
-// with the fallback decoration reserve. Keep the exact failed-row truncation.
 fn original(
     capture: &mut Capture,
     entries: &[RuntimeClientTranscriptEntry],
@@ -458,8 +455,6 @@ fn transcript_page_capture_reuses_same_owners_without_row_reindex_or_rebuild() {
     assert_eq!(take_page_work(), [1, 0, 1, 1]);
     let old = head.clone();
 
-    // A fresh native read may wrap the same proven rows in a new head. Keep
-    // the assembled page only for the same total and ordered owner identities.
     head.replace(PreparedTranscriptHead::new(rows.clone()));
     assert!(Arc::ptr_eq(&head.0, &old.0));
     for revision in [8, 99, 1000] {
@@ -482,7 +477,6 @@ fn transcript_page_capture_reuses_same_owners_without_row_reindex_or_rebuild() {
         serde_json::to_vec(&first.content).unwrap()
     );
 
-    // DTO equality is preserved for callers, but never grants cache identity.
     let equal = head.clone();
     rows[0] = PreparedTranscriptRow::new(conversation(), (rows[0].value()).into());
     let replacement = PreparedTranscriptHead::new(rows.clone());
@@ -546,8 +540,6 @@ fn transcript_page_capture_preserves_empty_and_truncated_cardinality() {
     assert!(Arc::ptr_eq(&empty.0, &previous.0));
     compare(&empty, &[], 0, 2);
 
-    // The generic prepared path shares the same replay rule. Empty admission
-    // preserves an earlier domain's requirement instead of adding or clearing it.
     let empty_owner = OnceLock::new();
     for (remaining, required) in [(0, 37), (17, 41), (CHECKPOINT_TARGET_BYTES / 8, 53)] {
         let mut capture = Capture::new(9);

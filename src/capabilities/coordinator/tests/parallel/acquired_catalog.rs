@@ -1,4 +1,3 @@
-//! The startup listing phase never owns another physical acquisition.
 use super::*;
 use crate::capabilities::CapabilityPreparationError;
 use crate::tools::mcp::McpRuntimeGeneration;
@@ -296,7 +295,7 @@ async fn cancelled_acquired_discovery_holds_the_slot_until_the_stdio_owner_settl
         .await
         .unwrap();
     coordinator.drain_conversation_owned().await.unwrap();
-    pause.release(); // A dropped discovery waiter cannot revive after settlement.
+    pause.release();
     assert_eq!(coordinator.pending_mcp_retirements(), 0);
     assert_eq!(
         coordinator

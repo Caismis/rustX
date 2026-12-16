@@ -126,7 +126,6 @@ it.each(['Workflows', 'Open Session A'] as const)('an old unknown_session comple
   const ui = await mount(); await act(async () => server.connect());
   const pending = await server.waitFor('session/read', 1);
   await click(ui, name);
-  // The old restore no longer owns publication when Native rejects its read.
   await act(async () => server.reply(pending));
   if (name === 'Open Session A') {
     server.held.delete('session/read');

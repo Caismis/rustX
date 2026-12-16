@@ -1,4 +1,3 @@
-//! Defer cannot return a cancelled installer's result to Ready.
 use super::*;
 
 struct SelectedWork {
@@ -26,7 +25,6 @@ async fn selected_work() -> SelectedWork {
     )
     .await;
     runtime.activate();
-    // Keep idle installation out of the selection handoff owned by this test.
     hold_idle_installation(&mut runtime.inner.lock_state());
     let admission = start_background(&runtime).await;
     let work = runtime.inner.async_work(&admission).unwrap();
@@ -103,8 +101,6 @@ async fn assert_cancelled_and_retired(selected: &SelectedWork) {
             .unwrap()
             .is_none()
     );
-    // Return the test installer's foreground ownership only after its status
-    // settles, just as a real installer returns the checked-out conversation.
     release_idle_installation(&mut selected.runtime.inner.lock_state());
     selected.runtime.inner.settlement.notify_waiters();
     within_liveness_guard(

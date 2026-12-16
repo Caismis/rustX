@@ -28,8 +28,6 @@ INTEGRATION_MODEL = "integration-model"
 PROMPT = "hello from the tui"
 REPLY = "Hello world"
 
-# -- repeated compaction over stdio ----------------------------------------
-
 TURN_ONE = "tui compaction: turn one"
 TURN_TWO = "tui compaction: turn two"
 TURN_THREE = "tui compaction: turn three"
@@ -57,8 +55,6 @@ def tui_integration() -> Scenario:
             Expect(
                 protocol=OPENAI_CHAT_COMPLETIONS,
                 model=INTEGRATION_MODEL,
-                # The catalog's own request parameters were assembled by the
-                # runtime, not by the client.
                 json_subset={"stream": True, "temperature": 0.25},
                 body_contains=(PROMPT,),
                 headers_present=("content-type",),
@@ -238,12 +234,7 @@ def tui_compaction() -> Scenario:
     )
 
 
-#: Two Sessions, each holding one gated response.
-#:
-#: The TUI multi-Session suite starts a turn on Session A, holds it at its
-#: gate, changes focus to Session B, and drives B to completion. A's request
 #: is provably still open across that whole focus change, which is exactly the
-#: fact "switching focus never stops another Session" needs.
 SESSION_A_PROMPT = "tui multi-session: session A long task"
 SESSION_B_PROMPT = "tui multi-session: session B quick task"
 
@@ -285,9 +276,6 @@ def app_server_lifecycle() -> Scenario:
 
 
 def tui_subagent_inspection() -> Scenario:
-    # Parent continuation and child admission may arrive in either order.
-    # Identical read-only question proposals park both native owners. The test
-    # answers the exact child-routed InteractionRef first, then the parent.
     question = json.dumps({"questions": [{"id": "inspection", "question": "Inspection checkpoint?", "header": "Inspect", "options": [{"label": "Continue", "description": "Continue inspection"}, {"label": "Stop", "description": "Stop inspection"}]}]})
     return Scenario("tui_subagent_inspection",
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("subagent",)),
@@ -312,7 +300,6 @@ PRESENT_ARGUMENTS = json.dumps(
         "files": [
             {"path": "报告 final file.md", "description": "Final report"},
             {"path": "./data set.csv"},
-            # A normalized duplicate is validated and then discarded.
             {"path": "报告 final file.md", "description": "Duplicate discarded"},
         ]
     },

@@ -1,4 +1,3 @@
-//! Real `AgentExecution` grants and native Schedule command receipts.
 use super::*;
 use crate::scheduler::{ScheduleBinding, ScheduleContext, SchedulerStore};
 

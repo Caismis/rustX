@@ -1,5 +1,3 @@
-//! The publication gate and the native publication commit: prepared observations
-//! are linearized into the projection in commit order.
 #[cfg(test)]
 use super::ProjectionStage;
 use super::sources::native_actor_transition;
@@ -88,7 +86,6 @@ impl PublicationGate {
             .expect("native publication progress")
             .generation
     }
-    /// Marks a transition in flight; the caller holds the publication order.
     pub(super) fn publishing(&self) -> Publishing<'_> {
         self.progress
             .0
@@ -103,9 +100,6 @@ impl PublicationGate {
         progress.publishing = false;
         self.progress.1.notify_all();
     }
-    /// Waits until no transition is in flight, or the deadline passes
-    /// (false). A transition that folded before this call is installed when
-    /// it returns true.
     pub(super) fn wait_installed(&self, deadline: std::time::Instant) -> bool {
         let mut progress = self.progress.0.lock().expect("native publication progress");
         #[cfg(test)]
@@ -150,8 +144,6 @@ impl Drop for Publishing<'_> {
         self.0.completed();
     }
 }
-/// One complete native display transition. Encoding cannot hold the raw state
-/// lock, and a visible cursor is installed only after its frozen bytes exist.
 pub(super) fn commit_display<T>(
     state: &Mutex<ClientState>,
     publication: &PublicationGate,
@@ -161,9 +153,6 @@ pub(super) fn commit_display<T>(
         .order
         .lock()
         .expect("native display publication gate");
-    // A source failure may resolve a pending reader without creating a cursor.
-    // Completing wakes readers after every CPU fold, including that failure
-    // path, and only once the fold's publication is installed.
     let _publishing = publication.publishing();
     #[cfg(test)]
     publication.publication_stage("fold");
@@ -417,8 +406,6 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
             }
         }
         let observation = observation.clone();
-        // Immutable source headers are prepared without a Projection lock,
-        // storage reads, or waiting for the asynchronous display worker.
         prepare_display_sources(&observation);
         let audit_batches = observation
             .facts()

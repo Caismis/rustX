@@ -18,7 +18,6 @@ test('new sessions receive independently configured title and compaction models'
     await connectRemote(page, fixture.endpoint, fixture.token);
     await openSettingsPage(page, 'Models');
     const settingsPage = page.getByRole('region', {name:'Settings', exact:true});
-    // A previously focused provider detail is retained; step back to the list.
     const backToList = settingsPage.getByRole('button', {name:'Model Settings', exact:true});
     await leaveRetainedDetail(backToList, settingsPage.getByRole('form', {name:'Default model', exact:true}));
     const defaults = settingsPage.getByRole('form', {name:'Default model', exact:true});
@@ -147,8 +146,6 @@ for (const width of [1440, 390]) test(`provider-only setup stays editable and ad
     await provider.getByRole('button', { name: 'Show', exact: true }).click();
     await expect(key).toHaveAttribute('type', 'text');
     await expect(settings.getByRole('button', { name: '+ Add Model', exact: true })).toBeDisabled();
-    // The typed key is a staged draft until the page footer's Save commits
-    // it; once committed the native 'retain' value clears the field.
     await settings.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(key).toHaveValue('');
     await expect(settings.getByRole('button', { name: '+ Add Model', exact: true })).toBeEnabled();
@@ -221,11 +218,9 @@ for (const width of [1440, 390]) test(`provider-only setup stays editable and ad
     if (width === 1440) {
       await openSettingsPage(page, 'General');
       await choose(settings, 'Language', '中文');
-      // Language applies immediately — the Chinese surface mounts directly.
       const chinese = page.getByRole('region', { name: '设置', exact: true });
       await chinese.getByRole('tab', { name: '模型', exact: true }).click();
       await captureEvidence(chinese, 'models-zh-desktop');
-      // Add Model lives on the provider's in-page detail, not the list.
       await chinese.getByRole('button', { name: 'custom →', exact: true }).click();
       await chinese.getByRole('button', { name: '+ 添加模型', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: '添加模型', exact: true });

@@ -1,11 +1,3 @@
-/** Native-boundary benchmark. Each case runs in a fresh process for OS peak RSS.
- * node scripts/benchmark-cad-native.mjs --output /tmp/samples.json --runs 3 \
- *   --runtime /tmp/build-O2/build/Release --runtime /tmp/build-Oz/build/Release \
- *   --fixture test/fixtures/geometry/lod-assembly.step --fixture /tmp/large.step
- * Cold = compile + fresh initialization + import. Cached module = fresh
- * instance initialization + import, excluding compilation; never a reused heap.
- * Phase clocks are opt-in inclusive native aggregates.
- */
 import { readFileSync, writeFileSync, openSync, fstatSync, readSync, closeSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
@@ -26,8 +18,6 @@ function buildEvidence(runtime) {
 function canonical(result) {
   return JSON.stringify(result, (_key, value) => ArrayBuffer.isView(value) ? Array.from(value) : value);
 }
-// Executed only after clocks and the pre-digest RSS peak snapshot. Normalize
-// old boxed numbers to Float64 without JSON's loss of negative-zero bits.
 function numericBitsDigest(result) {
   const digest = createHash('sha256');
   for (let meshIndex = 0; meshIndex < result.meshes.length; ++meshIndex) {
@@ -49,7 +39,6 @@ function metadataDigest(result) {
 if (args.includes('--child')) {
   const [runtime] = values('--runtime'), [fixture] = values('--fixture');
   const tiers = Number(values('--tiers')[0]), profilingEnabled = args.includes('--profile');
-  // Exact owned buffer, no full-size intermediate Buffer or pool backing.
   const descriptor = openSync(fixture, 'r');
   let bytes;
   try {
@@ -82,7 +71,6 @@ if (args.includes('--child')) {
   final = occt[method](bytes, { linearUnit: 'millimeter', linearDeflectionType: 'bounding_box_ratio', linearDeflection: .001, angularDeflection: .5,
     lodTiers: tiers, onInputCopied() { bytes.buffer.transfer(0); },
     ...(profilingEnabled ? { onNativeProfile(value) { spans = value; } } : {}), ...(tiers ? { onLod(level, result) {
-      // Only fixed metadata survives each callback, never the mesh buffers.
       if (level === 0) coarseMs = performance.now() - start;
       const item = { level, triangles: result.meshes.reduce((sum, mesh) => sum + mesh.index.array.length / 3, 0), meshes: result.meshes.length, hierarchyDigest: hash(JSON.stringify({ root: result.root, names: result.meshes.map(mesh => mesh.name) })) };
       first ??= []; first.push(item);
@@ -92,8 +80,6 @@ if (args.includes('--child')) {
   if (bytes.byteLength !== 0) throw new Error('Owned source was not released after native copy');
   const meshStreams = final.meshes.flatMap(mesh => [mesh.attributes.position.array, mesh.attributes.normal?.array, mesh.index.array].filter(Boolean));
   const result = { runtime, fixture, tiers, sourceBytes, sourceSha256, compileMs, initializeMs, freshInstanceInitializeMs, freshInstanceReadMs,
-    // These are scoped totals from the same fresh-instance observation, not
-    // separate measurements or a warmed native document/heap.
     coldCodeToFinalMs: initializeMs + freshInstanceReadMs,
     cachedModuleToFinalMs: freshInstanceInitializeMs + freshInstanceReadMs,
     coarseMs, spans, profilingEnabled, importCpuUserMs: importCpu.user / 1000, importCpuSystemMs: importCpu.system / 1000, ownedSourceReleased: bytes.byteLength === 0,
@@ -121,12 +107,10 @@ if (args.includes('--child')) {
   if (new Set(fingerprints).size > 1) throw new Error('Build variants used different modified source snapshots');
   const environment = { timestampUTC: new Date().toISOString(), platform: process.platform, arch: process.arch, node: process.version, v8: process.versions.v8,
     cpuModel: cpus()[0]?.model, logicalCpus: cpus().length, totalMemoryBytes: totalmem() };
-  // Paired order rotates each repetition, rather than measuring one build only
-  // after another build's caches have warmed. Do not run compilers concurrently.
   for (let run = 0; run < runs; run++) for (const fixture of fixtures) for (const tiers of policies) {
     const paired = run % 2 ? [...runtimes].reverse() : runtimes;
     for (const runtime of paired) {
-      if (tiers === 1 && boxedRuntimes.has(runtime)) continue; // old API supports only final/all
+      if (tiers === 1 && boxedRuntimes.has(runtime)) continue;
       const child = spawnSync(process.execPath, ['--expose-gc', import.meta.filename, '--child', '--runtime', runtime, '--fixture', fixture, '--tiers', String(tiers), ...(args.includes('--profile') ? ['--profile'] : [])], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
       if (child.status !== 0 || !child.stdout.trim()) throw new Error(child.stderr || child.stdout || `Child exit ${child.status} without benchmark result`);
       samples.push({ run, ...JSON.parse(child.stdout) });
@@ -134,8 +118,6 @@ if (args.includes('--child')) {
       writeFileSync(values('--output')[0], JSON.stringify({ scope: 'Native CPU/OS measurements, not browser display or integrated-GPU certification', environment, runtimeAssets, samples }, null, 2) + '\n');
     }
   }
-  // Complete final hierarchy, color, face ranges and every double/index must
-  // agree both across tier policies and across build variants.
   for (const fixture of fixtures) {
     const results = samples.filter(sample => sample.fixture === fixture);
     for (const field of ['finalDigest', 'finalNumericBitsDigest', 'finalMetadataDigest']) {

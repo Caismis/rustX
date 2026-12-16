@@ -1,6 +1,3 @@
-//! Subagent child composition regressions: frozen resource replay, selected
-//! capability materialization, preparation cancellation and parent loss.
-
 use crate::capabilities::selection::{
     CodeMode, SourceExposure, SourcePolicyDocument, SourceToolSelection,
 };
@@ -51,10 +48,6 @@ fn dependencies() -> LocalRuntimeDependencies {
     }
 }
 
-/// A frozen Builtin capability carrying the **real** admitted native
-/// definition under the given policy: the child plane materializes the
-/// exact frozen definition, so a synthetic stand-in would (correctly)
-/// fail to materialize.
 fn builtin_with_policy(name: &str, policy: ToolInvocationPolicy) -> ResolvedSubagentTool {
     let definition = crate::tools::native::subagent_child_definition(name, policy)
         .expect("the child plane implements this native capability");
@@ -140,9 +133,6 @@ fn spec_with_extensions(
     skills: Vec<crate::runtime::subagent::ResolvedSubagentSkill>,
     extensions: crate::extensions::NativeAgentExtensions,
 ) -> SubagentChildSpec {
-    // Initialize the supported local-root format (the private reservation
-    // namespace) before this fixture fabricates the child allocation tree,
-    // so the allocation path is exercised on an accepted root.
     crate::runtime::local_storage::ProductRoot::create(root).unwrap();
     std::fs::create_dir_all(root.join("sessions/ses_01900000-0000-7000-8000-000000000001/conversations/conv_c89c766b-0004-76cb-8baf-0d5b1a677c1e/incarnation-test")).unwrap();
     let mut child = SubagentChildSpec {
@@ -180,8 +170,6 @@ fn spec_with_extensions(
                 crate::runtime::subagent::resolver::ResolvedSubagentMaterialization::default(),
             extensions,
         },
-        // Binding/gating proofs may carry tools; Full Access avoids Plan Ask
-        // stalls when a caller registers a mutating FakeTool.
         approval_mode: crate::runtime::ApprovalMode::FullAccess,
         model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
@@ -194,8 +182,6 @@ fn spec_with_extensions(
     child
 }
 
-/// Resolve the fixture through the same child-scope projection that a parent
-/// freezes before handing off its finite definitions and source identities.
 fn freeze_selection(child: &mut SubagentChildSpec, mode: CodeMode) {
     use crate::capabilities::{AvailableToolCatalog, CapabilitySourceState};
     use crate::runtime::agent_profile::{AgentProfileAuthority, AgentScope, resolve_agent_profile};
@@ -301,9 +287,6 @@ async fn only_child_routes_bash_jobs_and_todo_without_parent_controls_or_recursi
     );
 }
 
-/// The production child binding installs its existing turn permit gate
-/// before activate's synchronous admission attempt. Historical guidance
-/// is durable pending input, but no Delegate has released a turn permit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn child_binding_gates_historical_guidance_before_activation() {
     use crate::message::{content::TextBlock, types::UserContentBlock};
@@ -353,8 +336,6 @@ async fn child_binding_gates_historical_guidance_before_activation() {
             ),
         )
         .unwrap();
-    // activate already attempted admission synchronously. Exercise another
-    // wake synchronously too: neither boundary may pass without Delegate.
     child.runtime().admit_now_for_test();
     assert!(child.runtime().is_activated());
     assert!(!child.runtime().has_current_attempt());
@@ -382,18 +363,8 @@ async fn child_binding_gates_historical_guidance_before_activation() {
     assert_eq!(store.load_pending().unwrap().len(), 1);
 }
 
-/// Issue #259 regressions 7 and 8: a Todo-enabled child composes **its
-/// own** conversation's list, and two concurrently composed Todo-enabled
-/// children compose two.
-///
-/// The isolation is structural rather than enforced: a list belongs to a
-/// `ConversationToolRuntime`, a child owns its own runtime over its own
-/// Ledger, and there is no cross-conversation reader anywhere. This proves
-/// the structure holds by mutating each list through its real batch
-/// authority and reading every other list back — no sleep, no ordering
-/// assumption, and no shared handle to alias through in the first place.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[allow(clippy::too_many_lines)] // one coherent three-owner isolation proof
+#[allow(clippy::too_many_lines)]
 async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
     use crate::tools::todo::{TodoStatus, TodoTask};
 
@@ -401,8 +372,6 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
     let parent_dir = tempfile::tempdir().expect("parent lab");
     std::fs::create_dir_all(parent_dir.path().join("workspace")).expect("parent workspace");
 
-    // The parent conversation's own list, composed exactly as a root
-    // launch composes it.
     let parent = crate::tools::runtime::ConversationToolRuntime::from_config(
         ConversationId::new("conv_8248c2d2-79e3-70b0-8093-f6299e1fc8be"),
         crate::tools::runtime::ConversationRuntimeConfig::new(
@@ -413,8 +382,6 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
     )
     .expect("the parent tool runtime composes Todo");
 
-    // Two children, composed from two frozen specifications that both
-    // compose the Todo extension, over two distinct child conversations.
     let mut children = Vec::new();
     for index in 0..2u8 {
         let mut child_spec = spec_with_extensions(
@@ -424,10 +391,6 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
             Vec::new(),
             crate::extensions::NativeAgentExtensions::with_todo(),
         );
-        // Distinct child conversation identities. The runtime-private
-        // root, and with it the child's durable conversation store, is
-        // *derived* from that identity, so two children can no more share
-        // a Ledger than they can share an id.
         let id = ConversationId::generate();
         child_spec.subagent_id = SubagentId::new(format!("child-{index}"));
         child_spec.child_conversation_id = id.clone();
@@ -451,9 +414,6 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
         );
     }
 
-    // Every runtime here composes a list, and a freshly composed child's
-    // list is empty: it was rebuilt from the child's own canonical
-    // history, which is empty at birth. Nothing was inherited.
     let lists = |core: &LocalConversationCore| {
         core.tool_runtime()
             .todo_snapshot()
@@ -470,9 +430,6 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
         );
     }
 
-    // Write one distinct task into each of the three lists, through the
-    // real batch authority, and settle each batch the way the Agent Loop
-    // does when its ToolResult batch becomes canonical.
     let write = |todos: &crate::tools::todo::ConversationTodoList, subject: &str| {
         let batch = todos.open_batch().expect("a fresh list opens one batch");
         let snapshot = batch.test_writer().replace_direct(vec![TodoTask {
@@ -492,8 +449,6 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
         );
     }
 
-    // Each list holds exactly its own task. A single shared list would
-    // show three; an aliased pair would show each other's.
     let subjects = |snapshot: &crate::tools::todo::TodoSnapshot| {
         snapshot
             .todos
@@ -520,7 +475,6 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
     }
 }
 
-/// One canonical `todo` result message, as the Agent Loop commits it.
 fn todo_result_message(
     id: &str,
     snapshot: &crate::tools::todo::TodoSnapshot,
@@ -552,8 +506,6 @@ fn todo_result_message(
     })
 }
 
-/// A lab whose workspace ancestry is *full* of project instructions and
-/// Skills a discovering child would pick up.
 fn lab() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("lab");
     let workspace = dir.path().join("workspace");
@@ -572,9 +524,6 @@ fn lab() -> tempfile::TempDir {
     dir
 }
 
-/// The effective-extension projection one composed child publishes over
-/// its own Runtime Client host — the exact surface a live child
-/// inspection connects to.
 fn child_projection(
     child: &super::super::LocalConversationRuntime,
 ) -> Option<crate::runtime_client::settings::EffectivePlugins> {
@@ -587,27 +536,6 @@ fn child_projection(
         .effective_plugins
 }
 
-/// Issue #256 regressions 6, 7 and 8: a child's Runtime Client
-/// projection is its own frozen `ResolvedSubagentSpec::extensions`, and
-/// nothing else.
-///
-/// The lab deliberately carries a *root-shaped* `rustx.toml` beside the
-/// child, declaring a conflicting Agent Status composition. That
-/// document stands in for every rereadable authority at once — root
-/// launch configuration, the child workspace's own configuration, and a
-/// newer role/resource generation published after the child was frozen:
-/// the child never opens any of them, so a projection that agreed with
-/// this file could only have got there by rereading configuration.
-///
-/// Three frozen specifications are composed and projected:
-///
-/// - one frozen with an explicit Asia/Shanghai Time and Background off
-///   (the "R1" decision) — projected exactly, even though the document
-///   beside it says `America/New_York` with Background on ("R2");
-/// - one frozen with no extension at all — projected as
-///   `agent_status = None`, never widened by the enabled document;
-/// - the R1 specification after crossing its real serialization
-///   contract, which is how it actually reaches a child process.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)]
 async fn ext256_a_child_projects_only_its_frozen_extension_composition() {
@@ -617,8 +545,6 @@ async fn ext256_a_child_projects_only_its_frozen_extension_composition() {
     };
 
     let dir = lab();
-    // The conflicting ambient authority: a root document that both
-    // enables the extension and configures it differently.
     std::fs::write(
         dir.path().join("workspace/rustx.toml"),
         r#"agent_id = "agent-host"
@@ -647,11 +573,9 @@ timezone = "America/New_York"
             },
             background: EffectiveBackgroundStatus { enabled: false },
         }),
-        // The role explicitly enabled Todo before the child boundary.
         todo: Some(crate::runtime_client::settings::EffectiveTodoExtension {}),
     };
 
-    // A child frozen on R1, composed and projected while R2 sits on disk.
     let child = LocalConversationCore::compose_subagent_child(
         &spec_with_extensions(
             dir.path(),
@@ -677,7 +601,6 @@ timezone = "America/New_York"
         Some(expected_r1.clone()),
         "the child projects the composition its invoking generation froze"
     );
-    // One source of truth on the child side too.
     assert_eq!(
         snapshot.effective_plugins,
         Some(EffectivePlugins::project(
@@ -693,16 +616,12 @@ timezone = "America/New_York"
     let status = projected.agent_status.expect("Agent Status is composed");
     assert_eq!(status.time.timezone, Some(chrono_tz::Asia::Shanghai));
     assert!(!status.background.enabled);
-    // A child's composition is a frozen execution profile, not a launch
-    // capture, and the lifetime vocabulary says exactly that.
     assert_eq!(
         snapshot.settings_evidence,
         crate::runtime_client::settings::SettingsEvidence::FrozenChild
     );
 
     drop(child);
-    // A child frozen with no extension is not widened by the enabled
-    // document beside it.
     let bare = LocalConversationCore::compose_subagent_child(
         &spec_with_extensions(
             dir.path(),
@@ -729,7 +648,6 @@ timezone = "America/New_York"
     );
 
     drop(bare);
-    // And the R1 decision survives its real cross-process encoding.
     let decoded = serde_json::from_slice::<crate::extensions::NativeAgentExtensions>(
         &serde_json::to_vec(&r1).expect("encode"),
     )
@@ -838,9 +756,6 @@ timezone = "America/New_York"
     );
 }
 
-/// Issue #144: a child observes only what its invoking generation froze.
-/// The workspace deliberately contains an `AGENTS.md` and a discoverable
-/// Skill; a child that ran discovery would show both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_performs_no_project_instruction_or_skill_discovery() {
     let dir = lab();
@@ -907,17 +822,10 @@ async fn a_child_performs_no_project_instruction_or_skill_discovery() {
     );
 }
 
-/// Issue #192: the runtime-owned final-report handoff rule is generic
-/// subagent execution semantics — a normal one-shot child receives it
-/// appended to its definition's instructions even when the user-authored
-/// document never mentions the handoff. A Workflow-owned child keeps its
-/// structured `workflow_output` terminal protocol instead: the free-form
-/// final-report rule would contradict it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_final_report_rule_is_runtime_owned_and_terminal_mode_aware() {
     let dir = lab();
 
-    // The user-authored document says nothing about the handoff.
     let normal = LocalConversationCore::compose_subagent_child(
         &spec(dir.path(), vec![builtin("read")], Vec::new(), Vec::new()),
         &dependencies(),
@@ -1083,7 +991,6 @@ async fn a_nested_binding_child_never_discovers_ancestor_project_instructions() 
     );
 }
 
-/// Frozen definitions use live source files without discovery or package copying.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn frozen_skill_definitions_keep_live_locations_without_copying_assets() {
     let dir = lab();
@@ -1123,7 +1030,6 @@ async fn frozen_skill_definitions_keep_live_locations_without_copying_assets() {
         }],
     );
     child_spec.resolved.skill_roots = discovery.roots.clone();
-    // Neither resource edits nor later definitions can change the authorization.
     std::fs::write(
         source.join("SKILL.md"),
         "---\nname: selected\ndescription: New summary\n---\ncurrent body\n",
@@ -1170,14 +1076,6 @@ async fn frozen_skill_definitions_keep_live_locations_without_copying_assets() {
     );
 }
 
-/// Issue #144: the child's model authority comes from the frozen
-/// specification, so there is no model catalog read to race with a
-/// later edit.
-///
-/// The proof is structural rather than a timing argument: the catalog
-/// file is deleted before composition, and the child still composes with
-/// exactly the frozen semantics. There is no code path left that could
-/// observe a `rustx.toml` at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_composes_with_no_model_catalog_on_disk() {
     let dir = lab();
@@ -1212,8 +1110,6 @@ async fn a_child_composes_with_no_model_catalog_on_disk() {
     );
 }
 
-// ---- Issue #145: child preparation is cancellable owned work ----
-
 /// Cancellation derived from the invoking spawn attempt settles a long
 /// preparation — and the in-flight step is **not merely dropped**: the
 /// guard fires the one preparation signal and awaits the step's own
@@ -1229,10 +1125,6 @@ async fn attempt_cancellation_settles_a_long_preparation() {
         crate::local_runtime::dispatcher::ChildControlDispatcher::start(child, observation_child);
     let preparation = ChildPreparation::new(cancellation.clone(), dispatcher.handle());
 
-    // A cancellation-aware step that would never finish on its own: it
-    // parks on the preparation's one authority and records its
-    // settlement before returning — exactly the contract of an MCP
-    // connect or a uv build.
     let settled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let step = {
         let signal = preparation.cancellation();
@@ -1320,8 +1212,6 @@ async fn parent_loss_settles_a_long_preparation() {
     );
 }
 
-/// A preparation that completes before either settlement authority fires
-/// returns its ordinary result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_uninterrupted_preparation_returns_its_result() {
     let (parent, child) = tokio::net::UnixStream::pair().expect("control pair");
@@ -1338,10 +1228,6 @@ async fn an_uninterrupted_preparation_returns_its_result() {
     drop(parent);
 }
 
-/// A step that completes **after** the cancellation won is not
-/// publishable: the biased cancellation arm plus the `is_settled`
-/// post-check make `Ready` impossible once pre-commit cancellation has
-/// won.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_step_completing_after_cancellation_is_not_publishable() {
     let cancellation = crate::runtime::cancellation::CancellationSignal::new();
@@ -1352,8 +1238,6 @@ async fn a_step_completing_after_cancellation_is_not_publishable() {
         crate::local_runtime::dispatcher::ChildControlDispatcher::start(child, observation_child);
     let preparation = ChildPreparation::new(cancellation.clone(), dispatcher.handle());
     cancellation.cancel();
-    // The cancellation already fired; the step completes anyway. The
-    // guard's biased cancellation arm wins this poll...
     let outcome = preparation.guard(std::future::ready(Ok(7u32))).await;
     assert!(
         matches!(
@@ -1362,16 +1246,10 @@ async fn a_step_completing_after_cancellation_is_not_publishable() {
         ),
         "a cancelled preparation never publishes: {outcome:?}"
     );
-    // ...and where a step's completion wins a race elsewhere, the
-    // caller-side `is_settled` check refuses to publish its output.
     assert!(preparation.is_settled());
     drop(parent);
 }
 
-// ---- Issue #145: selected-only MCP materialization ----
-
-/// The frozen MCP binding of the shared stdio fixture, re-executing this
-/// test binary as its own MCP server.
 #[cfg(feature = "mcp-fixture")]
 fn fixture_binding(test_name: &str, prefix: &str) -> crate::tools::mcp::McpServerBinding {
     crate::tools::mcp::McpServerBinding {
@@ -1401,8 +1279,6 @@ fn fixture_binding(test_name: &str, prefix: &str) -> crate::tools::mcp::McpServe
     }
 }
 
-/// Connects the fixture once, exactly as a parent generation would, and
-/// returns the canonical definition of one published tool.
 #[cfg(feature = "mcp-fixture")]
 async fn frozen_fixture_tool(
     server_id: &crate::runtime::identity::McpServerId,
@@ -1440,10 +1316,6 @@ async fn frozen_fixture_tool(
     }
 }
 
-/// A named agent that selects one **inactive-but-available** MCP tool
-/// starts, and its child Tool Plane contains exactly the frozen Builtin
-/// plus that one MCP tool — nothing the fixture also publishes, and
-/// nothing from the workspace.
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_child_materializes_exactly_the_selected_mcp_tool() {
@@ -1502,9 +1374,6 @@ async fn a_child_materializes_exactly_the_selected_mcp_tool() {
     );
 }
 
-/// A definition whose canonical cross-process identity is not the one the
-/// parent generation froze fails child preparation — before `Ready`, and
-/// therefore before any durable ownership commit.
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_changed_mcp_definition_fails_before_the_child_is_ready() {
@@ -1523,7 +1392,6 @@ async fn a_changed_mcp_definition_fails_before_the_child_is_ready() {
         "beta_",
     );
     let mut definition = frozen_fixture_tool(&server_id, &binding, &workspace, "beta_echo").await;
-    // The parent froze a description the server no longer publishes.
     definition.description = format!("{} (as the parent froze it)", definition.description);
     let identity = crate::tools::mcp::identity::definition_identity(&definition)
         .expect("an MCP definition has an MCP identity");
@@ -1564,8 +1432,6 @@ async fn a_changed_mcp_definition_fails_before_the_child_is_ready() {
     );
 }
 
-/// A frozen tool the server no longer publishes fails child preparation
-/// rather than silently starting a weaker child.
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_missing_mcp_definition_fails_before_the_child_is_ready() {
@@ -1629,10 +1495,6 @@ async fn a_missing_mcp_definition_fails_before_the_child_is_ready() {
     );
 }
 
-/// A frozen MCP requirement is **required**, not optional: a server the
-/// child cannot connect fails composition before `Ready` rather than
-/// degrading into an availability state and starting weaker than the
-/// child was authorized (Issue #145).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreachable_required_mcp_server_fails_child_composition() {
     let dir = lab();
@@ -1694,8 +1556,6 @@ async fn an_unreachable_required_mcp_server_fails_child_composition() {
     );
 }
 
-/// A frozen MCP selection whose materialization plane carries no binding
-/// for the required server can never be widened by the child: it fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_missing_frozen_mcp_binding_is_never_rediscovered() {
     let dir = lab();

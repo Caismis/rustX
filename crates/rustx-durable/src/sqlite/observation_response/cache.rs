@@ -1,5 +1,3 @@
-//! Bounded, disposable proofs of completed native response reads. The native
-//! cut and current-prefix holes are checked outside this cache on every read.
 use super::{
     ObservationReadCut, ResponsePageItem, ResponsePageSelection, ResponsePageSelectionKind,
 };
@@ -195,8 +193,6 @@ impl Owner {
     ) -> Result<Option<Snapshot>, ConversationStoreError> {
         let connection = validated.connection()?;
         let cut = validated.expected();
-        // No provisional write-transaction evidence enters the cache. A later
-        // write/rollback invalidates through preupdate; read-only rollback is harmless.
         if connection
             .transaction_state(Some("main"))
             .map_err(|error| storage(error.to_string()))?
@@ -212,9 +208,6 @@ impl Owner {
             .map_err(|_| storage("response proof lock poisoned"))?;
         if state.versions != Some(versions) || state.epoch != epoch {
             state.entries.clear();
-            // Row bodies are computation results, never read authorization.
-            // Reuse still requires exact, freshly read descriptor/Tool inputs;
-            // changed response epochs cannot authorize a complete old row.
             state.versions = Some(versions);
             state.epoch = epoch;
             self.journal.store(0, Ordering::Relaxed);
@@ -226,7 +219,6 @@ impl Owner {
             return Ok(None);
         }
         let actual = validated.actual();
-        // A historical read made after later appends cannot certify their absence.
         Ok(Some(Snapshot {
             epoch,
             admit: (
@@ -254,9 +246,6 @@ impl Owner {
             .iter()
             .find(|entry| {
                 same_selection(&entry.selection, selection)
-                    // Cached seats have native Ledger/terminal authority; no
-                    // pending body or count is cached. The caller still validates
-                    // the supplied cut, including its pending mutation epoch.
                     && entry.cut.read.conversation_id == cut.read.conversation_id
                     && entry.cut.read.journal <= cut.read.journal
                     && entry.cut.read.transcript <= cut.read.transcript
@@ -305,8 +294,6 @@ impl Owner {
             .fetch_max(dependencies.ledger, Ordering::Relaxed);
         self.transcript
             .fetch_max(dependencies.transcript, Ordering::Relaxed);
-        // Only admitted, authenticated facts acquire a shared owner. Rejected
-        // items remain owned by the caller and move directly into its page.
         #[cfg(any(test, feature = "test-hooks"))]
         super::OWNERSHIP_WORK.with(|work| {
             let (owners, clones, moves) = work.get();

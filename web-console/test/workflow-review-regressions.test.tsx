@@ -137,14 +137,12 @@ it.each(['root Return', 'Loop variable', 'body Tool', 'break condition'])('title
   const body = [{ node: 'repeat' }];
   document = addNode(addNode(document, body, 'model', 'inner'), body, 'tool', 'use');
   document = setNodePresentation(document, body, 'inner', { title: 'Private producer' });
-  // An End output holds the variable's path itself.
   let address = nodeField([], 'done', ['outputs', 0, 'value_selector']), path = ['result'];
   document = replaceNode(document, [], 'done', { type: 'return', outputs: [{ variable: 'result', value_selector: path }] });
   if (kind === 'Loop variable') {
     document = replaceNode(document, [], 'repeat', { ...document.block.nodes.repeat as Extract<NodeDefinition, { type: 'loop' }>, loop_variables: [{ label: 'text', var_type: 'string', value: { type: 'literal', value: '' } }] });
     address = nodeField([], 'repeat', ['loop_variables', 0, 'value']);
   }
-  // As in Dify, a body reads the nodes around it.
   if (kind === 'body Tool') address = nodeField(body, 'use', ['arguments']);
   if (kind === 'break condition') {
     path = ['inner'];

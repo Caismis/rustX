@@ -113,7 +113,6 @@ export class WorkflowMembership {
             this.publish(port, queue);
             continue;
           }
-          // An intervening refresh and this receipt have incomparable content hashes.
           if (queue.desired.get(id) === intent) queue.desired.delete(id);
         } catch (error) {
           if (queue.desired.get(id) === intent) {

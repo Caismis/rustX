@@ -89,8 +89,6 @@ test('a floating file navigator replaces its own preview without moving the pane
   const floating = panel.locator('[data-dockkit-float]');
   await expect(floating).toHaveCount(1);
   await expect(floating.locator('[data-pdf-page="1"] canvas')).toBeVisible();
-  // The default float is narrow and its tree fills the preview. Widen it so
-  // the navigator stays open, making retained tree focus observable too.
   const initialWidth = (await floating.boundingBox())!.width;
   const corner = (await floating.locator('[data-dockkit-float-resize]').boundingBox())!;
   await page.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2); await page.mouse.down();

@@ -40,9 +40,6 @@ def install(packages):
         raise RuntimeError("the GitHub Ubuntu runner's APT mirror list is missing")
     MIRROR_LIST.write_text(MIRRORS)
     disable_microsoft_source()
-    # These connection/idle deadlines let APT try the next mirror promptly;
-    # there are no additional per-file retries. An index failure stops
-    # installation rather than using stale metadata from the previous mirror.
     subprocess.run(["apt-get", *APT_OPTIONS, "update"], check=True)
     subprocess.run(["apt-get", *APT_OPTIONS, "install", "--yes", *packages], check=True)
 

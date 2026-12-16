@@ -17,7 +17,6 @@ export function observeRetrySchedules(previous: RuntimeClientTranscriptPage, nex
   }
   for (const chain of next.model_recovery.chains) {
     const entry = chain.entries.at(-1);
-    // A replayed schedule may first appear in a newly hydrated transcript.
     if (entry?.state !== 'scheduled' || BigInt(entry.scheduled_sequence) <= journalThrough) continue;
     const delay = Number(entry.retry_delay_ms);
     if (!Number.isFinite(delay) || delay <= 0) continue;

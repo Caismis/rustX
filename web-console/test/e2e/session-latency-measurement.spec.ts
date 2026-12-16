@@ -11,9 +11,6 @@ type NavigationFrame = { time: number; selected: string | null; route: string | 
 interface SessionLatency { marks: Mark[]; rpc: RequestTiming[]; http: HttpTiming[]; statuses: ThreadStatusTiming[]; switches: { target: string; click: number; frames: NavigationFrame[] }[] }
 declare global { interface Window { __sessionLatency: SessionLatency } }
 
-/** Observe the production client using one browser performance clock. No RPC
- * interception, extra native reads, artificial sleeps or mutation replay. Only
- * method/identity/path/timing metadata is recorded; conversation content stays private. */
 async function observeLatency(page: Page) {
   await page.addInitScript(() => {
     const evidence: SessionLatency = { marks: [], rpc: [], http: [], statuses: [], switches: [] };
@@ -21,9 +18,6 @@ async function observeLatency(page: Page) {
     const NativeSocket = window.WebSocket;
     const lineage = new Map<string, { sessionId: string; nodeId: string }>();
     let connectionSequence = 0;
-    // thread/resume only names a Conversation on the wire. Map each known
-    // Conversation back to its Session/Node so cold-preview recovery can prove
-    // the overlapping stale history belonged to the same node that attached.
     const conversationOwner = new Map<string, { sessionId: string; nodeId: string }>();
     const rememberConversation = (sessionId: unknown, nodeId: unknown, conversationId: unknown) => {
       if (typeof sessionId === 'string' && sessionId && typeof nodeId === 'string' && nodeId
@@ -73,7 +67,6 @@ async function observeLatency(page: Page) {
           }
           if (row?.method === 'session/node' && reply.result?.type === 'node' && reply.result.node) {
             const node = reply.result.node;
-            // Optional wire fields must be narrowed before a string-keyed map write.
             if (typeof row.sessionId === 'string' && row.sessionId
               && typeof node.id === 'string' && node.id
               && typeof node.conversation_id === 'string' && node.conversation_id) {
@@ -167,17 +160,11 @@ async function report(page: Page, info: TestInfo) {
   for (const attach of evidence.rpc.filter(row => row.method === 'thread/resume' && row.error === undefined && row.resultType === 'attached')) {
     expect(attach).toMatchObject({ sessionId: expect.any(String), nodeId: expect.any(String), target: expect.any(String) });
   }
-  // Preserve every rejection. A cold preview needs its exact live handoff;
-  // unavailable status capture needs a strong read or newer native notification.
-  // A superseded Trace head needs a later successful read of that same claim.
-  // Unrelated reads and every required operation must still succeed.
   const recovered = new Set([...supersededHistoryReads(evidence.rpc), ...supersededTraceReads(evidence.rpc), ...recoveredThreadStatusReads(evidence.rpc, evidence.statuses)]);
   expect(evidence.rpc.filter(row => row.error !== undefined && !recovered.has(row))).toEqual([]);
   return evidence;
 }
 
-// These are diagnostic measurements, not machine-speed assertions. Native
-// operation counts and ordering remain deterministic; wall times are evidence.
 test('measure native Fork, warm navigation and resident reattachment', async ({ page }, info) => {
   const fixture = await startDogfood('web_fork_feedback');
   let passed = false;
@@ -200,8 +187,6 @@ test('measure native Fork, warm navigation and resident reattachment', async ({ 
     await expect(page.locator(`button[data-session-id="${source}"]`)).toHaveAttribute('aria-current', 'page');
     await expect(page.getByRole('button', { name: 'Regenerate', exact: true })).toBeEnabled();
     await mark(page, 'close-view'); await closeSessionView(page, child);
-    // Detaching this browser view does not unload the native runtime. Do not
-    // describe this as cold composition or compare it to first-open MCP startup.
     await mark(page, 'reattach-resident'); await page.locator(`button[data-session-id="${child}"]`).click();
     await expect(page.locator(`button[data-session-id="${child}"]`)).toHaveAttribute('aria-current', 'page');
     await expect(page.getByRole('button', { name: 'Regenerate', exact: true })).toBeEnabled();
@@ -233,14 +218,10 @@ test('measure Retry preparation separately from model generation', async ({ page
       await page.getByRole('textbox', { name: 'Message', exact: true }).fill(input);
       await page.getByRole('button', { name: 'Send', exact: true }).click();
       await expect(page.getByText(output, { exact: true })).toBeVisible();
-      // Body publication can precede the completed response's action tail.
-      // An enabled earlier tail must not satisfy readiness for this response.
       await expect(retries).toHaveCount(index + 1);
       await expect(retries.nth(index)).toBeEnabled();
     }
     await mark(page, 'retry'); await retries.nth(1).click();
-    // The actual provider's gate proves the replacement request reached it.
-    // Its held generation time is excluded from the preparation measurement.
     await fixture.gate('replay-request'); await mark(page, 'provider-request-received');
     await fixture.release('replay-request'); await fixture.gate('replay-streaming');
     await expect(page.getByText('Generating the replacement.', { exact: true })).toBeVisible();

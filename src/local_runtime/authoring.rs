@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// Removed context controls are not repaired or ignored: compaction is automatic.
 pub(super) const REMOVED_CONTEXT_DIAGNOSTIC: &str = "remove the obsolete [context] table (reserve_tokens, keep_recent_tokens, and summary_output_cap); compaction is automatic, and primary and auxiliary models can be selected under agent.model";
 
 pub(super) enum RuntimeLayerParseFailure {
@@ -50,8 +49,6 @@ pub(super) fn has_obsolete_tools(document: &toml_edit::DocumentMut) -> bool {
             })
 }
 
-/// Recognize any root context value using the TOML syntax tree, including
-/// dotted keys and inline tables, without examining or exposing its values.
 pub(super) fn has_removed_context(document: &toml_edit::DocumentMut) -> bool {
     document.as_table().contains_key("context")
 }
@@ -100,9 +97,6 @@ fn named<K: Ord + std::fmt::Display, V>(
 ) {
     if let Some(layer) = layer {
         let target = target.get_or_insert_default();
-        // Identity maps do not have a container-wide reset operation. An
-        // empty map names no replacement units; an explicitly empty value
-        // at a particular identity still replaces that complete unit.
         for (name, entry) in layer {
             replace_origin(origins, &format!("{path}.{name}"), origin);
             target.insert(name, entry);
@@ -117,8 +111,6 @@ macro_rules! partial {
             pub $field: Option<$ty>),* }
     };
 }
-// Schemars derives concrete field schemas below; optional fields mean omission,
-// never a TOML null value.
 /// The authored environment map of one document: literal Tool environment
 /// values keyed by identity. It exists only inside native authority.
 pub type AuthoredEnvironment = BTreeMap<String, String>;
@@ -207,7 +199,6 @@ impl<P, E> RuntimeLayer<P, E> {
         environment: impl FnOnce(E) -> F,
     ) -> RuntimeLayer<Q, F> {
         RuntimeLayer {
-            // Execution targets and grant bindings are native-only authority.
             hooks: None,
             hook_grants: None,
             phase_budget_seconds: self.phase_budget_seconds,
@@ -471,9 +462,6 @@ impl McpAuthoring {
     }
 }
 
-// These are typed field moves, not recursive table traversal. Each caller
-// lists its semantic replacement units explicitly. In particular a policy
-// object or model selection never delegates to per-member overlay.
 macro_rules! replace_units {
     ($target:ident, $layer:ident, $prefix:expr, $origin:ident, $origins:ident; $($field:ident),* $(,)?) => {
         $(replace(&mut $target.$field, $layer.$field,
@@ -487,15 +475,11 @@ impl AgentProfileLayer {
             description, model, skills,
             agents, agents_md
         );
-        // Enabled Workflows accumulate: a Global one is enabled in every
-        // Workspace, and a Workspace adds its own.
         if let Some(ids) = layer.workflows {
             let target = self.workflows.get_or_insert_default();
             if matches!(origin, Origin::Session { .. }) {
                 target.clear();
             }
-            // Only identities a lower scope enabled merge; a repeat within
-            // one document stays for validation to reject.
             let lower = target.len();
             for id in ids {
                 if !target[..lower].contains(&id) {
@@ -617,9 +601,6 @@ impl RuntimeLayer {
             "agent.agents",
             "agent.workflows",
         ] {
-            // An omitted member of a replaced object is defaulted within
-            // the winning object. Its source is that object, never the
-            // shadowed lower field (nor a synthetic lower Builtin origin).
             let mut parent = path;
             let mut owner = Origin::Builtin;
             while let Some((container, _)) = parent.rsplit_once('.') {
@@ -743,8 +724,6 @@ impl RuntimeLayer {
             if let Some(time) = layer.context.and_then(|context| context.time) {
                 profile.extensions.time = time;
             }
-            // Explicit empty visibility replaces lower visibility; omission
-            // was handled by the typed overlay before this final resolution.
             if let Some(skills) = layer.skills {
                 profile.skills = Some(skills);
             }
@@ -833,8 +812,6 @@ timezone = "Asia/Shanghai"
             inherited.tool_deadline_policy.idle_liveness_seconds,
             Some(Seconds::from_millis(100))
         );
-        // The model selection is one replacement unit: an upper selection that
-        // omits `profile` selects the Model's default profile.
         let (reset, origins) = resolve(
             LOWER,
             r#"[tool_deadline_policy]
@@ -923,7 +900,6 @@ tokens = 1024
                 .unwrap();
             }
         }
-        // Issue #544: tool-level execution overlays are obsolete and rejected.
         for text in [
             "native_tools = {}",
             "mcp_tool_policies = {}",
@@ -1007,7 +983,6 @@ tokens = 256
             request_params["vendor"][2]["unset"],
             serde_json::Value::Null
         );
-        // Named Agent documents use the same selection authoring.
         let written = crate::toml_authoring::write(&config.agent).unwrap();
         let table = written.parse::<toml::Table>().unwrap();
         assert!(table["model"]["request_params"].is_str(), "{written}");
@@ -1019,14 +994,12 @@ tokens = 256
         let again: super::super::config::AgentProfileDocument =
             crate::toml_authoring::parse(written.as_bytes()).unwrap();
         assert_eq!(config.agent, again);
-        // The root runtime document writes the same source form.
         let document = layer(SELECTION);
         let written = crate::toml_authoring::write(&document).unwrap();
         assert_eq!(layer(&written), document);
         assert!(
             written.parse::<toml::Table>().unwrap()["agent"]["model"]["request_params"].is_str()
         );
-        // Client JSON keeps structured objects for the same documents.
         let json = serde_json::to_value(&config.agent).unwrap();
         assert_eq!(json["model"]["profile"], "fast");
         assert_eq!(
@@ -1084,7 +1057,6 @@ tokens = 256
                 assert!(error.contains(&format!("{path} {reason}")), "{error}");
                 assert!(!error.contains("SECRET_VALUE"), "{error}");
                 assert!(!error.contains("9007199254740993"), "{error}");
-                // Named Agent authoring consumes the same ModelLayer adapter.
                 let named = text.replace("agent.model", "model");
                 let error = crate::toml_authoring::parse::<
                     super::super::config::NamedAgentProfileDocument,

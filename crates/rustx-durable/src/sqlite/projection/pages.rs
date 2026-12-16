@@ -1,7 +1,3 @@
-//! One immutable checkpoint document. Revision 1 is the bounded header. Subsequent
-//! revisions are consecutive chunks of the exact candidate fingerprint stream.
-//! No page is published independently of its activation transaction.
-
 mod compile;
 use std::io::{self, Read, Write};
 
@@ -339,8 +335,6 @@ impl Stored {
     }
 }
 
-/// Provenance and trace inspect the same authenticated stream. Skip retired
-/// bodies without allocating them, even if the caller needs trailing metadata.
 #[derive(Deserialize)]
 pub(super) struct Inspection<const N: usize> {
     checkpoint_id: CheckpointId,

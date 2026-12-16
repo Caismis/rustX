@@ -53,136 +53,58 @@ use rustx::local_runtime::session_controller::SessionController;
 use super::ROOT_ENV;
 use super::harness::{CONVERSATION, MODEL};
 
-// ---------------------------------------------------------------------------
-// Scenario names, shared with the parent
-// ---------------------------------------------------------------------------
-
-/// One inbound message answered by one plain streaming text turn.
 pub(crate) const TEXT_TURN: &str = "text_turn";
 pub(crate) const HELD_TEXT: &str = "held_text";
-/// Structurally complete provider output rejected by native tool preflight:
-/// the call's tool id and name disagree, which is a contract violation that
-/// fails the attempt before the Assistant commit. Its provider/publication
-/// facts never authorize canonical tool execution.
 pub(crate) const REJECTED_TOOL_TURN: &str = "rejected_tool_turn";
 pub(crate) const GOAL_ROUND: &str = "goal_round";
 pub(crate) const GOAL_REOPEN_PAUSED: &str = "goal_reopen_paused";
 pub(crate) const GOAL_RECOVER_INTERRUPT: &str = "goal_recover_interrupt";
 pub(crate) const GOAL_RECOVER_STALE_INTERRUPT: &str = "goal_recover_stale_interrupt";
 pub(crate) const HUMAN_RECOVER_INTERRUPT: &str = "human_recover_interrupt";
-/// [`TEXT_TURN`] composed with **no** observation bridge installed, so no
-/// client-facing consumer exists at the moment of death.
 pub(crate) const TEXT_TURN_NO_CLIENT: &str = "text_turn_no_client";
-/// One turn whose whole payload fits under the coalescer's byte threshold, so
-/// the publication terminal transaction carries the only frame.
 pub(crate) const TERMINAL_ONLY_TURN: &str = "terminal_only_turn";
-/// One streaming text turn whose terminal event leaves a tool-call proposal
-/// structurally incomplete, so `assembler.finish()` rejects the turn after
-/// frames were already released.
 pub(crate) const STRUCTURAL_FAILURE: &str = "structural_failure";
-/// One inbound message answered by a tool-calling turn, its real native Read
-/// execution, and a continuation turn.
 pub(crate) const TOOL_TURN: &str = "tool_turn";
 pub(crate) const HOOK_MIXED_BATCH: &str = "hook_mixed_batch";
-/// [`TOOL_TURN`] with native Read requiring approval and a child that approves.
 pub(crate) const TOOL_APPROVAL: &str = "tool_approval";
-/// [`TOOL_TURN`] with native Read requiring approval and a child that never
-/// answers, so the waiter is still pending at process death.
 pub(crate) const TOOL_APPROVAL_PENDING: &str = "tool_approval_pending";
-/// A settled tool execution, a continuation request in flight, and a second
-/// inbound accepted during it.
 pub(crate) const TOOL_CONTINUATION_INBOUND: &str = "tool_continuation_inbound";
-/// One turn that starts a real detached background Bash execution.
 pub(crate) const BACKGROUND_TOOL: &str = "background_tool";
-/// One turn that durably owns a real subagent child process (Issue #60).
 pub(crate) const SUBAGENT_TOOL: &str = "subagent_tool";
-/// [`SUBAGENT_TOOL`] whose owned child answers with its terminal result, so
-/// the terminal candidate is known and the publication transaction runs.
 pub(crate) const SUBAGENT_SETTLED: &str = "subagent_settled";
-/// A native rustx child produces its own physical receipt before the parent dies.
 pub(crate) const REAL_SUBAGENT_SETTLED: &str = "real_subagent_settled";
 /// A real child settles, but `SQLite` rejects all terminal publication attempts.
 pub(crate) const REAL_SUBAGENT_PUBLICATION_FAILURE: &str = "real_subagent_publication_failure";
-/// The same real durable Agent settles once, then admits a second activation.
 pub(crate) const REAL_SUBAGENT_RESUME: &str = "real_subagent_resume";
-/// Recompose the exact durable store and report recovered owner settlement.
 pub(crate) const REOPEN_SUBAGENT_SETTLEMENT: &str = "reopen_subagent_settlement";
-/// Recompose, then resume to prove consumed physical activation IDs are not reused.
 pub(crate) const REOPEN_SUBAGENT_RESUME: &str = "reopen_subagent_resume";
 
-/// One settled turn, an explicit manual compaction with a parked summary
-/// request, and one more settled turn afterwards.
 pub(crate) const COMPACTION: &str = "compaction";
-/// Reopen an incomplete auxiliary Call without admitting any new work.
 pub(crate) const AUXILIARY_REOPEN: &str = "auxiliary_reopen";
-/// A root-local Title owner with one committed native Human boundary.
 pub(crate) const SESSION_TITLE: &str = "session_title";
-/// First timestamp-less Human follows a previously settled Runtime preview.
 pub(crate) const SESSION_TITLE_AFTER_RUNTIME: &str = "session_title_after_runtime";
-/// Native Title startup recovery, held inert before any new admission.
 pub(crate) const SESSION_TITLE_RECOVER_INERT: &str = "session_title_recover_inert";
-/// Activate the native Title owner on a consumed source, with no provider script.
 pub(crate) const SESSION_TITLE_REOPEN: &str = "session_title_reopen";
-/// One settled attempt, a rendezvous the parent edits resources in, and a
-/// second attempt whose continuation issues a native Read of the edited Skill.
 pub(crate) const LIVE_RESOURCE_EDIT: &str = "live_resource_edit";
-/// One settled attempt, an explicit runtime reload at a quiescent boundary,
-/// and one more attempt afterwards.
-/// A reload attempted while an attempt owns the session.
-/// A reload attempted while a **compaction** owns the session.
-/// A reload attempted while a pending **interaction** owns the session.
 pub(crate) const SCRIPT_REOPEN: &str = "script_reopen";
 pub(crate) const SCRIPT_START: &str = "script_start";
 pub(crate) const SCRIPT_RESUME: &str = "script_resume";
 pub(crate) const WORKFLOW_RUN_START: &str = "workflow_run_start";
-/// Recompose after a workflow crash without admitting any new work or model calls.
 pub(crate) const WORKFLOW_RUN_REOPEN: &str = "workflow_run_reopen";
-/// A reopened conversation that admits one new request.
 pub(crate) const COLD_RESUME: &str = "cold_resume";
-/// One unresolved publication whose terminal attempt transition can be
-/// killed and retried through startup recovery.
 pub(crate) const UNRESOLVED_CARRYOVER: &str = "unresolved_carryover";
-/// Two partial transient retries followed by a canonical success, killed at
-/// the final attempt-terminal boundary so recovery must not select either
-/// older retry audit as carryover.
 pub(crate) const INTERNAL_RETRY_SUCCESS: &str = "internal_retry_success";
-/// A reopened conversation whose new attempt reads the Skill file again.
 pub(crate) const COLD_RESUME_READ: &str = "cold_resume_read";
-/// Composition only: the child reports whether the current resources produced
-/// a runtime at all.
 pub(crate) const COMPOSE_ONLY: &str = "compose_only";
-/// Inbound accepted durably with no adoption.
 pub(crate) const INBOUND_ONLY: &str = "inbound_only";
-/// One settled attempt, then a **second** ordinary inbound message, so a kill
-/// can land inside the adoption/attempt-start window of a later turn of an
-/// ordinary multi-turn conversation.
 pub(crate) const SECOND_TURN: &str = "second_turn";
-/// A streaming turn that is still open while a second inbound is accepted.
 pub(crate) const STREAMING_INBOUND: &str = "streaming_inbound";
-/// A reload attempted while a **foreground Tool execution** is running.
-/// A catalog-owning child that answers two turns, durably owns a background
-/// execution and a subagent child, and then cuts a new lineage at the second
-/// user message with `/fork`.
 pub(crate) const SESSION_FORK: &str = "session_fork";
-/// [`SESSION_FORK`] cut with `/branch` — a new node inside the same Session
-/// rather than a new Session — so the cut rule is proven for both operations.
 pub(crate) const SESSION_BRANCH: &str = "session_branch";
-/// A catalog-owning child that reopens whatever lineage the catalog says is
-/// active and answers one turn on it.
 pub(crate) const SESSION_RESUME: &str = "session_resume";
-/// A catalog-owning child with the one-shot display-projection publisher
-/// (Issue #386) armed exactly the way production composition arms it, killed
-/// around the publisher's own catalog commit with its first boundary
-/// committed but its model turn parked forever.
 pub(crate) const SESSION_PROJECTION: &str = "session_projection";
-/// One turn that starts a detached background execution, then a **second**
-/// inbound turn whose Agent Status is composed while that execution is live.
 pub(crate) const BACKGROUND_STATUS: &str = "background_status";
-/// A native Todo mutation followed by a continuation, used to kill the
-/// process around the Issue #130 opportunity and start boundaries.
 pub(crate) const TODO_STATUS_TURN: &str = "todo_status_turn";
-/// A reopened conversation that submits **nothing**, so recovery behavior can
-/// be observed without a new inbound request creating work.
 pub(crate) const RESUME_IDLE: &str = "resume_idle";
 pub(crate) const RESUME_STOP_SETTLED: &str = "resume_stop_settled";
 pub(crate) const HOOK_PROMPT: &str = "hook_prompt";
@@ -191,19 +113,10 @@ pub(crate) const PROMPT_ID: &str = "0199c989-03a0-7000-8000-000000000632";
 pub(crate) const RESUME_STOP_CANCEL: &str = "resume_stop_cancel";
 pub(crate) const RESUME_STOP_STEER: &str = "resume_stop_steer";
 
-/// A text payload larger than the coalescer's default byte threshold, so the
-/// publication plane provably stages and releases frames *before* the stream
-/// terminal — the "staged/released frames" precondition of the P/U/C cases.
 const WIDE_TEXT: &str = "FND-06 streamed publication payload. ..........................................................................................................................................................................................................................................";
 
-/// The already-discovered Skill file every resource scenario reads.
 pub(crate) const SKILL_FILE: &str = ".agents/skills/alpha/SKILL.md";
 
-// ---------------------------------------------------------------------------
-// Control channel
-// ---------------------------------------------------------------------------
-
-/// Announces one fact to the owning parent without blocking.
 fn note(text: &str) {
     process_death::send_line(&serde_json::json!({"kind": "note", "text": text}).to_string());
 }
@@ -231,22 +144,6 @@ fn idle() -> ! {
     process_death::orphan_watchdog()
 }
 
-/// Blocks forever while still **owning** everything the scenario composed.
-///
-/// Taking the owner by value is the whole point. A scenario that ends without
-/// waiting on runtime work — the no-client child, the composed-but-never-
-/// activated child — would otherwise release the last semantic owner of its
-/// `ConversationRuntime` on the way out. That closes the admission wake gate,
-/// the admission worker reaches its terminal condition and exits, and the
-/// armed durable boundary is never reached: the parent would then fail on its
-/// outer liveness bound rather than on a conformance verdict, and whether it
-/// failed at all would depend on which of the two won the race. Owning the
-/// runtime here makes "the child is alive and idle at the moment of death" a
-/// property of the type system instead of the scheduler.
-///
-/// Parking asynchronously (rather than blocking this thread) keeps every
-/// runtime worker thread free, so the admission worker still reaches its
-/// boundary on a single-core machine.
 async fn park_owning<T>(_owner: T) -> ! {
     note("idle");
     std::thread::spawn(process_death::orphan_watchdog);
@@ -255,26 +152,12 @@ async fn park_owning<T>(_owner: T) -> ! {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Observation log
-// ---------------------------------------------------------------------------
-
-/// One recorded runtime fact of this child.
-///
-/// Deliberately narrow: a scenario waits only on an attempt terminal or on a
-/// published interaction, and every other conformance fact is read from the
-/// durable authority by the parent after the kill.
 #[derive(Debug, Clone)]
 enum Seen {
     Event(Box<RuntimeEvent>),
     InteractionPending,
 }
 
-/// The child's deterministic view of what the runtime has already done.
-///
-/// Waiting on this log is never polling: [`Log::wait_for`] parks on the
-/// observation notification and re-reads the recorded prefix, so it advances
-/// only when the runtime actually published a new fact.
 struct Log {
     seen: Mutex<Vec<Seen>>,
     notify: tokio::sync::Notify,
@@ -299,7 +182,6 @@ impl Log {
         self.seen.lock().expect("log lock").clone()
     }
 
-    /// Blocks until `predicate` holds over the recorded facts.
     async fn wait_for(&self, predicate: impl Fn(&[Seen]) -> bool) {
         loop {
             let notified = self.notify.notified();
@@ -312,7 +194,6 @@ impl Log {
         }
     }
 
-    /// Blocks until `count` attempt terminal facts are recorded.
     async fn wait_settled(&self, count: usize) {
         self.wait_for(|seen| terminal_count(seen) >= count).await;
         let runtime = self
@@ -342,18 +223,6 @@ fn terminal_count(seen: &[Seen]) -> usize {
         .count()
 }
 
-/// Waits for the exact outcome of one `subagent` creation call and returns
-/// the Agent and first-activation identity it accepted.
-///
-/// An attempt terminal is no evidence of creation: a rejected call is a
-/// failed Tool result that the scripted parent answers with its final turn,
-/// so the attempt still completes. This waits for the first decisive fact —
-/// the call's own terminal Tool fact, or an attempt terminal proving the call
-/// never finished — so a rejected creation fails here with its real outcome
-/// instead of hanging or surfacing later as an empty registry. Acceptance
-/// counts only when the durable ownership fact of this same call names the
-/// same identities the Tool result returned; that fact commits before the
-/// Tool result exists, so it is already journaled here.
 async fn accepted_creation(
     log: &Log,
     runtime: &ConversationRuntime,
@@ -469,11 +338,6 @@ async fn accepted_creation(
     (child_agent_id.clone(), subagent_id.clone())
 }
 
-// ---------------------------------------------------------------------------
-// Composition
-// ---------------------------------------------------------------------------
-
-/// The explicit startup paths of one child, derived from the parent's lab.
 fn lab_paths(root: &Path) -> LaunchFixture {
     LaunchFixture {
         config: root.join("rustx.toml"),
@@ -483,12 +347,8 @@ fn lab_paths(root: &Path) -> LaunchFixture {
     }
 }
 
-/// One still-inert composed runtime hook — the seam the catalog-owning
-/// scenarios use to arm the display-projection publisher (Issue #386)
-/// exactly where production composition arms it.
 type BeforeActivation = Box<dyn FnOnce(&ConversationRuntime) + Send>;
 
-/// One composed child runtime.
 struct Child {
     _observer: Option<event_recorder::ObserverTask>,
     headless: HeadlessConversationRuntime,
@@ -511,14 +371,6 @@ impl Child {
         self.headless.runtime()
     }
 
-    /// Composes the real local runtime over the parent's lab and activates it.
-    ///
-    /// `approve` decides what this child does with a native interaction: an
-    /// approving child answers the request it observes, a non-approving child
-    /// leaves the waiter pending forever. `client` decides whether an
-    /// observation bridge — the seam a Runtime Client attaches through — exists
-    /// at all, which is how the "no client present at crash time" case is
-    /// built.
     async fn compose(
         root: &Path,
         scripts: Vec<Vec<FakeStep>>,
@@ -528,14 +380,6 @@ impl Child {
         Self::compose_lineage(root, scripts, approve, client, None, None).await
     }
 
-    /// Composes over an explicit lineage instead of this lab's fixed one.
-    ///
-    /// `lineage` is `Some((conversation, artifacts_root))` for the
-    /// catalog-owning scenarios, whose active conversation identity and
-    /// private database directory are allocated by the Session catalog rather
-    /// than fixed by the harness. `before_activation` runs on the composed,
-    /// still-inert runtime — the one moment production arms the display
-    /// projection publisher (Issue #386).
     async fn compose_lineage(
         root: &Path,
         scripts: Vec<Vec<FakeStep>>,
@@ -678,8 +522,6 @@ impl Child {
         })
     }
 
-    /// Composes and panics on failure: every scenario except [`COMPOSE_ONLY`]
-    /// requires a runtime.
     async fn require(
         root: &Path,
         scripts: Vec<Vec<FakeStep>>,
@@ -734,7 +576,6 @@ impl Child {
         peer
     }
 
-    /// Blocks until the scripted model parked mid-stream.
     async fn wait_model_parked(&self) {
         let mut parked = self.model.parked();
         parked
@@ -744,16 +585,6 @@ impl Child {
     }
 }
 
-/// Composes one **catalog-owning** child.
-///
-/// This is the same composition the `rustx` binary performs for a native
-/// Session, minus the model registry (a conformance child scripts its
-/// provider) and the Runtime Client host (this child answers no protocol
-/// input): the real `SessionCatalog` on the lab's runtime-private root, the
-/// real conversation runtime of whatever node the catalog says is active, and
-/// the real `SessionController` over that catalog. Fork and branch are then
-/// the production App Server `session/fork` / `session/branch` owner
-/// operations, not a harness re-implementation of them.
 async fn compose_session_child(
     root: &Path,
     session_ordinal: usize,
@@ -772,8 +603,6 @@ async fn compose_session_child(
             paths.workspace.clone(),
         ))
     };
-    // The lab's first Session is pre-existing product state, published
-    // before (and outside) any instrumented publication boundary.
     if SessionCatalog::open_existing(&paths.runtime_root)
         .expect("read the native Session catalog")
         .is_none()
@@ -786,9 +615,6 @@ async fn compose_session_child(
         .expect("a native Session catalog")
         .persisted_session_ids()[session_ordinal]
         .clone();
-    // The one native product owner, exactly as the App Server composes it:
-    // it owns the product root and grants the allocation authority this
-    // child's runtime composes over.
     let controller =
         SessionController::open(&paths.runtime_root).expect("open the native Session owner");
     let access = controller
@@ -798,9 +624,6 @@ async fn compose_session_child(
     let node = access.node.clone();
     let artifacts_root = access.allocation_path.clone();
     let projection_session = arm_projection.then(|| session_id.clone());
-    // Arm exactly the way production composition does (Issue #386): the
-    // catalog held weakly through the controller, the subscription taken
-    // while the runtime is still inert.
     let scenario = std::env::var(super::SCENARIO_ENV).unwrap_or_default();
     let title_scenario = matches!(
         scenario.as_str(),
@@ -817,8 +640,6 @@ async fn compose_session_child(
                 scenario.as_str(),
                 SESSION_TITLE | SESSION_TITLE_AFTER_RUNTIME
             ) {
-                // A canonical boundary alone carries no primary-answer obligation.
-                // This isolates the real Title owner and its own durable starts.
                 let source = if scenario == SESSION_TITLE_AFTER_RUNTIME {
                     crate::message::types::UserSource::Runtime
                 } else {
@@ -884,20 +705,12 @@ fn title_source_message(
     })
 }
 
-/// The durable Session owner and the exact lineage a session child composed.
 struct SessionLineage {
     controller: SessionController,
     session_id: rustx::local_runtime::SessionId,
     node_id: rustx::local_runtime::SessionNodeId,
 }
 
-/// The `MessageId` of the `nth` (1-based) ordinary human message of the
-/// current canonical head, with the head's Surface revision.
-///
-/// This is exactly the boundary a `/fork` or `/branch` user picks. Runtime
-/// messages are skipped explicitly: a detached terminal notice is also an
-/// `InboundKind::Message`, so filtering on the kind alone would let a
-/// publication the runtime authored become a cut boundary.
 fn human_boundary(child: &Child, nth: usize) -> (SurfaceRevision, MessageId) {
     let (revision, messages) = child
         .runtime()
@@ -918,10 +731,6 @@ fn human_boundary(child: &Child, nth: usize) -> (SurfaceRevision, MessageId) {
         .unwrap_or_else(|| panic!("the canonical head holds a {nth}th human message"));
     (revision, id)
 }
-
-// ---------------------------------------------------------------------------
-// Scripted turns
-// ---------------------------------------------------------------------------
 
 fn started() -> FakeStep {
     FakeStep::Emit(ModelEvent::Started)
@@ -957,14 +766,10 @@ fn call_steps(index: u32, call: &ScriptedCall) -> Vec<FakeStep> {
         .collect()
 }
 
-/// A fixed pressure-sized payload keeps crash cuts reachable without clocks
-/// or sleeps, including with the 64 KiB partial policy.
 fn wide_text_chunk() -> FakeStep {
     text(&format!("{WIDE_TEXT}{}", ".".repeat(65_536)))
 }
 
-/// One plain streaming text turn whose payload provably crosses the
-/// publication byte threshold before the terminal event.
 fn wide_text_turn() -> Vec<FakeStep> {
     vec![
         started(),
@@ -974,10 +779,6 @@ fn wide_text_turn() -> Vec<FakeStep> {
     ]
 }
 
-/// One partial publication whose model request fails before the attempt
-/// terminal transaction. The publication audit is durable first; the parent
-/// can therefore kill the producer transition and make recovery select the
-/// same source from the same keyed audit on its second try.
 fn unresolved_output_turn() -> Vec<FakeStep> {
     vec![
         started(),
@@ -998,8 +799,6 @@ fn unresolved_output_turn() -> Vec<FakeStep> {
     ]
 }
 
-/// One partial publication that is retryable, so it becomes an internal audit
-/// generation rather than an unresolved logical-step outcome.
 fn retryable_unresolved_output_turn() -> Vec<FakeStep> {
     vec![
         started(),
@@ -1020,7 +819,6 @@ fn retryable_unresolved_output_turn() -> Vec<FakeStep> {
     ]
 }
 
-/// The final retry generation is accepted canonically.
 fn retry_success_turn() -> Vec<FakeStep> {
     vec![
         started(),
@@ -1029,14 +827,10 @@ fn retry_success_turn() -> Vec<FakeStep> {
     ]
 }
 
-/// One short turn: nothing crosses the byte threshold, so the terminal
-/// transaction carries the only frame.
 fn short_text_turn() -> Vec<FakeStep> {
     vec![started(), text("ok"), done(ModelFinishReason::Stop)]
 }
 
-/// A turn that releases frames and then leaves a tool-call proposal
-/// structurally incomplete at the terminal event.
 fn structurally_incomplete_turn() -> Vec<FakeStep> {
     vec![
         started(),
@@ -1058,7 +852,6 @@ fn structurally_incomplete_turn() -> Vec<FakeStep> {
     ]
 }
 
-/// A turn that proposes one complete tool call after releasing frames.
 fn calling_turn(call: &ScriptedCall) -> Vec<FakeStep> {
     let mut steps = vec![started(), wide_text_chunk()];
     steps.extend(call_steps(1, call));
@@ -1066,11 +859,6 @@ fn calling_turn(call: &ScriptedCall) -> Vec<FakeStep> {
     steps
 }
 
-/// Plays the owned child's side of the delegation exactly once: await the
-/// `Delegate` frame, answer with one succeeded terminal result.
-///
-/// This is the real IPC contract of a v1 child, spoken over the real control
-/// channel the registry's driver owns.
 async fn answer_subagent_delegation(peer: &mut tokio::net::UnixStream) {
     use crate::runtime::subagent::ipc::{
         ChildFrame, ChildResultStatus, ParentFrame, ResultFrame, read_parent_frame,
@@ -1104,7 +892,6 @@ fn user_text(body: &str) -> Vec<UserContentBlock> {
     })]
 }
 
-/// Renders one runtime result for the parent's assertions.
 fn describe<T: std::fmt::Debug, E: std::fmt::Debug>(result: &Result<T, E>) -> String {
     match result {
         Ok(_) => "ok".to_owned(),
@@ -1112,24 +899,17 @@ fn describe<T: std::fmt::Debug, E: std::fmt::Debug>(result: &Result<T, E>) -> St
     }
 }
 
-// ---------------------------------------------------------------------------
-// Entry point
-// ---------------------------------------------------------------------------
-
-/// Runs one child scenario. Never returns: the parent owns the exit.
 pub(crate) fn run(scenario: &str) -> ! {
     let root = PathBuf::from(std::env::var_os(ROOT_ENV).expect("a FND-06 lab root"));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("the child tokio runtime");
-    // One linear script per scenario makes this future large by construction;
-    // boxing it keeps the child's entry frame small.
     runtime.block_on(Box::pin(scenario_body(&root, scenario)));
     idle()
 }
 
-#[allow(clippy::too_many_lines)] // one linear script per scenario, by design
+#[allow(clippy::too_many_lines)]
 async fn scenario_body(root: &Path, scenario: &str) {
     match scenario {
         GOAL_REOPEN_PAUSED => {
@@ -1142,8 +922,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
             let before = runtime.goal_view().unwrap().unwrap().current.unwrap();
             assert_eq!(before.phase, crate::goal::GoalPhase::Paused);
             assert_eq!(before.autonomous_rounds_consumed, 1);
-            // Synchronously exercise the actual idle owner after explicit
-            // reopen. No duration is used to infer absence of automation.
             for _ in 0..8 {
                 runtime.admit_now_for_test();
             }
@@ -1197,11 +975,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 child.log.wait_settled(1).await;
                 note("settled");
             } else {
-                // With no observation bridge there is no client-facing consumer
-                // to wait on: this child is always killed at an armed durable
-                // boundary instead. It parks here still owning its runtime, so
-                // the admission worker provably survives to reach that
-                // boundary.
                 note("submitted");
                 park_owning(child).await;
             }
@@ -1232,10 +1005,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
             .await;
             child.submit("recover internal retry success");
             if std::env::var(process_death::GATE_ENV).is_ok() {
-                // The final successful generation has already reached
-                // canonical acceptance when this gate is reached. The parent
-                // kills the attempt-terminal transaction so recovery must
-                // derive that fact from durable request/snapshot evidence.
                 park_owning(child).await;
             }
             child.log.wait_settled(1).await;
@@ -1279,16 +1048,11 @@ async fn scenario_body(root: &Path, scenario: &str) {
             note("settled");
         }
         TOOL_APPROVAL | TOOL_APPROVAL_PENDING => {
-            // Native Read is always Allow under the built-in matrix; Ask for
-            // these approval-interaction proofs comes from Plan + elevation
-            // on an elevating tool (Bash other).
             let call = ScriptedCall {
                 id: "call-bash-approval-1",
                 tool_id: "tool-bash",
                 name: "bash",
                 arguments: serde_json::json!({
-                    // `true` is proven read-only and would Allow under Plan;
-                    // a mutating command stays Unproven so elevation Asks.
                     "command": "touch approval-probe.flag",
                     "description": "Process-death approval probe",
                     "elevation_reason": "process-death approval interaction fixture"
@@ -1304,13 +1068,9 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 true,
             )
             .await;
-            // Connect control before the Ask wait so a missing InteractionPending
-            // surfaces as a note timeout rather than a silent accept hang.
             note("approval-composed");
             child.submit("probe approval");
             if scenario == TOOL_APPROVAL_PENDING {
-                // The waiter is process-owned state that never settles here:
-                // the parent kills this child while the request is pending.
                 child
                     .log
                     .wait_for(|seen| {
@@ -1343,8 +1103,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
             )
             .await;
             child.submit("read the note");
-            // The tool already produced its canonical result and the
-            // continuation request is provably in flight.
             child.wait_model_parked().await;
             child.submit("while the continuation runs");
             rendezvous("continuation-in-flight");
@@ -1404,16 +1162,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 true,
             )
             .await;
-            // The staged child is a **real** OS process that never answers, so
-            // the conversation durably owns a live child at the moment of
-            // death. Staging is the registry's own `cfg(test)` seam: the spawn
-            // and startup handshake are replaced, and everything the row
-            // proves — the ownership commit, the durable lifecycle, recovery
-            // reconciliation, and the terminal publication — is the real path.
-            // A settling child must also *exit*, because a terminal candidate
-            // becomes physical only when the driver reaps the process; an
-            // unsettled one must stay alive to be the durably owned child the
-            // kill lands on.
             let mut peer = child.stage_live_subagent_child(
                 root,
                 if scenario == SUBAGENT_SETTLED {
@@ -1424,15 +1172,9 @@ async fn scenario_body(root: &Path, scenario: &str) {
             );
             child.submit("delegate the task");
             if scenario == SUBAGENT_SETTLED {
-                // Answering the delegation makes the terminal *candidate*
-                // durably known while the terminal *publication* is still an
-                // uncommitted transaction — the state the publication
-                // atomicity row kills in.
                 answer_subagent_delegation(&mut peer).await;
             }
             child.log.wait_settled(1).await;
-            // Only reached when no boundary was armed. The control peer stays
-            // owned so nothing can settle the child from this side.
             note("settled");
             park_owning((child, peer)).await;
         }
@@ -1442,8 +1184,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 root,
                 vec![
                     wide_text_turn(),
-                    // The compaction summary side request: parked so the parent
-                    // can kill this child while the side request is in flight.
                     vec![
                         FakeStep::ParkUntilReleased(receiver),
                         started(),
@@ -1460,8 +1200,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 true,
             )
             .await;
-            // Retire substantial original input without making generated
-            // output periodic enough to trigger the generation guard.
             child.submit(&format!("go: {}", WIDE_TEXT.repeat(8)));
             child.log.wait_settled(1).await;
             rendezvous("settled");
@@ -1491,8 +1229,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
             .await;
             child.submit("go");
             child.log.wait_settled(1).await;
-            // The runtime is idle and R1 is durably recorded in the first
-            // request snapshot: the parent now edits every resource on disk.
             rendezvous("first-attempt-settled");
             child.submit("read the skill");
             child.log.wait_settled(2).await;
@@ -1530,8 +1266,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
             }
         }
         INBOUND_ONLY => {
-            // Composition alone. The runtime is never activated, so accepted
-            // inbound can never be adopted by this process.
             let paths = lab_paths(root);
             let launch = paths.resolve();
             let runtime_config = launch.config().clone();
@@ -1583,10 +1317,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 })
                 .expect("accept the inbound message");
             note(&format!("accepted:{}", accepted.message_id));
-            // The claim is that a *live* process which never activated its
-            // runtime never adopts. Holding the composed core proves exactly
-            // that; releasing it would only prove that a torn-down runtime
-            // adopts nothing.
             park_owning(core).await;
         }
         SECOND_TURN => {
@@ -1602,9 +1332,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
             .await;
             child.submit("first");
             child.log.wait_settled(1).await;
-            // The first turn is durably answered and its attempt is durably
-            // terminal. The second message is submitted from a quiescent
-            // runtime, so the only durable transitions left are its own.
             rendezvous("first-attempt-settled");
             child.submit("second");
             park_owning(child).await;
@@ -1628,14 +1355,10 @@ async fn scenario_body(root: &Path, scenario: &str) {
             )
             .await;
             child.submit("go");
-            // The first stream is provably open: the model is parked mid-stream
-            // and the publication plane already released frames.
             child.wait_model_parked().await;
             child.submit("while streaming");
             rendezvous("second-inbound-accepted");
             release.send_replace(true);
-            // The second inbound is adopted at the running attempt's next safe
-            // boundary, so this stays one attempt with two model turns.
             child.log.wait_settled(1).await;
             note("settled");
         }
@@ -1666,11 +1389,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
             .await;
             child.submit("start the background command");
             child.log.wait_settled(1).await;
-            // The second turn's Agent Status is composed while the execution
-            // is durably owned and live, so the historical status fact names
-            // it. That is what makes the reopened lineage's status a real
-            // proof: the same runtime that would list a live execution lists
-            // none.
             child.submit("what is running");
             child.log.wait_settled(2).await;
             note("settled");
@@ -1743,42 +1461,20 @@ async fn scenario_body(root: &Path, scenario: &str) {
                         text("acknowledged"),
                         done(ModelFinishReason::Stop),
                     ],
-                    // Exactly six scripts for exactly four attempts: the two
-                    // owning turns take two model turns each, the subagent
-                    // terminal notice and the final human turn one each.
                 ],
                 false,
             )
             .await;
 
-            // The ownership facts and their identities are committed **first**,
-            // so everything they wrote into canonical history lands inside the
-            // prefix the cut will copy rather than behind it. That is the whole
-            // point of the row: the destination inherits the *words* naming a
-            // live execution and a real subagent child, and must inherit none
-            // of the ownership.
             let mut peer = child.stage_live_subagent_child(root, "exit 0");
             child.submit("own the work");
             child.log.wait_settled(1).await;
 
-            // The `subagent` tool returns as soon as the child is running, so
-            // this attempt settles without the child having answered anything.
             child.submit("delegate the task");
             child.log.wait_settled(2).await;
-            // Only now is the delegation answered. The terminal notice is
-            // therefore published into an idle conversation and can only be
-            // adopted as a turn of its own — there is no running attempt for it
-            // to be drained into at a safe boundary, so the attempt count below
-            // is exact rather than racing the publication.
             answer_subagent_delegation(&mut peer).await;
             child.log.wait_settled(3).await;
 
-            // This turn's Agent Status is composed while `exec_1` is live. It
-            // is also the cut boundary, so what the destination copies is
-            // everything strictly before it: both tool results naming the
-            // source's execution and subagent identities, the `UserSource::Agent`
-            // message the child itself produced, and two Agent Status messages
-            // naming the running execution.
             child.submit("what is running");
             child.log.wait_settled(4).await;
 
@@ -1805,17 +1501,9 @@ async fn scenario_body(root: &Path, scenario: &str) {
                     .await
             };
             note(&format!("cut:{}", describe(&outcome)));
-            // Only reached when no publication boundary was armed. The process
-            // now waits for its death still owning the whole composition, so
-            // nothing can settle from this side.
             park_owning((child, peer, supervisor)).await;
         }
         SESSION_RESUME => {
-            // Deliberately a plain turn that starts **nothing**. The copied
-            // history names a live background execution and a real subagent
-            // child; the only honest way to show those words were never
-            // resolved into ownership is for this lineage to own nothing at
-            // all while answering normally.
             let (child, supervisor) = compose_session_child(
                 root,
                 1,
@@ -1927,12 +1615,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
             recovered_stop_competitor(root, scenario == RESUME_STOP_CANCEL).await;
         }
         RESUME_IDLE | RESUME_STOP_SETTLED => {
-            // Nothing is submitted here. A recovery-permitted continuation,
-            // when an independent durable answer obligation allows one, is
-            // therefore distinguishable from new inbound work. The
-            // Issue #130 externally-started dead-tool case intentionally has
-            // no such continuation: it remains terminal and cannot recover
-            // the dead attempt's process-local PostToolBatch marker.
             let child = Child::require(
                 root,
                 vec![vec![
@@ -1955,8 +1637,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
             park_owning(child).await;
         }
         SESSION_PROJECTION => {
-            // Isolate the first request's permission reminder by disabling the
-            // optional Agent Status context contribution.
             let path = lab_paths(root).config;
             let mut document: toml::Value =
                 toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -1965,9 +1645,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 &path,
                 &toml::to_string_pretty(&document).unwrap(),
             );
-            // The parent may kill the child at admission or inside the catalog
-            // commit. In the catalog case, establish that the request's context
-            // has committed before the publisher can enter its own commit.
             let (child, supervisor) =
                 compose_session_child(root, 0, vec![vec![FakeStep::ParkUntilCancelled]], true)
                     .await;
@@ -2161,8 +1838,6 @@ async fn recovered_stop_competitor(root: &Path, cancel: bool) {
     park_owning(child).await;
 }
 
-/// The model watch proves recovery admitted an attempt. The exit gate proves
-/// cancellation settled and cleared its named owner before any next frontier.
 async fn recovered_interrupt(root: &Path, scenario: &str) {
     use crate::goal::{GoalControl, GoalMutation, GoalPhase};
     use crate::runtime::conversation_runtime::Gate;
@@ -2187,8 +1862,6 @@ async fn recovered_interrupt(root: &Path, scenario: &str) {
         runtime.recovery().next_attempt_ordinal(),
     );
 
-    // An edit can wake idle admission even while the model is parked. Block
-    // those wakeups for stale/Human cases, whose newer Active Goal is valid.
     let admission = Arc::new(Gate::default());
     let admission_release = (scenario != GOAL_RECOVER_INTERRUPT).then(|| admission.arm_scoped());
     runtime.install_admission_gate(admission);
@@ -2229,8 +1902,6 @@ async fn recovered_interrupt(root: &Path, scenario: &str) {
             before.autonomous_rounds_consumed
         );
         assert_eq!(after.reference.revision, before.reference.revision + 1);
-        // Exercise the real admission owner repeatedly after settlement, while
-        // Running. Paused must forbid a new round without relying on a delay.
         for _ in 0..8 {
             runtime.admit_now_for_test();
         }
@@ -2252,9 +1923,6 @@ async fn recovered_interrupt(root: &Path, scenario: &str) {
     park_owning(child).await;
 }
 
-/// This fixture never stages an IPC peer or writes physical evidence. The
-/// ordinary rustx child owns composition, canonical Delegate acceptance, drain,
-/// and the receipt. The parent's process-death gate owns the crash interleaving.
 #[derive(Debug)]
 struct PhysicalFixtureIdentities;
 impl crate::runtime::identity::UuidV7Generator for PhysicalFixtureIdentities {
@@ -2290,8 +1958,6 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
         REOPEN_SUBAGENT_SETTLEMENT | REOPEN_SUBAGENT_RESUME
     );
     if !reopening {
-        // Publish the real Session catalog before composing its fixed-identity
-        // runtime so deletion is exercised against ordinary ownership facts.
         SessionCatalog::create_with_identities(
             &root.join("private"),
             &SessionPersistentState::from_input(&crate::local_runtime::SessionConfigInput::new(
@@ -2324,9 +1990,6 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
             final_turn(),
         ]
     };
-    // The relay checks the child startup Session against the authenticated
-    // Client. Use the same catalog authority for this crash fixture's runtime
-    // and its Client reservation.
     let (child, _lineage) = compose_session_child(root, 0, scripts, false).await;
     let registry = child.runtime().subagent_registry().expect("Agent registry");
     let agent_id = if reopening {
@@ -2417,9 +2080,6 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
             accepted.agent_id, accepted.activation_id
         ));
         if reopening {
-            // The retained profile still names the crashed fixture's endpoint.
-            // Prove fresh Delegate acceptance/identity, then explicitly drain
-            // that activation without relying on a replacement provider.
             let settled = registry
                 .interrupt_agent(&agent_id)
                 .await

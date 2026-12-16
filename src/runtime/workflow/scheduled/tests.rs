@@ -171,7 +171,7 @@ fn program(input: &Inputs<'_>) -> WorkflowProgram {
     WorkflowProgram::compile(id(), definition).unwrap()
 }
 
-#[allow(clippy::too_many_lines)] // Compose an actual immutable native generation, never an Attempt.
+#[allow(clippy::too_many_lines)]
 fn fixture(root: &std::path::Path, input: &Inputs<'_>) -> ScheduledWorkflowPreparation {
     fixture_with_executor(root, input, Arc::new(NeverStart))
 }
@@ -664,8 +664,6 @@ fn scheduled_workflow_source_identity_excludes_native_credential_values() {
     );
 }
 
-/// Native model freezing constructs an adapter; it does not invoke a model.
-/// Keep every execution/IO/authority boundary closed during preparation.
 fn assert_no_graph_effects(effects: [usize; 11]) {
     let [
         process,

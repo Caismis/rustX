@@ -1,5 +1,3 @@
-//! Process drain and idle reaping of resident runtimes.
-
 use super::Entry;
 use super::Flight;
 use super::LocalExecutionEndpoint;
@@ -9,7 +7,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 impl SessionRuntimeManager {
-    /// Permanently close native initialization admission before host drain inventories.
     pub(crate) fn begin_draining(
         &self,
         deadline: std::time::Instant,
@@ -118,7 +115,6 @@ impl SessionRuntimeManager {
             && *state.schedule_commits.borrow() == 0
     }
 
-    /// Nonblocking inventory for a composer's forced termination report.
     pub(crate) fn unproven_resources(&self) -> String {
         let Ok(state) = self.registry.0.try_lock() else {
             return "residency snapshot unavailable (admission boundary busy)".into();

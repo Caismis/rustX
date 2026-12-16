@@ -1,4 +1,3 @@
-//! Bounded, descriptor-relative file tree mutations in the Client workspace.
 use crate::mutation::Arbitration;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use progress::{Authority, with_mutation};
@@ -59,7 +58,6 @@ pub(super) fn remove_upload_batch(
     })
 }
 
-// Retried cleanup can observe an unlink that has yet to reach durable storage.
 pub(super) fn sync_cleanup_parent(directory: &PackageDirectory) -> io::Result<()> {
     directory.verify()?;
     #[cfg(test)]
@@ -411,7 +409,6 @@ fn write_upload_chunk(
     }
     authority.commit(|| {
         directory.verify()?;
-        // A failed write may still publish a prefix of the chunk.
         file.write_all(&bytes).inspect_err(|_| authority.changed())
     })?;
     file.sync_all()

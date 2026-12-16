@@ -1,15 +1,7 @@
-//! Two-stage start regressions: preparation validation, the ownership commit
-//! linearization point against cancellation and drain, capacity, and ordinals.
-
 use super::*;
 use crate::durable::JournalStore;
 use crate::runtime::subagent::process::StagedChild;
 
-/// Issue #145 removed the temporary #144 refusal: an externally
-/// sourced capability is no longer rejected in `prepare`. The registry
-/// stages the child exactly as it does for any other frozen
-/// specification, and physical realization (with its own identity
-/// verification) happens inside the child, before it answers `Ready`.
 #[tokio::test]
 async fn an_external_origin_requirement_is_no_longer_refused_by_the_registry() {
     let plane = plane(2);
@@ -40,9 +32,6 @@ async fn an_external_origin_requirement_is_no_longer_refused_by_the_registry() {
             definition,
         },
     ];
-    // The staged override consumes `prepare` before any real process is
-    // spawned, so this asserts exactly one thing: the registry no longer
-    // has a capability-shaped refusal of its own.
     let (parent, _peer) = tokio::net::UnixStream::pair().expect("control pair");
     let (observation_end, _observation_peer) =
         tokio::net::UnixStream::pair().expect("observation pair");
@@ -72,8 +61,6 @@ async fn an_external_origin_requirement_is_no_longer_refused_by_the_registry() {
         "a freshly staged child has anchored no nested process unit yet"
     );
     prepared.staged.rollback().await.expect("rollback");
-    // The selector vocabulary is unchanged: #145 removed a physical
-    // limitation, not a capability model.
     assert_eq!(
         ExactToolSelector::Source {
             source_id: crate::capabilities::ToolSourceId::try_from(String::from("github")).unwrap(),
@@ -149,8 +136,6 @@ async fn a_commit_losing_the_cancellation_race_rolls_back_completely() {
     hook.release();
     let outcome = committer.await.expect("committer");
     assert!(matches!(outcome, Ok(SubagentStartOutcome::RolledBack)));
-    // No record, no durable trace, no ordinal consumption that recovery
-    // would fold.
     assert_eq!(
         plane.registry.all_snapshots(),
         [] as [crate::runtime::subagent::registry::observation::SubagentSnapshot; 0]
@@ -169,12 +154,6 @@ async fn a_commit_losing_the_cancellation_race_rolls_back_completely() {
     ));
 }
 
-/// The ownership/control handoff race is deterministic: durable
-/// ownership and the Running projection are visible while the driver
-/// command handle is deliberately not installed, cancellation commits in
-/// that exact window, and the resumed handoff forwards the sticky cancel
-/// before Delegate. The real child is then killed and reaped, and its
-/// late/no result cannot overtake the canonical cancellation.
 #[allow(clippy::too_many_lines)]
 async fn control_handoff_cancellation_is_lossless(runtime_drain: bool) {
     let plane = plane(4);
@@ -220,8 +199,6 @@ async fn control_handoff_cancellation_is_lossless(runtime_drain: bool) {
         .await
         .expect("cancel task")
     };
-    // Release the deterministic handoff gate after capturing the state,
-    // before assertions, so a failing invariant cannot strand a worker.
     hook.release();
     assert_eq!(cancelling.state, SubagentState::Cancelling);
     let expected_reason = if runtime_drain {
@@ -381,13 +358,6 @@ async fn runtime_drain_between_ownership_and_control_publication_is_lossless() {
     control_handoff_cancellation_is_lossless(true).await;
 }
 
-/// The remaining start-gate edge (Blocker A) is serialized, not
-/// best-effort: while the commit holds the registry mutex at exactly
-/// "command handle installed, gate not yet released", a concurrent
-/// `cancel` provably blocks. Releasing the gate first defines an
-/// already-started child: the driver sends `Delegate` first and the
-/// later cancellation arrives as in-flight cancellation (`Cancel` frame
-/// after `Delegate`), settling one canonical cancelled terminal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn gate_release_wins_the_start_cancel_arbitration_and_cancel_becomes_in_flight() {
@@ -415,9 +385,6 @@ async fn gate_release_wins_the_start_cancel_arbitration_and_cancel_becomes_in_fl
         } if *ownership_subagent_id == subagent_id
     )));
 
-    // A concurrent cancellation is invoked while the commit provably
-    // holds the registry mutex at the install-but-not-released edge; it
-    // cannot complete until the gate-release section returns.
     let (cancel_started_tx, cancel_started_rx) = std::sync::mpsc::channel();
     let (cancel_done_tx, cancel_done_rx) = std::sync::mpsc::channel();
     let cancel_registry = plane.registry.clone();
@@ -451,9 +418,6 @@ async fn gate_release_wins_the_start_cancel_arbitration_and_cancel_becomes_in_fl
     let cancelling = canceller.join().expect("canceller joins");
     assert_eq!(cancelling.state, SubagentState::Cancelling);
 
-    // The gate release won: Delegate is the first parent->child frame,
-    // and the committed cancellation arrives after it as in-flight
-    // cancellation.
     let first = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         super::super::super::ipc::read_parent_frame(&mut child.peer),
@@ -518,8 +482,6 @@ async fn the_capacity_bound_is_enforced_at_commit() {
             .state,
         SubagentState::Running
     );
-    // prepare stages privately even at capacity; the commit is the
-    // linearization point that refuses.
     let _second_child = stage_exit0(&plane);
     let prepared = plane
         .registry
@@ -583,10 +545,6 @@ async fn the_ordinal_sequence_reseeds_above_the_durable_watermark() {
         .expect("settled");
 }
 
-/// A parent generation can die after a child opened its durable store but
-/// before the parent's ownership event committed. The next generation
-/// must preserve that store as an orphaned history boundary and advance
-/// to a fresh child identity instead of reusing it.
 #[tokio::test]
 async fn prepare_skips_an_unpublished_durable_child_identity() {
     #[derive(Debug)]
@@ -747,8 +705,6 @@ async fn ownership_commit_pause_keeps_registry_controls_available() {
             .unwrap();
         registry.commit(prepared, &cancellation).await
     });
-    // Capacity and exact ID are reserved; the durable writer is parked
-    // outside the registry mutex and before canonical ownership exists.
     hook.wait_until_entered();
     assert_eq!(
         plane.registry.all_snapshots(),
@@ -824,8 +780,6 @@ async fn reserved_commit_does_not_lock_registry_and_interrupt_captures_exact_res
             )
             .await
     });
-    // The real owner has installed its durable physical authority and is
-    // parked exactly before appending Reserved, with no registry lock.
     hook.wait_until_entered();
     let snapshot = plane
         .registry

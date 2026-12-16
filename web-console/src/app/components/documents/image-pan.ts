@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** Mouse panning for overflowing image previews; contained images keep native file dragging. */
 
 /**
  * Bind image panning to its existing scrollport without changing zoom or replacing the image.

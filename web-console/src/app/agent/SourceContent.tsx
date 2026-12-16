@@ -11,7 +11,6 @@ import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type Tra
 import { TraceErrorNotice } from '../trajectory/TraceErrorNotice';
 import { OriginalViewer } from './OriginalViewer';
 
-/** Only a monotonic frontier of the same released live text can retain bytes. */
 function advancingPublication(previous: readonly ContentRef[], next: readonly ContentRef[]): boolean {
   return previous.length === next.length && previous.length > 0 && previous.every((before, index) => {
     const after = next[index]!;
@@ -22,7 +21,6 @@ function advancingPublication(previous: readonly ContentRef[], next: readonly Co
   });
 }
 
-/** An aborted canonical message is assembled from the same publication frames. */
 function settledPublication(previous: readonly ContentRef[], next: readonly ContentRef[]): boolean {
   if (previous.length !== 1 || next.length !== 1) return false;
   const [before] = previous, [after] = next;

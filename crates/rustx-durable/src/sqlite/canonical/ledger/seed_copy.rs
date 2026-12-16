@@ -1,5 +1,3 @@
-//! Bulk insertion of the frozen ledger into a destination conversation.
-
 use super::{
     ConversationStoreError, MessageBlock, MessageRecord, SurfaceRevision, Transaction,
     TranscriptCursor, encode, observation, observation_state, optional_display_layout,
@@ -26,7 +24,7 @@ const INSERT_LEDGER: &str = "
     FROM rarray(?1) ORDER BY rowid";
 
 #[derive(serde::Serialize)]
-#[allow(clippy::struct_excessive_bools)] // Four independent predicates index the copied row.
+#[allow(clippy::struct_excessive_bools)]
 struct Entry {
     context: u8,
     kind: &'static str,

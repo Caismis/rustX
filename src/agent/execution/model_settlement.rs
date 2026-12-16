@@ -1,10 +1,9 @@
-//! Atomic ordinary model output; mailbox and publication keep their own owners.
 use super::terminal::CanonicalCommitError;
 use super::{AgentExecution, MessageBlock, RuntimeEvent};
 use crate::durable::{ConversationStoreError, ModelTurnBoundary, ModelTurnSettlement};
 
 impl AgentExecution<'_> {
-    #[allow(clippy::too_many_lines)] // One native commit and its ordered publication.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn commit_model_output(
         &mut self,
         block: MessageBlock,
@@ -30,8 +29,6 @@ impl AgentExecution<'_> {
         let has_tools = matches!(block, MessageBlock::Assistant(message) if message.content.iter().any(|part| matches!(part, crate::message::types::AssistantContentBlock::ToolCall(_))));
         let canonical = self.event_envelope(Self::canonical_event(block).expect("Assistant event"));
         let mailbox = self.tool_runtime.mailbox();
-        // Match start-or-steer admission's lock order. No steer can target
-        // this Attempt between selecting the boundary and committing it.
         let steering = (!has_tools).then(|| mailbox.steering.clone());
         let mut gate = steering
             .as_ref()
@@ -103,9 +100,6 @@ impl AgentExecution<'_> {
         }
         let committed = committed?;
         self.record_persisted_event(committed.provider);
-        // The complete final output is published through its canonical receipt.
-        // Live-prefix backing was consumed by the same commit; publishing those
-        // transient frame receipts now would expose unreadable ContentRefs.
         self.install_observed_canonical(prepared, &committed.canonical_receipt);
         self.record_persisted_event(committed.canonical);
         for event in committed.tool_intent {
@@ -127,8 +121,6 @@ impl AgentExecution<'_> {
             self.precommitted_terminal = Some(terminal.event.clone());
             debug_assert!(!self.terminal_emitted);
             self.terminal_emitted = true;
-            // Publish the committed terminal before releasing the mailbox lease,
-            // so a later acceptance cannot overtake this native boundary.
             self.record_persisted_event(terminal);
             Ok(Some(false))
         } else {

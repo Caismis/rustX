@@ -88,8 +88,6 @@ fn descriptor(
             _ => None,
         },
     };
-    // Leave room for the surrounding array so every projected descriptor can
-    // be paged on its own. Only the WebUI preview is shortened.
     let limit = SKILL_PAGE_DATA_BYTES - 2;
     if rustx_bounded_file::json_fits(&skill, limit) {
         return Ok(Some(skill));
@@ -323,7 +321,7 @@ fn read_instructions(
 }
 
 impl SessionRuntimeManager {
-    #[allow(clippy::too_many_arguments)] // Native wire parameters and physical admission travel together.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn skill_page(
         &self,
         target: SourceTarget,
@@ -338,7 +336,6 @@ impl SessionRuntimeManager {
         }
         let configuration = self.configuration.clone();
         tokio::task::spawn_blocking(move || {
-            // Native discovery/read retains admission even if its RPC waiter leaves.
             let _owner = owner;
             #[cfg(test)]
             native_gate(&configuration.sources.config_path);
@@ -415,7 +412,7 @@ impl SessionRuntimeManager {
         .await
         .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?
     }
-    #[allow(clippy::too_many_arguments)] // Native wire parameters and physical admission travel together.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn skill_read(
         &self,
         target: SourceTarget,
@@ -432,7 +429,6 @@ impl SessionRuntimeManager {
         }
         let configuration = self.configuration.clone();
         tokio::task::spawn_blocking(move || {
-            // Native discovery/read retains admission even if its RPC waiter leaves.
             let _owner = owner;
             #[cfg(test)]
             native_gate(&configuration.sources.config_path);
@@ -471,8 +467,6 @@ impl SessionRuntimeManager {
             .ok_or(SettingsError::Invalid)?;
             let (data_base64, next_offset, revision) = match kind {
                 SkillContentKind::Instructions => {
-                    // User instructions come from their authoritative Host package.
-                    // Workspace instructions use the admitted Client.
                     let workspace = endpoint
                         .as_deref()
                         .filter(|_| package.source() == crate::skills::SkillSource::Workspace);

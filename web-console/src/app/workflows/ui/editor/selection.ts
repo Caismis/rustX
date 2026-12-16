@@ -11,8 +11,6 @@ export type Selection =
   | undefined;
 
 export function viewId(path: BlockPath, kind: 'node' | 'start' | 'note' | 'edge', id = ''): string {
-  // XYFlow interpolates view IDs into double-quoted DOM attribute selectors.
-  // Encode the complete structured identity so quotes cannot break hit testing.
   return encodeURIComponent(JSON.stringify([path.map(step => [step.node]), kind, id]));
 }
 

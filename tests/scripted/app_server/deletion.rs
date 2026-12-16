@@ -1,6 +1,3 @@
-//! Deletion fences against loading, attachment and replacement, physical
-//! cleanup, writer transfer, and deletion recovery under durability
-//! uncertainty.
 #![allow(clippy::too_many_lines)]
 use super::*;
 
@@ -39,10 +36,8 @@ async fn deletion_fence_prevents_loading_publication_and_isolates_other_sessions
         probe.before_compose.arm();
         let load = f.load(0);
         probe.before_compose.entered().await;
-        // Joining callers hold no redundant allocation across retirement.
         let joined_load = f.load(0);
         probe.joined(2).await;
-        // Preview remains available while a load owns its allocation.
         assert_eq!(deletion_revision(&f, 0).await, revision);
         probe.after_delete_fence.arm();
         let delete = delete_task(&f, 0, revision);
@@ -218,7 +213,6 @@ async fn deletion_settles_an_active_native_attempt() {
             .delete_session(&f.sessions[0].id, &revision)
             .await
             .unwrap();
-        // Native coordinator Running -> Draining, not a catalog-only shortcut.
         arrival.notified().await;
         drained.notified().await;
         assert!(matches!(result, SessionDeleteResult::Deleted { .. }));
@@ -253,7 +247,7 @@ async fn committed_delete_rejects_load_before_physical_cleanup_finishes() {
                 .delete_session(&session, &preview.target_revision)
                 .await
         });
-        gate_entered(&gate).await; // Durable delete committed; filesystem cleanup parked.
+        gate_entered(&gate).await;
         assert!(f.load(0).await.unwrap().is_err());
         assert_eq!(probe.compositions.load(Ordering::SeqCst), 0);
         assert_eq!(f.manager.residency(&id), ResidencyState::Unloaded);
@@ -313,7 +307,6 @@ async fn load_claim_is_visible_to_delete_before_allocation_acquisition() {
         let joined = f.load(0);
         probe.joined(2).await;
         let delete = delete_task(&f, 0, revision);
-        // This watch fires only when delete sees and joins the registered flight.
         probe
             .unloads_joined
             .subscribe()
@@ -606,7 +599,6 @@ async fn recovery_settles_durability_uncertainty_without_runtime_reconstruction(
         );
         assert!(f.load(0).await.unwrap().is_err());
         assert_eq!(probe.compositions.load(Ordering::SeqCst), 1);
-        // Repeated reconciliation confirms absence; it never recreates authority.
         assert!(matches!(
             f.manager.recover_session_deletion(session).await.unwrap(),
             SessionDeleteResult::NotFound { .. }
@@ -714,7 +706,7 @@ async fn deletion_retires_abandoned_unpublished_activation_without_inventing_an_
             registry.unproven_settlements(),
             [] as [crate::runtime::identity::SubagentId; 0]
         );
-        drop(runtime); // release the inspection lease before actual deletion cleanup
+        drop(runtime);
         let revision = deletion_revision(&f, 0).await;
         assert!(matches!(
             f.manager

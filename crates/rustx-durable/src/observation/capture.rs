@@ -207,8 +207,6 @@ impl Capture {
         if self.remaining < prepared.required {
             return false;
         }
-        // Zero means the original capture never requested item admission.
-        // Its metadata alone must not add a requirement at the current offset.
         if prepared.required != 0 {
             self.required = self
                 .required

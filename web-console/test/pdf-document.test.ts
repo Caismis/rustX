@@ -74,7 +74,6 @@ it('bounds scratch canvas count, individual and aggregate pixels before allocati
     const entries = Array.from({ length: 4 }, () => budget.create(2048, 2048));
     expect(() => budget.create(1, 1)).toThrow('parser_limit'); expect(context).toHaveBeenCalledTimes(4);
     budget.reset(entries[0], 1, 1);
-    // Ordinary Office knockout groups need more than eight tiny canvases.
     const extra = Array.from({ length: 124 }, () => budget.create(1, 1));
     expect(() => budget.create(1, 1)).toThrow('parser_limit');
     expect(() => budget.reset(extra[0], 2048, 2048)).toThrow('parser_limit');

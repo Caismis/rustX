@@ -1,4 +1,3 @@
-//! Ordered Derived evidence. The wire format remains an array of complete references.
 use serde::{Deserialize, Serialize, de, ser::SerializeSeq};
 use std::{
     fmt,
@@ -56,7 +55,6 @@ impl<T> SourceRefs<T> {
     }
 }
 
-// Independent readers share the anonymous file, never its cursor position.
 struct Cursor<'a> {
     file: &'a Mutex<File>,
     offset: u64,

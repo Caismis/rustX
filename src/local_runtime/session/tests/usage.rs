@@ -1,17 +1,8 @@
-//! Unused-Session classification against accepted work.
-
 use super::super::SESSION_LIST_PAGE_LIMIT;
 use super::*;
 use crate::durable::CanonicalStore;
 use crate::durable::ConversationInboundCapability;
 
-/// The one Session lifecycle classification every product path shares:
-/// startup reuse, `/new`, and `/resume` visibility. An unused Session is
-/// exactly one untouched `New` root node — no canonical history, no
-/// durable Pending Inbound — and `/resume` never lists it. Any committed
-/// message disqualifies the Session, and so does durable acceptance of a
-/// prompt that was never adopted, a branch node, or fork provenance,
-/// even when the node's own conversation history is empty.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn only_an_untouched_root_session_counts_as_unused() {
@@ -35,7 +26,6 @@ fn only_an_untouched_root_session_counts_as_unused() {
         "a created Session is visible even before user work"
     );
 
-    // A Session-local model choice is metadata, not use.
     catalog
         .persist_model(&first_session(&catalog), config().initial_model().clone())
         .expect("persist Session model");
@@ -49,8 +39,6 @@ fn only_an_untouched_root_session_counts_as_unused() {
         "metadata does not change usage classification"
     );
 
-    // A message that was accepted durably but never adopted is already
-    // this Session's work, however empty the canonical history still is.
     let (session_id, node, _) = catalog
         .lineage(&first_session(&catalog), None)
         .map(|(node, state)| (first_session(&catalog), node, state))
@@ -79,8 +67,6 @@ fn only_an_untouched_root_session_counts_as_unused() {
     );
     drop(pending_store);
 
-    // A restart reads the same classification back while the prompt is
-    // still only pending.
     let reopened = reopen_catalog(directory.path());
     assert!(
         !reopened
@@ -98,8 +84,6 @@ fn only_an_untouched_root_session_counts_as_unused() {
             .expect("used root")
     );
 
-    // Branching at the first user message leaves the active node's own
-    // conversation empty, while the Session itself is anything but.
     let source_store = store_for(&catalog, &source_session, &source_conversation);
     let revision = source_store.load_head().expect("source head").revision;
     let source = lineage_at(&source_store, &source_conversation, revision);
@@ -150,7 +134,6 @@ fn only_an_untouched_root_session_counts_as_unused() {
         "the shell is still durable catalog state"
     );
 
-    // A restart preserves the used/unused classification exactly.
     let reopened = reopen_catalog(directory.path());
     assert!(
         reopened
@@ -163,15 +146,6 @@ fn only_an_untouched_root_session_counts_as_unused() {
     );
 }
 
-/// The Issue #167 race regression. The classification used to combine
-/// two independent durable reads — the current Surface head and the
-/// current Pending Inbox — and adoption commits between them produced a
-/// state that never existed: pre-adoption head + post-adoption empty
-/// inbox = a false "unused". This test forces exactly that interleaving
-/// through the real classifier: it parks `is_unused` after the
-/// pre-adoption head observation, runs the Agent Loop's atomic adoption,
-/// and then lets the classification finish. The monotonic acceptance
-/// watermark must still settle it as used.
 #[test]
 fn adoption_racing_classification_cannot_hide_accepted_work() {
     let (directory, mut catalog, _config) = open_catalog();
@@ -181,8 +155,6 @@ fn adoption_racing_classification_cannot_hide_accepted_work() {
         .expect("root lineage");
     let store = store_for(&catalog, &session_id, &node.conversation_id);
 
-    // Durable acceptance of user work, not yet adopted: the state the
-    // race starts from.
     let accepted = store
         .accept_inbound(crate::durable::InboundDraft {
             message_id: None,
@@ -198,9 +170,6 @@ fn adoption_racing_classification_cannot_hide_accepted_work() {
         SurfaceRevision::INITIAL
     );
 
-    // Park the classifier between its Surface-head observation and its
-    // acceptance-watermark read: it has provably observed the
-    // pre-adoption half of the durable state.
     let gate = catalog.arm_classification_gate();
     let classifying = {
         let catalog = catalog.clone();
@@ -208,8 +177,6 @@ fn adoption_racing_classification_cannot_hide_accepted_work() {
     };
     gate.wait_entered();
 
-    // The Agent Loop's atomic adoption transition: canonical append,
-    // Surface advance, and Pending removal in one commit.
     let adopted = store
         .adopt_pending_batch(accepted.sequence, None)
         .expect("adopt pending inbound");
@@ -232,8 +199,6 @@ fn adoption_racing_classification_cannot_hide_accepted_work() {
         "durable acceptance is monotonic: adoption can never make an accepted Session unused"
     );
 
-    // The classification stays used after the adoption and across a
-    // restart.
     assert!(
         !catalog
             .is_session_unused(&first_session(&catalog))

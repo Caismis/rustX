@@ -89,7 +89,6 @@ async fn production_uv_materializes_a_managed_package_environment() {
         Some("1")
     );
 
-    // An unchanged package reuses the published state verbatim.
     let reused = store
         .ensure_prepared(&package, &rustx::runtime::CancellationSignal::new())
         .await

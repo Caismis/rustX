@@ -1,4 +1,3 @@
-// Cross-refresh proofs must match fresh reads, including malformed source error ordering.
 fn response_cache_prime(
     store: &SqliteConversationStore,
     cut: &ObservationReadCut,
@@ -63,9 +62,6 @@ fn response_cache_assert_fresh(
     let mut actual = original.clone();
     let cached =
         crate::response_completed::decorate_through(store, &mut actual, cut.read.journal);
-    // Force the unchanged native read algorithm: only its cross-refresh reuse
-    // is invalidated. This also compares exact failure order for malformed SQL
-    // cells where the older name-based test oracle has different authority.
     store.conn.response.invalidate();
     let mut expected = original.clone();
     let native =
@@ -228,8 +224,6 @@ fn response_cache_inherited_rewrites_and_schema_changes_keep_native_failure_orde
         .unwrap();
     let cut = store.observation_read_cut().unwrap();
     let page = response_page_at(&store, &cut);
-    // Inherited proofs can remain uncached; they must still coexist with the
-    // cache and preserve their independent membership/header failure ordering.
     response_cache_assert_fresh(&store, &cut, &page).unwrap();
     store
         .lock()

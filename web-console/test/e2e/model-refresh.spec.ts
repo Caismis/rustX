@@ -18,7 +18,6 @@ for (const width of [1440, 390]) test(`provider single-click navigation and work
       if (request.url().endsWith('/configuration') && request.postDataJSON()?.operation?.kind === 'read') workspaceReads++;
     });
     await page.goto('/'); await connectRemote(page, fixture.endpoint, fixture.token);
-    // Establish a native published catalog and a resident composer before editing.
     await openEmptySession(page, fixture, 'Workspace A');
     await chooseWorkspace(page, 'Workspace A');
     const trigger = page.locator('[data-model-select]');
@@ -35,8 +34,6 @@ for (const width of [1440, 390]) test(`provider single-click navigation and work
     const second = settings.getByRole('form', {name:'Provider second',exact:true});
     await second.getByLabel('Base URL', {exact:true}).fill(`${fixture.providerUrl}/v1`);
     await second.getByLabel('API Key', {exact:true}).fill('fixture-only');
-    // Edits stage as drafts; the page footer's Save is the only commit, and
-    // provider details swap through the '← Model Settings' breadcrumb.
     const backToList = settings.getByRole('button', {name:'Model Settings', exact:true});
     const save = () => settings.getByRole('button', {name:'Save', exact:true}).click();
     await save();
@@ -59,7 +56,6 @@ for (const width of [1440, 390]) test(`provider single-click navigation and work
       const dialog = page.getByRole('dialog', {name:'Add Model',exact:true});
       await dialog.getByLabel('Model ID', {exact:true}).fill(id);
       await dialog.getByRole('button', {name:'Save Add Model',exact:true}).click();
-      // The dialog closes after the native save and its authoritative readback.
       await expect(dialog).toHaveCount(0, { timeout: 10_000 });
       await expect(settings.getByRole('listitem', {name:`fixture/${id}`,exact:true})).toBeVisible();
     };
@@ -72,7 +68,6 @@ for (const width of [1440, 390]) test(`provider single-click navigation and work
     await expect(page.getByRole('menuitemradio', {name:'fixture/fresh-model',exact:true})).toBeVisible();
     await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
 
-    // A second edit also reaches a new draft in the same Workspace without a reload.
     await page.getByRole('button', {name:'Settings',exact:true}).click();
     await addModel('newest-model');
     await chooseWorkspace(page, 'Workspace A');
@@ -220,8 +215,6 @@ compat = { chat_reasoning_replay = "omit" }
     const other = settings.getByRole('button', {name:'other →', exact:true});
     const primary = settings.getByRole('button', {name:'fixture →', exact:true});
     const unavailable = settings.getByRole('button', {name:'Test connection for unconfigured', exact:true});
-    // Providers live on the list; the detail replaces it, so switching
-    // providers always starts back at the list.
     await back.click();
     await other.click();
     await unavailable.click();
@@ -279,7 +272,6 @@ test('deleting the default and then the last model preserves old conversations a
       await page.getByRole('menuitemradio', {name:model, exact:true}).click();
       await expect(page.locator('[data-model-menu]')).toHaveCount(0);
     };
-    // Also make the removed model the browser's most recent selection.
     await chooseModel('fixture/console-model');
     await input.fill('Before model deletion');
     await send.click();
@@ -300,8 +292,6 @@ test('deleting the default and then the last model preserves old conversations a
     await chooseWorkspace(page, 'Workspace A');
     await expect(trigger).toContainText('fixture/second-model');
     await input.fill('Start with the replacement');
-    // Keep the provider fixture focused on the primary model, as in the
-    // other real first-submission tests.
     wire.holdNext('thread/start');
     await send.click();
     await expect.poll(() => wire.held()).toBe(1);
@@ -394,8 +384,6 @@ compat = { chat_reasoning_replay = "omit" }
     await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
     const oldId = await openEmptySession(page, fixture, 'Workspace A');
-    // The source default follows the primary for future Sessions. Only this
-    // existing Session carries an explicit auxiliary selection to recover.
     const oldSession = await native.attach(oldId);
     const model = await oldSession.modelGet();
     await oldSession.modelSet({ ...model.configured, auxiliary: { mode: 'explicit', model: 'fixture/console-model' } });
@@ -457,8 +445,6 @@ compat = { chat_reasoning_replay = "omit" }
       await expect(dialog).toHaveCount(0);
       await expect(page.getByRole('listitem', {name:replacementModel, exact:true})).toBeVisible();
 
-      // The resident conversation must see the new catalog before another
-      // Session can bootstrap publication for its Workspace.
       await returnHome(page);
       await oldRow.click();
       await expect(history).toBeVisible();
@@ -509,8 +495,6 @@ compat = { chat_reasoning_replay = "omit" }
     const primaryRequest = primaryRequests()[beforeRequests];
     expect(primaryRequest.params.config).toMatchObject({model:replacementModel, auxiliary:beforeSelection.configured.auxiliary});
     expect(primaryRequest.params).not.toHaveProperty('recover_unavailable_auxiliary');
-    // Observe this exact native refusal before checking that no model state
-    // changed. A primary gesture cannot clear an unavailable Explicit auxiliary.
     await expect.poll(() => wire.responses.some(response => response.id === primaryRequest.id)).toBe(true);
     expect(wire.responses.find(response => response.id === primaryRequest.id)).toEqual({
       id: primaryRequest.id, method:'session/setModel', result:undefined,
@@ -526,8 +510,6 @@ compat = { chat_reasoning_replay = "omit" }
     expect(refusedSettings.settings.model).toEqual(beforeSettings.settings.model);
     expect(refusedSettings.revision).toBe(beforeSettings.revision);
 
-    // Recovery is a separate explicit native request, with the unchanged
-    // auxiliary carried from authoritative readback and deliberate opt-in.
     await page.keyboard.press('Escape');
     const recovered = await oldSession.modelSet({...refused.configured, model:replacementModel}, true);
     expect(recovered.configured).toMatchObject({

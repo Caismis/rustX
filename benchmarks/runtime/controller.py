@@ -89,7 +89,6 @@ def validate_sample(result, sample, case, log_text):
             expected_messages=copy.deepcopy(sample['canonical'])
             for message in expected_messages:
                 if message['role']=='tool':
-                    # Declared lossless structural-JSON representation of native u64.
                     message['result']['duration_ms']=str(message['result']['duration_ms'])
             assert late['messages']==expected_messages, 'late snapshot lost or changed ordered messages'
             assert checkpoint['read_cut']['source_cut']['ledger_through']==len(sample['canonical'])
@@ -105,8 +104,6 @@ def validate_sample(result, sample, case, log_text):
                 actual_text={(v['message_id'],v['block_index']):v['text'] for v in observed['text']}
                 assert len(actual_text)==len(observed['text']), 'duplicate observed block'
                 if case=='cancel' and actual_text:
-                    # Cancellation may expose an uncommitted native partial. It is
-                    # checked separately, never erased or treated as canonical output.
                     provisional=sample['live_requests'][0]['snapshot']['provisional_message_id']
                     expected_text={(provisional,'ContentBlockIndex(0)'):'partial'}
                 assert actual_text==expected_text, 'observed text differs from canonical/provider partial'
@@ -153,8 +150,6 @@ def run(argv, stem, case, env, project):
             log.flush()
             result['product_exit'] = product.wait()
             result['through_product_exit_ns'] = time.monotonic_ns() - began
-            # Keep the provider alive until the product has closed/reopened/cleaned
-            # up and exited; no product counter can contain provider reaping.
             teardown = time.monotonic_ns()
             result['provider_report'] = control(f"http://127.0.0.1:{provider_ready['port']}", '/__control/shutdown')
             stem.with_suffix('.provider.stdout').write_text(provider.stdout.read())

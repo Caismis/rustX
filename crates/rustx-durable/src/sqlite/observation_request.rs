@@ -1,7 +1,7 @@
 //! Structural inspection of frozen requests and segmented state sources.
 use super::{Connection, ConversationStoreError, OptionalExtension, params, sqlite_error, storage};
 use crate::observation::{
-    HEADER_PAGE_MAX, ObservationValueChunk, RequestObservationField, RequestObservationHeader,
+    ObservationValueChunk, RequestObservationField, RequestObservationHeader,
     RequestObservationPage,
 };
 use crate::sqlite::statements::FixedStatements;
@@ -429,9 +429,6 @@ fn bounded_message_descriptor(
     mut loaded: usize,
     deferred: bool,
 ) -> Result<serde_json::Value, ConversationStoreError> {
-    // A full native input view may carry detail-sized blocks. Admit its
-    // canonical descriptor before materializing JSON; original block bytes
-    // remain available through the exact canonical bindings below.
     #[derive(serde::Serialize)]
     struct Descriptor<'a> {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -479,9 +476,6 @@ fn bounded_message_descriptor(
     };
     Ok(value)
 }
-// The selected suffix is in canonical order. Probe only the transition from
-// installed history to new input, including when compaction ran after inbound
-// adoption. Never fold a request-only insertion into an unproven prefix.
 fn retained_count(
     connection: &Connection,
     snapshot: &crate::model::snapshot::RequestSnapshot,
@@ -592,7 +586,6 @@ fn message_value_capture(
         loaded,
         next_offset: (loaded < total).then_some(loaded),
     }];
-    // Inspection metadata only, outside the exact serialized model input.
     if let Some(count) = retained {
         value["retained_count"] = serde_json::Value::from(count);
     }

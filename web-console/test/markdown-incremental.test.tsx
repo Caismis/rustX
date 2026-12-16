@@ -13,15 +13,6 @@ import { parseGfm } from '../src/presentation/markdown/parse.ts'
 
 afterEach(cleanup)
 
-/**
- * A many-block document exercising every freeze-sensitive construct. The
- * prefix-equivalence property below holds only while no reference or
- * footnote definition lands on the far side of a freeze boundary from its
- * use: a fresh mount parses everything in one tree while the live stream's
- * frozen blocks are already baked (the fingerprint test demonstrates the
- * documented deviation). Keep definitions adjacent to their references when
- * extending this corpus.
- */
 const STREAM_DOC = [
   '# Title',
   '',
@@ -79,7 +70,6 @@ describe('incremental streaming rendering', () => {
     const firstBlock = live.container.querySelector('p')
     expect(firstBlock?.textContent).toBe(paragraphs[0])
     live.rerender(<MarkdownText text={paragraphs.join('\n\n')} streaming />)
-    // Same DOM node instance: the block kept its key across the freeze boundary.
     expect(live.container.querySelector('p')).toBe(firstBlock)
     expect(live.container.querySelectorAll('p')).toHaveLength(paragraphs.length)
     live.unmount()
@@ -147,13 +137,9 @@ describe('incremental parsing is actually in effect', () => {
       parser.update(text)
     }
     expect(text.length).toBeGreaterThan(1500)
-    // Warm-up aside, every parse sees only the unstable tail: bounded by a
-    // few paragraphs, not the growing document.
     const steady = calls.slice(5)
     expect(Math.max(...steady.map(call => call.length))).toBeLessThan(200)
     expect(steady.every(call => !call.includes('Paragraph number 0 '))).toBe(true)
-    // Cumulative parsed bytes stay linear in the document; full re-parsing
-    // would have accumulated ~40/2 times the document length here.
     const totalParsed = calls.reduce((sum, call) => sum + call.length, 0)
     expect(totalParsed).toBeLessThan(text.length * 5)
   })
@@ -200,7 +186,6 @@ describe('incremental parsing is actually in effect', () => {
     const fresh = render(<MarkdownText text={doc} streaming />)
     expect(fresh.container.querySelector('a')?.getAttribute('href')).toBe('https://example.com/target')
     fresh.unmount()
-    // The settled swap re-parses everything and heals the deviation.
     live.rerender(<MarkdownText text={doc} />)
     expect(live.container.querySelector('a')?.getAttribute('href')).toBe('https://example.com/target')
     live.unmount()
@@ -217,8 +202,6 @@ describe('freeze dynamics around frontier-sensitive constructs', () => {
     for (const line of ['const a = 1\n', '\n', 'looks like a paragraph\n', '- looks like a list\n']) {
       text += line
       const grown = parser.update(text)
-      // The fence swallows everything appended, so the block census cannot
-      // grow and the freeze boundary must hold still.
       expect(grown.frozen.length).toBe(frozenAtOpen)
       expect(grown.tail[grown.tail.length - 1]?.node.type).toBe('code')
     }
@@ -497,7 +480,6 @@ describe('IncrementalMarkdownParser', () => {
     const second = parser.update('a\n\nb\n\nc\n\nd\n\ne\n\nf\n\ng')
     expect(second.frozen).toHaveLength(5)
     expect(second.tail).toHaveLength(2)
-    // Previously returned frozen entries keep their identity and keys.
     expect(second.frozen.slice(0, 3)).toEqual(first.frozen)
     expect(second.generation).toBe(first.generation)
   })
@@ -549,7 +531,6 @@ describe('IncrementalMarkdownParser', () => {
     const result = parser.update('a\n\nb\n\nc\n\nd\n\ne')
     expect(result.frozen).toHaveLength(0)
     expect(result.tail).toHaveLength(5)
-    // Fallback keys stay unique per sibling.
     expect(new Set(result.tail.map(b => b.key)).size).toBe(5)
   })
 })

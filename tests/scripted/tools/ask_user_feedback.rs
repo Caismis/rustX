@@ -1,7 +1,3 @@
-//! Native questionnaire argument integrity and rejection feedback through the
-//! ordinary Agent Loop. All model turns and human answers are scripted; the
-//! real registry, durable history, and interaction coordinator own the path.
-
 use std::sync::{Arc, Mutex};
 
 use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest, AttemptLifecycle};

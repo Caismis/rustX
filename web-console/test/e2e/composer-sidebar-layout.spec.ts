@@ -30,7 +30,6 @@ for (const locale of ['en', 'zh']) test(`composer follows its pane width with bo
       expect(rect.x).toBeGreaterThanOrEqual(dock.x);
       expect(rect.x + rect.width).toBeLessThanOrEqual(dock.x + dock.width + 1);
     }
-    // Truncation cannot consume the context percentage or the statistics icons.
     await expect(readings.last()).toHaveText('10%');
     expect(await readings.locator('svg').evaluateAll(icons => icons.every(icon => icon.getBoundingClientRect().width === 14))).toBe(true);
     for (const control of [add, card.locator('button[aria-haspopup="menu"]').first(), model, send]) {
@@ -51,7 +50,6 @@ for (const locale of ['en', 'zh']) test(`composer follows its pane width with bo
   await panel.getByRole('button', { name: 'docs', exact: true }).click();
   await panel.getByRole('button', { name: 'guide.md', exact: true }).click();
   await expect(panel.getByRole('heading', { name: 'Rendered document' })).toBeVisible();
-  // Resize the actual pane, without changing the desktop viewport.
   const handle = page.locator('[data-side="rightbar"]');
   const resize = async (x: number) => {
     const rect = (await handle.boundingBox())!;
@@ -60,7 +58,7 @@ for (const locale of ['en', 'zh']) test(`composer follows its pane width with bo
     await oneRow();
     expect((await card.boundingBox())!.height).toBe(height);
   };
-  await resize(680); // 400px main pane: permissions lose their label, not their control.
+  await resize(680);
   const readings = page.locator('[data-composer-dock]:visible').getByRole('button');
   const inspectStatistics = async () => {
     await readings.nth(0).click();
@@ -102,7 +100,6 @@ for (const locale of ['en', 'zh']) test(`composer follows its pane width with bo
   await oneRow();
   await page.getByRole('button', { name: locale === 'zh' ? '主页' : 'Home', exact: true }).click();
   await oneRow();
-  // A multiline draft reserves natural space above the sticky seat.
   await input.fill('A growing draft\n'.repeat(8));
   const last = page.locator('[data-chat-anchor-key]').last(), seat = page.locator('[data-composer-seat]:visible');
   await expect.poll(async () => { const row = (await last.boundingBox())!, box = (await seat.boundingBox())!; return row.y + row.height - box.y; }).toBeLessThanOrEqual(1);
@@ -114,7 +111,6 @@ for (const locale of ['en', 'zh']) test(`composer follows its pane width with bo
   await oneRow();
   await inspectStatistics();
   await page.screenshot({ path: `/tmp/rustx-stats-mobile-${locale}.png` });
-  // On very narrow seats, demand measurement collapses the model to its icon.
   await expect.poll(() => model.evaluate(el => getComputedStyle(el.querySelector('span')!).display)).toBe('none');
   await model.click();
   await expect(page.getByRole('menu').first()).toBeVisible();

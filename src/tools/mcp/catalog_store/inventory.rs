@@ -1,5 +1,3 @@
-//! Resource and template observations use the same source authority, ticket
-//! fence and retention policy as tools, with separate replacement domains.
 use super::{CAPACITY, CatalogKey, CatalogTicket, McpCatalogStore, TTL, store};
 use crate::tools::mcp::catalog::{CatalogKind, CatalogPage, ToolCatalogCursor};
 use rusqlite::{Connection, OptionalExtension as _};
@@ -123,6 +121,5 @@ pub(crate) async fn inventory_continuation(
     })
     .await
     .map_err(io::Error::other)??;
-    // A source edit or newer scan may have won while the page was being read.
     Ok(lookup().and(page))
 }

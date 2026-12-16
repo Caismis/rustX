@@ -23,8 +23,6 @@ import { WorkspaceHostError, type ProductHostWorkspaces, type WorkflowHostOperat
 
 interface ObservedRequest { id: string | number; method: string; params: Record<string, unknown> }
 const native = vi.hoisted(() => {
-  /** `native` is the identity the App Server answering at the endpoint
-   * reports at `initialize`; `gate`, when set, holds that answer. */
   const state = { requests: [] as ObservedRequest[], connects: 0, native: 'native-a', catalogGate: undefined as Promise<void> | undefined, gate: undefined as Promise<void> | undefined };
   class FakeTransport implements AppServerTransport {
     readonly closed = undefined;
@@ -61,7 +59,6 @@ vi.mock('../../tui/src/app-server/websocket-transport.ts', () => ({
 const directories: string[] = [];
 afterEach(() => { directories.splice(0).forEach(path => rmSync(path, { force: true, recursive: true })); });
 beforeEach(() => { native.state.requests.length = 0; native.state.connects = 0; native.state.native = 'native-a'; native.state.gate = undefined; native.state.catalogGate = undefined; });
-/** Requests other than connection initialization. */
 const dispatched = () => native.state.requests.filter(request => request.method !== 'initialize');
 
 const endpoint = 'ws://127.0.0.1:8080/';
@@ -78,8 +75,6 @@ const operations: WorkflowHostOperation[] = [
 ];
 
 describe('Workflow operations and Product Host authority (R1)', () => {
-  /** H1 maps registration R to directory A. H2 replaces H1, keeps the
-   * persisted registration R, and maps its location to directory B. */
   function replacement() {
     const root = mkdtempSync(join(tmpdir(), 'workflow-authority-')); directories.push(root);
     const a = join(root, 'A'), b = join(root, 'B'); mkdirSync(a); mkdirSync(b);
@@ -108,7 +103,6 @@ describe('Workflow operations and Product Host authority (R1)', () => {
     await h2.workflowWorkspace({ authorityId: current.authorityId, endpoint: current.endpoint }, 'native-a', registration.id, { kind: 'tool_catalog', source: 'fast', cursor });
     expect(dispatched().at(-1)?.params).toEqual({ target: { kind: 'workspace', directory: b }, source: 'fast', cursor });
 
-    // The replacement's own scope reaches exactly its own mapping.
     await h2.workflowWorkspace({ authorityId: current.authorityId, endpoint: current.endpoint }, 'native-a', registration.id, operations.find(operation => operation.kind === 'write')!);
     const [write] = native.state.requests.filter(request => request.method === 'configuration/sourceWrite');
     expect(write.params.target).toEqual({ kind: 'workspace', directory: b });
@@ -128,12 +122,9 @@ describe('Workflow operations and Product Host authority (R1)', () => {
     const client = fakeClient();
     const port = createWorkflowPort({ client: client.client, host: () => forwarding, hostAuthority: authority.capture(), scope: { kind: 'workspace', workspaceId: registration.id } });
 
-    // H2 replaces H1 behind the same Product Host address.
     host = h2;
-    // Before the browser observes the replacement, the Host refuses it.
     await expect(port.write('flow', 'missing', { operation: 'create', description: 'x' })).rejects.toMatchObject({ failure: { kind: 'unavailable' } });
     await expect(port.enable('flow', 'missing', true, { kind: 'workspace', directory: '/old' })).rejects.toMatchObject({ failure: { kind: 'unavailable' } });
-    // After it does, the port refuses before calling the Host at all.
     await authority.observe();
     await expect(port.list()).rejects.toMatchObject({ failure: { kind: 'unavailable', message: 'product_host_replaced' } });
     expect(native.state.requests).toHaveLength(0);
@@ -162,7 +153,6 @@ describe('Workflow operations and Product Host authority (R1)', () => {
 });
 
 describe('Workflow operations and native App Server authority', () => {
-  /** One Product Host H that stays alive throughout, and one registration. */
   async function host() {
     const root = mkdtempSync(join(tmpdir(), 'workflow-native-')); directories.push(root);
     const a = join(root, 'A'); mkdirSync(a);
@@ -172,13 +162,9 @@ describe('Workflow operations and native App Server authority', () => {
     await authority.observe();
     return { h, catalog, registration: catalog.workspaces[0].id, authority, directory: a };
   }
-  /** A browser connected to native A; its snapshot keeps A's identity and
-   * authority revision after it loses that connection. */
   const browser = () => ({
     client: { toolCatalog: new ToolCatalogReads(), getSnapshot: () => ({ endpoint, authorityRevision: 1, authorityId: 'native-a', connection: 'connected', generation: 1 }), request: () => Promise.reject(new Error('not connected')) } as unknown as AppServerClient,
   });
-  // A missing-target create and an unchanged-revision replace would both
-  // pass CAS on a replacement server; identity, not revision, refuses them.
   const portOperations: [string, (port: ReturnType<typeof createWorkflowPort>, directory: string) => Promise<unknown>][] = [
     ['list', port => port.list()],
     ['enable', (port, directory) => port.enable('flow', 'missing', true, { kind: 'workspace', directory })],
@@ -196,7 +182,6 @@ describe('Workflow operations and native App Server authority', () => {
     native.state.native = 'native-b';
     const outcome = await run(port, directory).then(() => undefined, error => error);
     expect(outcome).toBeInstanceOf(WorkflowOperationError);
-    // Known and unavailable: never an uncertain write.
     expect((outcome as WorkflowOperationError).failure).toMatchObject({ kind: 'unavailable', message: 'App Server authority replaced' });
     expect(native.state.connects).toBe(1);
     expect(dispatched()).toEqual([]);
@@ -219,7 +204,6 @@ describe('Workflow operations and native App Server authority', () => {
     const writing = port.write('flow', 'missing', { operation: 'create', description: 'x' }).then(() => undefined, error => error);
     await flush();
     expect(native.state.requests.map(request => request.method)).toEqual(['initialize']);
-    // B now answers at the endpoint; the paused initialization completes there.
     native.state.native = 'native-b';
     release();
     const outcome = await writing;
@@ -232,7 +216,6 @@ describe('Workflow operations and native App Server authority', () => {
     const port = createWorkflowPort({ client: browser().client, host: () => h, hostAuthority: authority.capture(), scope: { kind: 'workspace', workspaceId: registration } });
     await port.list();
     await expect(port.write('flow', 'missing', { operation: 'create', description: 'x' })).resolves.toMatchObject({ acknowledgement: { revision: 'sha256:created' } });
-    // Each operation opened its own connection: transport generation is not identity.
     expect(native.state.connects).toBe(2);
     const write = dispatched().find(request => request.method === 'configuration/sourceWrite')!;
     expect(write.params.target).toEqual({ kind: 'workspace', directory });
@@ -288,13 +271,11 @@ describe('Workflow operations and native App Server authority', () => {
     const scope = { authorityId: catalog.authorityId, endpoint: catalog.endpoint };
     const create = { kind: 'write', id: 'flow', expected_revision: 'missing', edit: { operation: 'create', description: 'x' } } as const;
     try {
-      // Missing or malformed: refused before the Host is reached.
       for (const body of [{ scope, id: registration, operation: create }, { scope, native: '', id: registration, operation: create }, { scope, native: 7, id: registration, operation: create }]) {
         const response = await fetch(`${base}/workflow`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         expect(response.status).toBe(400);
       }
       expect(native.state.connects).toBe(0);
-      // The typed client carries it; the Host compares it with the server it reached.
       vi.stubGlobal('location', new URL(`http://127.0.0.1:${address.port}/`));
       const client = new HttpWorkspaceHost();
       native.state.native = 'native-b';
@@ -307,7 +288,6 @@ describe('Workflow operations and native App Server authority', () => {
   });
 });
 
-/** An App Server client whose authority and replies the test controls. */
 function fakeClient() {
   const snapshot = { endpoint, authorityRevision: 1, authorityId: 'native-a' as string | undefined, connection: 'connected', generation: 1 };
   const pending: { method: string; resolve: (value: unknown) => void; reject: (reason: unknown) => void }[] = [];
@@ -330,7 +310,6 @@ describe('A known write acknowledgement across a later authority change (R5)', (
     pending[0].resolve({ type: 'sources_written', revision: 'sha256:acknowledged', configuration_revision: '9' });
     await flush();
     expect(pending.map(row => row.method)).toEqual(['configuration/sourceWrite', 'workflow/read']);
-    // The authority changes while the reread is pending, and the reread fails.
     snapshot.authorityRevision = 2;
     pending[1].reject(new Error('connection replaced'));
     await expect(writing).resolves.toEqual({
@@ -352,8 +331,6 @@ describe('A known write acknowledgement across a later authority change (R5)', (
       acknowledgement: { revision: 'sha256:acknowledged', configuration_revision: null },
       reread: { status: 'failed', error: 'server_replaced' },
     });
-    // The port stays bound to its original server: it neither rebinds nor
-    // reads from the replacement.
     await expect(port.read('flow')).rejects.toBeInstanceOf(WorkflowOperationError);
     expect(pending).toHaveLength(2);
   });
@@ -384,14 +361,12 @@ describe('A known write acknowledgement across a later authority change (R5)', (
 describe('Library activation after connection bootstrap (R9)', () => {
   it('lists Global on first activation when the surface was created before the connection completed', async () => {
     const { client, snapshot, pending } = fakeClient();
-    // App startup: no server authority observed yet, and no Workspace.
     snapshot.endpoint = '' as typeof snapshot.endpoint;
     snapshot.authorityRevision = 0;
     const authority = new WorkspaceAuthority({ listWorkspaces: async () => ({ authorityId: 'h', endpoint, workspaces: [] }) } as unknown as ProductHostWorkspaces);
     const { createActor } = await import('xstate');
     const { workflowSurfaceMachine } = await import('../src/app/workflows/machines/surface');
     const surface = createActor(workflowSurfaceMachine, { input: { ports: scope => createWorkflowPort({ client, host: () => undefined, hostAuthority: authority.capture(), scope }) } }).start();
-    // The connection completes.
     snapshot.endpoint = endpoint;
     snapshot.authorityRevision = 1;
     await authority.observe();
@@ -418,14 +393,12 @@ describe('Library activation after connection bootstrap (R9)', () => {
     const bound = library.getSnapshot().context.observation!.port;
     library.send({ type: 'CONFIRM', kind: 'create' });
     const { seq } = library.getSnapshot().context.confirmation!;
-    // A refresh creates a newer read port; the confirmation keeps its own.
     library.send({ type: 'REFRESH' });
     expect(library.getSnapshot().context.reading).not.toBe(bound);
     pending[1].resolve({ type: 'workflow_library', library: { target: { kind: 'user' }, directory: '/d', absent_revision: 'missing', files: [], diagnostic: null } });
     await flush();
     library.send({ type: 'SUBMIT', seq, id: 'fresh', description: 'x', display: { title: 'Fresh' } });
     expect(library.getSnapshot().context.pending?.port).toBe(bound);
-    // A refresh while the operation is in flight neither stops nor retargets it.
     library.send({ type: 'REFRESH' });
     expect(library.getSnapshot().matches('operating')).toBe(true);
     expect(made).toHaveLength(2);

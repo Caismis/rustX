@@ -22,7 +22,6 @@
 //! and activation correlation. The Event Journal owns execution/admission facts;
 //! it is not a second child transcript or result channel.
 
-/// Exact child ownership and existing-history read failures.
 #[derive(Debug)]
 pub(crate) enum SubagentTranscriptError {
     Unknown(SubagentId),
@@ -48,7 +47,6 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
 
-/// The durable database shared by all Conversations in a Session.
 #[must_use]
 pub(crate) fn session_store_path(
     product_root: &Path,
@@ -60,7 +58,6 @@ pub(crate) fn session_store_path(
         .join("store.sqlite")
 }
 
-/// A child's private physical allocation. The Conversation history lives in the Session file.
 #[must_use]
 pub(crate) fn child_conversation_allocation_path(
     product_root: &Path,
@@ -92,11 +89,6 @@ pub(crate) fn child_conversation_inspection_socket_path(
     parent_runtime_root.join(format!(".{token}"))
 }
 
-/// Returns the disposable local-runtime lease that marks a child conversation
-/// as live while its process owns the Runtime Client projection. The lease is
-/// a locked sidecar, not a durable conversation authority: the child removes
-/// it on ordinary shutdown, and the OS releases its lock on abnormal death so
-/// a later resolver can distinguish a stale marker from a live runtime.
 #[must_use]
 pub(crate) fn child_conversation_inspection_liveness_path(
     parent_runtime_root: &Path,
@@ -167,7 +159,7 @@ use crate::runtime::identity::AgentId;
 use crate::runtime::identity::{ConversationId, SubagentId};
 use crate::runtime::types::ApprovalMode;
 pub use rustx_durable::subagent_facts::recovery_terminal_publication;
-pub(crate) use rustx_durable::subagent_facts::*; // durable fact constructors
+pub(crate) use rustx_durable::subagent_facts::*;
 
 /// The attempt-scoped subagent resolution view (Issue #144).
 ///
@@ -208,8 +200,6 @@ pub(crate) use rustx_durable::subagent_facts::*; // durable fact constructors
 pub struct NativeExecutionContext {
     inner: Arc<NativeExecutionContextInner>,
     pub(crate) workflow_model: Option<crate::runtime::workflow::model::WorkflowModelCapability>,
-    /// Live Agent control registry for resolving durable `agent_id` into the
-    /// frozen named-Agent permission target before authorize.
     agent_registry: Option<Arc<SubagentRegistry>>,
 }
 
@@ -475,8 +465,6 @@ impl NativeExecutionContext {
         self.inner.policy
     }
 
-    /// Binds the existing Conversation owner without granting generic Tools a
-    /// model API. All model selection still uses this Attempt's frozen view.
     pub(crate) fn with_workflow_models(
         mut self,
         executor: crate::runtime::auxiliary::executor::AuxiliaryExecutor,
@@ -522,7 +510,6 @@ impl NativeExecutionContext {
         })
     }
 
-    /// Prepare only the finite sources selected by this admitted child.
     pub(crate) async fn resolve_admitted(
         &self,
         agent: &SubagentName,
@@ -575,7 +562,6 @@ impl NativeExecutionContext {
         resolved
     }
 
-    /// Bind attempt model inputs to previously admitted static child capabilities.
     pub(crate) fn bind_workflow_agent(
         &self,
         agent: &resolver::FrozenAgentComposition,
@@ -609,7 +595,6 @@ impl NativeExecutionContext {
         }
     }
 
-    /// The bounded model-facing routing catalog of this generation.
     #[must_use]
     pub(crate) fn routing_description(&self) -> String {
         let catalog = self
@@ -623,47 +608,21 @@ impl NativeExecutionContext {
 }
 
 pub(crate) use rustx_types::runtime::subagent::REPORT_INLINE_BYTES;
-/// Failure diagnostics have no successful report body to retrieve.
 pub(crate) const MAX_DIAGNOSTIC_BYTES: usize = 64 * 1024;
 
 pub(crate) mod report;
-/// Short steering messages share one budget across live and resumed delivery.
 pub(crate) const MAX_GUIDANCE_BYTES: usize = 32 * 1024;
 
-/// The runtime-owned final-report instruction of every normal child
-/// subagent child (Issue #192).
-///
-/// This is generic subagent execution semantics — the Subagent Final Report
-/// Principle: the parent receives the child's complete final assistant
-/// report and nothing else. It is owned by the runtime, composed exactly
-/// once at the child instruction boundary, and never repeated in a
-/// user-authored role Markdown body, never owned by a provider adapter, and
-/// never rewritten per definition.
 pub(crate) const SUBAGENT_FINAL_REPORT_INSTRUCTION: &str = "Your final response is the complete handoff to the parent agent. Include all findings, \
      conclusions, changes, validation results, and caveats the parent needs to continue the \
      task. Do not assume the parent can see your intermediate reasoning, tool calls, tool \
      outputs, or conversation history.";
 
-/// The final-report rule of a Workflow-owned child whose final reply is its
-/// node's `text` result.
 pub(crate) const WORKFLOW_TEXT_RESULT_INSTRUCTION: &str = "Your final response is the complete result of this \
      workflow step. Later steps receive only that text: include every finding, conclusion and \
      caveat they need, and do not assume they can see your intermediate reasoning, tool calls, \
      tool outputs, or conversation history.";
 
-/// Composes the child's immutable `AgentProfile` System authority from the
-/// definition's instruction document (Issue #192).
-///
-/// The user-authored instructions are preserved exactly; the generic
-/// final-report handoff rule is appended for a **normal** child activation,
-/// whose final response is the whole semantic result the parent receives.
-///
-/// A Workflow-owned child whose final reply is its result gets the same rule
-/// addressed to later workflow steps. One with a `workflow_output` terminal
-/// protocol is deliberately excluded: its terminal contract is the
-/// structured, schema-validated commit, so a free-form final-report
-/// instruction would contradict the terminal protocol its Agent Loop must
-/// satisfy.
 pub(crate) fn compose_child_agent_profile(
     instructions: &str,
     terminal: &ipc::ChildTerminalMode,
@@ -704,8 +663,6 @@ mod tests {
     use super::bound_utf8;
     use super::*;
 
-    /// The recovery-authored interruption notice preserves the "actual
-    /// outcome unknown" semantics as a Runtime-authored message (Issue #192).
     #[test]
     fn the_recovery_interruption_notice_is_runtime_authored() {
         let subagent_id = SubagentId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18-subagent-1");
@@ -740,9 +697,6 @@ mod tests {
         ));
     }
 
-    /// The successful-terminal notice correlates the exact typed execution
-    /// handle the creation result returned, plus the named agent — and no
-    /// internal child identity (Issue #192).
     #[test]
     fn the_terminal_notice_correlates_the_exact_execution_handle() {
         let name = rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap();

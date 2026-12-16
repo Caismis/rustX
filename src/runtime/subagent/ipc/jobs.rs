@@ -159,8 +159,6 @@ impl Client {
             });
         }
         send(&mut caller, &request).await?;
-        // Only a complete frame can authorize work in the parent. No await
-        // can separate the final write from recording the dispatch proof.
         self.dispatched.store(true, Ordering::Release);
         let (mut reader, mut writer) = caller.split();
         let response = receive(&mut reader);
@@ -168,8 +166,6 @@ impl Client {
         tokio::select! {
             reply = &mut response => reply,
             () = cancellation.cancelled() => {
-                // Keep reading the same response. A durable handoff can win
-                // the race and must still reach the foreground driver.
                 let _ = send(&mut writer, &cancellation.native_cause()).await;
                 response.await
             }
@@ -225,8 +221,6 @@ impl Relay {
                 () = lifetime.cancelled() => return Ok(()),
                 () = ready.notified() => {}
             }
-            // A staged child has no authority to execute until delegation. Delay
-            // opening its durable resources until the first actual call.
             let mut calls = JoinSet::new();
             let mut owner: Option<ConversationBackgroundRegistry> = None;
             let mut outcome = Ok(());
@@ -331,7 +325,6 @@ async fn serve(
     };
     let unconfirmed = request.foreground_wait.is_some()
         && matches!(result.status, ToolExecutionStatus::OutcomeUnknown { .. });
-    // A lost caller has no authority to roll back committed ownership.
     let _ = send(
         &mut peer,
         &Reply {

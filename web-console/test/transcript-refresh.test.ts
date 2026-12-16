@@ -82,16 +82,11 @@ it('child history uses the same silent identity reread and stops after disposal'
   expect(reader.getSnapshot().history).toBe(history);
 });
 it('retains committed rows when a settlement burst slides the native head past them', () => {
-  // A settlement burst folds several commits into one atomic transition. When
-  // the bounded native head moves past every row the client already holds,
-  // the held rows are below-window history, not a rewritten lineage.
   const live = pending(); live.cursor = '2'; live.item = { type: 'message', message: { id: 'reply-2', role: 'assistant', content: [{ type: 'text', text: 'Answer 2' }] } };
   const cache = replaceTranscript({ entries: [row(1), live], next_cursor: '0' });
   const next = refreshTranscript(cache, { entries: [row(4), row(5), row(6)], next_cursor: '3' });
   expect(next.page.entries!.map(entry => entry.cursor)).toEqual(['1', '2', '4', '5', '6']);
   expect(next.page.entries![1].response_pending).toBe(true);
-  // Pagination keeps the held block's deeper boundary: the skipped row
-  // (cursor 3) is re-found by gap detection in acceptOlderTranscriptPage.
   expect(next.page.next_cursor).toBe('0');
 });
 it('still replaces when cursors interleave but identities diverge', () => {

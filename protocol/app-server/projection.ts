@@ -95,8 +95,6 @@ const samePath = (left: string[] | null | undefined, right: string[] | null | un
 const sameBinding = (left: ContentBinding, right: ContentBinding) =>
   sameContentRef(left.content_ref,right.content_ref) && left.deferred===right.deferred
   && samePath(left.path,right.path) && samePath(left.source_path,right.source_path);
-/** Resolve indices against immutable publication literals. A high-bit slot
- * selects a typed edit of a base row rather than a newly supplied literal. */
 type ItemCodec = (base: unknown, edit: unknown) => unknown;
 type ListEdit<T> = {slots: number[]; values: T[]; patches?: {base: number; delta: unknown}[]};
 export function applyListDelta<T>(base: readonly T[], delta: ListEdit<T>, limit = 786_432, codec?: ItemCodec): T[] {
@@ -310,8 +308,6 @@ export function foldRuntimeEvent(state: Snapshot, event: Event): Snapshot {
   if (literal) literals.set(next, event.type === 'read_domains_updated' ? {...literal,transcript:event.transcript}
     : event.type === 'message_descriptor_committed' ? {...literal,descriptors:event.head} : literal);
   const cut = cuts.get(state); if (cut) cuts.set(next, cut);
-  // A settled publication owns no live byte cache. Replay may still carry its
-  // expired locator and fold it without reading those bytes.
   const retired = (binding: ContentBinding): boolean => {
     const source = binding.content_ref.source;
     if (source.type !== 'live_publication_prefix') return false;
@@ -332,7 +328,6 @@ const upsert = <T>(rows: readonly T[] | undefined, value: T, key: (row: T) => st
   const index = (rows ?? []).findIndex(row => key(row) === key(value));
   return index < 0 ? [...rows ?? [], value] : rows!.map((row, i) => i === index ? value : row);
 };
-/** Position is the native creation ordinal, independent of provider block IDs. */
 const place = <T>(rows: readonly T[], value: T, position: number, key: (row: T) => string): T[] => {
   if (!Number.isSafeInteger(position) || position < 0) throw new Error('Invalid native collection position.');
   if (position >= 32) return [...rows];
@@ -353,7 +348,7 @@ function foldOrdinaryEvent(state: Snapshot, event: Exclude<Event, {type: 'projec
     case 'read_domains_patched':
     case 'message_descriptor_patched':
     case 'checkpoint_patched': throw new Error('Unexpanded native projection delta.');
-    case 'trace_changed': return state; // Separate read domain; cursor still advances.
+    case 'trace_changed': return state;
     case 'read_domains_updated': return { ...state, transcript: event.transcript, trace: event.trace ?? state.trace, todos: event.todos, context: { ...state.context!, occupancy: event.occupancy ?? undefined, projection_head: event.projection_head ?? undefined } };
     case 'goal_changed': return { ...state, goal: event.view };
     case 'workflows_updated': return { ...state, workflows: event.workflows };
@@ -383,32 +378,23 @@ function foldOrdinaryEvent(state: Snapshot, event: Exclude<Event, {type: 'projec
     case 'tool_execution_settled': return refineToolObservations(state,event);
     case 'tool_occurrence_rebound': return refineToolObservations(state,event);
     case 'message_descriptor_committed': {
-      // AttemptId is optional on this event. Correlate the exact MessageId
-      // directly so omitted/null forms also retire their live display.
       const next=event.descriptor.role==='assistant'&&attempt?.in_flight&&event.descriptor.identity===attempt.in_flight.message_id
         ? {...state,attempt:{...attempt,in_flight:undefined}}:state;
       return {...next,message_descriptors:event.head,messages:event.evicted_message_id==null?next.messages:next.messages.filter(message=>message.id!==event.evicted_message_id)};
     }
     case 'message_committed': {
-      // Native canonical content always wins; a suffix never creates a seat.
       const next = event.message.role === 'assistant' && event.message.id === attempt?.in_flight?.message_id
         ? {...state,attempt:{...attempt,in_flight:undefined}} : state;
-      // The loaded transcript window belongs to its captured native source cut.
-      // Canonical commitment advances the display head; ReadDomainsUpdated alone
-      // installs new window rows at a new cut.
       return { ...next, messages: upsert(state.messages.filter(message => message.id !== event.evicted_message_id), event.message, message => message.id) };
     }
     case 'assistant_message_discarded':
       return attempt?.in_flight && attempt.attempt_id === event.attempt_id
         && attempt.in_flight.message_id === event.message_id && attempt.in_flight.request_id === event.request_id
         ? {...state,attempt:{...attempt,in_flight:undefined,foreground:(attempt.foreground ?? []).filter(tool => tool.message_id !== event.message_id)}} : state;
-    // The native owner supplies a complete merged bounded head, including
-    // rows exposed when another owner's pending request settles.
     case 'pending_head_changed': return {...state,pending_interactions:event.head};
     case 'interaction_pending': return { ...state, pending_interactions: upsert(state.pending_interactions, event.interaction, row => interactionKey(row.interaction)) };
     case 'interaction_settled':
     case 'interaction_removed': return { ...state, pending_interactions: (state.pending_interactions ?? []).filter(row => interactionKey(row.interaction) !== interactionKey(event.interaction)) };
-    // Durable audit/response decorations arrive in the native read-domain cut.
     case 'interaction_audit_requested':
     case 'interaction_audit_settled': return state;
     case 'context_compaction_operation_updated': return { ...state, context: event.context };
@@ -441,11 +427,9 @@ function foldOrdinaryEvent(state: Snapshot, event: Exclude<Event, {type: 'projec
       const exists=head.some(row=>row.agent_id===event.agent.agent_id);
       return {...state,agents:exists?head.map(row=>row.agent_id===event.agent.agent_id?event.agent:row):[event.agent,...head]};
     }
-    // Native collection evidence is installed by the complete outer transition.
     case 'collection_changed': return {...state};
     case 'capability_updated': return { ...state, capabilities: event.capabilities };
     case 'resource_generation_updated': return { ...state, effective_plugins: event.plugins, model: event.model, model_status: event.model_status, effective_approval_mode: event.approval_mode, capabilities: event.capabilities, resources: event.resources };
-    // The committed change row arrives with the next read-domain cut.
     case 'configuration_applied': return state;
     case 'session_model_changed': return { ...state, model: event.model, model_status: event.model_status };
     case 'runtime_shutdown': return { ...state, shutting_down: true };

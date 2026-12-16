@@ -48,9 +48,6 @@ export function SkillSelectionPolicy({ source, scope, revision, skillNames }: {
 export function FailedIntentRecovery<T>({ unit }: { unit: UnitEditing<T> }) {
   const tx = useTranslation();
   const failed = unit.outcome.kind === 'rejected' || unit.outcome.kind === 'uncertain' || unit.outcome.kind === 'conflict';
-  // Recovery exists wherever intent could be discarded: a value draft, or a
-  // pinned base a refused removal left behind (a refused "inherit" gesture
-  // has no draft, but its intent still needs the retry/discard affordance).
   if (!unit.intent || !(unit.reviewNeeded || failed)) return null;
   return <div className={resourceCatalogCss.availability}>
     <Button size="sm" variant="outline" onClick={() => { unit.review(); unit.submit(!unit.draft); }}>{tx('settings:aria.retry')}</Button>

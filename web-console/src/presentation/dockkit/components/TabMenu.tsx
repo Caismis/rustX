@@ -1,20 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * The per-tab context menu, opened by a secondary press on the chip. It carries
- * the close gesture and whatever the embedder appends; the copy and float
- * gestures have no menu item — copying is an embedder API, floating is a drag
- * released clear of the surface. A menu that would hold no item at all renders
- * no popup, so a secondary press on a chip with nothing to offer shows nothing.
- * Presentational — it renders what its props supply and dismisses itself on
- * outside presses or an unmodified Escape, returning menu focus to its tab.
- *
- * It renders in a portal, positioned against the control that opened it. The tab
- * strip clips its overflow on purpose (so it never becomes a scroll container
- * that claims a drag), and a menu drawn inside the strip would be clipped with
- * it; a portal puts it above every clipping ancestor. React still bubbles the
- * portal's synthetic events through the strip, which is why the press guards
- * below remain necessary.
- */
 import { Children, useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { focusWithoutRing, IconCloseOutlineRegular, modalSelector, observeComposition } from '../primitives'
@@ -22,7 +6,6 @@ import type { DockLabels } from '../contract/adapter.ts'
 import { dockkitCss } from './dockkitCss';
 import { Popover, PopoverPopup } from '@/components/ui/popover'
 
-/** Gap between the opening control and the menu, and the viewport margin kept clear. */
 const MENU_GAP = 4
 
 /** What the menu offers, where it anchors, and how it closes. */
@@ -85,12 +68,6 @@ export function TabMenu({ labels, anchor, onClose, onDismiss, extras }: TabMenuP
         sideOffset={MENU_GAP}
         collisionPadding={MENU_GAP}
         initialFocus={false}
-        // Base UI treats the returned element as a focus container rather than the
-        // target itself, so restoration focuses the chip here and opts out. Only a
-        // dismissal that owns the keyboard — Escape inside the menu, focus released
-        // to the document — earns the chip back: an outside press has already put
-        // the keyboard where the user means to work, and stealing it back would
-        // undo the click.
         finalFocus={() => {
           const active = document.activeElement
           const inMenu = active instanceof HTMLElement && self.current?.contains(active) === true
@@ -100,11 +77,6 @@ export function TabMenu({ labels, anchor, onClose, onDismiss, extras }: TabMenuP
           if (target?.isConnected) focusWithoutRing(target)
           return false
         }}
-        // React bubbles a portal's events to its tab chip, so both halves of a
-        // press must stop here: the press would otherwise start a tab drag and
-        // capture the pointer, which retargets the release and swallows this
-        // item's click; the click would otherwise also focus a tab the item may
-        // have removed.
         onPointerDown={(event) => { event.stopPropagation() }}
         onClick={(event) => { event.stopPropagation() }}
       >

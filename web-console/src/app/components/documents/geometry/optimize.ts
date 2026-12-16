@@ -17,7 +17,6 @@ export function optimizeModel(model: GeometryModel, deadline = performance.now()
 
 function indexMesh(mesh: GeometryMesh, deadline: number): GeometryMesh {
   const count = mesh.positions.length / 3;
-  // Indexed imports already share vertices. Keep their topology and streams.
   if (mesh.indices || !mesh.normals || count < MIN_VERTICES || mesh.groups.length) return mesh;
   const streams = [mesh.positions, mesh.normals, mesh.colors].filter((stream): stream is Float32Array => stream !== undefined);
   const bits = streams.map(stream => new Uint32Array(stream.buffer, stream.byteOffset, stream.length));
@@ -67,7 +66,6 @@ function indexMesh(mesh: GeometryMesh, deadline: number): GeometryMesh {
       slot = (slot + 1) & mask;
     }
   }
-  // Do not add an index allocation when the complete decoded result would grow.
   if (unique * 3 * streams.length * 4 + indices.byteLength >= count * 3 * streams.length * 4) return mesh;
   const copy = (values: Float32Array | undefined) => {
     if (!values) return undefined;

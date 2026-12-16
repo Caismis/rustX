@@ -36,7 +36,6 @@ const PYTHON_TOOL_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from
 /// Finite deadline of one managed-Python uv lock or materialization command.
 const PYTHON_TOOL_UV_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(10);
 
-/// A package discovery/preparation failure.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum PythonToolError {
     /// The package is malformed.
@@ -52,8 +51,6 @@ pub(crate) enum PythonToolError {
     Unconfirmed(String),
 }
 
-/// The Client's frozen bytes of one admitted source. The Server receives only a
-/// digest and the bounded permission document for its own policy validation.
 #[derive(Debug, Clone)]
 pub(crate) struct PythonToolPackage {
     name: String,
@@ -203,8 +200,6 @@ fn scan_package(
         other => other,
     })?;
     let (mut files, watch_directories) = collect_files(root, cancellation)?;
-    // Membership is already complete. Reject malformed winning candidates
-    // before creating capture storage or reading any supporting asset bytes.
     if !files.iter().any(|path| path == Path::new(SERVER_FILE)) {
         return Err(invalid(format!(
             "the package has no {SERVER_FILE} (the managed FastMCP server)"
@@ -218,9 +213,6 @@ fn scan_package(
             "the package has no {REQUIREMENTS_FILE} (required, even when empty)"
         )));
     }
-    // Resource permissions are package metadata, not frozen server source:
-    // parse them off the winning folder, then exclude the document from the
-    // code/dependency fingerprint and prepared env cache.
     let permissions = if files.iter().any(|path| path == Path::new(PERMISSIONS_FILE)) {
         files.retain(|path| path != Path::new(PERMISSIONS_FILE));
         let directory = PackageDirectory::open(root).map_err(io_error)?;
@@ -257,8 +249,6 @@ fn scan_package(
     })
 }
 
-/// Inspection streams the same digest and parses requirements, spooling only
-/// the declaration for the parser. Only activation retains package bytes.
 fn capture_package_source(
     root: &Path,
     files: &[PathBuf],
@@ -295,8 +285,6 @@ fn capture_package_source(
                 quota.reserve(bytes.len() as u64)?;
                 source_file.write_all(bytes)?;
             } else if path == Path::new(REQUIREMENTS_FILE) {
-                // Inspection also spools this file. It cannot be larger than
-                // a source that could be captured for preparation.
                 declaration_bytes += bytes.len() as u64;
                 if declaration_bytes > SnapshotQuota::PER_SOURCE {
                     parsing_error = Some(PythonToolError::InvalidPackage(
@@ -364,7 +352,6 @@ impl WatchDirectories {
     }
 }
 
-/// Enumerate metadata through anchored directory handles, without opening links.
 fn collect_files(
     root: &Path,
     cancellation: &ProcessSignal,
@@ -542,7 +529,6 @@ fn safe_pep508_diagnostic(errors: &[chumsky::error::Simple<'_, char>]) -> String
     reason
 }
 
-/// The deterministic content digest of the package source bytes alone.
 fn source_digest(
     root: &Path,
     files: &[PathBuf],
@@ -580,9 +566,6 @@ fn package_fingerprint(
     python_identity: &str,
     uv_identity: &str,
 ) -> String {
-    // The managed pin is a constant, never a caller-selectable input: the
-    // only production fingerprint is the one derived from
-    // `MANAGED_FASTMCP_VERSION`.
     package_fingerprint_with(
         package,
         python_identity,
@@ -591,14 +574,6 @@ fn package_fingerprint(
     )
 }
 
-/// The fingerprint derivation with the managed `FastMCP` pin as an explicit
-/// argument.
-///
-/// The argument exists so the pin's materiality is provable — a changed
-/// managed `FastMCP` build must always be a different prepared-state
-/// identity — without making the production pin configurable: the only
-/// non-test caller is [`package_fingerprint`], which always passes
-/// [`MANAGED_FASTMCP_VERSION`].
 fn package_fingerprint_with(
     package: &PythonToolPackage,
     python_identity: &str,
@@ -647,9 +622,6 @@ fn resolve_executable(name: &str) -> PathBuf {
             }
         }
     }
-    // The child environment uses the fixed runtime-approved PATH; resolve
-    // there so the probed identity and the `UV_PYTHON` pin always name the
-    // exact same binary.
     for directory in ["/usr/local/bin", "/usr/bin", "/bin"] {
         let candidate = std::path::Path::new(directory).join(name);
         if candidate.is_file() {
@@ -683,27 +655,19 @@ fn bounded_output(bytes: &[u8]) -> String {
 #[serde(deny_unknown_fields)]
 struct PreparedManifest {
     format: String,
-    /// The full preparation fingerprint this state answers to.
     fingerprint: String,
-    /// The package (folder) name of the preparing discovery.
     package: String,
-    /// The workspace folder the frozen source was read from.
     origin: String,
-    /// The fixed managed entrypoint (`server.py:mcp`).
     entrypoint: String,
-    /// The rustX-pinned `FastMCP` build this environment contains.
     fastmcp: String,
     /// The probed Python interpreter identity (path + version).
     python: String,
-    /// The probed uv identity (path + version).
     uv: String,
     os: String,
     arch: String,
-    /// The content digest of the frozen `source/` copy.
     source_digest: String,
 }
 
-/// The shared in-flight build state of one fingerprint.
 #[derive(Debug)]
 struct BuildState {
     result: Mutex<Option<Result<PreparedPythonPackage, PythonToolError>>>,
@@ -712,9 +676,6 @@ struct BuildState {
 
 impl BuildState {
     async fn wait(&self) -> Result<PreparedPythonPackage, PythonToolError> {
-        // The no-lost-wakeup wait: the notified future is registered before
-        // the result check, so a result published between the check and the
-        // registration is observed by the next iteration.
         let mut notified = Box::pin(self.notify.notified());
         loop {
             if let Some(result) = self
@@ -740,10 +701,6 @@ impl BuildState {
     }
 }
 
-/// Completes a process-local build entry if its store-owned task exits
-/// unexpectedly. The guard lives inside that detached owner task, never in a
-/// candidate preparation caller, so caller cancellation cannot release an
-/// in-flight build while its physical materialization is running.
 struct BuildOwnerGuard {
     in_flight: Arc<Mutex<BTreeMap<String, Arc<BuildState>>>>,
     key: String,
@@ -887,26 +844,6 @@ impl PythonToolStore {
         Ok(())
     }
 
-    /// Ensures the prepared environment state of one frozen package:
-    /// probes the runtime identities, computes the fingerprint, reuses a
-    /// valid published state, or builds and publishes a new one.
-    ///
-    /// The server is deliberately **not** validate-launched here: the
-    /// generic MCP connect + `tools/list` that immediately follows is the
-    /// validation, and the candidate-generation machinery already
-    /// guarantees a failure leaves the previously committed generation
-    /// intact.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PythonToolError::Environment`] when the runtime identities
-    /// cannot be probed or the uv build fails, and
-    /// [`PythonToolError::Storage`] when existing state claims the
-    /// fingerprint but fails verification (fail closed, never repaired).
-    ///
-    /// # Panics
-    ///
-    /// Panics if the process-internal build coordination lock is poisoned.
     pub(crate) async fn ensure_prepared(
         &self,
         package: &PythonToolPackage,
@@ -942,13 +879,7 @@ impl PythonToolStore {
             let package = package.clone();
             let build_fingerprint = fingerprint.clone();
             let build_dir = state_dir.clone();
-            // The physical build observes the lifecycle cancellation
-            // authority of the caller that established it: cancelling the
-            // owning domain's authority cancels the uv units themselves.
             let build_cancellation = cancellation.clone();
-            // Dropping a JoinHandle detaches the task; it does not abort it.
-            // The caller therefore cannot become the physical materialization
-            // owner merely by being cancelled while waiting below.
             std::mem::drop(tokio::spawn(async move {
                 let mut owner_guard = owner_guard;
                 let verification = (
@@ -1001,7 +932,6 @@ impl PythonToolStore {
     }
 }
 
-/// One verified immutable environment. Launch continues through the regular stdio owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PreparedPythonPackage {
     fingerprint: String,
@@ -1035,8 +965,6 @@ impl PreparedPythonPackage {
     }
 }
 
-/// The prepared virtualenv's interpreter: the launch executable of a
-/// prepared package.
 fn venv_python(state_dir: &Path) -> PathBuf {
     state_dir.join(VENV_DIRECTORY).join(if cfg!(windows) {
         "Scripts/python.exe"
@@ -1101,8 +1029,6 @@ fn read_prepared_state(
             source_root.display()
         )));
     }
-    // The reopened package must be the one whose fingerprint this state
-    // answers to: same source digest.
     if package.source_digest != manifest.source_digest {
         return Err(PythonToolError::Storage(format!(
             "prepared state {} source digest does not match the discovered package",
@@ -1119,8 +1045,6 @@ fn read_prepared_state(
             state_dir.display()
         )));
     }
-    // Permissions stay unset here: the fingerprint directory is env-only.
-    // `ensure_prepared` freezes them from the current package afterward.
     Ok(Some(PreparedPythonPackage {
         fingerprint: fingerprint.to_owned(),
         state_dir: state_dir.to_path_buf(),
@@ -1147,10 +1071,6 @@ async fn probe_runtime_identity(
                         cwd,
                         command_environment: environment,
                         timeout: Some(PYTHON_TOOL_PROBE_TIMEOUT),
-                        // The caller's lifecycle authority, never a fresh
-                        // detached signal: a settled preparation physically
-                        // cancels the probe, and the result resolves only
-                        // after the unit's settlement.
                         cancellation: cancellation.clone(),
                     },
                     None,
@@ -1188,8 +1108,6 @@ async fn probe_runtime_identity(
             return Err(PythonToolError::Environment(failure));
         }
     }
-    // The identity pins path *and* version: a reinstalled interpreter of the
-    // same version at a different path is a different runtime.
     let uv_version = bounded_output(&uv.stdout).trim().to_owned();
     let python_version = bounded_output(&python.stdout).trim().to_owned();
     if uv_version.is_empty() || python_version.is_empty() {
@@ -1294,8 +1212,6 @@ async fn materialize_package(
     .await
     {
         Err(error @ PythonToolError::Unconfirmed(_)) => {
-            // The physical domain can still own writes to this stage.
-            // Retain it and report the unresolved responsibility.
             return Err(error);
         }
         outcome => outcome,
@@ -1313,8 +1229,6 @@ async fn materialize_package(
             let manifest = result?;
             check_cancelled(&cancellation).map_err(io_error)?;
             std::fs::write(staging.join(MANIFEST_FILE), serde_json::to_vec(&manifest).map_err(io_error)?).map_err(io_error)?;
-            // Verify the complete staged package again after dependency setup,
-            // before making the directory addressable as prepared state.
             read_prepared_state(&staging, &package, &fingerprint, &python_identity, &uv_identity, &interpreter, &cancellation)?
                 .ok_or_else(|| PythonToolError::Storage("Python staging did not materialize".into()))?;
             let staging_name = staging.file_name().expect("exclusive staging name");
@@ -1331,8 +1245,6 @@ async fn materialize_package(
                 )
             });
             match rename.ok_or_else(|| PythonToolError::Environment("Python preparation was cancelled before publication".into()))? {
-                // Env publication is code/dependency only; permissions are
-                // attached by `ensure_prepared` from the winning package.
                 Ok(()) => Ok(PreparedPythonPackage {
                     fingerprint: fingerprint.clone(),
                     state_dir: destination.clone(),
@@ -1367,8 +1279,6 @@ async fn stage_source(
     source_root: &Path,
     cancellation: &ProcessSignal,
 ) -> Result<(), PythonToolError> {
-    // The frozen source copy: the server runs these snapshotted bytes,
-    // never the live workspace files.
     let snapshot = package.clone();
     let copy_root = source_root.to_path_buf();
     let copy_cancellation = cancellation.clone();
@@ -1411,8 +1321,6 @@ async fn stage_and_build(
 
     let child_environment = preparation_environment(&inner.root);
     let commands = [
-        // rustX generates the lock: `--check` would require a package-owned
-        // uv.lock, which the contract deliberately does not have.
         format!("{} lock --no-config", shell_quote(&inner.uv_binary)),
         format!(
             "{} sync --frozen --no-install-project --no-default-groups --no-config",
@@ -1425,9 +1333,6 @@ async fn stage_and_build(
             "UV_PROJECT_ENVIRONMENT".to_owned(),
             staging.join(VENV_DIRECTORY).display().to_string(),
         ));
-        // The uv cache is store-owned scratch state: without this pin, a
-        // cache lookup could resolve relative to the working directory and
-        // write `.cache/uv` into the staging source.
         environment_entries.push((
             "UV_CACHE_DIR".to_owned(),
             inner.root.join(UV_CACHE_DIRECTORY).display().to_string(),
@@ -1451,9 +1356,6 @@ async fn stage_and_build(
                     cwd: staging.to_path_buf(),
                     command_environment: environment_entries,
                     timeout: Some(PYTHON_TOOL_UV_TIMEOUT),
-                    // The build-owner domain's lifecycle authority: its
-                    // cancellation physically cancels this uv unit, and the
-                    // result resolves only after the unit settled.
                     cancellation: cancellation.clone(),
                 },
                 None,
@@ -1483,12 +1385,6 @@ async fn stage_and_build(
             }
         };
         if let Some(failure) = failure {
-            // uv is the dependency-resolution authority; rustX only has to
-            // make the failure attributable. The diagnostic names the
-            // managed source identity and the phase, and carries uv's own
-            // bounded explanation — a package whose declared dependencies
-            // cannot be resolved against the managed `FastMCP` pin fails
-            // exactly this one source.
             return Err(PythonToolError::Environment(format!(
                 "{} dependency preparation failed: {failure}",
                 package.name
@@ -1620,18 +1516,12 @@ fn check_cancelled(signal: &ProcessSignal) -> std::io::Result<()> {
     }
 }
 
-/// Evidence over two complete matching reads. Metadata is additional mutation
-/// evidence, never a substitute for content verification on a coarse clock.
 #[derive(Debug)]
 struct FileEvidence {
     metadata: Metadata,
     digest: [u8; 32],
 }
 
-/// Read the opened regular file, then verify the complete content again through
-/// that descriptor. Callers consume chunks once; growth/truncation/replacement
-/// and changed content fail closed. This does not claim an atomic snapshot of a
-/// mutable directory. Publication verifies the actual copied package separately.
 fn stream(
     directory: &PackageDirectory,
     relative: &Path,

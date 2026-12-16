@@ -33,7 +33,6 @@ export async function organizeDocument(document: WorkflowDocument, measured: Rea
     const children: ElkNode[] = scene.nodes.filter(node => (node.data.view === 'start' || node.data.view === 'node') && sameBlockPath(node.data.path, path)).map(node => {
       const handles = measured.get(node.id)?.handles, width = node.width ?? 0;
       const ports = [{ handle: 'in', side: 'WEST' }, ...(node.data.definition ? portsOf(node.data.definition) : ['next']).map(handle => ({ handle, side: 'EAST' }))];
-      // A Start has no input handle; its unused port may sit anywhere.
       const fixed = !!handles && ports.every(port => port.handle === 'in' || handles.has(port.handle));
       return {
         id: node.id, width, height: node.height,

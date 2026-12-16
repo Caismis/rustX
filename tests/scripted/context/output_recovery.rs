@@ -1,5 +1,3 @@
-//! Summary total-output recovery preserves its frozen reasoning invocation.
-
 use std::sync::{Arc, Mutex};
 
 use super::super::support;
@@ -80,7 +78,7 @@ async fn explicit_auxiliary_output_cap_prevents_reasoning_growth_and_activation(
     reasoning_output_growth(Some(4_000)).await;
 }
 
-#[allow(clippy::too_many_lines)] // One operation proves recovery, exact coverage and atomic activation.
+#[allow(clippy::too_many_lines)]
 async fn reasoning_output_growth(output_cap: Option<u32>) {
     let adapter = Arc::new(ReasoningModel::default());
     let mut document = fixture_catalog_document(&[
@@ -375,9 +373,6 @@ impl ModelAdapter for ReductionModel {
     }
 }
 
-/// This deterministic estimator models a summary whose continuation cannot fit
-/// beside even the smallest additional fragment. All other requests use the
-/// real fallback estimator; extending a penalized request cannot lower its cost.
 struct RollingCapacityEstimator;
 
 impl rustx::context::TokenEstimator for RollingCapacityEstimator {
@@ -416,7 +411,6 @@ impl rustx::context::TokenEstimator for RollingCapacityEstimator {
     }
 }
 
-/// The initial reduction fits, but increasing its output reservation cannot.
 struct TightReductionEstimator;
 
 impl rustx::context::TokenEstimator for TightReductionEstimator {
@@ -469,7 +463,7 @@ async fn reduction_retry_is_not_sent_when_its_repriced_input_cannot_fit() {
     reduction_recovers_reasoning_length(ReductionPath::TightReduction, false).await;
 }
 
-#[allow(clippy::too_many_lines)] // Exercise a complete native compaction, including all evidence.
+#[allow(clippy::too_many_lines)]
 async fn reduction_recovers_reasoning_length(path: ReductionPath, learn_before_reduction: bool) {
     let adapter = Arc::new(ReductionModel {
         path,

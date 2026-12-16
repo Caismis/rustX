@@ -51,13 +51,9 @@ use toml_edit::{DocumentMut, Item, TableLike, Value as TomlValue};
 
 /// Receipt entries retained per source; further changes only count.
 pub const MAX_RECEIPT_CHANGES: usize = 64;
-/// Characters retained per rendered schema path.
 const MAX_PATH_CHARS: usize = 256;
-/// Characters retained per receipt diagnostic.
 const MAX_DIAGNOSTIC_CHARS: usize = 512;
-/// Workspace sources the process-local ledger remembers; User is always kept.
 const MAX_LEDGER_WORKSPACES: usize = 64;
-/// Private directory below the bound runtime root holding original bytes.
 pub(crate) const BACKUP_DIRECTORY: &str = "configuration-backups";
 
 /// Why a Native Tool selection entry was removed.
@@ -143,35 +139,19 @@ pub struct ConfigRepairReceipt {
     pub diagnostic: Option<String>,
 }
 
-/// What one automatic repair observation did to its source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RepairOutcome {
-    /// Nothing was written. A receipt may have been recorded or cleared.
     Unchanged,
-    /// Bytes were (or may have been) published; the coordinator owns them now.
     Committed,
-    /// The source changed during the repair; nothing was written or recorded.
     Superseded,
 }
 
-/// The composition one repair boundary serves, admitted against the storage
-/// isolation contract before any of its source transactions begins.
-///
-/// Process startup repairs the bound User source before any Workspace is
-/// selected: its scope is the User alone ([`RepairScope::user`]), and nothing
-/// can be proven about Workspaces not yet chosen. A Session or reconciliation
-/// boundary knows its selected Workspace; [`UserConfigManager::admit_repair_scope`]
-/// admits that Workspace's physical directory once, and every transaction of
-/// the boundary — the User source as much as the Workspace source — uses that
-/// one handle: the Workspace source is published through it, and every
-/// backup is checked against it.
 pub(crate) struct RepairScope {
     target: SourceTarget,
     workspace: Option<SourceDirectory>,
 }
 
 impl RepairScope {
-    /// The User alone, at process startup.
     pub(crate) const fn user() -> Self {
         Self {
             target: SourceTarget::User,
@@ -180,21 +160,16 @@ impl RepairScope {
     }
 }
 
-/// Whether admitted runtime storage and an admitted Workspace are physically
-/// disjoint: neither directory lies within the other, followed by `..` from
-/// the handles. Unknown is not disjoint.
 fn isolated(root: &SourceDirectory, workspace: &SourceDirectory) -> bool {
     !root.within(workspace).unwrap_or(true) && !workspace.within(root).unwrap_or(true)
 }
 
-/// One finite repair plan of exact source bytes.
 #[derive(Debug)]
 pub(crate) struct RepairPlan {
     pub(crate) changes: Vec<ConfigRepairChange>,
     pub(crate) candidate: Vec<u8>,
 }
 
-/// Why no editable document exists. Never carries authored text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Uneditable {
     NotUtf8,
@@ -205,7 +180,6 @@ pub(crate) enum Uneditable {
         line: Option<usize>,
         column: Option<usize>,
     },
-    /// Pre-`auxiliary` model fields that must be rewritten explicitly.
     ObsoleteAuxiliaryModelFields,
 }
 
@@ -230,8 +204,6 @@ impl Uneditable {
     }
 }
 
-/// Retired #543 fields. Automatic repair must not delete them into Follow
-/// Session + Lowest; the author has to choose the replacement explicitly.
 const OBSOLETE_AUXILIARY_MODEL_FIELDS: &[&str] = &[
     "summary_model",
     "title_model",
@@ -258,16 +230,11 @@ fn reject_obsolete_auxiliary_model_fields(document: &DocumentMut) -> Result<(), 
     Ok(())
 }
 
-/// The generated source schema of [`RuntimeLayer`], computed once.
 fn source_schema() -> &'static Value {
     static SCHEMA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
     SCHEMA.get_or_init(super::semantics::authoring_schema)
 }
 
-/// Plan every eligible deterministic edit of `bytes` in one finite pass.
-///
-/// The plan is structural only; [`UserConfigManager::repair_source`] decides
-/// whether the candidate is valid enough to publish.
 pub(crate) fn plan(bytes: &[u8]) -> Result<RepairPlan, Uneditable> {
     let text = std::str::from_utf8(bytes).map_err(|_| Uneditable::NotUtf8)?;
     let mut document: DocumentMut = text.parse().map_err(|error: toml_edit::TomlError| {
@@ -304,7 +271,6 @@ pub(crate) fn plan(bytes: &[u8]) -> Result<RepairPlan, Uneditable> {
     Ok(RepairPlan { changes, candidate })
 }
 
-/// The typed root profile path of `ToolsLayer::native`.
 const BUILTIN_SELECTION_PATH: [&str; 3] = ["agent", "tools", "native"];
 
 fn repair_builtin_selection(document: &mut DocumentMut, changes: &mut Vec<ConfigRepairChange>) {
@@ -342,7 +308,6 @@ fn repair_builtin_selection(document: &mut DocumentMut, changes: &mut Vec<Config
     }
 }
 
-/// The TOML shape of one authored node, as the schema distinguishes it.
 enum Shape<'a> {
     Table(&'a dyn TableLike),
     Array,
@@ -379,11 +344,6 @@ fn value_shape(value: &TomlValue) -> Shape<'_> {
     }
 }
 
-/// One schema-directed traversal. It only ever deletes keys of closed
-/// objects; open maps, unions it cannot select, and scalars are left alone.
-///
-/// It edits by exact authored keys but records `path` as the schema
-/// projection only: native property names, `*` and `[n]`.
 struct Walker<'s> {
     root: &'s Value,
     path: Vec<String>,
@@ -391,7 +351,6 @@ struct Walker<'s> {
 }
 
 impl<'s> Walker<'s> {
-    /// Follow local `$ref`s to the definition they name.
     fn resolve(&self, mut node: &'s Value) -> &'s Value {
         for _ in 0..32 {
             let Some(name) = node
@@ -409,8 +368,6 @@ impl<'s> Walker<'s> {
         node
     }
 
-    /// The single schema alternative admitting `shape`, or nothing when no
-    /// alternative or more than one does.
     fn select(&self, node: &'s Value, shape: &Shape<'_>) -> Option<&'s Value> {
         let node = self.resolve(node);
         let Some(branches) = node
@@ -465,7 +422,6 @@ impl<'s> Walker<'s> {
         {
             return false;
         }
-        // A tagged object alternative admits exactly the tables naming its tag.
         let Shape::Table(table) = shape else {
             return true;
         };
@@ -536,7 +492,6 @@ impl<'s> Walker<'s> {
     }
 
     fn walk_table(&mut self, schema: &'s Value, table: &mut dyn TableLike) {
-        // Removing an unknown policy field could turn a rejected policy into a grant.
         if self.path == ["agent", "tools", "sources", "*"] {
             return;
         }
@@ -561,8 +516,6 @@ impl<'s> Walker<'s> {
                     return;
                 };
                 for (key, item) in table.iter_mut() {
-                    // The schema's own spelling of the property, never the
-                    // authored key, enters the path.
                     if let Some((name, property)) = properties.get_key_value(key.get()) {
                         self.path.push(name.clone());
                         self.walk_item(property, item);
@@ -570,7 +523,6 @@ impl<'s> Walker<'s> {
                     }
                 }
             }
-            // A declared open map: every key is an authored identity.
             Some(entry @ Value::Object(_)) => {
                 for (_, item) in table.iter_mut() {
                     self.path.push("*".into());
@@ -578,12 +530,10 @@ impl<'s> Walker<'s> {
                     self.path.pop();
                 }
             }
-            // An unconstrained object is opaque data, never repaired.
             _ => {}
         }
     }
 
-    /// The schema projection of the current object, bounded.
     fn render(&self) -> String {
         let mut path = String::new();
         for part in &self.path {
@@ -596,7 +546,6 @@ impl<'s> Walker<'s> {
     }
 }
 
-/// Bound `text` to `limit` characters, escaping control characters.
 fn bounded(text: &str, limit: usize) -> String {
     let escaped: String = text
         .chars()
@@ -626,7 +575,6 @@ fn bounded_diagnostic(text: &str) -> String {
     result
 }
 
-/// Process-local identity of one source in the ledger.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum SourceKey {
     User,
@@ -650,22 +598,14 @@ struct LedgerEntry {
 
 #[derive(Debug, Default)]
 struct LedgerState {
-    /// Orders observations: advanced by every recorded or withdrawn receipt.
     sequence: u64,
-    /// Names occurrences: advanced by every receipt that is a new occurrence.
     occurrences: u64,
     entries: BTreeMap<SourceKey, LedgerEntry>,
 }
 
-/// One source's change in the ledger after a delivered sequence.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SourceChange {
-    /// Its entry changed: the entry's sequence and receipt, none once
-    /// withdrawn.
     Entry(u64, Option<ConfigRepairReceipt>),
-    /// The ledger holds no entry for it — never recorded, or forgotten while
-    /// recording another source — at this ledger sequence. Absence says the
-    /// ledger retains no receipt, never that the source is valid.
     Absent(u64),
 }
 
@@ -708,10 +648,6 @@ impl RepairLedger {
         self.state.lock().expect("configuration repair ledger")
     }
 
-    /// Record `receipt`, whose id is not yet assigned, as its source's latest
-    /// observation and a new occurrence — unless it is an unresolved
-    /// observation of the source's current unresolved episode, which changes
-    /// nothing and announces nothing.
     fn record(&self, mut receipt: ConfigRepairReceipt) {
         let key = SourceKey::from(&receipt.target);
         let mut state = self.lock();
@@ -739,7 +675,6 @@ impl RepairLedger {
                 receipt: Some(receipt),
             },
         );
-        // Finite: the least recently observed Workspace source is forgotten.
         while state
             .entries
             .keys()
@@ -759,8 +694,6 @@ impl RepairLedger {
         self.changed.send_replace(sequence);
     }
 
-    /// Replace an unresolved observation of the same source with `receipt`,
-    /// itself unresolved. A source without one gains nothing.
     fn replace_unresolved(&self, receipt: ConfigRepairReceipt) {
         let unresolved = self
             .lock()
@@ -773,7 +706,6 @@ impl RepairLedger {
         }
     }
 
-    /// A source found healthy no longer reports an unresolved repair.
     fn clear_unresolved(&self, key: &SourceKey) {
         let mut state = self.lock();
         let unresolved = state
@@ -792,7 +724,6 @@ impl RepairLedger {
         }
     }
 
-    /// The latest receipt of one source, if it has one.
     #[cfg(test)]
     pub(crate) fn latest(&self, target: &SourceTarget) -> Option<ConfigRepairReceipt> {
         self.lock()
@@ -801,18 +732,11 @@ impl RepairLedger {
             .and_then(|entry| entry.receipt.clone())
     }
 
-    /// Whether the ledger still holds an entry for the source, with or
-    /// without a receipt.
     #[cfg(test)]
     pub(crate) fn holds(&self, target: &SourceTarget) -> bool {
         self.lock().entries.contains_key(&SourceKey::from(target))
     }
 
-    /// The User's and, given a Workspace target, that Workspace's latest
-    /// receipts, read under one lock with the ledger sequence they are
-    /// current at. Every change of any source advances that sequence, so a
-    /// notification of one source carrying a lower sequence is older than
-    /// this read, and one carrying a higher sequence is newer.
     pub(crate) fn snapshot(
         &self,
         target: &SourceTarget,
@@ -834,11 +758,6 @@ impl RepairLedger {
         (state.sequence, latest(&SourceKey::User), workspace)
     }
 
-    /// The source's current level with the ledger sequence it is current
-    /// at: its latest receipt, or none when it has none — withdrawn, never
-    /// recorded, or forgotten by this finite ledger. Forgetting happens only
-    /// while recording another source, which advances the sequence, so a
-    /// level read here is never older than anything recorded of the source.
     pub(crate) fn level(&self, key: &SourceKey) -> (u64, Option<ConfigRepairReceipt>) {
         let state = self.lock();
         let receipt = state
@@ -848,10 +767,6 @@ impl RepairLedger {
         (state.sequence, receipt)
     }
 
-    /// What changed of the source after `cursor`, read under one lock with
-    /// the ledger sequence: its entry when that changed after `cursor`, or,
-    /// when the ledger holds no entry for it, that absence at the current
-    /// sequence; nothing when its entry is unchanged.
     pub(crate) fn changed_after(&self, key: &SourceKey, cursor: u64) -> Option<SourceChange> {
         let state = self.lock();
         match state.entries.get(key) {
@@ -868,7 +783,6 @@ impl RepairLedger {
     }
 }
 
-/// One finished observation before it becomes a receipt.
 struct Observation {
     status: ConfigRepairStatus,
     after_revision: Option<String>,
@@ -883,7 +797,6 @@ fn receipt(target: &SourceTarget, before: &str, observation: Observation) -> Con
     let mut changes = observation.changes;
     changes.truncate(MAX_RECEIPT_CHANGES);
     ConfigRepairReceipt {
-        // Assigned by the ledger, which alone knows the occurrence.
         id: String::new(),
         target: target.clone(),
         status: observation.status,
@@ -898,24 +811,10 @@ fn receipt(target: &SourceTarget, before: &str, observation: Observation) -> Con
 }
 
 impl UserConfigManager {
-    /// The process-local repair observations shared by every clone.
     pub(crate) fn repairs(&self) -> &RepairLedger {
         &self.repairs
     }
 
-    /// Observe one bound source and repair it when, and only when, a fully
-    /// validated deterministic candidate exists.
-    ///
-    /// Healthy sources are read once without any lock or write. A changed
-    /// source is published through the native writer primitive under the
-    /// source writer lock and exact revision fences, after an exact private
-    /// backup of the original bytes. The caller serializes this with source
-    /// writes and coordinator capture.
-    ///
-    /// `scope` is the admitted composition this observation serves, as in
-    /// [`UserConfigManager::capture_source_settings`]: the User alone (process
-    /// startup) or the User with one selected Workspace. A Workspace target
-    /// must be that admitted Workspace.
     pub(crate) fn repair_source(
         &self,
         target: &SourceTarget,
@@ -929,8 +828,6 @@ impl UserConfigManager {
         let Some(name) = path.file_name() else {
             return RepairOutcome::Unchanged;
         };
-        // The physical source this transaction observes, and may publish to:
-        // the bound User directory, or the admitted Workspace itself.
         let opened;
         let source = match (target, &scope.workspace) {
             (SourceTarget::User, _) => match SourceDirectory::open(&path) {
@@ -951,13 +848,10 @@ impl UserConfigManager {
         };
         let original = match source.read(name) {
             Ok(Some(original)) => original,
-            // An absent document is healthy: there is nothing to repair.
             Ok(None) => {
                 self.repairs.clear_unresolved(&key);
                 return RepairOutcome::Unchanged;
             }
-            // A symlinked or unreadable document is not this owner's to
-            // rewrite, and says nothing about health; resolution reports it.
             Err(_) => return RepairOutcome::Unchanged,
         };
         let before = super::super::settings::revision(Some(&original));
@@ -976,8 +870,6 @@ impl UserConfigManager {
         )
     }
 
-    /// Repair the exact document admitted by the Client context. The private
-    /// backup is Server-owned and publication uses the Client's source CAS.
     pub(crate) fn repair_bound_source(
         &self,
         endpoint: &crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
@@ -1091,8 +983,6 @@ impl UserConfigManager {
             Err(uneditable) => return unresolved(Vec::new(), uneditable.diagnostic()),
         };
         if plan.changes.is_empty() {
-            // Composition facts another scope may supply are never this
-            // source's failure.
             let workspace = target.scope() == SourceScope::Workspace;
             return match intrinsic_health(&path, original, workspace) {
                 Ok(_) => {
@@ -1108,21 +998,6 @@ impl UserConfigManager {
         Some(plan)
     }
 
-    /// Admit the composition of one repair boundary before any of its source
-    /// transactions (ISO-01..04).
-    ///
-    /// The User alone needs no admission. A selected Workspace must be a
-    /// canonical directory lexically disjoint from the bound runtime root
-    /// under the rule Session resolution applies — checked before anything is
-    /// created — and then physically disjoint from it: both are observed as
-    /// no-follow directory handles and neither may lie within the other.
-    /// Admission creates and syncs nothing, so a healthy boundary costs no
-    /// durability I/O; runtime storage that does not exist yet is checked
-    /// against the Workspace handle by the backup that creates it. The
-    /// returned scope carries the admitted Workspace handle to every
-    /// transaction of the boundary. Any failure admits nothing: the boundary
-    /// repairs neither source, and the fresh resolution that follows reports
-    /// the scope.
     pub(crate) fn admit_repair_scope(&self, scope: &SourceTarget) -> Result<RepairScope, String> {
         fn refused<E>(_: E) -> String {
             String::from("the selected Workspace could not be admitted for repair")
@@ -1135,9 +1010,6 @@ impl UserConfigManager {
         let workspace = SourceDirectory::open(&self.config_path(scope))
             .map_err(refused)?
             .ok_or_else(|| refused(()))?;
-        // Observed, never created: a healthy boundary costs no durability
-        // I/O. Runtime storage that does not exist yet is checked against
-        // this Workspace handle by the backup that creates it.
         let root = SourceDirectory::observe(self.runtime_root()).map_err(refused)?;
         if root.is_some_and(|root| !isolated(&root, &workspace)) {
             return Err("runtime_root must be disjoint from the workspace".into());
@@ -1150,12 +1022,6 @@ impl UserConfigManager {
         })
     }
 
-    /// After a committed source write, observe the source again under the
-    /// same source-intrinsic contract without repairing it. An unresolved
-    /// receipt is withdrawn only when the source is now intrinsically
-    /// healthy, and replaced by the current unresolved observation while it
-    /// is not. A source without an unresolved receipt gains none here, and a
-    /// source with eligible repairs is left to the next repair observation.
     pub(crate) fn refresh_repair_observation(&self, target: &SourceTarget) {
         let path = self.config_path(target);
         let workspace = target.scope() == SourceScope::Workspace;
@@ -1190,17 +1056,6 @@ impl UserConfigManager {
         ));
     }
 
-    /// Validate a complete candidate under its applicable contract.
-    ///
-    /// The serialized candidate must fit the authored file bound its reader
-    /// enforces, checked here — before any backup — although publication
-    /// fences it again. The production strict parser, the source restrictions
-    /// and every source-intrinsic native constraint always apply.
-    /// Composition-dependent constraints apply to the candidate composed with
-    /// the other source of `scope`, exactly as Session resolution composes
-    /// them, once that source is known: never at startup for the User, which
-    /// may leave its default model or Model definitions to a Workspace not
-    /// yet selected.
     fn validate_candidate(
         &self,
         target: &SourceTarget,
@@ -1227,11 +1082,6 @@ impl UserConfigManager {
         }
     }
 
-    /// The candidate layer composed with the other source of `scope` (User,
-    /// then Workspace). `None` when that source is not known — the User alone
-    /// at startup — or is unavailable or invalid on its own terms: those are
-    /// missing external facts, never failures of this candidate. An absent
-    /// document is known: it contributes nothing.
     fn composition(
         &self,
         target: &SourceTarget,
@@ -1299,9 +1149,6 @@ impl UserConfigManager {
             });
             return RepairOutcome::Unchanged;
         };
-        // The candidate was planned from `before` in this physical source; it
-        // is publishable only while the target still names that source and
-        // the locked document still has exactly those bytes.
         if !source.holds() {
             return RepairOutcome::Superseded;
         }
@@ -1327,10 +1174,6 @@ impl UserConfigManager {
                 None,
                 RepairOutcome::Committed,
             ),
-            // Changed bytes, or a target that no longer names this physical
-            // source: nothing was published and nothing is reported. (An
-            // oversized candidate never gets here: validation refused it, and
-            // publication never builds a Workflow candidate.)
             Err(
                 SettingsError::Conflict { .. }
                 | SettingsError::Invalid
@@ -1343,9 +1186,6 @@ impl UserConfigManager {
                 return RepairOutcome::Superseded;
             }
             Err(SettingsError::Committed) => {
-                // Possibly published: report what the target's source holds
-                // now, unknown once the target names another directory; never
-                // replay.
                 let observed = source
                     .holds()
                     .then(|| source.read(name).ok())
@@ -1361,8 +1201,6 @@ impl UserConfigManager {
                     RepairOutcome::Committed,
                 )
             }
-            // Staging failed, or the source directory's path could not be
-            // confirmed durable: nothing was published.
             Err(SettingsError::Io(_) | SettingsError::ExecutionUnavailable) => (
                 ConfigRepairStatus::Unresolved,
                 None,
@@ -1383,8 +1221,6 @@ impl UserConfigManager {
         result
     }
 
-    /// The backup of one source revision: its scope, a digest of the source
-    /// path (never the path itself) and the original revision.
     fn backup_name(&self, target: &SourceTarget, before: &str) -> String {
         let source = format!(
             "{:x}",
@@ -1467,8 +1303,6 @@ impl UserConfigManager {
         let name = std::ffi::OsStr::new(&name);
         match directory.link(&staged, name) {
             Ok(()) => {}
-            // The same original bytes were backed up before: keep that copy,
-            // but only if it really is those bytes.
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 if directory.read(name).map_err(failed)?.as_deref() != Some(original) {
                     return Err(failed(()));
@@ -1488,11 +1322,6 @@ impl UserConfigManager {
     }
 }
 
-/// The source-intrinsic health contract, the one predicate for "healthy":
-/// the strict parser, the source restrictions and every native constraint a
-/// source decides on its own ([`super::semantics::source_semantics`]). Facts another
-/// scope may supply — Model definitions, the default selection — are not
-/// part of it. Failures are safe diagnostics.
 fn intrinsic_health(path: &Path, bytes: &[u8], workspace: bool) -> Result<RuntimeLayer, String> {
     let layer = super::capture::parse_layer(path, bytes, workspace)
         .map_err(|failure| source_contract_diagnostic(&failure))?;
@@ -1500,8 +1329,6 @@ fn intrinsic_health(path: &Path, bytes: &[u8], workspace: bool) -> Result<Runtim
     Ok(layer)
 }
 
-/// A source-contract failure, safe to show: the parser's structured location
-/// and classification, never its message (which may quote authored values).
 fn source_contract_diagnostic(failure: &super::super::diagnostics::LaunchFailure) -> String {
     use std::fmt::Write;
     let diagnostic = &failure.diagnostic;
@@ -1516,8 +1343,6 @@ fn source_contract_diagnostic(failure: &super::super::diagnostics::LaunchFailure
     text
 }
 
-/// A candidate that parses but fails a native semantic constraint: the
-/// native category and schema location only, never the domain message.
 fn semantic_diagnostic(failure: &super::semantics::SemanticFailure) -> String {
     format!(
         "{}; automatic repair never corrects an invalid value, so the source is unchanged",
@@ -1525,10 +1350,6 @@ fn semantic_diagnostic(failure: &super::semantics::SemanticFailure) -> String {
     )
 }
 
-/// A parser path projected onto the source schema: each segment is either a
-/// schema property name or `*` for an open-map identity. A path the schema
-/// does not explain segment by segment is dropped, never echoed, so the result
-/// holds native names only.
 fn schema_path(path: &str) -> Option<String> {
     if path == "$" || path.is_empty() {
         return None;

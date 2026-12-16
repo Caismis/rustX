@@ -1,14 +1,3 @@
-//! Issue #144: named attempt-scoped subagent definitions.
-//!
-//! The suite proves the architecture rather than any particular
-//! implementation: catalog admission, resolution against the invoking
-//! generation, the authority subset relationships, the prepare/commit
-//! boundary, durable identity, and the frozen child specification.
-//!
-//! Every generation-ordering assertion is decided by an explicit
-//! linearization the test drives — a native configuration publication, or a
-//! typed refusal — never by a sleep.
-
 use crate::launch_fixture::LaunchFixture;
 use rustx::durable::{CanonicalStore, JournalStore};
 use std::sync::Arc;
@@ -67,8 +56,6 @@ fn dependencies() -> LocalRuntimeDependencies {
     }
 }
 
-/// The same model authority the runtime composes, rebuilt for direct
-/// resolver calls.
 fn model_registry() -> ModelBindingRegistry {
     let catalog = ModelCatalog::from_toml_slice(MODELS.as_bytes()).expect("model catalog");
     let resolved = catalog
@@ -81,13 +68,6 @@ fn agent(name: &str) -> SubagentName {
     SubagentName::parse(name).expect("canonical name")
 }
 
-/// Resolves one named agent with **no** invocation override, through the one
-/// shared resolution entry point.
-///
-/// The helper exists so the historical suites read the way they always did
-/// while still going through the single Issue #258 contract: no override, the
-/// Main admission domain, the dynamic delegation authority, and a caller that
-/// contributes nothing of its own.
 fn resolve(
     resources: &RuntimeResourceSnapshot,
     name: &SubagentName,
@@ -108,7 +88,6 @@ fn inherited_model() -> SessionModelConfig {
     SessionModelConfig::of(ModelRef::parse("local/model-a").expect("model reference"))
 }
 
-/// One temporary world: models, workspace, config, and subagent resources.
 struct Lab {
     dir: tempfile::TempDir,
 }
@@ -226,9 +205,6 @@ impl Lab {
     }
 }
 
-/// A model-visible Tool must have at least one satisfiable invocation in the
-/// same frozen resource generation. Owning a subagent runtime is insufficient
-/// when that generation admits no named agent.
 #[tokio::test]
 async fn an_empty_named_agent_catalog_exposes_no_subagent_tool() {
     let lab = Lab::new();
@@ -258,7 +234,6 @@ async fn an_empty_named_agent_catalog_exposes_no_subagent_tool() {
     );
 }
 
-/// A definition selecting exactly the named built-ins.
 fn explore(builtin: &[&str]) -> serde_json::Value {
     serde_json::json!({
         "max_concurrent": 4,
@@ -321,8 +296,6 @@ fn digest_of(resources: &RuntimeResourceSnapshot, name: &str) -> NamedAgentDefin
         .clone()
 }
 
-/// Only named catalog definitions are admitted, and the catalog is keyed by
-/// canonical name in deterministic order.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn only_named_catalog_definitions_are_admitted() {
     let lab = Lab::new();
@@ -372,7 +345,6 @@ async fn only_named_catalog_definitions_are_admitted() {
         "nothing but an admitted definition is reachable"
     );
 
-    // The model-facing tool description is derived from this exact catalog.
     let description = product
         .runtime()
         .runtime_resources()
@@ -391,10 +363,6 @@ async fn only_named_catalog_definitions_are_admitted() {
     );
 }
 
-/// A named subagent is an independent projection of the invoking
-/// generation's authority: the parent's active tools may be just
-/// `{read, subagent}` while a definition selects an available-but-inactive
-/// capability of the same generation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_child_may_select_a_capability_that_is_available_but_inactive_for_the_parent() {
     let lab = Lab::new();
@@ -457,8 +425,6 @@ async fn a_child_may_select_a_capability_that_is_available_but_inactive_for_the_
     );
 }
 
-/// Statically invalid references — capability, model, or Skill — reject
-/// resource-generation preparation deterministically.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn statically_invalid_child_references_fail_admission_closed() {
     let lab = Lab::new();
@@ -538,8 +504,6 @@ async fn statically_invalid_child_references_fail_admission_closed() {
     }
 }
 
-/// Recursive and execution capability selections are rejected at definition
-/// admission, while `ask_user_question` is a valid explicit child capability.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recursive_and_execution_selections_are_rejected_at_admission() {
     {
@@ -564,7 +528,6 @@ async fn an_explicit_ask_user_selection_is_admitted_for_a_child() {
         .expect("ask_user_question is a routed child capability when explicitly selected");
 }
 
-/// A source selected only by a named Agent remains inert until child preparation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_named_agent_only_source_remains_unprepared_until_child_admission() {
     let lab = Lab::new();
@@ -581,7 +544,6 @@ async fn a_named_agent_only_source_remains_unprepared_until_child_admission() {
     )
     .expect("rustx.toml");
 
-    // Root admission creates no demand for this named Agent-only source.
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
     assert!(
@@ -617,8 +579,6 @@ async fn a_named_agent_only_source_remains_unprepared_until_child_admission() {
     product.shutdown().await.unwrap();
 }
 
-/// A definition with no explicit model inherits the invoking attempt's
-/// frozen configuration; an explicit one freezes the configured model.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn model_semantics_inherit_the_invoking_attempt_or_freeze_the_explicit_selection() {
     let lab = Lab::new();
@@ -645,9 +605,6 @@ async fn model_semantics_inherit_the_invoking_attempt_or_freeze_the_explicit_sel
     let resources = product.runtime().runtime_resources();
     let registry = model_registry();
 
-    // The runtime was *composed* while the configured default was model-a;
-    // the invoking attempt is frozen on model-b. The inheriting agent must
-    // follow the attempt, not the composition-time capture.
     let attempt_model =
         SessionModelConfig::of(ModelRef::parse("local/model-b").expect("model reference"));
     let inheriting = resolve(&resources, &agent("explore"), &attempt_model, &registry)
@@ -662,7 +619,6 @@ async fn model_semantics_inherit_the_invoking_attempt_or_freeze_the_explicit_sel
         "local/model-b"
     );
 
-    // And an explicit selection is independent of the invoking attempt.
     let pinned = resolve(
         &resources,
         &agent("pinned"),
@@ -673,9 +629,6 @@ async fn model_semantics_inherit_the_invoking_attempt_or_freeze_the_explicit_sel
     assert_eq!(pinned.model.primary.model.to_string(), "local/model-b");
 }
 
-/// The per-agent Skill list is an exact allowlist over the admitted Skill
-/// catalog, and only catalog metadata is frozen: progressive disclosure is
-/// preserved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_skill_allowlist_is_exact_and_preserves_progressive_disclosure() {
     let lab = Lab::new();
@@ -692,7 +645,6 @@ async fn the_skill_allowlist_is_exact_and_preserves_progressive_disclosure() {
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
-    // The parent generation admits both.
     let parent_catalog = resources.skill_catalog().expect("the parent Skill catalog");
     assert!(parent_catalog.contains("alpha") && parent_catalog.contains("beta"));
 
@@ -726,9 +678,6 @@ async fn the_skill_allowlist_is_exact_and_preserves_progressive_disclosure() {
     );
 }
 
-/// The frozen specification keeps exact source-qualified identity for every
-/// origin, and that identity survives the IPC serialization boundary
-/// unchanged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_frozen_specification_preserves_exact_builtin_identity_through_serialization() {
     let lab = Lab::new();
@@ -777,8 +726,6 @@ async fn the_frozen_specification_preserves_exact_builtin_identity_through_seria
     assert_eq!(decoded, resolved);
 }
 
-/// An invalid agent name is rejected deterministically at the configuration
-/// boundary rather than normalized into something else.
 #[test]
 fn invalid_agent_names_are_rejected_deterministically() {
     for spelling in ["Explore", "2explore", "explore/child", "explore agent", ""] {
@@ -790,9 +737,6 @@ fn invalid_agent_names_are_rejected_deterministically() {
     assert_eq!(agent("deep-research_2").as_str(), "deep-research_2");
 }
 
-/// The committed durable ownership fact carries
-/// `(agent, definition_digest, profile_digest)` and survives a round trip
-/// through the real durable authority unchanged.
 #[test]
 fn the_committed_identity_survives_a_durable_round_trip() {
     use rustx::durable::SqliteConversationStore;
@@ -875,8 +819,6 @@ fn the_committed_identity_survives_a_durable_round_trip() {
     );
 }
 
-/// The Runtime Client projection of a subagent carries the named-agent
-/// identity, and its wire shape has no `profile` field at all.
 #[test]
 fn the_runtime_client_projection_carries_the_named_identity() {
     use rustx::runtime::identity::{AgentId, ConversationId, SubagentId, ToolCallId};
@@ -936,8 +878,6 @@ fn the_runtime_client_projection_carries_the_named_identity() {
         wire.get("profile").is_none(),
         "the obsolete profile field is absent from the wire shape: {wire}"
     );
-    // Issue #462: the Agent's workspace is the frozen Session execution
-    // binding, a plain path. The retired isolation/handoff object is refused.
     assert_eq!(wire["workspace"], "/shared-workspace");
     let mut retired = wire.clone();
     retired["workspace"] = serde_json::json!({
@@ -950,8 +890,6 @@ fn the_runtime_client_projection_carries_the_named_identity() {
         "the retired Agent workspace object is refused at the wire boundary"
     );
 
-    // The obsolete profile-shaped payload is rejected outright rather than
-    // decoded with an invented agent identity.
     let obsolete = serde_json::json!({
         "subagent_id": "conv-1-subagent-1",
         "child_agent_id": "agent-child",
@@ -964,14 +902,6 @@ fn the_runtime_client_projection_carries_the_named_identity() {
         "the profile-shaped contract must fail"
     );
 }
-
-// ---------------------------------------------------------------------------
-// The four freeze-contract regressions.
-//
-// Each one proves that a decision Issue #144 claims to freeze is really
-// decided by the parent and merely *materialized* by the child, rather than
-// re-resolved against mutable state the child can observe changing.
-// ---------------------------------------------------------------------------
 
 /// A `rustx.toml` whose `local/model-a` has materially different semantics
 /// from [`MODELS`]: a different endpoint, protocol, context window, output
@@ -1012,7 +942,6 @@ async fn a_frozen_child_model_never_observes_a_later_rustx_toml_edit() {
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
-    // M1: freeze the child against the catalog the parent was admitted with.
     let resolved = resolve(
         &resources,
         &agent("explore"),
@@ -1030,22 +959,17 @@ async fn a_frozen_child_model_never_observes_a_later_rustx_toml_edit() {
     assert_eq!(frozen.primary.binding.base_url, "http://127.0.0.1:9/v1");
     assert!(frozen.primary.request_params.is_empty());
 
-    // The frozen specification survives the real IPC wire unchanged.
     let over_the_wire: rustx::runtime::subagent::ResolvedSubagentSpec =
         serde_json::from_slice(&serde_json::to_vec(&resolved).expect("encode"))
             .expect("decode the frozen specification");
     assert_eq!(over_the_wire, resolved);
 
-    // M2: the catalog now says something materially different for the very
-    // same model reference, and drops `model-b` entirely.
     let path = lab.root().join("rustx.toml");
     let original = std::fs::read_to_string(&path).unwrap();
     assert!(original.contains(MODELS));
     std::fs::write(path, original.replace(MODELS, MODELS_MUTATED))
         .expect("mutate authored Provider/Model domains");
 
-    // A re-resolving consumer *would* observe M2 — this is what makes the
-    // assertion below meaningful rather than vacuous.
     let mutated = ModelCatalog::from_toml_slice(MODELS_MUTATED.as_bytes()).expect("M2 parses");
     let mutated_registry = ModelBindingRegistry::new(
         mutated
@@ -1068,8 +992,6 @@ async fn a_frozen_child_model_never_observes_a_later_rustx_toml_edit() {
         "M2 really did remove a model the parent could resolve"
     );
 
-    // The child composes its model authority from the frozen specification
-    // — exactly what `compose_subagent_child` does — and observes M1.
     let child = SessionModelState::frozen(
         &over_the_wire.model,
         dependencies().credentials.as_deref().unwrap(),
@@ -1099,8 +1021,6 @@ async fn a_frozen_child_model_never_observes_a_later_rustx_toml_edit() {
         "a frozen authority owns no mutable catalog to re-resolve against"
     );
 
-    // And a model the parent froze under M1 stays resolvable for the child
-    // even though M2 deleted it.
     let pinned_frozen = rustx::model::frozen::FrozenModelSpec::freeze(
         &model_registry(),
         &SessionModelConfig::of(ModelRef::parse("local/model-b").expect("reference")),
@@ -1116,9 +1036,6 @@ async fn a_frozen_child_model_never_observes_a_later_rustx_toml_edit() {
     );
 }
 
-/// Blocker 2: the exact parent-frozen Builtin `ToolDefinition` — including a
-/// non-default invocation policy on all three axes — is what the child's
-/// `ToolRegistry` ends up holding, across the serialization boundary.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_product_default_builtin_policy_survives_child_materialization_exactly() {
     use rustx::tools::executor::ToolRegistry;
@@ -1126,7 +1043,6 @@ async fn a_product_default_builtin_policy_survives_child_materialization_exactly
     use rustx::tools::types::ToolExecutionPolicy;
 
     let lab = Lab::new();
-    // Bash keeps its ForegroundOnly default without config overlays.
     let mut document = serde_json::json!({"agent_id": "agent-issue144", "subagents": explore(&["bash"]), "agent": {"model": {"model": "local/model-a"}, "tools": {"native": {"read": "direct"}}}});
     document["agent"]["agents"] = document["subagents"]
         .as_object_mut()
@@ -1163,7 +1079,6 @@ async fn a_product_default_builtin_policy_survives_child_materialization_exactly
         "Bash product default is ForegroundOnly"
     );
 
-    // Cross the real wire, then materialize the child registry.
     let over_the_wire: rustx::runtime::subagent::ResolvedSubagentSpec =
         serde_json::from_slice(&serde_json::to_vec(&resolved).expect("encode")).expect("decode");
     let wire_definitions: Vec<_> = over_the_wire
@@ -1228,10 +1143,6 @@ async fn an_unavailable_source_cannot_hide_a_later_invalid_selector() {
     );
 }
 
-/// Blocker 4: the exact `SkillId` + `SkillVersionId` the invoking generation
-/// admitted crosses the parent/child boundary, catalog metadata still
-/// crosses with it, no body is preloaded, and a later filesystem change
-/// never reinterprets an already-frozen specification.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn skill_version_identity_is_frozen_across_the_boundary() {
     let lab = Lab::new();
@@ -1248,7 +1159,6 @@ async fn skill_version_identity_is_frozen_across_the_boundary() {
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
-    // The generation's own immutable binding for `alpha`.
     let admitted = resources
         .capability()
         .skills()
@@ -1272,7 +1182,6 @@ async fn skill_version_identity_is_frozen_across_the_boundary() {
         admitted.version_id()
     );
 
-    // 1. The exact identity survives the IPC serialization boundary.
     let over_the_wire: rustx::runtime::subagent::ResolvedSubagentSpec =
         serde_json::from_slice(&serde_json::to_vec(&resolved).expect("encode")).expect("decode");
     assert_eq!(over_the_wire.skills, resolved.skills);
@@ -1282,7 +1191,6 @@ async fn skill_version_identity_is_frozen_across_the_boundary() {
         admitted.version_id()
     );
 
-    // 2. The model-visible catalog is exactly the selected metadata.
     assert_eq!(over_the_wire.skills[0].catalog_entry.name, "alpha");
     assert_eq!(
         over_the_wire.skills[0].catalog_entry.description,
@@ -1294,13 +1202,11 @@ async fn skill_version_identity_is_frozen_across_the_boundary() {
         "an unselected Skill stays invisible: {encoded}"
     );
 
-    // 3. No SKILL.md body is preloaded.
     assert!(
         !encoded.contains("alpha body"),
         "progressive disclosure is preserved: no body crosses the boundary"
     );
 
-    // 4. Rewriting the Skill on disk does not reinterpret the frozen spec.
     lab.write_skill("alpha", "a completely different description");
     std::fs::write(
         lab.workspace()
@@ -1342,12 +1248,6 @@ async fn skill_version_identity_is_frozen_across_the_boundary() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Issue #256: independently authored native Agent Extension compositions
-// ---------------------------------------------------------------------------
-
-/// Writes a launch document whose root declares its own extension
-/// composition, alongside the named roles.
 fn write_config_with_root_extensions(
     lab: &Lab,
     subagents: &serde_json::Value,
@@ -1395,12 +1295,6 @@ fn frozen_extensions(
     .extensions
 }
 
-/// Issue #256 regression 6.
-///
-/// Root Agent extensions and named-Subagent extensions are independently
-/// authored compositions. The root here declares a distinctive Agent Status
-/// configuration; neither a role that declares its own, nor a role that
-/// declares none, is widened by it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ext256_root_extension_configuration_never_reaches_a_named_role() {
     let lab = Lab::new();
@@ -1423,7 +1317,6 @@ async fn ext256_root_extension_configuration_never_reaches_a_named_role() {
     let runtime = product.runtime();
     let resources = runtime.runtime_resources();
 
-    // The root composed exactly what the root document declared.
     let root = runtime
         .context_config()
         .status_engine
@@ -1434,7 +1327,6 @@ async fn ext256_root_extension_configuration_never_reaches_a_named_role() {
     assert_eq!(root.time.timezone, Some(chrono_tz::America::New_York));
     assert!(root.background.enabled);
 
-    // The declaring role composed exactly what *it* declared.
     let declared = frozen_extensions(&resources, "explore");
     let declared = declared
         .agent_status()
@@ -1452,10 +1344,6 @@ async fn ext256_root_extension_configuration_never_reaches_a_named_role() {
     let silent_frozen = frozen_extensions(&resources, "research");
     assert!(!silent_frozen.agent_status().unwrap().time.enabled);
 
-    // Issue #256 regression 8: root extension configuration cannot leak
-    // into a child's Runtime Client projection. The root and each child
-    // project different values, and neither child's projection carries the
-    // root's timezone or its disabled Background.
     let root_projection = EffectivePlugins::project(&runtime.native_extensions());
     assert_eq!(
         root_projection
@@ -1490,9 +1378,6 @@ async fn ext256_root_extension_configuration_never_reaches_a_named_role() {
     product.shutdown().await.unwrap();
 }
 
-/// Issue #256 regression 7: two role definitions that differ only in their
-/// Agent Status extension settings are semantically different definitions —
-/// different digests and different frozen child specifications.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ext256_extension_settings_are_part_of_a_role_identity() {
     let lab = Lab::new();
@@ -1529,9 +1414,6 @@ async fn ext256_extension_settings_are_part_of_a_role_identity() {
         Some("Asia/Shanghai".to_owned())
     );
     assert!(!absent.agent_status().unwrap().time.enabled);
-    // Issue #259: a role that composes only Todo is a fourth distinct
-    // identity, so the extension vocabulary as a whole — not just Agent
-    // Status — participates in a role's semantic identity.
     assert!(shanghai.todo().is_none() && new_york.todo().is_none());
     assert_eq!(
         new_york
@@ -1545,8 +1427,6 @@ async fn ext256_extension_settings_are_part_of_a_role_identity() {
     assert_ne!(shanghai, absent);
     assert_ne!(shanghai, new_york);
 
-    // Extension settings participate in the role's semantic identity: the
-    // three definitions differ *only* by them, and their digests differ.
     let mut digests = vec![
         digest_of(&resources, "explore"),
         digest_of(&resources, "research"),

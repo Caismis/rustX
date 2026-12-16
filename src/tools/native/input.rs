@@ -41,12 +41,6 @@
 
 use serde::de::DeserializeOwned;
 
-/// Deserializes model-issued arguments into a tool's typed input contract.
-///
-/// # Errors
-///
-/// Returns the deterministic rejection message of the first contract
-/// violation (unknown field, missing required field, or wrong JSON type).
 pub(crate) fn decode<I: DeserializeOwned>(
     tool: &str,
     arguments: &serde_json::Value,

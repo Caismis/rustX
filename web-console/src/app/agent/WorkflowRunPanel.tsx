@@ -18,7 +18,6 @@ function mode(state: WorkflowState): Mode {
  return state.type !== 'settled' ? 'running' : state.outcome === 'completed' ? 'clean' : 'abnormal';
 }
 
-/** DSH status-driven disclosure, retaining focus until an inspected body is left. */
 function StatusDisclosure({ state, count, title, summary, headerAction, children }: {
  state: WorkflowState; count: number; title: string; summary: ReactNode; headerAction?: ReactNode; children: ReactNode;
 }) {
@@ -47,7 +46,6 @@ function StatusDisclosure({ state, count, title, summary, headerAction, children
  return headerAction ? <div className="flex items-start gap-[6px] min-w-0 [&>button]:mt-[4px]">{disclosure}{headerAction}</div> : disclosure;
 }
 
-/** One-shot member links keep their native activation and never acquire Agent controls. */
 function WorkflowMember({ instance, onInspectCanvas, children }: {
  instance: WorkflowInstanceView;
  onInspectCanvas?: (trigger: HTMLElement | null) => void;

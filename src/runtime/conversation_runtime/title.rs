@@ -1,7 +1,3 @@
-//! Host-task slot and Session title test helpers. The Session title
-//! business logic itself lives in `local_runtime::session_title`
-//! (Issue #606); admission goes through the shared
-//! `ExternalAuxiliary::admit_auxiliary_work` critical section.
 #[cfg(test)]
 use crate::{message::types::MessageBlock, runtime::observation::ConversationObservation};
 #[cfg(test)]
@@ -10,7 +6,6 @@ use std::sync::Arc;
 use super::ConversationRuntime;
 
 impl ConversationRuntime {
-    /// Commit a native canonical fixture receipt through the production source sink.
     #[cfg(test)]
     pub(crate) fn append_title_source_for_test(&self, message: &MessageBlock) {
         let receipt = self

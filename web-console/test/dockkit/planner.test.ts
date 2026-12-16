@@ -1,15 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * The two properties the intent layer must not lose in refactoring.
- *
- * Determinism: a planner reads only the state and the minter it is handed, so the
- * same inputs plan the same operations and replay stays exact. Nothing here may
- * reach a clock or a random source.
- *
- * One undo behaviour: focus-run merging and redo-branch discarding live in the
- * pure history functions, so the stateful `Sequencer` embedding and an embedder
- * driving `record`/`stepBack` directly cannot drift apart.
- */
 import { describe, expect, it } from 'vitest'
 import { applyOp } from '../../src/presentation/dockkit/engine/operations.ts'
 import { DockController } from '../../src/presentation/dockkit/engine/controller.ts'
@@ -26,12 +15,10 @@ import type { LayoutOp, LayoutState, PaneId, TabId } from '../../src/presentatio
 import type { Mint } from '../../src/presentation/dockkit/engine/planner.ts'
 import { asTab, fileTab, firstTab, seedTab, seededState } from './fixtures.client.ts'
 
-/** A deep snapshot, for proving a planner left its input alone. */
 function frozen(state: LayoutState): string {
   return JSON.stringify(state)
 }
 
-/** Apply a plan the way any embedder does, and return the resulting state. */
 function applyAll(state: LayoutState, ops: readonly LayoutOp[]): LayoutState {
   return ops.reduce((current, op) => applyOp(current, op).state, state)
 }
@@ -64,8 +51,6 @@ describe('planner determinism', () => {
     const tabId = getPane(state, state.rootId).tabs[0]
     if (tabId === undefined) throw new Error('fixture: seeded tab missing')
 
-    // Already collapsed; already in that mode; already in that slot; centre
-    // release on its own pane.
     expect(planSetExpanded(state, false)).toEqual([])
     expect(planSetMode(state, 'push')).toEqual([])
     expect(planSetMode(state, 'fullscreen')).toEqual([{ type: 'setMode', mode: 'fullscreen' }])
@@ -82,7 +67,6 @@ describe('planner determinism', () => {
       state = applyAll(state, planSplitPane(state, mint, state.activePaneId, seedTab))
     }
     expect(planSplitPane(state, mint, state.activePaneId, seedTab)).toEqual([])
-    // The root is a split once panes exist, so address a real pane.
     const firstPane = dockPaneIds(state)[0]
     if (firstPane === undefined) throw new Error('fixture: no docked pane')
     const tabId = getPane(state, firstPane).tabs[0]
@@ -92,7 +76,6 @@ describe('planner determinism', () => {
 })
 
 describe('planPlaceTab', () => {
-  /** One docked pane holding three tabs, in strip order. */
   function threeTabs(): { state: LayoutState; paneId: PaneId; tabs: readonly [TabId, TabId, TabId] } {
     const { state, minter } = seededState()
     const mint = minter.next
@@ -106,7 +89,6 @@ describe('planPlaceTab', () => {
     return { state: withC, paneId, tabs: [a, b.tabId, c.tabId] }
   }
 
-  /** Strip order after placing `tabId` at caret slot `index` in its own pane. */
   function after(tabId: TabId, index: number): readonly TabId[] {
     const { state, paneId } = threeTabs()
     return getPane(applyAll(state, planPlaceTab(state, tabId, paneId, index)), paneId).tabs
@@ -114,10 +96,8 @@ describe('planPlaceTab', () => {
 
   it('reads the slot as the caret over the strip as drawn, the dragged chip included', () => {
     const { tabs: [a, b, c] } = threeTabs()
-    // Rightward: the caret between b and c is slot 2, and a lands between them.
     expect(after(a, 2)).toEqual([b, a, c])
     expect(after(a, 3)).toEqual([b, c, a])
-    // Leftward: the chip sits after the caret, so the slot is the final index.
     expect(after(c, 0)).toEqual([c, a, b])
     expect(after(c, 1)).toEqual([a, c, b])
   })
@@ -158,7 +138,6 @@ describe('planDropTab on the tab\'s own pane', () => {
     expect(getPane(split, home).tabs).toHaveLength(1)
     expect(getPane(split, home).tabs[0]).not.toBe(tabId)
     expect(getPane(split, destination).tabs).toEqual([tabId])
-    // The backfill seats first, so the moved tab ends focused.
     expect(split.activePaneId).toBe(destination)
   })
 
@@ -179,7 +158,6 @@ describe('planDropTab on the tab\'s own pane', () => {
 })
 
 describe('floating panes as planner arguments', () => {
-  /** A docked pane holding the seed, plus one content tab floated out of it. */
   function withFloat(): { state: LayoutState; mint: Mint; floatId: PaneId; tabId: TabId } {
     const { state, minter } = seededState()
     const mint = minter.next
@@ -209,7 +187,6 @@ describe('floating panes as planner arguments', () => {
 })
 
 describe('planSettle', () => {
-  /** Two seeded docked panes side by side. */
   function twoPanes(): { state: LayoutState; mint: Mint; left: PaneId; right: PaneId } {
     const { state, minter } = seededState()
     const mint = minter.next
@@ -257,7 +234,6 @@ describe('planOpenContent placement and identity', () => {
     expect(findContentTab(opened, 'dsh-resource://file/session/s/a.txt')).toBe(first.tabId)
     expect(findContentTab(opened, 'dsh-resource://file/session/s/a.txt', 'file')).toBe(first.tabId)
     expect(findContentTab(opened, 'dsh-resource://file/session/s/a.txt', 'hex')).toBeUndefined()
-    // The pane-level lookup answers for one pane only.
     const [pane] = dockPaneIds(opened)
     if (pane === undefined) throw new Error('expected a docked pane')
     expect(findPaneContentTab(opened, pane, 'dsh-resource://file/session/s/a.txt')).toBe(first.tabId)
@@ -302,7 +278,6 @@ describe('planAddTab', () => {
 })
 
 describe('one undo behaviour across both embeddings', () => {
-  /** Drive a script of intents through the pure history functions. */
   function driveByHand(): { history: History; state: LayoutState } {
     const minter = createIdMinter()
     const mint = minter.next
@@ -325,7 +300,6 @@ describe('one undo behaviour across both embeddings', () => {
     return { history, state }
   }
 
-  /** The same script through the stateful embedding. */
   function driveByController(): DockController {
     const controller = new DockController({ makeInitialTab: seedTab, makePaneTab: seedTab })
     controller.setExpanded(true)
@@ -352,7 +326,6 @@ describe('one undo behaviour across both embeddings', () => {
     const stepped = stepBack(byHand.history, byHand.state)
     if (stepped === undefined) throw new Error('expected a step back')
     expect(controller.undo()).toBe(true)
-    // Three consecutive focus moves collapse to one step on both paths.
     expect(byHand.history.cursor - stepped.history.cursor).toBe(3)
     expect(stepped.history.cursor).toBe(controller.getSnapshot().cursor)
     expect(stepped.state).toEqual(controller.getSnapshot().state)

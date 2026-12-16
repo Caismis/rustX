@@ -1,4 +1,3 @@
-//! Folding of one admitted observation into the read model and its client events.
 #[cfg(test)]
 use super::ForegroundSettlement;
 #[cfg(test)]
@@ -21,8 +20,6 @@ use super::{
 };
 
 impl RuntimeClientProjection {
-    /// Folds one observation into the read model and returns the external
-    /// events the observation publishes.
     #[allow(clippy::too_many_lines)]
     pub(super) fn fold(&mut self, observation: ConversationObservation) -> Vec<RuntimeClientEvent> {
         match observation {
@@ -194,13 +191,6 @@ impl RuntimeClientProjection {
                 block,
                 transcript_cursor,
             } => {
-                // A canonical ToolMessage is the authoritative result fact.
-                // It repairs an accepted foreground slot that has not seen a
-                // live execution settlement (notably BeforeStart, which must
-                // never fabricate started/completed facts). A slot transitions
-                // to Settled at most once: the live event path and this commit
-                // path share the same idempotent helper, and only the winner
-                // publishes ToolExecutionSettled.
                 let projected_block = self
                     .prepared_messages
                     .get(block.id())
@@ -259,9 +249,6 @@ impl RuntimeClientProjection {
                     self.publication_start = None;
                     self.live_frontiers.clear();
                 }
-                // A committed sidecar can replace a composed Todo list even
-                // when the outer script failed. Inherited history must never
-                // enable a disabled Todo extension.
                 if let Some(current) = self.snapshot.todos.as_mut()
                     && let Some(Ok(todos)) = crate::tools::todo::published_snapshot(&block)
                 {
@@ -392,11 +379,7 @@ impl RuntimeClientProjection {
                     });
                 }
                 events
-            } // The three publication observations replace what used to be
-            // per-delta Event Journal facts (Issue #108). The client-facing
-            // vocabulary is unchanged: a frame folds into exactly the
-            // streaming event a delta used to publish, and every one of them
-            // is already durably committed for release before it arrives.
+            }
             ConversationObservation::PublicationOpened { attempt_id, start } => {
                 self.publication_start = Some(start.clone());
                 self.canonical_foreground = None;
@@ -433,28 +416,7 @@ impl RuntimeClientProjection {
             }
             ConversationObservation::Publication { attempt_id, frame } => {
                 self.fold_publication_frame(&attempt_id, &frame)
-            } // An audit is a derived transcript item, but it is not a
-            // canonical Message Ledger message and never becomes an
-            // in-flight message. It only closes the in-flight read model of a
-            // stream that will never be canonically accepted.
-            // A composed status joins the bounded window in composition
-            // order. It replaces nothing: an earlier composition is a
-            // historical fact of this conversation and stays exactly where
-            // the runtime put it.
-            //
-            // Placement is projected, never reconstructed: the observation
-            // already carries the durable identity its opportunity froze, so
-            // nothing here consults the conversation's current transcript
-            // position. Doing that would sample a frontier that unrelated
-            // durable activity may have advanced since the composition was
-            // determined.
-            //
-            // Retention is owned here and published as part of the
-            // transition. The event carries the exact eviction this
-            // admission caused, so an incremental fold reproduces this
-            // window instead of applying a second retention policy of its
-            // own — which is what makes a live fold and a snapshot repair at
-            // the same cursor agree past the window bound.
+            }
             ConversationObservation::Status(view) => {
                 let evicted = admit_status(&mut self.snapshot.statuses, view.clone());
                 let evicted_status_message_id = evicted
@@ -624,13 +586,6 @@ impl RuntimeClientProjection {
                 tool_id,
                 progress,
             } => {
-                // Live-only, latest-value (Issue #178): the report is folded
-                // directly into the running foreground slot owned by this
-                // projection. It is never written to the Event Journal. A
-                // read-only attachment therefore sees the same disposable
-                // state as the child runtime's ordinary Runtime Client
-                // projection, while durable bootstrap still reconstructs
-                // only committed progress facts.
                 let occurrence = self
                     .tool_display_occurrence()
                     .or_else(|| self.native_tool_occurrences.get(&tool_call_id).cloned());
@@ -677,9 +632,7 @@ impl RuntimeClientProjection {
                     crate::events::types::SubagentOwnershipKind::Normal
                 ) {
                     return Vec::new();
-                } // The registry owns both identities and lifecycle. One receipt
-                // installs this complete pair; disposable activity may only
-                // enrich this published owner state afterward.
+                }
                 let view = agent_view(&agent, &snapshot);
                 let position = self.collection_ordinal.unwrap_or(0);
                 let evicted_agent_id = (position < 32
@@ -768,20 +721,6 @@ impl RuntimeClientProjection {
                 capability,
                 display,
             } => {
-                // One configuration commit, one fold, one event. The runtime publishes the
-                // resource generation and the capability generation it was
-                // built against as a single observation precisely so both
-                // views move together: this arm updates the snapshot
-                // completely before returning, so no `snapshot()` call can
-                // land between the two halves and read a pairing that never
-                // existed.
-                //
-                // The published event carries both halves for the same
-                // reason. Two events would be two cursors, and a client
-                // that maintains its projection from the event stream would
-                // sit at the first one holding the new capability
-                // generation beside the retired resource generation.
-                // Adjacent is not atomic; one event is.
                 self.install_source_frontiers(vec![crate::observation::cut::CollectionFrontier {
                     domain: "model_catalog.models".into(),
                     revision: 0,
@@ -865,8 +804,7 @@ impl RuntimeClientProjection {
                         approval_mode,
                     }),
                 }))
-                .into(); // Admission changes frozen attempt/model authority before
-                // execution starts. Publish that complete state at its own cut.
+                .into();
                 if let Some(staged) = &mut self.staged_publication {
                     staged.2 = true;
                     Vec::new()
@@ -908,12 +846,7 @@ impl RuntimeClientProjection {
                 self.snapshot.shutting_down = true;
                 vec![RuntimeClientEvent::RuntimeShutdown]
             }
-            ConversationObservation::DurableFailure => {
-                // A transient durable-authority failure is recorded and
-                // re-kicked; it does not yet change the externally visible
-                // runtime health.
-                Vec::new()
-            }
+            ConversationObservation::DurableFailure => Vec::new(),
             ConversationObservation::DurabilityFailed {
                 operation,
                 diagnostic,
@@ -932,13 +865,6 @@ impl RuntimeClientProjection {
         }
     }
 
-    /// Folds one durably committed publication frame into the in-flight read
-    /// model and publishes its client event.
-    ///
-    /// The tool-call frames are model **proposals**: they update the
-    /// in-flight assembly view, and the `Assembled` foreground state records
-    /// exactly that — a call the model proposed, not one the Tool Plane
-    /// started. Only `ToolExecutionStarted` moves a slot to `Running`.
     pub(super) fn fold_publication_frame(
         &mut self,
         attempt_id: &AttemptId,
@@ -1017,8 +943,6 @@ impl RuntimeClientProjection {
             PublicationPayload::ProposedToolCallCompleted { block_index, call } => {
                 self.fold_proposed_tool_completed(attempt_id, frame, *block_index, call)
             }
-            // The terminal-only frame carries the publication terminal
-            // transition and no visible payload, so it publishes nothing.
             PublicationPayload::TerminalOnly => Vec::new(),
         }
     }

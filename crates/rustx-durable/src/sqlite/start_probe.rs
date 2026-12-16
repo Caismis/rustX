@@ -9,6 +9,7 @@ use tokio::sync::oneshot;
 pub enum AuxiliaryStartProbe {
     Orphan,
     StartEvent,
+    RequestPosition,
     HistoricalCut,
     CompactionFrontier,
     ObservationFields,

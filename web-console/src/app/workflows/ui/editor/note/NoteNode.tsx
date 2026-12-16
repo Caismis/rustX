@@ -43,7 +43,6 @@ const NOTE_THEME_VARS: Record<string, string> = {
 const THEMES: readonly WorkflowNoteTheme[] = ['blue', 'cyan', 'green', 'yellow', 'pink', 'violet'];
 const FONT_SIZES = [['12px', 'small'], ['14px', 'medium'], ['16px', 'large']] as const;
 const DEFAULT_FONT_SIZE = '12px';
-// Dify's note link check.
 const URL_PATTERN = /((([A-Za-z]{3,9}:(?:\/\/)?)(?:[-;:&=+$,\w]+@)?[A-Za-z0-9.-]+|(?:www.|[-;:&=+$,\w]+@)[A-Za-z0-9.-]+)((?:\/[+~%/.\w-]*)?\??[-+=&;%@.\w]*#?\w*))/;
 const THEME: EditorThemeClasses = {
  paragraph: 'm-0 text-[12px] leading-[18px]',
@@ -56,7 +55,7 @@ const THEME: EditorThemeClasses = {
  * hand-written file may hold, reads as one plain paragraph rather than
  * failing the editor. */
 function lexicalState(text: string) {
- try { if (JSON.parse(text)?.root) return text; } catch { /* plain text */ }
+ try { if (JSON.parse(text)?.root) return text; } catch {  }
  return () => { $getRoot().clear().append($createParagraphNode().append($createTextNode(text))); };
 }
 function load(editor: LexicalEditor, text: string) {
@@ -89,10 +88,6 @@ export const NoteNode = memo(function NoteNode({ id, note, selected, resizer }: 
  </div>;
 });
 
-/** Writes the editor back to the note, and takes the note's text when it
- * changes from outside, such as an undo. Echoes of its own writes, which may
- * arrive after later keystrokes, are not outside changes. An empty note
- * writes no state. */
 function Sync({ id, text }: { id: string; text: string }) {
  const [editor] = useLexicalComposerContext(), actions = useContext(NoteActions), written = useRef([text]);
  useEffect(() => editor.registerUpdateListener(({ editorState, dirtyElements, dirtyLeaves }) => {
@@ -100,7 +95,6 @@ function Sync({ id, text }: { id: string; text: string }) {
  const last = written.current.at(-1)!;
  const next = editorState.read(() => {
  const root = $getRoot(), only = root.getFirstChild();
- // Plain text shown as it was is not an edit.
  if (typeof lexicalState(last) !== 'string' && root.getTextContent() === last) return last;
  return root.getChildrenSize() <= 1 && (!only || $isParagraphNode(only) && only.isEmpty()) ? '' : JSON.stringify(editorState.toJSON());
  });
@@ -126,7 +120,6 @@ function selectedNode(selection: RangeSelection) {
  return selection.isBackward() ? $isAtNodeEnd(selection.focus) ? anchor : focus : $isAtNodeEnd(selection.anchor) ? anchor : focus;
 }
 
-/** As Dify's format detector: the marks at the caret. */
 function useFormat(): Format {
  const [editor] = useLexicalComposerContext();
  const [format, setFormat] = useState<Format>({ bold: false, italic: false, strikethrough: false, bullet: false, fontSize: DEFAULT_FONT_SIZE });
@@ -144,7 +137,6 @@ function useFormat(): Format {
  return format;
 }
 
-/** As Dify's NoteEditorToolbar: color, font size, marks, link, list and more. */
 function Tools({ id, theme }: { id: string; theme: WorkflowNoteTheme }) {
  const tx = useTranslation(), [editor] = useLexicalComposerContext(), actions = useContext(NoteActions), format = useFormat();
  const [colors, setColors] = useState(false), [sizes, setSizes] = useState(false);
@@ -206,8 +198,6 @@ function Tools({ id, theme }: { id: string; theme: WorkflowNoteTheme }) {
  </>;
 }
 
-/** As Dify's link editor: an empty link asks for its address; a set one
- * opens, edits or unlinks. Dismissing an empty link removes it. */
 function LinkBar({ link, unlink }: { link: { key: string; url: string }; unlink: (key: string) => void }) {
  const tx = useTranslation(), [editor] = useLexicalComposerContext();
  const [editing, setEditing] = useState(!link.url), [url, setUrl] = useState(link.url), [dismissed, setDismissed] = useState(false), [invalid, setInvalid] = useState(false);

@@ -72,8 +72,6 @@ export class PreviewDemand {
     });
   }
 }
-// Same Host coordination survives Session changes until retiring work settles.
-// A new Host authority gets a new admission domain; no source/result cache exists.
 const hostDemand = new WeakMap<ProductHostWorkspaces, { identity: string | undefined; privateReads: PreviewDemand; documents: PreviewDemand }>();
 /** Admission never grants authority. The unavailable Host domain still lets
  * managed Artifacts use their independent native ArtifactResources contract. */
@@ -137,7 +135,6 @@ export class FilePreviewCoordinator {
         || !Number.isSafeInteger(result.bytes) || result.bytes < result.data.byteLength || result.eof !== (result.data.byteLength >= result.bytes)) throw new Error('Invalid file metadata');
       return result.version;
     };
-    // A committed delivery reads sealed bytes through the original session-file authority.
     const immutable = source.kind === 'artifact' || source.file.snapshot != null;
     return new PreviewContentOwner({ current: () => this.sourceCurrent(source), immutable,
       page: (offset, signal) => this.readPage(source, offset, signal),
@@ -188,8 +185,6 @@ export class FilePreviewCoordinator {
   }
   async read(source: PreviewSource, signal: AbortSignal): Promise<PreviewBytes> {
     if (!this.sourceCurrent(source) || signal.aborted) throw new Error('Obsolete file view');
-    // Public artifact/read owns its separate ArtifactResources transfer budget;
-    // it never acquires the Product Host private native read capacity.
     if (source.kind === 'artifact') return { data: await this.artifacts.readBytes(source.id, signal, source.agentId), version: source.id };
     const result = await this.readSession(source, { kind: 'bytes' }, signal);
     if (result.data.byteLength > SESSION_FILE_MAX_BYTES || result.data.byteLength !== result.bytes || result.offset !== 0 || !result.eof || result.lines !== undefined) throw new Error('Invalid complete file response');

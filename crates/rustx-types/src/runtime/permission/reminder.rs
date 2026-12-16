@@ -38,7 +38,6 @@ deny and ask resource settings still apply."
 pub struct PermissionReminderState {
     /// Frozen mode for this admitted execution.
     pub mode: ApprovalMode,
-    /// Last mode consumed in the current context activation.
     consumed: Option<ApprovalMode>,
 }
 

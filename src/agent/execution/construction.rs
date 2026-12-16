@@ -1,8 +1,3 @@
-//! Construction of one attempt execution: the authority binding between the
-//! admitted request, its capability lease, the conversation tool runtime, and
-//! the frozen runtime policy, plus the test-only policy overrides installed
-//! before the execution runs.
-
 use super::start::RequestMeasurements;
 use super::step::LogicalStep;
 #[cfg(test)]
@@ -111,18 +106,7 @@ impl<'a> AgentExecution<'a> {
         )
     }
 
-    /// Completes construction over the full authority obtained from the
-    /// conversation tool runtime's single composition binding. This helper
-    /// is private so callers cannot pair an arbitrary store with a mailbox.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MailboxError::ConversationMismatch`] when the request and
-    /// tool runtime belong to different conversations, and
-    /// [`MailboxError::Durable`] when the supplied authority belongs to a
-    /// different conversation, cannot load its current head, or cannot
-    /// initialize the standalone fixture history.
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one explicit authority-binding boundary
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn new_bound(
         mut request: AgentExecutionRequest,
         capability: AttemptCapabilityLease,
@@ -197,9 +181,6 @@ impl<'a> AgentExecution<'a> {
             });
         }
         let mut conversation = core::mem::take(&mut request.conversation);
-        // Standalone fixtures may provide a fresh store rather than
-        // constructing a ConversationRuntime first; initialize it once from
-        // the supplied current facts (normal construction already did).
         if !store
             .is_initialized()
             .map_err(|error| MailboxError::Durable(error.clone()))?
@@ -269,7 +250,6 @@ impl<'a> AgentExecution<'a> {
         })
     }
 
-    /// Only the runtime that admitted this round can supply its post-accounting reference.
     pub(crate) fn bind_goal_executor(&mut self, reference: crate::goal::GoalRef) {
         self.goal_executor = Some(reference);
     }
@@ -286,13 +266,6 @@ impl<'a> AgentExecution<'a> {
         self.observer = Some(observer);
     }
 
-    /// Installs the deterministic publication policy and clock of one attempt
-    /// (Issue #108 regressions).
-    ///
-    /// Production always uses the default bounded policy and the monotonic
-    /// system clock. A test installs an explicit byte threshold and a manually
-    /// advanced clock so a coalescing or latency regression is decided by the
-    /// policy alone and never by wall-clock timing.
     #[cfg(test)]
     pub(crate) fn install_publication_policy(
         &mut self,
@@ -303,8 +276,6 @@ impl<'a> AgentExecution<'a> {
         self.monotonic_clock = clock;
     }
 
-    /// Installs the deterministic request deadline policy used by this
-    /// execution's actual primary requests.
     #[cfg(target_os = "linux")]
     #[cfg(test)]
     pub(crate) fn install_model_timeout_policy(&mut self, policy: ModelTimeoutPolicy) {

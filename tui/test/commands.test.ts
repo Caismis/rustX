@@ -3,15 +3,6 @@ import {threadFor} from '../../protocol/app-server/testing.ts';
 import {readCut} from './support/fixtures.ts';
 import { checkpoint, domainReceipt, goalReceipt, compactReceipt, jobReceipt } from './support/fixtures.ts';
 import { boundedSettings } from "./support/fixtures.ts";
-/**
- * The command layer, tested without a terminal.
- *
- * Every command either renders projection state or invokes exactly one
- * canonical App Server operation. These cases assert both halves: what the user
- * sees, and which protocol request (if any) reached the wire.
- *
- * Nothing here sleeps: each case awaits the exact request it expects.
- */
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -222,7 +213,6 @@ describe("Goal commands", () => {
       if (created.kind !== "inspect") throw new Error(`expected an inspect outcome, got ${created.kind}`);
       assert.match(created.body, /Status: Active · armed/);
       assert.ok(created.body.includes(`Progress: 0/${budget ?? 10} autonomous rounds`));
-      // Creating a Goal is a typed control, never a conversation message.
       assert.equal(h.transport.log.count("inbound/queue"), 0);
       assert.equal(h.transport.log.count("goal/control"), 2);
     });
@@ -271,7 +261,6 @@ describe("Goal commands", () => {
     });
     const outcome = await pending;
     assert.equal(outcome.kind, "transient");
-    // A stale expectation is reported, not retried with a guessed revision.
     assert.equal(h.transport.log.count("goal/control"), 2);
   });
 });
@@ -316,16 +305,11 @@ describe("command registry", () => {
   });
 
   it("no longer declares /approve: the human-input surface owns answers", () => {
-    // Issue #185 removed the command-driven approval path. Approvals are
-    // answered in the unified human-input surface through the same typed
-    // `interaction_respond` operation, never through a command.
     const names = COMMANDS.map((command) => command.name);
     assert.ok(!names.includes("/approve"));
   });
 
   it("declares no shell, file, or Skill-execution escape", () => {
-    // These would bypass rustX semantics entirely. There is no `!bash`, no
-    // `@file` attachment, and no client-side Skill invocation.
     const names = COMMANDS.map((command) => command.name);
     for (const forbidden of ["!", "@", "/bash", "/sh", "/run", "/read", "/edit"]) {
       assert.ok(!names.includes(forbidden), `${forbidden} must not exist`);
@@ -368,8 +352,6 @@ describe("slash-command autocomplete", () => {
   });
 
   it("never triggers file completion", () => {
-    // Pi's CombinedAutocompleteProvider walks the filesystem and may invoke
-    // `fd`. This client has no workspace reader by design.
     assert.equal(provider.shouldTriggerFileCompletion(), false);
   });
 
@@ -414,8 +396,6 @@ describe("CommandDispatcher", () => {
     const start = await nextRequest(h, "inbound/queue");
     const params = paramsOf(start, "inbound/queue");
 
-    // Inbound content is carried verbatim, addressed at the full attachment
-    // target. The client composes nothing and interprets nothing.
     assert.deepEqual(params.target, h.target);
     assert.deepEqual(params.content, [{ type: "text", text: "hello runtime" }]);
 
@@ -434,8 +414,6 @@ describe("CommandDispatcher", () => {
     const responding = h.dispatcher.submit("production");
     const start = await nextRequest(h, "inbound/queue");
 
-    // A pending Questionnaire never captures the editor: only the focused
-    // human-input surface answers one, and it does so with a typed response.
     assert.deepEqual(paramsOf(start, "inbound/queue").content, [
       { type: "text", text: "production" },
     ]);
@@ -530,7 +508,6 @@ describe("CommandDispatcher", () => {
     assert.equal(outcome.title, "Model");
     assert.match(outcome.body, /alpha\/model-a/);
     assert.match(outcome.body, /context window: 128000/);
-    // No provider endpoint or credential can appear: neither is in the view.
     assert.ok(!/apiKey|api_key|baseUrl/i.test(outcome.body));
   });
 
@@ -588,7 +565,6 @@ describe("CommandDispatcher", () => {
     );
     const changing = h.dispatcher.submit("/model beta/model-b");
 
-    // The client reads the runtime's own catalog. It never opens rustx.toml.
     const catalog = await nextRequest(h, "session/models");
     h.transport.respond(catalog.id, domainReceipt('model_catalog.models',({
         models: [
@@ -707,14 +683,12 @@ describe("CommandDispatcher", () => {
       assert.equal(outcome.level, "error");
       assert.match(outcome.text, /not in the runtime's catalog/);
     }
-    // No mutation was attempted for an unknown reference.
     assert.equal(h.transport.log.count("session/setModel"), 0);
   });
 
   it("opens the model selector from the runtime catalog", async () => {
     const h = await harness();
     const choosing = h.dispatcher.submit("/model");
-    // The selector reads the runtime catalog, never rustx.toml.
     const catalog = await nextRequest(h, "session/models");
     h.transport.respond(catalog.id, domainReceipt('model_catalog.models',({
         models: [
@@ -746,7 +720,6 @@ describe("CommandDispatcher", () => {
         ["beta/model-b"],
       );
     }
-    // Opening the selector mutates nothing.
     assert.equal(h.transport.log.count("session/setModel"), 0);
   });
 
@@ -802,8 +775,6 @@ describe("CommandDispatcher", () => {
         "ses_5d906140-8048-712d-8539-25aed45333a1",
       ]);
     }
-    // The durable list is a read: choosing is the user's, and focusing is a
-    // separate step that this command does not take.
     assert.equal(h.transport.log.count("thread/resume"), 1);
   });
 
@@ -811,9 +782,6 @@ describe("CommandDispatcher", () => {
     const h = await harness();
     const before = h.transport.log.requests.length;
 
-    // Choosing a row in the picker names the Session to show. It does not
-    // detach, cancel, unload, or replace anything, so it writes nothing here:
-    // the app performs the attach when it changes focus.
     assert.deepEqual(h.dispatcher.selectSession("ses_5d906140-8048-712d-8539-25aed45333a1"), {
       kind: "focus_session",
       retryInitialization: true,
@@ -861,8 +829,6 @@ describe("CommandDispatcher", () => {
     });
     assert.equal((await branching).kind, "transient");
 
-    // A semantic Session failure is a healthy protocol response, so the
-    // connection remains usable for the next overlay request.
     assert.equal(h.client.closed, undefined);
   });
 
@@ -870,8 +836,6 @@ describe("CommandDispatcher", () => {
     const h = await harness();
     const creating = h.dispatcher.submit("/new");
     const create = await nextRequest(h, "thread/start");
-    // The Session's cwd is a Session selection, supplied here. The App Server
-    // process's own launch directory is never substituted for it.
     assert.deepEqual(paramsOf(create, "thread/start").settings, SESSION_SETTINGS);
     h.transport.respond(create.id, { thread:threadFor(sessionView({ id: "ses_5d906140-8048-712d-8539-25aed45333a1", name: "New session" })),
       type: "session_transition",
@@ -884,7 +848,6 @@ describe("CommandDispatcher", () => {
       assert.equal(outcome.sessionId, "ses_5d906140-8048-712d-8539-25aed45333a1");
       assert.match(outcome.notice ?? "", /created session/);
     }
-    // Creating a Session replaces no process and stops nothing.
     const methods = h.transport.log.requests.map((request) => request.method);
     assert.ok(!methods.includes("session/switchNode"));
     assert.ok(!methods.includes("turn/interrupt"));
@@ -911,8 +874,6 @@ describe("CommandDispatcher", () => {
     assert.equal(h.transport.log.count("inbound/queue"), 0);
   });
 
-  // A Session is unnamed until someone names it, so a bare `/name` answers
-  // with the fact rather than a usage error, and it never writes metadata.
   it("reports the active Session name instead of naming it", async () => {
     const h = await harness();
     const asking = h.dispatcher.submit("/name");
@@ -989,8 +950,6 @@ describe("CommandDispatcher", () => {
     const h = await harness();
     const forking = h.dispatcher.submit("/fork");
     const boundaries = await nextRequest(h, "session/boundaries");
-    // Boundaries are a live Surface read against the attached target, so the
-    // revision a selection carries is the one the reader is looking at.
     assert.deepEqual(paramsOf(boundaries, "session/boundaries").target, h.target);
     h.transport.respond(boundaries.id, {
       type: "boundaries",
@@ -1062,7 +1021,6 @@ describe("CommandDispatcher", () => {
       preference: { type: "expand_call", callId: "call-7" },
     });
 
-    // Not one of them reached the server: display is not a request.
     assert.equal(h.transport.log.requests.length, before);
   });
 
@@ -1253,7 +1211,6 @@ describe("CommandDispatcher", () => {
     it(`auxiliary set carries profile and overrides onto ${model}`, async () => {
       const h = await harness();
       const command = h.dispatcher.submit(`/model auxiliary set ${model}`);
-      // Native ID verification only — no first-page catalog membership probe.
       const read = await nextRequest(h, "session/model");
       const current = sessionModel("alpha/model-a");
       current.configured.auxiliary = {
@@ -1394,7 +1351,6 @@ describe("CommandDispatcher", () => {
     assert.match(outcome.body, /### Available but inactive/);
     assert.match(outcome.body, /`bash`/);
     assert.match(outcome.body, /mcp:corpus/);
-    // Policies come from the runtime; nothing is inferred from the name.
     assert.match(outcome.body, /execution: foreground_only/);
   });
 
@@ -1451,8 +1407,6 @@ describe("CommandDispatcher", () => {
   });
 
   it("renders /status from typed sections, never the rendered body", async () => {
-    // The model-facing body says something the typed sections do not, so a
-    // renderer that parsed it would be caught here.
     const rendered = "<system-reminder>\nTimezone: UTC\nsentinel-from-rendered\n</system-reminder>";
     const { dispatcher } = await harness(
       snapshot({
@@ -1483,8 +1437,6 @@ describe("CommandDispatcher", () => {
       !outcome.body.includes("sentinel-from-rendered"),
       "/status renders typed sections; the model-facing body is not a source",
     );
-    // Provenance about the composition is kept and separated; generic
-    // runtime diagnostics moved to the one diagnostic surface.
     assert.match(outcome.body, /Composed by attempt `a1` on turn 2/);
     assert.match(outcome.body, /`\/debug`/);
   });
@@ -1628,7 +1580,6 @@ describe("CommandDispatcher", () => {
       return;
     }
     assert.match(outcome.body, /attachment: `att-1`/);
-    // The identity domains are reported separately, because they are separate.
     assert.match(outcome.body, /runtime incarnation: `9007199254740993`/);
     assert.match(outcome.body, /attached sessions: 2/);
     assert.match(outcome.body, /process ownership: an external owner/);
@@ -1729,7 +1680,6 @@ describe("CommandDispatcher", () => {
     const before = structuredClone(h.session.state);
     const cancelling = h.dispatcher.submit("/cancel");
     await nextRequest(h, "turn/interrupt");
-    // The response is lost. Cancellation may well have been accepted.
     h.transport.fail("input_eof", "the connection dropped");
 
     const outcome = await cancelling;
@@ -1786,13 +1736,11 @@ describe("CLI arguments", () => {
     assert.equal(parsed.mode.kind, "local");
     if (parsed.mode.kind !== "local") throw new Error("local mode");
     assert.equal(parsed.mode.binary, "/usr/bin/rustx");
-    // Process-level source bindings configure the App Server process.
     assert.deepEqual(parsed.mode.launch, {
       config: "/private/user/rustx.toml",
       runtimeRoot: "/private/state",
       sessionWorkspace: process.cwd(),
     });
-    // Session settings are `thread/start` inputs, and stay separate.
     assert.deepEqual(parsed.sessionSettings, {
       cwd: process.cwd(),
       model: { model: "local/dev" },
@@ -1860,7 +1808,6 @@ describe("CLI arguments", () => {
     if (parsed.mode.kind !== "remote") throw new Error("remote mode");
     assert.equal(parsed.mode.endpoint, "ws://127.0.0.1:8080");
     assert.equal(parsed.mode.tokenFile, "/private/user/socket-token");
-    // Session settings still apply: they are resolved by the server host.
     assert.equal(parsed.sessionSettings.cwd, "/srv/project");
   });
 
@@ -1879,9 +1826,6 @@ describe("CLI arguments", () => {
   });
 
   it("refuses process-level bindings against an external App Server", () => {
-    // These configure a *process*. A remote App Server was launched by someone
-    // else and already has its own; accepting them would be a flag that
-    // pretends to configure a server it cannot reach.
     for (const flag of ["--config", "--runtime-root"]) {
       assert.throws(
         () =>
@@ -1966,9 +1910,6 @@ describe("CLI arguments", () => {
   });
 
   it("removes the obsolete global-active and inspection flags", () => {
-    // There is no global active Session to continue, and conversation
-    // inspection was a Runtime Client process capability with no App Server
-    // method behind it. Both are unknown arguments rather than aliases.
     for (const flag of ["--continue", "--inspect-conversation", "--cwd", "--trust"]) {
       assert.throws(
         () => parseArguments(["--binary", "/usr/bin/rustx", flag, "x"]),

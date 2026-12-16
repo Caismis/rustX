@@ -1,5 +1,8 @@
+import { JsonTree } from '../../src/presentation/primitives/JsonTree';
+import { jsonLabels } from '../../src/app/trajectory/json-labels';
 import { useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { RunningStatus, PausedStatus } from '../../src/presentation/agent/RunningStatus';
 import { AppFrame } from '../../src/presentation/layout/AppFrame';
 import { Button } from '../../src/components/ui/button';
 import { Input } from '../../src/presentation/primitives/Input';
@@ -56,6 +59,7 @@ function Fixture() {
     <Modal closeLabel="Close dialog" open={modal} onClose={() => setModal(false)} title="Example dialog" footer={<Button onClick={() => setModal(false)}>Done</Button>}><Input aria-label="Dialog value" /></Modal>
     <DisclosureRow icon={null} title="Expand details" expandable open={expanded} expandOnRowClick onToggle={() => setExpanded(value => !value)}><p>Expanded content</p></DisclosureRow>
     <Button>Outside target</Button>
+    <JsonTree label="Inspector" data={{ first: { id: 1 }, second: { id: 2 } }} labels={jsonLabels(tx)} copyable={false} />
     {/* A scrolling pane whose menu trigger can be scrolled out of its
         clipping region while the menu is open. The host names where the
         keyboard continues then: the pane's header, outside the pane and never
@@ -73,4 +77,7 @@ function Fixture() {
     <MarkdownText text={'# Rich content\n\n**Strong** and `inline` with [a link](https://example.com).\n\n| First | Second |\n| - | - |\n| Value | Other |\n\n```rust\nfn main() { println!("hello"); }\n```\n\nMath $E=mc^2$.'} />
   </AppFrame>;
 }
-createRoot(document.getElementById('root')!).render(<Fixture />);
+const activity = new URLSearchParams(location.search).has('activity');
+createRoot(document.getElementById('root')!).render(activity
+  ? <><RunningStatus /><PausedStatus label="Waiting for approval" /></>
+  : <Fixture />);

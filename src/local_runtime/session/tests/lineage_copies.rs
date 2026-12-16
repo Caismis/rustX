@@ -1,5 +1,3 @@
-//! Fork and tree-node publication, including failed publication and node switching.
-
 use super::super::{SESSION_LIST_PAGE_LIMIT, SESSION_TREE_PAGE_LIMIT};
 use super::*;
 use crate::durable::CanonicalStore;
@@ -8,7 +6,7 @@ use crate::durable::ProjectionStore;
 /// An empty fork at the first user message remains visible in the resume list.
 /// The unused classification only applies to the untouched root-`New` shell.
 #[test]
-#[allow(clippy::too_many_lines)] // Empty fork provenance and exact list-order scenario.
+#[allow(clippy::too_many_lines)]
 fn fork_at_first_prompt_is_still_resume_visible() {
     let (_directory, mut catalog, _config) = open_catalog();
     let visible = |catalog: &SessionCatalog| {
@@ -22,8 +20,6 @@ fn fork_at_first_prompt_is_still_resume_visible() {
         .lineage(&first_session(&catalog), None)
         .map(|(node, state)| (first_session(&catalog), node, state))
         .expect("root lineage");
-    // List order follows UTC metadata, not creation sequence. Pin this
-    // fixture's timestamps so wall-clock adjustment cannot reorder rows.
     let created_at = chrono::DateTime::<Utc>::from_timestamp(1_577_836_800, 0).unwrap();
     catalog
         .document
@@ -72,8 +68,6 @@ fn fork_at_first_prompt_is_still_resume_visible() {
         .unwrap()
         .created_at = created_at + chrono::Duration::seconds(1);
 
-    // The fork destination is genuinely empty — initial Surface, no
-    // canonical message, no Pending Inbound — and used anyway.
     let fork_store = store_for(&catalog, &fork_id, &fork_conversation);
     assert_eq!(
         fork_store.load_canonical().expect("fork canonical"),
@@ -99,7 +93,7 @@ fn fork_at_first_prompt_is_still_resume_visible() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One shared source exercises every product lineage cut.
+#[allow(clippy::too_many_lines)]
 fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
     use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
     let (_directory, mut catalog, _config) = open_catalog();
@@ -161,7 +155,6 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
     let (source_conversation, source_session, source_node) = append_history(&catalog, &history);
     let source_store = store_for(&catalog, &source_session, &source_conversation);
     let revision = source_store.load_head().unwrap().revision;
-    // Exactly the canonical/Surface/history materialization used by SessionController.
     let source = lineage_at(&source_store, &source_conversation, revision);
     assert_eq!(source.messages, source.canonical);
     assert!(
@@ -554,8 +547,6 @@ async fn tree_branch_is_a_distinct_linear_node_and_failed_publication_is_invisib
         .expect("attached source survives a different default node");
     assert_eq!(attached_node.conversation_id, source_conversation);
     assert_ne!(attached_node.id, snapshot.active_node);
-    // Explicit historical node routing reads the graph without moving
-    // the durable default node.
     let (selected, _) = catalog
         .lineage(&source_session, Some(&attached_node.id))
         .expect("explicit historical node routing");
@@ -587,9 +578,6 @@ async fn tree_branch_is_a_distinct_linear_node_and_failed_publication_is_invisib
         "tree branch stays in one Session"
     );
 
-    // Session and node ordinals are independent domains. A new Session
-    // after a tree branch must not reuse the branch's globally unique
-    // SessionNodeId.
     let new_session = catalog
         .prepare_session(&state(), &[])
         .expect("prepare new session after tree branch");

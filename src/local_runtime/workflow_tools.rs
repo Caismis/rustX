@@ -77,7 +77,6 @@ pub struct WorkflowToolCatalogCursor {
 }
 
 const MAX_CATALOG_PAGE_BYTES: usize = crate::tools::mcp::catalog::TOOL_PAGE_BYTES;
-// Leave room for the JSON-RPC result tag, correlation and framing.
 const MAX_CATALOG_ITEM_ENVELOPE: usize = crate::app_server::transport::MAX_MESSAGE_BYTES - 1024;
 
 fn single(source: WorkflowToolSource) -> WorkflowToolCatalog {
@@ -191,8 +190,6 @@ impl Plan {
 }
 
 impl SessionRuntimeManager {
-    /// Resolve the reading authority and list metadata on its independently
-    /// settled observation owner. A dropped RPC cancels only its own work.
     pub(crate) async fn workflow_tool_catalog(
         &self,
         target: SourceTarget,
@@ -481,7 +478,6 @@ fn unavailable(
     }
 }
 
-/// Resolve the effective definition before any lookup, in source identity order.
 fn capture(
     owner: &UserConfigManager,
     target: &SourceTarget,

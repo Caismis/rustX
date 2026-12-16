@@ -100,8 +100,6 @@ fn structural_length_matches_event_and_escaped_budget_boundaries() {
             turn,
         });
     }
-    // A string has exact admission, so exercise both sides of the actual
-    // publication ceiling without conflating it with conservative number cost.
     for extra in [0, 1, 2] {
         let value = "x".repeat(CHECKPOINT_TARGET_BYTES - 2 + extra);
         assert_eq!(

@@ -1,4 +1,3 @@
-//! Retained history must not multiply bounded native reads or warm turn SQL.
 use super::query_work::{self, HISTORY_SIZES, Work};
 use super::test_support::*;
 use super::*;
@@ -13,8 +12,6 @@ fn rebind(snapshot: &mut RequestSnapshot, attempt: &str) {
     snapshot.provisional_message_id = snapshot.identity.provisional_message_id();
 }
 
-// Match native request assembly's shared selection, rather than rebuilding an
-// external caller's complete owned input in a fixture preparation helper.
 pub fn freeze_native_input(store: &SqliteConversationStore, snapshot: &mut RequestSnapshot) {
     let history = store.projected_history().unwrap();
     snapshot.history_cut = history.cut;
@@ -52,8 +49,6 @@ pub fn history(size: usize) -> SqliteConversationStore {
         .map(|ordinal| user_message(&format!("message-{ordinal:06}"), "bounded"))
         .collect::<Vec<_>>();
     store.append_canonical_batch(&messages).unwrap();
-    // Populate native selection and Source certificates before measuring warm
-    // turn SQL. Cold hydration is tested separately with a fixed selected tail.
     let mut snapshot =
         progress_request_snapshot("warm", "1", 0, store.load_head().unwrap().revision, vec![]);
     freeze_native_input(&store, &mut snapshot);
@@ -160,9 +155,6 @@ fn assert_warm_request_and_tool_turn_sql(fixed_selection: bool) {
     for size in HISTORY_SIZES.map(|size| size * 2) {
         let store = history(size);
         if fixed_selection {
-            // Grow retained H while holding selected C fixed. The original
-            // growing-C case also checks each statement's bounded access path,
-            // but its persistent input-tree traversal legitimately adds calls.
             select_fixed_seed(&store);
         }
         let mut request = inspection_request_snapshot(&store, 0, "fixed definition");
@@ -184,8 +176,6 @@ fn assert_warm_request_and_tool_turn_sql(fixed_selection: bool) {
         .unwrap();
         assert_eq!(page.headers.len(), 8);
         store.read_events(Some(event.sequence - 1), 1).unwrap();
-        // Full snapshot hydration returns the selected input (O(C) bytes).
-        // Pin its bounded header selector here; reconstruction is a separate API.
         let headers = query_work::measure(
             &store.lock().unwrap(),
             request::SNAPSHOT_HEADERS_SQL,
@@ -288,8 +278,6 @@ fn bounded_work_sparse_activity_and_transcript_anchor_at_old_cuts() {
             .map(|ordinal| request_context_message(&format!("hidden-{ordinal}"), "hidden"))
             .collect::<Vec<_>>();
         store.append_canonical_batch(&hidden).unwrap();
-        // A time-ordered index would have to reject every later human row to
-        // answer old_cut. Hidden context independently stresses the anchor gap.
         let later = (0..size)
             .map(|ordinal| {
                 let mut message = user_message(&format!("later-{ordinal}"), "later");
@@ -328,7 +316,6 @@ fn bounded_work_sparse_activity_and_transcript_anchor_at_old_cuts() {
         assert_eq!(anchor, old_cut.read.transcript);
         drop(connection);
         let mut expected = Utc.timestamp_opt(10, 950).unwrap();
-        // Earlier seconds, earlier subsecond, later subsecond, later seconds.
         for (ordinal, (seconds, nanos)) in [(9, 999), (10, 800), (10, 999), (11, 0)]
             .into_iter()
             .enumerate()
@@ -736,8 +723,6 @@ fn bounded_work_workflow_tool_parent_seeks_kind_without_a_turn_prefix_gap() {
         assert_eq!(ambiguous.sorts, 0);
         assert!(ambiguous.steps < 60);
     }
-    // Owner normalization adds a fixed metadata seek; exact step equality
-    // across the hundredfold history range remains mandatory.
     query_work::assert_flat(&samples, 40, 0, 0);
 }
 

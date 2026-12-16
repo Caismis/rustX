@@ -62,13 +62,9 @@
 //!
 //! See `tests/README.md` for the full test architecture.
 
-#![allow(clippy::too_many_lines)] // scenario bodies are deliberately linear
+#![allow(clippy::too_many_lines)]
 
-/// The fixtures shared with the integration-test binaries and the scripted
-/// contract suites (one compilation, re-exported from `scripted_suites`).
 pub(crate) use crate::scripted_suites::common;
-/// The `cfg(test)`-seam fixtures (scripted adapters, conformance drivers),
-/// shared with the scripted contract suites.
 pub(crate) use crate::scripted_suites::support;
 
 mod app_server_environment;

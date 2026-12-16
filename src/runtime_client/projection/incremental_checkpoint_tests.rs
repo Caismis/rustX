@@ -169,8 +169,6 @@ fn change_transcript_seed(
 ) -> CheckpointSeed {
     let mut next = previous.clone();
     change(&mut next);
-    // Test mutations own replacement rows; use encoded equality only in this
-    // fixture to retain the owner for cut-only changes (including map order).
     if serde_json::to_vec(&next.snapshot.transcript.entries).unwrap()
         != serde_json::to_vec(&previous.snapshot.transcript.entries).unwrap()
     {

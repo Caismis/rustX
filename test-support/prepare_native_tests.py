@@ -252,11 +252,6 @@ def load_package_metadata(
     elif len(packages) == 1:
         pkg = packages[0]
     else:
-        # The workspace carries execution-boundary member crates; without an
-        # explicit selector this harness prepares exactly the root package —
-        # the one whose manifest is the workspace root's. (`check_test_lanes`
-        # covers every workspace member; this preparer only stages the
-        # binaries the root package's real-process tests spawn.)
         root_manifest = (Path(metadata["workspace_root"]) / "Cargo.toml").resolve()
         roots = [
             pkg
@@ -508,8 +503,6 @@ def stage_binary_beside(source: Path, dest_dir: Path) -> None:
         raise PreparationError(f"checksum mismatch after staging `{dest}` from `{source}`")
 
 
-# The root harnesses compose the Execution Client, process supervisors, and
-# Code Mode worker. The Client's harnesses also spawn process supervisors.
 COMPANION_PACKAGES = {
     "rustx": ("rustx-execution-client", "rustx-process-supervisor", "rustx-code-mode-worker"),
     "rustx-execution-client": ("rustx-process-supervisor",),
@@ -611,11 +604,6 @@ def prepare(argv: list[str], cwd: Path | None = None) -> tuple[dict[str, Path], 
     )
     companions = COMPANION_PACKAGES.get(pkg_name, ())
     if companions:
-        # These harnesses compose companion-package binaries (for example
-        # the Execution Client's tests spawning `bash-supervisor`); each
-        # trusted sibling is built with the same target, target-dir,
-        # profile, and lock flags — never the testing crate's feature
-        # selectors — and staged beside every emitted harness.
         root_dir = Path(next(iter(binaries.values()))["executable"]).resolve().parent
         root_profile = profile_signature(next(iter(binaries.values())))
         for companion in companions:
@@ -630,10 +618,6 @@ def prepare(argv: list[str], cwd: Path | None = None) -> tuple[dict[str, Path], 
             _, companion_binaries, _ = collect_package_artifacts(
                 companion_records, companion_id, companion_manifest, companion_targets
             )
-            # The companion package's own harnesses (for example the
-            # process-supervisor lib tests that exec `bash-supervisor`)
-            # resolve their helpers through the same executable-sibling
-            # contract, so they are staging destinations too.
             _, _, companion_harnesses = collect_package_artifacts(
                 test_records, companion_id, companion_manifest, companion_targets
             )
@@ -658,7 +642,6 @@ def prepare(argv: list[str], cwd: Path | None = None) -> tuple[dict[str, Path], 
                     raise PreparationError(
                         f"companion binary `{name}` targets a different directory than the root binaries"
                     )
-            # Feature names are package-local and never compared across crates.
             binaries.update(companion_binaries)
     staged_count = stage_binaries(binaries, harnesses)
     harness_paths = [Path(row["executable"]) for row in harnesses]

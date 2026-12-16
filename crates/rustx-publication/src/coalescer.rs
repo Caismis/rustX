@@ -240,8 +240,6 @@ mod tests {
         }
     }
 
-    /// Many small provider deltas coalesce into far fewer durable frames
-    /// under the byte threshold.
     #[test]
     fn byte_threshold_coalesces_many_deltas_into_few_frames() {
         let clock = Arc::new(ManualMonotonicClock::new());
@@ -253,7 +251,6 @@ mod tests {
             &clock,
         );
         let mut flushes = 0;
-        // 64 single-byte deltas at a 16-byte threshold.
         for _ in 0..64 {
             if coalescer.push(text("x")) {
                 let frames = coalescer.take_frames();
@@ -266,8 +263,6 @@ mod tests {
         assert_eq!(coalescer.produced_frames(), 4);
     }
 
-    /// Latency flushing is driven by the injected clock alone: no elapsed
-    /// wall-clock time is required and none is consulted.
     #[test]
     fn latency_flush_is_deterministic_under_a_manual_clock() {
         let clock = Arc::new(ManualMonotonicClock::new());
@@ -294,8 +289,6 @@ mod tests {
         );
     }
 
-    /// The oldest buffered payload owns one absolute deadline. A later
-    /// payload joins that buffer without extending the original budget.
     #[test]
     fn oldest_payload_deadline_is_not_reset_by_later_payloads() {
         let clock = Arc::new(ManualMonotonicClock::new());
@@ -320,9 +313,6 @@ mod tests {
         assert_eq!(frames[0].payload, text("firstsecond"));
     }
 
-    /// Draining the buffer is the only operation that permits a new full
-    /// latency window. The next payload gets a deadline relative to its own
-    /// entry into the now-empty buffer.
     #[test]
     fn latency_deadline_restarts_only_after_a_successful_drain() {
         let clock = Arc::new(ManualMonotonicClock::new());
@@ -342,9 +332,6 @@ mod tests {
         assert_eq!(coalescer.latency_remaining_millis(), Some(50));
     }
 
-    /// Zero latency is immediately elapsed, and deadline arithmetic saturates
-    /// rather than wrapping when the monotonic millisecond counter is near its
-    /// maximum.
     #[test]
     fn latency_deadline_handles_zero_and_saturating_arithmetic() {
         let clock = Arc::new(ManualMonotonicClock::new());
@@ -374,9 +361,6 @@ mod tests {
         assert!(saturated.latency_elapsed());
     }
 
-    /// The clock and wake-up seam remains deterministic even when the
-    /// provider is otherwise quiet: advancing the manual clock releases the
-    /// absolute-deadline future without a wall-clock sleep.
     #[tokio::test]
     async fn manual_clock_wakes_an_absolute_deadline_future() {
         let clock = Arc::new(ManualMonotonicClock::new());
@@ -394,7 +378,6 @@ mod tests {
         assert_eq!(task.await.expect("deadline waiter"), 50);
     }
 
-    /// A tool-call proposal keeps its own frame without forcing a transaction.
     #[test]
     fn structural_boundary_retains_its_frame_without_forcing_flush() {
         let clock = Arc::new(ManualMonotonicClock::new());
@@ -480,8 +463,6 @@ mod tests {
         assert!(buffer.latency_wait().is_none());
     }
 
-    /// The terminal transaction always has a frame: buffered payload when
-    /// there is some, a terminal-only frame when there is not.
     #[test]
     fn terminal_flush_always_produces_a_frame() {
         let clock = Arc::new(ManualMonotonicClock::new());

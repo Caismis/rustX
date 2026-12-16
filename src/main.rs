@@ -1,9 +1,3 @@
-//! Native Server CLI and installed single-machine UI entry point.
-//!
-//! The bundled Web and TUI launchers retain their existing process ownership.
-//! Other commands run natively. Stdout belongs to the selected protocol or
-//! CLI report, including the internal `--subagent-child` process mode.
-
 use std::{os::unix::process::CommandExt, process::ExitCode};
 
 fn main() -> ExitCode {

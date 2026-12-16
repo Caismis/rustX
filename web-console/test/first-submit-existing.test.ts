@@ -3,11 +3,6 @@ import { FirstSubmissions, type FirstDraft } from '../src/app/new-conversation/f
 import { firstSubmitPort } from '../src/app/new-conversation/port';
 import { AppServerClient } from '../src/client/app-server';
 
-// Regression: a send that lands inside the just-forked Session's attach/resync
-// churn must not be silently dropped. The wire evidence (no session/submissionIntent
-// and no inbound/queue to the fork) showed the gesture died on the gesture-time
-// authority fence instead of settling the in-flight attach first.
-
 const sessionId = 'sess';
 const target = { session_id: sessionId, conversation_id: 'conv' } as const;
 
@@ -31,8 +26,6 @@ function churning(overrides?: { connection?: string }) {
       return {};
     }),
     admitSessionOperation: vi.fn(async () => {
-      // The admission RPC itself needs the socket: reaching it means the
-      // transient reconnect has already recovered.
       state.connection = 'connected';
       return { current: () => true, validate: async () => true };
     }),
@@ -42,8 +35,6 @@ function churning(overrides?: { connection?: string }) {
     waitForAttachment: vi.fn(async (_id: string, fence: () => boolean) => {
       ops.push('waitForAttachment');
       if (!fence()) throw new Error('Conversation connection changed. Your input was not sent.');
-      // The UI-initiated attach completes and the host re-observation bumps the
-      // authority revision — the churn that used to kill this send mid-flight.
       state.views[sessionId].attachment = 'attached';
       state.authorityRevision += 1;
       state.connection = 'connected';
@@ -73,8 +64,6 @@ it('existing-Session send survives the attach-window authority churn and is disp
   expect(await run(client)).toBe(true);
   expect(client.waitForAttachment).toHaveBeenCalledTimes(2);
   expect(requested).toContain('session/submissionIntent');
-  // Cold MCP attachments may depend on the intent arming native
-  // initialization, so the intent must precede the attachment wait.
   expect(ops.indexOf('req:session/submissionIntent')).toBeLessThan(ops.indexOf('waitForAttachment'));
   expect(sent).toEqual(['Fork follow-up']);
 });

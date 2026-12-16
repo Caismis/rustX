@@ -1,5 +1,3 @@
-//! Native child receipts survive parent process death and failed publication.
-//! Every crash is an explicit production gate; no test writes a receipt.
 use super::{
     child,
     harness::{CONVERSATION, Lab},
@@ -80,8 +78,6 @@ fn clean_native_settlement_survives_parent_death_before_terminal_commit() {
         0,
         "physical proof cannot fabricate the unpublished logical answer"
     );
-    // A second real reopen consumes the already committed fact without another
-    // terminal or physical-proof append.
     let before = durable.journal().len();
     let mut twice = lab.spawn(child::REOPEN_SUBAGENT_SETTLEMENT, None);
     twice.wait_note("physical-reopened:idle:shutdown-ok");

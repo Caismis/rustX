@@ -59,8 +59,6 @@ export class ComposerDraft {
         supported, text: supported ? initial.flatMap(block => block.type === 'text' ? [block.text] : []).join('') : '',
         restored: supported ? initial.flatMap(block => block.type === 'upload' ? [block] : []) : [], receiptAuthority });
     } else {
-      // Missing live attachment evidence does not invent a new Conversation.
-      // A known replacement does fence old acceptance, without authoring text.
       const next = conversation ?? this.state.conversation;
       if (this.state.receiptAuthority !== receiptAuthority || !sameConversation(this.state.conversation, next)) {
         this.publish({ ...this.state, conversation: next, receiptAuthority,
@@ -87,8 +85,6 @@ export class ComposerDraft {
     if (this.state?.incarnation === incarnation) this.publish({ ...this.state, restored: this.state.restored.filter((_, at) => at !== index), revision: this.state.revision + 1 });
   }
   select(incarnation: number, selection: DraftState['selection']) {
-    // Selection is imperative editor metadata, not a render dependency. Updating
-    // it must not render the Composer during unrelated transcript publication.
     if (this.state?.incarnation === incarnation) this.state.selection = selection;
   }
   replace(incarnation: number) {
@@ -123,8 +119,6 @@ export class ComposerDraft {
     if (!state || state.incarnation !== submission.incarnation || !sameConversation(state.conversation, submission.conversation)) return;
     const currentRevision = state.revision === submission.revision;
     const sameReceipts = state.receiptAuthority === submission.receiptAuthority;
-    // Consumption is selection-specific; later files and replacement operations
-    // cannot be cleared by this acknowledgement. No native request is issued.
     if (sameReceipts) submission.intake.consume(submission.files);
     this.publish({ ...state, text: currentRevision ? '' : state.text,
       restored: sameReceipts ? state.restored.filter(receipt => !submission.restored.includes(receipt)) : state.restored,

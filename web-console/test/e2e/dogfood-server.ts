@@ -11,7 +11,6 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 
-/** Kernel counters for this fixture's original native child, never process discovery. */
 function nativeIdentity(pid: number | undefined) {
   if (process.platform !== 'linux' || pid === undefined) return undefined;
   try {
@@ -35,7 +34,7 @@ function nativeDiagnostics(identity: ReturnType<typeof nativeIdentity>) {
         if (!task) break;
         if (!/^\d+$/.test(task.name)) continue;
         try { waits.push({ tid: task.name, wait: readFileSync(`/proc/${identity.pid}/task/${task.name}/wchan`, 'utf8').slice(0, 128) }); }
-        catch { /* A native worker may have exited during this diagnostic. */ }
+        catch {  }
       }
       truncated = tasks.readSync() !== null;
     } finally { tasks.closeSync(); }
@@ -64,7 +63,6 @@ function exited(child: ChildProcess, timeoutMs = 10_000): Promise<number | null>
     child.once('exit', code => { clearTimeout(timer); resolveExit(code); });
   });
 }
-/** Local opt-in scalar telemetry only; never retain arbitrary stderr lines. */
 function observeMeasurementLines(child: ChildProcess, receive: (line: string) => void) {
   let partial = '', oversized = false;
   child.stderr!.setEncoding('utf8');
@@ -81,7 +79,7 @@ function observeMeasurementLines(child: ChildProcess, receive: (line: string) =>
         try {
           const record = JSON.parse(partial) as Record<string, unknown>;
           if (record.adapter_profile === 1 || record.kind === 'source_auth_profile' || record.kind === 'provider_measurement' || record.kind === 'provider_request_measurement') receive(partial);
-        } catch { /* Ordinary non-JSON diagnostics do not enter the measurement. */ }
+        } catch {  }
       }
       partial = ''; oversized = false; at = newline + 1;
     }
@@ -90,7 +88,6 @@ function observeMeasurementLines(child: ChildProcess, receive: (line: string) =>
 export async function startDogfood(scenario = 'web_console_dogfood', measurement?: {
   line: (line: string) => void;
   process?: (process: { role: 'native' | 'provider_launcher'; pid: number }) => void;
-  /** Runs after both original subprocesses exit, before fixture deletion. */
   afterExit?: () => void | Promise<void>;
 }, options: { imageMcp?: boolean; handshakeSeconds?: number; emptyWorkspaceCatalog?: boolean; serverPluginImports?: boolean } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'rustx-web-console-'));
@@ -141,14 +138,9 @@ selection = ["render_image"]
 enabled = true
 timezone = "UTC"
 ` : '';
-    // Ask proofs and permission-mode UI stay on Plan so elevation_reason can
-    // publish Allow once. Lifecycle fixtures that mutate without a browser Ask
-    // use Full Access (root here and/or Workspace rustx.toml below).
     const rootApprovalMode = (chunked || ['web_composer_context', 'web_chat_history', 'web_goal_schedule_cas'].includes(scenario))
       ? 'full_access'
       : 'plan';
-    // The reading fixture builds real text-only history, with no Tool calls.
-    // Omit its unused Tool setup; retain all 300 durable Attempts and gates.
     const streamIdleTimeoutSeconds = scenario === 'web_timeout_retry' ? 5 : 600;
     const mode = scenario === 'web_scripted_tools' ? 'code_only' : scenario === 'web_reading_surface' ? 'direct' : 'hybrid';
     const extensions = scenario === 'web_scripted_tools' ? ', todo = "direct"'
@@ -161,8 +153,6 @@ timezone = "UTC"
     if (options.serverPluginImports) {
       writeFileSync(settings, readFileSync(settings, 'utf8') + `\n[app_server]\nenvironment_roots = ${JSON.stringify([workspaceB])}\n`);
     }
-    // Automatically repairable sources (#464): the App Server repairs the User
-    // document at startup and Workspace A before its first Session resolves.
     if (scenario === 'web_config_repair') {
       writeFileSync(settings, 'schema_version = 8\nlegacy_root = true\n' + readFileSync(settings, 'utf8') + '\n[agent.context.time]\nenabled = true\nunknown_permission = true\n');
       writeFileSync(join(workspaceA, 'rustx.toml'), '# Workspace A\n[agent]\nfuture_trust = true\n');
@@ -170,8 +160,6 @@ timezone = "UTC"
     if (['web_agent_continuation', 'web_child_capabilities'].includes(scenario)) {
       mkdirSync(join(workspaceA, '.agents/agents'), { recursive: true });
       writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Continuable reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_child_capabilities' ? '[tools]\nnative = { read = "direct", write = "direct", present = "direct" }\n[tools.sources.image_fixture]\nexposure = "direct"\nselection = ["render_image"]\n' : ''));
-      // Lifecycle/UI fixtures are not permission tests: Full Access lets the
-      // elevated tool calls proceed without hanging on an unanswered Ask.
       writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent]\nagents = ["reviewer"]\n[agent.tools]\nmode = "direct"\n');
     }
     if (scenario === 'web_large_write') {
@@ -243,13 +231,10 @@ timezone = "UTC"
         return (await serveMcpPeer(catalog)).url;
       },
       serveMcpPeer,
-      /** Model-tool fixtures enroll the exact Session through trusted startup. */
       async bindExecution(sessionId: string, workspace: string) {
         execution = { sessionId, workspace };
         await restartApp();
       },
-      /** Public creation materializes defaults. Seed inherited intent only
-       * before the browser connects, with the native owner physically stopped. */
       async seedInheritedSession(modelFields: string) {
         const { AppServerHost } = await import('../../../tui/src/app-server/host');
         const remote = await AppServerHost.connectRemote({ endpoint, token });
@@ -270,14 +255,9 @@ timezone = "UTC"
       async stop(check = true) {
         try {
           const report = await control('shutdown', 'POST');
-          // Product Host observers and terminals settle through the live native
-          // connection; retire that ownership before terminating its server.
-          // Retire routed page proxies first so in-flight forwards finish
-          // against a listening server instead of racing the close.
           await drainAllWorkspaceHostRoutes();
           await workspaceHost.stop();
           app!.kill('SIGTERM'); provider.stdin.end();
-          // Allow the App Server its 30-second drain budget and time to exit.
           const [providerCode] = await Promise.all([exited(provider), exited(app!, 35_000)]);
           await measurement?.afterExit?.();
           if (check && (!report.ok || providerCode !== 0)) throw new Error(`Provider scenario not satisfied (exit ${providerCode}): ${JSON.stringify(report)}`);
@@ -296,8 +276,6 @@ timezone = "UTC"
   } catch (error) { app?.kill(); provider.kill(); rmSync(directory, { recursive: true, force: true }); throw new Error(`${String(error)}\n${providerErrors}`); }
 }
 
-/** Retire the browser proxy before the Host it forwards to. Already running
- * Node route callbacks must finish while their Host and native owner are live. */
 export async function stopDogfoodPage(page: Page, fixture: Pick<Awaited<ReturnType<typeof startDogfood>>, 'stop'>, check = true) {
   let report: Awaited<ReturnType<typeof fixture.stop>>;
   try { await drainWorkspaceHostRoutes(page); await page.unrouteAll({ behavior: 'wait' }); }

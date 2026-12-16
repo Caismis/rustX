@@ -71,12 +71,8 @@ impl ResponseSchema {
                 "output budget must be 1..=1048576 bytes",
             ));
         }
-        // Bound traversal and recursion before the exact serializer or semantic
-        // validation can inspect untrusted keys, enums or descriptions.
         let mut bytes_remaining = RESPONSE_SCHEMA_BYTES_MAX;
         bound_schema_value(&schema, 0, &mut bytes_remaining)?;
-        // A bounded writer rejects large descriptions/enums without allocating
-        // a second unbounded copy of the caller's value.
         let mut budget = EncodedBudget(RESPONSE_SCHEMA_BYTES_MAX);
         serde_json::to_writer(&mut budget, &schema).map_err(|_| {
             invalid(
@@ -151,8 +147,6 @@ impl ResponseSchema {
         let validator = jsonschema::validator_for(&self.schema)
             .map_err(|_| invalid("response_schema.schema", "invalid frozen JSON Schema"))?;
         if !validator.is_valid(&value) {
-            // Do not expose schema property names, descriptions, enum values,
-            // or generated source text through routine error diagnostics.
             return Err(output_error(
                 ModelErrorKind::InvalidRequest,
                 "structured output does not satisfy its frozen JSON Schema",
@@ -271,7 +265,7 @@ fn bound_schema_value(
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)] // One recursive, closed schema vocabulary.
+#[allow(clippy::too_many_lines)]
 fn validate_schema(schema: &Value, path: &str, depth: usize) -> Result<(), ModelError> {
     if depth > RESPONSE_SCHEMA_DEPTH_MAX {
         return Err(invalid(path, "schema nesting exceeds depth 32"));

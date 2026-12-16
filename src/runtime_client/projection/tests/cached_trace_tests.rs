@@ -1,7 +1,6 @@
 use super::*;
 use crate::durable::observation::EnvelopeNativeObservation;
 
-// The currently published Trace cache owns its original issued read evidence.
 use crate::durable::ConversationStore;
 use crate::runtime_client::RuntimeClientError;
 
@@ -55,9 +54,6 @@ fn native_terminal_keeps_trace_invalidation_before_its_final_settlement() {
     ));
 }
 
-// Local takeover probe, independently reconstructed from published 672eccb8.
-// This proves the producer boundary only; the real native-to-browser workflow
-// remains required before accepting a correction.
 #[test]
 fn native_receipt_invalidates_trace_inside_its_existing_publication() {
     let (mut projection, store) = initialized_source_projection();
@@ -302,8 +298,6 @@ fn live_domain_refresh_defers_trace_and_keeps_issued_pins_while_checkpoint_reads
     projection.validate_checkpoint_cut(&issued).unwrap();
 }
 
-/// Capacity suite: this test's value comes from its scale, so FAST skips
-/// `::scale::` and FULL runs it (tests/README.md, "Capacity tests").
 mod scale {
     use super::*;
     use crate::durable::ObservationStore;

@@ -191,8 +191,6 @@ use sse_stream::Sse;
 use tokio::sync::Semaphore;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
-/// Remote session deletion is best effort, after local requests have stopped.
-/// Match Pi's cleanup bound without shortening any tool-call settlement proof.
 const REMOTE_SESSION_CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
 
 // All connections share the ordinary POST receive and JSON-decode budget.
@@ -206,13 +204,9 @@ const MAX_SSE_GET_BODIES: usize = 32;
 static SSE_POST_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 static SSE_GET_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
-/// The Server-Sent Events stream shape of rmcp's Streamable HTTP client.
 type SseStream = BoxStream<'static, Result<Sse, SseError>>;
-/// The header map every [`StreamableHttpClient`] method takes.
 type CustomHeaders = HashMap<HeaderName, HeaderValue>;
 
-/// A one-shot latch that resolves once its request's local ownership has
-/// been released.
 #[derive(Default)]
 pub(crate) struct ReleaseLatch {
     released: AtomicBool,
@@ -244,33 +238,14 @@ impl ReleaseLatch {
     }
 }
 
-/// One tool-invocation request's local lifecycle inside one connection
-/// generation.
 struct RequestLifecycle {
-    /// Cancels every local activity of this request. It exists from the
-    /// entry's creation, so a termination that arrives before any local
-    /// activity exists still binds every activity that starts afterwards.
     terminate: CancellationToken,
-    /// Resolves once no rustX-owned local participant of this request
-    /// remains — including one that has not reached the outbound seam yet.
     release: Arc<ReleaseLatch>,
-    /// Which local participant currently owns this request, and whether any
-    /// can still act.
     phase: RequestPhase,
     #[cfg(test)]
     method: Option<String>,
-    /// An MCP invocation still holds this entry. Its admission guard is the
-    /// request-local forget point.
     admitted: bool,
-    /// The outbound dispatch seam created this entry and the invocation's
-    /// admission has not arrived yet. It always does — the executor admits
-    /// its request id with no await between the effect frontier and the
-    /// admission — so this is only ever open across one interleaving, and it
-    /// is what stops a completed exchange from forgetting an entry the
-    /// admission would then have to recreate.
     awaiting_admission: bool,
-    /// Test-only: whether the outbound participant reached the seam and
-    /// **refused** the request, rather than dispatching it.
     #[cfg(test)]
     dispatch_refused: bool,
 }
@@ -318,8 +293,6 @@ impl RequestLifecycle {
         }
     }
 
-    /// Whether this entry has reached its own terminal forget point: every
-    /// local participant is terminal and no invocation still holds it.
     const fn forgettable(&self) -> bool {
         matches!(self.phase, RequestPhase::Released) && !self.admitted && !self.awaiting_admission
     }
@@ -327,8 +300,6 @@ impl RequestLifecycle {
 
 #[derive(Default)]
 struct OwnershipState {
-    /// One entry per tool-invocation request of this generation that has
-    /// been admitted and not yet forgotten.
     requests: HashMap<RequestId, RequestLifecycle>,
     /// rmcp's service loop for this generation has ended, so no further
     /// `Transport::send` can be called for a peer request. From that point
@@ -476,17 +447,7 @@ impl McpHttpRequestOwnership {
     }
 }
 
-/// What terminating one request's local ownership found, and the proof that
-/// it is settled.
-///
-/// The three cases carry genuinely different settlement evidence, so they
-/// are not collapsed: `settled()` is the executor's local settlement bound,
-/// and it depends on rustX-owned state only — no remote response, no
-/// protocol acknowledgement, and no timer participates in it.
 pub(crate) enum LocalRequestTermination {
-    /// This transport owns no per-request local state at all. Over stdio an
-    /// outbound write owns no resource that outlives it, so there is no
-    /// local half of the request to terminate or to prove released.
     NoLocalOwnership,
     /// Every local participant of this request was already terminal before
     /// the termination: the outbound seam had decided and no HTTP owner
@@ -518,18 +479,10 @@ impl LocalRequestTermination {
         matches!(self, Self::TerminatedPendingRelease(_))
     }
 
-    /// Whether [`Self::settled`] is a real event rather than an
-    /// already-settled fact.
-    ///
-    /// Only a termination that is waiting for a local participant to reach
-    /// its terminal state can settle *later* than the caller, so only that
-    /// case may be raced against the best-effort remote cancellation send.
     pub(crate) const fn awaits_release(&self) -> bool {
         matches!(self, Self::TerminatedPendingRelease(_))
     }
 
-    /// Awaits the proof that no rustX-owned local participant of this
-    /// request remains, and that none can act again.
     pub(crate) async fn settled(&self) {
         match self {
             Self::NoLocalOwnership | Self::AlreadyReleased => (),
@@ -538,26 +491,12 @@ impl LocalRequestTermination {
     }
 }
 
-/// One MCP invocation's hold on its request's lifecycle entry.
-///
-/// Created at the invocation's own admission — the instant after its effect
-/// frontier, where the request id first exists — and dropped when the
-/// invocation ends, whatever its outcome. That drop is the request-local
-/// forget point: it is why normal completion cleans up its own state instead
-/// of leaving one entry per historical request behind until the connection
-/// generation closes. It is deliberately *not* sufficient on its own: an
-/// entry whose outbound participant has not decided yet outlives the
-/// admission, because forgetting it is exactly what would let that
-/// participant recreate uncancelled authority.
 pub(crate) struct McpRequestAdmission {
     ownership: Arc<McpHttpRequestOwnership>,
     id: RequestId,
 }
 
 impl McpRequestAdmission {
-    /// Waits for this exact request's ownership baton to reach Released.
-    /// Admission remains held during the wait, so late participants cannot
-    /// recreate authority before the request-local forget point.
     pub(crate) async fn released(&self) {
         let latch = {
             let state = self
@@ -576,12 +515,6 @@ impl McpRequestAdmission {
         latch.released().await;
     }
 
-    /// Terminates the local ownership of this admitted request.
-    ///
-    /// Synchronous and unconditional: from the moment it returns, this
-    /// request cannot reach the network — the outbound seam refuses every
-    /// participant of a cancelled entry, and any POST that somehow still
-    /// starts finds the token already cancelled.
     pub(crate) fn terminate(&self) -> LocalRequestTermination {
         self.ownership.terminate(&self.id)
     }
@@ -601,18 +534,12 @@ impl Drop for McpRequestAdmission {
 /// future then carries this guard, and the window in which a POST has not
 /// started but is still going to is owned rather than guessed.
 pub(crate) struct DispatchOwnership {
-    /// `None` over a transport with no per-request lifecycle — stdio, where
-    /// an outbound write owns no resource that outlives it.
     ownership: Option<Arc<McpHttpRequestOwnership>>,
     id: Option<RequestId>,
-    /// This request's own termination token, captured when ownership was
-    /// taken. Reading it needs no lock and is what the send future consults
-    /// immediately before it would hand the message to the inner transport.
     terminate: CancellationToken,
 }
 
 impl DispatchOwnership {
-    /// The ownership of a transport that has no per-request lifecycle.
     pub(crate) fn none() -> Self {
         Self {
             ownership: None,
@@ -621,30 +548,15 @@ impl DispatchOwnership {
         }
     }
 
-    /// Whether the tool invocation this dispatch belongs to has already been
-    /// terminated.
-    ///
-    /// Checked once more after the prologue, immediately before the message
-    /// could be handed to the inner transport: a termination that landed in
-    /// between must still refuse rather than dispatch.
     pub(crate) fn terminated(&self) -> bool {
         self.terminate.is_cancelled()
     }
 
-    /// This request's own termination token, so a test seam can await the
-    /// *applied* termination rather than assume one.
     #[cfg(test)]
     pub(crate) const fn termination(&self) -> &CancellationToken {
         &self.terminate
     }
 
-    /// Consumes this ownership as an explicit refusal: the participant
-    /// reached the seam, observed the termination, and will never dispatch.
-    ///
-    /// This is the fact a pre-dispatch settlement waits for, so it releases
-    /// the request's latch exactly as a dropped dispatch does — but it is
-    /// recorded distinctly, because "refused" and "dispatched, then
-    /// released" are different histories.
     pub(crate) fn refuse(mut self) {
         if let (Some(ownership), Some(id)) = (self.ownership.take(), self.id.take()) {
             ownership.end_dispatch(&id, true);
@@ -660,33 +572,17 @@ impl Drop for DispatchOwnership {
     }
 }
 
-/// What the outbound dispatch seam may do with one request.
 pub(crate) enum OutboundDispatch {
     /// The request may go to the transport; the guard owns it until the
     /// outbound send future resolves, refuses, or is dropped.
     Owned(DispatchOwnership),
-    /// The request must never be handed to the transport at all: it was
-    /// terminated before this participant reached the seam, this generation
-    /// no longer dispatches anything, or the request id already has a live
-    /// owner. The refusal is recorded on the entry, so a settlement waiting
-    /// for this participant is released by it.
     Refused,
 }
 
 impl McpHttpRequestOwnership {
-    /// Admits one dispatched tool-invocation request.
-    ///
-    /// Called by the MCP executor at the instant after its effect frontier,
-    /// which is the first moment the request id exists. The outbound
-    /// dispatch seam may reach the same id first — the peer's outbound queue
-    /// and the dispatching task run concurrently — so this is a
-    /// get-or-create, and either order produces the same single entry.
     pub(crate) fn admit(self: &Arc<Self>, id: &RequestId) -> McpRequestAdmission {
         {
             let mut state = self.state.lock().expect("MCP HTTP ownership lock poisoned");
-            // A generation whose outbound seam is over can never dispatch,
-            // so an entry created now is born with every participant already
-            // terminal rather than waiting for one that cannot arrive.
             let phase = if state.dispatch_closed {
                 RequestPhase::Released
             } else {
@@ -723,9 +619,6 @@ impl McpHttpRequestOwnership {
     pub(crate) fn begin_dispatch(self: &Arc<Self>, id: &RequestId) -> OutboundDispatch {
         let mut state = self.state.lock().expect("MCP HTTP ownership lock poisoned");
         if state.dispatch_closed {
-            // The generation's outbound seam is over. Nothing it produces
-            // may create lifecycle authority for a request again, which is
-            // the one path by which a forgotten entry could be resurrected.
             return OutboundDispatch::Refused;
         }
         let entry = state.requests.entry(id.clone()).or_insert_with(|| {
@@ -734,8 +627,6 @@ impl McpHttpRequestOwnership {
             fresh
         });
         let refused = if entry.terminate.is_cancelled() {
-            // The invocation already terminated. Consuming the participant
-            // here is the evidence its settlement is waiting for.
             if matches!(entry.phase, RequestPhase::AwaitingDispatch) {
                 entry.phase = RequestPhase::Released;
                 #[cfg(test)]
@@ -748,11 +639,6 @@ impl McpHttpRequestOwnership {
             entry.phase = RequestPhase::DispatchOwned;
             false
         } else {
-            // Fail closed. One request id is dispatched exactly once per
-            // connection generation, so a second outbound send for the same
-            // id is either a duplicate or a replay; neither may silently
-            // overwrite the ownership state the request already using it
-            // holds, and neither may release it.
             true
         };
         if refused {
@@ -803,8 +689,6 @@ impl McpHttpRequestOwnership {
     fn register(self: &Arc<Self>, id: RequestId) -> RequestOwnershipGuard {
         let mut state = self.state.lock().expect("MCP HTTP ownership lock poisoned");
         let Some(entry) = state.requests.get_mut(&id) else {
-            // Not a tracked invocation or handshake: do not create a
-            // lifecycle entry nothing would forget.
             return RequestOwnershipGuard {
                 ownership: None,
                 id,
@@ -812,9 +696,6 @@ impl McpHttpRequestOwnership {
             };
         };
         if !matches!(entry.phase, RequestPhase::DispatchOwned) {
-            // Fail closed: the registration is given a pre-cancelled,
-            // untracked guard, so it cannot reach the network and cannot
-            // release ownership that is not its own.
             let refused = CancellationToken::new();
             refused.cancel();
             return RequestOwnershipGuard {
@@ -823,8 +704,6 @@ impl McpHttpRequestOwnership {
                 terminate: refused,
             };
         }
-        // The baton passes here: the POST future and the response body are
-        // the request's real local activity from now on.
         entry.phase = RequestPhase::HttpOwned;
         let terminate = entry.terminate.clone();
         drop(state);
@@ -835,16 +714,9 @@ impl McpHttpRequestOwnership {
         }
     }
 
-    /// Terminates the local ownership of one request, reading its explicit
-    /// phase rather than inferring one from an absent record.
     fn terminate(&self, id: &RequestId) -> LocalRequestTermination {
         let mut state = self.state.lock().expect("MCP HTTP ownership lock poisoned");
         let Some(entry) = state.requests.get_mut(id) else {
-            // Only an admitted request can be terminated, and an admission
-            // holds its entry for the whole invocation, so this is
-            // unreachable from the executor. Reporting "no local ownership"
-            // is the fail-safe direction: it claims no termination happened
-            // and creates no record that could outlive the request.
             return LocalRequestTermination::NoLocalOwnership;
         };
         entry.terminate.cancel();
@@ -873,8 +745,6 @@ impl McpHttpRequestOwnership {
         }
     }
 
-    /// A failed/cancelled handshake has dropped its outbound transport. Await
-    /// any POST still owned by the worker before its connect owner can settle.
     pub(crate) async fn settle_failed_handshake(&self) {
         self.terminate_all();
         let releases: Vec<_> = self
@@ -910,9 +780,6 @@ impl McpHttpRequestOwnership {
                 entry.phase = RequestPhase::Released;
                 entry.release.release();
             }
-            // No dispatch of this generation can arrive, so an entry kept
-            // open only to bind an admission that never came has nothing
-            // left to protect.
             entry.awaiting_admission = false;
         }
         state.requests.retain(|_, entry| !entry.forgettable());
@@ -957,8 +824,6 @@ impl McpHttpRequestOwnership {
         Self::settle_entry(&mut state, id);
     }
 
-    /// Releases one invocation's admission, which is the request-local
-    /// forget point.
     fn release_admission(&self, id: &RequestId) {
         let mut state = self.state.lock().expect("MCP HTTP ownership lock poisoned");
         let Some(entry) = state.requests.get_mut(id) else {
@@ -968,13 +833,6 @@ impl McpHttpRequestOwnership {
         Self::settle_entry(&mut state, id);
     }
 
-    /// Fires the release proof once every local participant is terminal, and
-    /// forgets the entry once nothing holds it at all.
-    ///
-    /// The latch is released *after* the caller has already dropped the
-    /// object that owned the request — the POST future, the response body,
-    /// or the outbound send future — so awaiting it is ownership evidence
-    /// rather than a restatement of "we stopped waiting".
     fn settle_entry(state: &mut OwnershipState, id: &RequestId) {
         let Some(entry) = state.requests.get_mut(id) else {
             return;
@@ -987,10 +845,6 @@ impl McpHttpRequestOwnership {
         }
     }
 
-    /// How many request lifecycle entries this generation currently holds.
-    ///
-    /// The memory bound of this layer, exposed so a regression can assert it
-    /// directly instead of inferring it.
     #[cfg(test)]
     pub(crate) fn outstanding_requests(&self) -> usize {
         self.state
@@ -1000,7 +854,6 @@ impl McpHttpRequestOwnership {
             .len()
     }
 
-    /// The explicit lifecycle phase of one request, when it is still known.
     #[cfg(test)]
     fn phase_of(&self, id: &RequestId) -> Option<RequestPhase> {
         self.state
@@ -1011,8 +864,6 @@ impl McpHttpRequestOwnership {
             .map(|entry| entry.phase)
     }
 
-    /// Whether one request's outbound participant reached the seam and
-    /// refused, when the entry is still known.
     #[cfg(test)]
     fn dispatch_refused(&self, id: &RequestId) -> Option<bool> {
         self.state
@@ -1083,7 +934,6 @@ impl<S: Stream + Unpin> Stream for OwnedResponseStream<S> {
             return Poll::Ready(None);
         };
         if this.terminated.as_mut().poll(context).is_ready() {
-            // Drop order is the ownership proof.
             this.inner = None;
             this.guard = None;
             return Poll::Ready(None);
@@ -1411,8 +1261,6 @@ impl McpHttpClient {
                 "Workspace MCP session is already bound to its redirect destination",
             )));
         }
-        // This client is used only for this POST. If it crossed origins,
-        // the final accepted hop identifies the issuer of the session ID.
         let redirect = Arc::new(Mutex::new(None));
         let client = Self::build_http_client(Some(&uri), true, Some(redirect.clone()), true)
             .map_err(setup_client_error)?;
@@ -1449,8 +1297,6 @@ fn setup_client_error(error: crate::tools::mcp::McpError) -> StreamableHttpError
     StreamableHttpError::Io(std::io::Error::other(error))
 }
 
-/// The JSON-RPC request id one outbound message correlates to, when it has
-/// one.
 fn request_id(message: &ClientJsonRpcMessage) -> Option<RequestId> {
     match message {
         ClientJsonRpcMessage::Request(request) => Some(request.id.clone()),
@@ -1493,11 +1339,6 @@ impl McpHttpClient {
         }
     }
 
-    /// Runs one outbound POST under rustX's local request ownership.
-    ///
-    /// Requests without a JSON-RPC id (notifications and responses) own no
-    /// correlated local state a settlement could ever need to terminate, so
-    /// they pass straight through.
     async fn owned_post(
         &self,
         message: &ClientJsonRpcMessage,
@@ -1536,8 +1377,6 @@ impl McpHttpClient {
         };
         let response = tokio::select! {
             biased;
-            // Termination drops the queued or active receive before releasing
-            // the request guard. The decoder and its slot end together.
             () = terminate.cancelled() => Err(locally_terminated()),
             response = receive => response,
         };
@@ -1817,14 +1656,6 @@ impl Drop for WorkspaceFixtureGuard {
     }
 }
 
-/// Deterministic regressions for the request lifecycle contract
-/// (Issue #205).
-///
-/// These pin the state machine itself, with no transport, no server, and no
-/// timer: every transition is driven explicitly, so "the outbound
-/// participant has not arrived yet", "the POST has not registered yet" and
-/// "the POST already finished" are three different proven states rather than
-/// three readings of the same missing record.
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -2000,8 +1831,6 @@ mod tests {
         let forbidden = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = forbidden.local_addr().unwrap().port();
         let ip = if let Some(private) = super::workspace_http::select_private_ipv4() {
-            // Prove the permitted local address has no listener at this port;
-            // the connector therefore exercises its fallback list.
             drop(
                 tokio::net::TcpListener::bind((private, port))
                     .await
@@ -2009,8 +1838,6 @@ mod tests {
             );
             std::net::IpAddr::V4(private)
         } else {
-            // Loopback-only namespaces without an external route reject TEST-NET-1
-            // immediately while keeping the candidate address permitted by policy.
             std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1))
         };
         let allowed = std::net::SocketAddr::from((ip, port));
@@ -2406,8 +2233,6 @@ mod tests {
         RequestId::Number(value)
     }
 
-    /// Remote cleanup is attempted, but a server withholding its DELETE
-    /// response cannot delay local close beyond the cleanup allowance.
     #[tokio::test]
     async fn remote_session_cleanup_is_attempted_and_bounded() {
         use axum::extract::State;
@@ -2751,8 +2576,6 @@ mod tests {
                 .unwrap();
             assert!(matches!(response, StreamableHttpPostResponse::Json(_, _)));
         }
-        // A different generation/credential binding receives a different
-        // client and must not borrow this generation's idle connection.
         let (other, _) = super::McpHttpClient::new().unwrap();
         other
             .inner
@@ -2775,7 +2598,6 @@ mod tests {
         assert_ne!(observed[3], observed[0]);
     }
 
-    /// Takes dispatch ownership, asserting it was not refused.
     fn dispatch(ownership: &Arc<McpHttpRequestOwnership>, value: i64) -> super::DispatchOwnership {
         match ownership.begin_dispatch(&id(value)) {
             OutboundDispatch::Owned(guard) => guard,
@@ -2783,12 +2605,6 @@ mod tests {
         }
     }
 
-    /// Whether a future is still pending after every already-runnable task
-    /// of this single-threaded test has had a chance to run.
-    ///
-    /// This is a scheduling fact, not a timing one: `yield_now` hands the
-    /// runtime every task that is ready, so a proof that stays pending
-    /// across it is pending because nothing has released it.
     async fn still_pending(future: impl std::future::Future<Output = ()>) -> bool {
         tokio::pin!(future);
         for _ in 0..64 {
@@ -2800,17 +2616,11 @@ mod tests {
         true
     }
 
-    /// The release proof is a proof: it must not resolve while any local
-    /// participant of the request — the outbound participant that has not
-    /// reached the seam, the send future, the POST future, or the response
-    /// body that future produced — can still act.
     #[tokio::test]
     async fn the_release_proof_resolves_only_after_every_local_owner_is_dropped() {
         let ownership = Arc::new(McpHttpRequestOwnership::default());
         let admission = ownership.admit(&id(1));
         let dispatching = dispatch(&ownership, 1);
-        // While only the outbound send owns the request, that is the owner a
-        // termination has to wait for.
         let pre_registration = admission.terminate();
         assert!(pre_registration.awaits_release());
         assert!(
@@ -2822,8 +2632,6 @@ mod tests {
             guard.terminate.is_cancelled(),
             "the POST inherits the termination and is pre-terminated"
         );
-        // The baton passed to the POST, so the outbound send future
-        // resolving is no longer what settlement waits for.
         drop(dispatching);
         assert!(
             still_pending(pre_registration.settled()).await,
@@ -2867,8 +2675,6 @@ mod tests {
             still_pending(termination.settled()).await,
             "settlement cannot complete while an outbound participant may still dispatch"
         );
-        // The outbound seam is only reached now — and refuses, so the
-        // request never leaves rustX.
         assert!(
             matches!(ownership.begin_dispatch(&id(7)), OutboundDispatch::Refused),
             "a terminated request is never handed to the transport"
@@ -2881,8 +2687,6 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(30), termination.settled())
             .await
             .expect("anti-hang guard: the refusal releases the settlement");
-        // Any POST that somehow still started owns no baton and can never
-        // reach the network.
         assert!(
             ownership.register(id(7)).terminate.is_cancelled(),
             "a request with no dispatch ownership never registers an HTTP owner"
@@ -2895,9 +2699,6 @@ mod tests {
         );
     }
 
-    /// **The connection dies before the outbound participant arrives.** The
-    /// participant can never reach the seam, so the generation says so
-    /// explicitly rather than leaving the settlement waiting forever.
     #[tokio::test]
     async fn an_outbound_participant_that_can_never_arrive_settles_the_termination() {
         let ownership = Arc::new(McpHttpRequestOwnership::default());
@@ -2921,30 +2722,17 @@ mod tests {
         assert_eq!(ownership.outstanding_requests(), 0);
     }
 
-    /// **A stale outbound continuation can never recreate lifecycle
-    /// authority.** This is the review finding, pinned at the state machine
-    /// with no transport and no timer.
-    ///
-    /// The old shape settled a pre-dispatch cancellation immediately, let
-    /// the admission drop forget the entry, and then let the outbound
-    /// participant's `entry(id).or_insert_with(..)` mint a **fresh,
-    /// uncancelled** entry — dispatching a `tools/call` after its canonical
-    /// terminal result already existed.
     #[tokio::test]
     async fn a_stale_outbound_continuation_never_resurrects_a_terminal_request() {
         let ownership = Arc::new(McpHttpRequestOwnership::default());
         let admission = ownership.admit(&id(31));
         let termination = admission.terminate();
-        // The invocation is done with its entry: it settles, reports, and
-        // drops its admission. Under the old shape this was the point at
-        // which the entry disappeared.
         drop(admission);
         assert_eq!(
             ownership.phase_of(&id(31)),
             Some(RequestPhase::AwaitingDispatch),
             "the entry outlives the admission precisely because a participant may still act"
         );
-        // The stale participant finally runs.
         assert!(
             matches!(ownership.begin_dispatch(&id(31)), OutboundDispatch::Refused),
             "the participant attaches to the lifecycle entry it belongs to and fails closed"
@@ -2962,8 +2750,6 @@ mod tests {
             0,
             "the registry reaches zero once every participant is terminal"
         );
-        // And a participant arriving after the entry is gone creates nothing
-        // executable: one request id gets one monotone lifecycle.
         ownership.no_further_dispatch();
         assert!(
             matches!(ownership.begin_dispatch(&id(31)), OutboundDispatch::Refused),
@@ -2972,9 +2758,6 @@ mod tests {
         assert_eq!(ownership.outstanding_requests(), 0);
     }
 
-    /// **Cancellation while live.** A POST owns the request; cancellation
-    /// terminates that exact request and settlement waits for the release
-    /// proof, never for a remote answer.
     #[tokio::test]
     async fn cancellation_while_live_terminates_that_exact_request() {
         let ownership = Arc::new(McpHttpRequestOwnership::default());
@@ -3029,8 +2812,6 @@ mod tests {
             Some(RequestPhase::Released),
             "the completed request is known to be released, not inferred to be unstarted"
         );
-        // The correlated response has not reached the executor yet; the
-        // deadline fires here.
         let termination = admission.terminate();
         assert!(
             matches!(termination, LocalRequestTermination::AlreadyReleased),
@@ -3041,8 +2822,6 @@ mod tests {
             "nothing was terminated, so a transport failure is still the transport's own fact"
         );
         termination.settled().await;
-        // No future dispatch and no future registration can occur, and no
-        // record was created to stop one.
         assert!(
             matches!(ownership.begin_dispatch(&id(3)), OutboundDispatch::Refused),
             "a released request id is never dispatched again"
@@ -3069,14 +2848,12 @@ mod tests {
         drop(live);
         drop(dispatching);
         assert_eq!(ownership.phase_of(&id(41)), Some(RequestPhase::Released));
-        // The release proof has already been published for this request.
         let release_proof = admission.terminate();
         assert!(matches!(
             release_proof,
             LocalRequestTermination::AlreadyReleased
         ));
 
-        // A stale or duplicate POST registration arrives.
         let stale = ownership.register(id(41));
         assert!(
             stale.terminate.is_cancelled(),
@@ -3087,12 +2864,9 @@ mod tests {
             Some(RequestPhase::Released),
             "the released request stays released: no second HTTP owner appears"
         );
-        // Dropping the refused guard releases nothing that belongs to the
-        // request, and the original release proof stays terminal.
         drop(stale);
         assert_eq!(ownership.phase_of(&id(41)), Some(RequestPhase::Released));
         release_proof.settled().await;
-        // A duplicate dispatch after release fails closed the same way.
         assert!(
             matches!(ownership.begin_dispatch(&id(41)), OutboundDispatch::Refused),
             "one request id gets one monotone lifecycle"
@@ -3102,9 +2876,6 @@ mod tests {
         assert_eq!(ownership.outstanding_requests(), 0);
     }
 
-    /// A POST cannot register before the outbound participant has taken the
-    /// baton: no local activity of a request can exist before its dispatch
-    /// is owned.
     #[tokio::test]
     async fn a_post_without_the_dispatch_baton_is_refused() {
         let ownership = Arc::new(McpHttpRequestOwnership::default());
@@ -3129,10 +2900,6 @@ mod tests {
         assert_eq!(ownership.outstanding_requests(), 0);
     }
 
-    /// **Normal successful requests clean up their own state.** No
-    /// cancellation, no close: after many complete exchanges the registry is
-    /// empty, so the memory bound is the in-flight request count and not the
-    /// count of requests this generation ever served.
     #[tokio::test]
     async fn many_successful_requests_leave_an_empty_registry() {
         let ownership = Arc::new(McpHttpRequestOwnership::default());
@@ -3151,8 +2918,6 @@ mod tests {
         );
     }
 
-    /// **Many released-versus-cancellation races.** The state stays bounded
-    /// by the requests actually in flight, whichever way each race lands.
     #[tokio::test]
     async fn many_cancellation_races_stay_bounded_by_the_in_flight_set() {
         let ownership = Arc::new(McpHttpRequestOwnership::default());
@@ -3161,7 +2926,6 @@ mod tests {
             let dispatching = dispatch(&ownership, value);
             let guard = ownership.register(id(value));
             if value % 2 == 0 {
-                // The release wins the race.
                 drop(guard);
                 drop(dispatching);
                 assert!(matches!(
@@ -3169,7 +2933,6 @@ mod tests {
                     LocalRequestTermination::AlreadyReleased
                 ));
             } else {
-                // The cancellation wins the race.
                 let termination = admission.terminate();
                 assert!(termination.awaits_release());
                 drop(guard);
@@ -3185,7 +2948,6 @@ mod tests {
         }
     }
 
-    /// An unrelated request is untouched by another's termination.
     #[tokio::test]
     async fn termination_is_per_request() {
         let ownership = Arc::new(McpHttpRequestOwnership::default());
@@ -3204,10 +2966,6 @@ mod tests {
         drop(kept_admission);
     }
 
-    /// Every outstanding pre-dispatch termination is honoured, however many
-    /// are open at once. The count is not a bound: a forgotten record would
-    /// let a POST reach the server *after* its tool call had already
-    /// settled.
     #[tokio::test]
     async fn every_outstanding_pre_dispatch_termination_is_honoured() {
         let ownership = Arc::new(McpHttpRequestOwnership::default());
@@ -3246,9 +3004,6 @@ mod tests {
         assert_eq!(ownership.outstanding_requests(), 0);
     }
 
-    /// One request id owns one lifecycle entry per connection generation.
-    /// A duplicate dispatch or a duplicate registration fails closed rather
-    /// than overwriting the ownership state the live request is using.
     #[tokio::test]
     async fn duplicate_dispatch_and_registration_fail_closed() {
         let ownership = Arc::new(McpHttpRequestOwnership::default());
@@ -3273,8 +3028,6 @@ mod tests {
             !live.terminate.is_cancelled(),
             "the live registration is untouched by the refused duplicate"
         );
-        // The refused duplicate owns nothing, so dropping it releases
-        // nothing that belongs to the live request.
         drop(duplicate);
         assert_eq!(ownership.phase_of(&id(5)), Some(RequestPhase::HttpOwned));
         drop(live);
@@ -3284,9 +3037,6 @@ mod tests {
         assert_eq!(ownership.outstanding_requests(), 0);
     }
 
-    /// A request that is not a tool invocation has no lifecycle entry, so
-    /// its POST registers untracked and creates nothing for anyone to
-    /// forget.
     #[tokio::test]
     async fn an_untracked_request_creates_no_lifecycle_state() {
         let ownership = Arc::new(McpHttpRequestOwnership::default());
@@ -3297,27 +3047,18 @@ mod tests {
         assert_eq!(ownership.outstanding_requests(), 0);
     }
 
-    /// The generation's outbound seam ending terminates every request it
-    /// still owns, so drain inherits no live per-request control primitive —
-    /// and it clears the entries that only existed to bind a dispatch that
-    /// can no longer happen.
     #[tokio::test]
     async fn close_terminates_and_clears_what_the_generation_still_owns() {
         let ownership = Arc::new(McpHttpRequestOwnership::default());
         let admissions: Vec<_> = (1..=5).map(|value| ownership.admit(&id(value))).collect();
         let dispatches: Vec<_> = (1..=5).map(|value| dispatch(&ownership, value)).collect();
         let guards: Vec<_> = (1..=5).map(|value| ownership.register(id(value))).collect();
-        // A request the outbound seam opened whose invocation never arrived.
         assert!(matches!(
             ownership.begin_dispatch(&id(99)),
             OutboundDispatch::Owned(_)
         ));
-        // Runtime close cancels every request; it decides nothing about
-        // participants that have not arrived.
         ownership.terminate_all();
         assert!(guards.iter().all(|guard| guard.terminate.is_cancelled()));
-        // The transport's own close then publishes that no dispatch can
-        // arrive again.
         ownership.no_further_dispatch();
         drop(guards);
         drop(dispatches);
@@ -3374,8 +3115,6 @@ mod tests {
         );
     }
 
-    /// A borrow-free way to call [`super::McpRequestAdmission::terminate`]
-    /// through a shared reference in an iterator chain.
     trait McpRequestAdmissionExt {
         fn terminate_admission(&self) -> LocalRequestTermination;
     }

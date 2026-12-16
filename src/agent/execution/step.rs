@@ -1,8 +1,3 @@
-//! The primary execution loop and its logical-step lifecycle: the attempt
-//! loop, one logical model step with its retry state machine, turn
-//! completion (P -> U -> C ordering, Workflow terminal protocol, tool
-//! dispatch), and the mailbox safe boundary between turns.
-
 use super::recovery::SemanticGenerationRecovery;
 use super::recovery::{SemanticGenerationAnomaly, transient_retry_delay_ms};
 use super::request::FrozenLogicalInput;
@@ -24,48 +19,19 @@ use crate::runtime::identity::MessageId;
 use crate::runtime::inbound::{FreshInboundTurn, InitialTurnTrigger};
 use crate::runtime::types::RuntimeError;
 
-/// The working set of one logical primary step: everything that is reset
-/// together when the next logical step begins and reused by every actual
-/// request (initial, transient retry, overflow or corrective retry) of the
-/// current one.
 pub(super) struct LogicalStep {
-    /// Every compaction entry for this logical step shares the original finite budget.
     pub(super) compaction_budget: Option<crate::context::compaction_budget::CompactionBudget>,
-    /// The candidate already found inadmissible at the current request boundary.
     pub(super) deferred_compaction: Option<crate::runtime::identity::CompactionOperationId>,
-    /// Workflow correction frozen for this logical generation, including recovery versions.
     pub(super) frozen_workflow_feedback: Option<String>,
-    /// The semantic-generation recovery state of the current logical model
-    /// step: its one spent corrective-generation budget, shared by every
-    /// anomaly class, and — while a corrective generation is pending — the
-    /// one bounded corrective hint every actual request of that generation
-    /// carries.
-    ///
-    /// This is noncanonical request-only state. It is frozen into the exact
-    /// `RequestSnapshot` of every actual request that used it — durable
-    /// audit evidence, so a historical request stays byte-for-byte
-    /// reconstructible — but it never enters canonical Assistant/User
-    /// history and never survives the corrective generation as semantic
-    /// context. The discarded generation itself is never stored here at
-    /// all.
     pub(super) semantic_recovery: SemanticGenerationRecovery,
-    /// The transient accepted context for the current admitted logical model
-    /// step. It is retained across every actual-request retry and discarded
-    /// only when the next logical step begins.
     pub(super) accepted_context: Option<AcceptedContext>,
-    /// Latest authorized immutable semantic version of the current logical generation.
     pub(super) current_input: Option<Box<FrozenLogicalInput>>,
-    /// The current logical generation's accepted Context identities, exactly once.
     pub(super) context_ids: Vec<MessageId>,
-    /// The last request identity that durably crossed model start in the
-    /// current logical step. It identifies the owner of provider feedback.
     pub(super) last_started_request: Option<RequestIdentity>,
-    /// A terminal can only be recorded after any active publication settles.
     pub(super) terminal_commit_state: TerminalCommitState,
 }
 
 impl LogicalStep {
-    /// A fresh logical step carrying the Workflow correction frozen for it.
     pub(super) fn begin(frozen_workflow_feedback: Option<String>) -> Self {
         Self {
             frozen_workflow_feedback,
@@ -80,8 +46,6 @@ impl LogicalStep {
         }
     }
 }
-/// The selected terminal is immutable while the runtime finishes optional
-/// observations. Only this value can publish it and return conversation ownership.
 pub(crate) struct SettledExecution<'a> {
     execution: AgentExecution<'a>,
     terminal: Terminal,
@@ -119,7 +83,6 @@ impl<'a> AgentExecution<'a> {
     /// Panics only when the loop violates its own state-machine invariants;
     /// a durable terminal write failure is an explicit result, not a panic.
     pub fn run(self) -> futures_util::future::BoxFuture<'a, AgentExecutionResult> {
-        // Keep the retained frozen working set off each caller's async stack.
         Box::pin(async move { self.run_to_settlement().await.publish() })
     }
 
@@ -131,12 +94,8 @@ impl<'a> AgentExecution<'a> {
         Box::pin(self.run_owned())
     }
 
-    /// Resolve native task provenance after the Attempt start has committed.
     fn bind_permission_task(&mut self) {
-        // Opening-input attribution requires the now-committed AttemptStarted.
         if self.durable_failure.is_none() {
-            // A recovered adoption is a candidate for this request, not a
-            // replacement for the last committed task until request start.
             let inherited = self
                 .recovered_permission_task_message
                 .take()
@@ -153,9 +112,6 @@ impl<'a> AgentExecution<'a> {
                         return Ok(Some(id));
                     }
                     let messages = self.store.load_messages(std::slice::from_ref(&id))?;
-                    // Match safe-boundary adoption and reconstruction: a new
-                    // Human task replaces the previous task; Agent input may
-                    // establish an initial task but never erase an existing one.
                     if matches!(
                         messages.first(),
                         Some(crate::message::MessageBlock::User(message))
@@ -209,10 +165,6 @@ impl<'a> AgentExecution<'a> {
         } else if let Some(failure) = self.durable_failure_terminal_from_state() {
             failure
         } else {
-            // The attempt's explicit fresh inbound trigger is pending until
-            // the first successful model invocation observes it. A pure
-            // continuation attempt has no pending trigger: the trigger makes
-            // the execution mode explicit.
             self.pending_fresh_inbound = match &self.request.initial_turn_trigger {
                 InitialTurnTrigger::FreshInbound(fresh) => Some(fresh.clone()),
                 InitialTurnTrigger::Continuation => None,
@@ -250,24 +202,6 @@ impl<'a> AgentExecution<'a> {
                 }
             }
             while terminal.is_none() {
-                // Generic Agent Loop cancellation checkpoint:
-                // observable cancellation is checked before every model
-                // turn begins — the first turn, every continuation
-                // after a foreground tool turn, and every continuation
-                // caused by a drained inbound batch. This is an
-                // intentional pre-1.0 Agent Loop contract refinement:
-                // mailbox attachment, mailbox contents, the context
-                // runtime, and the provider protocol do not control
-                // generic cancellation timing. When cancellation wins
-                // here, no `TurnStarted`, no `ModelRequestStarted`, and
-                // no adapter invocation happen for the next turn.
-                //
-                // The check never replaces a terminal outcome already
-                // selected at a mailbox safe boundary: a successful
-                // no-tool turn whose empty mailbox snapshot settled the
-                // attempt as Completed exits this loop before the check
-                // runs again, so a later cancellation or enqueue never
-                // reopens or reclassifies the completed attempt.
                 if self.cancellation.is_cancelled() {
                     terminal = Some(Terminal::Cancelled {
                         reason: self.cancellation.reason(),
@@ -281,12 +215,7 @@ impl<'a> AgentExecution<'a> {
                 terminal = Box::pin(self.run_turn(pending_attempt.take())).await;
                 if terminal.is_none() && self.cancellation.interaction_failed() {
                     terminal = Some(Self::interaction_failure_terminal());
-                } // TEST-ONLY continuation boundary: the previous turn is
-                // structurally complete (every tool result and every
-                // mailbox drain/append of that turn is done) and the
-                // loop is about to check cancellation again before the
-                // next model turn. Tests park here to make cancellation
-                // observable deterministically between turns.
+                }
                 #[cfg(test)]
                 if terminal.is_none()
                     && let Some(pause) = &self
@@ -300,9 +229,7 @@ impl<'a> AgentExecution<'a> {
                 }
             }
             terminal.expect("the attempt must settle")
-        }; // A pre-cancelled or uninitializable attempt never begins a turn, but
-        // still records its own admission before the terminal. Normal first
-        // turns consume this candidate in the fixed two-event transaction.
+        };
         if let Some(attempt) = pending_attempt {
             self.emit_envelope(attempt);
             if let Some(message) = self.durable_failure.clone() {
@@ -320,10 +247,6 @@ impl<'a> AgentExecution<'a> {
         }
     }
 
-    /// Executes one turn and settles its publication stream exactly once.
-    ///
-    /// Canonical acceptance settles the stream in the compound commit.
-    /// Other exits retire any stream still open.
     async fn run_turn(&mut self, attempt: Option<RuntimeEventEnvelope>) -> Option<Terminal> {
         let terminal = Box::pin(self.run_turn_body(attempt)).await;
         if !self.publication_settlement_failed
@@ -337,24 +260,11 @@ impl<'a> AgentExecution<'a> {
         terminal
     }
 
-    /// Executes one turn: one model request, its tool calls, and their
-    /// results. Returns the terminal outcome when the attempt settled.
-    #[allow(clippy::too_many_lines)] // one explicit logical-step retry state machine
+    #[allow(clippy::too_many_lines)]
     async fn run_turn_body(&mut self, attempt: Option<RuntimeEventEnvelope>) -> Option<Terminal> {
         self.turn += 1;
-        // A new logical primary step gets one fresh assembly generation. Every
-        // actual request of that step — initial, transient retry, or
-        // post-compaction retry — consumes the one shared request ordinal
-        // below. Retries never re-enter dynamic context admission.
-        // The semantic corrective-generation budget, any unresolved corrective
-        // hint, the frozen input, and the terminal readiness of
-        // the step that just ended are all replaced here, so none of them may
-        // cross this boundary.
         self.logical_step = LogicalStep::begin(self.workflow_output_feedback.take());
         self.context_runtime.engine.clear_media();
-        // The semantic corrective-generation budget and any unresolved
-        // corrective hint are semantic state of the step that just ended, so
-        // neither may cross this boundary.
         if let Some(attempt) = attempt {
             match self
                 .store
@@ -453,10 +363,6 @@ impl<'a> AgentExecution<'a> {
             } = invocation;
             match terminal {
                 StreamTerminal::Completed => {
-                    // The semantic generation boundary. This stream produced
-                    // a canonical model outcome, so a corrective generation —
-                    // if this was one — has resolved and its hint must not
-                    // reach the tool-result continuation that follows.
                     self.logical_step.semantic_recovery.resolve();
                     return self.complete_turn(message_id, assembler).await;
                 }
@@ -471,20 +377,6 @@ impl<'a> AgentExecution<'a> {
                         });
                     };
 
-                    // A semantic generation anomaly — a malformed tool
-                    // proposal, a degenerate channel, an exhausted
-                    // generation budget — is a model-generation defect, not
-                    // a transport defect: the physical generation is
-                    // discarded whole and the same logical step gets one
-                    // corrective *generation*, carrying bounded corrective
-                    // context. The three classes share this one budget, so a
-                    // second anomaly of any class terminates the step. The
-                    // budget and the corrective context are owned together
-                    // by the logical step (`SemanticGenerationRecovery`), so
-                    // they can neither reset nor be reset by the transient
-                    // and overflow budgets tracked alongside them — and an
-                    // actual-request retry inside the corrective generation
-                    // is not a second authorization.
                     if let Some(anomaly) = SemanticGenerationAnomaly::classify(&error)
                         && self
                             .logical_step
@@ -508,10 +400,6 @@ impl<'a> AgentExecution<'a> {
                         }
                     }
 
-                    // Context overflow has its own semantic recovery boundary:
-                    // estimator correction, compaction, fit validation, then
-                    // one new frozen request state. It does not reset or
-                    // consume the generic transient budget.
                     if error.kind == ModelErrorKind::ContextWindowExceeded
                         && overflow_retries < MAX_CONTEXT_OVERFLOW_RETRIES_PER_MODEL_TURN
                     {
@@ -543,11 +431,6 @@ impl<'a> AgentExecution<'a> {
                         let retry_number = next_request_ordinal;
                         let retry_delay_ms =
                             transient_retry_delay_ms(transient_retries, error.retry_after_ms);
-                        // Freeze the absolute deadline BEFORE the schedule
-                        // commits: once `ModelRetryScheduled` is durable, its
-                        // committed delay and the backoff deadline are one
-                        // atomic fact, so a clock advance ordered after the
-                        // commit always covers the deadline.
                         let retry_deadline_ms = self
                             .monotonic_clock
                             .now_millis()
@@ -588,11 +471,7 @@ impl<'a> AgentExecution<'a> {
         }
     }
 
-    /// Settles one completed model stream: assembly, usage folding,
-    /// continuation retention, message commit, tool execution, and the
-    /// turn-completion event. Returns the terminal outcome when the attempt
-    /// settled.
-    #[allow(clippy::too_many_lines)] // One model completion and owner settlement path.
+    #[allow(clippy::too_many_lines)]
     async fn complete_turn(
         &mut self,
         assistant_message_id: MessageId,
@@ -617,15 +496,7 @@ impl<'a> AgentExecution<'a> {
                 reasoning.origin.clone_from(&origin);
             }
         }
-        // The pending fresh inbound turn is consumed by the first successful
-        // model invocation, including a successful ToolCalls response: the
-        // model has already observed the inbound turn, so the following
-        // tool-only continuation carries no Agent Status unless a new
-        // mailbox batch is drained later.
         self.pending_fresh_inbound = None;
-        // The model request completion is reported with the canonical
-        // final usage: the terminal event's reported usage, else the
-        // latest usage update, never a sum of snapshots.
         let reported_usage = turn_assembly.usage;
         let Some(request_id) = self.last_request_id.clone() else {
             return Some(Terminal::Failed {
@@ -647,9 +518,6 @@ impl<'a> AgentExecution<'a> {
                 },
             });
         };
-        // P: the provider outcome of this exact request becomes durable.
-        // This downstream copy is derived only after canonical assembly has
-        // validated and retained the event's terminal fact.
         let finish_reason = turn_assembly.finish_reason.clone();
         let generation = self.settle_generation_evidence();
         let completion = self.event_envelope(RuntimeEvent::ModelRequestCompleted {
@@ -663,8 +531,6 @@ impl<'a> AgentExecution<'a> {
             .as_mut()
             .expect("completed request owns publication")
             .provider_completion = Some(completion);
-        // Workflow output belongs to its separate owner. Preserve its prepared
-        // provider/publication facts before invoking that owner's transaction.
         if self.workflow_output.is_some()
             && let Err(error) = self.commit_publication_terminal()
         {
@@ -672,11 +538,6 @@ impl<'a> AgentExecution<'a> {
                 failure: AttemptFailure::Runtime { error },
             });
         }
-        // A provider-reported input measurement is authoritative for the
-        // exact projection the completed request used, and remains
-        // authoritative for the prefix it covers of every request context
-        // that extends it. Both facts travel with the measurement; the
-        // engine decides which one applies.
         if let Some(usage) = &reported_usage {
             self.record_provider_observation(usage);
         }
@@ -692,12 +553,6 @@ impl<'a> AgentExecution<'a> {
                 failure: AttemptFailure::Runtime { error },
             });
         }
-        // A Workflow-owned Agent has one reserved terminal protocol. It is
-        // handled before ordinary Tool Plane preflight so a provider-shaped
-        // `workflow_output` call can never acquire a ToolExecutionId, reach
-        // an executor, or create a ToolResult. A mixed or duplicate turn is
-        // rejected as one structural unit: no ordinary side effect and no
-        // output commit are allowed from that turn.
         if let Some(workflow_output) = self.workflow_output.clone() {
             let protocol_calls = turn_assembly
                 .tool_calls
@@ -767,10 +622,6 @@ impl<'a> AgentExecution<'a> {
             }
             if !has_tool_calls {
                 self.malformed_tool_batches = 0;
-                // Ordinary final Assistant text is not a successful
-                // Workflow Agent result. Keep the AgentRun alive for a
-                // normal corrective model turn, carrying only bounded
-                // request-time feedback; no assistant text enters history.
                 self.reject_workflow_output_turn(
                     "Workflow Agent execution must terminate with workflow_output(value), not ordinary Assistant text",
                     false,
@@ -778,15 +629,6 @@ impl<'a> AgentExecution<'a> {
                 return None;
             }
         }
-        // M5 preflight boundary: every model-issued tool call of the turn
-        // must resolve structurally (registry identity, execution-policy
-        // resolution, runtime metadata extraction, business argument
-        // validation) before the Assistant message is committed. An impossible
-        // canonical identity mismatch is a runtime/model-stream contract
-        // failure and the Assistant message is never committed. Unusable
-        // argument text, an undeclared tool, a length-truncated turn, and a
-        // business JSON Schema violation are normal rejected result slots and
-        // do not fail the attempt.
         let preflight = match self.preflight_tool_calls(&turn_assembly.tool_calls, &finish_reason) {
             Ok(outcomes) => outcomes,
             Err(error) => {
@@ -980,21 +822,9 @@ impl<'a> AgentExecution<'a> {
         hooks: super::tools::FrozenToolHooks,
         malformed_batch: bool,
     ) -> Option<Terminal> {
-        // The entire tool-result batch is structurally settled exactly once
-        // inside `execute_tools` before this point returns: every logical
-        // call of the committed batch receives exactly one canonical
-        // attempt-facing result slot, committed in original model call
-        // order. Attempt cancellation can still settle the attempt as
-        // cancelled after the structurally complete result batch is
-        // committed; no next model turn starts after cancellation.
         let settled = match self.execute_tools(slots, occurrences, hooks).await {
             Ok(settled) => settled,
             Err(error) => {
-                // Cancellation may win only over deferred Interaction failures
-                // (for example ControlLost after a committed sibling batch). Durable
-                // and conversation commit errors must still record through
-                // `commit_failure_terminal` so the coordinator keeps the
-                // durable-authority failure.
                 if self.cancellation.is_cancelled()
                     && matches!(error, super::terminal::CanonicalCommitError::Interaction(_))
                 {
@@ -1007,19 +837,11 @@ impl<'a> AgentExecution<'a> {
                 );
             }
         };
-        // Cancellation observed before the observation phase begins wins
-        // immediately: the batch is already structurally settled, so there is
-        // no useful deferred model context to produce and no observation runs.
         if self.cancellation.is_cancelled() {
             return Some(Terminal::Cancelled {
                 reason: self.cancellation.reason(),
             });
         }
-        // The immutable tool-result observation pass runs only here, after
-        // the complete owning batch is structurally settled. Observer failure
-        // therefore cannot split the batch or prevent a committed Assistant
-        // tool-call message from receiving its complete canonical result
-        // batch.
         if let Err(terminal) = self.run_tool_result_observations(&settled).await {
             return Some(terminal);
         }
@@ -1031,18 +853,9 @@ impl<'a> AgentExecution<'a> {
         if malformed_batch && let Some(terminal) = self.count_malformed_tool_batch() {
             return Some(terminal);
         }
-        // Safe boundary after a structurally complete tool turn: every
-        // foreground call of the turn executed and every ToolMessage was
-        // committed before this point. One finite mailbox drain may attach
-        // an inbound batch to the continuation; the drain never splits the
-        // tool-result batch.
         self.safe_boundary_drain(false).err()
     }
 
-    /// Whether one call of a Workflow turn could not run in any batch: its
-    /// argument text was unusable, or it names no declared tool. The reserved
-    /// `workflow_output` call is declared by the Workflow owner, not the
-    /// registry, so only its argument text decides.
     fn is_malformed_call(&self, call: &crate::tools::types::ToolCall) -> bool {
         call.arguments_error.is_some()
             || (call.name != crate::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME
@@ -1052,9 +865,6 @@ impl<'a> AgentExecution<'a> {
                     .is_ok_and(|outcome| malformed_call(call, &outcome)))
     }
 
-    /// Counts one settled malformed tool batch and returns the terminal once
-    /// [`super::MAX_CONSECUTIVE_MALFORMED_TOOL_BATCHES`] consecutive batches
-    /// could not run.
     fn count_malformed_tool_batch(&mut self) -> Option<Terminal> {
         self.malformed_tool_batches += 1;
         (self.malformed_tool_batches >= super::MAX_CONSECUTIVE_MALFORMED_TOOL_BATCHES).then_some(
@@ -1068,9 +878,6 @@ impl<'a> AgentExecution<'a> {
         )
     }
 
-    /// Retains bounded request-time feedback for a Workflow Agent protocol
-    /// correction and, for a tool-shaped turn, completes the Agent Loop's
-    /// ordinary structural tool phase without dispatching anything.
     fn reject_workflow_output_turn(&mut self, feedback: &str, had_tool_calls: bool) {
         self.workflow_output_feedback = Some(crate::runtime::subagent::bound_utf8(
             feedback.to_owned(),
@@ -1084,8 +891,6 @@ impl<'a> AgentExecution<'a> {
         self.emit(RuntimeEvent::TurnCompleted);
     }
 
-    /// Relinquish native state, accepted-output provenance and its planning
-    /// anchor together. This never changes canonical accepted output.
     pub(super) fn retire_continuation(&mut self) {
         self.pending_continuation = None;
         self.continuation_source = None;
@@ -1148,18 +953,12 @@ impl<'a> AgentExecution<'a> {
         for ((commit, _item), receipt) in
             prepared.into_iter().zip(&adopted).zip(&canonical_receipts)
         {
-            // Infallible: every adopted identity was validated above under
-            // exclusive ownership of the conversation state.
             let block = commit.message().clone();
             self.conversation.install_prepared(commit);
             if let Some(observer) = self.observer {
                 observer.observe_committed(&self.request.attempt_id, &block, receipt);
             }
         }
-        // The adoption fact is published after its canonical messages, with
-        // its exact Journal sequence. Trace projects it as the ledger's User
-        // record, and the observation queue holds its receipt until exactly
-        // this publication releases it.
         if let (Some(observer), Some(adoption)) = (self.observer, adoption.as_ref()) {
             observer.observe_event(
                 &self.request.attempt_id,
@@ -1176,32 +975,6 @@ impl<'a> AgentExecution<'a> {
         true
     }
 
-    /// The mailbox-specific safe boundary: exactly one finite inbound
-    /// snapshot after the current turn is structurally complete.
-    ///
-    /// This function is inbound-boundary semantics only, separate from the
-    /// generic Agent Loop cancellation checkpoint (which lives in `run()`
-    /// before every model turn). The conversation tool runtime owns the one
-    /// canonical mailbox/durable inbox of the conversation; the loop selects
-    /// and adopts exactly that boundary, so background terminal
-    /// notifications always enter the same durable path the Agent Loop
-    /// adopts. With no pending items the snapshot observes no state and the
-    /// function returns `Ok(false)`.
-    ///
-    /// Cancellation wins before selection: when cancellation is already
-    /// observable, no selection/adoption happens, all pending items stay
-    /// durably pending, and the attempt settles cancelled. Otherwise one
-    /// finite watermark is selected and atomically adopted into the durable
-    /// canonical ledger, then the complete batch is appended synchronously
-    /// as distinct canonical `UserMessageBlock` values in model delivery
-    /// order — the batch is never partially consumed and never requeued. The
-    /// whole adopted batch becomes one new [`FreshInboundTurn`] in delivery
-    /// order, so the next model request receives exactly one Agent Status
-    /// snapshot targeting the final adopted message in that order.
-    ///
-    /// Returns `Ok(true)` when one complete batch was adopted, `Ok(false)`
-    /// when the snapshot observed an empty inbox, and the attempt terminal
-    /// when cancellation was observable before the snapshot.
     fn safe_boundary_drain(&mut self, terminal_boundary: bool) -> Result<bool, Terminal> {
         let owner = self.tool_runtime.mailbox().steering.clone();
         let mut gate = owner.lock().expect("steering admission");
@@ -1221,11 +994,6 @@ impl<'a> AgentExecution<'a> {
                 reason: self.cancellation.reason(),
             });
         }
-        // Selection freezes the finite watermark (non-destructive): an
-        // acceptance that linearizes after this point can never join the
-        // selected batch. A durable selection failure is a
-        // durable-authority failure (Issue #63): the settled result carries
-        // it to the coordinator.
         let batch = match mailbox.select_steering_batch() {
             Ok(Some(batch)) => batch,
             Ok(None) => return Ok(false),
@@ -1236,11 +1004,6 @@ impl<'a> AgentExecution<'a> {
                 ));
             }
         };
-        // Prepare the canonical transition **before** the durable adoption
-        // commit: validate every fallible in-memory condition now, so the
-        // post-commit installation is infallible (Finding 2). These checks
-        // validate stable identities; committed receipts supply the content. A validation failure leaves
-        // every item pending and adopts nothing.
         for item in batch.items() {
             let block = crate::durable::canonical_block(item.message());
             match self.conversation.prepare_commit(&block) {
@@ -1267,9 +1030,6 @@ impl<'a> AgentExecution<'a> {
     }
 }
 
-/// Whether one preflighted call could not run: its argument text was
-/// unusable, or it names no declared tool. A batch made only of such calls
-/// counts toward [`super::MAX_CONSECUTIVE_MALFORMED_TOOL_BATCHES`].
 fn malformed_call(
     call: &crate::tools::types::ToolCall,
     outcome: &crate::tools::PreflightOutcome,

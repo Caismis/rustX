@@ -1,4 +1,3 @@
-//! Agent registry reads and Agent control forwarded to the native registry.
 use super::control::agent_control_error;
 use super::history::read_conversation_window;
 use super::history::validate_transcript_page_limit;
@@ -34,8 +33,6 @@ impl ClientInner {
         ))
     }
 
-    /// Resolve either native child owner for inspection only. Mutations still
-    /// require the Registry's durable Agent record and reject Workflow executions.
     pub(in crate::runtime_client) fn child_view(
         &self,
         id: &crate::runtime::identity::AgentId,

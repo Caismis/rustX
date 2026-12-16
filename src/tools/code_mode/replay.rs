@@ -1,4 +1,3 @@
-//! One writer per canonical occurrence. Native futures outlive the VM.
 mod content;
 
 use super::{

@@ -1,23 +1,3 @@
-//! Issue #56 deterministic typed-lifecycle regressions.
-//!
-//! Every test drives a real `AgentExecution` over scripted fixture models and
-//! tools and asserts through the canonical Message Ledger, the Conversation
-//! Surface, the recorded `RuntimeEvent` trace, the frozen `RequestSnapshot`s,
-//! and the recorded provider requests.
-//!
-//! The suite covers the two seams Issue #56 adds:
-//!
-//! - `PreStepPolicy` — the typed Enter/Reject boundary between Context
-//!   Assembly and the Agent Loop's admission linearization point;
-//! - `ToolResultObserver` — the immutable post-structural-settlement
-//!   observation of finalized tool results and the deferred post-tool context
-//!   it may propose.
-//!
-//! Every race is established by explicit synchronization (`watch` and the
-//! fixture tools' own gates). No test uses `sleep`, timeout, or scheduler luck
-//! to establish a claimed interleaving; the bounded waits only contain a
-//! broken fixture so the test process fails fast.
-
 use super::super::{common, support};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -68,21 +48,11 @@ use rustx::tools::types::{
 };
 use support::fake::{FakeModel, FakeStep, ScriptedCall, fake_model, tool_call_events};
 
-// ---------------------------------------------------------------------------
-// Lifecycle fixtures
-// ---------------------------------------------------------------------------
-
-/// One recorded proposal batch: the trusted provenance, semantic family, and
-/// text of every accepted User context fact the policy observed.
 type ObservedBatch = Vec<(UserSource, ContextKind, String)>;
 
-/// A pre-step policy that records the complete final batch it observed and
-/// then returns a scripted decision per invocation.
 struct ScriptedPolicy {
     decisions: Mutex<std::collections::VecDeque<Result<PreStepDecision, LifecycleError>>>,
     observed: Arc<Mutex<Vec<ObservedBatch>>>,
-    /// Optional gate entered before the decision is produced. The sender
-    /// reports that the policy is executing; the receiver releases it.
     gate: Option<(watch::Sender<bool>, watch::Receiver<bool>)>,
 }
 
@@ -107,7 +77,6 @@ impl ScriptedPolicy {
         }
     }
 
-    /// The batches this policy observed, one entry per evaluation.
     fn observed(&self) -> Arc<Mutex<Vec<ObservedBatch>>> {
         Arc::clone(&self.observed)
     }
@@ -154,9 +123,6 @@ impl PreStepPolicy for ScriptedPolicy {
     }
 }
 
-/// The smallest concrete native policy fixture for Issue #64. It records the
-/// immutable preflight facts it received, then returns one scripted decision;
-/// it has no registry, executor, or canonical mutation authority.
 struct ScriptedPreToolPolicy {
     decisions: Mutex<std::collections::VecDeque<Result<PreToolDecision, LifecycleError>>>,
     observed: Arc<Mutex<Vec<ApprovalFacts>>>,
@@ -225,9 +191,6 @@ impl PreToolPolicy for ScriptedPreToolPolicy {
     }
 }
 
-/// A deterministic interaction owner fixture. Each request publishes its
-/// owned facts to the test and waits on the next one-shot response. The Agent
-/// Loop still owns the cancellation reference and execution frontier.
 struct ScriptedInteractionRendezvous {
     requests: Arc<Mutex<Vec<ApprovalFacts>>>,
     request_count: watch::Sender<usize>,
@@ -302,9 +265,6 @@ impl TestInteractionRendezvous for ScriptedInteractionRendezvous {
     }
 }
 
-/// A native coordinator observer used by the cancellation regression. It
-/// signals publication through a watch channel, so the test can cancel only
-/// after the real interaction owner has admitted the request.
 struct NativePendingSignal {
     published: watch::Sender<usize>,
     requests: Arc<Mutex<Vec<InteractionRequest>>>,
@@ -355,10 +315,6 @@ impl InteractionObserver for NativePendingSignal {
     }
 }
 
-/// A deterministic reliable route used to exercise the Agent Loop's
-/// post-frontier control-loss contract. Admission always grants the exact
-/// routed permit; the selected event type is then either accepted or refused
-/// at a known route-send boundary.
 struct FailingInteractionRoute {
     fail_requested: bool,
     fail_settled: bool,
@@ -446,7 +402,6 @@ impl InteractionRoute for FailingInteractionRoute {
     }
 }
 
-/// One immutable observation recorded by [`RecordingObserver`].
 #[derive(Debug, Clone, PartialEq)]
 struct RecordedObservation {
     batch_position: usize,
@@ -457,15 +412,11 @@ struct RecordedObservation {
     result: ToolExecutionResult,
 }
 
-/// A tool-result observer that records every observation and produces the
-/// scripted deferred proposals of the call it observed.
 struct RecordingObserver {
     /// Deferred proposal texts keyed by canonical call id, in FIFO order.
     proposals: Vec<(&'static str, Vec<&'static str>)>,
-    /// A call id whose observation fails instead of proposing.
     fail_on: Option<&'static str>,
     recorded: Arc<Mutex<Vec<RecordedObservation>>>,
-    /// Optional gate entered before the first observation settles.
     gate: Option<(watch::Sender<bool>, watch::Receiver<bool>)>,
 }
 
@@ -501,8 +452,6 @@ impl RecordingObserver {
         }
     }
 
-    /// Parks on the gate and then fails, so a test can make cancellation
-    /// observable strictly before the failure is produced.
     fn gated_failing(
         fail_on: &'static str,
         entered: watch::Sender<bool>,
@@ -565,8 +514,6 @@ impl ToolResultObserver for RecordingObserver {
     }
 }
 
-/// An observer that returns a fixed number of bounded proposals for every
-/// observation, used to drive the deferred-context bounds.
 struct BulkObserver {
     per_call: usize,
     observations: Arc<AtomicUsize>,
@@ -605,8 +552,6 @@ impl ToolResultObserver for BulkObserver {
     }
 }
 
-/// A fixture tool that settles immediately. Used where a batch only needs to
-/// reach structural settlement, without an interleaving to establish.
 struct InstantTool {
     definition: ToolDefinition,
 }
@@ -652,8 +597,6 @@ impl ToolExecutor for InstantTool {
     }
 }
 
-/// A gated fixture tool that records the physical completion order of a
-/// whole batch into one shared list.
 struct GatedTool {
     definition: ToolDefinition,
     release: watch::Sender<bool>,
@@ -698,7 +641,6 @@ impl GatedTool {
     }
 }
 
-/// The test-side control handle of one [`GatedTool`].
 struct GatedToolHandle {
     release: watch::Sender<bool>,
     started: watch::Receiver<bool>,
@@ -706,7 +648,6 @@ struct GatedToolHandle {
     invocations: Arc<Mutex<Vec<ToolInvocation>>>,
 }
 
-// Short guard so a Plan/Ask stall fails the test instead of the CI job.
 const GATED_TOOL_LIVENESS_GUARD: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl GatedToolHandle {
@@ -787,11 +728,6 @@ impl ToolExecutor for GatedTool {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Shared fixtures
-// ---------------------------------------------------------------------------
-
-/// One bounded deferred User context proposal.
 fn proposal(text: &str) -> UserMessageProposal {
     UserMessageProposal {
         content: vec![UserContentBlock::Text(TextBlock {
@@ -800,16 +736,12 @@ fn proposal(text: &str) -> UserMessageProposal {
     }
 }
 
-/// A lifecycle whose only deferred-context producer is the native runtime
-/// observation owner.
 fn native_lifecycle(observer: Arc<dyn ToolResultObserver>) -> AttemptLifecycle {
     AttemptLifecycle::inert()
         .with_native_tool_result_observer(observer)
         .expect("the native owner is unclaimed")
 }
 
-/// A lifecycle whose only deferred-context producer is one certified
-/// extension.
 fn extension_lifecycle(key: &str, observer: Arc<dyn ToolResultObserver>) -> AttemptLifecycle {
     AttemptLifecycle::inert()
         .with_extension_tool_result_observer(
@@ -825,7 +757,6 @@ fn extension_source(key: &str) -> UserSource {
     }
 }
 
-/// A lifecycle binding a native observer and one extension observer.
 fn native_and_extension_lifecycle(
     native: Arc<dyn ToolResultObserver>,
     key: &str,
@@ -848,9 +779,6 @@ fn native_and_extension_lifecycle(
     }
 }
 
-/// A Context Assembly that has **certified** the given extension. This is the
-/// one semantic admission authority; binding a lifecycle observer to the same
-/// logical key proves nothing without it.
 fn assembly_certifying(key: &'static str, attestation: Option<&'static str>) -> ContextAssembly {
     let mut assembly = ContextAssembly::new();
     assembly
@@ -888,8 +816,6 @@ fn scripted_call(id: &str, tool_id: &'static str, name: &'static str) -> Scripte
     }
 }
 
-/// A model script: one tool-call turn with the given calls, then one plain
-/// stop turn.
 fn tool_turn_then_stop(calls: &[ScriptedCall]) -> Vec<Vec<FakeStep>> {
     let mut first = vec![FakeStep::Emit(ModelEvent::Started)];
     for (index, call) in calls.iter().enumerate() {
@@ -917,7 +843,6 @@ fn tool_turn_then_stop(calls: &[ScriptedCall]) -> Vec<Vec<FakeStep>> {
     ]
 }
 
-/// A single stop turn.
 fn stop_turn() -> Vec<Vec<FakeStep>> {
     vec![vec![
         FakeStep::Emit(ModelEvent::Started),
@@ -954,8 +879,6 @@ fn request(conversation_id: ConversationId, model: &Arc<FakeModel>) -> AgentExec
     }
 }
 
-/// The Surface revision of the bootstrap conversation alone, before any
-/// dynamic context could advance it.
 fn bootstrap_revision() -> rustx::conversation::SurfaceRevision {
     ConversationState::from_messages(vec![MessageBlock::User(UserMessageBlock {
         id: MessageId::new("msg-user-1"),
@@ -982,7 +905,6 @@ fn context_runtime(model: &Arc<FakeModel>, assembly: ContextAssembly) -> Context
     .expect("valid context runtime")
 }
 
-/// A contributor producing exactly one bounded proposal with the given text.
 fn contributor(
     text: &'static str,
     invocations: Arc<AtomicUsize>,
@@ -993,7 +915,6 @@ fn contributor(
     })
 }
 
-/// Runs one attempt over the given registry, assembly, and lifecycle.
 async fn run(
     model: &Arc<FakeModel>,
     tools: ToolRegistry,
@@ -1019,7 +940,6 @@ async fn run(
     common::durable_agent_result(result, store.as_ref())
 }
 
-/// A compact canonical description of the committed Message Ledger.
 fn ledger_shape(result: &AgentExecutionResult) -> Vec<String> {
     result
         .messages()
@@ -1066,10 +986,6 @@ fn tool_messages(result: &AgentExecutionResult) -> Vec<rustx::message::types::To
         .collect()
 }
 
-/// Runs one real `AgentExecution` while its pre-tool policy is parked. The
-/// controller cancels only after the policy reports entry, then releases the
-/// policy with the scripted result. The returned interaction count proves
-/// whether an Ask was consumed after the post-await cancellation checkpoint.
 async fn run_cancelled_after_pending_pre_tool_policy(
     decision: Result<PreToolDecision, LifecycleError>,
 ) -> (common::DurableExecutionAudit, usize, GatedToolHandle) {
@@ -1312,10 +1228,6 @@ async fn native_ask_cancellation_settles_through_the_real_coordinator() {
     assert_cancelled_tool_slot_without_start(&result, 1, &tool_handle);
 }
 
-/// A requested-route failure happens after the exact permit and the child
-/// `InteractionRequested` audit commit. It is therefore a supervised
-/// control failure, not an ordinary unavailable-provider denial: the
-/// executor, `ToolResult`, and next model turn are all absent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn requested_route_loss_fails_the_attempt_after_publication() {
     let lifecycle = ConversationLifecycle::new();
@@ -1412,10 +1324,6 @@ async fn requested_route_loss_fails_the_attempt_after_publication() {
     assert_single_terminal(&result.event_history);
 }
 
-/// A settled-route failure retains the child coordinator's selected and
-/// durably committed outcome, but the waiter receives control loss and the
-/// Agent Loop cannot continue into `ToolExecutionStarted` or another model
-/// request under a broken supervised route.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settled_route_loss_is_not_a_healthy_waiter_release() {
     let lifecycle = ConversationLifecycle::new();
@@ -1622,13 +1530,6 @@ async fn answered_allow_is_rechecked_against_cancellation_before_tool_start() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// PreStepPolicy
-// ---------------------------------------------------------------------------
-
-/// A contributor proposal that a later pre-step policy rejects leaves no
-/// canonical trace at all: no committed context, no Surface advancement, no
-/// frozen `RequestSnapshot`, and no provider request.
 #[tokio::test]
 async fn pre_step_reject_commits_no_context_and_starts_no_request() {
     let model = fake_model(stop_turn());
@@ -1705,15 +1606,11 @@ async fn pre_step_reject_commits_no_context_and_starts_no_request() {
     assert_single_terminal(&result.event_history);
 }
 
-/// No contributor has a private path around the policy: native and
-/// extension proposals alike reach the same downstream evaluation, and a
-/// rejection stops all of them together.
 #[tokio::test]
 async fn every_contributor_proposal_reaches_the_same_policy() {
     let model = fake_model(stop_turn());
     let invocations = Arc::new(AtomicUsize::new(0));
     let mut assembly = ContextAssembly::new();
-    // Registration order is deliberately the reverse of logical order.
     assembly
         .register_extension(
             "zeta.extension",
@@ -1760,8 +1657,6 @@ async fn every_contributor_proposal_reaches_the_same_policy() {
     assert_single_terminal(&result.event_history);
 }
 
-/// A failing policy is contained exactly like a rejection: nothing is
-/// admitted, no request starts, and the attempt settles once.
 #[tokio::test]
 async fn pre_step_policy_failure_admits_nothing_and_settles_once() {
     let model = fake_model(stop_turn());
@@ -1804,10 +1699,6 @@ async fn pre_step_policy_failure_admits_nothing_and_settles_once() {
     assert_single_terminal(&result.event_history);
 }
 
-/// Cancellation observed while a bounded policy evaluation is pending does
-/// not cancel the policy: the evaluation settles, and the loop's own generic
-/// pre-admission checkpoint still owns admission. The interleaving is
-/// established by the policy's own gate, never by timing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_during_pending_pre_step_policy_wins_admission() {
     let model = fake_model(stop_turn());
@@ -1835,9 +1726,6 @@ async fn cancellation_during_pending_pre_step_policy_wins_admission() {
             .wait_for(|entered| *entered)
             .await
             .expect("policy entered");
-        // Cancellation becomes observable strictly while the policy is
-        // parked, i.e. after Context Assembly finished and before the
-        // pre-admission checkpoint runs.
         controller_cancellation.cancel();
         release.send_replace(true);
     });
@@ -1871,16 +1759,6 @@ async fn cancellation_during_pending_pre_step_policy_wins_admission() {
     assert_single_terminal(&result.event_history);
 }
 
-// ---------------------------------------------------------------------------
-// Tool batch ordering and deferred post-tool context
-// ---------------------------------------------------------------------------
-
-/// Two parallel calls whose physical completion order is deliberately
-/// inverted still commit canonical results in original model call order.
-///
-/// The interleaving is exact: `B` is released and its completion is awaited
-/// while `A` is still parked on its own gate, so the recorded physical order
-/// is `[beta, alpha]` by construction, never by scheduling luck.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn parallel_tool_results_commit_in_canonical_call_order() {
     let (result, physical) = run_inverted_parallel_batch(
@@ -1909,9 +1787,6 @@ async fn parallel_tool_results_commit_in_canonical_call_order() {
     assert_single_terminal(&result.event_history);
 }
 
-/// Deferred post-tool context never interleaves between sibling tool
-/// results: the canonical prefix is the complete result batch, and only then
-/// the admitted context, in canonical call order.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deferred_post_tool_context_never_interleaves_between_sibling_results() {
     let observer = Arc::new(RecordingObserver::new(vec![
@@ -1949,9 +1824,6 @@ async fn deferred_post_tool_context_never_interleaves_between_sibling_results() 
         vec![0, 1],
         "observation runs in canonical batch order"
     );
-    // The admitted deferred context is explained by the native
-    // tool-result-observation owner inside the frozen context generation, so
-    // historical reconstruction never needs the observer again.
     let second = &result.snapshot_history()[1];
     assert!(
         second.context_generation.contributors.iter().any(|entry| {
@@ -1997,9 +1869,6 @@ async fn deferred_post_tool_context_preserves_fifo_within_and_across_calls() {
     );
 }
 
-/// Deferred post-tool context is ordinary transient context: a later
-/// pre-step rejection stops it exactly like any contributor proposal, so the
-/// observer is not a privileged committer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deferred_post_tool_context_cannot_bypass_a_later_policy_rejection() {
     let observer = Arc::new(RecordingObserver::new(vec![(
@@ -2060,12 +1929,6 @@ async fn deferred_post_tool_context_cannot_bypass_a_later_policy_rejection() {
     assert_single_terminal(&result.event_history);
 }
 
-// ---------------------------------------------------------------------------
-// Native pre-tool interaction and Tool Plane settlement
-// ---------------------------------------------------------------------------
-
-/// Native definitions and configured approval policy. Filesystem executors
-/// observe a test gate and Bash reports physical START from the real Client.
 #[tokio::test]
 async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access() {
     use crate::agent::lifecycle::ConfiguredApprovalPolicy;
@@ -2105,8 +1968,6 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
                 (Some(handle), None)
             };
             let mut arguments = match name {
-                // Plan elevates non-fast-path defaults only with a nonblank
-                // elevation_reason; otherwise the call is Denied and never Asks.
                 "write" => serde_json::json!({
                     "path":"test.txt",
                     "content":"new",
@@ -2117,7 +1978,6 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
                     "edits":[{"oldText":"old","newText":"new"}],
                     "elevation_reason":"lifecycle approval fixture"
                 }),
-                // `true` is proven read-only; use an unproven redirect so Plan Asks.
                 "bash" => {
                     let port = business.as_ref().unwrap().local_addr().unwrap().port();
                     serde_json::json!({
@@ -2238,7 +2098,6 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
                 let observed = facts.lock().unwrap()[0].clone();
                 assert_eq!(observed.tool_id, definition.id);
                 assert_eq!(observed.mode, ToolInvocationMode::Foreground);
-                // Runtime metadata was stripped at frozen preflight.
                 let mut business = arguments.clone();
                 business.as_object_mut().unwrap().remove("elevation_reason");
                 assert_eq!(observed.arguments, business);
@@ -2373,9 +2232,6 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
     }
 }
 
-/// An approval response resumes the original Tool Plane invocation. The
-/// recorded facts, executor invocation, Assistant `ToolCall`, and canonical
-/// `ToolMessage` all retain the same identity and validated arguments.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn approval_allow_executes_the_exact_prepared_invocation() {
     let policy = Arc::new(ScriptedPreToolPolicy::new(vec![PreToolDecision::Ask {
@@ -2504,8 +2360,6 @@ async fn approval_allow_executes_the_exact_prepared_invocation() {
     );
 }
 
-/// Denial is a typed Tool Plane result slot, not executor failure: the
-/// executor and start event are absent while the normal batch still settles.
 #[tokio::test]
 async fn approval_deny_emits_one_denied_result_without_starting_executor() {
     let policy = Arc::new(ScriptedPreToolPolicy::new(vec![PreToolDecision::Deny {
@@ -2567,9 +2421,6 @@ async fn approval_deny_emits_one_denied_result_without_starting_executor() {
     );
 }
 
-/// P15: an allowed call may start while a sibling still waits for Ask. Denial
-/// of the sibling fills its result slot without an executor future. Committed
-/// `ToolMessages` stay in original call order.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn parallel_batch_allows_independent_work_while_sibling_awaits_ask() {
     let policy = Arc::new(ScriptedPreToolPolicy::new(vec![
@@ -2618,7 +2469,6 @@ async fn parallel_batch_allows_independent_work_while_sibling_awaits_ask() {
         })
     };
 
-    // Both Ask requests may publish concurrently; wait until both are pending.
     request_count
         .wait_for(|count| *count == 2)
         .await
@@ -2632,7 +2482,6 @@ async fn parallel_batch_allows_independent_work_while_sibling_awaits_ask() {
             },
         })
         .expect("first approval waiter");
-    // Allowed work progresses without waiting for the sibling Ask.
     alpha_handle.await_started().await;
     assert!(
         !*beta_handle.started.borrow(),
@@ -2668,8 +2517,6 @@ async fn parallel_batch_allows_independent_work_while_sibling_awaits_ask() {
     ));
 }
 
-/// Invalid business arguments are rejected by `ToolRegistry` preflight before
-/// the policy boundary. Approval never becomes a schema-validation bypass.
 #[tokio::test]
 async fn invalid_preflight_never_reaches_pre_tool_policy() {
     let policy = Arc::new(ScriptedPreToolPolicy::new(Vec::new()));
@@ -2717,14 +2564,6 @@ async fn invalid_preflight_never_reaches_pre_tool_policy() {
     ));
 }
 
-// ---------------------------------------------------------------------------
-// Observer immutability, identity, and failure containment
-// ---------------------------------------------------------------------------
-
-/// The observer sees exactly the finalized result that is committed, the
-/// committed result does not change afterwards, the Assistant `ToolCall`
-/// identity/arguments are untouched, and exactly one `ToolMessage` exists per
-/// call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn observer_sees_the_exact_committed_result_and_changes_nothing() {
     let observer = Arc::new(RecordingObserver::new(Vec::new()));
@@ -2788,22 +2627,12 @@ async fn observer_sees_the_exact_committed_result_and_changes_nothing() {
     assert_eq!(calls[1].arguments, serde_json::json!({}));
 }
 
-/// A consumer distinguishes the native rustX Read capability from an
-/// unrelated tool whose public model-facing name is also `read`, using only
-/// the stable typed identity the observation carries.
-///
-/// The observation deliberately does not expose the model-facing tool name,
-/// so a name comparison is not even expressible.
 #[tokio::test]
 async fn native_read_is_distinguished_from_a_non_native_tool_named_read() {
-    /// The classification a future certified context consumer (Issue #58)
-    /// would perform, expressed only through stable typed identity.
     fn is_native_read(observation: &RecordedObservation) -> bool {
         observation.tool_id == ToolId::new("tool-read") && observation.origin == ToolOrigin::Builtin
     }
 
-    // 1. The real native tool plane: the actual registered Read capability,
-    //    bound to a real Session execution route as composition binds it.
     let fixture = common::native_fixture_with_execution(Vec::new());
     std::fs::write(
         fixture.runtime.workspace().root().join("notes.txt"),
@@ -2852,7 +2681,6 @@ async fn native_read_is_distinguished_from_a_non_native_tool_named_read() {
         "the registered native Read capability is recognized"
     );
 
-    // 2. A non-native tool whose public name is also `read`.
     let mut tools = ToolRegistry::new();
     let mut impostor =
         common::tool_policies("read", "tool-mcp-read", ToolExecutionPolicy::ForegroundOnly);
@@ -2907,12 +2735,8 @@ async fn native_read_is_distinguished_from_a_non_native_tool_named_read() {
     );
 }
 
-/// An observer failure after structural settlement cannot undo, split, or
-/// duplicate the canonical result batch, and it commits no deferred context.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn observer_failure_preserves_the_complete_tool_result_batch() {
-    // The failure happens on the *first* observation, so a stranded later
-    // sibling would be visible immediately.
     let observer = Arc::new(RecordingObserver::failing("call-a"));
     let recorded = observer.recorded();
     let (result, _physical) = run_inverted_parallel_batch(
@@ -2957,11 +2781,6 @@ async fn observer_failure_preserves_the_complete_tool_result_batch() {
     assert_single_terminal(&result.event_history);
 }
 
-/// Cancellation observed while a bounded observation is pending does not
-/// cancel the observation and does not give the observer cancellation
-/// ownership: the observation settles, the complete result batch stays
-/// canonical, its deferred context is discarded, and the attempt settles
-/// cancelled exactly once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_during_observation_discards_deferred_context() {
     let (entered, entered_rx) = watch::channel(false);
@@ -3010,10 +2829,6 @@ async fn cancellation_during_observation_discards_deferred_context() {
     assert_single_terminal(&result.event_history);
 }
 
-/// Cancellation already observable when the batch settles skips the whole
-/// observation phase: there is no useful deferred model context to produce,
-/// the result batch is still structurally complete, and the attempt settles
-/// cancelled once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_before_observation_skips_the_observation_phase() {
     let observer = Arc::new(RecordingObserver::new(vec![(
@@ -3039,8 +2854,6 @@ async fn cancellation_before_observation_skips_the_observation_phase() {
     let controller = tokio::spawn(async move {
         alpha_handle.await_started().await;
         beta_handle.await_started().await;
-        // Cancellation is observable before either gate opens, so it is
-        // observable when the settled batch reaches the observation phase.
         controller_cancellation.cancel();
         beta_handle.release_and_await_completion().await;
         alpha_handle.release_and_await_completion().await;
@@ -3078,12 +2891,6 @@ async fn cancellation_before_observation_skips_the_observation_phase() {
     assert_single_terminal(&result.event_history);
 }
 
-// ---------------------------------------------------------------------------
-// Lifecycle timing is not semantic ownership
-// ---------------------------------------------------------------------------
-
-/// The accepted `(source, kind, text)` of every admitted context fact, in
-/// canonical committed order.
 fn committed_context(
     result: &common::DurableExecutionAudit,
 ) -> Vec<(UserSource, ContextKind, String)> {
@@ -3102,8 +2909,6 @@ fn committed_context(
         .collect()
 }
 
-/// The contributor identities recorded by the frozen context generation of the
-/// step that admitted deferred context.
 fn deferred_step_contributors(
     result: &common::DurableExecutionAudit,
 ) -> Vec<ContextContributorIdentity> {
@@ -3115,9 +2920,6 @@ fn deferred_step_contributors(
         .collect()
 }
 
-/// A deferred proposal produced by the observer registered for the **native**
-/// runtime observation owner receives native runtime provenance — because of
-/// that registration, not because it was produced after a tool batch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_observer_deferred_context_receives_native_provenance() {
     let observer = Arc::new(RecordingObserver::new(vec![(
@@ -3148,10 +2950,6 @@ async fn native_observer_deferred_context_receives_native_provenance() {
     assert_single_terminal(&result.event_history);
 }
 
-/// A deferred proposal produced by an observer registered for a **certified
-/// extension** keeps that extension's provenance, its semantic family, and its
-/// contributor identity. Post-tool timing never converts it into native
-/// runtime context.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn extension_observer_deferred_context_preserves_extension_provenance() {
     let observer = Arc::new(RecordingObserver::new(vec![(
@@ -3196,10 +2994,6 @@ async fn extension_observer_deferred_context_preserves_extension_provenance() {
     assert_single_terminal(&result.event_history);
 }
 
-/// Context Assembly registration is the **only** semantic admission authority.
-/// Binding a lifecycle observer under an extension key that the attempt's
-/// Context Assembly never certified cannot mint extension provenance: the
-/// deferred batch is rejected before any context is admitted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unregistered_extension_observer_cannot_get_extension_provenance() {
     let observer = Arc::new(RecordingObserver::new(vec![(
@@ -3209,8 +3003,6 @@ async fn an_unregistered_extension_observer_cannot_get_extension_provenance() {
     let recorded = observer.recorded();
     let (result, _physical) = run_inverted_parallel_batch_with_assembly(
         extension_lifecycle("impostor.extension", observer),
-        // A different extension is certified, so the registry is non-empty and
-        // the rejection is about identity, not about having no extensions.
         assembly_certifying("known.extension", Some("package-1")),
         CancellationReason::UserRequested,
         None,
@@ -3253,9 +3045,6 @@ async fn an_unregistered_extension_observer_cannot_get_extension_provenance() {
     assert_single_terminal(&result.event_history);
 }
 
-/// A **post-tool-only** certified extension — one with no request-time
-/// proposals at all — still produces deferred context through its
-/// authoritative registration. Certification is what makes it an extension.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_post_tool_only_certified_extension_produces_deferred_context() {
     let observer = Arc::new(RecordingObserver::new(vec![(
@@ -3264,7 +3053,6 @@ async fn a_post_tool_only_certified_extension_produces_deferred_context() {
     )]));
     let (result, _physical) = run_inverted_parallel_batch_with_assembly(
         extension_lifecycle("observer.only", observer),
-        // The registered contributor returns nothing at request time.
         assembly_certifying("observer.only", Some("package-3")),
         CancellationReason::UserRequested,
         None,
@@ -3292,10 +3080,6 @@ async fn a_post_tool_only_certified_extension_produces_deferred_context() {
     assert_single_terminal(&result.event_history);
 }
 
-/// The same certified extension produces the same semantic fact whether it
-/// contributes at request time or defers after a tool batch: identical
-/// provenance, identical family, identical contributor identity. Only the
-/// order inside the owner's lane records which describes the preceding batch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn timing_does_not_change_an_owner_semantics() {
     let observer = Arc::new(RecordingObserver::new(vec![("call-a", vec!["deferred"])]));
@@ -3357,9 +3141,6 @@ async fn timing_does_not_change_an_owner_semantics() {
     assert_single_terminal(&result.event_history);
 }
 
-/// Two deferred-context producers with different identities are ordered by
-/// their semantic lane and then by logical identity, and the result does not
-/// depend on the order in which they were registered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_producers_keep_deterministic_identity_order() {
     async fn run_with(native_first: bool) -> Vec<(UserSource, ContextKind, String)> {
@@ -3418,9 +3199,6 @@ async fn two_producers_keep_deterministic_identity_order() {
     );
 }
 
-/// One semantic owner has one deferred-context producer: a second
-/// registration of the same identity is rejected, so no identity can be
-/// claimed twice and no ordering ambiguity exists.
 #[test]
 fn a_semantic_owner_has_at_most_one_observer() {
     let error = AttemptLifecycle::inert()
@@ -3442,15 +3220,6 @@ fn a_semantic_owner_has_at_most_one_observer() {
     assert!(error.message.contains("already has a tool-result observer"));
 }
 
-// ---------------------------------------------------------------------------
-// Immutable invocation facts
-// ---------------------------------------------------------------------------
-
-/// A consumer identifies *which file* the native Read capability touched from
-/// the validated invocation arguments alone — without re-reading canonical
-/// history, parsing Assistant messages, or keeping a duplicate invocation
-/// index. Capability recognition still uses only the typed identity: the
-/// model-facing name is not part of the observation at all.
 #[tokio::test]
 async fn observer_reads_the_native_read_target_from_validated_arguments() {
     let fixture = common::native_fixture_with_execution(Vec::new());
@@ -3498,12 +3267,9 @@ async fn observer_reads_the_native_read_target_from_validated_arguments() {
         .invocation
         .as_ref()
         .expect("a preflighted call exposes its validated invocation");
-    // Capability recognition: typed identity only.
     assert_eq!(invocation.tool_id, ToolId::new("tool-read"));
     assert_eq!(invocation.origin, ToolOrigin::Builtin);
     assert_eq!(invocation.mode, ToolInvocationMode::Foreground);
-    // The fact the result alone under-determines: which file was touched.
-    // The validated argument preserves the path spelling the model supplied.
     let expected = fixture
         .runtime
         .workspace()
@@ -3519,8 +3285,6 @@ async fn observer_reads_the_native_read_target_from_validated_arguments() {
             .and_then(|path| path.as_str()),
         Some(expected.as_str()),
     );
-    // The observation carries no model-facing name to compare against, and the
-    // arguments carry no reserved invocation metadata.
     assert!(
         invocation
             .arguments
@@ -3534,9 +3298,6 @@ async fn observer_reads_the_native_read_target_from_validated_arguments() {
     assert_eq!(&observations[0].origin, &invocation.origin);
 }
 
-/// A call rejected by preflight never resolved an invocation, so it exposes no
-/// invocation arguments at all. Its canonical identity is still the registry's
-/// resolution, so a consumer can still say *which capability* was refused.
 #[tokio::test]
 async fn a_preflight_rejected_call_exposes_no_invocation_arguments() {
     let fixture = common::native_fixture();
@@ -3584,10 +3345,6 @@ async fn a_preflight_rejected_call_exposes_no_invocation_arguments() {
     assert_eq!(tool_messages(&result).len(), 1);
 }
 
-// ---------------------------------------------------------------------------
-// Cancellation precedence across observers
-// ---------------------------------------------------------------------------
-
 /// The linearization this section pins down, with two bound producers over one
 /// settled batch:
 ///
@@ -3605,8 +3362,6 @@ async fn a_preflight_rejected_call_exposes_no_invocation_arguments() {
 async fn cancellation_prevents_a_later_observer_from_starting() {
     let (entered, entered_rx) = watch::channel(false);
     let (release, release_rx) = watch::channel(false);
-    // The native producer sorts first, so it observes `call-a` before the
-    // extension producer gets its turn.
     let native = Arc::new(RecordingObserver::gated(
         vec![("call-a", vec!["staged before cancellation"])],
         entered,
@@ -3663,10 +3418,6 @@ async fn cancellation_prevents_a_later_observer_from_starting() {
     assert_single_terminal(&result.event_history);
 }
 
-/// Already-observable cancellation outranks an observer **failure**. An
-/// observer that errors while the attempt is already cancelled cannot convert
-/// cancellation into `ToolResultObservationFailed`, and the next producer
-/// still never starts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_outranks_an_observer_error() {
     let (entered, entered_rx) = watch::channel(false);
@@ -3722,15 +3473,10 @@ async fn cancellation_outranks_an_observer_error() {
     assert_single_terminal(&result.event_history);
 }
 
-/// Cancellation observed while a *later* producer is pending discards what the
-/// *earlier* producer already proposed. Pass-local proposals are never visible
-/// to the attempt, so a cancelled pass leaves no deferred state at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_discards_the_earlier_observers_proposals() {
     let (entered, entered_rx) = watch::channel(false);
     let (release, release_rx) = watch::channel(false);
-    // The native producer completes normally and proposes; the extension
-    // producer then parks, and cancellation happens while it is pending.
     let native = Arc::new(RecordingObserver::new(vec![(
         "call-a",
         vec!["proposed before the cancellation"],
@@ -3782,11 +3528,6 @@ async fn cancellation_discards_the_earlier_observers_proposals() {
     assert_single_terminal(&result.event_history);
 }
 
-/// The deferred seam carries User context only, so an admitted deferred batch
-/// can never change the Effective System Prompt of the following request. The
-/// restriction is a type — `ToolResultObserver` returns `UserMessageProposal`,
-/// so a deferred system section is unrepresentable — and this regression pins
-/// the observable consequence end to end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deferred_context_never_changes_the_effective_system_prompt() {
     let observer = Arc::new(RecordingObserver::new(vec![(
@@ -3825,13 +3566,7 @@ async fn deferred_context_never_changes_the_effective_system_prompt() {
     );
     assert_single_terminal(&result.event_history);
 }
-// ---------------------------------------------------------------------------
-// The bounded observer transaction boundary
-// ---------------------------------------------------------------------------
 
-/// One observation above the per-observation bound is rejected at the
-/// transaction boundary. Nothing of the pass is staged, the complete canonical
-/// result batch survives, and the attempt settles once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_single_observation_above_the_bound_stages_nothing() {
     let observer = Arc::new(BulkObserver::new(MAX_PROPOSALS_PER_CONTRIBUTOR + 1));
@@ -3878,13 +3613,9 @@ async fn a_single_observation_above_the_bound_stages_nothing() {
     assert_single_terminal(&result.event_history);
 }
 
-/// Individually bounded observations that together exceed the aggregate
-/// deferred-context bound are rejected at the transaction boundary of the
-/// observation that would cross it, before the attempt buffer is touched.
 #[tokio::test]
 async fn observations_that_together_exceed_the_aggregate_bound_stage_nothing() {
     let per_call = MAX_PROPOSALS_PER_CONTRIBUTOR;
-    // The first call whose staging would cross the aggregate bound.
     let crossing_call = MAX_DEFERRED_CONTEXT_PROPOSALS / per_call;
     let calls = crossing_call + 1;
     let mut tools = ToolRegistry::new();
@@ -3939,12 +3670,8 @@ async fn observations_that_together_exceed_the_aggregate_bound_stage_nothing() {
     assert_single_terminal(&result.event_history);
 }
 
-/// A failing observation discards the proposals the *earlier* observations of
-/// the same pass already produced: the pass is one transaction, so it leaves
-/// no partial deferred state behind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_observation_leaves_no_deferred_context() {
-    // `call-a` succeeds and proposes; `call-b` then fails.
     let mut observer = RecordingObserver::new(vec![("call-a", vec!["staged before the failure"])]);
     observer.fail_on = Some("call-b");
     let observer = Arc::new(observer);
@@ -3986,26 +3713,11 @@ async fn a_failed_observation_leaves_no_deferred_context() {
     assert_single_terminal(&result.event_history);
 }
 
-// ---------------------------------------------------------------------------
-// The shared inverted-completion batch driver
-// ---------------------------------------------------------------------------
-
-/// The gate a caller uses to make cancellation observable exactly while the
-/// tool-result observation is parked.
 struct ObservationGate {
     entered: watch::Receiver<bool>,
     release: watch::Sender<bool>,
 }
 
-/// Runs one attempt whose Assistant message carries two parallel-capable
-/// calls, `call-a` (alpha) and `call-b` (beta), and forces `beta` to
-/// physically complete before `alpha`.
-///
-/// The inversion is exact rather than probabilistic: the controller waits
-/// until both executions started, releases only `beta`, awaits `beta`'s
-/// recorded completion while `alpha` is still parked on its own gate, and
-/// only then releases `alpha`. The returned physical order is therefore
-/// always `[beta, alpha]`.
 async fn run_inverted_parallel_batch(
     lifecycle: AttemptLifecycle,
     reason: CancellationReason,
@@ -4020,8 +3732,6 @@ async fn run_inverted_parallel_batch(
     .await
 }
 
-/// [`run_inverted_parallel_batch`] over an explicit Context Assembly, so a test
-/// can control which extensions are certified for the attempt.
 async fn run_inverted_parallel_batch_with_assembly(
     lifecycle: AttemptLifecycle,
     assembly: ContextAssembly,

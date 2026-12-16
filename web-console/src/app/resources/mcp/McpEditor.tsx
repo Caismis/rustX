@@ -77,8 +77,6 @@ function Editor({ scope, focus, scopeControl, close, document }: EditorProps & {
     if (next === mode) return;
     if (next === 'form') {
       if (jsonEdit && reviewNeeded) return;
-      // An unchanged JSON view may represent an unfinished form. Switching
-      // views must not force that draft through completed-import validation.
       if (json === formatted) {
         if (jsonEdit?.startedClean) unit.discard();
         setJsonEdit(undefined); setMode('form'); setError('');
@@ -90,22 +88,16 @@ function Editor({ scope, focus, scopeControl, close, document }: EditorProps & {
   };
   const updateJson = (text: string) => {
     if (!unit.writable || duplicate) return;
-    // Pin the revision at the first raw edit. The buffer stays page-local
-    // until Save or Form imports it into the unit transaction.
     setJsonEdit(current => current ? { ...current, text }
       : { text, revision: document.revision, startedClean: !unit.draft });
     setImports({}); setError('');
   };
   const changeName = (next: string) => {
     if (next === name) return;
-    // Move only this unsaved creation draft. Its transaction is separate
-    // from an existing server's editor even if the names overlap.
     if (unit.draft) { setPendingImport({ value: unit.displayed, revision: document.revision }); unit.discard(); }
     setName(next);
   };
   const importValue = (id: string, next: McpWrite) => {
-    // Name selection happens before editing so the actor always owns the
-    // resulting draft under its final identity.
     if (reviewNeeded) return;
     if (focus.name && id && id !== focus.name) {setError(tx('settings:mcp.name-mismatch'));return;}
     const nextName = focus.name ?? (id || name);
@@ -129,8 +121,6 @@ function Editor({ scope, focus, scopeControl, close, document }: EditorProps & {
       else { setImports(parsed); setError(''); }
     } catch (cause) { setError(String(cause)); }
   };
-  // A layout effect so a synchronous page Save (flushSync through commitJson)
-  // sees the seeded draft under the renamed identity in the same commit.
   useLayoutEffect(() => {
     if (pendingImport && !duplicate && unit.writable && !reviewNeeded) {
       unit.edit(pendingImport.value); setPendingImport(undefined);
@@ -146,13 +136,10 @@ function Editor({ scope, focus, scopeControl, close, document }: EditorProps & {
         const id = entries[0][0] || name;
         jsonReady = !!id && (focus.name ? id === focus.name : !Object.hasOwn(document.document, id));
       }
-    } catch { /* Invalid text remains editable; never submit a prior value. */ }
+    } catch {  }
   }
   const blocked = unit.busy || unit.awaitingObservation;
   const canWrite = !blocked && unit.admitted && !reviewNeeded;
-  // The delete affordance belongs to the page footer's left slot, which
-  // whoever mounts the footer renders — the editor only publishes it. Confirming
-  // the modal submits the removal directly.
   const submitRemovalRef = useRef<(() => void) | undefined>(undefined);
   submitRemovalRef.current = canWrite ? () => unit.submit(true) : undefined;
   const footerLeading = useMemo(() => focus.name && unit.authoredPresent
@@ -192,31 +179,20 @@ function Editor({ scope, focus, scopeControl, close, document }: EditorProps & {
       });
     }
   };
-  // The page transaction's Save runs this first: `false` vetoes while the
-  // buffers aren't saveable; a complete JSON buffer becomes the unit draft
-  // synchronously before the page walks registered units.
   const commitJson = () => {
     if (reviewNeeded && (jsonEdit || pendingImport)) return false;
     if (mode !== 'json') return complete && validFields;
     if (json === formatted) return undefined;
-    // Synchronous so the import's rename + draft land before the page walks
-    // its registered units — a rejected JSON never reaches this line.
     flushSync(() => applyJson());
     return jsonReady;
   };
   const localDirty = !!jsonEdit || !!pendingImport || Object.keys(invalidFields).length > 0
     || (!focus.name && (!!name || !!unit.intent));
-  // setLocal's deps can't cover every value the veto reads, so it is invoked
-  // through a ref: the page's Save always judges the latest buffers.
   const commitJsonRef = useRef(commitJson);
   commitJsonRef.current = commitJson;
   const discardRef = useRef(discard);
   discardRef.current = discard;
   useEffect(() => {
-    // Canceling a creation also leaves the detail: there is nothing left to
-    // discard to, and the list is where an aborted creation returns. The
-    // returned unregistration releases this editor's slot on unmount so a
-    // dead buffer cannot keep vetoing the page's Save.
     return setLocal?.(localDirty, undefined,
       () => { discardRef.current(); if (!focus.name) close(); },
       () => commitJsonRef.current());

@@ -11,7 +11,6 @@ export function useAttachmentIntake(owners: AttachmentIntakes, key: string, bind
     // publication. It must not retire the previous route's admitted work.
     if (!committed) { intake.bind(binding, receiptScope); return; }
     const active = owners.activate(key, binding, intake, receiptScope);
-    // A different commit may have selected this key since our render.
     if (active !== intake) refresh(value => value + 1);
   }, [owners, key, binding, intake, receiptScope, committed]);
   return intake;

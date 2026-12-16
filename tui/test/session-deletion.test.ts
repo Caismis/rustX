@@ -26,9 +26,6 @@ for (const result of Object.values(variants)) test(`deletion ${result.status} is
   assert.equal(typeof classify(result), "string");
 });
 test("deletion requests carry native identity and revision only", () => {
-  // No client-supplied cleanup workset and no filesystem path: the three
-  // deletion methods address a Session by identity, and `session/delete` adds
-  // exactly the revision it is confirming.
   const preview: MethodParams<"session/deletePreview"> = {
     session_id: target.session_id,
   };
@@ -63,7 +60,6 @@ test("all blocker reasons and finalization uncertainty remain discriminated", ()
   assert.equal(final.status, "committed_durability_uncertain");
 });
 
-// Compile-time guard against leaking native recovery authority into the wire.
 function externalOnly(result: SessionDeleteResult): void {
   if (result.status === "stale") {
     // @ts-expect-error Stale must not supply a replacement confirmation token.

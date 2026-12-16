@@ -29,8 +29,6 @@ use crate::runtime::local_storage::ProductRoot;
 const LEASE: &str = "physical-owner";
 const RECEIPT: &str = "physical-settlement.json";
 const EVIDENCE: &str = "physical-settlement";
-/// A retired parent-command continuation namespace. It is never produced;
-/// an allocation that still carries one is refused rather than proven.
 const RETIRED_CONTINUATIONS: &str = "continuations";
 const ALLOCATION_OWNER: &str = ".allocation-owner";
 const PRIVATE: &str = ".pending-";
@@ -57,9 +55,6 @@ fn allocation_lock(directory: &Path) -> std::io::Result<File> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Phase {
-    /// No child has acquired executable resource authority. A free inherited
-    /// lease proves that neither the reserving parent nor any spawned prelude
-    /// remains capable of crossing this boundary.
     Unstarted,
     Running,
     Quiescent,
@@ -97,8 +92,6 @@ impl PhysicalLease {
     }
 }
 
-/// The pre-admission owner remains alive through spawn, rollback, or the
-/// committed driver. Even a child that has not read Hello inherits its lock.
 #[derive(Debug)]
 pub(crate) struct ParentPhysicalLease(PhysicalLease);
 
@@ -106,8 +99,6 @@ pub(crate) struct ParentPhysicalLease(PhysicalLease);
 #[error("{source}")]
 pub(crate) struct AllocationError {
     source: std::io::Error,
-    /// A positive namespace allocation exists and must enter settlement even
-    /// when initialization could not return an executable authority handle.
     pub(crate) consumed: bool,
 }
 
@@ -128,8 +119,6 @@ impl ParentPhysicalLease {
         )
     }
 
-    /// The namespace lock covers identity consumption through publication. No
-    /// authority descriptor escapes this scope before the final directory barrier.
     fn reserve_inner(
         product: &ProductRoot,
         session: &SessionId,
@@ -174,8 +163,6 @@ impl ParentPhysicalLease {
         }
         std::fs::create_dir(&pending)?;
         *consumed = true;
-        // This barrier durably consumes the ordinal, independently of whether
-        // authority initialization ever finishes. Persist all new ancestors.
         File::open(&pending)?.sync_all()?;
         for directory in parent.ancestors() {
             File::open(directory)?.sync_all()?;
@@ -206,8 +193,6 @@ impl ParentPhysicalLease {
         std::fs::rename(&pending, &path)?;
         owner.0.path.clone_from(&path);
         File::open(parent)?.sync_all()?;
-        // Errors here leave published authority, which recovery must validate
-        // exactly like any other published allocation. Err never means harmless.
         #[cfg(test)]
         boundary(AllocationBoundary::Published)?;
         Ok(owner)
@@ -233,14 +218,11 @@ impl ParentPhysicalLease {
         self.0.lock.try_clone()
     }
 
-    /// Only the staging/driver owner after its explicit full resource drain
-    /// may assert this. An error or absent child alone never calls it.
     pub(crate) fn publish_quiescent(&self) -> std::io::Result<()> {
         self.0.publish(Phase::Quiescent)
     }
 }
 
-/// Acquired before composition and retained through dispatcher/native drain.
 pub(crate) struct ChildPhysicalLease(PhysicalLease);
 
 impl ChildPhysicalLease {
@@ -260,8 +242,6 @@ impl ChildPhysicalLease {
                 "child physical authority descriptor mismatch",
             ));
         }
-        // stderr is no longer the private lease after this point; the sole
-        // retained child copy is CLOEXEC and cannot leak into native tools.
         let diagnostics = OpenOptions::new()
             .create(true)
             .append(true)
@@ -335,7 +315,6 @@ impl ChildPhysicalLease {
         Ok(owner)
     }
 
-    /// Call only after the explicit native physical lifetime epilogue drained.
     pub(crate) fn publish_quiescent(&self) -> std::io::Result<()> {
         self.0.publish(Phase::Quiescent)
     }
@@ -344,7 +323,6 @@ impl ChildPhysicalLease {
 /// Retains the exclusive inode until the durable fact consumes the proof.
 #[derive(Debug)]
 pub(crate) struct RecoveredPhysicalProof {
-    /// Retained exclusively for its kernel lock lifetime.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "held only for its kernel lock lifetime")
@@ -354,7 +332,6 @@ pub(crate) struct RecoveredPhysicalProof {
 
 #[cfg(test)]
 impl RecoveredPhysicalProof {
-    /// Retain only this proof's open-file descriptions after its original owner drops.
     pub(crate) fn duplicate_for_test(&self) -> std::io::Result<Self> {
         Ok(Self {
             lock: self.lock.try_clone()?,
@@ -378,13 +355,6 @@ enum ProofLock {
     AwaitRelease,
 }
 
-/// Positive-proof assertions synchronize on the kernel ownership boundary.
-/// Concurrent fork/exec in the test harness can temporarily inherit even a
-/// CLOEXEC proof descriptor. Dropping this thread's copy need not make a
-/// nonblocking reacquisition succeed immediately. Waiting changes only lock
-/// acquisition (including the allocation namespace): exact identity, receipt
-/// phase, and every continuation still
-/// pass through the production validator, with all proof locks retained.
 #[cfg(test)]
 pub(crate) fn prove_after_release(
     product: &ProductRoot,
@@ -427,18 +397,13 @@ fn prove_with_lock(
         let pending = parent.join(format!("{PRIVATE}{}", activation.as_str()));
         let abandoned = parent.join(format!("{ABANDONED}{}", activation.as_str()));
         if pending.try_exists()? {
-            // Acquiring the initializer's lock excludes a surviving publisher.
-            // Seal its consumed identity without manufacturing physical receipts.
             std::fs::rename(pending, &abandoned)?;
         } else if !abandoned.try_exists()? {
             return Ok(None);
         }
-        // Repeat the barrier after uncertain acknowledgement of an earlier seal.
         File::open(parent)?.sync_all()?;
         return Ok(Some(RecoveredPhysicalProof { lock: allocation }));
     }
-    // Published names always require the exact lease and receipt. Private
-    // evidence cannot excuse missing/corrupt evidence in this namespace.
     if path.join(RETIRED_CONTINUATIONS).try_exists()? {
         // Parent-owned helper lifetimes belonged to the retired Git workspace
         // manager. Their absence of a current owner is never proof.
@@ -489,8 +454,6 @@ fn prove_at(
     match receipt.phase {
         Phase::Running => return Ok(None),
         Phase::Unstarted => {
-            // The inherited lease excludes *all* potential writers. Seal this
-            // exact activation before publishing the no-work proof.
             receipt.phase = Phase::Quiescent;
             write_receipt(path, &receipt)?;
         }
@@ -512,9 +475,6 @@ fn evidence_path(
     )
 }
 
-/// All positive activation allocations in the owning Session participate in
-/// identity consumption, including a fresh child Conversation whose parent died
-/// before ownership was committed. No missing receipt implies settlement.
 pub(crate) fn consumed_session_allocations(
     product: &ProductRoot,
     session: &SessionId,
@@ -639,8 +599,6 @@ mod inheritance_tests {
                 &activation,
                 |at| {
                     if at == boundary {
-                        // Synchronous injection runs while the actual initializer
-                        // retains its lock, before it may return any spawn handle.
                         assert!(prove(&product, &session, &conversation, &activation)?.is_none());
                         assert_eq!(
                             consumed_activation_ids(&product, &session, &conversation)?,
@@ -730,9 +688,6 @@ mod inheritance_tests {
             lines.next_line().await.unwrap().as_deref(),
             Some("inherited")
         );
-        // The real child has exec'd and is parked reading its stdin. The
-        // parent's final descriptor can close, but the inherited description
-        // still excludes recovery even before the child enters Running.
         drop(parent);
         assert!(
             prove(&product, &session, &conversation, &activation)
@@ -756,8 +711,6 @@ mod inheritance_tests {
             Phase::Quiescent
         );
         drop(proof);
-        // Cleanup acts only on the mutable incarnation; the explicit sealed
-        // evidence and consumed activation identity remain durable authority.
         let conversation_root = path.parent().unwrap().parent().unwrap();
         let incarnation = conversation_root.join("incarnation-disposable");
         std::fs::create_dir(&incarnation).unwrap();
@@ -797,7 +750,7 @@ mod inheritance_tests {
         )
         .unwrap();
         drop(parent);
-        drop(child); // abrupt owner loss; deliberately no native settlement
+        drop(child);
         assert!(
             prove(&product, &session, &conversation, &activation)
                 .unwrap()

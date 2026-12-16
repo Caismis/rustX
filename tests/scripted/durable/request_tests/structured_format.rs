@@ -1,5 +1,3 @@
-//! Frozen request format boundaries across real file-backed Store opens.
-
 use super::*;
 use crate::runtime::auxiliary::output::AuxiliaryOutputFormat;
 use rustx_types::model::structured::{ResponseSchema, StructuredOutputStrategy};

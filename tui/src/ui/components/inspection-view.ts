@@ -1,11 +1,3 @@
-/**
- * A focused, bounded view for substantial read-only client information.
- *
- * The dispatcher supplies the intent and the Markdown body. This component
- * owns only Pi rendering mechanics and a local viewport cursor; it never
- * writes to the runtime projection or canonical conversation history.
- */
-
 import {
   Key,
   Markdown, Text,

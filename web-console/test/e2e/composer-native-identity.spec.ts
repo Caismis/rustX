@@ -24,8 +24,6 @@ for (const replacement of ['reattach', 'switch'] as const) test(`real native ${r
     socket.send = data => { const request = JSON.parse(String(data)) as Request; requests.push(request); methods.set(String(request.id), request.method); send(data); };
     return socket;
   });
-  // This authenticated test peer created the Session in its own fixture root.
-  // Its lifecycle admission is restricted to that exact native Session.
   client.setSessionAdmission(async (id, current) => id === sessionId ? { current, validate: async () => current() } : false);
   const terminal = (previous?: string) => {
     const done = barrier<void>();
@@ -51,7 +49,6 @@ for (const replacement of ['reattach', 'switch'] as const) test(`real native ${r
     const editor = owner.activate('same-editor', [], 'old-proof', target);
     owner.edit(editor.incarnation, 'Composer identity 1'); const ticket = owner.submit(editor.incarnation, intake, 'send', target)!;
     hold = true;
-    // Avoid observing the previous settled Attempt as the new terminal barrier.
     const previousAttempt = client.getSnapshot().views[sessionId].snapshot?.attempt?.attempt_id;
     expect(typeof previousAttempt).toBe('string');
     if (typeof previousAttempt !== 'string') throw new Error('Settled Composer fixture lacks its native Attempt identity.');
@@ -63,8 +60,6 @@ for (const replacement of ['reattach', 'switch'] as const) test(`real native ${r
     if (replacement === 'switch') {
       await expect(new CommandSession(client, sessionId, () => true).openNode(branch!.session.active_node, branch!.session.active_conversation_id)).rejects.toThrow('accepted inbound');
       expect(requests.filter(request => request.method === 'session/switchNode')).toHaveLength(0);
-      // The lower lifecycle API retains explicit native Switch ownership; the
-      // normal Web command above excludes this unresolved-inbound interleaving.
       await client.switchNode(sessionId, branch!.session.active_node); await client.attach(sessionId, branch!.session.active_node);
     } else { await client.release(sessionId); await client.attach(sessionId, created.session.active_node); }
     const next = client.target(sessionId), revision = owner.snapshot()!.revision;
@@ -75,15 +70,6 @@ for (const replacement of ['reattach', 'switch'] as const) test(`real native ${r
     expect(owner.snapshot()?.text).toBe(replacement === 'switch' ? 'Composer identity 1' : '');
     expect(owner.snapshot()?.incarnation).toBe(editor.incarnation);
     if (replacement === 'switch') expect(owner.snapshot()?.revision).toBe(revision);
-    // Native summary invalidation can race the held acknowledgement. Trace
-    // invalidation is asynchronous too: the Journal publishes `trace_changed`
-    // independently of the attempt-settled checkpoint, so the detach window or
-    // its post-reattach replay can legitimately start one asynchronous head
-    // repair (`before: null`, targeted at this Session's exact attachment).
-    // Neither invalidation is caused by delivering the held inbound
-    // acknowledgement — the server committed that input before the reply was
-    // held — so only these two exact repairs for this Session may appear in
-    // the same interval; no protocol wait could rule their timing out.
     expect(requests.slice(before).filter(request =>
       (request.method !== 'session/summary' || request.params.session_id !== sessionId)
       && (request.method !== 'session/trace' || request.params.target.session_id !== sessionId || request.params.before !== null))).toEqual([]);

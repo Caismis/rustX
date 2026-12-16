@@ -3,12 +3,6 @@ import { checkpointSnapshot, foldRuntimeEvent } from '../../protocol/app-server/
 import { checkpoint } from './support/fixtures.ts';
 import { nativeInteraction } from './support/fixtures.ts';
 import { contentAdvance, utf8Length } from './support/fixtures.ts';
-/**
- * The presentation reducer over scripted runtime facts.
- *
- * Every case drives exact protocol events. The reducer is pure, so each
- * assertion is about a value, never about timing.
- */
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -48,7 +42,6 @@ import {
   nextCursor,
 } from "./support/fixtures.ts";
 
-/** Folds a scripted event sequence, allocating cursors in order. */
 function fold(
   state: PresentationState,
   events: RuntimeClientEvent[],
@@ -335,8 +328,6 @@ describe("presentation projection", () => {
       ],
     };
     const next = reduce(state, { cursor: runtimeCursor(1), event: transition });
-    // The authoritative repair from the same native fold agrees on every
-    // native-owned fact; only the terminal transcript adaptation differs.
     const repaired = replaceFromSnapshot(foldRuntimeEvent(checkpointSnapshot(checkpoint(seed)), transition), runtimeCursor(1));
     const { transcript: _t, transcriptNextCursor: _n, statistics: _s, deferredTranscriptEntries: _d, ...owned } = next;
     const { transcript: _rt, transcriptNextCursor: _rn, statistics: _rs, deferredTranscriptEntries: _rd, ...repairedOwned } = repaired;
@@ -608,7 +599,6 @@ describe("presentation projection", () => {
       { kind: "text", blockIndex: 1, text: "Hello world" },
       { kind: "refusal", blockIndex: 2, text: "I cannot" },
     ]);
-    // Reasoning and refusal are never flattened into assistant text.
     assert.equal(
       streaming.blocks.filter((block) => block.kind === "text").length,
       1,
@@ -619,7 +609,6 @@ describe("presentation projection", () => {
     const state = fold(initial(), [
       { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
       { type: "assistant_message_started", attempt_id: "a1", message_id: "m1", request_id: "r1" },
-      // Interleaved blocks: index 1 opens before index 0 finishes.
       contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'text',delta:"A"}, 0, 1),
       contentAdvance({attempt_id:"a1",message_id:"m1",block_index:1,kind:'text',delta:"B"}, 0, 1),
       contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'text',delta:"A2"}, utf8Length(["A"].join('')), 2),
@@ -726,7 +715,6 @@ describe("presentation projection", () => {
       { type: "tool_call_started", position: 1, foreground_position: 1, attempt_id: "a1", message_id: "m1", block_index: 1, call: { id: "c2", tool_id: "t2", name: "two" } },
       { type: "tool_execution_started", attempt_id: "a1", tool_call_id: "c1", occurrence:{locator:{type:"by_message_id" as const,message_id:"m1"},block_index:0}, tool_id: "t1" },
       { type: "tool_execution_started", attempt_id: "a1", tool_call_id: "c2", occurrence:{locator:{type:"by_message_id" as const,message_id:"m1"},block_index:1}, tool_id: "t2" },
-      // The second call settles first; the first must not be corrupted.
       {
         type: "tool_execution_settled",
         attempt_id: "a1",
@@ -775,7 +763,6 @@ describe("presentation projection", () => {
       },
     ]);
 
-    // The attempt settled; the conversation-owned execution did not.
     assert.equal(state.jobs.length, 1);
     assert.equal(state.jobs[0]?.state, "running");
 
@@ -854,9 +841,6 @@ describe("presentation projection", () => {
       incremental.cursor,
     );
 
-    // A live commit carries its committing attempt for streaming cleanup;
-    // the durable transcript page intentionally does not. Compare the
-    // canonical transcript facts that both views expose.
     const canonicalTranscript = (state: PresentationState) =>
       state.transcript.map((entry) => {
         if (entry.kind !== "committed") {
@@ -866,8 +850,6 @@ describe("presentation projection", () => {
         return canonical;
       });
     assert.deepEqual(canonicalTranscript(incremental), canonicalTranscript(fresh));
-    // Optional wire fields may be absent in a live fold but materialize as
-    // `undefined` while rebuilding the same view from a snapshot.
     const comparableAttempt = (state: PresentationState) => {
       const attempt = state.attempt;
       if (attempt === undefined) {
@@ -892,9 +874,6 @@ describe("presentation projection", () => {
       result,
     });
 
-    // A late live lifecycle settlement cannot replace the canonical result,
-    // so the reducer's at-most-once rule also holds for an out-of-order
-    // stream. The TUI copies the typed phase; it never derives one.
     const afterLateEvent = fold(incremental, [
       {
         type: "tool_execution_settled",
@@ -931,7 +910,6 @@ describe("presentation projection", () => {
       },
     ]);
 
-    // The drain is finite: post-watermark arrivals wait for the next one.
     assert.deepEqual(
       state.inbound.pending?.map((item) => item.sequence),
       ["2"],
@@ -951,8 +929,6 @@ describe("presentation projection", () => {
       { type: "agent_status_composed", attempt_id: "a1", turn: 1, status },
     ]);
 
-    // The rendered form comes from the runtime's own composition and is
-    // carried, never parsed.
     assert.deepEqual(state.statuses, [status]);
     assert.equal(state.statuses[0]?.rendered, status.rendered);
   });
@@ -991,8 +967,6 @@ describe("presentation projection", () => {
 
     assert.deepEqual(state.statuses[0]?.opportunities, status.opportunities);
     assert.equal(state.statuses[0]?.status_message_id, "status-combined");
-    // One composition, one anchor: the explicit message identity wins over
-    // the position, so nothing can draw it twice.
     assert.deepEqual(agentStatusAnchor(status), {
       kind: "inbound_message",
       messageId: "m1",
@@ -1047,8 +1021,6 @@ describe("presentation projection", () => {
       { type: "agent_status_composed", attempt_id: "a2", turn: 1, status: second },
     ]);
 
-    // A composed status is a historical fact of the conversation: a later
-    // attempt neither retracts nor relocates it.
     assert.deepEqual(state.statuses, [first, second]);
     assert.deepEqual(agentStatusAnchor(first), {
       kind: "inbound_message",
@@ -1084,8 +1056,6 @@ describe("presentation projection", () => {
       { type: "agent_status_composed", attempt_id: "a1", turn: 2, status: second },
     ]);
 
-    // A repair derives the window from the snapshot only: the state being
-    // replaced contributes nothing, so a fresh client and a live one agree.
     const repaired = replaceFromSnapshot(
       snapshot({ statuses: [first, second] }),
       runtimeCursor(9),
@@ -1114,8 +1084,6 @@ describe("presentation projection", () => {
     ]);
 
     assert.equal(state.runtimeShutdown, true);
-    // The projection event marks admission closure; the runtime owns the
-    // later cancellation and terminal settlement facts.
     assert.equal(state.attempt?.phase.type, "running");
   });
 
@@ -1164,7 +1132,6 @@ describe("presentation projection", () => {
           cursor: runtimeCursor(42),
           event: { type: "future_variant" } as unknown as RuntimeClientEvent,
         }),
-      // The shared native fold is the first authority to see the variant.
       /Unknown Runtime Client event/,
     );
   });
@@ -1282,8 +1249,6 @@ describe("presentation projection", () => {
   });
 
   it("is reconstructable from a snapshot alone", () => {
-    // Drive a rich incremental sequence, then prove the same authoritative
-    // snapshot yields the same meaningful state without any of that history.
     const streamed = fold(initial(), [
       { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
       { type: "assistant_message_started", attempt_id: "a1", message_id: "m2", request_id: "r1" },

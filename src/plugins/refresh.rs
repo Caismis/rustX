@@ -1,5 +1,3 @@
-//! One mutable head atomically publishes a complete refresh generation. Overflow
-//! pages are immutable and addressed by the digest of their exact bytes.
 use super::index::{PLUGIN_COLLECTION, PLUGIN_REFRESH_STATE, evidence};
 use super::reader::{CollectionAccess, ReadBudget};
 use super::{PluginBindingKey, PluginRef, PluginRelease};

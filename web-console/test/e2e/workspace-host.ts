@@ -46,9 +46,6 @@ export async function drainWorkspaceHostRoutes(page: Page) {
   if (failures.length) throw failures[0];
 }
 
-/** Retire every live proxy before the fixture's Product Host closes, so an
- * in-flight forward finishes against a listening server instead of racing the
- * shutdown with a refused connection. */
 export async function drainAllWorkspaceHostRoutes() {
   const failures: unknown[] = [];
   for (const proxy of liveProxies) {
@@ -62,13 +59,10 @@ export async function drainAllWorkspaceHostRoutes() {
   if (failures.length) throw failures[0];
 }
 
-/** Same-origin deployment proxy to the actual isolated Node Product Host fixture. */
 export async function routeWorkspaceHost(page: Page, fixture: { workspaceHostUrl: string }, writeGate?: { before: () => Promise<void>; observed: () => Promise<void> }, observeResponse?: (request: Request, response: WorkspaceHostResponse) => void | Promise<void>) {
   const proxy = { retiring: false, pending: new Set<Promise<void>>() }; proxies.set(page, proxy); liveProxies.add(proxy);
   const forward = async (route: Route) => {
     if (proxy.retiring) { await route.fulfill({ status: 503, body: 'Fixture proxy retired' }); return; }
-    // Observation is an open NDJSON response. Preserve its streaming transport;
-    // buffering route.fulfill would withhold readiness until the watch closes.
     if (route.request().url().endsWith('/file-observe-events')) {
       await route.continue({ url: `${fixture.workspaceHostUrl}/product-host/file-observe-events` }); return;
     }
@@ -80,12 +74,8 @@ export async function routeWorkspaceHost(page: Page, fixture: { workspaceHostUrl
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: route.request().postData(),
       });
     } catch (error) {
-      // The fixture's in-process server stops listening only when teardown
-      // closes it, so a refused connection is an in-flight request racing
-      // shutdown — not a test failure. Answer the route quietly instead of
-      // letting a stray 'fetch failed' surface as the test error.
       if ((error as { cause?: NodeJS.ErrnoException }).cause?.code === 'ECONNREFUSED') {
-        try { await route.fulfill({ status: 503, body: 'Fixture host closed' }); } catch { /* route already gone */ }
+        try { await route.fulfill({ status: 503, body: 'Fixture host closed' }); } catch {  }
         return;
       }
       throw error;

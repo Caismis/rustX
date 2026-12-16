@@ -28,8 +28,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Always use trusted default-branch code, never the PR head or merge ref.
-      # Do not consume artifacts or caches produced by the triggering workflow.
       - name: Checkout notification code
         uses: actions/checkout@v7
         with:

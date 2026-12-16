@@ -15,10 +15,8 @@ import css from './ExpressCard.module.css';
 
 const inlineTarget = 'chat';
 const openLink = '__rustx_open_https_link';
-/** Components whose standard press opens an `href` before it sends a session event. */
 const linkComponents = new Set(['Button', 'Pressable', 'LinkCard', 'EntityCard', 'CarouselMediaItem']);
 
-/** The URL of an `openUrl` function call, which navigates instead of sending an event. */
 function openUrl(value: unknown): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const call = (value as Record<string, unknown>).functionCall;
@@ -33,10 +31,6 @@ function guard(value: unknown, depth = 0): unknown {
   if (Array.isArray(value)) return value.map(item => guard(item, depth + 1));
   if (value === null || typeof value !== 'object') return value;
   const record = value as Record<string, unknown>;
-  // A direct openUrl action is navigation, not a session event. Give link
-  // components the href their standard press opens, so the link stays
-  // available in read-only transcripts and while the message streams. A copy
-  // or a form submit owns the press first, so those keep their own action.
   if (typeof record.component === 'string' && linkComponents.has(record.component)
     && httpsUrl(record.href) === undefined && record.submit !== true
     && !(typeof record.copy === 'string' && record.copy !== '')) {
@@ -99,8 +93,6 @@ export default function PlaygroundExpress({ source, tree, streaming }: {
     transport: 'tool',
     theme: cossTheme,
     forwardEvent: async ({ name, userMessage, context }) => {
-      // Navigation stays in the browser whatever the session state; only an
-      // event that reaches the agent needs a live, non-streaming message.
       if (activation.current?.isTrusted) {
         if (name === openLink) {
           const url = httpsUrl(context && typeof context === 'object' ? context.url : undefined);

@@ -1,10 +1,8 @@
-/// Real driver frames and native registry transitions fence the numerical Fold;
-/// no lifecycle label or elapsed sleep stands in for execution evidence.
 use super::*;
 use crate::durable::JournalStore;
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // Keep the gated execution and durable settlement sequence together.
+#[allow(clippy::too_many_lines)]
 async fn agent_duration_follows_driver_evidence_through_stopping_and_durable_terminal() {
     use super::super::super::ipc::{read_parent_frame, write_child_frame};
     use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
@@ -86,7 +84,6 @@ async fn agent_duration_follows_driver_evidence_through_stopping_and_durable_ter
                 ParentFrame::Cancel { .. }
             ));
         } else {
-            // Same control stream: SealGranted proves admission has closed.
             write_child_frame(&mut child.peer, &ChildFrame::SealRequested)
                 .await
                 .unwrap();
@@ -140,7 +137,6 @@ async fn agent_duration_follows_driver_evidence_through_stopping_and_durable_ter
             },
         };
         append(7, terminal);
-        // Durable attempt settlement wins even while the process still exists.
         assert!(
             plane
                 .registry
@@ -240,7 +236,7 @@ async fn agent_duration_freezes_at_durable_evidence_after_control_loss() {
             .unwrap()
             .running
     );
-    child.peer.shutdown().await.unwrap(); // EOF is unknown execution, never a semantic terminal.
+    child.peer.shutdown().await.unwrap();
     assert!(read_parent_frame(&mut child.peer).await.unwrap().is_none());
     let frozen = fold
         .read(&store, cut, || {

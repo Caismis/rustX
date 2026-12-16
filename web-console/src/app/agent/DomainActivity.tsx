@@ -32,8 +32,6 @@ export function DomainActivity({ tool, inspect }: { tool: CardTool; inspect?: ()
   const jobId = parseModelToolCall(tool.state.arguments)?.arguments.job_id;
   const target = typeof jobId === 'string' ? jobId : undefined;
   if (domain.domain === 'agent' && view.state === 'success' && body?.status.type === 'success') {
-    // Human titles and outcomes come only from this receipt. The current roster
-    // supplies navigation authority, never replacement historical state/text.
     if (result.items.length || result.count === 0) details = {
       items: result.items.map(item => ({ title: item.name ?? item.agentId ?? item.text ?? '',
         agentId: item.agentId && scope?.agents.some(agent => agent.agent_id === item.agentId) ? item.agentId : undefined,

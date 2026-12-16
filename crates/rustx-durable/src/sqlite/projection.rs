@@ -31,8 +31,6 @@ fn digest(bytes: &str) -> String {
     format!("{:x}", Sha256::digest(bytes.as_bytes()))
 }
 
-// One seek per closed lifecycle kind, including the no-match case. A backwards
-// Journal scan is unbounded after a long non-lifecycle tail (or an empty owner).
 pub const OWNER_KIND_SQL: &str = concat!(
     "SELECT wire_sequence FROM entries INDEXED BY entries_journal_kind_idx WHERE conversation_id=rustx_conversation_row() AND ",
     "event_kind_key",
@@ -64,7 +62,6 @@ pub fn owner(
     let (transition_sequence, active) = match last {
         None => (0, None),
         Some(sequence) => {
-            // Read only the winner's body; old terminal diagnostics may be large.
             let json: String = connection
                 .query_row_cached(
                     "SELECT event_json FROM conversation_entries WHERE wire_sequence=?1",
@@ -381,8 +378,6 @@ fn completion_at(
     .transpose()
 }
 
-/// The Journal and immutable installation count anchor visibility independently
-/// of selector columns. Neither query reads future activation payloads.
 fn journal_frontier(connection: &Connection, through: u64) -> Result<u64, ConversationStoreError> {
     journal_frontier_from_completion(connection, through, completion_at(connection, through)?)
 }
@@ -574,9 +569,6 @@ fn validate_position(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .map_err(|error| sqlite_error(&error, error.to_string()))?;
-    // The resource API still pages by message ordinal in this slice. Message
-    // ordinals preserve entry order, so translating the covered position gives
-    // the same exclusive lower bound without walking intervening Journal facts.
     if cut.ledger > activation.ledger
         || cut.projection_activation >= activation.activation
         || (document == position
@@ -960,8 +952,6 @@ pub fn validate_dependencies(
         &value.read_cut,
         ResourceLimits::default(),
     )?;
-    // Historical authority and current-head CAS are independent checks. The
-    // candidate must name precisely the predecessor observed at its cut.
     let observed = activation_at_journal_cut(connection, value.read_cut.journal.0)?;
     if observed
         .as_ref()
@@ -1074,7 +1064,6 @@ fn validate_summary_metadata(
     Ok(())
 }
 
-/// Read both original publication coordinates inside the commit transaction.
 fn activation_coordinates(
     transaction: &Transaction<'_>,
 ) -> Result<(u64, u64), ConversationStoreError> {
@@ -1095,7 +1084,7 @@ fn activation_coordinates(
     Ok((nonnegative(sequence, "completion sequence")? + 1, ledger))
 }
 
-#[allow(clippy::too_many_lines)] // Validate and commit one atomic projection transaction.
+#[allow(clippy::too_many_lines)]
 pub fn commit(
     guard: &super::event_insert::Guard,
     transaction: &Transaction<'_>,
@@ -1135,8 +1124,6 @@ pub fn commit(
         let cut = super::compaction_resources::cut(transaction, scope)?;
         compile_history(transaction, scope, &cut, Some(existing))?;
     } else {
-        // Reusing a checkpoint ID after reactivation must not admit a stale
-        // build. Future cuts still go through the normal resource validator.
         if actual.as_ref().is_some_and(|p| {
             p.activation.activation > input.candidate.read_cut.projection_activation
         }) {
@@ -1537,14 +1524,13 @@ pub fn history_at(
     compile_history_with_bodies(connection, scope, &read_cut, checkpoint.as_ref(), None)
 }
 
-#[allow(clippy::too_many_lines)] // One bounded checkpoint/Tail compilation under the native read transaction.
+#[allow(clippy::too_many_lines)]
 fn compile_history(
     connection: &Connection,
     scope: &ConversationId,
     read_cut: &rustx_types::context::resources::ResourceReadCut,
     checkpoint: Option<&ProjectionCheckpoint>,
 ) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
-    // Coverage checks can compare a proposed head before its publication.
     let selected = checkpoint
         .map(|p| -> Result<_, ConversationStoreError> {
             validate_current_dependencies(connection, scope, &p.candidate)?;
@@ -1780,7 +1766,6 @@ pub fn install_lineage(
         previous_checkpoint = Some(candidate.checkpoint_id.clone());
         previous_ledger = activation.ledger;
     }
-    // Intentionally no local CompactionCompleted, request, usage or execution fact.
     Ok(())
 }
 
@@ -1978,7 +1963,7 @@ pub fn validate_warm_selection(
 
 /// Validate selection without repeating any dynamic semantic transformation.
 /// The frozen bodies remain Agent-owned; this checks their immutable history origins and order.
-#[allow(clippy::too_many_lines)] // One expected-input reconstruction and its item-by-item comparison.
+#[allow(clippy::too_many_lines)]
 pub fn validate_request_selection(
     connection: &Connection,
     scope: &ConversationId,
@@ -2033,8 +2018,6 @@ pub fn validate_request_selection(
             ),
         );
     }
-    // Runtime feedback is runtime-authored request-only text that names no
-    // history, and it is only ever the last item of a request.
     if let Some(FrozenModelInput::RequestOnly(
         feedback @ rustx_types::model::input::RequestOnlyModelContext::RuntimeFeedback { .. },
     )) = snapshot.input.get(expected.len())

@@ -1,5 +1,3 @@
-//! Authentication of captured Summary coverage and current retained suffix.
-
 #[cfg(test)]
 mod tests;
 
@@ -67,8 +65,6 @@ fn complete_boundary(
     Ok(())
 }
 
-/// Authenticate a proposed coverage coordinate against the old capture, not
-/// the current Head. The bounded selected projection is loaded at that cut.
 fn captured_history(
     connection: &Connection,
     scope: &ConversationId,
@@ -134,8 +130,6 @@ fn captured_history(
     Ok(history)
 }
 
-/// Rebuild the current retained suffix exactly, adjusting only occurrence
-/// coordinates that are local to the newly constructed checkpoint.
 fn validate_current_suffix(
     connection: &Connection,
     scope: &ConversationId,

@@ -133,10 +133,7 @@ use super::streamable_http::{DispatchOwnership, McpHttpRequestOwnership, Outboun
 /// not read this as evidence about the connection generation's health.
 #[derive(Debug)]
 pub(crate) enum McpTransportError<E> {
-    /// The underlying transport's own failure.
     Transport(E),
-    /// The request's tool call was already settled, so the request was never
-    /// handed to the transport and never reached the network.
     LocallyTerminated,
 }
 
@@ -161,7 +158,6 @@ impl<E: std::error::Error + 'static> std::error::Error for McpTransportError<E> 
     }
 }
 
-/// The per-connection-generation state the seam owns on behalf of requests.
 pub(crate) struct McpDispatchSeam {
     progress: Arc<McpProgressRouter>,
     /// Present only for Streamable HTTP: stdio owns no per-request local
@@ -199,13 +195,10 @@ impl McpDispatchSeam {
 struct OwnedRequest {
     id: RequestId,
     token: Option<ProgressToken>,
-    /// Names the request to the deterministic test probes only.
     #[cfg(test)]
     tool: String,
 }
 
-/// Local-only request extension: startup listing has a composition owner,
-/// while first-use listing must participate in invocation settlement.
 #[derive(Clone)]
 pub(super) struct InvocationCatalogRequest;
 
@@ -236,7 +229,6 @@ fn owned_request(message: &ClientJsonRpcMessage) -> Option<OwnedRequest> {
     })
 }
 
-/// The test probes' label: the tool name, or the owned protocol method.
 #[cfg(test)]
 fn probe_label(request: &ClientRequest) -> String {
     match request {
@@ -252,12 +244,10 @@ fn probe_label(request: &ClientRequest) -> String {
     }
 }
 
-/// The SEP-2663 task-control method names.
 pub(crate) const GET_TASK_METHOD: &str = "tasks/get";
 pub(crate) const UPDATE_TASK_METHOD: &str = "tasks/update";
 pub(crate) const CANCEL_TASK_METHOD: &str = "tasks/cancel";
 
-/// The JSON-RPC request id one inbound message answers, when it answers one.
 fn answered_request(message: &ServerJsonRpcMessage) -> Option<&RequestId> {
     match message {
         ServerJsonRpcMessage::Response(response) => Some(&response.id),
@@ -296,36 +286,18 @@ impl McpDispatchSeam {
         )
     }
 
-    /// Declares this generation's outbound seam over, so a request still
-    /// waiting for it can stop waiting.
     fn no_further_dispatch(&self) {
         if let Some(ownership) = &self.ownership {
             ownership.no_further_dispatch();
         }
     }
 
-    /// The inbound terminal-correlation point.
-    ///
-    /// A correlated answer — a `CallToolResult` or a JSON-RPC error for this
-    /// request id — ends the request's **remote** execution. It is
-    /// deliberately not read as evidence about the dispatching call: that
-    /// call may still be between its effect frontier and its subscription,
-    /// and deleting the progress it has not claimed yet would discard
-    /// genuine liveness evidence it is still entitled to. The router forgets
-    /// the request only once the caller has relinquished it too.
     fn observe_inbound(&self, message: &ServerJsonRpcMessage) {
         if let Some(id) = answered_request(message) {
             self.progress.mark_remote_terminal(id);
         }
     }
 
-    /// The outbound terminal-correlation point.
-    ///
-    /// A request rustX refused to dispatch never reaches the network, so no
-    /// correlated response can ever arrive for it. That is the same remote
-    /// terminality an answer carries. The synchronous prologue already
-    /// consumed progress admission, so caller relinquishment forgets the
-    /// request independently of whether this refusal has been observed.
     fn no_dispatch(&self, id: &RequestId) {
         self.progress.mark_remote_terminal(id);
     }
@@ -377,8 +349,6 @@ where
         //
         // The progress-token linearization point the whole module exists for.
         let invocation = self.seam.admit_progress(&item);
-        // The dispatch linearization point. Frozen here rather than in the
-        // returned future, so no interval of this request is unowned.
         let dispatch = invocation
             .as_ref()
             .map(|invocation| self.seam.begin_dispatch(&invocation.id));
@@ -394,22 +364,11 @@ where
         let probe = invocation
             .as_ref()
             .map(|invocation| (invocation.tool.clone(), invocation.id.clone()));
-        // The refusal arms below report this request's remote terminality,
-        // so the seam that admitted its progress token is also the seam that
-        // releases it when the request never reaches the network.
         let invocation_id = invocation.map(|invocation| invocation.id);
         let seam = Arc::clone(&self.seam);
         async move {
             let guard = match dispatch {
-                // Not an invocation-owned request: no settlement can ever
-                // terminate it,
-                // so it owns nothing and passes straight through.
                 None => return deliver(inner).await,
-                // Already terminated when the prologue ran, or a duplicate
-                // send for a live request id. Nothing of this request exists
-                // below rustX, and the refusal was recorded on its lifecycle
-                // entry, which is what releases the settlement waiting for
-                // this participant.
                 Some(OutboundDispatch::Refused) => {
                     if let Some(id) = &invocation_id {
                         seam.no_dispatch(id);
@@ -422,11 +381,6 @@ where
                 }
                 Some(OutboundDispatch::Owned(guard)) => guard,
             };
-            // Test-only: holds one owned request between the
-            // prologue and the first poll of the inner send — the exact
-            // window in which the request has an outbound participant and
-            // has not reached the transport. No production path installs a
-            // pause.
             #[cfg(test)]
             if let Some((tool, id)) = &probe {
                 crate::tools::mcp::test_sync::park_before_outbound_dispatch(
@@ -436,21 +390,11 @@ where
                 )
                 .await;
             }
-            // The last decision before any remote effect. A termination that
-            // landed after the prologue must still refuse: dropping the
-            // inner send future *without polling it* is what keeps the
-            // request off the network entirely.
             if guard.terminated() {
                 drop(inner);
                 if let Some(id) = &invocation_id {
                     seam.no_dispatch(id);
                 }
-                // Recorded *before* the ownership is consumed. Consuming it
-                // publishes this request's release proof, which can settle a
-                // waiting invocation immediately — so a decision recorded
-                // afterwards would be a fact that lags the very settlement
-                // it is evidence for, and a regression waiting on it would
-                // race the runtime rather than order it.
                 #[cfg(test)]
                 if let Some((tool, id)) = &probe {
                     crate::tools::mcp::test_sync::note_outbound_dispatch(tool, id, true);
@@ -462,8 +406,6 @@ where
             if let Some((tool, id)) = &probe {
                 crate::tools::mcp::test_sync::note_outbound_dispatch(tool, id, false);
             }
-            // Dispatch ownership lives exactly as long as this send does,
-            // unless the POST takes the baton first.
             let _guard = guard;
             deliver(inner).await
         }
@@ -502,7 +444,6 @@ impl<T> Drop for ObservingTransport<T> {
     }
 }
 
-/// Deterministic regressions for the seam's correlation rules (Issue #205).
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -538,9 +479,6 @@ mod tests {
         JsonRpcMessage::request(request, id)
     }
 
-    /// Both shapes of correlated answer are one rule, so retention can never
-    /// become accidentally success-only: a JSON-RPC error ends the remote
-    /// request exactly as a result does, and a notification ends nothing.
     #[test]
     fn a_correlated_answer_is_either_a_result_or_an_error() {
         let response: ServerJsonRpcMessage =
@@ -551,16 +489,11 @@ mod tests {
             Some(id(2)),
         );
         assert_eq!(answered_request(&error), Some(&id(2)));
-        // A parse-level error the peer could not attribute answers nothing.
         let unattributed: ServerJsonRpcMessage =
             JsonRpcMessage::error(ErrorData::parse_error("unreadable", None), None);
         assert_eq!(answered_request(&unattributed), None);
     }
 
-    /// Neither kind of correlated answer may take pre-subscription evidence
-    /// away from a dispatching call that has not claimed it yet, and both
-    /// complete the remote dimension so the caller's relinquish forgets the
-    /// request.
     #[test]
     fn neither_kind_of_answer_deletes_evidence_the_caller_has_not_claimed() {
         for (index, answer) in [
@@ -599,8 +532,6 @@ mod tests {
         }
     }
 
-    /// Refusal consumes both outbound admission and remote ownership while
-    /// leaving a live caller in charge of its own evidence.
     #[test]
     fn repeated_refused_dispatches_leave_no_progress_history() {
         let progress = Arc::new(McpProgressRouter::default());
@@ -625,9 +556,6 @@ mod tests {
         }
     }
 
-    /// A request the seam refused to dispatch can never be answered, so the
-    /// refusal itself is its remote terminality and it still reaches a
-    /// request-local forget point.
     #[test]
     fn a_refused_dispatch_releases_the_progress_state_it_admitted() {
         let progress = Arc::new(McpProgressRouter::default());

@@ -1,26 +1,13 @@
 # Full Web dogfooding (WEB-10)
 
-For normal local development with your own native settings, use the
-[canonical dev launcher](../DEVELOPMENT.md). This guide is the strict scripted
-acceptance environment; its fake provider, scenario assertions, isolated CFG3 sources and
-test Workspaces are intentionally fixture-only.
-
-Normal local startup is `pnpm --dir dev web -- --workspace /absolute/path/to/project`:
-the browser opens, authenticates, reaches a clean URL and connects automatically.
-Reload reconnects automatically. `--no-open` prints the startup URL without browser handoff.
-
-
-This guide uses real rustX App Server, native Tools, the local Product Host and
-strict local provider scripts. No paid model or external MCP service is needed.
-The scripts validate exact prompt order. A fresh fixture for each chapter keeps
-configuration experiments from changing a later script's required model.
+Use the [dev launcher](../DEVELOPMENT.md) for personal settings. These acceptance scenarios run the real App Server and Product Host against an isolated fake provider. Start a fresh fixture for each chapter so settings and prompt order match the script.
 
 ## Prepare and start
 
 From the repository root, using Node 24+, the pinned pnpm, Rust and uv:
 
 ```sh
-cargo build --bins
+cargo build --workspace --bins --locked
 pnpm --dir web-console install --frozen-lockfile
 pnpm --dir tui install --frozen-lockfile
 (cd test-support/fake-provider && uv sync --frozen)
@@ -37,7 +24,7 @@ RUSTX_WORKSPACE_HOST_CONFIG=/printed/host-config.json pnpm --dir web-console pre
 ```
 
 This independently managed acceptance fixture uses explicit Remote mode. Open
-`http://127.0.0.1:4173`, then **Settings → Connection → Remote App Server**. Read the
+`http://127.0.0.1:4173`, then **Settings → Advanced → Connection → Remote App Server**. Read the
 fixture's printed token file locally, enter its endpoint and transport token, and
 Connect. Close Settings. Workspace A and B must appear. If they do not,
 check the Host environment variable; do not bypass authorization by entering cwd.
@@ -45,9 +32,6 @@ The fixture uses isolated User/Workspace configuration and runtime roots, remove
 on shutdown, with fake credential references only. Both scopes participate in CFG3
 resolution. Host navigation authorization does not gate Workspace configuration.
 Do not use this local fixture as a remote authentication service.
-
-The scenario is optional (default `web_console_dogfood`). Unknown flags and multiple
-scenarios are rejected.
 
 For gate commands below, set `control` to the printed `providerControl` URL:
 
@@ -74,7 +58,7 @@ exploration intentionally leaves the provider script unconsumed.
    effective changes; current loaded and frozen admitted request stay
    `fixture/console-model`. Reset Workspace then Save Workspace to remove that
    authored selection. Return to Chat.
-4. Disconnect/reconnect in Settings → Connection, then reload and explicitly select
+4. Disconnect/reconnect in Settings → Advanced → Connection, then reload and explicitly select
    Remote again and re-enter the fixture token. A is still running;
    the browser neither replays the prompt nor cancels it. Close A's view, then:
    `curl -fsS -X POST "$control/gates/finish-a/release"`.

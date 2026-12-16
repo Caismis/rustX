@@ -1,8 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Filename suffix matching shared by the preview registry and the owner's
- * unviewable list, so every consumer normalizes paths and suffixes alike.
- */
 
 /**
  * Normalize one declared suffix for comparison.

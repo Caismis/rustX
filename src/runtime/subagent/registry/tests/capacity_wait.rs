@@ -1,5 +1,3 @@
-//! Native waiter-order regressions. Registration and pre-wait gates establish
-//! the interleaving; neither spawn order nor timers are ordering evidence.
 use super::*;
 
 type Waiting = tokio::task::JoinHandle<Result<SubagentStartOutcome, SubagentStartError>>;
@@ -93,7 +91,6 @@ async fn registered_native_ordinals_not_wake_or_registration_order_choose_commit
     let alpha_id = alpha.subagent_id.clone();
     let (beta, beta_child) = prepared(&plane, "beta").await;
     let beta_id = beta.subagent_id.clone();
-    // Reverse registration deliberately: alpha's native ordinal still wins.
     let release_beta = pause_next_wait(&plane);
     let (beta, _) = register(&plane, beta).await;
     let release_alpha = pause_next_wait(&plane);
@@ -104,8 +101,6 @@ async fn registered_native_ordinals_not_wake_or_registration_order_choose_commit
     release_beta
         .send(())
         .expect("retry beta only after capacity release");
-    // Alpha cannot poll. Beta observes free capacity and is denied by the
-    // registry's ordered eligibility, then enters the real wait again.
     beta_rechecked
         .await
         .expect("non-head retry denied with capacity free");
@@ -183,11 +178,8 @@ async fn release_after_registration_before_changed_await_cannot_lose_wakeup() {
     let (alpha, alpha_child) = prepared(&plane, "alpha").await;
     let release = pause_next_wait(&plane);
     let (alpha, _) = register(&plane, alpha).await;
-    // Exact frontier: registered, subscription/check complete, but changed()
-    // has not been polled. Release is fully settled before allowing await.
     finish(&plane, active_child, &active.subagent_id).await;
     assert_eq!(order(&plane), [2]);
-    // Ordinary commit stays non-waiting and cannot steal this free slot.
     let (ordinary, ordinary_child) = prepared(&plane, "ordinary").await;
     let ordinary_id = ordinary.subagent_id.clone();
     assert!(matches!(
@@ -202,7 +194,6 @@ async fn release_after_registration_before_changed_await_cannot_lose_wakeup() {
     let alpha = accepted(alpha).await;
     finish(&plane, alpha_child, &alpha.subagent_id).await;
     assert_eq!(order(&plane), [] as [u64; 0]);
-    // Other side of the frontier: release preceded registration entirely.
     let (immediate, child) = prepared(&plane, "immediate").await;
     let SubagentStartOutcome::Accepted(immediate) = plane
         .registry

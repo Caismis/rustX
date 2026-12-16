@@ -52,7 +52,6 @@ it('preserves the stable reading anchor for prepend and growth, follows only at 
   // ResizeObserver after reflow keeps b at -10px, independent of total height.
   positions.a += 100; positions.b += 100; positions.c += 100; height += 100;
   resize(); flush(); expect(viewport.scrollTop).toBe(310);
-  // React's pre-mutation snapshot captures b before adding a preceding row.
   const measure = vi.mocked(HTMLElement.prototype.getBoundingClientRect).getMockImplementation()!;
   let prepended = false;
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this: HTMLElement) {
@@ -118,12 +117,12 @@ it('short-history prepend retains reading ownership through disappearing anchors
   const flush = () => { const cb = frame; frame = undefined; cb?.(0); };
   flush(); expect(top).toBe(0);
   height = 400; ui.rerender(<ChatViewport>{content(['older', 'a', 'b'])}</ChatViewport>); flush(); expect(top).toBe(200);
-  height = 800; resize(); flush(); expect(top).toBe(200); // Prepend transferred ownership even when the old page fitted.
-  ui.rerender(<ChatViewport>{content(['older', 'b'])}</ChatViewport>); flush(); expect(top).toBe(200); // Next semantic row remains at +100.
-  positions.b += 75; resize(); flush(); expect(top).toBe(275); // Image/Markdown expansion above the survivor.
-  height = 350; top = 150; readerScroll(el); resize(); flush(); expect(top).toBe(150); // Browser clamp is not new follow intent.
+  height = 800; resize(); flush(); expect(top).toBe(200);
+  ui.rerender(<ChatViewport>{content(['older', 'b'])}</ChatViewport>); flush(); expect(top).toBe(200);
+  positions.b += 75; resize(); flush(); expect(top).toBe(275);
+  height = 350; top = 150; readerScroll(el); resize(); flush(); expect(top).toBe(150);
   height = 800; resize(); flush(); expect(top).toBe(150);
-  ui.rerender(<ChatViewport><div>No anchored rows</div></ChatViewport>); flush(); expect(top).toBe(150); // Bounded absolute fallback, never tail.
+  ui.rerender(<ChatViewport><div>No anchored rows</div></ChatViewport>); flush(); expect(top).toBe(150);
 });
 
 function coordinatedViewport(latestTurn?: string) {
@@ -165,9 +164,7 @@ it('ordinary short detached reading exposes Return to latest and subsequently fo
 it('tail following survives a layout clamp before content rebounds and its scroll event arrives', () => {
   const v = coordinatedViewport();
   expect(v.top()).toBe(800);
-  // A shorter native projection clamps the browser before its scroll event.
   v.el.scrollTop = 729; v.grow(-71);
-  // The next React update can see that clamped layout before appending output.
   v.replace(['a', 'b', 'turn:target']);
   v.grow(99); v.flush();
   expect(v.top()).toBe(828);
@@ -190,8 +187,6 @@ it('target replacement exits follow, preserves reflow and missing anchors never 
   const v = coordinatedViewport();
   const ticket = v.owner().beginNavigation();
   v.replace(['turn:target']); expect(ticket.commit('turn:target')).toBe(true); v.flush(); expect(v.top()).toBe(500);
-  // Content, Tool/image disclosure and column/sidebar/panel reflow all deliver
-  // the same observer contract; semantic anchor position, not height, wins.
   for (const reflow of [80, 150, 60, 90]) {
     v.positions['turn:target'] += reflow; v.grow(reflow + 100); v.flush();
     expect(v.top()).toBe(v.positions['turn:target']);
@@ -199,7 +194,6 @@ it('target replacement exits follow, preserves reflow and missing anchors never 
   const missing = v.owner().beginNavigation(); v.replace([]); missing.commit('turn:gone'); v.flush();
   const retained = v.top(); v.grow(500); v.flush(); expect(v.top()).toBe(retained);
   fireEvent.click(v.ui.getByRole('button', { name: 'Return to latest' }));
-  // Content may prepend before the frame that returns to the tail.
   v.positions.older = 0; v.replace(['older', 'a', 'b', 'turn:target']); v.flush();
   const bottom = v.top(); v.grow(100); v.flush(); expect(v.top()).toBe(bottom + 100);
 });
@@ -273,8 +267,7 @@ for (const outcome of ['completed', 'timed_out'] as const) it(`native ${outcome}
     expect(marks.map(mark => mark.getAttribute('data-turn-id'))).toEqual([turnAnchor(turn).slice(5)]);
   };
   flush(); scroll(400); flush();
-  expectActive(a); // A marker ends at 20, A body contains 400, B begins at 1000.
-  // Disclosure updates and width/image growth use the same observer and frame.
+  expectActive(a);
   if (outcome === 'completed') fireEvent.click(ui.getAllByRole('button', { name: 'Worked' })[0]);
   for (const growth of [80, 150, 60]) {
     positions['message:A-body'] += growth;
@@ -284,11 +277,10 @@ for (const outcome of ['completed', 'timed_out'] as const) it(`native ${outcome}
     expect(viewport.scrollTop).toBe(positions['message:A-body'] + 300);
     expectActive(a);
   }
-  // The reading line is 40px into this 200px viewport; keep the exact 1px boundary.
   scroll(positions[turnAnchor(b)] - 41); expectActive(a);
   scroll(positions[turnAnchor(b)] - 40); expectActive(b);
   scroll(positions['message:B-body'] + 500); flush();
-  expectActive(b); // No later anchor; B remains active after its marker is gone.
+  expectActive(b);
   ui.unmount(); server.client.disconnect();
 });
 
@@ -365,7 +357,6 @@ for (const outcome of ['completed', 'timed_out'] as const) {
       for (const growth of [80, 150]) {
         v.grow(growth); expect(v.viewport.scrollTop).toBe(v.positions['message:A-body'] + 300); v.expectActive(v.a); v.expectClipped();
       }
-      // Native ownership switches exactly when B reaches the 40px reading line.
       v.scroll(v.positions['message:B-start'] - 41); v.expectActive(v.a);
       v.scroll(v.positions['message:B-start'] - 40); v.expectActive(v.b);
       v.scroll(v.positions['message:B-body'] + 500); v.expectActive(v.b);
@@ -392,7 +383,6 @@ it('an older page prepends above the reading position and clipped ownership come
     const ui = await act(async () => render(<ConversationLive client={v.server.client} sessionId="A" mode="chat" disabled={false} onHistorical={() => {}}/>));
     const viewport = ui.container.querySelector<HTMLElement>('.conversation-scroll')!;
     Object.defineProperties(viewport, { scrollHeight: { value: 2200 }, clientHeight: { value: 200 } });
-    // Geometry belongs to the rendered window, just as native ownership does.
     vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function(this: HTMLElement) {
       const key = this.dataset.chatAnchorKey ?? this.dataset.chatTurnOwner;
       const offset = v.server.client.getSnapshot().views.A.history?.page.entries?.[0].cursor === '120' ? 1000 : 0;
@@ -410,7 +400,6 @@ it('an older page prepends above the reading position and clipped ownership come
     });
     v.flush();
     expect(v.server.client.getSnapshot().views.A.history?.page.entries?.map(row => row.cursor)).toEqual(['100', '101', '120', '121']);
-    // The prepended page lands above the reader: B stays where it was read.
     expect(viewport.scrollTop).toBe(1400); expect(current()).toEqual([turnAnchor(v.b).slice(5)]);
     viewport.scrollTop = 400; readerScroll(viewport); v.flush();
     expect(current()).toEqual([turnAnchor(v.a).slice(5)]);
@@ -431,7 +420,7 @@ it('unowned gaps retain the reading turn and semantic ownership cannot satisfy a
   v.flush(); expect(v.active).toHaveBeenLastCalledWith('turn:clipped');
   const top = v.top(), intent = owner.beginNavigation();
   expect(intent.commit('turn:clipped')).toBe(true); v.flush();
-  expect(v.top()).toBe(top); // The owner exists, but no exact location is loaded.
+  expect(v.top()).toBe(top);
 });
 
 it('reading line selects the first padded turn and the next visible turn before its top reaches the viewport edge', () => {
@@ -549,7 +538,7 @@ it('retains a pending reader gesture when its sample expires in a hidden residen
 it('actual reader movement wins a queued layout frame even before scroll event delivery', () => {
   const v = coordinatedViewport();
   v.grow(40);
-  v.el.scrollTop = 794; // Native scrolling has happened; its scroll event is still queued.
+  v.el.scrollTop = 794;
   v.flush();
   expect(v.top()).toBe(794);
   readerScroll(v.el); v.flush();
@@ -635,11 +624,9 @@ it('uses the shared session scroller including its composer and keeps floating c
   const draft = ui.getByRole('textbox', { name: 'Draft' });
   fireEvent(draft, new Event('beforeinput', { bubbles: true }));
   total += 100;
-  outer.scrollTop = 300; // Browser caret reveal during a multiline replacement.
+  outer.scrollTop = 300;
   fireEvent.input(draft); readerScroll(outer); flush();
   expect(outer.scrollTop).toBe(700);
-  // Reader movement before the edit must still detach even if its scroll event
-  // has not arrived yet; composer input must not pull it back to the tail.
   outer.scrollTop = 200;
   fireEvent(draft, new Event('beforeinput', { bubbles: true }));
   total += 100; fireEvent.input(draft); resize(); flush();
@@ -695,7 +682,6 @@ it('Return to latest survives delayed history backfill after its first frame, un
   expect(v.top()).toBe(1000);
   v.grow(100); v.flush(); expect(v.top()).toBe(1100);
   expect(v.ui.queryByRole('button', { name: 'Return to latest' })).toBeNull();
-  // An explicit history read owns the reading position even for short history.
   v.owner().beginNavigation();
   v.positions.oldest = -200;
   v.grow(200); v.replace(['oldest', 'older', 'a', 'b', 'turn:target']); v.flush();

@@ -47,7 +47,6 @@ pub use super::auth::Credential;
 /// undecided [`Outbound`], or tungstenite has taken its frame.
 pub(crate) struct Socket<S> {
     stream: Mutex<WebSocketStream<S>>,
-    /// Set when one side found the stream held by the other and waited.
     #[cfg(test)]
     pub(crate) waited: tokio::sync::watch::Sender<bool>,
 }
@@ -102,9 +101,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         let mut stream = self.lock();
         ready!(stream.poll_flush_unpin(cx)).map_err(io::Error::other)?;
         ready!(stream.poll_ready_unpin(cx)).map_err(io::Error::other)?;
-        // Tungstenite buffers a Text Frame before attempting stream writes.
-        // An I/O error from start_send therefore follows semantic acceptance;
-        // only WriteBufferFull proves that the Frame was never handed over.
         let mut physical_failure = None;
         let accepted = outbound.poll_hand_off(|record| {
             match stream.start_send_unpin(Message::Text(record.into())) {
@@ -132,7 +128,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
             .map_err(io::Error::other)
     }
 
-    /// Hands one record over and flushes it.
     pub(crate) async fn send(&self, mut outbound: Outbound) -> io::Result<()> {
         let record = std::future::poll_fn(|cx| self.poll_hand_off(cx, &mut outbound)).await?;
         if record.is_empty() {
@@ -141,8 +136,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         self.flush().await
     }
 
-    /// The private file lane sends bounded native binary bodies. Its publication
-    /// uses the same revocation order as ordinary delivery replies.
     pub(in crate::app_server) async fn send_file(
         &self,
         message: Message,
@@ -206,8 +199,6 @@ pub async fn serve(
     .await
 }
 
-// The optional test observer reports slots only after the listener has reaped
-// tasks. It never participates in production admission or semantic ownership.
 pub(crate) async fn serve_listener(
     listener: TcpListener,
     host: AppServerHost,
@@ -233,7 +224,6 @@ pub(crate) async fn serve_listener(
             accepted = listener.accept() => {
                 let (socket, _) = match accepted { Ok(value) => value, Err(error) => break Err(error) };
                 let Some(lease) = host.admit_connection(true) else {
-                    // A rejected socket never enters JSON-RPC or a task queue.
                     let _ = socket.try_write(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
                     continue;
                 };
@@ -254,14 +244,10 @@ pub(crate) async fn serve_listener(
     result
 }
 
-/// What one authenticated handshake admitted. Only transport credentials
-/// produce these; nothing in a later JSON payload can.
 enum Admission {
-    /// The private one-read Product Host lane and its native authority.
     ProductHost(CancellationToken),
     ProductHostObserver(CancellationToken),
     WorkspacePicker(CancellationToken),
-    /// The ordinary trusted-client lane.
     Ordinary,
 }
 
@@ -337,15 +323,11 @@ where
         .max_message_size(Some(MAX_MESSAGE_BYTES))
         .max_frame_size(Some(MAX_MESSAGE_BYTES))
         .write_buffer_size(0)
-        // Ordinary records are still serialized under MAX_MESSAGE_BYTES and
-        // flushed before accepting another. Only the private authenticated file
-        // lane can submit a complete binary source (at most 50 MiB).
         .max_write_buffer_size(crate::tools::session_files::preview::OFFICE_BYTES + 1024);
     let admission = Arc::new(std::sync::Mutex::new(None));
     let admitted = admission.clone();
     let handshake_host = host.clone();
     #[allow(clippy::result_large_err)]
-    // tungstenite requires this concrete handshake response type.
     let callback = move |request: &Request, mut response: Response| {
         let Some(admission) = admit(&handshake_host, &credential, request) else {
             return Err(http::Response::builder()
@@ -424,9 +406,6 @@ where
     .await;
     if let Err(error) = &result {
         endpoint.transport_failure();
-        // This listener survives an individual connection failure. Report
-        // framing, capacity and write failures where the dev launcher already
-        // captures diagnostics; never print the credential or RPC payload.
         let _ = writeln!(
             io::stderr(),
             "rustx app-server: authenticated WebSocket connection failed: {error}"

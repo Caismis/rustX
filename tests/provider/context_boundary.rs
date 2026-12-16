@@ -1,10 +1,3 @@
-//! Regression tests for the unified model-visible context boundary.
-//!
-//! Skill guidance and Agent Status are settled before these adapters run. Skill
-//! guidance is request-time system capability context, while Agent Status is a
-//! canonical context fact. The adapters receive one frozen Effective System
-//! Prompt and perform protocol translation only.
-
 use rustx::message::content::TextBlock;
 use rustx::message::types::{
     AssistantMessageBlock, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock,

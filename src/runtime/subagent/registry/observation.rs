@@ -1,7 +1,3 @@
-//! The registry read model: public snapshots and listings, observation cuts
-//! and pages, live activity, and observer publication. Every value is captured
-//! under the registry mutex; nothing here owns lifecycle authority.
-
 use super::super::activity::SubagentExecutionProfile;
 use super::super::activity::SubagentObservation;
 use super::RegistryState;
@@ -278,13 +274,6 @@ pub trait SubagentObserver: Send + Sync {
     fn on_interaction_head(&self, _proof: &ChildPendingHeadProof) {}
 }
 
-/// The narrow live-activity sink the child driver task holds (Issue #178).
-///
-/// Cheaply cloneable; routes decoded activity frames into the registry's
-/// read model synchronously (one brief lock acquisition, no await). It
-/// carries no authority: it cannot touch lifecycle, journal, or mailbox
-/// state, and every update passes through
-/// [`SubagentRegistry::apply_activity`]'s drop rules.
 #[derive(Clone)]
 pub(crate) struct SubagentActivitySink {
     pub(super) subagent_id: SubagentId,
@@ -292,14 +281,11 @@ pub(crate) struct SubagentActivitySink {
 }
 
 impl SubagentActivitySink {
-    /// Applies one decoded child activity projection.
     pub(crate) fn apply(&self, observation: SubagentObservation) {
         self.registry.apply_activity(&self.subagent_id, observation);
     }
 }
 
-/// Emits the record's snapshot to the observer and bumps the watch
-/// version. Called under the registry lock.
 pub(super) fn publish_committed_snapshot(
     state: &mut RegistryState,
     version: &tokio::sync::watch::Sender<u64>,
@@ -350,11 +336,6 @@ pub(super) fn publish_snapshot(
     version.send_modify(|v| *v += 1);
 }
 
-/// The disposable sibling of [`publish_snapshot`] for live-activity
-/// updates (Issue #178): emits the record's snapshot through
-/// [`SubagentObserver::on_activity`] — the publication the consumer may
-/// coalesce or drop — and bumps the watch version. Called under the
-/// registry lock.
 fn publish_activity_snapshot(
     state: &mut RegistryState,
     version: &tokio::sync::watch::Sender<u64>,
@@ -491,8 +472,6 @@ impl SubagentRegistry {
         }
     }
 
-    /// Exercise the real native callback and capture its exact source generation
-    /// while its actual owner lock is held.
     #[cfg(test)]
     pub(crate) fn republish_lifecycle_for_test(
         &self,
@@ -716,8 +695,6 @@ impl SubagentRegistry {
             .map(|&index| state.records[index].snapshot())
     }
 
-    /// Resolve only an exact child owned by this registry. Opening an existing
-    /// store is read-only and cannot create a Conversation or extend execution.
     pub(crate) fn transcript_store(
         &self,
         subagent_id: &SubagentId,
@@ -781,14 +758,6 @@ impl SubagentRegistry {
         publish_activity_snapshot(&mut state, &self.state_version, index);
     }
 
-    /// The durably committed Workflow output value of one settled
-    /// Workflow-owned child (Issue #83).
-    ///
-    /// This is the live Workflow result channel: the value was validated
-    /// and committed atomically with the child's terminal lifecycle fact,
-    /// and it deliberately never rides the observation snapshot (Issue
-    /// #178). `None` for any non-Workflow child, any non-successful
-    /// settlement, and any record that has not settled.
     #[must_use]
     #[cfg(test)]
     pub(crate) fn workflow_agent_output(
@@ -804,9 +773,6 @@ impl SubagentRegistry {
         record.terminal_workflow_value.clone()
     }
 
-    /// Transfers the settled Workflow value to its live owner exactly once.
-    /// The journal retains bounded evidence; the registry no longer retains
-    /// private block data after this handoff.
     pub(crate) fn take_workflow_agent_output(
         &self,
         subagent_id: &SubagentId,

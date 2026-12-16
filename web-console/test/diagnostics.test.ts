@@ -27,7 +27,6 @@ it('shares the exact native numeric contract with the terminal client', () => {
   const number = (text: string) => submission(translator('en'), [{ header: 'N', question: 'N?', answer: { type: 'number' } }], [{ ...emptyDraft(), text }]).answers[0]?.answer;
   // Inexact whole numbers are refused however they are spelled, never rounded.
   for (const text of ['9007199254740993', '9007199254740993.0', '9.007199254740993e15']) expect(() => number(text)).toThrow('represent exactly');
-  // 2^63 is exactly representable, so the blanket safe-integer rule is not the contract.
   expect(number('9223372036854775808')).toEqual({ type: 'number', value: { value: '43e0000000000000' } });
   expect(number('1.25')).toEqual({ type: 'number', value: { value: '3ff4000000000000' } });
   const integer = (text: string) => submission(translator('en'), [{ header: 'I', question: 'I?', answer: { type: 'integer' } }], [{ ...emptyDraft(), text }]).answers[0]?.answer;

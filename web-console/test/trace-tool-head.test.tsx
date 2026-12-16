@@ -32,7 +32,6 @@ it.each([undefined,'agent-child'])('keeps a native Tool name and protected artif
  const method=agentId?'agent/artifactRead':'artifact/read';server.held.add(method);
  fireEvent.click(screen.getByRole('button',{name:/^Load attachment /}));const request=await server.waitFor(method,1);
  expect(request.params).toEqual({target:server.client.target('A'),...(agentId?{agent_id:agentId}:{}),artifact_id:'artifact_1'});
- // The existing protected owner still fences a reply after its view is retired.
  owner.dispose();server.socket.success(request,{type:'artifact_bytes',data:'aGk='});await waitFor(()=>expect(screen.getByText(/Obsolete artifact/)).toBeTruthy());expect(create).not.toHaveBeenCalled();
 });
 it('a deferred finite Tool header retains its positive name and artifacts without pretending to be complete detail',async()=>{

@@ -32,11 +32,6 @@ import { TabMenu } from './TabMenu.tsx'
 import { TabTitle } from './TabTitle.tsx'
 import { dockkitCss } from './dockkitCss';
 
-/**
- * The ic_ds_panel_left_outline_16 frame alone: its outer and inner rounded
- * rectangles as one even-odd ring, without the divider. The glyphs below draw
- * inside it so they read as siblings of the panel controls beside them.
- */
 const PANEL_FRAME = 'M9.67272 0.522841C10.8339 0.522841 11.76 0.522714 12.4963 0.602493C13.2453 0.683657 13.8789 0.854248 14.4264 1.25197C14.7504 1.48739 15.0355 1.77247 15.2709 2.0965C15.6686 2.64394 15.8392 3.27758 15.9204 4.02655C16.0002 4.7629 16 5.68895 16 6.85014V9.14986C16 10.3111 16.0002 11.2371 15.9204 11.9735C15.8392 12.7224 15.6686 13.3561 15.2709 13.9035C15.0355 14.2275 14.7504 14.5126 14.4264 14.748C13.8789 15.1458 13.2453 15.3163 12.4963 15.3975C11.76 15.4773 10.8339 15.4772 9.67272 15.4772H6.3273C5.16611 15.4772 4.24006 15.4773 3.50371 15.3975C2.75474 15.3163 2.1211 15.1458 1.57366 14.748C1.24963 14.5126 0.964549 14.2275 0.729131 13.9035C0.331407 13.3561 0.160817 12.7224 0.0796529 11.9735C-0.000126137 11.2371 1.25338e-09 10.3111 1.25338e-09 9.14986V6.85014C1.25329e-09 5.68895 -0.000126137 4.7629 0.0796529 4.02655C0.160817 3.27758 0.331407 2.64394 0.729131 2.0965C0.964549 1.77247 1.24963 1.48739 1.57366 1.25197C2.1211 0.854248 2.75474 0.683657 3.50371 0.602493C4.24006 0.522714 5.16611 0.522841 6.3273 0.522841H9.67272ZM4.1828 14.0873L5.54303 14.1118C5.78636 14.1128 6.04709 14.1169 6.3273 14.1169H9.67272C10.8639 14.1169 11.7032 14.1164 12.3493 14.0465C12.9824 13.9779 13.3497 13.8494 13.6268 13.6482C13.8354 13.4966 14.0195 13.3125 14.1711 13.1039C14.3723 12.8268 14.5007 12.4595 14.5693 11.8264C14.6393 11.1803 14.6398 10.341 14.6398 9.14986V6.85014C14.6398 5.65896 14.6393 4.81967 14.5693 4.1736C14.5007 3.54048 14.3723 3.17318 14.1711 2.89609C14.0195 2.68747 13.8354 2.50337 13.6268 2.35179C13.3497 2.1506 12.9824 2.02212 12.3493 1.95353C11.7032 1.88358 10.8639 1.88307 9.67272 1.88307H6.3273C6.04709 1.88307 5.78636 1.8862 5.54303 1.88715L4.1828 1.91166C3.99125 1.9216 3.8148 1.93577 3.65076 1.95353C3.01764 2.02212 2.65034 2.1506 2.37325 2.35179C2.16463 2.50337 1.98052 2.68747 1.82895 2.89609C1.62776 3.17318 1.49928 3.54048 1.43069 4.1736C1.36074 4.81967 1.36023 5.65896 1.36023 6.85014V9.14986C1.36023 10.341 1.36074 11.1803 1.43069 11.8264C1.49928 12.4595 1.62776 12.8268 1.82895 13.1039C1.98052 13.3125 2.16463 13.4966 2.37325 13.6482C2.65034 13.8494 3.01764 13.9779 3.65076 14.0465C3.81478 14.0642 3.99127 14.0774 4.1828 14.0873Z'
 
 /** The split control's glyph from the shared product artwork. */
@@ -64,7 +59,6 @@ const ZONE_FILL: Record<DockZone, string> = {
   bottom: 'M0 8H16V11.477A4 4 0 0 1 12 15.477H4A4 4 0 0 1 0 11.477Z',
 }
 
-/** The drop hint's glyph: the panel frame with the zone's fill drawn solid. */
 function ZoneGlyph({ zone }: { readonly zone: DockZone }): ReactNode {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -74,11 +68,6 @@ function ZoneGlyph({ zone }: { readonly zone: DockZone }): ReactNode {
   )
 }
 
-/**
- * One landing card, inset inside the region a release would fill: a dashed
- * frame, the zone's glyph, and its caption. `active` is the region under the
- * pointer; a sibling shown for orientation only draws quieter.
- */
 function DockHint({ zone, active, labels }: {
   readonly zone: DockZone
   readonly active: boolean
@@ -119,16 +108,10 @@ function chipToFocus(key: string, tabs: readonly TabId[], tabId: TabId): TabId |
   }
 }
 
-/** Whether a key selects the focused chip. */
 function selects(key: string): boolean {
   return key === 'Enter' || key === ' '
 }
 
-/**
- * Which sides of the chip box hold chips scrolled out of view, as the
- * `data-dockkit-strip-scroll` value the stylesheet fades: `undefined` while
- * every chip is in view.
- */
 function hiddenSides(box: HTMLElement): 'start' | 'end' | 'start end' | undefined {
   // Sub-pixel scroll positions: a side counts as hidden past one whole pixel.
   const start = box.scrollLeft > 1
@@ -172,20 +155,12 @@ function useStripScrollFades(box: RefObject<HTMLDivElement | null>, tabs: readon
   }, [box, tabs])
 }
 
-/** Move the chip box to `left` immediately, bypassing smooth scroll-behavior. */
 function jumpTo(element: HTMLElement, left: number): void {
   element.style.scrollBehavior = 'auto'
   element.scrollLeft = left
   element.style.removeProperty('scroll-behavior')
 }
 
-/**
- * Bring the active chip into the chip box's view whenever the active tab or
- * the row of chips changes: a tab opened or selected past the box's edge, or
- * moved there by a close or a reorder, scrolls the box to it, with the fade
- * band (24px) cleared so the chip is not under it. A chip already in view
- * moves nothing. Preserves each pane's horizontal strip offset across remounts.
- */
 function useActiveChipInView(
   box: RefObject<HTMLDivElement | null>,
   chips: ReadonlyMap<TabId, HTMLElement>,
@@ -221,10 +196,8 @@ function useActiveChipInView(
   }, [box, chips, tabs, activeTabId, paneId, offsets])
 }
 
-/** Width of the chip box's fade at a hidden side; mirrors the stylesheet's 24px. */
 const STRIP_FADE = 24
 
-/** Why the split control cannot act right now. */
 function splitBlockedTitle(labels: PaneCallbacks['labels'], block: SplitBlock): string {
   switch (block) {
     case 'budget': return labels.splitPaneDisabled
@@ -234,10 +207,7 @@ function splitBlockedTitle(labels: PaneCallbacks['labels'], block: SplitBlock): 
 
 /** @param props - pane state and gestures. @returns its tab strip without a content container. */
 export function TabStrip({ state, pane, callbacks }: TabPanelProps): ReactNode {
-  // The open context menu and the chip that opened it; the menu positions
-  // itself against that chip from its portal.
   const [menu, setMenu] = useState<{ readonly tabId: TabId; readonly anchor: HTMLElement } | undefined>(undefined)
-  // The mounted chips by tab, for the keys that move focus between them.
   const [chips] = useState(() => new Map<TabId, HTMLElement>())
   const stripTabs = useRef<HTMLDivElement | null>(null)
   useStripScrollFades(stripTabs, pane.tabs)
@@ -248,7 +218,6 @@ export function TabStrip({ state, pane, callbacks }: TabPanelProps): ReactNode {
     ? target.index
     : undefined
 
-  /** Select a tab from a click or a key, unless it is the active pane's selected tab already: that changes nothing. */
   const activate = (tabId: TabId): void => {
     if (state.activePaneId === pane.id && pane.activeTabId === tabId) return
     callbacks.onFocusTab(tabId)
@@ -262,10 +231,6 @@ export function TabStrip({ state, pane, callbacks }: TabPanelProps): ReactNode {
   }
 
   return (
-    // The window drag claim is withdrawn while any pane floats: a floating pane
-    // renders among this surface's cells in tab-id order, so one sorted before this
-    // row would sit earlier in the document, where this row's drag box overrides the
-    // float's own subtraction and swallows the panel's header and controls.
     <div className={dockkitCss.tabStrip} role="tablist" data-dockkit-strip={pane.id}
       data-window-drag={state.floats.length === 0 ? true : undefined}>
       <div ref={stripTabs} className={dockkitCss.stripTabs} role="presentation" data-dockkit-strip-tabs={pane.id}>

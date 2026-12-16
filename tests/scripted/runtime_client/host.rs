@@ -1,11 +1,3 @@
-//! Issue #37: Runtime Client host integration tests over the public
-//! semantic surface.
-//!
-//! All concurrency is scripted through deterministic fixtures (watches,
-//! notifies, park steps); no wall-clock sleep proves any invariant. The
-//! exact synchronization/linearization proofs live in the in-crate host
-//! tests; this file proves the public contract end to end.
-
 use super::super::{common, support};
 use support::runtime_client_conformance::one_turn_stop;
 
@@ -27,7 +19,6 @@ use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, await_started, success_result, tool_call_events,
 };
 
-/// A fixed deterministic status clock.
 #[derive(Debug, Clone, Copy)]
 struct FixedStatusClock;
 
@@ -43,12 +34,6 @@ fn status_engine() -> AgentStatusEngine {
     AgentStatusEngine::new(AgentStatusConfig::default(), Arc::new(FixedStatusClock))
 }
 
-/// Builds a host over one conversation with the given model scripts and
-/// tool registry.
-///
-/// Construction is the shared Runtime Client fixture, so this file and the
-/// Issue #38 conformance scenarios exercise identically built runtimes.
-/// The returned model handle records the requests the host sent.
 async fn host(
     conversation: &str,
     model: FakeModel,
@@ -66,15 +51,8 @@ async fn host(
         .into_parts()
 }
 
-/// The outer liveness guard of the event-stream helper.
-///
-/// Waiting for an event is exact: the subscription wakes on publication.
-/// This bounds only the total wall time of one `receive_until` call, as a
-/// whole-call budget rather than a per-event bound, so a single scheduling
-/// stall on a loaded runner can never fail a correct run.
 const STREAM_LIVENESS_GUARD: std::time::Duration = std::time::Duration::from_mins(2);
 
-/// Subscribes an attachment and receives until the predicate matches.
 async fn receive_until(
     subscription: &rustx::runtime_client::EventSubscription,
     mut predicate: impl FnMut(&RuntimeClientProtocolEvent) -> bool,
@@ -112,8 +90,6 @@ fn text(text: &str) -> Vec<UserContentBlock> {
     })]
 }
 
-/// Foreground tool lifecycle projects start/progress/settlement, and
-/// reversed physical completion never corrupts logical identities.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn foreground_tools_project_with_stable_identities() {
     let call_a = scripted("call-a", "tool-alpha", "alpha", serde_json::json!({"n": 1}));
@@ -187,7 +163,6 @@ async fn foreground_tools_project_with_stable_identities() {
     .await;
     controller.await.expect("controller");
 
-    // Each executor completion becomes visible in its own commit.
     let settled_calls: Vec<&str> = events
         .iter()
         .flat_map(|event| event.event.facts())
@@ -258,9 +233,6 @@ async fn foreground_tools_project_with_stable_identities() {
     )));
 }
 
-/// A snapshot taken mid-stream carries enough in-flight state to repair
-/// all client-visible effects, and a resume after its cursor observes the
-/// remaining output exactly once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn streaming_repair_from_a_mid_stream_snapshot() {
     let (release_tx, release_rx) = support::fake::model_release();
@@ -305,7 +277,6 @@ async fn streaming_repair_from_a_mid_stream_snapshot() {
     })
     .await;
 
-    // Snapshot while the message is parked mid-stream.
     let (snapshot, _cursor) = host
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
@@ -323,8 +294,6 @@ async fn streaming_repair_from_a_mid_stream_snapshot() {
         }]
     );
 
-    // Resume after the checkpoint cursor. The final canonical notification
-    // replaces the partial prefix; no transient final delta is replayed.
     release_tx.send(true).expect("release");
     let resumed = receive_until(&subscription, |event| {
         event
@@ -404,16 +373,9 @@ async fn streaming_repair_from_a_mid_stream_snapshot() {
     );
 }
 
-/// The bounded replay/resync contract through the public surface: an
-/// expired cursor fails with `resync_required` and a fresh snapshot
-/// repairs state; a serviceable cursor resumes without gaps.
-// One stall/repair lifecycle observed end to end.
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stalled_subscriber_resyncs_explicitly_and_never_buffers() {
-    // The model parks on its first step, so the exact set of publications
-    // that happen before the test polls is deterministic: the attempt
-    // cannot advance past the park.
     let (release, release_rx) = support::fake::model_release();
     let model = FakeModel::new(vec![vec![
         FakeStep::ParkUntilReleased(release_rx),
@@ -439,8 +401,6 @@ async fn stalled_subscriber_resyncs_explicitly_and_never_buffers() {
     let (attachment, _) = host
         .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
-    // Registered but deliberately never polled: this is the stalled
-    // consumer.
     let stalled = attachment
         .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe");
@@ -450,16 +410,11 @@ async fn stalled_subscriber_resyncs_explicitly_and_never_buffers() {
             content: text("go"),
         })
         .await;
-    // Barrier, not a sleep: the model parked, so every publication of the
-    // admission burst has happened and no further one can.
     parked
         .wait_for(|parked| *parked)
         .await
         .expect("model parks before the release");
 
-    // The admission burst published more events than the two-entry ring
-    // retains. The stalled subscriber is told so explicitly; it never
-    // receives a silently non-contiguous cursor.
     let delivery = stalled.try_next();
     let rustx::runtime_client::EventDelivery::ResyncRequired {
         after_cursor,
@@ -479,8 +434,6 @@ async fn stalled_subscriber_resyncs_explicitly_and_never_buffers() {
         "the lag verdict is stable, never a partial catch-up"
     );
 
-    // Registering a fresh subscription at the expired cursor fails with the
-    // same explicit category.
     let error = attachment
         .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect_err("evicted cursor is unserviceable");
@@ -492,8 +445,6 @@ async fn stalled_subscriber_resyncs_explicitly_and_never_buffers() {
         } if after_cursor.get() == 0
     ));
 
-    // A fresh snapshot repairs every externally visible fact, and resuming
-    // at its cursor is always serviceable.
     let (snapshot, cursor) = host
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
@@ -509,18 +460,9 @@ async fn stalled_subscriber_resyncs_explicitly_and_never_buffers() {
         .expect("the snapshot cursor is always serviceable");
     release.send_replace(true);
 
-    // Consume to settlement. With a two-entry ring a consumer can fall
-    // behind the attempt's publication burst more than once, and that is
-    // the contract working: every delivery is either the strictly next
-    // cursor or an explicit repair — never a silent gap. Repairing is a
-    // fresh snapshot plus a re-subscription at its cursor, so this loop
-    // terminates on the settlement it observes or on the settled snapshot
-    // it repairs to. Whether a repair happens at all is scheduling; that
-    // both outcomes are explicit is the invariant.
     let mut expected = cursor.get();
     let mut repairs = 0_u32;
     loop {
-        // Liveness guard only: each delivery wait itself is exact.
         let delivery = tokio::time::timeout(STREAM_LIVENESS_GUARD, resumed.next())
             .await
             .expect("the stream must not stall");
@@ -580,8 +522,6 @@ async fn stalled_subscriber_resyncs_explicitly_and_never_buffers() {
     ));
 }
 
-/// Agent Status is projected from the exact same composition the model
-/// path consumes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn agent_status_shares_one_composition() {
     let model = FakeModel::new(vec![one_turn_stop()]);
@@ -646,10 +586,6 @@ async fn agent_status_shares_one_composition() {
             _ => None,
         })
         .expect("status event");
-    // The event is one window transition. This is the first composition of a
-    // fresh runtime, so it fills no window and evicts nothing — and the
-    // absent eviction is absent on the wire too, never a null a client has to
-    // interpret.
     assert!(
         evicted_status_message_id.is_none(),
         "the first composition of a conversation evicts nothing"
@@ -730,12 +666,6 @@ async fn agent_status_shares_one_composition() {
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("snapshot");
-    // Placement is published, never inferred. This composition is
-    // `FreshInbound`, so it is placed by the exact inbound message identity —
-    // the stronger fact — and that message is a real durable transcript item
-    // a client can find. The Agent Status Context message itself is still
-    // absent from the durable transcript because it is request-scoped model
-    // history.
     let target_message_id = status_view
         .opportunities
         .fresh_inbound
@@ -842,9 +772,6 @@ async fn agent_status_shares_one_composition() {
     );
 }
 
-/// Disabling the configurable Time and Background modules, with no actionable
-/// Todo state, removes the optional status message and structured observation
-/// while leaving normal execution and Context Assembly intact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn disabled_time_and_background_with_no_actionable_todos_emit_no_status() {
     let config = AgentStatusConfig {
@@ -915,12 +842,6 @@ async fn disabled_time_and_background_with_no_actionable_todos_emit_no_status() 
     );
 }
 
-/// Agent Status is composed **exactly once** per model request that
-/// receives it, and both destinations consume that one composition.
-///
-/// The proof is counting the closed engine's capture/evaluate seam, not
-/// comparing rendered strings. Both counters must equal the number of fresh
-/// inbound generations, even though the runtime clones an attempt template.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn agent_status_is_composed_exactly_once_per_request() {
     let seam = crate::context::AgentStatusTestSeam::new();
@@ -928,9 +849,6 @@ async fn agent_status_is_composed_exactly_once_per_request() {
         AgentStatusEngine::new(AgentStatusConfig::default(), Arc::new(FixedStatusClock))
             .with_test_seam(seam.clone());
 
-    // Two model requests in one attempt: a tool-calling turn followed by a
-    // stopping turn, so "one composition per request that receives status"
-    // is a real constraint rather than a coincidence of a single request.
     let call = scripted("call-a", "tool-alpha", "alpha", serde_json::json!({"n": 1}));
     let mut first = vec![FakeStep::Emit(ModelEvent::Started)];
     for event in tool_call_events(0, &call) {
@@ -1020,8 +938,6 @@ async fn agent_status_is_composed_exactly_once_per_request() {
         "each captured generation is evaluated once, never a second time"
     );
 
-    // The client observed each composition exactly once, and observing it
-    // caused no further composition.
     let status_events: Vec<_> = events
         .iter()
         .flat_map(|event| event.event.facts())
@@ -1043,7 +959,6 @@ async fn agent_status_is_composed_exactly_once_per_request() {
         );
     }
 
-    // Reading the projection is not a composition either.
     let (snapshot, _) = host
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
@@ -1113,8 +1028,6 @@ async fn capability_projection_carries_builtin_tools_and_revision() {
         super::super::common::native_domain_single(
             response.result.expect("successful native domain read"),
         );
-    // Bootstrap has no executable authority. Preparation publishes the
-    // selected base registry as the first active generation.
     assert_eq!(capabilities.revision.get(), 1);
     assert_eq!(capabilities.tools.len(), 1);
     assert_eq!(capabilities.tools[0].id, ToolId::new("tool-ls"));
@@ -1125,8 +1038,6 @@ async fn capability_projection_carries_builtin_tools_and_revision() {
         [] as [crate::observation::capability_source::RuntimeClientSkill; 0]
     );
 
-    // The snapshot carries the same semantic projection (one
-    // implementation, not two).
     let (snapshot, _) = host
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))

@@ -41,10 +41,6 @@ impl SqliteConversationStore {
         Ok(receipts)
     }
 
-    /// The final canonical transaction consumes these frames before COMMIT, so
-    /// neither a staging row nor a live `ContentRef` may escape it. Retain only
-    /// sequence and terminal progress here; raw Tool suffixes
-    /// are copied directly to canonical authority by `canonical_publication_tx`.
     fn final_publication_terminal_tx(
         &self,
         requests: &mut configuration::Validation<'_, '_>,
@@ -80,8 +76,6 @@ impl SqliteConversationStore {
             &stream.start.request_id,
         )?;
         validate_publication_generation(&snapshot, &stream.start)?;
-        // Final frames follow the exact provider outcome in this transaction;
-        // the caller may commit both together with canonical acceptance.
         if !request_outcome_is_durable(
             transaction,
             &self.conversation_id,
@@ -120,7 +114,7 @@ impl SqliteConversationStore {
         document::terminal(transaction, stream_id, terminal_sequence)
     }
 
-    #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // One native canonical transition and its transaction-owned final suffixes.
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     pub fn canonical_publication_tx(
         &self,
         requests: &mut configuration::Validation<'_, '_>,
@@ -151,7 +145,6 @@ impl SqliteConversationStore {
                 settlement.as_str()
             )));
         }
-        // C may never precede U for a published stream.
         if stream.terminal_sequence.is_none() {
             return Err(ConversationStoreError::PublicationViolation(format!(
                 "publication stream {stream_id} has no durable publication terminal; canonical acceptance requires U"
@@ -176,9 +169,6 @@ impl SqliteConversationStore {
         ensure_surface_head(transaction)?;
 
         let mut arguments = content::publication_arguments(transaction, stream_id, final_frames)?;
-        // Raw text is retained only as the exact original JSON of the canonical
-        // arguments. A call whose text was unusable holds the `{}` placeholder
-        // and keeps its received fragment in `arguments_error` instead.
         if let MessageBlock::Assistant(assistant) = message {
             arguments.retain(|block, raw| {
                 matches!(
@@ -230,7 +220,7 @@ impl SqliteConversationStore {
         Ok((persisted, receipt))
     }
 
-    #[allow(clippy::too_many_lines)] // One native pending adoption transition.
+    #[allow(clippy::too_many_lines)]
     pub fn adopt_pending_tx(
         &self,
         transaction: &Transaction<'_>,
@@ -283,8 +273,6 @@ impl SqliteConversationStore {
             }
             item.transcript_cursor = cursor;
         }
-        // The active attempt adopts only steering input. The queued rows keep
-        // their exact identities and remain available to the next admission.
         let adopted_count = transaction
             .execute_cached(
                 concat!("UPDATE submissions SET status='adopted', record=json_object('id',json_extract(record,'$.id'))
@@ -356,7 +344,7 @@ impl SqliteConversationStore {
 }
 
 impl SqliteConversationStore {
-    #[allow(clippy::too_many_lines)] // One auditable native final-output transaction.
+    #[allow(clippy::too_many_lines)]
     pub fn settle_model_turn_native(
         &self,
         settlement: crate::ModelTurnSettlement<'_>,
@@ -385,8 +373,6 @@ impl SqliteConversationStore {
                 boundary,
             };
             let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
-            // The accepted output replaces the held prefix. Consume it directly as
-            // final frames under the writer lease, without indexing it on disk.
             let final_frames = store
                 .conn
                 .held_publication
@@ -464,9 +450,6 @@ impl SqliteConversationStore {
                 None,
             )?;
             super::process_death::reach("during:model_settlement_provider");
-            // Final frames become canonical in this same transaction. They need no
-            // transient staging or live receipts; only the canonical receipt may
-            // publish the complete accepted output after COMMIT.
             store.final_publication_terminal_tx(&mut requests, &settlement.start.stream_id, frames)?;
             super::process_death::reach("during:model_settlement_frames");
             let (canonical, mut canonical_receipt) = store.canonical_publication_tx(
@@ -668,11 +651,7 @@ impl SqliteConversationStore {
     }
 }
 
-/// Bind the closed final-output family after all native rows exist. Individual
-/// callbacks retain their original canonical heads and order, but only the last
-/// Journal member installs/releases the complete family. A failed derived read
-/// leaves the semantic commit intact and fences the entire missing receipt.
-#[allow(clippy::too_many_arguments)] // One native transaction's four fixed event roles.
+#[allow(clippy::too_many_arguments)]
 fn install_model_settlement_observation(
     connection: &super::Connection,
     conversation: &super::ConversationId,
@@ -715,8 +694,6 @@ fn install_model_settlement_observation(
             Arc::make_mut(receipt).native_release_sequence = Some(last);
             pending = Some(Arc::clone(receipt));
         }
-        // Only the release range is merged. Each intermediate canonical head
-        // stays separately owned, including an Assistant displaced by >8 Users.
         release = (*canonical).clone();
         release.first_position = assistant.first_position;
         release.count += assistant.count;

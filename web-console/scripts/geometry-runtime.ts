@@ -1,4 +1,3 @@
-/** Verify the reviewed CAD binary/glue and their actual memory maximum. */
 import { readFileSync, writeFileSync, readdirSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
@@ -60,8 +59,6 @@ if (process.argv.includes('--artifact')) {
   const directory = new URL('dist/assets/', root);
   const shipped = readdirSync(directory).filter(name => name.endsWith('.wasm')).map(name => readFileSync(new URL(name, directory)));
   if (!shipped.some(bytes => createHash('sha256').update(bytes).digest('hex') === assets['occt-import-js.wasm'].sha256)) throw new Error('Reviewed CAD WASM missing from production assets');
-  // Distribute the complete modified source and rebuild instructions alongside
-  // the binary, without requiring access to a particular repository branch.
   for (const file of ['README.md', 'LICENSE.md', 'UPSTREAM.json', 'rebuild.sh', 'configure-build.py', 'audit-build.py', 'step-bulk-lexer.patch', ...modifiedSources, 'dist/license.occt-import-js.txt', 'dist/license.occt.txt']) {
     const source = readFileSync(new URL(`../${file}`, cad)), target = new URL(`dist/cad-runtime-source/${file}`, root);
     mkdirSync(new URL('./', target), { recursive: true }); writeFileSync(target, source);

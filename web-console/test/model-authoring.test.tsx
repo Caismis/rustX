@@ -95,8 +95,6 @@ it('saves a newer Provider edit on request after the previous write is observed'
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(subject)).toHaveLength(1));
   fireEvent.change(url, {target:{value:'https://latest.example/v1'}});
-  // The newer draft waits while the first write is in flight, then the next
-  // Save submits it against the revision the observed write reported.
   await act(async () => release());
   await waitFor(() => expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -121,7 +119,6 @@ it('offers a manual Provider retry once an uncertain write is reread at the same
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(subject.request.mock.calls.filter(([request]) => request.method === 'configuration/sourcesRead')).toHaveLength(2));
   expect(writes(subject)).toHaveLength(1);
-  // The retained draft resubmits through the footer's Save.
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(subject)).toHaveLength(2));
   expect(writes(subject)[1][0]).toMatchObject({
@@ -199,8 +196,6 @@ it('switching credential modes removes the previous mode and its secret from the
   if (!screen.queryByLabelText('API Key')) await providerAction('Use an API Key');
   fireEvent.change(await screen.findByLabelText('API Key'), { target: { value: 'DISCARDED_FIXTURE_SECRET' } });
   await providerAction('Use an environment variable');
-  // The mode selection settles through the menu's close-and-submit gesture:
-  // the replacement field is awaited rather than assumed synchronous.
   fireEvent.change(await screen.findByLabelText('Environment variable'), { target: { value: 'PROVIDER_KEY' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(subject)).toHaveLength(1));
@@ -305,8 +300,6 @@ it('keeps auxiliary model settings editable after the primary model is removed',
   { source, context: source });
   const form = within(screen.getByRole('form', { name: 'Default model' }));
   fireEvent.click(form.getByRole('button', { name: 'Auxiliary models' }));
-  // Re-assert an explicit auxiliary after a Follow-session detour so Save has a
-  // real authored change while the missing primary model stays editable.
   await chooseOption('Auxiliary model', 'Follow selected model', form);
   await chooseOption('Auxiliary model', 'main', form);
   fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
@@ -339,11 +332,9 @@ it('keeps a new provider template as a draft across provider and settings page c
   fireEvent.click(within(screen.getByRole('dialog', { name: 'Add Provider' })).getByRole('button', { name: 'DeepSeek' }));
   fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
   expect((screen.getByLabelText('Base URL') as HTMLInputElement).value).toBe('https://api.deepseek.com/anthropic');
-  // Leaving the detail asks; staying keeps the draft.
   fireEvent.click(screen.getByRole('button', { name: 'Model Settings' }));
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Keep editing' }));
   expect((screen.getByLabelText('Base URL') as HTMLInputElement).value).toBe('https://api.deepseek.com/anthropic');
-  // Leaving the Settings page asks first; staying keeps the draft.
   fireEvent.click(screen.getByRole('tab', { name: 'Agent' }));
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Keep editing' }));
   await providerAction('Delete', within(screen.getByRole('form', { name: 'Provider DeepSeek' })));

@@ -45,8 +45,6 @@ export function ModelPanel(props: PanelProps) {
   </>;
 }
 
-/** As Dify's LLM output variables: `text`, `reasoning_content` and `usage`,
- * then `structured_output` while the structured output switch is on. */
 function ModelOutputs(props: PanelProps) {
   const tx = useTranslation(), { node, at, update } = useNode(props, 'model');
   const [open, setOpen] = useState(true), [configuring, setConfiguring] = useState(false);
@@ -81,7 +79,6 @@ export type Retry = NonNullable<Extract<NodeDefinition, { type: 'model' }>['retr
 const STRATEGIES = ['stop', 'default_value', 'fail_branch'] as const;
 const STRATEGY_TEXT = { stop: 'stop', default_value: 'default', fail_branch: 'branch' } as const;
 
-/** As Dify's retry on failure and error handling, under the outputs. */
 function ModelFailure(props: PanelProps) {
   const { node, at, update } = useNode(props, 'model');
   const retry = node.retry, strategy: Strategy = node.on_error ?? { type: 'stop' };
@@ -97,7 +94,6 @@ function ModelFailure(props: PanelProps) {
       const { on_error: _previous, ...rest } = current;
       const next: Strategy | undefined = type === 'stop' ? undefined : type === 'fail_branch' ? { type }
         : { type, text: '', ...(current.output.type === 'json_schema' ? { structured_output: {} } : {}) };
-      // Without a fail branch the node has no fail port, so its connections go.
       return replaceNodeExits(document, props.block, props.id, next ? { ...rest, on_error: next } : rest);
     });
   };
@@ -160,7 +156,6 @@ export function SliderField({ label, unit, min, max, step, value, onChange }: { 
   return <label className={editorCss.retryField}><span>{label}</span>{range}{number}</label>;
 }
 
-/** The declared fields of a structured output, as Dify lists them. */
 function SchemaTree({ schema, document, address }: { schema: unknown; document: WorkflowDocument; address: FieldAddress }) {
   const tx = useTranslation(), object = schemaObject(schema), properties = schemaObject(object?.properties) ?? {};
   const required = Array.isArray(object?.required) ? object.required : [];
@@ -234,7 +229,6 @@ export function AgentPanel(props: PanelProps) {
 
 type Agent = Extract<NodeDefinition, { type: 'agent' }>;
 
-/** Replace this Agent and drop connections on exits it no longer has. */
 function useAgentExits(props: PanelProps) {
   return (change: (agent: Agent) => Agent, array?: ArrayEdit) => props.edit(document => {
     const owner = blockAt(document, props.block), current = owner && nodeAt(owner, props.id);
@@ -243,8 +237,6 @@ function useAgentExits(props: PanelProps) {
   }, undefined, array);
 }
 
-/** As Dify's Agent output routes: the Agent picks one when it finishes,
- * and each route is an exit of its own. */
 function AgentRoutes(props: PanelProps) {
   const tx = useTranslation(), { node, at } = useNode(props, 'agent'), exits = useAgentExits(props);
   const routes = node.routes ?? [];
@@ -288,14 +280,12 @@ export function RouteId({ value, address, label, className, rename }: { value: s
     return to === from ? { status: 'unchanged' } : { status: 'applied', document: rename(document, from, to) };
   } });
   let shown = field.text;
-  if (!key) try { const parsed: unknown = JSON.parse(shown); if (typeof parsed === 'string') shown = parsed; } catch { /* Detached text remains visible. */ }
+  if (!key) try { const parsed: unknown = JSON.parse(shown); if (typeof parsed === 'string') shown = parsed; } catch {  }
   return <><TextInput className={clsx(editorCss.routeIdInput, className)} data-workflow-field={encodeField(address)} aria-label={label} aria-invalid={!!field.error || undefined} value={shown} onChange={event => field.change(key ? event.target.value : JSON.stringify(event.target.value))} onBlur={field.apply}
     onKeyDown={event => { if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') { event.preventDefault(); field.apply(); } else if (event.key === 'Escape') field.reset(); }} />
     {field.error && <small className={editorCss.hintError} role="alert">{describe(field.error)}</small>}<ConflictActions field={field} /></>;
 }
 
-/** As Dify's Agent error handling. There is no retry: a workflow child
- * writes the shared workspace directly, so another run could repeat it. */
 function AgentFailure(props: PanelProps) {
   const tx = useTranslation(), { node, at } = useNode(props, 'agent'), exits = useAgentExits(props);
   const strategy = node.on_error ?? { type: 'stop' as const };
@@ -324,7 +314,6 @@ function AgentOutputs(props: PanelProps) {
   const tx = useTranslation(), { node, at, update } = useNode(props, 'agent');
   const [open, setOpen] = useState(true), [configuring, setConfiguring] = useState(false);
   const schema = node.output.type === 'json_schema' ? node.output.schema : undefined;
-  // Routes add the chosen route's ID to either mode.
   const switchRow = node.routes?.length ? <div><dt><b>{/* i18n-raw: native output field name */ 'switch'}</b><code>{/* i18n-raw: JSON Schema type name */ 'string'}</code></dt><dd>{tx('workflows:prompt.agent-switch')}</dd></div> : undefined;
   return <section className={editorCss.group} aria-label={tx('workflows:prompt.output-variables')}>
     <h3 className={editorCss.groupHeading}>
@@ -348,13 +337,11 @@ function AgentOutputs(props: PanelProps) {
   </section>;
 }
 
-/** A structured output's declared fields, or the note that it has none. */
 function StructuredFields({ schema, document, address }: { schema: unknown; document: WorkflowDocument; address: FieldAddress }) {
   const tx = useTranslation();
   return Object.keys(schemaObject(schemaObject(schema)?.properties) ?? {}).length ? <SchemaTree schema={schema} document={document} address={address} /> : <p className={editorCss.structuredEmpty}>{tx('workflows:prompt.structured-empty')}</p>;
 }
 
-/** The named profile, chosen from those discovered in this scope. */
 function ProfileSelection(props: PanelProps) {
   const tx = useTranslation(), { node, at, update } = useNode(props, 'agent'), profiles = props.vocabulary?.profiles ?? [];
   return <Menu modal={false}>
@@ -371,7 +358,6 @@ function ProfileSelection(props: PanelProps) {
   </Menu>;
 }
 
-/** The Agent's task in the prompt editor, with the variables it inserts. */
 function AgentTask(props: PanelProps) {
   const tx = useTranslation(), { node, at, update } = useNode(props, 'agent');
   const [expanded, setExpanded] = useState(false), [session, setSession] = useState(0);

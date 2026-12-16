@@ -1,11 +1,3 @@
-//! The public `rustx` process contract (#428).
-//!
-//! App Server is the only external product control protocol. A bare `rustx`
-//! is help, and the retired standalone launch grammar is a bounded usage
-//! error. Neither composes anything: with stdin held open, missing or invalid
-//! authored configuration, a listening provider, and a selectable workspace
-//! MCP server in place, the process exits on its own, writes nothing to
-//! stdout, and leaves every byte under HOME and the workspace untouched.
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -48,8 +40,6 @@ impl Fixture {
             }
             Authored::Missing => {}
         }
-        // A workspace whose selected MCP server would leave a sentinel file
-        // if anything composed a runtime for it.
         let workspace = root.path().join("workspace");
         std::fs::create_dir_all(workspace.join(".agents")).unwrap();
         std::fs::write(
@@ -77,8 +67,6 @@ impl Fixture {
         self.root.path().join("workspace")
     }
 
-    /// Runs the real binary with stdin held open for the whole run, so a
-    /// process that waited for a protocol session could never exit here.
     async fn run(&self, arguments: &[String]) -> std::process::Output {
         let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_rustx"))
             .current_dir(self.workspace())
@@ -213,9 +201,6 @@ async fn retired_launch_invocations_are_bounded_usage_errors_without_effects() {
     }
 }
 
-/// The same option spellings stay valid under the surviving explicit
-/// subcommands, and the effect detector above is not vacuous: a real App
-/// Server startup visibly binds runtime storage in the same fixture.
 #[tokio::test]
 async fn surviving_commands_keep_their_options_and_startup_effects_are_observable() {
     let f = Fixture::new(Authored::Valid);

@@ -1,5 +1,3 @@
-//! Real Client stdio generations coexist across ordinary capability activation.
-
 use std::{
     path::Path,
     time::{Duration, Instant},

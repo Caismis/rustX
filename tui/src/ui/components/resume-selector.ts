@@ -1,4 +1,3 @@
-/** Focused Session management presentation; deletion authority stays native. */
 import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { SessionDeletionWorkflow, type DeletionClient, type DeletionContext, type ReconciledSessions } from "../session-deletion-workflow.ts";
 import type { SessionDeletePreview, SessionDeleteResult, SessionSummaryView } from "../../protocol/app-server.ts";
@@ -33,7 +32,6 @@ export class ResumeSelector implements PopupContent {
   #state: State = { kind: "selector" };
   #query: string;
   #nextOffset: number | undefined;
-  // Search/reconciliation invalidates older query AND continuation responses.
   #requestSerial = 0;
   #freshPreviewObligation: Extract<SessionDeletionWorkflow["state"], { kind: "needs_fresh_preview" }> | undefined;
   #workflowSerial = 0;
@@ -44,8 +42,6 @@ export class ResumeSelector implements PopupContent {
   constructor(options: Omit<SessionSelectorOptions, "sessions" | "nextOffset"> & { initialPage?: ReconciledSessions; client: DeletionClient; workflow: SessionDeletionWorkflow; alive: () => boolean; feedback: (text: string) => void }) {
     this.#client = options.client;
     this.#workflow = options.workflow;
-    // A fresh initial response already belongs to this generation. Mounting is
-    // not a mutation, and an older workflow page must not overwrite that read.
     this.#generation = this.#workflow.generation;
     this.#listStatus = options.initialPage ? "ready" : "unavailable";
     if (options.initialPage && this.#workflow.reconciliation.kind === "ready") {
@@ -113,15 +109,11 @@ export class ResumeSelector implements PopupContent {
     }
     const state = this.#state;
     if (state.kind === "selector") {
-      // Search remains editable while a native query is pending/unavailable,
-      // but old rows cannot be navigated, resumed, or selected for deletion.
       if (this.#listStatus !== "ready" && (["ctrl+d", "enter", "up", "down"] as const).some((key) => matchesKey(data, key))) return;
       this.selector.handleInput(data);
       return;
     }
     if (matchesKey(data, "escape")) {
-      // Execute/recovery may already have committed. Keep focus and the request
-      // serial until native settlement; local Esc cannot abandon that outcome.
       if (state.kind === "pending" && state.operation !== "preview") return;
       this.#workflow.dismiss();
       ++this.#workflowSerial;
@@ -181,8 +173,6 @@ export class ResumeSelector implements PopupContent {
     const state = workflow.state;
     if (state.kind === "pending") this.#state = { kind: "pending", operation: state.operation };
     else if (state.kind === "needs_fresh_preview") {
-      // Each surface attempts an obligation once. Disposing it leaves the owner
-      // intact so the next surface can attempt a new authoritative preview.
       if (this.#freshPreviewObligation !== state) {
         this.#freshPreviewObligation = state;
         void this.#preview(state.sessionId);
@@ -227,7 +217,6 @@ export class ResumeSelector implements PopupContent {
           onConfirm: () => { this.#workflow.execute(preview, { ...this.#anchor, query: this.#query }); },
         });
         this.#state = { kind: "confirm", preview, view };
-        // This synchronous installation follows the live/serial check in #preview.
         this.#workflow.adoptFreshPreview(preview.session_id);
         break;
       }

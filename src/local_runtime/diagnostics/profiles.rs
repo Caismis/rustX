@@ -1,5 +1,3 @@
-//! Offline inputs shared by source settings and Workflow Agent previews. A
-//! User file has no implicit Workspace, Session, Model or execution authority.
 use crate::local_runtime::config::CurrentRuntimeConfig;
 use crate::local_runtime::configuration::{
     ProspectiveSessionConfig, UserConfigManager,

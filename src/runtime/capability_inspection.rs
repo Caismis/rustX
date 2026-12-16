@@ -267,7 +267,6 @@ pub struct ResourceDiagnostic {
     pub reason: String,
 }
 impl ResourceDiagnostic {
-    /// A diagnostic of exactly one resource identity.
     pub(crate) fn resource(
         family: ResourceFamily,
         name: &(impl std::fmt::Display + ?Sized),
@@ -281,7 +280,6 @@ impl ResourceDiagnostic {
             error,
         )
     }
-    /// A diagnostic of one family's source document or collection as a whole.
     pub(crate) fn collection(
         family: ResourceFamily,
         error: &crate::runtime::resources::RuntimeResourceLoadError,
@@ -302,8 +300,6 @@ impl ResourceDiagnostic {
             reason: "Managed Python package is invalid or unreadable".into(),
         }
     }
-    /// Every diagnostic of the named Agent catalog, each attributed from the
-    /// catalog entry that owns it.
     pub(crate) fn of_agents(
         catalog: &crate::runtime::subagent::AgentCatalog,
     ) -> impl Iterator<Item = Self> + '_ {
@@ -318,8 +314,6 @@ impl ResourceDiagnostic {
                     .map(|error| Self::collection(ResourceFamily::Agent, error)),
             )
     }
-    /// Every diagnostic of the Workflow catalog, each attributed from the
-    /// catalog entry that owns it.
     pub(crate) fn of_workflows(catalog: &WorkflowCatalog) -> impl Iterator<Item = Self> + '_ {
         catalog
             .invalid()

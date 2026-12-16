@@ -1,11 +1,3 @@
-//! Registered foreground Workflow boundary and shipped-program conformance.
-//!
-//! Foundational local fixtures prove explicit registration and the canonical
-//! outer Tool boundary. The #223 reference scenarios compose graph parallelism,
-//! real candidate writes and frozen verification, bounded repair, and root HITL
-//! through strict provider-emulator sequences and native execution.
-//! Private child transcripts remain outside the single parent `ToolResult`.
-
 use crate::launch_fixture::LaunchFixture;
 use rustx::durable::{CanonicalStore, JournalStore, ObservationStore};
 use std::sync::Arc;
@@ -27,8 +19,6 @@ use rustx::runtime_client::{
     RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientEvent, RuntimeClientOutcome,
 };
 
-/// A hang guard for the next event, not a latency bound: a reference run
-/// spawns real child processes while the whole suite shares the machine.
 const EVENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 const MODEL: &str = "workflow-model";
@@ -233,7 +223,6 @@ async fn bounded_loop_exhaustion_keeps_one_outer_result_and_no_internal_provider
     let mut definition: serde_json::Value = serde_yaml_ng::from_str(TOOL_WORKFLOW).unwrap();
     let root = definition["block"].take();
     let inspect = root["nodes"]["inspect"].clone();
-    // Three rounds without a break condition: the Loop completes its count.
     definition["block"] = json!({"input":root["input"],"nodes": {"workflow_start":{"type":"start"},
         "feedback":{"type":"loop","loop_count":3,
             "loop_variables":[{"label":"files","var_type":"string","value":{"type":"literal","value":""}}],
@@ -309,7 +298,6 @@ model = "emulator/workflow-model"
 native = {read = 'direct'}
 "#;
 
-/// A Workspace enables its own Workflow files.
 const ENABLE: &str = "approval_mode = \"full_access\"\n[agent]\nworkflows = [\"review_pr\"]\n";
 
 const WORKFLOW: &str = r"description: Review the request with a native child agent.
@@ -405,7 +393,6 @@ impl Driver {
             .join("store.sqlite")
     }
 
-    /// Failure-only bounded evidence from the genuine provider/native owners.
     async fn failure_diagnostics(&self, emulator: &ProviderEmulator, stage: &str) {
         let requests = emulator.requests().await;
         eprintln!(
@@ -443,8 +430,6 @@ impl Driver {
         }
     }
 
-    /// Failure-only original Workflow owner evidence. Workflow activations are
-    /// deliberately absent from the continuable Agent directory.
     async fn child_failure_diagnostics(&self) {
         let checkpoint = self
             .runtime
@@ -457,8 +442,6 @@ impl Driver {
             let store =
                 SqliteConversationStore::open_existing(child.conversation.clone(), &self.database)
                     .expect("original Workflow-owned Child diagnostic store");
-            // new() captures one authentic native Child Source cut; every field
-            // below uses that same page cut, never a later capture or fake A.
             let page = rustx::runtime_client::trace::TraceProjection::new(&store)
                 .and_then(|projection| projection.page(None, 32))
                 .expect("original bounded Workflow Child Trace");
@@ -767,7 +750,6 @@ impl Driver {
         }
     }
 
-    /// Original canonical oracle; the checkpoint remains a bounded body cache.
     fn canonical_history(&self) -> Vec<rustx::message::types::MessageBlock> {
         let store = SqliteConversationStore::open_existing(
             self.runtime.runtime().conversation_id().clone(),
@@ -936,7 +918,6 @@ impl Driver {
         std::fs::write(workspace.join(".agents/workflows/review_pr.yaml"), workflow)
             .expect("workflow YAML");
         std::fs::write(workspace.join("rustx.toml"), ENABLE).expect("Workspace rustx.toml");
-        // Noncanonical incidental files have no Workflow identity.
         std::fs::write(
             workspace.join(".agents/workflows/inactive.txt"),
             "this is not a canonical Workflow definition: [",
@@ -1004,9 +985,6 @@ impl Driver {
         }
     }
 
-    // The observer consumes the new wire vocabulary before the existing
-    // semantic assertions. Retain carrier literals, never hydrated reads or
-    // native tool refinements, as the basis of subsequent edits.
     async fn next_event(&self) -> EventDelivery {
         let delivery = self.events.next().await;
         let EventDelivery::Event(mut record) = delivery else {
@@ -1046,8 +1024,6 @@ impl Driver {
     }
 
     fn submit(&self) -> std::pin::Pin<Box<tokio::sync::futures::Notified<'_>>> {
-        // Enable the existing native handoff waiter before admission. A terminal
-        // display event can arrive after notify_waiters has already fired.
         let mut handoff = Box::pin(self.runtime.runtime().settlement_signal().notified());
         handoff.as_mut().enable();
         futures_util::FutureExt::now_or_never(self.runtime.host().submit_inbound(vec![
@@ -1065,9 +1041,6 @@ impl Driver {
         handoff: std::pin::Pin<Box<tokio::sync::futures::Notified<'_>>>,
     ) -> (Vec<RuntimeClientEvent>, RuntimeClientOutcome) {
         let mut events = Vec::new();
-        // Human-interaction scenarios already consumed the admission/start
-        // records. Capture their genuine current owner before following the
-        // remaining terminal stream; this driver submits exactly one attempt.
         let checkpoint = self
             .runtime
             .host()
@@ -1104,9 +1077,6 @@ impl Driver {
                     );
                     events.extend(published.event.facts().iter().cloned());
                     if let Some(outcome) = outcome {
-                        // The client terminal observation precedes transfer
-                        // back to the runtime's idle slot. Await the native
-                        // handoff notification before attempting reload.
                         tokio::time::timeout(EVENT_TIMEOUT, handoff)
                             .await
                             .expect("Workflow native handoff completes");
@@ -1293,7 +1263,6 @@ fn child_failure_fields(
 }
 
 fn provider_request_diagnostics(requests: &[serde_json::Value]) {
-    // Keep every finite request's model visible even when an early prompt is large.
     let selected = &requests[..requests.len().min(32)];
     let mut budget = 16 * 1024;
     for request in selected {
@@ -1319,7 +1288,6 @@ fn provider_request_diagnostics(requests: &[serde_json::Value]) {
         let Some(messages) = request["body"]["messages"].as_array() else {
             continue;
         };
-        // The classifier consumes the original task, not repeated historical Tool results.
         for role in ["user", "system"] {
             if let Some(message) = messages
                 .iter()
@@ -1407,7 +1375,6 @@ fn provider_argument_diagnostics(value: &serde_json::Value, budget: &mut usize) 
 
 fn print_provider_text(label: &str, text: &str, max_chars: usize, budget: &mut usize) {
     let header = format!("provider original {label}=");
-    // Leave room for the other genuine classifier/call fields of this same request.
     let mut remaining = budget.saturating_sub(header.len() + 1).min(320);
     let prefix: String = text
         .chars()
@@ -1521,9 +1488,6 @@ fn record_writer_starts(
     workflows: &[rustx::runtime::workflow::read_model::WorkflowRunView],
     started: &tokio::sync::watch::Sender<usize>,
 ) {
-    // The native owner installs child and Waiting{Agent} together. Running
-    // may already be superseded when its event is read; inline run bodies may
-    // be absent. The provider's own gate independently proves request arrival.
     let count = workflows
         .iter()
         .flat_map(|run| &run.instances)
@@ -1565,8 +1529,6 @@ async fn workflow_selection_rejects_an_identity_outside_the_canonical_root() {
         workspace,
         runtime_root: root.path().join("private"),
     };
-    // A file outside the canonical root is no Workflow: enabling it enables
-    // nothing, and the Session still starts.
     let resources =
         LocalConversationCore::compose(&paths.resolve(), &LocalRuntimeDependencies::default())
             .await
@@ -1698,7 +1660,6 @@ async fn fixed_question_and_review_use_root_client_while_parent_model_remains_in
                         invocation_id,
                         rustx::tools::types::ToolInvocationId::Workflow { .. }
                     ));
-                    // Decline is ordinary data; this fixed program still reaches Review.
                     InteractionResponse::Questionnaire {
                         response: QuestionnaireResponse::Declined,
                     }
@@ -1771,8 +1732,6 @@ async fn fixed_question_and_review_use_root_client_while_parent_model_remains_in
 }
 
 fn copy_reference(source: &std::path::Path, target: &std::path::Path) {
-    // Copy the shipped authoring inputs. Running the example can create a
-    // local .venv with symlinks, and this fixture provisions its own venv.
     for path in [
         "rustx.toml",
         "AGENTS.md",
@@ -1815,7 +1774,6 @@ impl Driver {
             .as_table_mut()
             .unwrap()
             .remove("profile");
-        // The Workspace enables its own Workflow files.
         let enabled = config["agent"]
             .as_table_mut()
             .unwrap()
@@ -1826,13 +1784,6 @@ impl Driver {
             toml::to_string_pretty(&config).unwrap(),
         )
         .unwrap();
-        // The copied example's authored configuration is now the bound User
-        // fixture; the Workspace keeps only the Workflows it enables.
-        //
-        // Full Access is required so the outer Workflow and its nested
-        // write/bash tools are not Plan-elevated. Root HITL for this fixture is
-        // the questionnaire + plan Review; write/check proof is the shared
-        // workspace and frozen Workflow nodes below.
         std::fs::write(
             workspace.join("rustx.toml"),
             toml::to_string(&toml::toml! {
@@ -1903,8 +1854,6 @@ impl Driver {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shipped_repair_uses_real_writes_checks_and_root_human_decisions() {
-    // Root human decisions here are the questionnaire + plan Review. Write and
-    // bash run under Full Access without ordinary Approval interactions.
     Box::pin(reference_repair(false, false)).await;
 }
 
@@ -1945,9 +1894,6 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
     let handoff = driver.submit();
     let release_writers = async {
         for iteration in 1..=iterations {
-            // The provider guard owns provider readiness, not the previous
-            // writer's physical settlement/check/workspace transitions. The
-            // native event loop below already owns their liveness guard.
             while *writer_starts.borrow_and_update() < iteration {
                 writer_starts
                     .changed()
@@ -1959,13 +1905,6 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
                 .await;
             assert_eq!(emulator.requests().await.len(), 2 * iteration + 2);
             if tampered && iteration == 2 {
-                // The second writer's provider gate is after the first native
-                // check's settlement and failed-finding commit, before repair.
-                // The forged checker the first writer left in the shared
-                // workspace did not redefine the frozen verification.
-                // Physical provider admission can precede the Root's source
-                // publication. Wait for that exact native revision through
-                // the subscribed records before capturing one public cut.
                 let required_revision = driver
                     .runtime
                     .tool_runtime()
@@ -1999,9 +1938,6 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
                     if admitted >= 2 {
                         break (checkpoint, workflows);
                     }
-                    // A different progress fact can publish the native child
-                    // row before this child's own admission fact commits.
-                    // Await the Journal frontier in the same public cut too.
                     workflow_publications
                         .changed()
                         .await
@@ -2046,9 +1982,6 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
             else {
                 panic!("events")
             };
-            // Every complete published record is a readiness observation.
-            // Workflow source revisions can arrive in outer metadata without
-            // an inline WorkflowsUpdated fact or checkpoint replacement.
             let (kind, revision) = match event.event.as_ref() {
                 RuntimeClientEvent::ProjectionTransition { metadata, .. } => (
                     "projection_transition",
@@ -2065,8 +1998,6 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
                 _ => ("other", None),
             };
             if let Some(revision) = revision {
-                // Wake readers for a new Journal frontier even when the
-                // Workflow domain revision itself has not changed.
                 published_workflows.send_modify(|old| *old = (*old).max(revision));
             }
             let native = driver.runtime.tool_runtime().workflows().snapshot();
@@ -2104,9 +2035,6 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
                         ref questionnaire, ..
                     } => {
                         questions += 1;
-                        // The answer names the option by its index in the
-                        // published request, exactly as a Runtime Client
-                        // resolves a display label locally.
                         let option_index = questionnaire.questions[0]
                             .answer
                             .options()
@@ -2128,8 +2056,6 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
                     }
                     InteractionKind::Review { review, .. } => {
                         reviews += 1;
-                        // Only the plan is reviewed, before any writer
-                        // can start: the explicit Branch gates the Loop.
                         assert_eq!(emulator.requests().await.len(), 2);
                         assert_eq!(*writer_started.borrow(), 0);
                         InteractionResponse::Review {
@@ -2195,10 +2121,6 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
                 .failure_diagnostics(&emulator, "reference decision count")
                 .await;
         }
-        // Full Access admits write/bash without ordinary Approval. The
-        // questionnaire and plan Review remain the root human decisions;
-        // Implementer writes and frozen checker runs are asserted via the
-        // workspace contents and Workflow node inventory below.
         assert_eq!((questions, reviews, approvals), (2, 1, 0));
         assert_eq!(writes, 0);
         assert_eq!(check_commands, [] as [std::string::String; 0]);
@@ -2324,8 +2246,6 @@ async fn shipped_parallel_reverses_completion_without_git_or_parent_orchestratio
     emulator.await_gate("parallel-child-1").await;
     assert_eq!(emulator.requests().await.len(), 3);
     emulator.release_gate("parallel-child-1").await;
-    // The native owner publication, not elapsed time, proves the second child
-    // settled while the first provider response is still held.
     loop {
         let EventDelivery::Event(_) = tokio::time::timeout(EVENT_TIMEOUT, driver.next_event())
             .await

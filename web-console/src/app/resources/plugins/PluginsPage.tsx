@@ -67,8 +67,6 @@ export function PluginsPage({ visible, client, host, authority, associations, in
   const clientSource: PluginClientSource | undefined = execution && clientWorkspace && (scope === 'global' || clientWorkspace.id === workspace?.id)
     ? { label: clientWorkspace.displayName, directory: execution.cwd, session: execution.id } : undefined;
   const bound = scope === 'workspace' && workspace?.id === clientWorkspaceId ? execution : undefined;
-  // A Client catalog association can outlive the Host's access to its path.
-  // Native admits that exact Session and directory independently of Host I/O.
   const clientOnly = !!bound && association?.status === 'unavailable';
   const awaiting = scope === 'workspace' && !!executionSession && workspace?.id === initialWorkspace && (!association || association.status === 'pending' || association.status === 'refreshing');
   const hostId = catalog?.authorityId;

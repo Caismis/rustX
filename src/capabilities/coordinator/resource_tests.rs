@@ -1,4 +1,3 @@
-//! Resources capability publication uses the ordinary candidate/epoch boundary.
 use super::*;
 use crate::capabilities::selection::{SourceExposure, SourcePolicyDocument, SourceToolSelection};
 use crate::tools::mcp::fixture::{FixtureServer, serve_if_fixture_mode};
@@ -41,7 +40,7 @@ fn assert_helpers(snapshot: &CapabilitySnapshot, count: usize) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One source-wide/Exact/demand matrix crosses real publication boundaries.
+#[allow(clippy::too_many_lines)]
 async fn resource_only_sources_publish_three_helpers_only_for_source_wide_authority() {
     if serve_if_fixture_mode(FixtureServer {
         resources_supported: true,
@@ -99,7 +98,6 @@ async fn resource_only_sources_publish_three_helpers_only_for_source_wide_author
     );
     assert!(disabled_snapshot.resource_sources().contains(&source));
 
-    // Workflow demand may prepare a source without granting Root read authority.
     inputs.agent_activation.profile.tools.sources.clear();
     let workflow_only = coordinator
         .prepare_candidate_with_inputs(inputs.clone())
@@ -138,8 +136,6 @@ async fn resource_only_sources_publish_three_helpers_only_for_source_wide_author
     );
     assert_eq!(several.to_capabilities_manifest().mcp.len(), 2);
 
-    // The helper schemas stay fixed while executor authority shrinks. This
-    // must publish even when Workflow demand retains both available sources.
     inputs
         .agent_activation
         .profile
@@ -169,7 +165,6 @@ async fn resource_only_sources_publish_three_helpers_only_for_source_wide_author
     );
     assert_eq!(narrowed.to_capabilities_manifest().mcp.len(), 1);
 
-    // Configured bindings alone contribute neither facts nor helpers.
     inputs.source_demand.sources.clear();
     inputs.agent_activation.profile.tools.sources.clear();
     let inert = coordinator

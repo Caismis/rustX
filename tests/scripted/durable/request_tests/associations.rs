@@ -1,4 +1,3 @@
-//! Frozen association replay and materialization limits.
 use super::manifest_store::{selected_snapshot, selected_tool_batch};
 use super::*;
 use crate::durable::sqlite::request::snapshot::load_request_snapshot_bounded;
@@ -219,7 +218,7 @@ fn rejected_bounded_association_read_never_materializes_the_flat_array() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Large valid fixture exercises every full historical association consumer.
+#[allow(clippy::too_many_lines)]
 fn large_assistant_preserves_associations_across_reload_retry_continuation_and_archive() {
     use rustx_types::message::types::ReasoningBlock;
     use rustx_types::model::replay::ReplayOrigin;

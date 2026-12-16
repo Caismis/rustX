@@ -31,21 +31,8 @@ use crate::runtime::cancellation::{
 };
 use crate::runtime::types::CancellationReason;
 
-/// The adjudication of one model-turn start arbitration.
-///
-/// Exactly one of the two outcomes is possible for one arbitration call:
-/// either attempt cancellation linearized first (and the request never
-/// starts), or the durable request-start commit linearized first (and the
-/// request has durably started).
 pub(crate) enum StartAdjudication<T> {
-    /// Cancellation linearized before the durable request-start commit:
-    /// the model turn never starts. No `RequestSnapshot`, no
-    /// `ModelRequestStarted`, no request-scoped context commit, and no
-    /// provider invocation exist for this request.
     CancelledBeforeStart,
-    /// The durable request-start commit won: the model request has durably
-    /// started. Any later cancellation is post-start cancellation of this
-    /// already-started request and can never reclassify it as never-started.
     Started(T),
 }
 
@@ -81,16 +68,9 @@ struct ModelTurnStartGate {
 #[derive(Clone, Debug)]
 pub struct AgentCancellation {
     signal: CancellationSignal,
-    /// The default cause is used only if cancellation has not yet been
-    /// requested. The first request that wins the start gate stores the
-    /// absorbing semantic cause; later requests cannot rewrite it.
     default_reason: CancellationReason,
     reason: Arc<Mutex<Option<CancellationReason>>>,
     start_gate: Arc<ModelTurnStartGate>,
-    /// A process-local marker shared with every execution view of this
-    /// attempt. Interaction control failure is intentionally not modelled as
-    /// cancellation: it must stop supervised continuation without
-    /// synthesizing a human outcome.
     interaction_failure: InteractionFailureSignal,
 }
 
@@ -177,29 +157,6 @@ impl AgentCancellation {
         }
     }
 
-    /// The one cancellation-vs-start linearization point of every model
-    /// turn of this attempt (Issue #12, M9b).
-    ///
-    /// The Agent Loop calls this exactly once per actual model request —
-    /// the first turn, every tool→model continuation, every recovered
-    /// continuation, every transient retry, and every context-overflow retry
-    /// — with the durable
-    /// request-start commit as `commit`. The gate is held across the check
-    /// and the commit, so exactly one of cancellation and the durable start
-    /// commit can linearize first:
-    ///
-    /// - cancellation already requested ⇒
-    ///   [`StartAdjudication::CancelledBeforeStart`], `commit` never runs,
-    ///   and no request-scoped fact becomes durable;
-    /// - the durable commit runs and succeeds ⇒
-    ///   [`StartAdjudication::Started`], and a cancellation arriving while
-    ///   the commit executed (blocked on the gate) is post-start
-    ///   cancellation of the now-started request;
-    /// - the durable commit fails ⇒ the `Err` propagates, no start fact
-    ///   exists, and no start claim is left behind.
-    ///
-    /// The provider invocation is never part of this arbitration: it may
-    /// only happen after [`StartAdjudication::Started`] returned.
     pub(crate) fn arbitrate_model_turn_start<T, E>(
         &self,
         commit: impl FnOnce() -> Result<T, E>,
@@ -256,8 +213,6 @@ impl AgentCancellation {
             .with_interaction_failure(self.interaction_failure.clone())
     }
 
-    /// Whether this attempt has encountered a failed semantic interaction
-    /// control path.
     #[must_use]
     pub(crate) fn interaction_failed(&self) -> bool {
         self.interaction_failure.is_marked()
@@ -287,7 +242,6 @@ mod tests {
         signal.cancelled().await;
     }
 
-    /// The model-invocation child signal follows the attempt signal.
     #[tokio::test]
     async fn model_invocation_follows_attempt_cancellation() {
         let signal = AgentCancellation::new(CancellationReason::ParentCancelled);
@@ -300,7 +254,6 @@ mod tests {
             .expect("invocation must be cancelled with the attempt");
     }
 
-    /// The owner signal follows the attempt's cancellation transition.
     #[tokio::test]
     async fn owner_signal_follows_attempt_cancellation() {
         let signal = AgentCancellation::new(CancellationReason::UserRequested);
@@ -310,9 +263,6 @@ mod tests {
         assert!(tool_signal.is_cancelled());
     }
 
-    /// An execution-derived child can be cancelled independently, but owner
-    /// cancellation still propagates to it and the owner retains its live
-    /// first-winner cause.
     #[test]
     fn execution_child_cannot_cancel_or_relabel_attempt() {
         let attempt = AgentCancellation::new(CancellationReason::UserRequested);
@@ -332,25 +282,17 @@ mod tests {
         assert_eq!(attempt.reason(), CancellationReason::RuntimeShutdown);
     }
 
-    /// Issue #12 (M9c): a foreground execution context taken **before** the
-    /// cancellation race reads the winning cause from the attempt authority,
-    /// not from a start-time snapshot of the attempt's default cause.
     #[tokio::test]
     async fn execution_view_reports_the_winning_cause_not_the_start_snapshot() {
         let attempt = AgentCancellation::new(CancellationReason::UserRequested);
-        // The executor's context is built at tool start, long before any
-        // cancellation exists.
         let view = attempt.execution_cancellation();
         assert!(!view.is_cancelled());
-        // Runtime drain wins the first cancellation.
         assert!(attempt.request_cancel(CancellationReason::RuntimeShutdown));
         view.cancelled().await;
         assert_eq!(view.reason(), CancellationReason::RuntimeShutdown);
         assert_eq!(attempt.reason(), CancellationReason::RuntimeShutdown);
     }
 
-    /// The first winner is absorbing through the execution view as well: a
-    /// later runtime drain cannot relabel a user cancellation.
     #[tokio::test]
     async fn execution_view_keeps_the_first_winning_cause() {
         let attempt = AgentCancellation::new(CancellationReason::UserRequested);
@@ -375,8 +317,6 @@ mod tests {
         assert_eq!(user_first.reason(), CancellationReason::UserRequested);
     }
 
-    /// Cancellation that linearized before the arbitration wins: the commit
-    /// closure never runs.
     #[tokio::test]
     async fn cancellation_before_arbitration_never_commits() {
         let signal = AgentCancellation::new(CancellationReason::UserRequested);
@@ -390,8 +330,6 @@ mod tests {
         ));
     }
 
-    /// A successful commit linearizes the start; a cancellation that raced
-    /// the commit (blocked on the gate) is post-start cancellation.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn committed_start_wins_over_concurrent_cancellation() {
         let signal = AgentCancellation::new(CancellationReason::UserRequested);
@@ -415,8 +353,6 @@ mod tests {
                     .expect("cancel-return channel stays open");
             }
         });
-        // The arbitration runs on its own thread: its commit closure parks
-        // inside the gate until the test releases it.
         let arbiter = std::thread::spawn({
             let signal = signal.clone();
             move || {
@@ -429,8 +365,6 @@ mod tests {
                 })
             }
         });
-        // Wait until the cancellation is provably in flight (its `cancel()`
-        // is blocked on the gate the parked arbitration holds).
         cancel_called_rx
             .recv()
             .expect("cancel-called channel stays open");
@@ -451,8 +385,6 @@ mod tests {
         assert!(signal.is_cancelled());
     }
 
-    /// A failed commit leaves no start claim behind: a later arbitration
-    /// still observes cancellation honestly.
     #[tokio::test]
     async fn failed_commit_leaves_no_start_claim() {
         let signal = AgentCancellation::new(CancellationReason::UserRequested);
@@ -460,7 +392,6 @@ mod tests {
             signal.arbitrate_model_turn_start(|| -> Result<u32, &str> { Err("boom") });
         assert!(matches!(arbitration, Err("boom")));
         assert!(!signal.is_cancelled());
-        // A later commit may still succeed (the failure claimed nothing).
         let arbitration = signal.arbitrate_model_turn_start(|| -> Result<u32, &str> { Ok(3) });
         assert!(matches!(
             arbitration,

@@ -3,11 +3,6 @@ import { jobStateLabel } from './status-labels';
 import type { Translate } from '../locale/translation';
 import type { AgentStatusView, RuntimeClientStatusSection } from '../../../protocol/app-server/v96';
 
-/** Agent Status is historical, request-scoped model context. Nothing here is a
- * current-state authority: current Todo is `snapshot.todos`, current Goal is
- * `snapshot.goal`, current Queue is `snapshot.inbound`. This module only decides
- * *where* one composition belongs and *what* its typed sections say. */
-
 /** Where one composed Agent Status belongs, per the runtime's own published facts.
  *
  * `FreshInbound` wins unconditionally when both opportunities exist: an exact
@@ -146,8 +141,6 @@ function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatu
   if (section.type !== 'todo' || !section.active_count) return undefined;
   const values: string[] = [];
   if (section.current) values.push(clip(section.current.content, DETAIL_LIMIT));
-  // Counts restate the runtime's committed totals; they are never recomputed from
-  // the bounded task list, which may omit entries.
   const counts = [tx('agent:copy.value-active', { p0: section.active_count })];
   if (section.completed_count > 0) counts.push(tx('agent:copy.value-completed', { p0: section.completed_count }));
   values.push(counts.join(' · '));
@@ -171,14 +164,13 @@ export function formatStatusTime(tx: Translate, currentTime: string, timezone?: 
 function zonedParts(tx: Translate, instant: Date, zone: string): string | undefined {
   let parts;
   try { parts = new Intl.DateTimeFormat(tx.language, { timeZone: zone, hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'short' }).formatToParts(instant); }
-  catch { return undefined; } // An unknown IANA zone is a runtime fact this client cannot render, not a render failure.
+  catch { return undefined; }
   const value = (type: string) => parts.find(part => part.type === type)?.value;
   const hour = value('hour'), minute = value('minute'), name = value('timeZoneName');
   if (hour === undefined || minute === undefined) return undefined;
   return name === undefined ? `${hour}:${minute}` : `${hour}:${minute} ${name}`;
 }
 
-/** Bounds one externally derived value without rewriting it into a lie. */
 function clip(text: string, limit: number): string {
   const flat = text.replace(/\s+/gu, ' ').trim();
   const characters = [...flat];

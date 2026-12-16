@@ -90,13 +90,9 @@ function deletion(c: LifecycleContext, result: RuntimeClientSessionDeletionResul
   if (result.status === 'committed_cleanup_pending' || result.status === 'committed_durability_uncertain') return { epoch: c.budget.identity(), facts: { ...revoke(c.facts), attachmentIntent: 'released', attachment: 'detached', target: undefined, deleting: true, deletionRecovery: result.status, deletionCommitted: result.status, recoveringDeletion: false, error: undefined } };
   return { facts: { ...c.facts, deleting: false, deletionRecovery: undefined, deletionCommitted: undefined, recoveringDeletion: false, error: undefined } };
 }
-/** Stable actor transaction delivery: intent changes never dispose a completion.
- * Only this function performs finite port I/O; all facts change through events. */
 async function execute(self: { getSnapshot(): { context: LifecycleContext }; send(event: LifecycleEvent): void }, op: Operation) {
   const { port } = self.getSnapshot().context;
   const context = () => self.getSnapshot().context;
-  // Caller freshness may synchronously send a lifecycle command. Read actor
-  // authority again after it returns; never carry a context across that callback.
   const current = () => intentCurrent(context(), op) && op.command.current() && intentCurrent(context(), op);
   const settlement = () => owned(context(), op.token) && context().generation === op.generation;
   const submit = () => self.send({ type: 'SUBMIT', token: op.token });
@@ -133,13 +129,8 @@ async function execute(self: { getSnapshot(): { context: LifecycleContext }; sen
             if (settlement()) {
               self.send({ type: 'ATTACH_ACK', token: op.token, result });
               if (result.target.session_id !== context().id || result.target.conversation_id !== conversation) throw new Error('Mismatched attachment identity.');
-              // A caller check can synchronously release the actual claim.
-              // Read its native proof again after that callback has returned.
               const callerCurrent = current();
               const observation = context().facts.attachmentObservation;
-              // The acknowledged native claim survives a superseded Shell
-              // selection. Establish its bounded baseline under that claim's
-              // own proof; only navigation completion belongs to the caller.
               if (observationCurrent(context(), observation)) await port.observeAttached(result, () => observationCurrent(context(), observation), () => {
                 if (callerCurrent && current() && controlCurrent(context(), observation)) op.command.attached?.(result.target);
               });
@@ -154,8 +145,6 @@ async function execute(self: { getSnapshot(): { context: LifecycleContext }; sen
         catch (error) { if (port.classify(error) !== 'stale-route') throw error; }
       }
     } else if (op.command.kind === 'switch') {
-      // Switch composes another executable Node. Reauthorize its immutable cwd
-      // before dispatch, then retain the actual native outcome independently.
       const admission = await port.admit(current);
       const admitted = () => !!admission && admission.current() && current();
       if (!admission || !admitted()) throw new Error('Switch admission retired before dispatch.');
@@ -222,16 +211,11 @@ export const sessionLifecycleMachine = setup({
       const valid = result.target.session_id === c.id && result.target.conversation_id === op.conversation;
       const target = Object.freeze({ ...result.target });
       const observation = valid && intentCurrent(c, op) && c.facts.nodeId === op.node ? Object.freeze({ generation: c.generation, target, nodeId: op.node!, intentRevision: op.revision }) : undefined;
-      // A fresh native claim establishes current ownership; historical transport
-      // uncertainty remains in the client diagnostic owner.
       return { active: valid ? { ...op, stage: 'acknowledged' as const } : op, unresolved: valid ? undefined : c.unresolved, attachmentResult: observation ? result : undefined, facts: { ...c.facts, target, attachmentNodeId: op.node, attachmentObservation: observation, attachment: 'attached' as const, passiveHistory: undefined }, residency: { conversation: result.target.conversation_id, generation: c.generation } };
     }),
     settle: assign(({ context: c, event }) => {
       if (event.type !== 'SETTLED' || !c.active) return {};
       if (c.active.generation !== c.generation) {
-        // An acknowledged Attach has a known native outcome. Losing its
-        // subsequent read/subscription cannot turn that fact into an unknown
-        // mutation or revoke a later transport's retained attachment intent.
         if (!event.outcome.ok && c.active.stage !== 'acknowledged' && c.port.classify(event.outcome.error) === 'uncertain') return { unresolved: { kind: c.active.command.kind, error: event.outcome.error }, facts: { ...c.facts, attachmentIntent: 'released' } };
         if (!event.outcome.ok && c.active.command.kind === 'delete' && c.port.classify(event.outcome.error) === 'unsent') return { facts: { ...c.facts, deleting: false } };
         return {};
@@ -286,8 +270,6 @@ export const sessionLifecycleMachine = setup({
     }),
     routeClosed: assign(({ context: c, event }) => {
       if (event.type !== 'ROUTE_CLOSED' || !sameClaim(c.facts.target, event.target)) return {};
-      // A sent Switch closes its old claim before its acknowledgement arrives.
-      // Revoke control immediately; its finite receipt still owns the outcome.
       const switching = c.active?.command.kind === 'switch' && c.active.stage === 'sent' && sameClaim(c.active.target, event.target);
       return { facts: { ...revoke(c.facts), target: undefined, attachment: 'stale', error: c.facts.deleting || switching ? undefined : 'Session connection closed. Open the Session to inspect its current state.' } };
     }),
@@ -354,7 +336,6 @@ export const sessionLifecycleMachine = setup({
     },
     opening: { entry: ['begin', 'execute'] }, releasing: { entry: ['begin', 'execute'] },
     switching: { entry: ['begin', 'execute'] }, deleting: { entry: ['begin', 'execute'] }, recovering: { entry: ['begin', 'execute'] },
-    // Retired actors accept only their already-owned transaction completion.
     retired: { on: { OPEN: { actions: 'reject' }, RELEASE: { actions: 'reject' }, SWITCH_NODE: { actions: 'reject' }, DELETE: { actions: 'reject' }, RECOVER: { actions: 'reject' },
       SETTLED: { guard: 'correlated', actions: ['finish', 'clear'] }, ADVANCE: {}, SENT: {}, SUBMIT: {}, NODE: {}, SELECTION: {}, ATTACH_ACK: {}, TRANSPORT: {}, RESTORE_INTENT: {}, RECONNECT: { actions: 'reject' }, INSPECT_DELETION: { actions: 'reject' }, ROUTE_CLOSED: {}, OBSERVATION: {} } },
   },

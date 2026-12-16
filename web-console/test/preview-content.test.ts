@@ -151,7 +151,6 @@ it('unchanged return reauthorizes before restoring every loaded page, without a 
 it('changed versions retire the entire prefix and restart at one; equal hints do not reread content', async () => {
   const f = fixture(true); f.owner.activate(); f.owner.ensure('pages'); await f.waitCall(() => f.pages.length === 1); f.page(0, 'old'); await until(f.owner, () => !f.owner.getSnapshot().loading);
   f.hint(); await f.waitCall(() => f.probes.length === 1); f.hint(); f.probes[0].result.resolve('v1');
-  // A hint arriving after dispatch requests exactly one successor validation.
   await f.waitCall(() => f.probes.length === 2); f.probes[1].result.resolve('v1'); await until(f.owner, () => !f.owner.getSnapshot().loading);
   expect(f.pages).toHaveLength(1); expect(f.owner.getSnapshot().text).toBe('old');
   f.hint(); await f.waitCall(() => f.probes.length === 3); f.probes[2].result.resolve('v2'); await f.waitCall(() => f.pages.length === 2);

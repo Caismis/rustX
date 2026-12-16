@@ -19,7 +19,6 @@ async fn gate_async_waiters_cancel_and_observe_both_entry_orders() {
     })
     .await
     .expect("all registered gate waiters observe entry");
-    // Entry before registration must not need another notification.
     let mut late = Box::pin(gate.wait_entered_async());
     assert!(futures_util::poll!(&mut late).is_ready());
     drop(release);
@@ -30,7 +29,6 @@ async fn gate_async_waiters_cancel_and_observe_both_entry_orders() {
     assert!(futures_util::poll!(&mut never_entered).is_pending());
     drop(never_entered);
     drop(release);
-    // No detached blocking waiter can keep this executor alive on teardown.
 }
 
 /// A wake from the admission task enters Tokio's private LIFO slot.
@@ -68,8 +66,6 @@ fn attempt_execution_probe_hands_off_woken_peer_before_parking() {
                 parked_gate.enter();
             }
         });
-        // This controller is outside the one-worker executor. The peer
-        // was registered before this task woke it and immediately parked.
         gate.wait_entered();
         let progress_while_held = if handoff {
             progressed.recv_timeout(guard).map(|()| true)
@@ -80,8 +76,6 @@ fn attempt_execution_probe_hands_off_woken_peer_before_parking() {
             ));
             Ok(false)
         };
-        // Always unblock/join the physical worker before asserting the
-        // liveness result, including a failed handoff implementation.
         drop(release);
         runtime.block_on(async {
             admission.await.unwrap();

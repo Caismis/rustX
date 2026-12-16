@@ -1,7 +1,5 @@
-/** Presentation only: native instances, never inferred graph progression. */
 import type { WorkflowRunView, WorkflowState, WorkflowInstanceView } from "../../protocol/app-server.ts";
 
-/** Layout by native parent identity; this neither chooses nor follows control edges. */
 function treeRows(rows: WorkflowInstanceView[]): Array<[WorkflowInstanceView, number]> {
   const groups = new Map<string, WorkflowInstanceView[]>();
   for (const row of rows) {
@@ -27,7 +25,6 @@ function treeRows(rows: WorkflowInstanceView[]): Array<[WorkflowInstanceView, nu
     }
   }
   for (const [key, group] of groups) if (group[0]!.block.definition.blocks.length === 0) block(key, 0);
-  // Native truncation may omit a parent; retain every remaining child row.
   for (const key of groups.keys()) block(key, 0);
   return result;
 }

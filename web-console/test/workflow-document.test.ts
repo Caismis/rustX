@@ -9,7 +9,6 @@ import { projectScene } from '../src/app/workflows/ui/editor/scene';
 import { viewId } from '../src/app/workflows/ui/editor/selection';
 import { readJson } from '../shared/json-numbers';
 
-/** The six native examples exactly as the App Server returns them. */
 function example(id: string): WorkflowDocument {
   return exampleSource(id).document!;
 }
@@ -32,15 +31,12 @@ describe('native Workflow editing document', () => {
       for (const path of blocks(original)) {
         const block = blockAt(original, path)!;
         for (const node of Object.keys(block.nodes)) {
-          // Rename there and back: identities, edges, entry and references
-          // return exactly; nothing else in the program moved.
           const renamed = renameNode(original, path, node, `${node}_renamed`);
           expect(sameDocument(renamed, original)).toBe(false);
           expect(blockAt(renamed, path)!.nodes[node]).toBeUndefined();
           expect(sameDocument(renameNode(renamed, path, `${node}_renamed`, node), original)).toBe(true);
         }
       }
-      // Untouched advanced fields survive every structural edit elsewhere.
       const edited = setWorkflow(original, { description: 'changed', timeout_seconds: original.timeout_seconds });
       expect(sameDocument({ ...edited, description: original.description }, original)).toBe(true);
     }
@@ -65,14 +61,11 @@ describe('authored maps and the browser number contract', () => {
       expect(readJson(text), text).toEqual({ ok: false, reason: 'number' });
     }
     expect(readJson('{"a": ')).toEqual({ ok: false, reason: 'syntax' });
-    // What is accepted serializes back to the very token native receives.
     const accepted = readJson('[2.5, -0.25, 9007199254740991, 1e21]');
     expect(accepted.ok && JSON.stringify(accepted.value)).toBe('[2.5,-0.25,9007199254740991,1e+21]');
   });
 
   it('refuses negative zero in every spelling and position before an integer rule accepts it', () => {
-    // `-0` is an integer token and `Number.isSafeInteger(-0)` holds, yet it
-    // would be written as `0`.
     for (const text of ['-0', '-0.0', '-0e0', '-0E+5', '-0.000e-3', '[1, -0]', '{"a": {"b": [2, -0]}}', '{"n": -0, "ok": 1}']) {
       expect(readJson(text), text).toEqual({ ok: false, reason: 'number' });
     }
@@ -113,7 +106,6 @@ describe('field addresses', () => {
 
   it('keeps a direct key containing dots apart from the nested path it spells', () => {
     expect(encodeField(direct)).not.toBe(encodeField(nested));
-    // An authored key is never a structural component of the same name.
     expect(encodeField(nodeField(ROOT, 'n', ['arguments', 'fields', { key: 'fields' }]))).not.toBe(encodeField(nodeField(ROOT, 'n', ['arguments', 'fields', 'fields'])));
     const document = fixture();
     expect(fieldText(document, direct)).toBe('1');

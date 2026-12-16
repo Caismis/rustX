@@ -122,9 +122,6 @@ pub const TOOL_ANNOUNCE: &str = "announce";
 /// [`RECOVERY_EXTRA_TOOL_GENERATIONS_ENV`]: the observable catalog change of
 /// a successful capability refresh.
 pub const TOOL_EXTRA: &str = "extra";
-// The fixture deliberately has no tool that blocks its read loop: a server
-// that stops reading could not observe `notifications/cancelled`, which is
-// exactly the protocol fact several regressions must prove reached it.
 
 /// The published catalog of one generation.
 #[must_use]
@@ -405,12 +402,6 @@ async fn write_progress(output: &mut tokio::io::Stdout, params: ProgressNotifica
     let _ = output.flush().await;
 }
 
-/// Waits for the parent's release marker.
-///
-/// The wait is a rendezvous on a file the parent creates, never a timed
-/// guess: the poll interval only bounds how quickly the rendezvous is
-/// noticed, and the ordering it proves ("the parent released it") is
-/// established by the marker's existence alone.
 async fn await_release(release_dir: Option<&PathBuf>, tool: &str) {
     let Some(release_dir) = release_dir else {
         return;
@@ -440,9 +431,6 @@ async fn serve() {
         &format!("{JOURNAL_GENERATION_PREFIX}{}", generation.number),
     );
     if generation.refuses {
-        // The replacement transport never completes a handshake, so the
-        // client's one bounded reconnect attempt fails before any request
-        // can exist.
         record(
             journal.as_ref(),
             &format!("{JOURNAL_REFUSED_PREFIX}{}", generation.number),
@@ -500,8 +488,6 @@ async fn serve() {
     }
 }
 
-/// Answers everything that is not a `tools/call`: the lifecycle handshake,
-/// the catalog, and the deliberate refusal of anything else.
 async fn serve_lifecycle(
     output: &mut tokio::io::Stdout,
     request: ClientRequest,
@@ -567,8 +553,7 @@ async fn serve_lifecycle(
     }
 }
 
-/// The scripted behaviour of the one generation this process serves.
-#[allow(clippy::struct_excessive_bools)] // one independent switch per scripted fault
+#[allow(clippy::struct_excessive_bools)]
 struct Generation {
     number: u64,
     dies: bool,
@@ -581,8 +566,6 @@ struct Generation {
 }
 
 impl Generation {
-    /// Claims this process's generation number and resolves its scripted
-    /// behaviour from the environment the parent handed the binding.
     fn from_env() -> Self {
         fn generations(name: &str) -> Vec<u64> {
             std::env::var(name)
@@ -617,7 +600,6 @@ impl Generation {
     }
 }
 
-/// Answers one `tools/call` according to this generation's script.
 async fn serve_call(
     output: &mut tokio::io::Stdout,
     call: CallToolRequest,
@@ -650,9 +632,6 @@ async fn serve_call(
         return;
     }
     if generation.dies {
-        // The request provably crossed the frontier (it is journaled and its
-        // progress notification is on the wire) and no response will ever
-        // exist: the transport dies with the call in flight.
         record(journal, JOURNAL_DIED);
         std::process::exit(0);
     }
@@ -665,10 +644,6 @@ async fn serve_call(
         write_progress(output, params).await;
     }
     if tool == TOOL_HANG {
-        // Additional remote liveness evidence, each emitted exactly when the
-        // parent releases its gate, then the request is never answered. The
-        // connection stays open and healthy, so only the generic hard
-        // deadline can bound this call.
         for pulse in 1..=generation.hang_pulses {
             await_release(release_dir, &format!("{TOOL_HANG}.{pulse}")).await;
             if let Some(token) = progress_token.clone() {

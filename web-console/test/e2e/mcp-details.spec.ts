@@ -195,8 +195,6 @@ test('MCP tool rules survive reopening, rebase after server edits, and restore i
       read_note: { permissions: { plan: 'default', automatic: 'ask', full_access: 'allow' } },
     } } },
   });
-  // A change made elsewhere keeps the tool draft; only the explicit review
-  // gesture rebases it onto the current document revision.
   await page.evaluate(() => (window as unknown as { rustxEditMcpElsewhere: () => void }).rustxEditMcpElsewhere());
   await policy.selectOption('allow');
   const beforeConflict = (await writes()).length;

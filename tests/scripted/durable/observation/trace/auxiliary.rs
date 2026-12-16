@@ -1,4 +1,3 @@
-//! Auxiliary-owned request facts in Trace observation.
 use super::*;
 use crate::durable::model::snapshot::ModelRequestOwner;
 use crate::durable::observation::{
@@ -250,7 +249,7 @@ fn all_scope_and_public_timeline_survive_every_auxiliary_request_phase() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One mixed history verifies all pagination directions and owners.
+#[allow(clippy::too_many_lines)]
 fn mixed_request_scopes_apply_limits_and_cursors_to_primary_facts() {
     let store = store();
     store.initialize(&[]).unwrap();
@@ -583,8 +582,6 @@ fn primary_trace_query_work_stays_bounded_across_dense_auxiliary_intervals() {
             }
         }
         if population == 512 {
-            // Negative control: the same primary result through an index that
-            // includes auxiliary requests must perform population-sized work.
             store
                 .lock()
                 .unwrap()

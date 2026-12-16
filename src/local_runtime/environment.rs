@@ -12,7 +12,6 @@ pub(crate) struct Environment {
 }
 
 impl Environment {
-    /// Removed grants are cancelled before replacements are published.
     pub(crate) fn configure(&self, paths: &[PathBuf]) {
         let mut grants = self.roots.write().expect("environment roots");
         grants.retain(|path, signal| {
@@ -27,7 +26,6 @@ impl Environment {
         }
     }
 
-    /// The retirement signal for the longest configured logical grant.
     pub(crate) fn retirement(&self, path: &Path) -> Option<CancellationSignal> {
         self.roots
             .read()
@@ -68,7 +66,6 @@ mod tests {
         let outer = environment.retirement(&parent.path().join("file")).unwrap();
         assert!(!inner.is_cancelled() && !outer.is_cancelled());
         assert!(!child.exists());
-        // Unchanged grants keep their family across publications.
         inner.cancel();
         assert!(
             environment

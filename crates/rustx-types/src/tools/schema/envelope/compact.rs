@@ -1,6 +1,3 @@
-//! Inline single-use reference nodes without unfolding recursion or duplicating
-//! shared schemas. Ordinary fields stay inline, as in the authored contract.
-
 use std::collections::HashMap;
 
 use referencing::Draft;
@@ -51,8 +48,6 @@ fn visit_references(source: &Value, draft: Draft, visit: &mut impl FnMut(&str)) 
     if let Some(reference) = source.get("$ref").and_then(Value::as_str) {
         visit(reference);
     }
-    // Schema-aware traversal must not interpret $ref inside const/enum/default
-    // instance data as an edge in the resource graph.
     for child in schema_children(source, draft) {
         visit_references(child, draft, visit);
     }
@@ -71,9 +66,6 @@ fn expand(
             .strip_prefix("#/$defs/")
             .and_then(|name| definitions.get(name))
     {
-        // A reachable reference cycle has an extra incoming edge from its
-        // entry (including root). Keeping multiply-used nodes breaks every
-        // cycle and bounds expansion by the original graph's size.
         return expand(target, definitions, uses, draft);
     }
     let mut emitted = source.clone();

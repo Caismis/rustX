@@ -52,8 +52,6 @@ function InputModalities({ form }: { form: TypedForm<Model> }) {
 type Field = (props: { name: string; children: (field: { state: { value: unknown }; handleChange: (value: never) => void }) => React.ReactNode }) => React.ReactNode;
 type ProfileMap = NonNullable<Model['profiles']>;
 
-/** A Model's native request parameters, which exist only while the Model
- * declares no profiles: each profile then authors its own complete object. */
 function ModelRequestParameters({ form }: { form: TypedForm<Model> }) {
   const tx = useTranslation();
   const Subscribe = form.Subscribe as unknown as (props: { selector: (state: { values: Model }) => boolean; children: (profiled: boolean) => React.ReactNode }) => React.ReactNode;
@@ -62,18 +60,12 @@ function ModelRequestParameters({ form }: { form: TypedForm<Model> }) {
     : <RequestParameters form={form} name="request_params" label={tx('settings:models-page.model-request-parameters')} />}</Subscribe>;
 }
 
-/** General Model Profiles: named, complete and independent invocation
- * presets. A profile's name carries no meaning; its output default and native
- * parameters are exactly what it declares. Native Rust validates the declared
- * default, budgets within the hard maximum, and protected keys. */
 function Profiles({ form, modelParameters }: { form: TypedForm<Model>; modelParameters: RefObject<HTMLDivElement | null> }) {
   const tx = useTranslation();
   const [adding, setAdding] = useState(false);
   const [identity, setIdentity] = useState('');
   const [selected, setSelected] = useState<string>();
   const [appended, setAppended] = useState<string>();
-  // Enter/Escape can focus the plus button before React removes the input;
-  // its resulting blur must not commit the same entry again or undo cancel.
   const addingDraft = useRef(false);
   const panel = useRef<HTMLDivElement>(null);
   const chips = useRef<HTMLDivElement>(null);
@@ -151,8 +143,6 @@ function Profiles({ form, modelParameters }: { form: TypedForm<Model>; modelPara
   }}</Bound>}</Bound>}</Bound>}</Bound>;
 }
 
-/** Only this dedicated editor uses semantic order. Profile panels and the
- * default selector keep their existing identity enumeration and local buffers. */
 function ReasoningOrder({ identities, order, appended, change }: {
   identities: string[]; order?: string[]; appended?: string; change: (next: string[] | undefined) => void;
 }) {

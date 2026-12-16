@@ -160,8 +160,6 @@ fn page_at(
     page: crate::observation::ToolAssociationHeaderPage,
     mut proof: Option<&mut Vec<Vec<u8>>>,
 ) -> Result<NativeToolObservationPage, ConversationStoreError> {
-    // tools_by_locator_at just resolved this locator in the same read
-    // transaction; no writes occur between that lookup and these native reads.
     let CanonicalContentLocator::ByLedgerPosition { position: ledger } = &page.locator else {
         return Err(storage("native Tool page lacks resolved ledger position"));
     };

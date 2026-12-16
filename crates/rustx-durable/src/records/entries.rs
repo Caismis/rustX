@@ -266,7 +266,6 @@ mod tests {
             page.iter().map(|entry| entry.at).collect::<Vec<_>>(),
             [2, 3]
         );
-        // A foreign conversation has no rows even with a valid position.
         let foreign = ConversationId::generate();
         let foreign_entries =
             read_entries(&connection, &foreign, 1, i64::MAX as u64).expect("foreign read");

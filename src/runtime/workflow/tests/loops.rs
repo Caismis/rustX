@@ -1,12 +1,8 @@
-//! Dify's Loop and Iteration: bodies that read the variables around them,
-//! Loop variables written by an Assigner, break conditions, Exit Loop, and
-//! Iteration rounds with parallelism and error modes.
 use super::*;
 
 #[path = "loops/locals.rs"]
 mod locals;
 
-/// Records each call and answers `passed` from the call count.
 struct Checker {
     starts: AtomicUsize,
     satisfied_at: usize,
@@ -44,8 +40,6 @@ fn checker(satisfied_at: usize) -> Arc<Checker> {
     })
 }
 
-/// Echoes its label after a pause, fails on `bad`, and records how many
-/// calls ran at once.
 #[derive(Default)]
 struct Echo {
     active: AtomicUsize,
@@ -100,7 +94,6 @@ fn path(path: &[&str]) -> Value {
     json!({"type":"reference","path":path})
 }
 
-/// Root `workflow_start -> <id> -> done`, returning the container's value.
 fn around(id: &str, input: &Value, output: &Value, container: &Value) -> WorkflowDefinition {
     serde_json::from_value(
         json!({"description":"container","timeout_seconds":600,"block":{
@@ -112,8 +105,6 @@ fn around(id: &str, input: &Value, output: &Value, container: &Value) -> Workflo
     .unwrap()
 }
 
-/// A Loop that checks its variables and saves the check's answer in them,
-/// until `passed` holds.
 fn checker_loop(loop_count: u32) -> WorkflowDefinition {
     around(
         "feedback",
@@ -134,7 +125,6 @@ fn checker_loop(loop_count: u32) -> WorkflowDefinition {
     )
 }
 
-/// An Iteration over `args.items` whose rounds echo their item.
 fn echo_iteration(extra: &Value) -> WorkflowDefinition {
     let mut iteration = json!({"type":"iteration","iterator":path(&["args","items"]),"output":path(&["check","label"]),
         "body":{"nodes":{"start":{"type":"start"},
@@ -182,7 +172,6 @@ async fn run_with_policy(
     input: Value,
     policy: WorkflowPolicy,
 ) -> Result<Value, WorkflowRunError> {
-    // Parallel rounds may call the Tool at once.
     let tool = definition();
     let context = context_with_registration(
         plane,
@@ -240,7 +229,6 @@ async fn a_loop_carries_its_variables_until_the_break_condition_holds() {
         assert_eq!(checker.starts.load(Ordering::SeqCst), rounds);
         let received = checker.received.lock().unwrap();
         for (index, call) in received.iter().enumerate() {
-            // Each round reads the variables the previous round wrote.
             assert_eq!(
                 call.arguments["label"],
                 if index == 0 {
@@ -443,7 +431,6 @@ async fn loop_rounds_and_body_steps_share_the_frozen_budget() {
     let plane = workflow_test_plane(1);
     let executor = checker(3);
     let mut policy = WorkflowPolicy::default();
-    // Start + Loop + first round admission + body Start + Tool + Assigner.
     policy.run.steps = 6;
     let result = run_with_policy(
         &plane,
@@ -644,8 +631,6 @@ fn an_iteration_output_follows_its_rounds_value() {
     );
 }
 
-/// Each admitted Tool reports entry and waits on its own gate. Neither
-/// completion order nor the Workflow's terminal boundary depends on sleeps.
 struct RoundGates {
     fail: bool,
     entered: tokio::sync::mpsc::UnboundedSender<usize>,
@@ -917,8 +902,6 @@ async fn continued_rounds_never_swallow_native_call_admission_limits() {
             let Err(error) = result else {
                 panic!("{mode} swallowed {limit:?}")
             };
-            // The first rejected admission closes the graph's gate; its
-            // queued sibling is never admitted after that failure.
             assert_eq!(error, WorkflowRunError::LimitExceeded(limit));
         }
     }
@@ -1031,8 +1014,6 @@ async fn observed_failure_closes_admission_before_a_queued_native_sibling() {
         unreachable!()
     };
     block.nodes.remove("save");
-    // Both peers are funded, but rendering the first Tool's arguments
-    // fails before either native invocation can start.
     block.nodes.insert("a_error".into(), serde_json::from_value(check_node(&json!({"type":"object","fields":{
         "passed":{"type":"literal","value":true},
         "label":{"type":"template","parts":[path(&["args","payload"]),path(&["args","payload"])]}
@@ -1367,8 +1348,6 @@ async fn merge_waits_for_funded_native_work_then_closes_queued_admission_on_over
     while *started.borrow() == 0 {
         started.changed().await.unwrap();
     }
-    // Assignment snapshots are charged dynamically. The executor drains
-    // the previous wave before making that decision, in ordinal order.
     assert!(!task.is_finished());
     assert!(!observations.borrow().iter().any(|event| matches!(event, RuntimeEvent::WorkflowNodeStarted { instance } if ["b_x", "c_y", "z_queued"].contains(&instance.node.as_str()))));
     native_release.notify_one();
@@ -1600,7 +1579,6 @@ async fn explicit_loop_read_dependencies_are_deterministic_in_both_tool_completi
         admitted.sort_unstable();
         assert_eq!(admitted, [0, 1]);
         gates.gates[first].add_permits(1);
-        // Successors are admitted after both funded siblings settle.
         let settled = if first == 0 { "a_tool" } else { "b_tool" };
         while !observations.borrow().iter().any(|event| matches!(event,RuntimeEvent::WorkflowNodeSettled {instance,..} if instance.node==settled)) {
             observations.changed().await.unwrap();
@@ -1705,8 +1683,6 @@ async fn oversized_loop_initializers_fail_before_the_body_starts() {
     );
 }
 
-/// A numeric break condition sees each committed write and ends before the
-/// maximum count, including an operand read from the enclosing input.
 #[tokio::test]
 async fn numeric_loop_break_reads_updated_variables() {
     let plane = workflow_test_plane(1);

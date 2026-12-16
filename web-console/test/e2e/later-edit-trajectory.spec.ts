@@ -6,7 +6,6 @@ import { connectRemote, createBoundSession, expectSettled, openEmptySession, ope
 import { wireProbe } from './wire-probe';
 import { routeWorkspaceHost } from './workspace-host';
 
-// A version change must keep the shared first turn readable throughout.
 async function monitorEarlierTurn(page: Page, selector: string) {
   await expect(page.locator(selector)).toContainText('Earlier question');
   await page.evaluate(selector => {

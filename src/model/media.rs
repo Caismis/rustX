@@ -1,5 +1,3 @@
-//! Immutable request-preparation media resources. Pure materialization is shared
-//! by hypothetical context prices and the final frozen provider-neutral request.
 use super::images::ImageRequestBudget;
 use crate::message::types::{MessageBlock, UserContentBlock};
 use crate::model::uploads::{UploadProjection, UploadProjectionResolver};
@@ -16,7 +14,6 @@ use crate::tools::artifacts::ArtifactStore;
 use crate::tools::types::ToolResultContent;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Scoped to one logical generation (or idle compaction operation), never history.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MediaSnapshot {
     complete_over_budget: bool,
@@ -78,8 +75,6 @@ impl MediaSnapshot {
         )
     }
 
-    /// Keep each newest suffix and its first non-fitting candidate so pure
-    /// suffix pricing can reproduce the precise omission reason without I/O.
     fn capture_media<H, C, M, N>(
         previous: Option<&Self>,
         historical: H,
@@ -246,7 +241,6 @@ impl MediaSnapshot {
         }
         if !missing.is_empty() {
             let owner = owner.ok_or("unresolved Session upload")?;
-            // Pass only newly needed real references to the same Session owner.
             let mut input = Vec::new();
             let mut submitted = BTreeSet::new();
             for message in messages {
@@ -307,8 +301,6 @@ impl MediaSnapshot {
         Ok(())
     }
 
-    /// Render retired sources one at a time, preserving the image frontier of
-    /// the entire projection. Only upload references in this page need I/O.
     pub(crate) fn summary_renderer<'a>(
         &'a self,
         input: &'a super::SelectedModelInput,
@@ -409,8 +401,6 @@ impl MediaSnapshot {
                     let bytes = match block {
                         UserContentBlock::UploadedFile(reference) => {
                             let file = files.get(reference).ok_or("unresolved Session upload")?;
-                            // Count the same XML escape mapping before allocating
-                            // a rendered body; plain paths are not charged sixfold.
                             super::uploads::escaped_len(&file.path)
                                 .and_then(|n| {
                                     n.checked_add(super::uploads::escaped_len(&file.file.name)?)
@@ -431,7 +421,6 @@ impl MediaSnapshot {
         Ok(true)
     }
 
-    /// Capture only actual media-bearing occurrences from the same immutable input.
     pub(crate) fn capture_selected(
         previous: Option<&Self>,
         historical: &super::SelectedModelInput,
@@ -456,7 +445,6 @@ impl MediaSnapshot {
             signal,
         )
     }
-    /// Materializes only the actual media items, preserving their original ranks.
     pub(crate) fn materialize_selected_with_changes(
         &self,
         messages: &mut super::SelectedModelInput,
@@ -528,14 +516,11 @@ impl MediaSnapshot {
                 .and_then(super::images::FrozenImage::input_tokens)
         })
     }
-    /// Same provider-neutral content and scoped provenance as actual staging.
     #[cfg(test)]
     pub(crate) fn materialize(&self, messages: &mut [ModelInputMessage]) -> Result<(), String> {
         self.materialize_with_changes(messages, None).map(|_| ())
     }
 
-    /// Transform only the actual selected items and retain their native input
-    /// provenance. Unchanged message bodies are never copied or compared.
     #[cfg(test)]
     pub(crate) fn materialize_with_changes(
         &self,
@@ -1039,8 +1024,6 @@ mod tests {
                 ],
             ));
         }
-        // Repeated artifact occurrences count independently; primary fixed
-        // Context consumes image slots absent from keep-recent accounting.
         let repeated = match history[16].view() {
             ModelMessageView::User(c) => c[0].clone(),
             _ => unreachable!(),
@@ -1149,8 +1132,6 @@ mod tests {
                     }
                 }
             }
-            // Every additional resolver call above belongs only to independent
-            // test oracle reads, never snapshot materialization.
             assert_eq!(calls.load(Ordering::SeqCst), frozen_calls + 36);
             assert_eq!(take_work().reads, 0);
             let renewed = MediaSnapshot::capture(

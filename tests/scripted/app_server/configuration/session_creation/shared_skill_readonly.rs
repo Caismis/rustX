@@ -1,5 +1,3 @@
-//! Shared User Skill binding on a read-only collection.
-
 use super::{Fixture, bounded};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -51,7 +49,6 @@ impl Drop for ReadOnlyCollection {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn readonly_shared_user_package_binds_without_opening_cache() {
-    // Root bypasses the permission checks this fixture relies on.
     if nix::unistd::geteuid().is_root() {
         return;
     }

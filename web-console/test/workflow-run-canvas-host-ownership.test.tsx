@@ -118,7 +118,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
         </ConversationRunCanvasHost>,
       );
 
-      // 1. Open target A, hold first locate call, fail it, retry once (second locate A held), and capture onRetryTraceA.
       act(() => {
         openCanvas({ conversationId: convId, runId: runA, workflowId: 'flow_a', sourceMode: 'history' });
       });
@@ -133,7 +132,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       await waitFor(() => expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-status')).toBe('error'));
       const retryA = capturedCanvasProps.at(-1)!.onRetryTrace!;
 
-      // Trigger retry on A to have a held A success in flight, then close A and open B.
       act(() => { retryA(); });
       const reqA2 = await server.waitFor('session/traceLocateWorkflow', 2);
       act(() => capturedCanvasProps.at(-1)!.onClose());
@@ -145,11 +143,9 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       expect(requestsFor(invB)).toHaveLength(1);
       expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-status')).toBe('loading');
 
-      // Invoking stale retryA while B is open on a new openSeq must be suppressed (no second run-B request).
       act(() => { retryA(); });
       expect(requestsFor(invB)).toHaveLength(1);
 
-      // Late success from superseded run-A (reqA2) remains fenced and does not overwrite B.
       const { root: rootA, cut: cutA } = makeWorkflowRoot('trace:A', '10', convId, null);
       locateOutcomes.set(String(reqA2.id), () => ({
         type: 'trace_workflow_location',
@@ -159,7 +155,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-status')).toBe('loading');
       expect(screen.getByTestId('mock-run-canvas').getAttribute('data-resolved-root')).toBe('');
 
-      // Reject reqB1 -> B enters error state; stale retryA still suppressed; current retryB MUST retry once and succeed.
       locateOutcomes.set(String(reqB1.id), () => {
         throw new RpcFailure({ code: -32000, message: 'B temporary error' });
       });
@@ -170,7 +165,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       act(() => { retryA(); });
       expect(requestsFor(invB)).toHaveLength(1);
 
-      // Positive case: active retryB restarts run-B lookup once and succeeds.
       act(() => { retryB(); });
       const reqB2 = await server.waitFor('session/traceLocateWorkflow', 4);
       expect(requestsFor(invB)).toHaveLength(2);
@@ -184,7 +178,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       expect(screen.getByTestId('mock-run-canvas').getAttribute('data-resolved-root')).toBe('trace:B');
       const capturedRetryBAfterSuccess = capturedCanvasProps.at(-1)!.onRetryTrace!;
 
-      // 2. Scope retirement & replacement scope: retire ownerCurrent, then mount replacement conversation scope with held C.
       ui.rerender(
         <ConversationRunCanvasHost
           client={server.client}
@@ -201,7 +194,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       act(() => { capturedRetryBAfterSuccess(); });
       expect(requestsFor(invB)).toHaveLength(2);
 
-      // Open replacement scope on session B with target C held.
       const runConConv2: WorkflowRunId = { ...runC, conversation_id: 'conv-2' };
       ui.rerender(
         <ConversationRunCanvasHost
@@ -221,7 +213,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       await server.waitFor('session/traceLocateWorkflow', 5);
       expect(requestsFor(invC)).toHaveLength(1);
 
-      // Stale callbacks from retired scopes/runs cannot restart C's held lookup.
       act(() => {
         capturedRetryBAfterSuccess();
         retryB();
@@ -277,7 +268,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
         openCanvas({ conversationId: convId, runId: runA, workflowId: 'flow_frontier', sourceMode: 'live' });
       });
 
-      // 1. Initial traceLocateWorkflow resolves cut10 cleanly.
       const req1 = await server.waitFor('session/traceLocateWorkflow', 1);
       const { root: root10, cut: resCut10 } = makeWorkflowRoot('trace:10', '10', convId, null);
       locateOutcomes.set(String(req1.id), () => ({
@@ -288,7 +278,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       await waitFor(() => expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-status')).toBe('ready'));
       expect(capturedCanvasProps.at(-1)!.resolvedTrace?.traceCut.revision).toBe('10');
 
-      // 2. Advance frontier to cut11 -> reject locate -> host MUST keep cut10 while setting status='error' and traceError!
       ui.rerender(
         <ConversationRunCanvasHost
           client={server.client}
@@ -313,13 +302,11 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       expect(capturedCanvasProps.at(-1)!.resolvedTrace?.traceCut.revision).toBe('10');
       const retryAtCut11 = capturedCanvasProps.at(-1)!.onRetryTrace!;
 
-      // 3. Explicit Retry at cut11 issues request #3; re-invoking stale retryAtCut11 while in-flight is suppressed.
       act(() => { retryAtCut11(); });
       const req3 = await server.waitFor('session/traceLocateWorkflow', 3);
       act(() => { retryAtCut11(); });
       expect(requestsForRun()).toHaveLength(3);
 
-      // 4. Frontier advances to cut12 while req3 is still held -> req3 is superseded; stale retryAtCut11 stays suppressed.
       ui.rerender(
         <ConversationRunCanvasHost
           client={server.client}
@@ -337,7 +324,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       act(() => { retryAtCut11(); });
       expect(requestsForRun()).toHaveLength(4);
 
-      // Superseded req3 failure/result must NOT overwrite loading state or trigger error for cut12.
       locateOutcomes.set(String(req3.id), () => {
         throw new RpcFailure({ code: -32000, message: 'stale cut11 retry failure' });
       });
@@ -345,7 +331,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-status')).not.toBe('error');
       expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-error')).toBe('');
 
-      // Resolve cut12 -> trace updates to cut12, traceError clears, stale retryAtCut11 stays suppressed.
       const { root: root12, cut: resCut12 } = makeWorkflowRoot('trace:12', '12', convId, null);
       locateOutcomes.set(String(req4.id), () => ({
         type: 'trace_workflow_location',
@@ -413,7 +398,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       await act(async () => { server.reply(req1); });
       await waitFor(() => expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-status')).toBe('ready'));
 
-      // Advance frontier to cut11 -> reject locate so cut10 stays retained while host enters error state.
       ui.rerender(
         <ConversationRunCanvasHost
           client={server.client}
@@ -451,7 +435,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
             root: props.resolvedTrace?.traceRoot.id,
             cutRev: props.resolvedTrace?.traceCut.revision,
           });
-          // Both the newly rendered callback and the prior callback must be fenced before passive locate effect runs.
           props.onRetryTrace();
           retry1();
         }
@@ -460,9 +443,7 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       act(() => { retry1(); });
       const req3 = await server.waitFor('session/traceLocateWorkflow', 3);
 
-      // Exactly 1 new locate started (total 3, never 4+ or superseding req3).
       expect(requestsForRun()).toHaveLength(3);
-      // Loading status and cleared error MUST be committed immediately on the retry render, while old cut10 stays intact.
       expect(layoutSnapshots).toEqual([
         { status: 'loading', error: undefined, root: 'trace:10', cutRev: '10' },
       ]);
@@ -473,7 +454,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       });
       expect(requestsForRun()).toHaveLength(3);
 
-      // If req3 fails, old retry1 remains inert, while the fresh failure permits one explicit retry and keeps the pre-effect fence active.
       locateOutcomes.set(String(req3.id), () => {
         throw new RpcFailure({ code: -32000, message: 'cut 11 second failure' });
       });
@@ -501,7 +481,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-status')).toBe('loading');
       expect(capturedCanvasProps.at(-1)!.resolvedTrace?.traceCut.revision).toBe('10');
 
-      // Resolving req4 fences all retained callbacks permanently.
       const { root: root11, cut: resCut11 } = makeWorkflowRoot('trace:11', '11', convId, null);
       locateOutcomes.set(String(req4.id), () => ({
         type: 'trace_workflow_location',
@@ -577,7 +556,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       await act(async () => { server.reply(req1); });
       await waitFor(() => expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-status')).toBe('ready'));
 
-      // Advance frontier to cut11 -> reject locate so cut10 stays retained while host enters error state for cut11.
       ui.rerender(
         <ConversationRunCanvasHost
           client={server.client}
@@ -615,13 +593,11 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
             root: props.resolvedTrace?.traceRoot.id,
             cutRev: props.resolvedTrace?.traceCut.revision,
           });
-          // Both the newly rendered cut12 callback and old cut11 callback must be fenced on frontier advance.
           props.onRetryTrace();
           retryCut11();
         }
       };
 
-      // Advance frontier to cut12 -> must immediately commit loading + cleared error with root10 retained, and issue only 1 locate.
       ui.rerender(
         <ConversationRunCanvasHost
           client={server.client}
@@ -648,7 +624,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       });
       expect(requestsForRun()).toHaveLength(3);
 
-      // Fail cut12 locate -> old cut11 callback stays fenced, while new cut12 error permits one explicit retry.
       locateOutcomes.set(String(req3.id), () => {
         throw new RpcFailure({ code: -32000, message: 'cut 12 refresh failed' });
       });
@@ -677,7 +652,6 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-error')).toBe('');
       expect(capturedCanvasProps.at(-1)!.resolvedTrace?.traceCut.revision).toBe('10');
 
-      // Resolve cut12 -> trace updates to cut12, error clears, and all retained callbacks stay fenced.
       const { root: root12, cut: resCut12 } = makeWorkflowRoot('trace:12', '12', convId, null);
       locateOutcomes.set(String(req4.id), () => ({
         type: 'trace_workflow_location',

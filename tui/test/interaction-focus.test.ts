@@ -25,7 +25,6 @@ import {
   questionnaireInteraction,
 } from "./support/fixtures.ts";
 
-/** The five-interaction mixed queue from the issue's own example shape. */
 function mixedQueue(): RoutedInteraction[] {
   return [
     approvalInteraction("attempt-1-interaction-approval-a"),
@@ -52,13 +51,12 @@ describe("interaction focus", () => {
 
   it("keeps a still-pending focus when unrelated interactions arrive or leave", () => {
     const queue = mixedQueue();
-    const focused = queue[3]!.interaction; // a primary approval
+    const focused = queue[3]!.interaction;
     const withArrival = [
       ...queue,
       childQuestionnaireInteraction("child-a-interaction-0", "reviewer"),
     ];
     assert.deepEqual(reconcileInteractionFocus(withArrival, focused), focused);
-    // Removing an unrelated pending interaction never disturbs the focus.
     const withoutUnrelated = queue.filter((_, index) => index !== 0);
     assert.deepEqual(reconcileInteractionFocus(withoutUnrelated, focused), focused);
   });
@@ -96,7 +94,6 @@ describe("interaction focus", () => {
       conversation_id: "conv_196f78ff-e909-7914-90eb-e95e7f64fca0",
       interaction_id: "interaction-9",
     };
-    // Unknown focus first reconciles to the native first item.
     assert.deepEqual(
       moveInteractionFocus(queue, stale, 1),
       queue[1]!.interaction,
@@ -112,7 +109,6 @@ describe("interaction focus", () => {
   });
 });
 
-/** A pending interaction with an exact, caller-chosen routed identity. */
 function withIdentity(
   conversationId: string,
   interactionId: string,

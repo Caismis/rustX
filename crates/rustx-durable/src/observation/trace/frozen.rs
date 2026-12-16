@@ -63,9 +63,6 @@ impl<M: serde::Serialize> serde::Serialize for RequestInspection<'_, M> {
                 usize::try_from(REQUEST_FIELD_COUNT).expect("finite request field count")
             },
         )?;
-        // One allowlist and field order for the complete source, its changing
-        // prefix, and the stable prototype. Null placeholders retain the exact
-        // top-level ordinals without encoding any request-specific values.
         macro_rules! prefix_field {
             ($name:literal, $field:expr) => {
                 if matches!(

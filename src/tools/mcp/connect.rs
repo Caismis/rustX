@@ -49,8 +49,6 @@ pub(crate) struct OwnedConnect<'a> {
     cancellation: CancellationSignal,
     #[cfg(any(test, feature = "test-support"))]
     fixture_stdio: bool,
-    /// Test-only: parks the connect exactly once physical process ownership
-    /// exists and before the handshake begins.
     #[cfg(test)]
     ownership_pause: Option<Arc<test_sync::ConnectOwnershipPause>>,
 }
@@ -254,7 +252,7 @@ impl McpServerRuntime {
         Self::connect_admitted(request).await
     }
 
-    #[allow(clippy::too_many_lines)] // one existing transport ownership and settlement boundary
+    #[allow(clippy::too_many_lines)]
     async fn connect_admitted(request: OwnedConnect<'_>) -> Result<Arc<Self>, McpError> {
         let OwnedConnect {
             server_id,
@@ -280,8 +278,6 @@ impl McpServerRuntime {
             .credentials
             .resolve()
             .map_err(|reason| McpError::Configuration(format!("source {server_id}: {reason}")))?;
-        // Defensive: `McpServerBindings` keys come from validated session
-        // configuration, but `connect` is reachable without that parser.
         if server_id.as_str().is_empty() {
             return Err(McpError::Configuration(
                 "server_id must be non-empty".to_owned(),
@@ -427,10 +423,6 @@ impl McpServerRuntime {
                 })
                 .map_err(McpError::Discovery)?;
                 let process = Arc::new(tokio::sync::Mutex::new(process));
-                // Physical process ownership now exists and the handshake has
-                // not started. This is the exact window in which a dropped
-                // caller future used to leave a detached physical owner with
-                // no retained runtime behind it.
                 #[cfg(test)]
                 if let Some(pause) = &ownership_pause {
                     pause.record_process(process.lock().await.supervisor_child_pid());
@@ -469,10 +461,6 @@ impl McpServerRuntime {
                     framing::ViolationObservingReader::new(stdout, protocol_violation.clone()),
                     stdin,
                 );
-                // The outbound ownership seam. Stdio owns no per-request
-                // local half, so the seam here carries only the progress
-                // token linearization: a request's token becomes known
-                // before the request can reach the server.
                 let transport = dispatch::ObservingTransport::new(
                     transport,
                     Arc::new(dispatch::McpDispatchSeam::new(
@@ -480,13 +468,6 @@ impl McpServerRuntime {
                         None,
                     )),
                 );
-                // A handshake failure explicitly awaits the same physical
-                // settlement proof as normal runtime drain. Dropping the
-                // process handle would only request shutdown and would leave
-                // this preparation operation unable to prove terminality.
-                // The handshake races the ownership cancellation. Cancelling
-                // drops the handshake future but never the process: the owner
-                // still awaits the same physical settlement proof drain uses.
                 let started = tokio::select! {
                     biased;
                     () = cancellation.cancelled() => Err(McpError::Discovery(
@@ -746,11 +727,6 @@ impl McpServerRuntime {
             .as_ref()
             .is_some_and(|tools| tools.list_changed == Some(true))
         {
-            // Reached only when the server advertises `tools.listChanged`,
-            // so at most one invalidation mechanism exists per connection and
-            // exactly one revision-appropriate mechanism is installed here.
-            // Both feed the one `ToolListChangedSink`, so neither duplicates
-            // the other's admission, invalidation, or notification.
             if uses_inline_lifecycle(&info.protocol_version) {
                 let subscribed = tokio::select! {
                     biased;
@@ -805,13 +781,6 @@ impl McpServerRuntime {
 async fn start_client_service<T, E, A>(
     handler: McpClientHandler,
     transport: T,
-    // Chosen per server by `handshake_lifecycle`: `Auto` runs the real
-    // negotiation for an unknown peer (probing the inline `server/discover`
-    // lifecycle, walking the offered revisions down on
-    // `UNSUPPORTED_PROTOCOL_VERSION`, and falling back to the legacy
-    // `initialize` handshake when the peer proves it is pre-2026), while a
-    // rustX-materialized managed package uses `Discover` and never issues a
-    // second, collidable handshake request.
     lifecycle: rmcp::ClientLifecycleMode,
     credentials: &crate::credentials::SourceCredentials,
 ) -> Result<RunningService<RoleClient, McpClientHandler>, McpError>

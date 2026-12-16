@@ -70,7 +70,6 @@ impl CapabilitySourceState {
 /// re-truncate.
 pub const CAPABILITY_FAILURE_REASON_MAX_BYTES: usize = 1024;
 
-/// The marker appended when a diagnostic exceeds the bound.
 const TRUNCATION_MARKER: &str = "\u{2026}[truncated]";
 
 /// Normalizes one external failure diagnostic into the bounded capability
@@ -201,7 +200,6 @@ mod tests {
         assert!(sources.at(73).is_none());
     }
 
-    /// A short diagnostic is stored verbatim.
     #[test]
     fn a_short_diagnostic_is_unchanged() {
         let reason = capability_failure_reason("the server closed the transport");
@@ -233,8 +231,6 @@ mod tests {
     /// a UTF-8 character boundary.
     #[test]
     fn truncation_never_splits_a_multibyte_character() {
-        // The emoji straddles the truncation budget: the cut must
-        // retreat to the character boundary just before it.
         let budget = CAPABILITY_FAILURE_REASON_MAX_BYTES - TRUNCATION_MARKER.len();
         let prefix = "a".repeat(budget - 1);
         let diagnostic = format!("{prefix}\u{1F980}{}", "z".repeat(32));
@@ -249,8 +245,6 @@ mod tests {
         assert!(reason.starts_with(&prefix[..8]));
     }
 
-    /// The unavailable constructor normalizes at the state-construction
-    /// boundary, so a state built through it is already bounded.
     #[test]
     fn the_unavailable_constructor_normalizes_before_storage() {
         let huge = "y".repeat(CAPABILITY_FAILURE_REASON_MAX_BYTES * 4);

@@ -1,9 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Controller behavior: the interaction vocabulary the UI calls, including tab
- * identity (focus an existing tab, or open an explicit copy), the guide tab a
- * split seats, drop resolution, floating, and the notification contract.
- */
 import { describe, expect, it } from 'vitest'
 import { DockController } from '../../src/presentation/dockkit/engine/controller.ts'
 import { dockPaneCount, FLOAT_DEFAULT_SIZE } from '../../src/presentation/dockkit/engine/constraints.ts'
@@ -11,12 +6,10 @@ import { SEED_CONTENT_ID, childAt, firstTab, seedTab, seededController } from '.
 import { dockPaneIds, findTabPane, getPane, getSplit } from '../../src/presentation/dockkit/engine/tree.ts'
 import type { LayoutState, PaneId } from '../../src/presentation/dockkit/contract/types.ts'
 
-/** Tab titles of one pane, in strip order. */
 function titles(state: LayoutState, paneId: PaneId): string[] {
   return getPane(state, paneId).tabs.map(id => state.tabs[id]?.title ?? '?')
 }
 
-/** A controller expanded once, with its first pane id. */
 function expanded(): { controller: DockController; paneId: PaneId } {
   const controller = seededController()
   controller.setExpanded(true)
@@ -404,7 +397,6 @@ describe('notification', () => {
     const { controller } = expanded()
     const before = controller.ops.length
     controller.splitPane()
-    // The split and the seeded tab are two operations of one intent.
     expect(controller.ops.length - before).toBe(2)
     expect(controller.getSnapshot().canUndo).toBe(true)
     expect(controller.undo()).toBe(true)

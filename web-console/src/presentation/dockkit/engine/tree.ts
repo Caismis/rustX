@@ -1,9 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Pure tree helpers over `LayoutState`. Every reader throws on a dangling id
- * (the operation vocabulary is closed, so a miss is a caller defect), and every
- * writer returns a new state that keeps untouched nodes at their old identity.
- */
 import type {
   FloatRect, LayoutNode, LayoutState, NodeId, PaneId, PaneNode, SplitNode, TabId, TabRecord,
 } from '../contract/types.ts'
@@ -288,7 +283,6 @@ export function replaceInParent(state: LayoutState, targetId: NodeId, replacemen
   return withNodes(state, { [parent.id]: { ...parent, children } })
 }
 
-/** Walk from the docked root to a pane, taking the child `choose` names at every split. */
 function descend(state: LayoutState, choose: (split: SplitNode) => NodeId | undefined): PaneId {
   let node = getNode(state, state.rootId)
   while (node.kind === 'split') {

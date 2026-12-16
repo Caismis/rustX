@@ -1,4 +1,3 @@
-//! Peer diagnostics are sanitized before native framing and byte bounds.
 use crate::credentials::SourceCredentials;
 use rmcp::model::ErrorData;
 use rmcp::service::ServiceError;
@@ -38,8 +37,6 @@ pub(super) fn protocol_error(mut error: ErrorData, credentials: &SourceCredentia
     error
 }
 
-/// Decoder Display can already contain escaped peer values. Location and
-/// category are native facts and do not disclose those values a second time.
 pub(super) fn decode_error(error: &serde_json::Error) -> String {
     format!(
         "{:?} at line {} column {}",
@@ -64,7 +61,6 @@ pub(super) fn service_error(error: &ServiceError, credentials: &SourceCredential
                 .as_deref()
                 .map_or_else(|| "<unknown>".into(), |reason| credentials.redact(reason))
         ),
-        // These variants contain native facts, never peer text.
         ServiceError::TransportClosed
         | ServiceError::UnexpectedResponse
         | ServiceError::SubscriptionLagged { .. }
@@ -117,7 +113,6 @@ pub(super) fn initialize_error(
             peer_json(&mut received, credentials);
             format!("uncorrelated MCP initialize response: expected id {expected}, got {received}")
         }
-        // ConnectionClosed carries the SDK's local handshake phase.
         Error::ConnectionClosed(_)
         | Error::NoPreferredProtocolVersion
         | Error::Cancelled

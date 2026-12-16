@@ -104,7 +104,6 @@ fn invalid_input_and_retried_sibling_creates_leave_two_human_request_receipts() 
     assert_eq!(applied(run(&store, &first, 1)), a);
     drop(store);
 
-    // The outer caller disappears without a success record. Each child already committed.
     let store = SchedulerStore::open(&path).unwrap();
     assert_eq!(applied(run(&store, &first, 5)), a);
     let page = store.list(None, 0, 10, None, None).unwrap();

@@ -1,5 +1,3 @@
-//! Explicit Session persistent settings reads and CAS updates.
-
 use super::{SessionController, SessionError, SessionId, SessionPersistentState};
 
 impl SessionController {

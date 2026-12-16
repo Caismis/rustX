@@ -1,4 +1,3 @@
-//! Exact wait dependencies and observation receipts share the conversation writer.
 use super::{SqliteConversationStore, decode, encode, journal, storage};
 use crate::{
     ConversationStoreError as Error, TranscriptCursor, process_death,

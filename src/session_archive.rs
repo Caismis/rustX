@@ -122,8 +122,6 @@ impl SessionArchiveProducer {
             &catalog.database_path(session),
         ))?;
         let mut conversations = Vec::new();
-        // Global ownership is fully validated before acquiring any archive barrier.
-        // The archive consumes these facts; it never rediscovers descendants.
         for owned in selected.conversations {
             check_cancel(cancel)?;
             let unavailable = if owned.parent_conversation.is_some() {
@@ -156,7 +154,6 @@ impl SessionArchiveProducer {
             .ok_or(SessionArchivePrepareError::Storage)?
             .store
             .clone();
-        // One lock excludes all writers to the Session SQLite file.
         barrier.archive_barrier()?;
         let artifacts = artifacts::ArtifactIndex::capture(artifact_root, cancel)?;
         for conversation in &mut conversations {
@@ -167,7 +164,6 @@ impl SessionArchiveProducer {
             capture_probe::observed(&conversation.manifest.conversation_id);
         }
         check_cancel(cancel)?;
-        // The settled artifact reference set follows from these frozen prefixes.
         barrier.archive_release()?;
         drop(ownership);
         let cut = SessionArchiveCut {
@@ -198,8 +194,6 @@ impl SessionArchiveCut {
         for conversation in &self.conversations {
             check_cancel(cancel)?;
             let mut storage_failure = false;
-            // Retain the first descriptor. All occurrence metadata remains in
-            // the native records even when the same ID is referenced repeatedly.
             conversation
                 .records(cancel, |_, record| {
                     collect_record_artifacts(record, &mut |id, metadata| {
@@ -372,7 +366,6 @@ impl ArtifactCut {
             if let Some(hook) = &mut self.read_hook {
                 hook(ArtifactReadStage::Verified, offset);
             }
-            // Emit the authenticated buffer itself; never reread the file after verification.
             writer.write_all(&buffer[..size])?;
             offset += size as u64;
         }
@@ -623,7 +616,6 @@ mod tests {
             }
             filled.send(()).unwrap();
             attempting.send(()).unwrap();
-            // Third write cannot finish until the consumer frees capacity.
             writer.write_all(&vec![2; CHUNK_BYTES])
         });
         wait_filled.await.unwrap();
@@ -692,7 +684,6 @@ mod tests {
     }
 }
 
-/// Thread-scoped deterministic capture gate; absent from production builds.
 #[cfg(test)]
 pub(crate) mod capture_probe {
     use crate::runtime::identity::ConversationId;

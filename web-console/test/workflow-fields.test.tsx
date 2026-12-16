@@ -12,10 +12,7 @@ import type { WorkflowScopePort } from '../src/app/workflows/port';
 import WorkflowEditor from '../src/app/workflows/ui/editor/WorkflowEditor';
 import { chooseCossOption } from './coss-select';
 
-/** The real editor: its fields, its Ctrl/Cmd+S handler and its machine,
- * over a port whose writes the test observes. */
 const writes: { expected: string; edit: WorkflowEdit }[] = [];
-// An input schema the field list cannot show stays JSON text.
 let rawInput: Record<string, unknown> | undefined;
 const port: WorkflowScopePort = {
   endpoint: 'ws://127.0.0.1:1/', scope: { kind: 'user' }, enable: () => new Promise(() => {}),
@@ -75,7 +72,6 @@ it('saves the focused field\'s valid text: Ctrl/Cmd+S applies it before writing'
   saveShortcut(field);
   expect(writes).toHaveLength(1);
   expect((writes[0].edit as { document: WorkflowFileDocument }).document.block.input).toEqual(schema);
-  // What was written is what the field shows, and no text is left unapplied.
   expect(JSON.parse(field.value)).toEqual(schema);
   expect(editor.getSnapshot().context.drafts).toEqual({});
 });
@@ -143,7 +139,6 @@ it('adds an optional input field through the dialog, validating it before one na
   await chooseCossOption(dialog.getByLabelText('Default value'), 'casual');
   save();
   expect(screen.queryByRole('dialog')).toBeNull();
-  // The new field is listed last with its requirement and type.
   const rows = within(within(inspector).getByRole('list', { name: 'Input fields' })).getAllByRole('listitem');
   expect(rows.at(-1)!.textContent).toContain('tone');
   expect(rows.at(-1)!.textContent).toContain('OptionalString');

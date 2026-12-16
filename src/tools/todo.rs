@@ -73,7 +73,6 @@ struct TodoListState {
 
 #[derive(Default)]
 struct StagedWrites {
-    // None identifies a direct call. A script uses only Some(child_sequence).
     effects: BTreeMap<Option<u32>, TodoEffect>,
     sealed: bool,
 }
@@ -198,8 +197,6 @@ impl Drop for TodoBatch {
     }
 }
 
-/// Clones retain the exact outer owner. A late child cannot write into a
-/// sibling result, a sealed result, or a subsequent batch.
 #[derive(Debug, Clone)]
 pub(crate) struct TodoWriter {
     list: ConversationTodoList,

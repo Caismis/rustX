@@ -1,6 +1,3 @@
-//! One native inference implementation for compilation and bounded authoring.
-//! References borrow declarations; derived values share ownership. Only actual
-//! materialization is charged as allocation, before copying any schema tree.
 use super::{
     BTreeMap, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, SchemaMap, Value, WorkflowCompileError,
     WorkflowValue, intrinsic_value_type, invalid, literal_depth, reference_schema_with,
@@ -146,8 +143,6 @@ pub(in super::super) struct SchemaInference<'a> {
     pub(in super::super) declarations: &'a SchemaMap,
     node: &'a str,
     pub(in super::super) budget: SchemaBudget,
-    /// Only borrowed declaration addresses are cached. Derived values can be
-    /// released between choices, so their addresses must never enter this map.
     weights: BTreeMap<usize, usize>,
     references: BTreeMap<Vec<String>, Option<&'a Value>>,
 }
@@ -166,8 +161,6 @@ impl<'a> SchemaInference<'a> {
         }
     }
 
-    // A conservative bound for JSON text plus tree/container storage. Counting
-    // traverses borrowed data without allocating or serializing the schema.
     fn measure(&mut self, value: &Value) -> Result<usize, InferenceError> {
         if !self.budget.bounded {
             return Ok(0);
@@ -189,7 +182,6 @@ impl<'a> SchemaInference<'a> {
             }
             _ => {}
         }
-        // Charge text visits too, before any later clone/validator/serialization.
         self.budget.take(
             0,
             match value {
@@ -226,8 +218,6 @@ impl<'a> SchemaInference<'a> {
     ) -> Result<&'a Value, InferenceError> {
         let work = path.iter().map(|key| key.len() * 16 + 64).sum();
         if let Some(schema) = self.references.get(path) {
-            // An exhausted request retains facts already established. Cache
-            // reads do not traverse or copy a schema or create a new proof.
             let _ = self.budget.take(0, work, 1);
             return schema.ok_or(InferenceError::Unavailable);
         }
@@ -283,8 +273,6 @@ impl<'a> SchemaInference<'a> {
             let allocation = match step {
                 SchemaProofStep::CompileValidator => expected_weight.saturating_mul(4),
                 SchemaProofStep::ValidateValue => {
-                    // A nested value may apply the same enum/properties contract
-                    // at every node. Reserve that product before Validator runs.
                     work = actual_weight
                         .saturating_add(expected_weight.saturating_mul(self.value_nodes(actual)?));
                     0
@@ -338,7 +326,6 @@ impl<'a> SchemaInference<'a> {
         Ok(schemas)
     }
 
-    /// A template is a string; its parts are text or references in scope.
     fn template(&mut self, parts: &[WorkflowValue]) -> Result<Schema<'a>, InferenceError> {
         for (index, part) in parts.iter().enumerate() {
             match part {
@@ -360,8 +347,6 @@ impl<'a> SchemaInference<'a> {
         self.derived(512, || serde_json::json!({"type":"string"}))
     }
 
-    /// Exact AST identity replaces only the queried value. References and
-    /// replacements share trees; derived object/array copies are precharged.
     pub(in super::super) fn infer(
         &mut self,
         expression: &WorkflowValue,
@@ -382,8 +367,6 @@ impl<'a> SchemaInference<'a> {
             budget: &mut self.budget,
             exhausted: false,
         };
-        // A literal's tag and authoring syntax belong to the source budget.
-        // Measure the JSON that actually enters the execution scope.
         if let WorkflowValue::Literal { value } = expression
             && serde_json::to_writer(&mut writer, value).is_err()
         {
@@ -475,8 +458,6 @@ impl<'a> SchemaInference<'a> {
         self.prove_array(&schemas)
     }
 
-    /// Shared finite-value and existential common-contract proof. Address
-    /// deduplication removes repeated obligations, never establishes a proof.
     fn element<'s>(
         &mut self,
         schemas: &'s [Schema<'a>],

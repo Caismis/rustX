@@ -85,7 +85,6 @@ for (const definition of definitions) test(`renamed ${definition.type}, Start an
     await expect(subject).toContainText(`Renamed ${definition.type}`);
     for (const _ of exits) await panel(page).getByRole('button', { name: 'Disconnect done', exact: true }).first().click();
     if (definition.type === 'branch') {
-      // Removing the first CASE makes a surviving exit move into the IF row.
       await panel(page).getByRole('button', { name: 'Remove CASE 1', exact: true }).click();
       await expect(subject.locator('[data-handleid="true"]')).toHaveCount(0);
       exits = ['case_2', 'false'];
@@ -147,10 +146,8 @@ test('renamed private Start, Assigner and Exit Loop retain their connection poin
     document = setNodePresentation(document, path, 'assign', { position: { x: 140, y: 68 } });
     document = setNodePresentation(document, path, 'finish', { position: { x: 500, y: 68 } });
     const file = await open(page, fixture, document), start = card(page, path, 'start'), assign = card(page, path, 'node', 'assign'), finish = card(page, path, 'node', 'finish');
-    // Private Start has no inspector Next step list, so disconnect its edge.
     const edge = canvas(page).getByRole('group', { name: `Edge from ${viewId(path, 'start')} to ${viewId(path, 'node', 'assign')}`, exact: true });
     await edge.focus(); await edge.press('Enter'); await edge.press('Delete');
-    // The private Start displays an icon, with its authored title in a tooltip.
     await activate(start);
     const field = panel(page).getByRole('textbox', { name: 'Node title', exact: true });
     await field.fill('Renamed private entry'); await field.press('Enter');

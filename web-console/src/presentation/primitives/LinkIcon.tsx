@@ -1,8 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Local-file categories from LinkIcon and shared-artwork; see PROVENANCE.md. */
-/**
- * Leading current-color category glyphs for clickable artifact links. The
- * public component keeps individual artwork private to the link vocabulary.
- */
 import type { ReactNode } from 'react'
 import { classifyFileType, fileExtension } from './FileTypeIcon.tsx'
 import { isCodeFileType, isLinkCodeExtension } from './code-file-types.ts'
@@ -74,7 +70,6 @@ const PaperGlyph = ({ size, className, strokeWidth }: IconProps & { strokeWidth:
   </svg>
 )
 
-/** Local exhaustiveness helper — this package does not depend on `dsh-llm`. */
 /* v8 ignore next 3 -- closed-union backstop; only reached if a kind is forged */
 function assertNever(value: never): never {
   throw new Error(`unreachable link icon kind: ${String(value)}`)

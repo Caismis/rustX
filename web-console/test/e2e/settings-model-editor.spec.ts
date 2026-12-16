@@ -112,7 +112,6 @@ for (const theme of ['Light', 'Dark'] as const) for (const width of [1440,390]) 
     await expect(picker).toHaveCount(0);
     await expect(trigger).toBeFocused();
     await expect(form.locator('[data-provider-icon="openai"]')).toBeVisible();
-    // The icon choice stages into the provider unit; the page footer commits it.
     await settings(page).getByRole('button', { name: 'Save', exact: true }).click();
     await expect.poll(() => writes(page)).toBe(1);
     await expect(form).toHaveAttribute('aria-busy', 'false');
@@ -136,7 +135,6 @@ for (const theme of ['Light', 'Dark'] as const) for (const width of [1440,390]) 
     expect(Math.max(...choices.map(item=>item.height))-Math.min(...choices.map(item=>item.height))).toBeLessThan(1);
     await expectStableScreenshot(appearance, `appearance-${theme.toLowerCase()}-${width}.png`);
     await openSettingsPage(page, 'Models');
-    // The page may reopen on the provider detail it last showed.
     const providerCard = settings(page).getByRole('button', {name:`${provider} →`, exact:true});
     const listBack = settings(page).getByRole('button', { name: 'Model Settings', exact: true });
     await Promise.race([providerCard.waitFor({state:'visible'}), listBack.waitFor({state:'visible'})]).catch(() => {});
@@ -144,7 +142,6 @@ for (const theme of ['Light', 'Dark'] as const) for (const width of [1440,390]) 
     await providerCard.click();
     await expect(settings(page).getByRole('region', {name: provider, exact: true})).toBeFocused();
     await expect(settings(page).getByRole('heading', {level:1, name:provider, exact:true})).toBeVisible();
-    // The provider detail opens under the same page head; capture the layout.
     await noOverflow(page);
     await expectStableScreenshot(settings(page), `providers-${theme.toLowerCase()}-${width}.png`);
     await settings(page).getByRole('listitem', {name:model, exact:true}).getByRole('button', { name: 'Edit Model', exact: true }).click();
@@ -170,7 +167,6 @@ for (const theme of ['Light', 'Dark'] as const) for (const width of [1440,390]) 
     await modal.getByRole('checkbox', {name:'Image', exact:true}).first().uncheck();
     await context.fill('256000');
     await expect(modal.getByRole('button', {name:'Reset form', exact:true})).toBeEnabled();
-    // Scrolling the body never moves its title or footer outside the dialog.
     await modal.getByRole('checkbox', {name:'Image',exact:true}).scrollIntoViewIfNeeded();
     await expect(modal.getByRole('heading', {name:'Edit Model', exact:true})).toBeInViewport();
     for (const name of ['Cancel','Reset form','Save Model '+model]) await expect(modal.getByRole('button', {name,exact:true})).toBeInViewport();
@@ -256,7 +252,7 @@ for (const theme of ['Light', 'Dark'] as const) for (const width of [1440,390]) 
     await context.fill('256000');
     await modal.getByRole('button', {name:'Close',exact:true}).click();
     await guard.getByRole('button', {name:'Keep editing',exact:true}).click();
-    await expect(context).toHaveValue('256000'); // Keep editing retains the actor-owned draft.
+    await expect(context).toHaveValue('256000');
     await modal.getByRole('button', {name:'Reset form',exact:true}).click();
     await expect(context).toHaveValue('1048576');
     expect(await writes(page)).toBe(0);
@@ -297,7 +293,6 @@ test('Chinese settings use the same model dialog without Smart configuration', a
   await page.goto(fixture);
   await page.getByRole('button',{name:'设置',exact:true}).click();
   await page.getByRole('group',{name:'外观',exact:true}).getByRole('button',{name:'深色',exact:true}).click();
-  // Appearance applies immediately on General; no footer save exists there.
   await page.getByRole('tab',{name:'模型',exact:true}).click();
   await page.getByRole('button',{name:`${provider} →`,exact:true}).click();
   await page.getByRole('listitem',{name:model,exact:true}).getByRole('button', { name: '编辑模型', exact: true }).click();

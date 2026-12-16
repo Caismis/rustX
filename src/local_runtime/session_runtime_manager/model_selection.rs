@@ -1,13 +1,7 @@
-//! Session-owned model selection applied to a resident runtime and persisted
-//! through the Session Catalog.
-
 use super::super::session::SessionId;
 use super::{ConversationRuntime, SessionRuntimeManager};
 
 impl SessionRuntimeManager {
-    /// Native ownership starts before capture and survives loss of the RPC.
-    /// Capture and commit share the source fence; model resolution holds neither
-    /// that fence nor Attempt admission. No source files are ingested here.
     #[cfg(test)]
     pub(crate) async fn set_model(
         &self,
@@ -170,7 +164,6 @@ impl SessionRuntimeManager {
     }
 }
 
-/// Internal selection failures map to the existing App Server error contract.
 #[derive(Debug)]
 pub(crate) enum ModelSelectionError {
     Model(crate::runtime::conversation_runtime::ModelUpdateError),
@@ -189,7 +182,6 @@ impl From<super::super::session::SessionError> for ModelSelectionError {
     }
 }
 
-/// Native selection inputs share the existing capture/resolve/commit owner.
 enum ModelSelectionInput {
     Configuration(Box<crate::model::session::SessionModelConfig>, bool),
     Catalog(crate::model::session::CatalogModelSelection),

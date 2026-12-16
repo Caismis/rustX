@@ -188,8 +188,6 @@ it.each(['message', 'catalog'] as const)('keeps retained Workflow records non-ac
 
   await act(async () => { await server.client.disconnect(); });
   const expectRetainedWithoutAuthority = () => {
-    // Historical content remains readable. Losing its attachment must not
-    // leave a button that silently accepts and then drops an inspection.
     expect(ui.container.querySelector('[data-workflow-node="explore"]')).toBe(node);
     expect(node.textContent).toContain('explore');
     expect(document.activeElement).toBe(node);
@@ -197,7 +195,6 @@ it.each(['message', 'catalog'] as const)('keeps retained Workflow records non-ac
     fireEvent.click(node);
     expect(ui.getByTestId('selection').textContent).toBe('parent');
     expect(statusReads()).toHaveLength(0);
-    // The catalog has no current Conversation target until attach completes.
     expect(ui.queryByRole('button', { name: 'Subagents' })).toBeNull();
     expect(ui.queryAllByRole('treeitem')).toHaveLength(0);
   };

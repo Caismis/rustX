@@ -136,9 +136,6 @@ async fn chat_phase_next(phase: ChatPhase) -> Option<(ModelStreamItem, ChatPhase
             if cancellation.is_cancelled() {
                 return Some((failed(cancelled_error()), ChatPhase::Finished));
             }
-            // The provider request attempt begins: Started is emitted before
-            // the network-opening await so the lifecycle stays consistent
-            // when cancellation interrupts that await.
             Some((
                 ModelStreamItem::Event(ModelEvent::Started),
                 ChatPhase::Opening {
@@ -212,8 +209,6 @@ async fn chat_phase_next(phase: ChatPhase) -> Option<(ModelStreamItem, ChatPhase
     }
 }
 
-/// Pulls provider wire events into `pending` until at least one stream item is
-/// ready or the invocation is over.
 async fn chat_pull(
     stream: &mut OpenAiSseStream,
     normalizer: &mut ChatStreamNormalizer,
@@ -252,8 +247,6 @@ async fn chat_pull(
     }
 }
 
-/// Emits the terminal event the stream was waiting for (completion or
-/// unexpected-end failure) into `pending`.
 fn finish(normalizer: &mut ChatStreamNormalizer, pending: &mut VecDeque<ModelStreamItem>) {
     match normalizer.finish() {
         Ok(events) => extend_events(pending, events),
@@ -273,10 +266,6 @@ fn failed(error: ModelError) -> ModelStreamItem {
     ModelStreamItem::Event(ModelEvent::Failed { error })
 }
 
-/// Phase machine driving one adapter invocation.
-///
-/// The `Preparing` variant is deliberately larger than the others: it owns
-/// the final request JSON and the normalizer until the provider stream opens.
 #[allow(clippy::large_enum_variant)]
 enum ChatPhase {
     Preparing {
@@ -308,25 +297,18 @@ enum ChatPhase {
 /// carry no provider content-block indexes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ChatBlockKey {
-    /// The streamed text block of the single choice.
     Text,
-    /// The streamed reasoning block of the single choice.
     Reasoning,
-    /// The streamed refusal block of the single choice.
     Refusal,
-    /// A tool call assembled by its provider tool index.
     Tool(u32),
 }
 
-/// Wire shape of one streamed chunk; unknown future fields are tolerated.
 #[derive(Debug, Deserialize)]
 struct ChatChunkWire {
     #[serde(default)]
     choices: Vec<ChatChoiceWire>,
     #[serde(default)]
     usage: Option<serde_json::Value>,
-    /// Moderation carries output semantics that the canonical event model
-    /// cannot represent losslessly.
     #[serde(default)]
     moderation: Option<serde_json::Value>,
     #[serde(default)]
@@ -371,7 +353,6 @@ struct ChatChoiceWire {
 struct ChatDeltaWire {
     #[serde(default)]
     content: Option<String>,
-    /// Qwen/vLLM exposes enabled thinking as `delta.reasoning`.
     #[serde(default)]
     reasoning: Option<String>,
     /// `DeepSeek` exposes enabled thinking as `delta.reasoning_content`.
@@ -383,8 +364,6 @@ struct ChatDeltaWire {
     reasoning_details: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     refusal: Option<String>,
-    /// Deprecated pre-tool-calls function shape. It has no provider call id,
-    /// so it cannot become a canonical `ToolCallId` without fabrication.
     #[serde(default)]
     function_call: Option<serde_json::Value>,
     #[serde(default)]
@@ -523,15 +502,6 @@ struct ChatFunctionChunkWire {
     arguments: Option<String>,
 }
 
-/// Recognizes an actual in-band tool-protocol emission in generated output,
-/// for a model that declared the dialect.
-///
-/// Each dialect owns its own recognizer; the default `native` profile has
-/// none, so generated text is never inspected at all. A recognizer proves
-/// *emitted structure* rather than the co-occurrence of reserved tokens, so
-/// an assistant answer that quotes or discusses the exact reserved syntax
-/// stays an ordinary completion. It runs on the fully assembled output, so
-/// provider chunk boundaries carry no meaning.
 fn reserved_protocol_emission(protocol: ChatToolProtocol, output: &str) -> Option<&'static str> {
     match protocol {
         ChatToolProtocol::Native => None,
@@ -541,7 +511,6 @@ fn reserved_protocol_emission(protocol: ChatToolProtocol, output: &str) -> Optio
     }
 }
 
-/// Per-tool-call assembly state, keyed by the provider tool index.
 #[derive(Debug)]
 struct ToolAssembly {
     block_index: ContentBlockIndex,
@@ -556,10 +525,6 @@ struct ToolAssembly {
 struct ChatStreamNormalizer {
     tools: std::sync::Arc<ValidatedTools>,
     native_format: bool,
-    /// The model's declared in-band tool protocol. It is the only evidence
-    /// this adapter uses to recognize reserved tool-protocol markup that
-    /// leaked into ordinary output; nothing is inferred from a provider name
-    /// or a base URL.
     tool_protocol: ChatToolProtocol,
     blocks: BlockAllocator<ChatBlockKey>,
     tool_calls: BTreeMap<u32, ToolAssembly>,
@@ -601,8 +566,6 @@ impl ChatStreamNormalizer {
         }
     }
 
-    /// Processes one raw chunk, returning canonical events and ephemeral
-    /// provider-derived progress in the same stream contract.
     fn push(&mut self, chunk: serde_json::Value) -> Result<Vec<ModelStreamItem>, ModelError> {
         self.buffered_generation = false;
         let events = self.push_events(chunk)?;
@@ -616,10 +579,7 @@ impl ChatStreamNormalizer {
         Ok(items)
     }
 
-    /// Processes one raw chunk into canonical events. Argument fragments that
-    /// cannot yet be attributed to a canonical call are reported by `push` as
-    /// ephemeral generation progress, while remaining buffered here.
-    #[allow(clippy::too_many_lines)] // one provider stream chunk state machine
+    #[allow(clippy::too_many_lines)]
     fn push_events(&mut self, chunk: serde_json::Value) -> Result<Vec<ModelEvent>, ModelError> {
         if let Some(error) = chunk.get("error") {
             return Err(chat_stream_error(error, self.native_format));
@@ -1038,10 +998,6 @@ impl ChatStreamNormalizer {
                 assembly.arguments.clone(),
             )
         };
-        // Identity resolution: the proposal becomes attributable, which is
-        // what licenses the canonical start event. This is not yet ToolCall
-        // acceptance — no executable call exists until the arguments are
-        // accepted at block end.
         let start =
             resolve_tool_identity(Some(call_id.as_str()), Some(name.as_str()), &self.tools)?;
         let assembly = self
@@ -1117,8 +1073,6 @@ impl ChatStreamNormalizer {
         let mut started_now = false;
         if !assembly.started {
             let Some(call_id) = &assembly.call_id else {
-                // Identity is not yet known; argument fragments stay buffered
-                // in `assembly.arguments` until the call can start.
                 return Ok(());
             };
             let Some(name) = &assembly.name else {
@@ -1134,9 +1088,6 @@ impl ChatStreamNormalizer {
             });
         }
         let arguments_delta = if started_now {
-            // Identity can arrive after one or more argument chunks. Emit the
-            // complete buffered prefix exactly once when the call becomes
-            // attributable.
             assembly.arguments.clone()
         } else {
             chunk
@@ -1187,10 +1138,6 @@ impl ChatStreamNormalizer {
         }
     }
 
-    /// Produces the terminal events for the invocation once the provider
-    /// stream has ended: completes in-flight tool calls (parsing their
-    /// complete JSON exactly once) and emits `Completed`, or fails when the
-    /// provider ended without a legitimate terminal condition.
     fn finish(&mut self) -> Result<Vec<ModelEvent>, ModelError> {
         let mut events = Vec::new();
         let assemblies: Vec<ToolAssembly> = self
@@ -1206,9 +1153,6 @@ impl ChatStreamNormalizer {
             .collect();
         let assembled_call_count = assemblies.len();
         for assembly in assemblies {
-            // The ToolCall acceptance linearization point: the complete
-            // argument text is parsed exactly once. Unusable text becomes the
-            // `{}` placeholder with an arguments error; nothing is repaired.
             let start = resolve_tool_identity(
                 assembly.call_id.as_ref().map(ToolCallId::as_str),
                 assembly.name.as_deref(),
@@ -1655,9 +1599,6 @@ impl Serialize for WireMessages<'_> {
                 }
                 let mut media = Vec::new();
                 for piece in pieces {
-                    // A complete tool-result group must precede synthetic
-                    // user media. Interleaving user messages with the group's
-                    // remaining tool results is rejected by Chat services.
                     if !piece.is_tool {
                         for part in media.drain(..) {
                             array.serialize_element(part)?;
@@ -2067,8 +2008,6 @@ fn translate_message<'a>(
     })
 }
 
-/// Bridge kept on the tool message when ordered text and images follow.
-/// The follow-up carries the complete order; this string does not repeat it.
 const MIXED_TOOL_RESULT_BRIDGE: &str =
     "Ordered text and images follow in the labelled user message.";
 
@@ -2346,10 +2285,6 @@ mod tests {
         assert!(encoded.contains("did not start execution"));
     }
 
-    /// Issue #202: a proven terminal timeout and an admitted unknown outcome
-    /// project their typed status feedback through the wire unchanged — the
-    /// adapter renders the canonical projection and manufactures no
-    /// provider-specific prose of its own.
     #[test]
     fn issue202_chat_translation_consumes_typed_timeout_and_unknown_outcome() {
         for (status, required) in [
@@ -2692,13 +2627,10 @@ mod prefix_publication_tests {
         assert_eq!(prepared(&old), oracle(&old));
         let tools =
             crate::model::adapter::validation::validate_request(&old, old.protocol()).unwrap();
-        // Pause the old request after it has taken its immutable cached prefix.
         let staged = stage_messages(&old, &tools.correlation).unwrap();
         append(&mut current, 1, true, true);
         let expected = oracle(&current);
         assert_eq!(prepared(&current), expected);
-        // Complete the old preparation after the new one has published its
-        // prefix and consumed the old call/result's relabeling work.
         finish_messages(&old, &tools.correlation, staged, None).unwrap();
         assert_eq!(prepared(&current), expected);
     }

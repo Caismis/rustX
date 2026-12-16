@@ -4,26 +4,6 @@ import { checkpoint } from "./support/fixtures.ts";
 import { fixtures as uploadFixtures } from "../../protocol/app-server/test-support/fixtures.ts";
 const uploadPolicy = uploadFixtures.find(row => "result" in row && row.result?.type === "initialized")!;
 const nativeUploadPolicy = "result" in uploadPolicy && uploadPolicy.result?.type === "initialized" ? uploadPolicy.result.capabilities.upload_policy : (() => { throw new Error("missing policy") })();
-/**
- * Switching the visible Session is focus, and only focus.
- *
- * ```text
- * Session A starts long-running work
- *         |
- * TUI changes focus to Session B          <- no process replacement
- *         |                                  no cancellation
- * Session B is usable                       no unload, no detach of A
- *         |
- * Session A keeps executing in the same App Server process
- *         |
- * TUI switches back to A
- *         |
- * an authoritative snapshot repairs the visible projection
- * ```
- *
- * This is the invariant #290 exists for, so it is proved deterministically: the
- * assertions are over the exact request log, not over timing. Nothing sleeps.
- */
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -55,7 +35,6 @@ function targetFor(session: string, index: number): AttachmentTarget {
   };
 }
 
-/** A connected external host over a scripted transport. */
 async function host(): Promise<{ transport: FakeTransport; host: AppServerHost }> {
   const transport = new FakeTransport();
   const pending = AppServerClient.initialize({ transport });
@@ -69,7 +48,6 @@ async function host(): Promise<{ transport: FakeTransport; host: AppServerHost }
   return { transport, host: new AppServerHost({ client, ownership: "external" }) };
 }
 
-/** Drives one `host.attach` to completion against the scripted transport. */
 async function focus(
   connected: { transport: FakeTransport; host: AppServerHost },
   sessionId: string,
@@ -92,12 +70,10 @@ describe("multi-Session focus on one connection", () => {
     const a = await focus(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
     const b = await focus(connected, "ses_e8de016f-bd70-782f-ad23-25e81df82550", 2);
 
-    // Both attachments exist at once. One App Server, two live Sessions.
     assert.equal(connected.host.attached.length, 2);
     assert.equal(connected.host.attachment("ses_fa57a52d-bf08-7902-9852-9730a3e99db6"), a);
     assert.equal(connected.host.attachment("ses_e8de016f-bd70-782f-ad23-25e81df82550"), b);
 
-    // Session A is still the runtime's business, and it is still running.
     assert.equal(a.state.attempt?.phase.type, "running");
     assert.equal(a.released, false);
     assert.equal(a.serverClosed, false);
@@ -119,8 +95,6 @@ describe("multi-Session focus on one connection", () => {
         `focus change must never send ${forbidden}`,
       );
     }
-    // Each of the two attachments independently captures a checkpoint and
-    // subscribes after that same cut.
     assert.equal(connected.transport.log.count("thread/resume"), 2);
     assert.equal(connected.transport.log.count("session/subscribe"), 2);
   });
@@ -132,8 +106,6 @@ describe("multi-Session focus on one connection", () => {
     const stopA = connected.host.client.onNotification((m) => a.applyNotification(m));
     const stopB = connected.host.client.onNotification((m) => b.applyNotification(m));
 
-    // A publishes while it is off screen. The projection of the Session that
-    // is not visible is still maintained, because it is still attached.
     connected.transport.emit(a.target, runtimeCursor(2), {
       type: "runtime_shutdown",
     });
@@ -165,8 +137,6 @@ describe("multi-Session focus on one connection", () => {
     const a = await focus(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
     await focus(connected, "ses_e8de016f-bd70-782f-ad23-25e81df82550", 2);
 
-    // While A was off screen the server moved on. The client does not
-    // reconstruct that from what it last believed; it asks.
     const repair = a.resync();
     const snapshotRequest = (
       await connected.transport.log.awaitMethod("session/checkpoint",3)
@@ -207,8 +177,6 @@ describe("multi-Session focus on one connection", () => {
     await tick();
 
     assert.equal(connected.host.attachment("ses_fa57a52d-bf08-7902-9852-9730a3e99db6"), undefined);
-    // The runtime was unloaded. The attempt it was running is not thereby
-    // settled, and this client never says it was.
     assert.equal(a.state.attempt?.phase.type, "running");
     stop();
   });
@@ -242,7 +210,6 @@ describe("process ownership", () => {
 
     assert.equal(exit, undefined, "there is no child process to wait for");
     assert.ok(connected.host.client.closed, "only this client's socket ended");
-    // Exiting a remote TUI must not ask the server to stop anything.
     const methods = connected.transport.log.requests.map((m) => m.method);
     assert.ok(!methods.includes("session/switchNode"));
     assert.ok(!methods.includes("turn/interrupt"));
@@ -253,7 +220,6 @@ describe("process ownership", () => {
     const connected = await host();
     assert.equal(connected.host.ownership, "external");
     assert.match(connected.host.describe(), /external App Server/);
-    // Ownership is structural: an external host has no child to report on.
     assert.equal(connected.host.childExit, undefined);
     assert.deepEqual(connected.host.stderrTail(), {
       text: "",

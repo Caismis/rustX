@@ -105,7 +105,6 @@ fn parent(items: Vec<CheckpointItem>) -> crate::durable::projection::ProjectionC
     }
 }
 
-// Check exactly the shape that generation emits against the actual budget validator.
 fn assert_candidate_fits(provenance: &SummaryProvenance, retained: &[CheckpointItem]) {
     let mut summary = derived(vec![], vec![], true);
     summary.sources = provenance.sources.clone();
@@ -180,14 +179,11 @@ fn conflicting_repeated_summary_source_fails_collection() {
 
 #[test]
 fn non_summary_checkpoint_sources_are_counted_and_deduplicated() {
-    // A valid general checkpoint can contain a non-Summary Derived item
-    // backed solely by prior checkpoint references. Its full 1024 refs fit.
     let mut refs: Vec<_> = (0..1023).map(source).collect();
     refs.push(source(0));
     let original = derived(vec![], refs, false);
     let previous = parent(vec![item(original.clone())]);
     assert!(previous.candidate.validate_budget().is_ok());
-    // This general checkpoint shape compiles without canonical bodies.
     assert!(
         crate::context::checkpoint::compile_checkpoint::<
             crate::context::checkpoint::CheckpointError,
@@ -196,8 +192,6 @@ fn non_summary_checkpoint_sources_are_counted_and_deduplicated() {
         ),)
         .is_ok()
     );
-    // The Derived item is followed by canonical Tail, exactly as
-    // HistoricalModelInput::checkpoint_items constructs it.
     for canonical_count in [1, 2] {
         let input: crate::model::SelectedModelInput =
             std::iter::once(ModelInputMessage::Derived(original.clone()))

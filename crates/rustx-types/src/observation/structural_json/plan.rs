@@ -88,7 +88,6 @@ impl Span {
 struct Property {
     name: Span,
     node: u32,
-    // The original tag selector inspects the property's own const, not a ref.
     constant: Option<Box<Value>>,
 }
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -96,15 +95,12 @@ struct Node {
     unsigned: Unsigned,
     signed_safe: bool,
     properties: Span,
-    // Sorted indexes preserve the schema's serialization-order vector while
-    // map/fallback/tag lookups avoid rescanning a wide DTO's property names.
     property_names: Span,
     additional: Option<u32>,
     items: Option<u32>,
     items_object: bool,
     prefix: Span,
     branches: [Span; 3],
-    // Derived solely from immutable branch descriptors and never persisted.
     #[serde(skip)]
     wire_tags: std::sync::OnceLock<Box<[Span]>>,
 }
@@ -200,7 +196,6 @@ struct Builder {
     indices: Vec<u32>,
     names: String,
     addresses: HashMap<usize, u32>,
-    // Only build-time vocabulary is interned; no schema JSON or addresses survive.
     shapes: HashMap<String, u32>,
 }
 impl Plan {
@@ -259,9 +254,6 @@ impl Builder {
         }
         let schema = resolve(schema, root);
         if schema.is_null() {
-            // A reference to null is an opaque, but syntactically present,
-            // selection. branch_child stops at that reference, whereas a
-            // literal null permits the following branch to supply a field.
             let index = u32::try_from(self.nodes.len()).expect("finite codec vocabulary");
             self.nodes.push(Node::default());
             self.addresses.insert(address, index);
@@ -281,8 +273,6 @@ impl Builder {
         self.addresses.insert(address, index);
         self.addresses.insert(target, index);
         self.shapes.insert(shape, index);
-        // Reserve before following children: generated recursive DTO refs point
-        // back to this node, not to a recursively cloned schema tree.
         self.nodes.push(Node::default());
         let unsigned = unsigned(schema);
         let properties: Vec<Property> =
@@ -354,8 +344,6 @@ impl Builder {
 #[derive(Clone, Copy)]
 pub enum View<'a> {
     Compiled(&'a Plan, u32),
-    // The pre-change schema interpreter is a differential oracle, never a
-    // runtime fallback or a second encoding format.
     #[cfg(any(test, feature = "test-fixtures"))]
     Interpreted {
         schema: &'a Value,
@@ -492,8 +480,6 @@ impl<'a> View<'a> {
                 }
             }
         }
-        // Wire conversion historically applies only homogeneous object items;
-        // positional tuples keep their native representation.
         let items = match self {
             Self::Compiled(plan, index) => {
                 let node = &plan.nodes[index as usize];
@@ -632,9 +618,6 @@ impl<'a> View<'a> {
         }
     }
 
-    // App Server's Value codec visits untagged numeric alternatives even when
-    // the union itself has no format (notably RequestId). Scalars are tiny;
-    // preserving that order needs no intermediate record/object tree.
     pub fn wire_number(self, mut value: WireNumber) -> Result<WireNumber, &'static str> {
         let (plan, index) = match self {
             Self::Compiled(plan, index) => (plan, index),

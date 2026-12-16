@@ -1,13 +1,9 @@
-//! Manual compaction: an idle runtime-maintenance operation owned by the
-//! coordinator, not an Agent Attempt.
-
 use super::*;
 use crate::durable::observation::NativeObservationBatch;
 
 /// Maximum UTF-8 byte length of manual compaction focus instructions.
 pub const MANUAL_COMPACTION_INSTRUCTIONS_MAX_BYTES: usize = 4_096;
 
-/// Price the User reminder that the next primary start will stage after activation.
 pub(super) fn prospective_permission_reminder(
     operation: &crate::runtime::identity::CompactionOperationId,
     mode: crate::runtime::types::ApprovalMode,
@@ -34,18 +30,11 @@ pub(super) struct ManualCompactionTaskResult {
     pub(super) result: Result<ManualCompactionSuccess, ManualCompactionError>,
 }
 
-/// A successful task-local compaction whose durable facts have not yet been
-/// published to Runtime Client observers. Publication belongs to coordinator
-/// settlement, after the checked-out conversation and maintenance slot have
-/// returned.
 pub(super) struct ManualCompactionSuccess {
     pub(super) outcome: ManualCompactionOutcome,
     pub(super) completed: Option<ExecutedCompaction>,
 }
 
-/// One runtime-owned manual compaction completion. The provider operation is
-/// spawned independently of the protocol waiter, so dropping an attachment
-/// can never strand the checked-out conversation state.
 #[derive(Debug, Default)]
 pub(crate) struct ManualCompactionCompletion {
     pub(super) completed: AtomicBool,
@@ -63,14 +52,11 @@ pub(super) struct ManualTailExit {
 
 impl Drop for ManualTailExit {
     fn drop(&mut self) {
-        // This announces that the native owner may await the actual Join;
-        // it is deliberately not physical-exit evidence by itself.
         self.completion.ready_to_join.store(true, Ordering::Release);
         self.wake.notify.notify_one();
     }
 }
 
-/// A reply view after native ownership of the whole maintenance tail transferred.
 pub(crate) struct ManualCompactionHandle(Arc<ManualCompactionCompletion>);
 
 impl ManualCompactionHandle {
@@ -187,8 +173,6 @@ impl core::fmt::Display for ManualCompactionError {
 impl std::error::Error for ManualCompactionError {}
 
 impl RuntimeInner {
-    /// Persists maintenance lifecycle evidence before exposing it to clients.
-    /// Completion uses the atomic compaction commit instead of this path.
     pub(super) fn publish_manual_compaction_event(
         &self,
         state: &mut CoordinatorState,
@@ -223,10 +207,7 @@ impl RuntimeInner {
         }
     }
 
-    /// Runs one manual compaction over the conversation state checked out by
-    /// the coordinator. This is runtime-owned work: the task continues to
-    /// settlement even if the requesting attachment disappears.
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // One admitted maintenance tail retains all frozen owners through release.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(super) async fn run_manual_compaction(
         self: &Arc<Self>,
         mut conversation: ConversationState,
@@ -368,10 +349,7 @@ impl RuntimeInner {
         }
     }
 
-    /// Restores the sole conversation state, records any durable failure,
-    /// clears the maintenance slot, and hands pending inbound back to the one
-    /// admission path.
-    #[allow(clippy::too_many_lines)] // Restore ownership and settle the full manual operation together.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn finish_manual_compaction(
         self: &Arc<Self>,
         task: ManualCompactionTaskResult,
@@ -408,37 +386,30 @@ impl RuntimeInner {
                 self.publish_manual_compaction_receipt(request_id, &completed.persisted_event);
             }
             completion_result = match result {
-                Ok(success) => {
-                    // Durable commit already happened in the task, but the
-                    // live completion is published only after coordinator
-                    // ownership is restored and the maintenance slot is
-                    // clear. Neither observation has an attempt identity.
-                    match (success.outcome, success.completed) {
-                        (outcome @ ManualCompactionOutcome::Compacted { .. }, Some(completed)) => {
-                            if completed.newly_committed {
-                                self.publish_manual_compaction_receipt(
-                                    request_id,
-                                    &completed.persisted_event,
-                                );
-                            }
-                            // The activated checkpoint starts a new model context.
-                            state.config.last_permission_reminder_mode = None;
-                            Ok(outcome)
-                        }
-                        (ManualCompactionOutcome::Skipped, None) => self
-                            .publish_manual_compaction_event(
-                                &mut state,
+                Ok(success) => match (success.outcome, success.completed) {
+                    (outcome @ ManualCompactionOutcome::Compacted { .. }, Some(completed)) => {
+                        if completed.newly_committed {
+                            self.publish_manual_compaction_receipt(
                                 request_id,
-                                RuntimeEvent::CompactionSkipped {
-                                    operation_id: maintenance.operation_id,
-                                },
-                            )
-                            .map(|()| ManualCompactionOutcome::Skipped),
-                        _ => Err(ManualCompactionError::Durable {
-                            message: "manual compaction produced an inconsistent settlement".into(),
-                        }),
+                                &completed.persisted_event,
+                            );
+                        }
+                        state.config.last_permission_reminder_mode = None;
+                        Ok(outcome)
                     }
-                }
+                    (ManualCompactionOutcome::Skipped, None) => self
+                        .publish_manual_compaction_event(
+                            &mut state,
+                            request_id,
+                            RuntimeEvent::CompactionSkipped {
+                                operation_id: maintenance.operation_id,
+                            },
+                        )
+                        .map(|()| ManualCompactionOutcome::Skipped),
+                    _ => Err(ManualCompactionError::Durable {
+                        message: "manual compaction produced an inconsistent settlement".into(),
+                    }),
+                },
                 Err(error) if confirmed_commit => Err(error),
                 Err(
                     error @ ManualCompactionError::Context(ContextError {
@@ -467,8 +438,6 @@ impl RuntimeInner {
             };
         }
         self.settlement.notify_waiters();
-        // A ready independent result may have arrived while manual
-        // maintenance owned the conversation.
         self.wake.notify.notify_one();
         if matches!(
             &completion_result,
@@ -478,7 +447,6 @@ impl RuntimeInner {
                 super::asynchronous_compaction::RuntimeCompactionCoordinator(Arc::downgrade(self));
             crate::context::asynchronous::CompactionCoordinator::head_changed(&coordinator);
         }
-        // A closed launcher's stderr is not a maintenance failure.
         let _ = writeln!(
             std::io::stderr(),
             "rustx: manual context compaction settled for {}: {}",
@@ -490,9 +458,6 @@ impl RuntimeInner {
             }
         );
         completion.complete(completion_result);
-        // No inline `admit_next_attempt`: settlement hands the freed
-        // foreground back to the single admission worker pass order
-        // (reap_manual_tail → catalogs → staged config → scheduled → attempt).
         self.wake.notify.notify_one();
     }
 }
@@ -519,7 +484,7 @@ impl ConversationRuntime {
     /// Panics only if an idle coordinator has lost ownership of its sole
     /// conversation state, which would violate the runtime ownership
     /// invariant, or if the configured executor rejects the spawned task.
-    #[allow(clippy::too_many_lines)] // Admission and terminal settlement remain visible in one transaction.
+    #[allow(clippy::too_many_lines)]
     pub async fn compact_context(
         &self,
         request_id: Option<crate::runtime::identity::ManualCompactionRequestId>,
@@ -530,7 +495,7 @@ impl ConversationRuntime {
             .await
     }
 
-    #[allow(clippy::too_many_lines)] // Native ownership transfers the complete maintenance tail once.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn admit_compaction(
         &self,
         request_id: Option<crate::runtime::identity::ManualCompactionRequestId>,
@@ -576,9 +541,6 @@ impl ConversationRuntime {
             let operation_id = crate::runtime::identity::CompactionOperationId::new(
                 uuid::Uuid::now_v7().to_string(),
             );
-            // A zero Ledger and zero projection activation authoritatively
-            // prove there is no historical input, including Derived context.
-            // Resolve this before reserving model or auxiliary capacity.
             let cut = match self.inner.store.compaction_resource_cut() {
                 Ok(cut) => cut,
                 Err(error) => {
@@ -638,9 +600,6 @@ impl ConversationRuntime {
                 )
                 .map_err(ManualCompactionError::Context)?
                 .with_runtime_resources(&resources);
-            // Manual maintenance has no attempt lease, but it still freezes
-            // the exact capability definitions used for planning at the
-            // same admission boundary as the model/context snapshot.
             let tools = resources.capability().tool_registry().model_definitions();
             let reminder = prospective_permission_reminder(
                 &operation_id,
@@ -738,9 +697,6 @@ impl ConversationRuntime {
                 }
                 inner.finish_manual_compaction(task, &completion_for_task, request_id.as_ref());
             });
-            // The tail is published under the same coordinator lock that
-            // lent the conversation, so no observer can see a lent state
-            // with no registered tail (Issue #606).
             state.foreground.manual_tail = ManualTailState::Pending(ManualTail {
                 _activity: self.inner.activity.lease(),
                 worker,

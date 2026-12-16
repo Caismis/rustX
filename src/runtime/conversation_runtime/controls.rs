@@ -1,6 +1,3 @@
-//! Interaction, Goal, subagent and background control requests routed to
-//! their native owners.
-
 use super::*;
 
 impl ConversationRuntime {
@@ -34,10 +31,6 @@ impl ConversationRuntime {
         }
         headers
     }
-    /// Answers one live native interaction through its originating
-    /// conversation. The root runtime is only a routing surface: it never
-    /// creates a parent interaction for a child and never settles a child
-    /// coordinator itself.
     pub(crate) async fn respond_interaction(
         &self,
         interaction: &InteractionRef,
@@ -118,9 +111,6 @@ impl ConversationRuntime {
         })
     }
 
-    /// Installs the reliable parent route on a child conversation's own
-    /// coordinator. The route receives only already-authoritative semantic
-    /// request/settlement facts and no interaction ownership state.
     pub(crate) fn install_interaction_route(&self, route: Arc<dyn InteractionRoute>) {
         self.inner.interaction.install_route(route.clone());
         if let Some(registry) = &self.inner.subagents {
@@ -128,10 +118,6 @@ impl ConversationRuntime {
         }
     }
 
-    /// Installs the root Runtime Client's synchronized publication-admission
-    /// frontier for child interaction routes. The authority answers only
-    /// whether a capable root runtime projection exists; the child
-    /// coordinator remains the semantic owner of every interaction.
     pub(crate) fn install_interaction_publication_authority(
         &self,
         authority: Arc<dyn crate::runtime::subagent::InteractionPublicationAuthority>,
@@ -141,10 +127,6 @@ impl ConversationRuntime {
         }
     }
 
-    /// Publishes an early provider-availability hint for future interactions.
-    /// Runtime Client host binding is the production caller; the
-    /// root host's publication authority is the actual admission frontier,
-    /// and existing pending work is intentionally unaffected.
     pub(crate) fn set_interaction_provider_available(&self, available: bool) {
         self.inner.interaction.set_provider_available(available);
         if let Some(subagents) = &self.inner.subagents {
@@ -222,14 +204,6 @@ impl ConversationRuntime {
             current: Some(committed),
         };
         drop(state);
-        // Issue #351: a successful Create or Resume commits durable
-        // authorization to continue, so the ordinary admission owner is woken
-        // here — by runtime control, not by Goal code holding a wake handle.
-        // If an attempt is already running the worker finds the runtime busy
-        // and changes nothing; the settlement handoff then reaches the next
-        // eligible idle boundary. This wake is a liveness notification only:
-        // every eligibility question is re-answered under the coordinator
-        // lock against durable state.
         if wake {
             self.inner.wake.notify.notify_one();
         }
@@ -246,7 +220,6 @@ impl ConversationRuntime {
         self.inner.tool_runtime.background().snapshot(execution_id)
     }
 
-    /// Commit bounded Job cancellation intent without cloning result or command presentation.
     pub(crate) fn background_cancel_intent(
         &self,
         execution_id: &ToolExecutionId,

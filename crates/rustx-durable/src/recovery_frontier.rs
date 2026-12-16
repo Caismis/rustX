@@ -148,7 +148,6 @@ pub fn message_task_kind(
     }
 }
 
-/// Latest Human in one batch, otherwise its first delegated input.
 fn batch_task(
     adopted: &[rustx_types::message::types::MessageBlock],
 ) -> Option<(MessageId, TaskProvenanceKind)> {
@@ -263,7 +262,6 @@ impl RecoveryFrontier {
             .map(|index| self.repairs.remove(index))
     }
 
-    /// Records that this attempt identity entered durable authority.
     fn note_attempt(&mut self, conversation: &ConversationId, attempt_id: &AttemptId) {
         self.saw_any_attempt = true;
         if let Some(ordinal) = attempt_id.conversation_ordinal(conversation) {
@@ -286,15 +284,6 @@ impl RecoveryFrontier {
             .map(|attempt| &mut attempt.evidence)
     }
 
-    /// Records a durably known tool outcome in the owning attempt's external
-    /// summary and recomputes the unknown state against the outstanding
-    /// repair evidence.
-    ///
-    /// A durable outcome makes exactly one call known; whether the attempt
-    /// still has an unknown outcome is recomputed from the repair map (any
-    /// other started call without a durable outcome), with the irreversible
-    /// state preserved — a call whose unknown outcome was already canonically
-    /// committed can never become known.
     fn note_known_tool_outcome(&mut self, attempt_id: &AttemptId) {
         let outstanding_unknown = self
             .repairs
@@ -313,27 +302,6 @@ impl RecoveryFrontier {
         };
     }
 
-    /// Whether this attempt terminal was a **decision about the turn**, and
-    /// therefore consumes the durable answer obligation.
-    ///
-    /// Every terminal a live runtime commits is one: completion, cancellation,
-    /// timeout, limit exhaustion, and an ordinary runtime or model failure all
-    /// mean the runtime finished with the turn, answered or not.
-    ///
-    /// [`RuntimeError::RestartInterrupted`] is the one terminal no live
-    /// runtime ever commits. Recovery writes it, about an attempt whose
-    /// process-local execution state is gone, and it is a statement about the
-    /// *attempt* rather than about the *turn*: the turn's canonical
-    /// `UserMessage` is untouched and nothing was ever sent for it. The
-    /// obligation therefore survives it and transfers to whichever attempt
-    /// continues the turn next, until a `ModelRequestStarted` finally carries
-    /// it to the provider or a decided terminal concludes it.
-    ///
-    /// Without this, the recovery reconciliation that terminalizes the
-    /// interrupted attempt would durably erase the very obligation the same
-    /// recovery reported as continuable, and the turn would be stranded by the
-    /// next process death before its successor attempt reached a request
-    /// start.
     fn decides_the_turn(event: &RuntimeEvent) -> bool {
         !matches!(
             event,
@@ -351,7 +319,7 @@ impl RecoveryFrontier {
     /// `owner` is the verified primary owner of the canonical `ToolResult` named
     /// by [`Self::owner_query`], when that query applies and the result has
     /// one. The caller must fold contiguous Journal facts in order.
-    #[allow(clippy::too_many_lines)] // One event vocabulary, one fold, one place.
+    #[allow(clippy::too_many_lines)]
     pub fn fold(
         &mut self,
         conversation: &ConversationId,
@@ -389,9 +357,6 @@ impl RecoveryFrontier {
                 self.unadopted_goal_round = Some((message_id.clone(), current.clone()));
             }
             RuntimeEvent::InboundTurnAdopted { message_ids } => {
-                // The adoption transaction opened an answer obligation. Only
-                // the trailing identity and any exactly correlated Goal
-                // authority are retained, never the batch.
                 if let Some(last) = message_ids.last() {
                     let goal = self
                         .unadopted_goal_round
@@ -402,12 +367,6 @@ impl RecoveryFrontier {
                     }
                     self.unanswered_adopted_turn = Some((last.clone(), goal));
                 }
-                // Adoption is the durable boundary of a new logical model
-                // step. An existing attempt may have already completed a
-                // previous request and then accepted fresh inbound at a safe
-                // boundary; that previous request must not be used as the
-                // carryover selector input if this process dies before the
-                // new step crosses model start.
                 for attempt in self.attempts.values_mut() {
                     attempt.evidence.last_started_request = None;
                 }
@@ -418,28 +377,10 @@ impl RecoveryFrontier {
             | RuntimeEvent::AttemptLimitExceeded { attempt_id, .. }
             | RuntimeEvent::AttemptFailed { attempt_id, .. } => {
                 self.note_attempt(conversation, attempt_id);
-                // A **decided** terminal concluded the turn the attempt
-                // owned. A live runtime starts nothing further for it — a
-                // cancelled turn stays unanswered — so the obligation is
-                // consumed here exactly as it is live.
-                //
-                // A recovery-generated terminal is not such a decision (see
-                // [`Self::decides_the_turn`]): it records that a process
-                // died, and the very recovery that writes it is the one still
-                // permitting the turn to continue. Consuming the obligation
-                // there would let recovery destroy its own permission, and a
-                // second death before the successor attempt reached its
-                // request start would strand the turn forever.
                 if Self::decides_the_turn(&envelope.event) {
                     self.unanswered_adopted_turn = None;
                     self.continuation_task = None;
                 }
-                // A durable terminal is absorbing: the attempt leaves the
-                // unresolved working set and never returns to it. Its tool
-                // repair evidence survives independently: an incomplete
-                // canonical turn that outlived its owning attempt (Class D)
-                // must stay repairable from its durable outcome, and entries
-                // are released only by their own `ToolMessageCommitted`.
                 self.attempts.remove(attempt_id);
             }
             RuntimeEvent::ModelRequestStarted {
@@ -447,18 +388,10 @@ impl RecoveryFrontier {
                 request_id,
                 ..
             } => {
-                // Survives attempt settlement. Only a newer primary start replaces it.
                 self.latest_primary_request = Some(envelope.sequence);
-                // The adopted turn was carried to the provider. From here the
-                // external-outcome plane owns it: whether it is answered,
-                // indeterminate, or known-and-unsettled is the attempt
-                // classification's question, never the obligation's.
                 self.unanswered_adopted_turn = None;
                 self.continuation_task = None;
                 if let Some(attempt) = self.current_attempt_mut(conversation, envelope) {
-                    // The newest start is the in-flight request. The
-                    // transition is monotonic: a started request can never
-                    // become "never started" again.
                     attempt.request = ExternalRequestLifecycle::StartedOutcomeUnknown {
                         request_id: request_id.clone(),
                     };
@@ -481,9 +414,6 @@ impl RecoveryFrontier {
                     } else {
                         RequestOutcome::Failed
                     };
-                    // The provider outcome is durably known, whatever it
-                    // was. This transition is **monotonic**: the known
-                    // outcome is never converted back into "never started".
                     attempt.request = match &attempt.request {
                         ExternalRequestLifecycle::StartedOutcomeUnknown { request_id } => {
                             ExternalRequestLifecycle::StartedOutcomeKnown {
@@ -498,9 +428,6 @@ impl RecoveryFrontier {
                             request_id: request_id.clone(),
                             outcome,
                         },
-                        // A durable outcome with no start fact is a journal
-                        // anomaly; the outcome is still durably known and
-                        // still proves external work happened.
                         ExternalRequestLifecycle::NeverStarted => {
                             ExternalRequestLifecycle::StartedOutcomeKnown {
                                 request_id: None,
@@ -514,9 +441,6 @@ impl RecoveryFrontier {
                 message_id,
                 aborted: false,
             } => {
-                // The owning attempt of an unresolved Assistant is read from
-                // its native canonical attribution at recovery; the fold
-                // retains only the latest acceptance per open attempt.
                 if let Some(attempt) = envelope.attempt_id.as_ref()
                     && let Some(open) = self.attempts.get_mut(attempt)
                 {
@@ -528,24 +452,15 @@ impl RecoveryFrontier {
                 tool_id,
             } => {
                 if let Some(attempt) = envelope.attempt_id.clone() {
-                    // Attempt summary: external tool execution happened, and
-                    // this call's external outcome is unknown until a durable
-                    // outcome fact follows.
                     if let Some(open) = self.attempts.get_mut(&attempt) {
                         open.evidence.tools = match open.evidence.tools {
-                            // A new unknown call makes the summary unknown.
                             ToolExternalSummary::NeverStarted
                             | ToolExternalSummary::AllOutcomesKnown => {
                                 ToolExternalSummary::UnknownOutstanding
                             }
-                            // Already unknown (outstanding or irreversible):
-                            // one more started call changes nothing.
                             other => other,
                         };
                     }
-                    // Per-call repair evidence: the call needs its missing
-                    // canonical `ToolResult`, which only the exact durable
-                    // outcome (or the honest unknown) can produce.
                     self.set_repair(FrontierRepair {
                         attempt,
                         call: tool_call_id.clone(),
@@ -578,23 +493,9 @@ impl RecoveryFrontier {
                 message_id,
                 tool_call_id,
             } => {
-                // Canonical repair state and attempt external-history summary
-                // are separate axes, owned separately. A committed `ToolResult`
-                // means the Surface no longer needs this repair: the per-call
-                // repair entry is released here and now, whatever the owning
-                // attempt's terminal state. The attempt summary independently
-                // keeps proving the historical external execution; releasing
-                // the detailed entry must never erase it.
                 let owning = if let Some(attempt) = &envelope.attempt_id {
-                    // A live commit names its owning attempt exactly.
                     Some(attempt.clone())
                 } else {
-                    // A recovery-generated repair commit carries no attempt
-                    // identity. The recovery message identity is
-                    // "{assistant_id}-recovered-tool-{call_id}", so the
-                    // owning attempt resolves through the exact native owner
-                    // of that Assistant — never through a bare call-id scan
-                    // that could mark a historical leftover.
                     owner
                         .filter(|owner| {
                             message_id.as_str()
@@ -606,18 +507,9 @@ impl RecoveryFrontier {
                         .map(|owner| owner.attempt_id.clone())
                 };
                 if let Some(attempt) = owning {
-                    // A call whose external outcome was still unknown when its
-                    // canonical result committed has an outcome that can never
-                    // become durably known: the recovery `OutcomeUnknown`
-                    // shape is the canonical representation of "still
-                    // unknowable", not evidence of a known outcome. The owning
-                    // non-terminal attempt therefore keeps an unknown external
-                    // outcome until it terminalizes.
                     let released = self.remove_repair(&attempt, tool_call_id);
                     let was_unknown = released.is_some_and(|repair| repair.outcome.is_none());
                     if was_unknown && let Some(open) = self.attempts.get_mut(&attempt) {
-                        // The released call's external outcome can never
-                        // become durably known.
                         open.evidence.tools = ToolExternalSummary::UnknownIrreversible;
                     }
                 }
@@ -642,7 +534,6 @@ impl RecoveryFrontier {
                 );
             }
             RuntimeEvent::BackgroundTerminalPublished { execution_id, .. } => {
-                // The terminal publication is absorbing.
                 self.background.remove(execution_id);
             }
             RuntimeEvent::AgentActivationAdmission { activation_id, .. } => {
@@ -688,23 +579,8 @@ impl RecoveryFrontier {
                 if let Some(ordinal) = subagent_id.conversation_ordinal(conversation) {
                     self.highest_subagent_ordinal = self.highest_subagent_ordinal.max(ordinal);
                 }
-                // The terminal fact is absorbing: it closes the native child
-                // lifecycle. A Workflow terminal settlement never creates a
-                // parent notification and the Workflow itself is never
-                // replayed.
                 self.subagents.remove(subagent_id);
             }
-            // Every remaining fact contributes its attempt identity watermark
-            // and nothing else.
-            //
-            // The interaction audit facts (Issue #109) land here deliberately,
-            // and their absence from every arm above *is* the invariant: they
-            // are evidence, never authority. Recovery reconstructs no pending
-            // waiter, republishes no prompt, and never treats a historical
-            // `InteractionSettled(Approved)` as permission to run the tool it
-            // referred to. A call whose `ToolExecutionStarted` is absent is
-            // simply a call that never started, exactly as if no approval had
-            // ever been asked for.
             _ => {
                 if let Some(attempt_id) = envelope.attempt_id.as_ref() {
                     self.note_attempt(conversation, attempt_id);

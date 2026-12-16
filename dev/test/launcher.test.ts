@@ -309,10 +309,10 @@ test('Web creates one token/config, passes the bound endpoint, and cleanup waits
   assert.deepEqual(web.spec.args, [join(root, 'web-console/scripts/dev-carrier.ts')]);
   web.ready.resolve('http://127.0.0.1:4243/');
   assert.deepEqual(await starting, { url: `http://127.0.0.1:4243/?token=${bootstrap.browserLaunchToken}`, endpoint: config.endpoint, tokenFile, hostConfigFile: configFile, workspaces: [f.a, f.b] });
-  assert.equal(h.calls.length, 2); // no provider, fixture, or extra Host writer
+  assert.equal(h.calls.length, 2);
   const terminal = launcher.settle(130);
   assert.equal(launcher.settle(143), terminal);
-  app.exit(9); web.exit(0); // competing terminal causes preserve the winner
+  app.exit(9); web.exit(0);
   app.reap.resolve(); await Promise.resolve();
   assert.ok(existsSync(scratch));
   web.reap.resolve();
@@ -606,8 +606,6 @@ test('app-server launches the bare native executable without helper siblings', a
   assert.equal(h.calls[0].spec.command, binary);
   assert.deepEqual(h.calls[0].spec.args, ['app-server', '--listen', 'stdio']);
   assert.equal(h.calls[0].spec.component, 'app-server');
-  // Nothing was needed or created beside the executable: no Client,
-  // Python, or native helper.
   assert.deepEqual(readdirSync(directory), ['rustx']);
   const terminal = launcher.settle(0); h.calls[0].reap.resolve(); await terminal;
 });

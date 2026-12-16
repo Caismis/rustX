@@ -1,5 +1,3 @@
-//! One frozen Call's bounded requests and confirmed settlement on its owner thread.
-
 use std::sync::Arc;
 
 use super::authority::RequestStartReservation;
@@ -47,13 +45,11 @@ struct Execution {
     undispatched: Option<ModelError>,
     settlement: Option<Box<AuxiliarySettlementCommit>>,
     failure: Option<ContextError>,
-    /// Unknown or invalid required evidence forbids further settlement writes.
     settlement_blocked: bool,
-    /// A required storage failure survives a proven rollback and later settlement.
     required_failure: Option<ContextError>,
 }
 
-#[allow(clippy::too_many_lines)] // The retained owner contains execution, panic recovery and final physical join.
+#[allow(clippy::too_many_lines)]
 pub(super) fn execute(
     record: &Arc<CallRecord>,
     permit: Arc<CallPermit>,
@@ -126,8 +122,6 @@ pub(super) fn execute(
         Ok(Err(error)) => execution.failure = Some(error),
         Err(_) => execution.failure = Some(supervision("auxiliary model execution panicked")),
     }
-    // The model future has returned or unwound, but the record still owns all
-    // writes and its fold. Recover an abandoned reply without another write.
     execution.recover_pending();
     if !execution.settlement_blocked {
         let cleanup = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -161,7 +155,7 @@ pub(super) fn execute(
 }
 
 impl Execution {
-    #[allow(clippy::too_many_lines)] // Frozen preflight, confirmed starts and the one-shot dispatch form one progression.
+    #[allow(clippy::too_many_lines)]
     async fn run(
         &mut self,
         mut request: ModelRequest,
@@ -248,8 +242,6 @@ impl Execution {
                 ));
             }
         }
-        // Only the admitted worker owns the transport body, through settlement.
-        // Recheck scope authority after synchronous preparation, before CallStart.
         authority.check(&self.record.cancellation)?;
         let prepared = prepare_request_with_limit(
             request,
@@ -394,8 +386,6 @@ impl Execution {
         self.record.wait_dispatch_gate_for_test(true);
         crate::runtime::process_death::reach("after:auxiliary_dispatch_granted");
         let now = self.resources.monotonic.now_millis();
-        // Structured consumers receive only the validated final value. Ordinary
-        // text consumers retain their attempt-scoped provisional text stream.
         let prepared = self
             .prepared
             .as_ref()
@@ -422,8 +412,6 @@ impl Execution {
         if let Some(consumer) = self.record.consumer() {
             consumer.attempt(&self.request_id, self.ordinal);
         }
-        // This is the only adapter entry for this RequestId. A panic or lost
-        // acknowledgement unwinds to settlement; the consumed grant is permanent.
         let stream = self
             .invocation
             .adapter()
@@ -496,7 +484,7 @@ impl Execution {
         .await
     }
 
-    #[allow(clippy::too_many_lines)] // Preserve start/control/receipt precedence around the exact submitted intent.
+    #[allow(clippy::too_many_lines)]
     async fn write(&mut self, intent: RequiredWrite, start: bool) -> Result<(), ContextError> {
         let permission = if start {
             Some(tokio::select! {
@@ -674,7 +662,7 @@ impl Execution {
         }
     }
 
-    #[allow(clippy::too_many_lines)] // One exact paired Request/Call settlement is constructed and submitted once.
+    #[allow(clippy::too_many_lines)]
     async fn settle(&mut self) -> Result<(), ContextError> {
         if !self.call_started || self.settlement.is_some() {
             return Ok(());
@@ -822,8 +810,6 @@ impl Execution {
     }
 }
 
-/// Eligibility is based on the failure's monotonic observation, before any
-/// settlement latency. Provider waits are respected exactly, never shortened.
 fn retry_delay(error: &ModelError, ordinal: u32, observed_at: u64, deadline: u64) -> Option<u64> {
     if ordinal + 1 >= u32::from(super::authority::CALL_START_LIMIT)
         || error.retry_disposition != crate::model::ModelRetryDisposition::Transient

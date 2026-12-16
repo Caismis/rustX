@@ -18,8 +18,6 @@ export function TranscriptContinuation({ cursor, loading, load }: { cursor: stri
       const operation = { cursor: current.cursor }; pending = operation;
       void Promise.resolve(current.load()).finally(() => { if (pending === operation) pending = undefined; });
     };
-    // Sample after the input's default scrolling. Layout/anchor corrections
-    // emit scroll events too, so those events must never start another page.
     const queue = () => { if (frame === undefined) frame = requestAnimationFrame(() => { frame = undefined; read(); }); };
     const editable = (target: EventTarget | null) => target instanceof Element && !!target.closest('input, textarea, select, [contenteditable="true"]');
     const wheel = (event: WheelEvent) => { if (event.deltaY > 0 && !editable(event.target)) queue(); };

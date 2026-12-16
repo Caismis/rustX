@@ -118,7 +118,6 @@ impl MessageVersionCut {
 }
 
 impl SessionCatalog {
-    /// Snapshot only the graph fields needed to follow same-Session prefix copies.
     pub(crate) fn message_version_cuts(
         &self,
         session_id: &SessionId,
@@ -289,7 +288,6 @@ impl SessionCatalog {
     }
 }
 
-// This derived order is installed with catalog visibility, never rebuilt by readers.
 pub(super) fn node_index(
     document: &super::CatalogDocument,
 ) -> std::collections::BTreeMap<SessionId, Vec<SessionNodeId>> {
@@ -345,8 +343,6 @@ mod tests {
             .unwrap();
         drop(store);
         drop(access);
-        // The empty intermediate nodes have no physical stores. Visiting their
-        // catalog edges must not open them or allocate a chain of leases.
         let mut catalog = controller.catalog.lock().await;
         let session = catalog.document.sessions.get_mut(&selected.id).unwrap();
         let mut child = session.nodes[&selected.active_node].clone();
@@ -472,7 +468,6 @@ mod tests {
         catalog.commit(next).unwrap();
         drop(catalog);
         let catalog = SessionCatalog::open_existing(root.path()).unwrap().unwrap();
-        // Observation does not reread or deserialize the persisted catalog per chunk.
         std::fs::rename(&catalog.path, catalog.path.with_extension("parked")).unwrap();
         let (mut offset, mut count) = (0, 0);
         loop {

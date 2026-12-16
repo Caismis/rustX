@@ -1,10 +1,3 @@
-//! The ecosystem-compatible MCP configuration contract (Issue #46).
-//!
-//! `mcp_servers` is a named map keyed by MCP server identity, spelled exactly
-//! in the canonical TOML authoring contract. This suite pins the complete
-//! accepted syntax surface, every rejection, product-default invocation
-//! policy, and the determinism of the normalized runtime bindings.
-
 use std::collections::BTreeMap;
 
 use crate::local_runtime::config::CurrentRuntimeConfigError;
@@ -12,9 +5,6 @@ use crate::runtime::identity::McpServerId;
 use crate::tools::mcp::{McpServerBinding, McpServerBindings, McpTransportConfig};
 use crate::tools::types::ToolExecutionPolicy;
 
-/// Fixtures author independent resource definitions. Native readers own them;
-/// no MCP fields are accepted by rustx.toml, and tool-level execution overlays
-/// are gone (Issue #544).
 fn parse_bindings(fragment: &str) -> Result<McpServerBindings, CurrentRuntimeConfigError> {
     let fixture: toml::Table =
         toml::from_str(fragment).map_err(|e| CurrentRuntimeConfigError::Syntax {
@@ -54,9 +44,6 @@ fn single(bindings: &McpServerBindings) -> (&McpServerId, &McpServerBinding) {
     bindings.iter().next().expect("one binding")
 }
 
-// ---------------------------------------------------------------- HTTP ----
-
-/// The canonical remote form: an explicit `type` and a `url`.
 #[test]
 fn canonical_http_entry_normalizes_to_the_streamable_http_transport() {
     let bindings = bindings(
@@ -73,7 +60,6 @@ fn canonical_http_entry_normalizes_to_the_streamable_http_transport() {
     );
 }
 
-/// The shorthand every remote MCP README uses: a bare `url`.
 #[test]
 fn url_only_entry_infers_the_same_http_transport() {
     let canonical = bindings(
@@ -86,7 +72,6 @@ fn url_only_entry_infers_the_same_http_transport() {
     );
 }
 
-/// Static HTTP headers reach the runtime transport byte-for-byte.
 #[test]
 fn http_headers_survive_normalization_exactly() {
     let bindings = bindings(
@@ -105,8 +90,6 @@ fn http_headers_survive_normalization_exactly() {
     );
 }
 
-/// A missing endpoint is a configuration failure, never an empty URL that
-/// only fails at connect time.
 #[test]
 fn empty_or_blank_http_url_is_rejected() {
     for url in ["", "   "] {
@@ -120,7 +103,6 @@ fn empty_or_blank_http_url_is_rejected() {
     }
 }
 
-/// An explicit HTTP entry that also carries stdio fields is a contradiction.
 #[test]
 fn http_entry_with_command_fields_is_rejected() {
     for fragment in [
@@ -148,9 +130,6 @@ fn http_entry_without_url_is_rejected() {
     );
 }
 
-// --------------------------------------------------------------- stdio ----
-
-/// The canonical local form: an explicit `type` and a `command`.
 #[test]
 fn canonical_stdio_entry_normalizes_to_the_stdio_transport() {
     let bindings = bindings(
@@ -170,7 +149,6 @@ fn canonical_stdio_entry_normalizes_to_the_stdio_transport() {
     );
 }
 
-/// The shorthand every local MCP README uses: a bare `command`.
 #[test]
 fn command_only_entry_infers_the_same_stdio_transport() {
     let canonical = bindings(
@@ -185,7 +163,6 @@ fn command_only_entry_infers_the_same_stdio_transport() {
     );
 }
 
-/// A missing executable is a configuration failure.
 #[test]
 fn empty_or_blank_stdio_command_is_rejected() {
     for command in ["", "   "] {
@@ -199,7 +176,6 @@ fn empty_or_blank_stdio_command_is_rejected() {
     }
 }
 
-/// An explicit stdio entry that also carries HTTP fields is a contradiction.
 #[test]
 fn stdio_entry_with_http_fields_is_rejected() {
     for fragment in [
@@ -214,7 +190,6 @@ fn stdio_entry_with_http_fields_is_rejected() {
     }
 }
 
-/// An explicit stdio entry with no `command` at all is rejected.
 #[test]
 fn stdio_entry_without_command_is_rejected() {
     let error = rejection(r#"mcp_servers = { "exa" = { "type" = "stdio" } }"#);
@@ -224,10 +199,6 @@ fn stdio_entry_without_command_is_rejected() {
     );
 }
 
-// ----------------------------------------------------------- rejection ----
-
-/// An entry carrying both transports is ambiguous, and ambiguity never
-/// resolves to a guess.
 #[test]
 fn command_and_url_together_are_rejected() {
     let error =
@@ -238,7 +209,6 @@ fn command_and_url_together_are_rejected() {
     );
 }
 
-/// An entry carrying neither transport is incomplete.
 #[test]
 fn entry_without_url_or_command_is_rejected() {
     let error = rejection(r#"mcp_servers = { "exa" = {  } }"#);
@@ -274,7 +244,6 @@ fn unsupported_transport_types_are_rejected_with_the_accepted_set() {
     }
 }
 
-/// A typo must fail startup rather than silently change runtime semantics.
 #[test]
 fn unknown_entry_fields_are_rejected() {
     let error = rejection(r#"mcp_servers = { exa = { url = "https://x", timeout_ms = 5000 } }"#);
@@ -288,7 +257,6 @@ fn unknown_entry_fields_are_rejected() {
     );
 }
 
-/// The obsolete Issue #42 array schema is gone with no compatibility path.
 #[test]
 fn the_obsolete_array_schema_is_rejected() {
     let error = rejection(
@@ -300,8 +268,6 @@ fn the_obsolete_array_schema_is_rejected() {
     );
 }
 
-/// The obsolete redundant identity field is gone: the map key is the one
-/// authoritative identity.
 #[test]
 fn the_obsolete_server_id_field_is_rejected() {
     let error =
@@ -312,7 +278,6 @@ fn the_obsolete_server_id_field_is_rejected() {
     );
 }
 
-/// The obsolete nested transport object is gone.
 #[test]
 fn the_obsolete_nested_transport_field_is_rejected() {
     let error = rejection(
@@ -324,8 +289,6 @@ fn the_obsolete_nested_transport_field_is_rejected() {
     );
 }
 
-/// The obsolete policy-inside-connection coupling is gone: rustX policy lives
-/// in its own keyed surface.
 #[test]
 fn embedded_policy_inside_a_connection_entry_is_rejected() {
     let error = rejection(
@@ -337,9 +300,6 @@ fn embedded_policy_inside_a_connection_entry_is_rejected() {
     );
 }
 
-// ----------------------------------------------------- identity/policy ----
-
-/// Duplicate TOML tables fail before semantic composition can produce bindings.
 #[test]
 fn duplicate_server_tables_are_rejected_before_binding_composition() {
     let text = String::from(
@@ -359,7 +319,6 @@ url = "https://second""#,
     assert!(error.to_string().contains("exa"), "{error}");
 }
 
-/// An empty map key is not a usable server identity.
 #[test]
 fn empty_server_identity_is_rejected() {
     let error = rejection(r#"mcp_servers = { "" = { "url" = "https://x" } }"#);
@@ -394,8 +353,6 @@ fn the_reserved_python_namespace_is_rejected_for_configured_servers() {
     }
 }
 
-/// Normal configured server IDs remain accepted: only the reserved prefix
-/// is rejected, never an ordinary identity.
 #[test]
 fn normal_configured_server_ids_remain_accepted() {
     for fragment in [
@@ -408,8 +365,6 @@ fn normal_configured_server_ids_remain_accepted() {
     }
 }
 
-/// MCP bindings always use the product-default `ForegroundOnly` invocation
-/// policy; tool-level execution overlays are obsolete (Issue #544).
 #[test]
 fn bindings_use_the_product_default_invocation_policy() {
     let bindings = bindings(
@@ -423,7 +378,6 @@ fn bindings_use_the_product_default_invocation_policy() {
     }
 }
 
-/// Obsolete `mcp_tool_policies` authoring is rejected, never silently ignored.
 #[test]
 fn obsolete_mcp_tool_policies_overlay_is_rejected() {
     let error = rejection(
@@ -436,10 +390,6 @@ mcp_tool_policies = { "exa" = { "execution" = "background_only" } }"#,
     );
 }
 
-// --------------------------------------------------------- determinism ----
-
-/// TOML declaration order never reaches the normalized binding set: the
-/// keyed representation is the ordering authority.
 #[test]
 fn toml_insertion_order_does_not_affect_the_binding_order() {
     let forward = bindings(

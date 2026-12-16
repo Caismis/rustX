@@ -1,5 +1,3 @@
-//! Request snapshot and model-turn start regressions: manifest store.
-
 use crate::durable::model::snapshot::RequestSnapshot;
 use crate::durable::sqlite::request::snapshot::*;
 use crate::durable::sqlite::test_support::*;
@@ -107,8 +105,6 @@ pub(super) fn assert_selected_store_output(
     }
     assert_eq!(bytes, expected);
 }
-/// Capacity suite: this test's value comes from its scale, so FAST skips
-/// `::scale::` and FULL runs it (tests/README.md, "Capacity tests").
 mod scale {
     use super::*;
 

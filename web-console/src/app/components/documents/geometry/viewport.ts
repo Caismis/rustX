@@ -134,8 +134,6 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
     if (pendingDraw) {
       const status = gl.clientWaitSync(pendingDraw, 0, 0);
       if (status === gl.TIMEOUT_EXPIRED) {
-        // A live section edit can use the next GPU slot without losing an
-        // entire display interval to polling. Let the GPU run between checks.
         if (performance.now() < sectionDrawDeadline) fenceRecheck = setTimeout(draw, 2);
         else frame = requestAnimationFrame(draw);
         return;
@@ -251,8 +249,6 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
     renderer.clippingPlanes = section.value.enabled ? section.planes : uncutPlanes;
     sectionDrawDeadline = performance.now() + 16;
     updateHighlight();
-    // A plane-only edit within the moving pixel budget needs neither a
-    // buffer reallocation nor a second full-resolution refinement frame.
     if (viewportWidth * viewportHeight * viewportRatio ** 2 <= L.movingPixels) renderInput();
     else renderMoving(true);
     emit();
@@ -273,8 +269,6 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
     const request = ++outlineRequest;
     if (disposed) return 'off'; outlinesWanted = enabled; emit();
     try {
-      // The owner retries the wanted outline state when this body is shown.
-      // An already running request may finish, but hidden bodies start no work.
       if (!visible) return 'off';
       if (!outlines && !enabled) return 'off';
       if (enabled && backgroundPending) await backgroundDone;
@@ -342,9 +336,6 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
   const observePose = () => {
     if (!disposed && visible && poseChanged()) changed();
   };
-  // OrbitControls' change event uses an absolute world-distance threshold.
-  // Its public input events still update smaller models. Read the final pose
-  // after their handlers, without scheduling any work while the view is idle.
   const inputFinished = () => { if (!visible) return; if (!interacting) options?.onInteraction?.(false); queueMicrotask(observePose); };
   const started = () => { if (!visible) return; interacting = true; options?.onInteraction?.(true); clearTimeout(refinement); refinement = undefined; observePose(); clearTimeout(publication); publication = undefined; };
   const ended = () => { if (!visible) return; observePose(); interacting = false; options?.onInteraction?.(false); refine(); flush(); };
@@ -360,16 +351,12 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
       // OrbitControls fixes its orbit-axis quaternion at construction time.
       // Recreate through its public lifecycle instead of mutating internals.
       controls.removeEventListener('change', changed); controls.removeEventListener('start', started); controls.removeEventListener('end', ended); controls.dispose();
-      // Its constructor updates around the default origin target. Preserve the
-      // intended pose until the retained target and limits can be applied below.
       const position = camera.position.clone(), rotation = camera.quaternion.clone(), zoom = camera.zoom;
       controls = new OrbitControls(camera, canvas);
       camera.position.copy(position); camera.quaternion.copy(rotation); camera.zoom = zoom; camera.updateProjectionMatrix();
       orbitUp.copy(camera.up); configureControls(); controls.addEventListener('change', changed); controls.addEventListener('start', started); controls.addEventListener('end', ended);
     }
     configureZoom(); controls.target.copy(target);
-    // The caller renders and publishes this owner-driven pose exactly once.
-    // Keep OrbitControls' change listener for subsequent user input only.
     controls.removeEventListener('change', changed);
     try { controls.update(); } finally { controls.addEventListener('change', changed); }
     rememberPose();
@@ -419,9 +406,6 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
   };
   const guardZoom = (clientX: number, clientY: number) => {
     clearZoomGuard();
-    // OrbitControls translates an orthographic view parallel to its image
-    // plane, and moves a perspective camera along this pointer ray. Limit the
-    // latter before it can cross the original surface or the orbit target plane.
     if (!(camera instanceof PerspectiveCamera) || !castPointer(clientX, clientY)) return;
     zoomPlane.setFromNormalAndCoplanarPoint(zoomPlane.normal, controls.target);
     const hit = options?.provisional ? undefined : pickZoomSurface();
@@ -430,8 +414,6 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
     if (!anchor || factor <= 0) return;
     const travel = Math.max(0, rayDelta.subVectors(anchor, raycaster.ray.origin).dot(raycaster.ray.direction) - camera.near * 2 / factor);
     controls.minDistance = Math.max(minimumDistance, camera.position.distanceTo(controls.target) - travel);
-    // A trusted event can run microtasks between capture and OrbitControls'
-    // listener. Keep the guard for the current event task.
     zoomGuard = setTimeout(clearZoomGuard, 0);
   };
   function turntable() {
@@ -532,7 +514,5 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
       configureZoom(); updateClipping(); object.updateMatrixWorld(true); graphics.adopt(scene, camera);
       canvas.dataset.geometryLod = level === 0 ? 'coarse' : 'medium'; renderMoving();
     },
-    // A completed model may replace a provisional graph without allocating a
-    // second renderer/context. The receiver of this handoff owns its disposal.
     handoff: () => retire(true), flush, dispose };
 }

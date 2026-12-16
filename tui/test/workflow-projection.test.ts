@@ -14,8 +14,6 @@ import { correlateTools } from "../src/presentation/tools.ts";
 import { renderToolCard } from "../src/ui/components/tool-card.ts";
 import { plainText } from "../src/ui/theme.ts";
 
-// Exact `u64` identity domains are canonical decimal text on the App Server
-// wire, so a run invocation past 2^53 survives the round trip.
 const id = {
   conversation_id: "conv_01900000-0000-7000-8000-000000000002",
   origin: {type:'tool' as const,attempt_id:"attempt"},
@@ -45,10 +43,6 @@ it("canonical Workflow identity survives details retirement, snapshot/event fold
   assert.deepEqual(folded.transcript, initial.transcript);
 });
 it("a replacement Workflow snapshot folds without touching canonical history", () => {
-  // The event carries one complete replacement of the runtime's bounded
-  // Workflow read model. Folding it and reconnecting to a snapshot that
-  // already contains it must produce the same projection — that equality is
-  // what makes the incremental stream disposable.
   const workflows: WorkflowSnapshot = {
     revision: "9007199254740993",
     runs: [run()],
@@ -121,7 +115,6 @@ it("nested concrete blocks render under their owner and truncated orphans stay v
   const iteration = { ...row("fix", "unused"), block: {
     ...root, definition: { workflow_id: "review", blocks: ["outer", "body", "repair", "body"] }, invocations: [0, 1, 2],
   } };
-  // Deliberately store children after an unrelated successor, like native admission order.
   value.instances = [owner, { ...owner, node: "final", kind: "return" }, human, repair, iteration];
   const text = workflowDetails(value).join("\n");
   assert.ok(text.indexOf("outer ·") < text.indexOf("human ·"));

@@ -1,4 +1,3 @@
-//! Admission certificates owned by one already prepared capability header.
 use super::{CapabilitySourceView, CapabilityView, RuntimeClientSkill, RuntimeClientTool};
 use crate::observation::capture::Capture;
 use crate::observation::cut::CollectionFrontier;
@@ -66,8 +65,6 @@ struct PreparedCapability {
     frontiers: Vec<CollectionFrontier>,
 }
 
-/// Only bounded normalized header rows and fixed per-row charges are retained.
-/// This handle carries no native registry, availability owner or read authority.
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedCapabilityHead(Arc<PreparedCapability>);
 impl PreparedCapabilityHead {

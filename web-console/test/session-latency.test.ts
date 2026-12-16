@@ -154,9 +154,6 @@ describe('latency evidence for a cold preview superseded by attachment', () => {
   });
 
   it('accepts a Retry/switchNode handoff once resume carries the selected Session and Node', () => {
-    // Mirrors browser evidence after session/branch + session/switchNode: the
-    // observer must annotate thread/resume from the switchNode Conversation
-    // owner, because resume itself only names threadId on the wire.
     const rows = evidence();
     rows[0] = { ...rows[0], sessionId: 'ses-retry', nodeId: 'node-retry', start: 100, end: 150 };
     rows[1] = {

@@ -16,23 +16,12 @@ import subprocess
 import sys
 import urllib.request
 
-# Risk is an explicit allowlist. Only the paths below are low risk: changes
-# that cannot alter runtime, persistence, Source, recovery, authorization,
-# admission, transport, connection or client ownership, CI, test
-# infrastructure or build semantics. Everything else, including every path
-# no rule names, is high risk and needs FULL on the exact head before merge.
-#
-# Documentation that no build, test or runtime reads. Markdown elsewhere is
-# not assumed inert: examples/local-runtime holds Agent, Skill and Workflow
-# definitions written in Markdown.
 DOCUMENTATION = ("*.md", "docs/**", "web-console/*.md", "tui/*.md", "tests/README.md", "LICENSE")
-# Web presentation: what a screenshot reference can show changing.
 PRESENTATION = (
     # The presentation layer. scripts/provenance.ts fails the Web check if a
     # file here imports a client, protocol, binding, storage, fetch or
     # WebSocket authority, so it can only render what it is given.
     "web-console/src/presentation/**",
-    # Pure translations and stylesheets.
     "web-console/src/locale/dictionaries/*.ts",
     "web-console/src/**.css",
     "web-console/public/**",
@@ -51,17 +40,8 @@ LEAF_TESTS = (
     "tui/test/*.test.ts",
 )
 LOW_RISK = DOCUMENTATION + PRESENTATION + LEAF_TESTS
-# GitHub's pull request file statuses. Any other value, or none, is
-# unreadable metadata and high risk.
 STATUSES = ("added", "modified", "removed", "renamed", "copied", "changed", "unchanged")
-# The statuses that keep every existing test where it was.
 TEST_PRESERVING = ("added", "modified")
-# Which suites a changed path affects. Documentation is low risk but not
-# inert: the `contracts` test target (tests/contracts/documentation.rs and
-# runtime_examples.rs) reads the top-level, docs/, Web and TUI Markdown, so a
-# change there selects the documentation contracts. Other documentation
-# selects only the always-on jobs; any other path in no surface affects every
-# suite.
 SURFACES = {
     "documentation": ("*.md", "docs/**", "web-console/*.md", "tui/*.md"),
     "rust": ("src/**", "tests/**", "examples/**", "benches/**", "build.rs", "Cargo.toml",
@@ -93,7 +73,6 @@ def risk_of(path):
 def surfaces_of(path):
     if matches(path, DOCUMENTATION):
         return {"documentation"} if matches(path, SURFACES["documentation"]) else set()
-    # CI definitions and unknown paths affect every suite.
     return {name for name, patterns in SURFACES.items() if matches(path, patterns)} or set(SURFACES)
 
 
@@ -172,7 +151,7 @@ def selected_jobs(profile, surfaces, native_step=True):
     s = set(surfaces)
     return {
         "quality": full,
-        # FULL's rust-contracts lane already runs the `contracts` target.
+        "formal-verification": full,
         "documentation-contracts": not full and "documentation" in s,
         "rust-contracts": full,
         "rust-contracts-shard": full,
@@ -198,7 +177,6 @@ def selected_jobs(profile, surfaces, native_step=True):
     }
 
 
-# Jobs every run requires besides the selected ones.
 ALWAYS = ("notifications",)
 FULL_JOBS = tuple(job for job, selected in selected_jobs("full", SURFACES).items() if selected)
 
@@ -218,8 +196,6 @@ def browser_selection(profile, changes):
     if profile == "full":
         return {"selection": "full", "shards": [1, 2, 3, 4, 5, 6], "specs": [], "presentation": False}
     specs = set()
-    # A spec's current name; a removed spec has none to run (and its removal
-    # is high risk, so FAST cannot verify it).
     for change in changes:
         if change.get("status") != "removed" and change["path"].startswith(BROWSER_SPEC):
             name = change["path"][len(BROWSER_SPEC):].split("/")[0]
@@ -366,7 +342,6 @@ def github(path):
         return json.load(response)
 
 
-# GitHub lists at most this many files of a pull request.
 LISTED_FILES_LIMIT = 3000
 
 
@@ -409,8 +384,6 @@ def current_comparison(pull):
 
 
 def pull_plan(pull):
-    # The files endpoint follows the live PR. Check both sides of pagination
-    # so a retarget or push cannot silently change the comparison we classify.
     expected = current_comparison(pull)
     changes = changed_files(pull["number"])
     current_comparison(pull)

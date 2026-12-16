@@ -109,10 +109,6 @@ use super::dispatcher::{ChildControlDispatcher, ChildControlEvent, ChildControlH
 use super::live_inspection::{LiveConversationInspectionLease, LiveConversationInspectionServer};
 use super::session_runtime_manager::SessionExecutionScope;
 
-/// The child-side adapter from the conversation-owned coordinator to the
-/// parent's reliable control lane. It carries only route events; the parent
-/// registry never receives the child's waiter, cancellation authority, or
-/// settlement capability.
 pub(crate) struct ChildInteractionRoute {
     handle: ChildControlHandle,
 }
@@ -191,10 +187,6 @@ pub async fn run_subagent_child() -> i32 {
             return 2;
         }
     };
-    // The version handshake is read from the raw stream, before the
-    // dispatcher takes ownership of it: a peer that does not speak exactly
-    // this protocol version must be refused before anything at all is
-    // composed, including the dispatcher's own tasks.
     let spec = match read_child_hello(&mut control).await {
         Ok(spec) => spec,
         Err(code) => return code,
@@ -225,9 +217,6 @@ pub async fn run_subagent_child() -> i32 {
     } else {
         None
     };
-    // From here on there is exactly one owner of the raw transports. Every
-    // other child-side owner — the semantic driver and every nested
-    // supervised process unit — reaches the parent only through it.
     let observation = match take_observation_channel() {
         Ok(observation) => observation,
         Err(detail) => {
@@ -237,9 +226,6 @@ pub async fn run_subagent_child() -> i32 {
     };
     let mut dispatcher = ChildControlDispatcher::start(control, observation);
     let handle = dispatcher.handle();
-    // The nested containment authority is installed BEFORE any composition
-    // step can create a supervised process unit, so no unit can ever slip
-    // past the anchor gate.
     if let Err(detail) = rustx_process_supervisor::nested_containment::install_authority(
         dispatcher.anchor_authority(),
     ) {
@@ -271,8 +257,6 @@ pub async fn run_subagent_child() -> i32 {
     .await
     {
         Ok(()) => 0,
-        // A startup failure was already reported through `StartupError`
-        // by `run_child` when the channel allowed.
         Err(ChildExit::Startup(message)) => {
             let _ = handle
                 .send_reliable(ChildFrame::StartupError(DiagnosticFrame {
@@ -298,8 +282,6 @@ async fn write_startup_error(control: &mut tokio::net::UnixStream, message: Stri
     .await;
 }
 
-// The one pre-composition handshake. Unsupported formats never install a
-// dispatcher, acquire a child lease, or enter runtime composition.
 async fn read_child_hello(control: &mut tokio::net::UnixStream) -> Result<SubagentChildSpec, i32> {
     match read_parent_frame(control).await {
         Ok(Some(ParentFrame::Hello(spec))) => {
@@ -323,10 +305,7 @@ async fn read_child_hello(control: &mut tokio::net::UnixStream) -> Result<Subage
             eprintln!("subagent child: the first control frame was not Hello");
             Err(3)
         }
-        Ok(None) => {
-            // The parent died before the handshake: nothing to do.
-            Err(0)
-        }
+        Ok(None) => Err(0),
         Err(error) => {
             eprintln!("subagent child: {error}");
             Err(3)
@@ -334,17 +313,12 @@ async fn read_child_hello(control: &mut tokio::net::UnixStream) -> Result<Subage
     }
 }
 
-/// The child's typed early exits.
 #[derive(Debug)]
 pub(crate) enum ChildExit {
-    /// Composition failed; reportable through `StartupError`.
     Startup(String),
-    /// The parent violated the bounded control protocol.
     Protocol(String),
 }
 
-/// The staged child run: compose, handshake, delegate, observe, report,
-/// drain.
 async fn run_child(
     dispatcher: &mut ChildControlDispatcher,
     handle: &ChildControlHandle,
@@ -360,15 +334,8 @@ async fn run_child(
     lifetime.preparation.execution_scope = execution_scope;
     lifetime.preparation.job_client = job_client.clone();
     let result = Box::pin(run_child_inner(dispatcher, handle, spec, &mut lifetime)).await;
-    // Every normal return, including validation, composition and protocol
-    // failure, reaches this one proof-producing epilogue. Aborting this owner
-    // emits no proof. A failed drain retains uncertainty regardless of the
-    // logical result or whether any process happens to remain observable.
     match lifetime.settle(handle.parent_lost()).await {
         Ok(()) => {
-            // Once effectful dispatch was possible, only the parent relay
-            // can attest its physical settlement. A child that lost its
-            // parent before dispatch can seal that boundary itself.
             if delegated_work
                 .as_ref()
                 .is_none_or(DelegatedWork::seal_unused)
@@ -431,9 +398,6 @@ async fn run_child_inner(
     }
     let Some(core) = Box::pin(compose_cancellably(dispatcher, handle, &spec, lifetime)).await?
     else {
-        // No semantic delegation began. Composition may already have owned
-        // physical resources; the common lifetime epilogue must still drain
-        // those before publishing proof for the parent's settlement.
         return Ok(());
     };
     let input_root = spec
@@ -457,12 +421,6 @@ async fn run_child_inner(
     let product = crate::runtime::local_storage::ProductRoot::existing(&spec.product_root)
         .map_err(|e| ChildExit::Startup(e.to_string()))?;
     let parent_runtime_root = product.root();
-    // This lease is disposable process-routing state, not a durable
-    // conversation fact. It lets an inspector distinguish a live child whose
-    // optional endpoint failed from a child whose runtime is already gone.
-    // If the lease itself cannot be created, execution still proceeds; the
-    // failure is diagnosable in the child's private stderr log and through
-    // the existing bounded Diagnostic frame.
     let live_lease = match LiveConversationInspectionLease::acquire(
         &spec.product_root,
         &spec.session_id,
@@ -528,8 +486,6 @@ async fn run_child_inner(
         // not proof of physical release; the parent still requires reap.
         eprintln!("subagent child: inspection cleanup: {error}");
     }
-    // The semantic result was already decided and, when accepted, published.
-    // Join downstream observation ownership without reclassifying that result.
     if let Err(error) = interactive.shutdown().await {
         eprintln!("subagent child: composition cleanup: {error}");
     }
@@ -548,7 +504,7 @@ async fn run_child_inner(
 /// carryover semantics. The in-crate conformance suites drive this exact
 /// function over a socket pair with a scripted model behind the same
 /// runtime composition, so no child behavior is reimplemented in tests.
-#[allow(clippy::too_many_lines)] // one bounded child control/delegation loop
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn serve_child_delegation(
     dispatcher: &mut ChildControlDispatcher,
     handle: &ChildControlHandle,
@@ -557,10 +513,6 @@ pub(crate) async fn serve_child_delegation(
     runtime: crate::runtime::conversation_runtime::ConversationRuntime,
     workflow_output: Option<crate::runtime::workflow::WorkflowChildTerminal>,
 ) -> Result<(), ChildExit> {
-    // The start gate: no semantic work before the delegation arrives.
-    // Provider updates may already be queued because the root attachment can
-    // detach while the child is waiting; apply them without treating them as
-    // a delegation or an interaction settlement.
     let delegate = loop {
         match dispatcher.next_event().await {
             Some(ChildControlEvent::Delegate(delegate)) => break delegate,
@@ -582,10 +534,6 @@ pub(crate) async fn serve_child_delegation(
                 .await?;
             }
             Some(ChildControlEvent::Guidance { guidance_id, .. }) => {
-                // Ordering makes this unreachable in production — the driver
-                // writes `Delegate` before it serves any command — but the
-                // child never silently drops a guidance envelope: there is no
-                // delegated conversation to steer yet, so it is refused.
                 answer_guidance(
                     handle,
                     guidance_id,
@@ -594,9 +542,6 @@ pub(crate) async fn serve_child_delegation(
                 .await?;
             }
             Some(ChildControlEvent::Cancel { .. }) | None => {
-                // Cancelled (or orphaned) before any work began: drain and
-                // exit. The parent settles the cancelled/interrupted terminal
-                // itself from the physical outcome.
                 let _ = runtime.shutdown().await;
                 return Ok(());
             }
@@ -615,8 +560,6 @@ pub(crate) async fn serve_child_delegation(
         .expect("child runtime")
         .gate_child_turns();
 
-    // The delegated task enters through the child's ordinary durable
-    // inbound path. IPC transports the envelope; it never appends.
     let content = delegate
         .materialize(
             input_root,
@@ -673,49 +616,6 @@ pub(crate) async fn serve_child_delegation(
     #[cfg(test)]
     native_terminal_fixture_stage("child turn permit released; entering terminal control");
 
-    // Observe the attempt to its canonical terminal event while serving
-    // Cancel frames through the ordinary cancellation path.
-    //
-    // The live activity projection (Issue #178) taps the same drained
-    // observation stream: every drained observation folds into the
-    // child-owned projector, and each applied transition is published to
-    // the dispatcher's disposable latest-value activity slot —
-    // synchronous and non-blocking, so this loop never waits on
-    // observation delivery and no separate forwarder task exists.
-    //
-    // # The terminal seal (Issue #193)
-    //
-    // A completed attempt is not by itself the terminal of a **steerable**
-    // child: guidance the parent steered in may have been durably accepted
-    // after this attempt's last safe boundary, and the ordinary coordinator
-    // then admits the turn that observes it. Such a child therefore asks its
-    // own conversation — under the one coordinator lock that owns durable
-    // inbound acceptance — whether it may seal. `Open` means semantic work
-    // is still owed and exactly one further ordinary attempt terminal
-    // follows; `Sealed` means no accepted guidance remains unobserved and
-    // none can be accepted afterwards; `DurabilityFailed` means the runtime
-    // could not *prove* either, and the child then fails closed rather than
-    // publishing an answer it cannot justify.
-    //
-    // This is the same one logical child, the same conversation, the same
-    // process incarnation, the same registry record, and still exactly one
-    // parent-side terminal settlement: the loop only refuses to report a
-    // result that could not have observed an already-accepted steer.
-    //
-    // # Workflow-owned children never enter the seal
-    //
-    // The seal is steering-specific terminal machinery. A Workflow-owned
-    // `AgentRun` (`workflow_output` latch present) is structurally not
-    // messageable — it has no durable native Agent identity in the parent
-    // registry, so `send_message` rejects it before any frame exists. No accepted
-    // generic guidance can ever be pending in its conversation, and the
-    // steering-specific seal must have **no semantic effect** on its
-    // lifecycle or terminal result. The first attempt terminal is final,
-    // regardless of outcome: the loop never consults the seal, so a seal
-    // durable-probe failure can never convert a valid
-    // Workflow output settlement into a failure. The one committed
-    // `workflow_output` value remains the exactly-once terminal settlement
-    // through the ordinary Workflow output path below.
     let mut cancelled = false;
     let mut observed_terminals: u64 = 0;
     let terminal = loop {
@@ -728,20 +628,11 @@ pub(crate) async fn serve_child_delegation(
             observed_terminals,
         )
         .await?;
-        // Workflow completion is authoritative at its committed attempt terminal.
-        // Only a continuable Agent absorbs later cancellation across turns.
         if cancelled && workflow_output.is_none() && !matches!(terminal, AttemptTerminal::Orphaned)
         {
             terminal = AttemptTerminal::Cancelled;
         }
         observed_terminals = observed_terminals.saturating_add(1);
-        // Workflow-owned children settle on their first terminal. Orphans
-        // cannot close admission with a parent that no longer exists.
-        // Every other child first drains the parent's already-admitted FIFO
-        // guidance into its durable inbox. Only natural completion may reopen
-        // this activation: failure (including timeout/limits) and cancellation
-        // are final. Any accepted, unobserved guidance remains durable input
-        // owned by the Agent conversation for a later activation.
         if cancelled || workflow_output.is_some() || matches!(terminal, AttemptTerminal::Orphaned) {
             break terminal;
         }
@@ -788,12 +679,6 @@ pub(crate) async fn serve_child_delegation(
                     .expect("child runtime")
                     .release_child_turn();
             }
-            // Fail closed: an unverifiable pending inbox is not an empty
-            // one. The runtime already committed its absorbing
-            // durability-failure fact; the completed attempt's answer is
-            // deliberately discarded, because it may predate an accepted,
-            // never-adopted steer. The child still reports exactly one
-            // terminal, and it is a failure.
             ParentGuidanceSeal::DurabilityFailed { diagnostic } => {
                 break AttemptTerminal::Failed(diagnostic);
             }
@@ -807,8 +692,6 @@ pub(crate) async fn serve_child_delegation(
     };
     let frame = match terminal {
         AttemptTerminal::Completed(attempt_id) => {
-            // A Workflow child with a schema settles on its committed
-            // value; every other child on its final reply.
             let latch = workflow_output
                 .as_ref()
                 .and_then(crate::runtime::workflow::WorkflowChildTerminal::latch);
@@ -854,18 +737,12 @@ pub(crate) async fn serve_child_delegation(
             "the child attempt exceeded an execution limit".into(),
         ),
         AttemptTerminal::Orphaned => {
-            // The reliable parent control path is gone. Return to run_child's
-            // parent-loss drain: it abandons interaction waiters as ControlLost
-            // before native cancellation, preserving requested audit facts and
-            // proving physical containment without inventing a human outcome.
             return Ok(());
         }
     };
     report_and_drain(handle, &runtime, frame).await
 }
 
-/// The registry closes admission before the child can seal its inbox. Its grant
-/// follows every message admitted before the close, on the same FIFO control lane.
 async fn close_parent_admission(
     dispatcher: &mut ChildControlDispatcher,
     handle: &ChildControlHandle,
@@ -945,8 +822,6 @@ async fn await_parent_admission_boundary(
             }) => {
                 *cancelled = true;
                 let _ = runtime.cancel_current_or_next_attempt(reason);
-                // Cancellation is absorbing at BOTH admission boundaries.
-                // It cannot be consumed by close and forgotten before reopen.
                 return Ok(false);
             }
             Some(ChildControlEvent::ProtocolViolation(message)) => {
@@ -1011,9 +886,6 @@ async fn compose_cancellably(
                     Some(_) => Some("control frame arrived before the child answered Ready".into()),
                 };
                 if let Some(message) = violation {
-                    // A protocol failure ends semantic admission, not physical
-                    // ownership. Await the cancelled composition so its owner
-                    // is available to the common settlement epilogue.
                     protocol_error = Some(message);
                     events_open = false;
                     cancellation.cancel();
@@ -1023,8 +895,6 @@ async fn compose_cancellably(
         }
     };
     if let Ok(core) = &composed {
-        // Retain before any conversion/route bind can consume the core and
-        // fail. From this cut onward the runtime owns the physical drain.
         lifetime.runtime = Some(core.runtime().clone());
     }
     if let Some(message) = protocol_error {
@@ -1032,12 +902,6 @@ async fn compose_cancellably(
     }
     match composed {
         Ok(core) => {
-            // The final stretch of composition after the last guarded step
-            // is not itself cancellation-checked, so a settlement authority
-            // can win the race against the composition's completion. Once
-            // pre-commit cancellation has won, `Ready` is impossible:
-            // settle the composed runtime — its physical capability
-            // runtimes included — and report the settled preparation.
             if cancellation.is_cancelled() || handle.parent_lost() {
                 drop(core);
                 Ok(None)
@@ -1047,8 +911,6 @@ async fn compose_cancellably(
         }
         Err(error) => {
             if cancellation.is_cancelled() || handle.parent_lost() {
-                // A settled preparation is not a startup failure: the child
-                // simply never became owned.
                 Ok(None)
             } else {
                 Err(ChildExit::Startup(format!("{error:?}")))
@@ -1057,7 +919,6 @@ async fn compose_cancellably(
     }
 }
 
-/// Sends the one terminal result candidate and drains the runtime.
 async fn report_and_drain(
     handle: &ChildControlHandle,
     runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
@@ -1071,17 +932,6 @@ async fn report_and_drain(
     Ok(())
 }
 
-/// Enters one parent-authored guidance envelope into the child's **ordinary**
-/// durable inbound path and answers the parent with the child conversation's
-/// authoritative decision (Issue #193).
-///
-/// This is the whole child-side semantics of steering, and it is deliberately
-/// the same path the delegation itself took: the same coordinator lock, the
-/// same durable acceptance linearization point, the same inbound sequence
-/// domain, and the same ordinary Agent Loop safe-boundary adoption. Nothing
-/// here interrupts the in-flight provider request, the partial generation, or
-/// the executing tool call, and nothing re-authors the child's frozen launch
-/// authority.
 async fn apply_parent_guidance(
     handle: &ChildControlHandle,
     runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
@@ -1120,14 +970,6 @@ async fn apply_parent_guidance(
     answer_guidance(handle, guidance_id, outcome).await
 }
 
-/// Answers exactly one parent-authored guidance envelope over the reliable
-/// control lane (Issue #193).
-///
-/// The parent owns admission; this child answer proves canonical durability
-/// before the parent's `send_message` acknowledgement completes.
-/// Every envelope receives exactly one answer; an envelope the child can no
-/// longer serve is refused by the driver task dropping its waiter, never by
-/// silence that the parent could mistake for acceptance.
 async fn answer_guidance(
     handle: &ChildControlHandle,
     guidance_id: u64,
@@ -1142,10 +984,6 @@ async fn answer_guidance(
         .map_err(|error| ChildExit::Protocol(error.to_string()))
 }
 
-/// Applies one root-routed response at the child coordinator and returns the
-/// coordinator's result over the same reliable control lane. The response is
-/// never converted into a parent interaction or a child-parent transcript
-/// message.
 async fn send_interaction_response_result(
     handle: &ChildControlHandle,
     runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
@@ -1166,17 +1004,12 @@ async fn send_interaction_response_result(
         .map_err(|error| ChildExit::Protocol(error.to_string()))
 }
 
-/// The canonical terminal and identity of one child attempt.
 enum AttemptTerminal {
-    /// `AttemptCompleted`.
     Completed(crate::runtime::identity::AttemptId),
-    /// `AttemptCancelled`.
     Cancelled,
     TimedOut,
     LimitExceeded,
-    /// A failed attempt with the bounded diagnostic.
     Failed(String),
-    /// The parent died mid-attempt (control channel EOF).
     Orphaned,
 }
 
@@ -1198,9 +1031,6 @@ impl AttemptTerminal {
     }
 }
 
-/// Drives the existing native execution handoff while serving ordinary control.
-/// Activity reads one producer-owned watch slot; source SQL, client checkpoints,
-/// transport failures and display cancellation cannot choose the terminal.
 async fn await_terminal(
     dispatcher: &mut ChildControlDispatcher,
     runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
@@ -1247,7 +1077,7 @@ async fn await_terminal_with_probe(
     .await
 }
 
-#[allow(clippy::too_many_lines)] // one bounded control/observation select loop
+#[allow(clippy::too_many_lines)]
 async fn await_terminal_inner<F>(
     dispatcher: &mut ChildControlDispatcher,
     runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
@@ -1260,11 +1090,6 @@ async fn await_terminal_inner<F>(
 where
     F: Fn(bool) + Send + Sync + 'static,
 {
-    // The child-owned live projector. Only applied transitions are
-    // published, and the publication is a `watch` overwrite in place
-    // (latest-value coalescing) that never waits on the consumer.
-    // Control consumes only the existing native latest-activity slot. Source
-    // SQL and Client projection recovery never execute on this select path.
     #[cfg(test)]
     native_terminal_fixture_stage("await_terminal_inner entered; subscribe native activity");
     let mut activity = runtime
@@ -1288,18 +1113,6 @@ where
                     Some(ChildControlEvent::Cancel { reason }) => {
                         #[cfg(test)]
                         native_terminal_fixture_stage("Cancel frame consumed by terminal control");
-                        // The cancellation commits directly into the
-                        // runtime-owned one-shot intent under the
-                        // coordinator lock: a current attempt is cancelled
-                        // immediately through its AgentCancellation, and a
-                        // still-unadmitted attempt starts already-cancelled
-                        // when the next admission consumes the intent.
-                        // `delivered` reports whether a current attempt
-                        // existed at this instant (test evidence); the
-                        // pre-admission path arms the runtime intent.
-                        // `AttemptAdmitted` observation is not part of this
-                        // control path — the frame is never queued behind
-                        // observation delivery.
                         let Some(reason) = reason else {
                             return Err(ChildExit::Protocol(
                                 "a semantic cancellation arrived without a reason".to_owned(),
@@ -1314,8 +1127,6 @@ where
                         #[cfg(test)]
                         let _ = CANCELLATION_OBSERVED.try_with(|signal| signal.notify_one());
                         on_cancellation(delivered);
-                        // The frame is a request, not a terminal fact: the
-                        // canonical AttemptCancelled settles the attempt.
                     }
                     Some(ChildControlEvent::Delegate(_)) => {
                         return Err(ChildExit::Protocol(
@@ -1396,16 +1207,10 @@ async fn native_terminal_receipt(
     receipt
 }
 
-/// Caps one diagnostic at the result-content bound.
 fn bound_diagnostic(diagnostic: String) -> String {
     bound_utf8(diagnostic, MAX_DIAGNOSTIC_BYTES)
 }
 
-/// Test-only proof seam of the Issue #145 cancellation regressions: when
-/// armed, the child writes a marker file at the instant it answers
-/// `Ready`, so a parent-side test can prove *after the child's physical
-/// exit* that no `Ready` was ever published. Inert in every other build;
-/// the environment variable is read by nothing there.
 #[cfg(test)]
 fn mark_ready_sent_if_armed() {
     if let Some(path) = std::env::var_os(READY_MARKER_ENV) {
@@ -1413,11 +1218,9 @@ fn mark_ready_sent_if_armed() {
     }
 }
 
-/// The inert non-test twin of [`mark_ready_sent_if_armed`].
 #[cfg(not(test))]
 const fn mark_ready_sent_if_armed() {}
 
-/// The marker-file path of the Ready proof seam (test builds only).
 #[cfg(test)]
 const READY_MARKER_ENV: &str = "RUSTX_ISSUE145_READY_MARKER";
 
@@ -1552,9 +1355,6 @@ pub(crate) mod tests {
         .await
     }
 
-    /// The child-runtime fixture with the Agent Loop's provider-arbitration
-    /// barrier armed, so a test can hold an actually-started attempt live and
-    /// **unable to settle** while it exercises the coordinator.
     async fn child_test_runtime_with_model_pause(
         dir: &tempfile::TempDir,
         model_arbitration_pause: crate::agent::execution::test_sync::ModelArbitrationPause,
@@ -1576,11 +1376,7 @@ pub(crate) mod tests {
         .await
     }
 
-    /// The full child-runtime fixture: the seal-gate build above plus an
-    /// optional Workflow-output latch, so a Workflow-owned `AgentRun` child
-    /// (terminal mode `WorkflowOutput`) can be composed exactly like
-    /// production (`SubagentChildCore::workflow_output`).
-    #[allow(clippy::too_many_arguments)] // one composition fixture
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn child_test_runtime_full(
         dir: &tempfile::TempDir,
         start_pause: Option<StartBoundaryPause>,
@@ -1762,14 +1558,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Cancel before admission (Issue #60, Blocker B): the delegated
-    /// inbound is durably accepted and the admission worker is parked
-    /// before the coordinator lock; `ParentFrame::Cancel` commits the
-    /// runtime-owned one-shot intent while no attempt exists; the released
-    /// admission consumes the intent and the attempt starts
-    /// already-cancelled. No observation delivery is involved: the
-    /// `AttemptAdmitted` observation is provably still sitting unread in
-    /// the queue when admission proceeds.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn cancel_before_attempt_admission_arms_the_one_shot_intent() {
         let dir = tempfile::tempdir().expect("temp root");
@@ -1800,8 +1588,6 @@ pub(crate) mod tests {
                 })],
             )
             .expect("Delegate enters ordinary child inbound");
-        // The admission worker is parked before the coordinator lock: the
-        // durable inbound is accepted but no attempt exists yet.
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
             tokio::task::spawn_blocking({
@@ -1824,28 +1610,13 @@ pub(crate) mod tests {
         // while the admission worker was still parked: no current attempt
         // existed, so the before-admission probe fired.
         cancellation_before_admission.notified().await;
-        // `AttemptAdmitted` is deliberately NOT consumed here — observation
-        // delivery is provably not part of the cancellation control path.
         admission_gate.release();
 
         assert_cancelled(waiter).await;
         assert_cancelled_before_request(&runtime, &model);
-        // The cancellation committed while the admission worker was still
-        // parked (before-probe fired before `release`), so the one-shot
-        // intent provably won the admission linearization. The shared
-        // observation queue may have been drained by the child loop as
-        // evidence — `AttemptAdmitted` delivery is not part of the control
-        // path, which is exactly what the sequencing above proves.
         runtime.shutdown().await.expect("child runtime drains");
     }
 
-    /// Cancel after admission, before request start (Issue #60, Blocker B):
-    /// the attempt is parked at the existing M9 model-turn start boundary
-    /// (before the cancellation-vs-start arbitration). `ParentFrame::Cancel`
-    /// reaches the current attempt's `AgentCancellation` directly — no
-    /// observation delivery is involved — and the M9b frontier resolves
-    /// `CancelledBeforeStart`: zero `ModelRequestStarted`, zero provider
-    /// requests.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn cancel_after_admission_before_request_start_wins_the_m9_frontier() {
         let dir = tempfile::tempdir().expect("temp root");
@@ -1869,8 +1640,6 @@ pub(crate) mod tests {
                 })],
             )
             .expect("Delegate enters ordinary child inbound");
-        // The attempt is admitted and parked at the M9 request-start
-        // frontier, before the cancellation-vs-start arbitration.
         pre_start
             .as_mut()
             .expect("pre-start control")
@@ -1896,13 +1665,6 @@ pub(crate) mod tests {
         runtime.shutdown().await.expect("child runtime drains");
     }
 
-    /// Cancel after request start (Issue #60, Blocker B): the durable
-    /// request-start frontier was crossed and the provider stream is parked
-    /// awaiting cancellation (the parked watch is the production
-    /// synchronization point). `ParentFrame::Cancel` cancels the in-flight
-    /// request through the existing M9 semantics; exactly one request was
-    /// started and no second model turn follows the cancellation
-    /// settlement.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn cancel_after_request_start_cancels_the_in_flight_request() {
         let dir = tempfile::tempdir().expect("temp root");
@@ -1924,8 +1686,6 @@ pub(crate) mod tests {
                 })],
             )
             .expect("Delegate enters ordinary child inbound");
-        // The request-start frontier was crossed: the provider stream is
-        // parked awaiting cancellation.
         let mut parked = model.parked();
         parked
             .wait_for(|is_parked| *is_parked)
@@ -1940,8 +1700,6 @@ pub(crate) mod tests {
             cancellation_after_admission.clone(),
         )
         .await;
-        // The child consumed Cancel and the runtime cancelled the in-flight
-        // attempt directly.
         cancellation_after_admission.notified().await;
 
         assert_cancelled(waiter).await;
@@ -1971,7 +1729,6 @@ pub(crate) mod tests {
                     serde_json::json!({"type":"shared_workspace"});
             }
             let (mut parent, mut child) = tokio::net::UnixStream::pair().unwrap();
-            // Native Hello tag; payloads represent the two incompatible v31 peers.
             write_frame(&mut parent, 1, &serde_json::to_vec(&hello).unwrap())
                 .await
                 .unwrap();
@@ -2074,8 +1831,6 @@ pub(crate) mod tests {
             incarnation: "incarnation-test".to_owned(),
             terminal: crate::runtime::subagent::ipc::ChildTerminalMode::Normal,
         };
-        // Initialize the supported local-root format before fabricating the
-        // child allocation tree, so composition's own root admission accepts it.
         let product =
             crate::runtime::local_storage::ProductRoot::create(&spec.product_root).unwrap();
         let allocation = crate::runtime::subagent::child_conversation_allocation_path(
@@ -2103,8 +1858,6 @@ pub(crate) mod tests {
             &spec.subagent_id,
         )
         .unwrap();
-        // Duplicate the real pre-admission authority, then enter the same
-        // Running transition as fd2 acquisition in a child process.
         ChildPhysicalLease::acquire_from_parent(
             &parent,
             &spec.subagent_id,
@@ -2146,9 +1899,6 @@ pub(crate) mod tests {
     async fn composition_error_publishes_proof_through_the_physical_epilogue() {
         let dir = tempfile::tempdir().unwrap();
         let (mut spec, product) = preparation_fixture(&dir);
-        // This is checked AFTER capability materialization and commit, before
-        // constructing a ConversationRuntime. The retained preparation owner
-        // must drain even though no runtime exists to perform shutdown.
         spec.terminal = crate::runtime::subagent::ipc::ChildTerminalMode::WorkflowOutput {
             output_schema: Some(serde_json::json!({"type": "invalid-schema-type"})),
         };
@@ -2255,7 +2005,7 @@ pub(crate) mod tests {
     /// composition's own settlement checks are what must hold: the
     /// composition must never be publishable as `Ready`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[allow(clippy::too_many_lines)] // complete child composition and ownership fixture
+    #[allow(clippy::too_many_lines)]
     async fn a_step_completing_after_cancellation_never_publishes_ready() {
         let dir = tempfile::tempdir().expect("temp root");
         let (spec, product) = preparation_fixture(&dir);
@@ -2284,14 +2034,12 @@ pub(crate) mod tests {
             (outcome, dispatcher, lease)
         });
 
-        // 1. The child is provably inside external preparation.
         tokio::select! {
             () = gate.entered() => {},
             result = &mut composed => panic!("composition exited before preparation gate: {:?}",
                 result.map(|(outcome, _, _)| outcome)),
         }
 
-        // 2. The parent's Cancel frame is written...
         let (mut parent_read, mut parent_write) = parent.into_split();
         crate::runtime::subagent::ipc::write_parent_frame(
             &mut parent_write,
@@ -2309,21 +2057,14 @@ pub(crate) mod tests {
         .await
         .expect("liveness: the child consumed the Cancel event");
 
-        // 4. Only NOW does the racy external step complete. The gate's
-        //    release arm is biased ahead of its cancellation arm, so the
-        //    step completes `Ok` — the exact shape of the dangerous race.
         gate.release();
 
-        // 5. The composition is never publishable: it settles instead of
-        //    becoming a runtime the driver would answer `Ready` for.
         let (outcome, dispatcher, lease) =
             tokio::time::timeout(std::time::Duration::from_secs(30), composed)
                 .await
                 .expect("liveness: the settled composition must complete")
                 .expect("the composition task must not panic");
         outcome.expect("the settled composition is not a startup failure");
-        // The real early-exit epilogue wrote this evidence, while the writer
-        // remains excluded until its physical lease is released.
         assert!(
             crate::runtime::subagent::physical_recovery::prove(
                 &product,
@@ -2357,12 +2098,6 @@ pub(crate) mod tests {
         assert_eq!(frame, Ok(None), "the settled child is silent on the wire");
     }
 
-    // -----------------------------------------------------------------
-    // The child conversation's terminal seal for parent-authored guidance
-    // (Issue #193)
-    // -----------------------------------------------------------------
-
-    /// Scripts one plain answering model turn.
     fn answer(text: &str) -> Vec<FakeStep> {
         vec![
             FakeStep::Emit(crate::model::event::ModelEvent::Started),
@@ -2391,9 +2126,6 @@ pub(crate) mod tests {
         serve_child_with_output(runtime, None)
     }
 
-    /// The full [`serve_child`] fixture: also hands the child driver the
-    /// optional Workflow-output latch it would own in production for a
-    /// Workflow `AgentRun` child (`SubagentChildCore::workflow_output`).
     fn serve_child_with_output(
         runtime: &ConversationRuntime,
         workflow_output: Option<Arc<crate::runtime::workflow::WorkflowOutputLatch>>,
@@ -2428,8 +2160,6 @@ pub(crate) mod tests {
                 read_child_frame, write_child_frame, write_parent_frame,
             };
             while let Ok(Some(frame)) = read_child_frame(&mut driver_read).await {
-                // These tests isolate child-local durable sealing. Registry
-                // tests separately prove arbitration before granting this frame.
                 let result = if matches!(frame, ChildFrame::SealRequested) {
                     write_parent_frame(&mut *driver_write.lock().await, &ParentFrame::SealGranted)
                         .await
@@ -2456,8 +2186,6 @@ pub(crate) mod tests {
         runtime
             .install_observation_bridge(Arc::clone(&observations))
             .expect("observation bridge");
-        // Match production composition: historical pending guidance cannot
-        // admit a turn between activation and the Delegate handshake.
         runtime
             .child_control()
             .expect("child runtime")
@@ -2489,7 +2217,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Cancelling the entire display reader cannot prevent native Child settlement.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn t10_t18_t19_closed_observation_source_preserves_native_child_completion() {
         let dir = tempfile::tempdir().unwrap();
@@ -2629,7 +2356,6 @@ pub(crate) mod tests {
         )
         .await;
         let mut fixture = serve_child(&runtime);
-        // Fault the exact durable acceptance transaction before any Delegate arrives.
         store.arm_fail_next_accept_commit();
         crate::runtime::subagent::ipc::write_parent_frame(
             &mut fixture.parent,
@@ -2644,7 +2370,6 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        // The first reliable response must be failure, never DelegateAccepted.
         let result = read_result(&mut fixture.parent).await;
         assert_eq!(result.status, ChildResultStatus::Failed);
         assert!(
@@ -2678,10 +2403,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Native handoff classifications cannot be mistaken for successful completion.
-    /// `RuntimeFailed` is included for both child roles: a panicking parent
-    /// attempt task publishes it through the shared `from_native` driver
-    /// (Issue #606).
     #[test]
     fn native_handoffs_preserve_typed_timeout_limit_and_failure() {
         use crate::runtime::conversation_runtime::{NativeAttemptOutcome, NativeAttemptSettlement};
@@ -2710,12 +2431,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The failed attempt has already committed when `SealRequested` arrives.
-    /// Guidance that won parent admission is then flushed on that same FIFO
-    /// lane before `SealGranted`. Its durable acknowledgement cannot reopen the
-    /// failed activation; the later activation owns the still-pending input.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[allow(clippy::too_many_lines)] // One failed activation and its durable continuation proof.
+    #[allow(clippy::too_many_lines)]
     async fn failed_activation_preserves_admitted_guidance_for_the_next_activation() {
         use crate::model::event::ModelEvent;
         use crate::runtime::subagent::ipc::{GuidanceFrame, read_child_frame, write_parent_frame};
@@ -2749,8 +2466,6 @@ pub(crate) mod tests {
             let id = ConversationId::generate();
             let store =
                 Arc::new(crate::durable::SqliteConversationStore::in_memory(id.clone()).unwrap());
-            // A length failure owns one bounded corrective generation inside
-            // its ordinary attempt. Exhaust it before testing activation reopen.
             let mut scripts = vec![
                 vec![
                     FakeStep::Emit(ModelEvent::Started),
@@ -2807,8 +2522,6 @@ pub(crate) mod tests {
             ));
             assert_eq!(model.requests().len(), request_count);
 
-            // The parent has closed its admission arbiter. These are the two
-            // messages that won admission before the close, delivered FIFO.
             for (guidance_id, message) in [
                 (1, "first accepted guidance"),
                 (2, "second accepted guidance"),
@@ -2883,8 +2596,6 @@ pub(crate) mod tests {
             )
             .await;
             let mut fixture = serve_child(&resumed);
-            // This synchronous admission attempt has returned through the real
-            // pre-Delegate permit check. Absence of a request is not a timeout.
             resumed.admit_now_for_test();
             assert!(!resumed.has_current_attempt());
             assert_eq!(
@@ -2914,7 +2625,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[allow(clippy::too_many_lines)] // One end-to-end cancellation/observation interleaving.
+    #[allow(clippy::too_many_lines)]
     async fn cancel_before_native_terminal_consumption_never_reopens_activation() {
         use crate::runtime::subagent::ipc::{GuidanceFrame, read_child_frame, write_parent_frame};
         let dir = tempfile::tempdir().unwrap();
@@ -3060,13 +2771,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// The child has completed one turn and is waiting for `SealGranted`.
-    /// Parent FIFO input admits guidance, then Cancel. Cancellation must publish
-    /// its terminal before the stale grant, without a second Cancel or reopen.
-    /// The fixture retains the transport until that late frame is written;
-    /// successful cancellation may otherwise close it before the parent writes.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[allow(clippy::too_many_lines)] // complete FIFO cancellation and transport-drain fixture
+    #[allow(clippy::too_many_lines)]
     async fn cancel_during_close_admission_is_absorbing_and_preserves_guidance() {
         use crate::runtime::subagent::ipc::{GuidanceFrame, read_child_frame, write_parent_frame};
 
@@ -3124,9 +2830,6 @@ pub(crate) mod tests {
                 dispatcher.next_event().await,
                 Some(ChildControlEvent::SealGranted)
             ));
-            // Keep only the fixture transport alive until the parent has
-            // sent both FIFO frames and observed the terminal result.
-            // Dropping the sender on assertion failure also releases cleanup.
             let _ = shutdown_rx.await;
             dispatcher.shutdown().await;
             result
@@ -3162,8 +2865,6 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        // Queue the stale grant behind Cancel on the same FIFO lane before
-        // observing the result. The transport gate has no semantic role.
         write_parent_frame(&mut parent, &ParentFrame::SealGranted)
             .await
             .unwrap();
@@ -3187,7 +2888,6 @@ pub(crate) mod tests {
         assert_eq!(adopted_guidance(&runtime), vec!["first task"]);
     }
 
-    /// Reads the child's one terminal result frame.
     async fn read_result(parent: &mut tokio::net::UnixStream) -> ResultFrame {
         let frame = tokio::time::timeout(
             std::time::Duration::from_secs(20),
@@ -3203,8 +2903,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The parent-authored user messages the child conversation canonically
-    /// adopted, in canonical order.
     fn adopted_guidance(runtime: &ConversationRuntime) -> Vec<String> {
         runtime
             .durable_ledger()
@@ -3227,20 +2925,6 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// **Guidance wins the terminal seal.**
-    ///
-    /// The seal gate parks the child driver's seal evaluation *before* it
-    /// acquires the coordinator lock. At that instant the delegated attempt
-    /// has provably completed — it passed its own last inbound safe boundary
-    /// and committed `AttemptCompleted`, which is what released the driver —
-    /// and the seal has provably not committed. Guidance submitted inside
-    /// that window is therefore racing the terminal linearization point
-    /// itself, and it must win: the seal reports `Open`, the ordinary
-    /// coordinator admits the turn that observes the guidance, and only the
-    /// answer of *that* turn is reported to the parent.
-    ///
-    /// One child, one conversation, one control loop, one terminal result
-    /// frame.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn guidance_accepted_before_the_seal_is_observed_before_the_terminal() {
         let dir = tempfile::tempdir().expect("temp root");
@@ -3265,8 +2949,6 @@ pub(crate) mod tests {
         seal_gate.arm();
         delegate(&mut fixture.parent, "delegated task").await;
 
-        // The driver is parked at the seal: the attempt is done, nothing is
-        // sealed yet.
         tokio::task::spawn_blocking({
             let seal_gate = Arc::clone(&seal_gate);
             move || seal_gate.wait_entered()
@@ -3275,7 +2957,6 @@ pub(crate) mod tests {
         .expect("the seal parks after the attempt terminal");
         assert_eq!(model.requests().len(), 1, "exactly one turn has run");
 
-        // The durable acceptance wins the race against the seal.
         runtime
             .child_control()
             .expect("child runtime")
@@ -3337,7 +3018,6 @@ pub(crate) mod tests {
             "the next ordinary model turn observed the guidance"
         );
 
-        // Exactly one terminal frame: the wire closes right after it.
         let after = tokio::time::timeout(
             std::time::Duration::from_secs(20),
             crate::runtime::subagent::ipc::read_child_frame(&mut fixture.parent),
@@ -3353,12 +3033,6 @@ pub(crate) mod tests {
             .expect("serve loop");
     }
 
-    /// **The terminal seal wins.**
-    ///
-    /// The same gate, released with nothing pending: the seal commits, and
-    /// every later guidance submission is refused deterministically with
-    /// `GuidanceSealed`. The child reports the answer of the one turn it
-    /// ran, and the refused guidance never enters its conversation.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn guidance_after_the_committed_seal_is_deterministically_refused() {
         let dir = tempfile::tempdir().expect("temp root");
@@ -3383,7 +3057,6 @@ pub(crate) mod tests {
         })
         .await
         .expect("the seal parks after the attempt terminal");
-        // Nothing is pending: releasing the gate commits the seal.
         seal_gate.release();
 
         let result = read_result(&mut fixture.parent).await;
@@ -3473,10 +3146,6 @@ pub(crate) mod tests {
         .await
         .expect("the seal parks after the attempt terminal");
 
-        // (1) durably accepted, (2) held unadopted: the admission gate parks
-        // the coordinator at the entrance of `admit_next_attempt`, before it
-        // takes the coordinator lock, so the guidance provably sits in the
-        // Pending Inbound Inbox with no attempt admitted for it.
         admission_gate.arm();
         runtime
             .child_control()
@@ -3502,14 +3171,12 @@ pub(crate) mod tests {
             "the accepted guidance is still pending, never adopted"
         );
 
-        // (3)+(4): the only probe the seal makes fails.
         runtime
             .child_control()
             .expect("child runtime")
             .arm_seal_probe_failures(1);
         seal_gate.release();
 
-        // (5)+(6): no sealed terminal, and no earlier answer published.
         let result = read_result(&mut fixture.parent).await;
         assert_eq!(
             result.status,
@@ -3526,8 +3193,6 @@ pub(crate) mod tests {
             "the diagnostic names the unproven seal, not a semantic failure: {diagnostic}"
         );
 
-        // (7): the runtime followed its existing absorbing fail-closed
-        // durability contract.
         let failure = runtime
             .durability_failure()
             .expect("the absorbing durability-failure fact is committed");
@@ -3538,11 +3203,8 @@ pub(crate) mod tests {
         );
         assert_eq!(failure.diagnostic, diagnostic);
 
-        // The parked admission may now proceed; the absorbing durability
-        // fact refuses it, and the child's drain can complete.
         admission_gate.release();
 
-        // (8): exactly one terminal frame.
         let after = tokio::time::timeout(
             std::time::Duration::from_secs(20),
             crate::runtime::subagent::ipc::read_child_frame(&mut fixture.parent),
@@ -3568,9 +3230,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Parent admission is authoritative. Child-local cancellation cannot
-    /// reject a message that already won the registry arbiter. An exact model
-    /// arbitration gate holds the attempt while both messages are persisted.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn parent_admitted_guidance_remains_durable_after_child_cancellation_intent() {
         use crate::agent::execution::test_sync::ModelArbitrationPause;
@@ -3604,15 +3263,11 @@ pub(crate) mod tests {
                 })],
             )
             .expect("Delegate enters ordinary child inbound");
-        // The attempt owns a started provider turn and is held at the exact
-        // arbitration barrier, so it cannot settle and clear the
-        // current-attempt slot under either admission decision below.
         model_pause_reached
             .wait_for(|is_reached| *is_reached)
             .await
             .expect("model arbitration pause channel stays open");
 
-        // Guidance is legal while the attempt is live and uncancelled.
         runtime
             .child_control()
             .expect("child runtime")
@@ -3626,7 +3281,6 @@ pub(crate) mod tests {
             )
             .expect("a running, uncancelled child accepts guidance");
 
-        // The cancellation intent commits under the one coordinator lock.
         runtime.cancel_current_or_next_attempt(CancellationReason::UserRequested);
 
         runtime
@@ -3641,18 +3295,10 @@ pub(crate) mod tests {
                 })],
             )
             .expect("parent-admitted guidance cannot be rejected by child-local cancellation");
-        // Only now may the held attempt observe its cancellation and settle.
         let _ = model_pause_release.send(());
         runtime.shutdown().await.expect("child runtime drains");
     }
 
-    // -----------------------------------------------------------------
-    // Workflow-owned children are isolated from the generic-steering
-    // terminal machinery (Issue #193 architecture review blocker 1)
-    // -----------------------------------------------------------------
-
-    /// A real semantic activation over the same on-disk child conversation.
-    /// Registry tests forward its emitted Result through the parent publisher.
     pub(crate) async fn persistent_answer_activation(
         dir: &tempfile::TempDir,
         id: ConversationId,
@@ -3661,7 +3307,7 @@ pub(crate) mod tests {
         answer_activation_at(dir, &dir.path().join("answer-child.sqlite"), id, mode).await
     }
 
-    #[allow(clippy::too_many_lines)] // One persistent child/IPC/commit interleaving.
+    #[allow(clippy::too_many_lines)]
     pub(crate) async fn answer_activation_at(
         dir: &tempfile::TempDir,
         database: &std::path::Path,
@@ -3703,8 +3349,6 @@ pub(crate) mod tests {
                         _ => {}
                     }
                 }
-                // Ordinary committed tool narration precedes a valid refusal
-                // in a later generation of this same attempt.
                 narration.insert(
                     1,
                     FakeStep::Emit(ModelEvent::TextDelta {
@@ -3829,11 +3473,6 @@ pub(crate) mod tests {
         result
     }
 
-    /// Scripts the one model turn of a Workflow `AgentRun` child: a single
-    /// reserved `workflow_output(value)` tool-shaped call (never an
-    /// ordinary Tool Plane call) whose arguments satisfy the frozen output
-    /// schema, which is what commits the terminal value and completes the
-    /// attempt.
     fn workflow_output_answer(value: serde_json::Value) -> Vec<FakeStep> {
         vec![
             FakeStep::Emit(crate::model::event::ModelEvent::Started),
@@ -3862,8 +3501,6 @@ pub(crate) mod tests {
         ]
     }
 
-    // The task-local holds its own Arc: an assertion must release that task
-    // even when the test's normal terminal-consumption path is not reached.
     struct ReleaseNativeTerminal(Arc<NativeTerminalGate>);
     impl Drop for ReleaseNativeTerminal {
         fn drop(&mut self) {
@@ -3871,9 +3508,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Runs both semantic orderings through the real reserved output tool,
-    /// durable attempt journal and child dispatcher. The registry test forwards
-    /// this actual result through its native driver and publication path.
     #[allow(clippy::too_many_lines)]
     pub(crate) async fn workflow_cancellation_ordering(late: bool) -> ResultFrame {
         use crate::runtime::subagent::ipc::{read_child_frame, write_parent_frame};
@@ -4005,7 +3639,6 @@ pub(crate) mod tests {
         }
         stage("native terminal receipt gate reached; release");
         gate.release();
-        // Any seal/reopen frame fails this exact protocol assertion.
         stage("await Result");
         let Some(ChildFrame::Result(result)) = read_child_frame(&mut parent).await.unwrap() else {
             panic!("Workflow must finish at its first terminal without seal negotiation");
@@ -4097,10 +3730,6 @@ pub(crate) mod tests {
         .await;
         let mut fixture = serve_child_with_output(&runtime, Some(Arc::clone(&latch)));
 
-        // If the steering-specific seal machinery were consulted after the
-        // natural Workflow completion, this armed durable-probe fault would
-        // make it fail closed and convert the valid Workflow success into a
-        // `Failed` terminal. The fix must keep the probe at zero invocations.
         runtime
             .child_control()
             .expect("child runtime")
@@ -4108,8 +3737,6 @@ pub(crate) mod tests {
 
         delegate(&mut fixture.parent, "produce the node output").await;
 
-        // (1)+(3)+(4): the Workflow child settles through its normal
-        // successful Workflow output contract, exactly once.
         let result = read_result(&mut fixture.parent).await;
         assert_eq!(
             result.status,
@@ -4135,8 +3762,6 @@ pub(crate) mod tests {
             "the latch holds the committed Workflow value"
         );
 
-        // (2): the steering-specific seal probe was never semantically
-        // consulted — proven directly by the invocation counter.
         assert_eq!(
             runtime
                 .child_control()
@@ -4146,15 +3771,12 @@ pub(crate) mod tests {
             "a Workflow-owned child never enters the parent-guidance seal \
              protocol, so its durable probe is never consulted"
         );
-        // The armed fault is therefore still armed (never consumed), which
-        // is the counterfactual the isolation protects against.
         assert_eq!(
             runtime.durability_failure(),
             None,
             "no durability-failure fact was committed by any steering-only probe"
         );
 
-        // (4): exactly one terminal frame — the wire closes right after it.
         let after = tokio::time::timeout(
             std::time::Duration::from_secs(20),
             crate::runtime::subagent::ipc::read_child_frame(&mut fixture.parent),
@@ -4169,9 +3791,6 @@ pub(crate) mod tests {
             .expect("serve task")
             .expect("serve loop");
 
-        // (5): no Guidance frame or steer content is involved — the child
-        // conversation adopted exactly the delegated task, and one model
-        // turn produced the output.
         assert_eq!(
             model.requests().len(),
             1,

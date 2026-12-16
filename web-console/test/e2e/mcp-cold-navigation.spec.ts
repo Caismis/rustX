@@ -22,8 +22,6 @@ for (const width of [1440, 390]) for (const origin of ['session', 'workflows'] a
     const target = (await native.createSession({ cwd: fixture.workspaceA })).session;
     await native.renameSession(source.id, 'Warm source A');
     await native.renameSession(target.id, 'Cold target B');
-    // This flow starts in A. Restore that view rather than briefly preparing
-    // the unrelated default New Conversation Workspace on the way there.
     await page.addInitScript(({ endpoint, id }) => localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint, openViews: [id], route: { kind: 'session', sessionId: id } })), { endpoint: new URL(fixture.endpoint).href, id: source.id });
     const wire = await wireProbe(page);
     await routeWorkspaceHost(page, fixture);
@@ -73,7 +71,7 @@ for (const width of [1440, 390]) for (const origin of ['session', 'workflows'] a
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect.poll(() => wire.responses.filter(row => row.method === 'session/submissionIntent').length).toBe(1);
     expect(wire.requests.find(row => row.method === 'session/submissionIntent')!.params).toEqual({ session_id: target.id, node_id: target.active_node });
-    expect(wire.responses.filter(row => row.method === 'thread/resume')).toHaveLength(1); // A only.
+    expect(wire.responses.filter(row => row.method === 'thread/resume')).toHaveLength(1);
     expect(wire.requests.filter(row => row.method === 'inbound/queue')).toHaveLength(0);
     expect(wire.requests.filter(row => row.method === 'session/uploadPrepare')).toHaveLength(1);
     expect((await fixture.control('requests')).requests).toHaveLength(0);

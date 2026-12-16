@@ -309,7 +309,6 @@ impl ManagedToolOutput {
         );
         Ok(path)
     }
-    /// Discard only a pre-commit allocation; unknown executions are a no-op.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn discard_background_output(&self, execution_id: &ToolExecutionId) {
         let mut state = self.state.lock().expect("managed output lock");
@@ -319,8 +318,6 @@ impl ManagedToolOutput {
             let _ = state.namespaces.discard(&allocated.path);
         }
     }
-    /// Executor settlement releases the allocation handle without removing
-    /// published output. The locator remains available for terminal projection.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn settle_background_output(&self, execution: &ToolExecutionId) {
         if let Some(allocated) = self
@@ -333,8 +330,6 @@ impl ManagedToolOutput {
             allocated.file.take();
         }
     }
-    /// Read a bounded live tail through the same open file as the executor.
-    /// Positional reads do not move the writer cursor or resolve a client path.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn live_tail(&self, id: &ToolExecutionId) -> std::io::Result<(String, bool)> {
         const LIMIT: u64 = 16 * 1024;
@@ -428,8 +423,6 @@ pub struct ResultSpill {
     _lifecycle: Option<Arc<crate::runtime::local_storage::ConversationAccess>>,
     file: File,
     path: PathBuf,
-    /// Test-only write-failure allowance: once exhausted, every further
-    /// write fails. Never set outside `#[cfg(test)]`.
     #[cfg(test)]
     fail_writes_after: Option<u64>,
 }
@@ -472,8 +465,6 @@ pub struct BackgroundOutput {
     _lifecycle: Option<Arc<crate::runtime::local_storage::ConversationAccess>>,
     file: File,
     path: PathBuf,
-    /// Test-only write-failure allowance: once exhausted, every further
-    /// write fails. Never set outside `#[cfg(test)]`.
     #[cfg(test)]
     fail_writes_after: Option<u64>,
 }
@@ -505,8 +496,6 @@ impl BackgroundOutput {
     }
 }
 
-/// Writes one text fragment, honoring the test-only write-failure
-/// allowance when compiled in.
 #[cfg(any(test, feature = "test-support"))]
 fn write_text(
     file: &mut File,

@@ -1,5 +1,3 @@
-//! Explicit workspace selection after machine Client admission.
-
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -77,8 +75,7 @@ impl InitialWorkspace {
     }
 }
 
-/// Publish the private remote machine bundle and accept data/control lanes.
-#[allow(clippy::too_many_arguments)] // one remote reservation's fixed flag set
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn launch_remote(
     manager: &SessionRuntimeManager,
     initial: Option<InitialWorkspace>,
@@ -89,10 +86,6 @@ pub(super) async fn launch_remote(
     settlement_grant: Option<std::path::PathBuf>,
     stop: CancellationToken,
 ) -> Result<tokio::task::JoinHandle<()>, String> {
-    // The operator-facing bundle directory is created owner-only when it
-    // does not exist; an existing one must already be private — the
-    // server's own require_private_child enforces the exact check again
-    // at publication.
     if let Some(parent) = bootstrap.parent() {
         match std::fs::metadata(parent) {
             Ok(metadata) if metadata.is_dir() => {}
@@ -163,35 +156,22 @@ pub(super) async fn launch_remote(
     }))
 }
 
-/// The accept loop: keeps accepting after a failed or invalid handshake
-/// until drain. An authenticated same-instance recovery still
-/// enters through this listener. In-flight upgrades are
-/// bounded by the permit budget and each runs off the reactor on the
-/// blocking pool, never under a global lock; a job accepted but not yet
-/// running sees `stop` before it can admit after drain.
 async fn accept_remote(
     endpoint: Arc<LocalExecutionEndpoint>,
     listener: tokio::net::TcpListener,
     stop: CancellationToken,
     connected: Arc<tokio::sync::Notify>,
 ) {
-    // A handful of concurrent upgrades is plenty for a real Client and
-    // bounds a flood of half-open handshakes.
     const MAX_IN_FLIGHT: u32 = 4;
     let in_flight = Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT as usize));
     loop {
         tokio::select! {
             () = stop.cancelled() => break,
             accepted = listener.accept() => {
-                // A persistent accept failure must not spin the
-                // reactor: bounded backoff, then accept again.
                 let Ok((stream, _)) = accepted else {
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                     continue;
                 };
-                // The handshake deadline is armed at accept time — a peer
-                // queued behind a full worker pool still gets only the
-                // budget measured from when its upgrade arrived.
                 let deadline = std::time::Instant::now() + LOCAL_HANDSHAKE_TIMEOUT;
                 let Ok(permit) = in_flight.clone().try_acquire_owned() else {
                     continue;
@@ -201,8 +181,6 @@ async fn accept_remote(
                 let connected = connected.clone();
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    // Accepted before drain but still queued: a drain that
-                    // won the race must not be followed by an admission.
                     if stopping.is_cancelled() {
                         return;
                     }
@@ -214,9 +192,6 @@ async fn accept_remote(
             }
         }
     }
-    // Bounded settlement: wait for every in-flight worker to finish its
-    // handshake — each already carries its own accept-time deadline —
-    // but never longer than that budget plus the loop margin.
     let _ = tokio::time::timeout(
         LOCAL_HANDSHAKE_TIMEOUT + std::time::Duration::from_secs(1),
         in_flight.acquire_many(MAX_IN_FLIGHT),

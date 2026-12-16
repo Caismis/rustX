@@ -1,0 +1,10 @@
+[
+  ["PromotionRequiresLiveTurn", "o = \"bash\" => \"foreground\" \\in Pending", "o = \"bash\" => \"foreground\" \\in admitted"],
+  ["NoLoadAfterFence", "phase = \"open\"\n  /\\ ~loaded", "phase # \"deleted\"\n  /\\ ~loaded"],
+  ["AdmissionClosed", "phase \\in {\"open\", \"fenced\"}", "phase # \"deleted\""],
+  ["AllOwnersJoined", "Pending = {}", "Pending \\subseteq requested"],
+  ["ChildJobRequiresOwner", "o = \"childJob\" =>", "FALSE =>"],
+  ["RetirementProgress", " /\\ WF_vars(Progress)", ""],
+  ["lean:pending_exact", ".cancel _ => pending", ".cancel o => pending.filter (· != o)"],
+  ["lean:retire_requires_every_join", "retired : events.foldl remaining pending = []", "retired : pending.length ≤ events.length"]
+]

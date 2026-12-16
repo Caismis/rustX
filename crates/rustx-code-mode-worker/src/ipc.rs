@@ -109,7 +109,6 @@ impl Output {
                 .recv()
                 .unwrap_or_else(|_| Err(io::ErrorKind::BrokenPipe.into()))
         };
-        // A failed write may have started a frame. Never reuse that stream.
         self.failed.set(result.is_err());
         result
     }

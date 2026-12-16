@@ -37,7 +37,6 @@ pub(super) struct ContinuationBoundaryPause {
 }
 
 impl ContinuationBoundaryPause {
-    /// Creates the pause and its observation/release handles.
     #[must_use]
     pub(super) fn install() -> (Self, watch::Receiver<bool>, mpsc::Sender<()>) {
         let (reached, reached_rx) = watch::channel(false);
@@ -64,7 +63,6 @@ pub(crate) use CountedPause as GenerationAnomalyPause;
 pub(crate) use CountedPause as ModelStreamItemPause;
 pub(crate) use CountedPause as RetryBackoffPause;
 
-/// Counts arrivals and waits at each one until the test releases it.
 #[derive(Debug)]
 pub(crate) struct CountedPause {
     reached: watch::Sender<u32>,
@@ -72,7 +70,6 @@ pub(crate) struct CountedPause {
 }
 
 impl CountedPause {
-    /// Creates the pause and its observation/release handles.
     #[must_use]
     #[cfg(target_os = "linux")]
     pub(crate) fn install() -> (Self, watch::Receiver<u32>, mpsc::Sender<()>) {
@@ -88,7 +85,6 @@ impl CountedPause {
         )
     }
 
-    /// Records an arrival and waits for its release.
     pub(super) fn park(&self) {
         self.reached.send_modify(|count| *count += 1);
         let _ = self.release.recv();
@@ -107,7 +103,6 @@ pub(crate) struct ModelArbitrationPause {
 }
 
 impl ModelArbitrationPause {
-    /// Creates the pause and its observation/release handles.
     #[must_use]
     pub(crate) fn install(after_items: u32) -> (Self, watch::Receiver<bool>, oneshot::Sender<()>) {
         let (reached, reached_rx) = watch::channel(false);
@@ -123,13 +118,10 @@ impl ModelArbitrationPause {
         )
     }
 
-    /// The provider-stream-item count at which this pause is eligible.
     pub(super) const fn after_items(&self) -> u32 {
         self.after_items
     }
 
-    /// Announces that the arbitration boundary was reached, then waits
-    /// until the controller has made the competing branches ready.
     pub(super) async fn wait(self) {
         self.reached.send_replace(true);
         let _ = self.release.await;
@@ -148,7 +140,6 @@ pub(crate) struct ReachedPause {
 }
 
 impl ReachedPause {
-    /// Creates the pause and its observation/release handles.
     #[must_use]
     pub(crate) fn install() -> (Self, watch::Receiver<bool>, mpsc::Sender<()>) {
         let (reached, reached_rx) = watch::channel(false);
@@ -163,7 +154,6 @@ impl ReachedPause {
         )
     }
 
-    /// Signals arrival and waits for release.
     pub(super) fn park(&self) {
         self.reached.send_replace(true);
         let _ = self.release.recv();
@@ -196,7 +186,6 @@ impl ToolDeadlineArmedSignal {
         (Self { armed }, armed_rx)
     }
 
-    /// Publishes the absolute hard deadline of the call being started.
     pub(super) fn armed(&self, deadline_millis: u64) {
         self.armed.send_replace(Some(deadline_millis));
     }
@@ -227,7 +216,6 @@ pub(crate) struct StartBoundaryPause {
     pre_commit: Option<PhasePause>,
 }
 
-/// One parked phase of the start boundary.
 #[derive(Debug)]
 struct PhasePause {
     reached: watch::Sender<u32>,
@@ -235,7 +223,6 @@ struct PhasePause {
     parks: std::sync::atomic::AtomicU32,
 }
 
-/// The test-side control of one installed phase.
 #[derive(Debug)]
 pub(crate) struct PhasePauseControl {
     reached: watch::Receiver<u32>,
@@ -243,7 +230,6 @@ pub(crate) struct PhasePauseControl {
 }
 
 impl PhasePauseControl {
-    /// Waits until the phase parked the `ordinal`-th time (1-based).
     pub(crate) async fn await_park(&mut self, ordinal: u32) {
         self.reached
             .wait_for(|parks| *parks >= ordinal)
@@ -251,7 +237,6 @@ impl PhasePauseControl {
             .expect("start boundary pause channel stays open");
     }
 
-    /// Releases the currently parked execution.
     pub(crate) fn release(&self) {
         let _ = self.release.send(());
     }
@@ -287,8 +272,6 @@ impl PhasePause {
 }
 
 impl StartBoundaryPause {
-    /// Creates the pause with the selected phases and their test-side
-    /// controls.
     #[must_use]
     pub(crate) fn install(
         pre_start: bool,
@@ -316,15 +299,12 @@ impl StartBoundaryPause {
         )
     }
 
-    /// Parks immediately before the cancellation-vs-start arbitration.
     pub(super) fn park_before_start_arbitration(&self) {
         if let Some(phase) = &self.pre_start {
             phase.park();
         }
     }
 
-    /// Parks inside the arbitration critical section, immediately
-    /// before the durable start commit (the start gate is held).
     pub(super) fn park_before_start_commit(&self) {
         if let Some(phase) = &self.pre_commit {
             phase.park();
@@ -339,7 +319,6 @@ impl StartBoundaryPause {
 /// spawned across threads in tests.
 #[derive(Default)]
 pub(super) struct ExecutionPauses {
-    /// Parks after `CompactionStarted`, before native Summary admission.
     pub(super) compaction_admission:
         std::sync::Mutex<Option<std::sync::Arc<crate::runtime::conversation_runtime::Gate>>>,
     /// Test-only control point parked at the turn-continuation boundary:
@@ -350,53 +329,19 @@ pub(super) struct ExecutionPauses {
     /// a `std::sync::mpsc::Receiver`), so host-driven attempt tasks can be
     /// spawned across threads in tests.
     pub(super) continuation_pause: std::sync::Mutex<Option<ContinuationBoundaryPause>>,
-    /// Test-only control point at the one M9b model-turn start boundary:
-    /// immediately before the cancellation-vs-start arbitration, and inside
-    /// the arbitration critical section immediately before the durable
-    /// start commit. No request-scoped context, Request Snapshot, start
-    /// fact, or provider request exists while the first phase is parked;
-    /// while the second phase is parked the arbitration holds the start
-    /// gate, so a concurrent cancellation provably blocks behind it.
     pub(super) start_boundary_pause: std::sync::Mutex<Option<StartBoundaryPause>>,
-    /// Test-only control point after `ModelRetryScheduled` commits and after
-    /// the retry deadline is captured, before the monotonic backoff wait
-    /// begins. It makes the cancellation/backoff ordering observable without
-    /// sleeping.
     pub(super) retry_backoff_pause: std::sync::Mutex<Option<RetryBackoffPause>>,
-    /// Test-only control point after one provider stream item has been
-    /// classified and fully processed. It makes exact provider/deadline and
-    /// publication/deadline cuts observable without scheduler timing.
     pub(super) model_stream_item_pause: std::sync::Mutex<Option<ModelStreamItemPause>>,
-    /// Test-only control point immediately before one provider arbitration.
-    /// The controller can make multiple branches ready while the execution is
-    /// parked, then release it to prove the explicit biased precedence.
     pub(super) model_arbitration_pause: std::sync::Mutex<Option<ModelArbitrationPause>>,
-    /// Test-only control point after a rejected physical generation is
-    /// durably settled and before the logical step decides whether a
-    /// corrective generation is authorized. It makes the
-    /// cancellation-versus-generation-anomaly race an exact interleaving
-    /// rather than a likely one.
     pub(super) generation_anomaly_pause: std::sync::Mutex<Option<GenerationAnomalyPause>>,
-    /// Test-only control point after a foreground tool-start fact and before
-    /// the next sibling's start frontier advances. This makes cancellation
-    /// during a parallel batch deterministic without changing production
-    /// scheduling.
     pub(super) tool_start_pause: std::sync::Mutex<Option<ToolStartPause>>,
     /// Test-only signal published when one foreground call's hard deadline
     /// becomes an absolute monotonic value, which is strictly after the
     /// `ToolExecutionStarted` fact. A manual-clock test uses it to advance
     /// the clock across a frontier that provably already exists.
     pub(super) tool_deadline_armed: std::sync::Mutex<Option<ToolDeadlineArmedSignal>>,
-    /// Test-only control point after cancellation wins the foreground
-    /// physical-result arbitration and before the late physical future is
-    /// awaited. It makes the cancellation linearization observable without
-    /// changing production scheduling or adding a runtime event.
     pub(super) tool_cancellation_settlement_pause:
         std::sync::Mutex<Option<ToolCancellationSettlementPause>>,
-    /// Test-only control point immediately after the physical-result branch
-    /// wins foreground settlement arbitration. It lets a test request attempt
-    /// cancellation after the physical result is authoritative, before any
-    /// post-arbitration normalization runs.
     pub(super) tool_physical_settlement_pause:
         std::sync::Mutex<Option<ToolPhysicalSettlementPause>>,
 }
@@ -425,8 +370,6 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Installs the test-only start-boundary pause (Issue #12, M9b
-    /// deterministic race tests).
     #[cfg(test)]
     pub(crate) fn install_start_boundary_pause(&mut self, pause: StartBoundaryPause) {
         *self
@@ -436,7 +379,6 @@ impl AgentExecution<'_> {
             .expect("start boundary pause lock") = Some(pause);
     }
 
-    /// Installs the deterministic retry-backoff synchronization hook.
     #[cfg(test)]
     #[cfg(target_os = "linux")]
     pub(crate) fn install_retry_backoff_pause(&mut self, pause: RetryBackoffPause) {
@@ -447,7 +389,6 @@ impl AgentExecution<'_> {
             .expect("retry backoff pause lock") = Some(pause);
     }
 
-    /// Installs the deterministic post-provider-stream-item synchronization hook.
     #[cfg(test)]
     #[cfg(target_os = "linux")]
     pub(crate) fn install_model_stream_item_pause(&mut self, pause: ModelStreamItemPause) {
@@ -458,7 +399,6 @@ impl AgentExecution<'_> {
             .expect("model stream item pause lock") = Some(pause);
     }
 
-    /// Installs the deterministic pre-arbitration synchronization hook.
     #[cfg(test)]
     pub(crate) fn install_model_arbitration_pause(&mut self, pause: ModelArbitrationPause) {
         *self
@@ -468,7 +408,6 @@ impl AgentExecution<'_> {
             .expect("model arbitration pause lock") = Some(pause);
     }
 
-    /// Installs the deterministic rejected-generation synchronization hook.
     #[cfg(test)]
     #[cfg(target_os = "linux")]
     pub(crate) fn install_generation_anomaly_pause(&mut self, pause: GenerationAnomalyPause) {
@@ -479,7 +418,6 @@ impl AgentExecution<'_> {
             .expect("generation anomaly pause lock") = Some(pause);
     }
 
-    /// Installs the test-only foreground tool-start pause for one attempt.
     #[cfg(test)]
     pub(crate) fn install_tool_start_pause(&mut self, pause: ToolStartPause) {
         *self
@@ -499,7 +437,6 @@ impl AgentExecution<'_> {
             .expect("tool deadline armed signal lock") = Some(signal);
     }
 
-    /// Installs the deterministic foreground cancellation-settlement pause.
     #[cfg(test)]
     #[cfg(target_os = "linux")]
     pub(crate) fn install_tool_cancellation_settlement_pause(
@@ -513,7 +450,6 @@ impl AgentExecution<'_> {
             .expect("tool cancellation settlement pause lock") = Some(pause);
     }
 
-    /// Installs the deterministic physical-result settlement pause.
     #[cfg(test)]
     pub(crate) fn install_tool_physical_settlement_pause(
         &mut self,

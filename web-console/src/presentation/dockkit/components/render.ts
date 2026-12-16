@@ -1,8 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Prop shares the kit's own components pass among themselves. These are internal
- * to the package — the outward contracts are in `adapter.ts`.
- */
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import type { DockLabels, TabMenuExtras, TabRenderer } from '../contract/adapter.ts'
 import type { PaneId, SplitId, TabId } from '../contract/types.ts'

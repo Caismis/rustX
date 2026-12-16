@@ -1,4 +1,3 @@
-//! A smaller primary can require reducing an existing Summary on its own.
 use super::super::support;
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,7 +44,6 @@ fn summary(goal: &str, critical_context: &[String]) -> Vec<FakeStep> {
     )
 }
 
-// Price cumulative components so rounding happens once, as in admission.
 fn report_input(request: &rustx::model::ModelRequest) -> u64 {
     let estimator = DefaultTokenEstimator;
     let messages = bytes_to_tokens(
@@ -56,7 +54,6 @@ fn report_input(request: &rustx::model::ModelRequest) -> u64 {
     );
     let fixed = if request.model() == "summary" {
         let empty = crate::context::summarizer::summary_model_input("");
-        // serialized_bytes also includes the empty tool array.
         bytes_to_tokens(DefaultTokenEstimator::serialized_bytes(&empty.messages, "", &[]) - 2)
     } else {
         0
@@ -81,9 +78,8 @@ fn report_input(request: &rustx::model::ModelRequest) -> u64 {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One runtime proves model switching, reduction and fresh-input retention.
+#[allow(clippy::too_many_lines)]
 async fn smaller_primary_reduces_summary_only_history_and_preserves_fresh_input() {
-    // Scripted facts check handoff plumbing only. Semantic quality needs a live model.
     let handoff = "37 tests passed. Handoff to Li pending. Do not deploy.";
     let adapter = Arc::new(FakeModel::new(vec![
         summary(

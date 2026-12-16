@@ -38,16 +38,10 @@ impl PublicationStore for SqliteConversationStore {
         let store = self.clone();
         let start = start.clone();
         let opened = self.write_batch_if(true, move |transaction| {
-            // The first open is the publication generation admission boundary.
-            // Prove the complete Request Snapshot/start-event identity before an
-            // idempotent reopen probe or any publication row can be written.
             let (snapshot, _, _) =
                 require_started_request_tx(transaction, &store.conversation_id, &start.request_id)?;
             validate_publication_generation(&snapshot, &start)?;
             if let Some(existing) = read_publication_stream(transaction, &start.stream_id)? {
-                // Re-opening is idempotent only for the identical frozen identity:
-                // a stream may never be re-associated with another request,
-                // attempt, turn, or provisional message.
                 if existing.start != start {
                     return Err(ConversationStoreError::PublicationViolation(format!(
                         "publication stream {} is already open under a different request generation",
@@ -93,8 +87,6 @@ impl PublicationStore for SqliteConversationStore {
                     "publication generation already closed".into(),
                 ));
             }
-            // A different live generation is abandoned: its unread in-memory
-            // prefix must not fence the generation that replaces it.
             *held = Some(HeldPublication::load(&tx, &self.conversation_id, start)?);
         }
         #[cfg(any(test, feature = "test-hooks"))]
@@ -152,9 +144,6 @@ impl PublicationStore for SqliteConversationStore {
             ));
         }
         let mut connection = self.lock()?;
-        // Fixtures supply the complete prefix themselves. The store already
-        // carries held frames into ordinary writers, so doing that here would
-        // stage the same frames a second time in this transaction.
         let transaction = rusqlite::Connection::transaction_with_behavior(
             &mut connection,
             TransactionBehavior::Immediate,
@@ -208,7 +197,6 @@ impl PublicationStore for SqliteConversationStore {
         self.settle_model_turn_native(settlement)
     }
 
-    // Workflow preparation uses the same canonical transaction body.
     fn commit_canonical_publication(
         &self,
         stream_id: &PublicationStreamId,
@@ -370,7 +358,6 @@ fn abort_stream(
             start.stream_id,
         )));
     }
-    // Workflow output can complete a turn without an Assistant entry.
     let partial =
         if super::journal::turn_is_complete(transaction, &start.attempt_id, &start.turn_id)? {
             None
@@ -476,8 +463,6 @@ pub fn request_outcome_is_durable(
     snapshot: &RequestSnapshot,
     completed_sequence: Option<u64>,
 ) -> Result<bool, ConversationStoreError> {
-    // The caller has already validated this exact immutable row and its start
-    // in this transaction, before generation/envelope checks. Reuse its P marker.
     let request_id = &snapshot.request_id;
     let Some(completed_sequence) = completed_sequence else {
         return Ok(false);

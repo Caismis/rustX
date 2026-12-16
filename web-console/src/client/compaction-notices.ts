@@ -35,8 +35,6 @@ export function observeCompactionNotices(previous: CompactionNotices | undefined
     if (prior?.dismissed.has(key) || (advanced && prior?.observed.has(key))
       || committed.some(item => BigInt(item.status.admission_generation) > BigInt(status.admission_generation))) dismissed.add(key);
   }
-  // Session views are cleared on authority replacement. Within a view,
-  // keep only recently observed Conversations, including detached branches.
   if (!prior && !observed.size) return previous;
   const next = new Map(previous);
   next.delete(conversation);

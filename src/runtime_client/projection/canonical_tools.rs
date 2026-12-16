@@ -1,4 +1,3 @@
-//! Complete native proposals can arrive without an intermediate live frame.
 use super::{ForegroundToolState, RuntimeClientEvent, RuntimeClientProjection};
 use crate::durable::observation::MessageHeader;
 use crate::observation::content::{CanonicalContentLocator, ContentRepresentation, ContentSource};
@@ -53,8 +52,6 @@ impl RuntimeClientProjection {
                     break;
                 }
                 let mut slot = source.clone();
-                // The existing rebind fold publishes the exact native locator
-                // after the proposal facts, just as it does for a live prefix.
                 if let Some(message_id) = &header.identity {
                     slot.message_id = Some(message_id.clone());
                     slot.occurrence.locator = CanonicalContentLocator::ByMessageId {
@@ -67,8 +64,6 @@ impl RuntimeClientProjection {
                 self.native_tool_occurrences
                     .insert(call_id.clone(), source.occurrence.clone());
             }
-            // Deferred identities remain available through the bounded native
-            // descriptor; no invented or truncated message identity is emitted.
             let Some(message_id) = &header.identity else {
                 continue;
             };

@@ -36,7 +36,6 @@ function retryPresentation(view: SessionView | undefined, locator: CanonicalCont
   const facts = [...entries, ...deferred.map(entry => ({ cursor: entry.offset, ...messageDescriptor(entry.value) }))];
   const process = facts.find(entry => entry.turn_process && attemptOwnerKey(entry.turn_process) === owner)?.turn_process;
   const closing = facts.find(entry => entry.completed_response && attemptOwnerKey(entry.completed_response.origin) === owner);
-  // A paged-out input does not authorize borrowing a neighbouring User row.
   const through = user?.cursor ?? deferredUser?.offset;
   const before = process?.control_cursor ?? closing?.cursor;
   if (!response && through == null) return;

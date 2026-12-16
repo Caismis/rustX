@@ -1,4 +1,3 @@
-//! User uploads are filesystem inputs even for text-only models.
 use super::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn clients_cannot_manufacture_canonical_upload_facts() {

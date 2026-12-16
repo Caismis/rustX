@@ -1,6 +1,3 @@
-//! JSON crosses the VM boundary as data. In particular, the bridge never
-//! calls user-supplied getters, toJSON methods, or numeric coercions.
-
 use std::collections::HashSet;
 
 use rquickjs::function::Constructor;
@@ -61,8 +58,6 @@ impl<'js> JsCodec<'js> {
         values: &[JsValue<'js>],
         limit: usize,
     ) -> Result<Vec<Value>, ValueError> {
-        // Repeated references to one large JS value still produce distinct
-        // snapshots. Account for the entire argument list as one JSON array.
         let mut budget = Budget::new(limit);
         budget.charge(2 + values.len().saturating_sub(1))?;
         values
@@ -132,7 +127,6 @@ impl<'js> JsCodec<'js> {
         })
     }
 
-    /// Read an own string data property without invoking any script hooks.
     fn error_field(&self, error: &JsValue<'js>, field: &str) -> Option<rquickjs::String<'js>> {
         if error.is_error() && !error.is_proxy() {
             let value: JsValue = self.own_data.call((error.clone(), field)).ok()?;

@@ -17,7 +17,6 @@ export function diagnosticCut(value: unknown) {
   };
 }
 
-/** Failure-only scalar evidence. Observes real frames without routing or retaining bodies. */
 export function wireDiagnostics(page: Page) {
   const start = Date.now();
   const rows: unknown[] = [];

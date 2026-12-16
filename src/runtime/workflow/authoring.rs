@@ -83,8 +83,6 @@ pub fn declared_output(
     Ok(Some(schema))
 }
 
-/// What an Iteration's rounds produce, when its output names a field of a
-/// body node; the compiler also resolves other variables of the body scope.
 fn produced(output: &WorkflowValue, body: &WorkflowBlock) -> Option<Value> {
     let WorkflowValue::Reference { path } = output else {
         return None;
@@ -112,9 +110,7 @@ pub fn validate_candidate(
     Ok(())
 }
 
-/// The position of a Model message variable, whichever one is selected.
 static UNSET_REFERENCE: WorkflowValue = WorkflowValue::Reference { path: Vec::new() };
-/// A Loop's break condition before its first comparison.
 static NO_CONDITION: WorkflowPredicate = WorkflowPredicate::And {
     predicates: Vec::new(),
 };
@@ -128,14 +124,12 @@ struct Consumer<'a> {
     expression: Expression<'a>,
     expected: Option<Cow<'a, Value>>,
     necessary: NecessaryCondition,
-    /// Read in the node's body after a round, not where the node is.
     result_scope: bool,
     arrays: Vec<ArrayContext<'a>>,
 }
 
 struct ArrayContext<'a> {
     item: &'a WorkflowValue,
-    /// The selected slot is a hole; unchanged siblings are inferred once.
     siblings: Option<Vec<Schema<'a>>>,
 }
 
@@ -196,8 +190,6 @@ fn consumer<'a>(
     let node = block.nodes.get(&address.address.node)?;
     let typed = |value, schema| (Expression::Value(value), Some(Cow::Owned(schema)), false);
     let (expression, expected, result_scope) = match (node, &address.field) {
-        // The template editor queries the input scope before inserting a
-        // binding. It uses the same consumer contract as an existing input.
         (N::Template { variables, .. }, F::TemplateVariable { name }) => (
             Expression::Value(variables.get(name).unwrap_or(&UNSET_REFERENCE)),
             None,
@@ -301,7 +293,6 @@ fn position<'a>(
 ) -> Option<Consumer<'a>> {
     use rustx_workflow::nav::WorkflowExpressionStep as S;
     for step in path {
-        // No descendant can repair a field forbidden by an enclosing contract.
         if !matches!(current.necessary, NecessaryCondition::ForbiddenField) {
             current.necessary = NecessaryCondition::None;
         }
@@ -346,7 +337,6 @@ fn position<'a>(
     matches!(current.expression, Expression::Value(_)).then_some(current)
 }
 
-/// Predicate operand expectations are independent of structural value traversal.
 fn position_predicate<'a>(
     predicate: &'a WorkflowPredicate,
     step: &WorkflowExpressionStep,
@@ -470,7 +460,6 @@ fn containment_item_schema<'a>(
     }
 }
 
-/// Shared native lexical proof, independent of unfinished bindings/instructions.
 fn entry_scopes(
     block: &WorkflowBlock,
     policy: WorkflowCompilePolicy,
@@ -478,7 +467,6 @@ fn entry_scopes(
     base: &SchemaMap,
 ) -> Option<BTreeMap<String, SchemaMap>> {
     let flow = control_flow(block, policy).ok()?;
-    // A Return cannot be a predecessor even in an unfinished candidate.
     if block.nodes.iter().any(|(id, node)| {
         matches!(node, WorkflowNodeDefinition::Return { .. }) && !flow.outgoing[id].is_empty()
     }) {
@@ -492,8 +480,6 @@ fn entry_scopes(
         } else {
             flow.scopes.scope(&id, &after, base)
         };
-        // Unknown args and producer contracts retain their independent
-        // presence facts through the compiler's native intersection.
         let next = declarations
             .0
             .get(&id)
@@ -644,8 +630,6 @@ fn choice<'a>(
         })
         .and(declared);
     let producer_schema = path.first().and_then(|key| declarations.0.get(key));
-    // Declarations have already been validated or derived by declared_output.
-    // Only Null is unknown; aggregate schemas may exceed authored depth bounds.
     let known_schema = producer_schema.is_some_and(|schema| !schema.is_null());
     let outside_scope = scope.is_some_and(|scope| {
         path.first()
@@ -854,9 +838,6 @@ fn collect_outputs(
     }
 }
 
-/// Add the declarations of `block`'s nodes, returning each declared node's
-/// schema (`Null` when incomplete). An Iteration whose output is its own
-/// `item` or `index` is typed from its iterator, as the compiler types it.
 fn declare(
     block: &WorkflowBlock,
     declarations: &mut SchemaMap,
@@ -920,9 +901,6 @@ fn declare(
     declared
 }
 
-/// A container's body and what its ID names inside it: a Loop's variables,
-/// or an Iteration's `item` and `index` (`Null` while its iterator's items
-/// are unknown).
 fn container<'a>(
     node: &'a WorkflowNodeDefinition,
     declarations: &SchemaMap,
@@ -964,21 +942,14 @@ fn container<'a>(
     }
 }
 
-/// What one block sees: the declarations of every variable around it and
-/// of its own nodes, where each is declared, and each node's entry scope.
 struct BlockContext<'a> {
     block: &'a WorkflowBlock,
     declarations: SchemaMap,
-    /// The block of each producer; `args` has none.
     owners: BTreeMap<String, Vec<WorkflowBlockStep>>,
     scopes: Option<BTreeMap<String, SchemaMap>>,
-    /// What is in scope where the block starts.
     base: Option<SchemaMap>,
 }
 
-/// As the compiler: a body starts from the scope at its container, where
-/// the container's ID names its own variables (a Loop's variables, an
-/// Iteration's `item` and `index`).
 fn block_context<'a>(
     definition: &'a WorkflowDefinition,
     path: &[WorkflowBlockStep],
@@ -1048,8 +1019,6 @@ fn analyze_query(
         return;
     };
     let input_known = validate_root_schema(&definition.block.input, "input").is_ok();
-    // A break condition or an Iteration output reads the body after a round:
-    // the variables around it and body exports proven at every completion.
     let inner = consumer.result_scope.then(|| {
         let mut path = address.block.clone();
         path.push(WorkflowBlockStep {
@@ -1082,9 +1051,6 @@ fn analyze_query(
         scopes.and_then(|mut scopes| scopes.remove(&address.node))
     };
     let scope = scope.as_ref();
-    // Entry scopes use Null as a cheap presence proof for an unrefined
-    // declaration. Concrete refinements, such as a fail-branch error object,
-    // must drive resolution, compatibility and catalog enumeration together.
     if let Some(scope) = scope {
         for (id, schema) in &scope.0 {
             if !schema.is_null() && declarations.0.get(id) != Some(schema) {
@@ -1141,9 +1107,6 @@ fn analyze_query(
         Some(NecessaryCondition::ToolArgumentsObject) => DestinationContract::ToolArgumentsObject,
         Some(NecessaryCondition::NumberOrString) => DestinationContract::NumberOrString,
         Some(NecessaryCondition::EqualityOperand) => DestinationContract::Equality(expected),
-        // Position expectations are constructed natively or read from admitted
-        // producer contracts. Derived List item unions are valid expectations
-        // even though authored schemas use a narrower vocabulary.
         _ => expected.map_or(DestinationContract::Unknown, DestinationContract::Complete),
     };
     let contract = ConsumerContract {
@@ -1193,15 +1156,12 @@ fn analyze_query(
             budget.truncated = true;
             break;
         }
-        // Presentation titles widen discovery before the same bounded catalog
-        // admission. They never name synthetic inputs/results or prove scope.
         let title_match = owners.get(&path[0]).is_some_and(|block| {
             title_matches.contains(&WorkflowNodeAddress {
                 block: block.clone(),
                 node: path[0].clone(),
             })
         });
-        // As Dify, an object output lists its fields, never itself whole.
         let whole_object = path.len() == 1 && schema.get("properties").is_some();
         if !whole_object && (title_match || path.join(".").to_lowercase().contains(&search)) {
             if analysis.references.len() >= query.limit {
@@ -1216,8 +1176,6 @@ fn analyze_query(
                 invalid_consumer,
                 &mut inference,
             );
-            // Optional declared fields still expose their contracts, while the
-            // shared resolver truthfully marks them unavailable for traversal.
             if item.schema.is_none() && !schema.is_null() {
                 item.schema = inference.schemas.copy(schema).ok();
             }

@@ -1,5 +1,3 @@
-//! Routes a staged Server child through its parent's existing Session binding.
-
 mod identities;
 
 use super::{
@@ -30,7 +28,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
-/// The existing physical admission transferred alongside the two IPC channels.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChildExecutionGrant {
@@ -146,8 +143,6 @@ struct Authority {
     conversation: String,
     tools: BTreeSet<String>,
     identities: Mutex<identities::Identities>,
-    /// An edit upload is abortable immediately, but has no commit size
-    /// until the physical Client validates the complete batch.
     tickets: Mutex<BTreeMap<DecimalU64, Option<u64>>>,
     mcp_sources: Vec<ChildMcpSource>,
     _plugin_packages: Vec<Arc<super::package_sync::RetainedPlugin>>,
@@ -382,8 +377,6 @@ impl Authority {
             | ClientRequest::AbortWrite { ticket } => self.owns_ticket(*ticket),
             ClientRequest::Mcp(request) => self.permits_mcp(endpoint, request),
             ClientRequest::Save(request) => {
-                // Output is internal to the granted invocation. It cannot name
-                // an arbitrary destination or use another Conversation's owner.
                 let owner = match request {
                     SaveRequest::Begin { owner, .. } => owner,
                     SaveRequest::Chunk { key, .. }
@@ -415,8 +408,6 @@ impl Authority {
                 tool("grep")
                     && SaveConversation::parse(&self.conversation).as_ref() == Some(conversation)
             }
-            // The Execution Client verifies the operation's stored owner and
-            // complete Session key. Logs outlive the creating Activation.
             ClientRequest::ReadBashOutput { conversation, .. } => {
                 tool("read") && *conversation == self.conversation
             }
@@ -658,9 +649,6 @@ impl Authority {
         let deadline =
             Instant::now() + rustx_execution_protocol::transport::CONTROL_COMMAND_TIMEOUT;
         if unconfirmed {
-            // A lost preparation may have no ticket to address. A lost commit
-            // may already have consumed its ticket. Only binding settlement
-            // covers those resources and any other work on the connection.
             return owner.finish_child_cleanup(deadline);
         }
         let tickets = std::mem::take(&mut *self.tickets.lock().expect("child mutation tickets"));
@@ -806,9 +794,6 @@ fn forward_data_request(
     request: &ClientRequest,
     deadline: Instant,
 ) -> (DataReply, bool) {
-    // Known operations and tickets already have an owner. The following
-    // exchanges can create an unidentified resource or consume a ticket
-    // without a confirmable settlement.
     let needs_receipt = matches!(
         request,
         ClientRequest::Mcp(McpRequest::Open { .. })
@@ -884,8 +869,6 @@ fn forward_data_request(
             (DataReply::Client(Box::new(reply)), unconfirmed)
         }
         Err(error) => {
-            // The send gate runs after encoding and admission. In particular,
-            // a refused deadline/permit cannot leave debt.
             let unconfirmed = needs_receipt && crossed.get();
             let reply = if crossed.get() {
                 DataReply::Unknown(error.into())
@@ -1044,7 +1027,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // Verify both source grants and retain the same physical identities.
+    #[allow(clippy::too_many_lines)]
     fn child_stdio_uses_parent_identity_and_keeps_unconfirmed_cleanup() {
         let key = ProcessOperationKey {
             incarnation: ServerIncarnation::generate(),
@@ -1194,7 +1177,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[allow(clippy::too_many_lines)] // Keep the cancelled Open and the subsequent real Open on one relay.
+    #[allow(clippy::too_many_lines)]
     async fn child_relay_reaps_its_running_stdio_session_on_the_original_client() {
         use crate::tools::mcp::{
             McpError, McpInvalidationState, McpServerBinding, McpServerRuntime, McpTransportConfig,
@@ -1367,8 +1350,6 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
         started.read_exact(&mut echo).await.unwrap();
         assert_eq!(&echo, b"ping");
 
-        // First block local child admission. Then block the physical data lane
-        // in the parent so Receive crosses only the delegated return channel.
         let writer = child
             .endpoint()
             .unwrap()
@@ -1456,7 +1437,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[allow(clippy::too_many_lines)] // Drive a real proxied Client, ready MCP server, and parent-held Open on one relay.
+    #[allow(clippy::too_many_lines)]
     async fn parent_held_initial_open_keeps_child_relay_and_ready_mcp_intact() {
         use crate::credentials::CredentialSnapshot;
         use crate::local_runtime::composition::LocalRuntimeDependencies;
@@ -1749,8 +1730,6 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
         assert_eq!(open_count.load(Ordering::SeqCst), 1);
         assert_eq!(ready_runtime.list_tools().await.unwrap().len(), 1);
 
-        // Park the selected Open at the parent relay before holding its physical lane.
-        // The other peer's Receive pump can run until this Open owns the child writer.
         let (received, at_relay) = tokio::sync::oneshot::channel();
         let (forward, release_open) = std::sync::mpsc::channel();
         let (refused, refusal) = tokio::sync::oneshot::channel();
@@ -1811,8 +1790,6 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
         release.send(()).unwrap();
         parking.await.unwrap();
 
-        // After releasing the barrier, the same child relay still reads,
-        // keeps the existing Ready MCP operation intact, and opens legally.
         std::fs::write(root.join("child-receipt"), b"child still alive").unwrap();
         let read = loop {
             match child

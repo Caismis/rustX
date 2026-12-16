@@ -1,4 +1,3 @@
-//! Frozen checkpoint stream shared by a lineage cut and its consumers.
 use super::ProjectionCheckpoint;
 use crate::ConversationStoreError;
 use rustx_types::context::occupancy::ContextOccupancy;

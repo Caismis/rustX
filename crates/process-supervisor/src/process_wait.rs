@@ -89,10 +89,6 @@ mod macos_waitid_tests {
     use nix::sys::wait::{WaitPidFlag, WaitStatus};
     use nix::unistd::Pid;
 
-    /// Forks a child that blocks reading one byte from a pipe, then returns
-    /// the child pid and the parent's write end. The child performs no work
-    /// until the parent releases it, so the parent can deterministically
-    /// observe `StillAlive` before forcing an exit or a signal.
     fn fork_blocked_child() -> (Pid, i32) {
         let mut fds = [0i32; 2];
         // SAFETY: a scalar pipe allocation; the two ends are closed
@@ -219,7 +215,6 @@ mod stopped_observation_tests {
         );
         let pid = Pid::from_raw(i32::try_from(child.0.id()).unwrap());
         let stopped = WaitStatus::Stopped(pid, Signal::SIGSTOP);
-        // Blocking native observation establishes the state; no scheduling delay.
         assert_eq!(
             waitid(Id::Pid(pid), WaitPidFlag::WSTOPPED | WaitPidFlag::WNOWAIT),
             Ok(stopped)
@@ -243,8 +238,6 @@ mod stopped_observation_tests {
             waitid(Id::Pid(pid), WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT),
             Ok(WaitStatus::Signaled(pid, Signal::SIGKILL, false))
         );
-        // With only terminal status retained, implementations may report no
-        // eligible stopped child. Neither result may consume the exit status.
         assert!(matches!(
             observe_stopped_child(pid),
             Ok(WaitStatus::StillAlive) | Err(nix::errno::Errno::ECHILD)

@@ -28,7 +28,6 @@ export interface SearchFileGroup {
  matches: SearchBlockLineMatch[]
 }
 
-/** Fields both search shapes carry (the render site positions; this component draws). */
 interface SearchBlockCommon {
  /** Localized chrome supplied by the owning render site. */
  labels: SearchBlockLabels
@@ -77,13 +76,6 @@ export interface SearchPathsBlockProps extends SearchBlockCommon {
 /** {@link SearchBlock} props: one card, two `kind`-discriminated shapes. */
 export type SearchBlockProps = SearchMatchesBlockProps | SearchPathsBlockProps
 
-/**
- * One flattened render row. A matches card produces a `file` header row per
- * group followed by a `match` row per retained line while the group is
- * expanded; a paths card produces one `path` row per path. The height cap
- * counts these rows uniformly, so a file header costs one row exactly as a
- * match line or a path does.
- */
 type SearchRow =
  | { type: 'file'; path: string; count: number; index: number; collapsed: boolean }
  | { type: 'match'; lineNumber: number; line: string; key: string; fileIndex: number }
@@ -180,8 +172,6 @@ export function SearchBlock(props: SearchBlockProps) {
  const [expanded, setExpanded] = useState(false)
  const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(() => new Set())
 
- // `props` is a fresh object each render, so memoizing on it never hits; the
- // flatten is cheap, so it runs inline keyed on the collapse set instead.
  const rows = toRows(props, collapsed)
  const shown = shownCount(props)
  const empty = rows.length === 0
@@ -201,21 +191,12 @@ export function SearchBlock(props: SearchBlockProps) {
  const { hidden, capped, headLines, tailLines } = headTailCap(rows.length, maxLines, expanded)
  const head = capped ? rows.slice(0, headLines) : rows
  const naturalTail = capped ? rows.slice(rows.length - tailLines) : []
- // When the tail slice begins inside a file's matches, its own header sits
- // above the cut and is not shown, so those rows could not be attributed to a
- // file. Restore the owning header at the top of the tail — unless the head
- // slice already carries it (a single large file), where it would duplicate.
  const tailLead = naturalTail[0]
  const tailHeader = tailLead?.type === 'match'
  && !head.some(row => row.type === 'file' && row.index === tailLead.fileIndex)
  ? rows.find((row): row is Extract<SearchRow, { type: 'file' }> =>
  row.type === 'file' && row.index === tailLead.fileIndex)
  : undefined
- // The restored header is itself a row. Left extra it would push the card to
- // maxLines + 1 and overstate `hidden` by one, so it consumes a tail slot: drop
- // the tail's first row (the match whose header this is) for it. Visible rows
- // hold at maxLines and `hidden` stays exact; the dropped match joins the
- // hidden middle.
  const tail = tailHeader === undefined ? naturalTail : naturalTail.slice(1)
 
  const renderRow = (row: SearchRow): ReactNode => {

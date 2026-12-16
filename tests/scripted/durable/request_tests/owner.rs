@@ -1,4 +1,3 @@
-//! Mandatory request-owner rows and their ownership contracts.
 use super::*;
 use crate::durable::PublicationStore;
 use crate::durable::model::snapshot::ModelRequestOwner;
@@ -150,7 +149,6 @@ fn request_owner_lookup_uses_exact_request_index_without_hydrating_unrelated_fac
     );
     assert!(!plans.contains("SCAN entries"), "{plans}");
     assert!(!plans.contains("TEMP B-TREE"), "{plans}");
-    // An unrelated, undecodable envelope would fail a full-Journal scan.
     connection.execute(
         "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_json,event_timestamp,id,context,kind,at) VALUES(2,'unrelated',?1,'{}','2026-10-18T00:00:00Z',(SELECT coalesce(max(position),0) FROM entries)+2,0,'test_journal',0)",
         [store.conversation_id().as_str()],

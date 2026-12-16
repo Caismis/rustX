@@ -1,4 +1,3 @@
-//! A hook borrows the published MCP generation without creating a Tool invocation.
 use super::{HookHandler, HookRule, decode_reply, lifecycle::fingerprint};
 use crate::capabilities::HookBindings;
 use crate::local_runtime::config::CurrentRuntimeConfig;
@@ -90,7 +89,6 @@ impl McpHook {
             result=&mut call=>result,
             ()=tokio::time::sleep_until(deadline.into())=>{
                 signal.cancel();
-                // Native MCP keeps the correlated response and physical settlement owner.
                 let result=call.await;
                 if matches!(&result,Ok(Err(HookOutcome::HandlerFailed{..}))) {return HookOutcome::TimedOut.into();}
                 result

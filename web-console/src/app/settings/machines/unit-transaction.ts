@@ -130,36 +130,18 @@ export const unitTransactionMachine = setup({
     input: {} as { identity: string; selector: RevisionSelector; revision: string },
   },
   guards: {
-    /** The acknowledgement or failure belongs to the mutation this unit owns. */
     isCurrentSubmission: ({ context, event }) =>
       (event.type === 'COMMITTED' || event.type === 'FAILED') && context.submitted?.token === event.token,
-    /** The authoritative projection now carries exactly the committed revision.
-     * This is the transaction's settlement point. */
     settlesCommit: ({ context, event }) =>
       event.type === 'OBSERVED' && context.submitted?.committed !== undefined && context.submitted.committed === event.revision,
-    /** The observation was issued after the commit and does not carry it: the
-     * source moved on from the committed revision. */
     divergesFromCommit: ({ context, event }) =>
       event.type === 'OBSERVED' && event.postCommit && context.submitted?.committed !== event.revision,
-    /** The browser intent has not moved on since the submitted mutation, so the
-     * confirmed draft — the last place an authored secret lives — is dropped. */
     intentUnchanged: ({ context }) => context.submitted?.generation === context.generation,
-    /** Nothing is left for this transaction to fence on. */
     nothingAuthored: ({ context }) => context.draft === undefined,
-    /** A semantic unit whose definitive commit still awaits authoritative
-     * observation is not a valid source for a new same-unit draft. */
     editable: not(stateIn({ mutation: { acknowledged: 'awaitingObservation' } })),
-    /** A submitted mutation owns the browser intent until its outcome. */
     inFlight: stateIn({ mutation: 'submitting' }),
-    /** No mutation is in flight and no definitive commit still owes its
-     * observation or carries its divergence, so a pinned base is browser intent
-     * rather than the committed revision of a commit. */
     noMutationObligation: and([not('inFlight'), not(stateIn({ mutation: 'acknowledged' }))]),
-    /** The target proved this local commit left our unit untouched. A draft
-     * already based on an older revision still needs its own review. */
     continuesUnaffectedDraft: ({ context, event }) => event.type === 'OBSERVED' && event.previousRevision === context.base,
-    /** No browser intent, no pinned base and no native commit whose
-     * observation is still owed: the transaction owns nothing. */
     ownsNothing: and([stateIn({ intent: 'clean' }), stateIn({ base: 'following' }), 'noMutationObligation']),
   },
   actions: {
@@ -192,14 +174,8 @@ export const unitTransactionMachine = setup({
     restoreDraft: assign({
       draft: ({ context, event }) => event.type === 'RESTORE' ? { value: event.value } : context.draft,
     }),
-    /** The explicit review gesture re-arms the write path: the kept draft is
-     * rebased on the reviewed revision and may be submitted again. */
     reviewObservation: assign({ base: ({ context }) => context.observed }),
     announceRetirement: sendParent(({ context }) => ({ type: 'UNIT.RETIRED' as const, identity: context.identity })),
-    /** The owner replaced what every editor of this unit presents — a
-     * discarded intent or a reviewed revision — so editor-local buffers that
-     * never became the draft (unparsed text) must resynchronize even when the
-     * presented value is unchanged. */
     announceReset: sendParent(({ context }) => ({ type: 'UNIT.RESET' as const, identity: context.identity })),
   },
 }).createMachine({
@@ -216,8 +192,6 @@ export const unitTransactionMachine = setup({
     intent: {
       initial: 'clean',
       on: {
-        // Every region answers the same discard in this microstep; the
-        // retirement decision is taken once they all have.
         DISCARD: { guard: not('inFlight'), target: '.clean', actions: ['dropDraft', 'announceReset', raise({ type: 'RELEASE' })] },
       },
       states: {
@@ -229,15 +203,11 @@ export const unitTransactionMachine = setup({
           on: {
             EDIT: { guard: 'editable', target: 'dirty', actions: 'recordEdit' },
             RESTORE: { guard: 'editable', target: 'dirty', actions: 'restoreDraft' },
-            // A confirmed commit of exactly this intent drops the authored
-            // draft. A newer intent survives its own older acknowledgement.
             COMMITTED: { guard: 'intentUnchanged', target: 'clean', actions: 'dropDraft' },
           },
         },
       },
     },
-    /** Is the CAS base frozen at a revision the user reviewed, or following
-     * native authority? A clean Remove pins without authoring a value. */
     base: {
       initial: 'following',
       states: {
@@ -252,24 +222,17 @@ export const unitTransactionMachine = setup({
         },
         pinned: {
           on: {
-            // A pinned draft follows an unrelated local commit only when the
-            // target proved its exact revision transition. Otherwise native
-            // changes still require explicit review.
             OBSERVED: [
               { guard: and(['settlesCommit', 'nothingAuthored']), target: 'following', actions: ['recordObservation', 'followObservation'] },
               { guard: and(['continuesUnaffectedDraft', 'noMutationObligation']), actions: ['recordObservation', 'followObservation'] },
               { actions: 'recordObservation' },
             ],
             REVIEW: { actions: ['reviewObservation', 'announceReset'] },
-            // Abandoning a pin that is browser intent follows native authority
-            // again. A committed revision awaiting its observation is not
-            // intent and stays.
             DISCARD: { guard: 'noMutationObligation', target: 'following', actions: 'followObservation' },
           },
         },
       },
     },
-    /** Where does the last submitted mutation stand natively? */
     mutation: {
       initial: 'idle',
       states: {
@@ -280,10 +243,6 @@ export const unitTransactionMachine = setup({
             FAILED: { guard: 'isCurrentSubmission', target: 'unconfirmed', actions: ['retireSubmission', 'recordRefusal'] },
           },
         },
-        /** The native write is definitive and `submitted.committed` names it.
-         * The transaction may retire only once an authoritative projection
-         * carries exactly the committed revision: that observation settles
-         * the mutation, and `RELEASE` then decides whether anything is left. */
         acknowledged: {
           initial: 'awaitingObservation',
           on: {
@@ -295,24 +254,12 @@ export const unitTransactionMachine = setup({
             SUBMIT: { target: 'submitting', actions: 'beginSubmission' },
           },
           states: {
-            /** No authoritative read issued after the commit has completed.
-             * The observation this unit still holds predates the commit, so it
-             * differing from the committed base is not a source change. */
             awaitingObservation: {
-              // A child transition is selected before the parent's, so the guard
-              // leaves the settling observation to `acknowledged` itself.
               on: { OBSERVED: { guard: 'divergesFromCommit', target: 'diverged' } },
             },
-            /** An authoritative read issued after the commit completed and the
-             * source no longer carries the committed revision. The commit stays
-             * a definitive fact; the current source diverges from it and must be
-             * reviewed before anything replaces it. A later observation of the
-             * committed revision still settles the transaction. */
             diverged: {},
           },
         },
-        /** Committed and observed. Nothing about the commit is outstanding; a
-         * transaction still here holds a newer browser intent, or is retired. */
         settled: {
           on: {
             EDIT: 'idle',
@@ -320,20 +267,13 @@ export const unitTransactionMachine = setup({
             SUBMIT: { target: 'submitting', actions: 'beginSubmission' },
           },
         },
-        /** The submission ended without a definitive commit: a conflict, a
-         * native rejection or an unknown outcome, which the owning target's
-         * mutation region tells apart. The browser intent and the exact reviewed
-         * base are preserved, and the mutation is never replayed from here. */
         unconfirmed: { on: { SUBMIT: { target: 'submitting', actions: 'beginSubmission' } } },
       },
     },
-    /** Whether the owning target still holds this transaction. */
     lifetime: {
       initial: 'live',
       states: {
         live: { on: { RELEASE: { guard: 'ownsNothing', target: 'retired' } } },
-        /** Terminal: the announcement is made on the one entry this state can
-         * ever have, and the owning target stops the actor on receiving it. */
         retired: { type: 'final', entry: 'announceRetirement' },
       },
     },
@@ -374,8 +314,6 @@ export function discardable(snapshot: UnitTransactionSnapshot): boolean {
  * after its submission counts until that newer intent is itself submitted. */
 export function unsavedIntent(snapshot: UnitTransactionSnapshot): boolean {
   const { draft, submitted, generation } = snapshot.context;
-  // A pure-removal pin whose submission was refused is durable conflict state
-  // in the owning actor — it survives a page swap, so leaving asks nothing.
   if (snapshot.matches({ mutation: 'unconfirmed' }) && draft === undefined) return false;
   const unsubmittedDraft = draft !== undefined && submitted?.generation !== generation;
   const pinnedIntent = snapshot.matches({ base: 'pinned' })

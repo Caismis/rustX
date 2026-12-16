@@ -1,6 +1,3 @@
-//! Exact lineage read cuts: checkpoint activation, response/retry boundaries,
-//! temporal cut races, and unsuccessful turn provenance.
-
 use super::super::{LineageSide, lineage_cut};
 use super::*;
 use crate::durable::CanonicalStore;
@@ -178,10 +175,8 @@ fn retiring_tree_parent_preserves_descendant_history() {
     );
 }
 
-/// Native coverage belongs to the source execution domain. Forks
-/// retain the checkpoint's content but establish a new opaque coverage root.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // Exercise native commit, both copy paths, and Store admission together.
+#[allow(clippy::too_many_lines)]
 async fn native_coverage_becomes_opaque_on_fork() {
     use crate::context::coverage::{CoverageRoot, PrefixCoverage, capture_digest};
     use crate::context::{
@@ -289,8 +284,6 @@ async fn native_coverage_becomes_opaque_on_fork() {
         ));
         assert_eq!(new_coverage.compare(&source_coverage), None);
 
-        // Even a self-consistent imported seed cannot claim native coverage
-        // without going through this destination's own sealed generation.
         let mut forged = seed
             .projections()
             .iter()
@@ -382,8 +375,6 @@ fn historical_fork_excludes_checkpoint_activated_after_selected_ledger() {
     }
 }
 
-/// Each same-ledger activation is a distinct historical fork boundary.
-/// Persistence and the product's lineage remapper are exercised at every copy.
 #[test]
 fn projection_activation_closure_survives_repeated_forks_and_source_deletion() {
     use crate::context::checkpoint::{CheckpointMessage, ProjectionActivationId};
@@ -593,7 +584,7 @@ fn same_surface_revision_newer_native_cut_changes_inherited_running_outcome() {
     same_revision_different_temporal_cuts(true);
 }
 
-#[allow(clippy::too_many_lines)] // One R, two ordered native cuts and immutable reopened/repeated copies.
+#[allow(clippy::too_many_lines)]
 fn same_revision_different_temporal_cuts(member: bool) {
     use crate::durable::reading::{ConversationTurnId, InheritedTurnOutcome, TurnProcessOutcome};
     use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
@@ -653,8 +644,6 @@ fn same_revision_different_temporal_cuts(member: bool) {
     } else {
         assert!(c1.turns.is_empty(), "a start alone is not inherited output");
     }
-    // Destination one exists before settlement. No scheduler or elapsed time
-    // determines the interleaving: each native commit/read returns in order.
     let first = catalog
         .prepare_fork_session(&state(), &c1, &MessageId::new("next"), LineageSide::Before)
         .unwrap()
@@ -797,7 +786,7 @@ fn same_revision_different_temporal_cuts(member: bool) {
     );
 }
 
-#[allow(clippy::too_many_lines)] // Exact cut gate, all three Session copies and reopen/repeated lineage.
+#[allow(clippy::too_many_lines)]
 fn lineage_copy_race(member: bool, terminal_wins: bool) {
     use crate::durable::reading::{InheritedTurnOutcome, TurnProcessOutcome};
     use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
@@ -865,7 +854,7 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
         let source_store = store_for(&worker_catalog, &worker_session, &worker_conversation);
         let source = source_store.read_lineage_cut(revision).unwrap();
         captured_tx.send(source.clone()).unwrap();
-        release_rx.recv().unwrap(); // Copy is parked AFTER the exact native read linearization point.
+        release_rx.recv().unwrap();
         let (fork, _) = worker_catalog
             .prepare_fork_session(
                 &state(),
@@ -897,8 +886,6 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
     }
     release_tx.send(()).unwrap();
     let copies = worker.join().unwrap();
-    // The member-backed case creates every destination while the source
-    // still runs. Later source settlement cannot change any copied meaning.
     if member {
         let published = store.append_event(terminal()).unwrap();
         assert!(published.sequence > frozen.read_cut.journal);
@@ -990,7 +977,7 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One shared source and exact locations across every Session lineage operation.
+#[allow(clippy::too_many_lines)]
 fn fork_and_branch_share_native_unsuccessful_turn_provenance() {
     use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::{AttemptId, EventId};

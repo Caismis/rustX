@@ -16,7 +16,6 @@ export function traceCompactionCall(call:unknown, domain:string, previous:bigint
 export function traceInspectionHead(page:CheckpointPage,recordId:string):TraceInspectionHead|undefined {
  const item=page.items[0],value=item?.value;
  if(!item?.deferred)return;
- // Request's indexed detail is a separate current native family.
  if(object(value)&&value.kind==='request')return;
  const sequence=/^trace:([1-9][0-9]*)$/.exec(recordId)?.[1];
  if(!sequence||page.domain!==`trace.records.${sequence}.detail`||page.total!=='1'||page.cursor!==page.read_cut.revision||page.items.length!==1||page.next_offset!=null||item.offset!=='0'||item.identity!==recordId||item.body_complete!==false
@@ -70,8 +69,6 @@ export function traceInspectionHead(page:CheckpointPage,recordId:string):TraceIn
     ||run.origin.type==='scheduled'&&typeof run.origin.start_id==='string'&&run.origin.start_id.length>0)
    ||typeof content.workflow_id!=='string'||!content.workflow_id)throw Error('Original Workflow inspection head changed.');
  }
- // The wire value is the complete generated head family. Original unbounded
- // bodies have a different type and can only be opened through their sources.
  return value as unknown as TraceInspectionHead;
 }
 

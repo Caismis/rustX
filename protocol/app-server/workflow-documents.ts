@@ -6,12 +6,9 @@ import type { MethodResult, Request1, SourceTarget, WorkflowDocumentRef, Workflo
 export type WorkflowSource = Omit<WireSource, 'document'> & { document?: WorkflowFileDocument | null };
 export type WorkflowEdit = Exclude<WireEdit, { operation: 'replace' }> | { operation: 'replace'; document: WorkflowFileDocument };
 export type WorkflowRequest = <T extends MethodResult['type']>(operation: Exclude<Request1, { method: 'delivery/cancel' }>, expected: T) => Promise<Extract<MethodResult, { type: T }>>;
-const LIMIT = 32 * 1024 * 1024; // Wire encoding allowance; native normalized documents remain 16 MiB.
+const LIMIT = 32 * 1024 * 1024;
 const CHUNK = 65_536;
 const encoder = new TextEncoder();
-// One native connection owns all scratch capacity, even when separate ports or
-// HTTP transactions wrap its request function. Hold admission through release,
-// and encode only after admission so waiting analyses retain no wire copies.
 const operations = new WeakMap<object, Promise<void>>();
 export async function withWorkflowOperation<T>(connection: object, operation: () => Promise<T>, owns?: () => boolean): Promise<T> {
   const previous = operations.get(connection) ?? Promise.resolve();
@@ -84,8 +81,6 @@ export async function withWorkflowDocument<T>(connection: object, request: Workf
       if (owns && !owns()) throw new Error('Workflow analysis request superseded');
       return await operation(reference);
     } finally {
-      // Release is connection-local scratch cleanup. Failure cannot turn an
-      // acknowledged source commit into an uncertain write; disconnect owns it.
       await request({ method: 'workflow/documentRelease', params: { target, reference } }, 'workflow_document_accepted').catch(() => {});
     }
   }, owns);

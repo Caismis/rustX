@@ -1,16 +1,3 @@
-/**
- * The terminal application's lifecycle and input routing.
- *
- * The App Server pieces are controlled at their own boundaries here: this
- * suite proves what the UI does — which overlay owns a key, which projection a
- * late continuation may touch, what exiting means — while the real-child
- * integration suite exercises the process and transport boundary itself.
- *
- * The two process-ownership modes are represented honestly: an owned host
- * reports a child and ends it on exit; an external host has no child and only
- * ever disconnects.
- */
-
 import assert from "node:assert/strict";
 import { deliveryReader } from "./support/delivery-range.ts";
 import { describe, it, type TestContext } from "node:test";
@@ -80,8 +67,6 @@ function fakeSession(
   },
   sessionId = "ses_84097828-fc31-78c8-9292-10df48901a85",
 ): AppServerSession {
-  // Even lifecycle-focused tests expose a complete native presentation
-  // snapshot: the footer reads it at render time, including terminal resizes.
   if (state && typeof state === "object" && !("sessionModel" in state)) {
     state = { ...emptyPresentationState(sessionModel("alpha/model-a")), ...state };
   }
@@ -129,27 +114,16 @@ function fakeSession(
 
 interface FakeHostOptions {
   ownership?: "owned_child" | "external";
-  /** Durable Session catalog overrides: list, preview, delete, recover. */
   catalog?: Record<string, unknown>;
-  /** Records the owned child's shutdown steps, in order. */
   log?: string[];
-  /** Installed so a test can end the connection on demand. */
   onClose?: (listener: (error: TransportClosedError) => void) => void;
-  /** Answers `host.attach` for a focus change. */
   attach?: (sessionId: string, nodeId?: string) => Promise<AppServerSession>;
   inheritModelSelectionUncertainty?: (previous: AppServerHost) => void;
-  /** Answers `host.readSession` for the footer. */
   readSession?: (sessionId: string) => Promise<SessionSnapshot>;
   exitCode?: number;
-  /** The authority this connection negotiated in `initialize`. */
   authorityId?: string;
-  /** Source repair observations the host already holds. */
   sourceRepairs?: SourceRepairObservation[];
-  /** Installed so a test can publish source repair observations. The
-   * returned unsubscribe keeps the listener: a late notice already in
-   * flight from this connection can still arrive. */
   onSourceRepair?: (listener: (observation: SourceRepairObservation) => void) => void;
-  /** Answers `host.readSourceRepairs`, the authoritative source read. */
   readSourceRepairs?: (target: SourceTarget) => Promise<unknown>;
 }
 
@@ -220,12 +194,10 @@ function fakeHost(options: FakeHostOptions = {}): AppServerHost {
     ...(options.catalog ?? {}),
     shutdown: async () => {
       if (ownership === "owned_child") {
-        // The owned child's stdin is closed, it sees EOF, and the owner waits.
         log.push("close_stdin");
         log.push("wait_exit");
         return { code: options.exitCode ?? 0, signal: null };
       }
-      // An external server keeps running. This is a disconnect and no more.
       log.push("disconnect");
       return undefined;
     },
@@ -233,7 +205,6 @@ function fakeHost(options: FakeHostOptions = {}): AppServerHost {
   return host as unknown as AppServerHost;
 }
 
-/** Builds an app over a controlled host and Session. */
 function appOver(
   session: AppServerSession,
   host: AppServerHost = fakeHost(),
@@ -247,18 +218,10 @@ function appOver(
 }
 
 function waitForPiEscapeDisambiguation(): Promise<void> {
-  // This is the one wall-clock wait in these app tests. Pi's ProcessTerminal
-  // deliberately holds a bare ESC for its disambiguation window so it can
-  // distinguish ESC from the prefix of a longer sequence. This helper waits
-  // for that third-party parser boundary; it does not synchronize rustX
-  // runtime or Session semantics.
   return new Promise((resolve) => setTimeout(resolve, 20));
 }
 
 function waitForApplicationContinuation(): Promise<void> {
-  // Let the promise chain that handles one observed App Server response finish
-  // before the next synthetic input event. This is an event-loop continuation,
-  // not an elapsed-time synchronization primitive.
   return new Promise((resolve) => setImmediate(resolve));
 }
 
@@ -321,15 +284,11 @@ describe("RustxTuiApp lifecycle", () => {
     const app = appOver(session as unknown as AppServerSession);
     const running = app.run();
 
-    // Ctrl+Down enters the explicit subagent-list focus; plain Enter remains
-    // reserved for the editor unless that focus is active.
     process.stdin.emit("data", "\x1b[1;5B");
     await waitForApplicationContinuation();
     process.stdin.emit("data", "i");
     await waitForApplicationContinuation();
 
-    // The child is read through `agent/status`. No second conversation
-    // client is composed, and no process is spawned to look at a child.
     assert.equal(statusReads, 1);
     assert.equal(session.state, state, "inspection does not replace state");
 
@@ -348,9 +307,6 @@ describe("RustxTuiApp lifecycle", () => {
 
     await app.quit();
 
-    // The child this TUI started is ended through the process-lifecycle seam.
-    // Work in flight may be lost because that process is deliberately ending,
-    // not because a transport detach is execution authority.
     assert.deepEqual(log, ["close_stdin", "wait_exit"]);
   });
 
@@ -364,8 +320,6 @@ describe("RustxTuiApp lifecycle", () => {
 
     await app.quit();
 
-    // Exiting does not ask the runtime to settle, and does not report that it
-    // did. An attempt that was running is simply no longer observable.
     assert.deepEqual(log, ["close_stdin", "wait_exit"]);
     assert.equal(
       (session.state as { attempt?: { phase: { type: string } } }).attempt?.phase
@@ -384,8 +338,6 @@ describe("RustxTuiApp lifecycle", () => {
 
     assert.equal(await app.quit(), undefined);
 
-    // No child, no stdin close, no termination: the server someone else runs
-    // keeps running, and so does every Session on it.
     assert.deepEqual(log, ["disconnect"]);
   });
 
@@ -490,8 +442,6 @@ describe("RustxTuiApp lifecycle", () => {
     await waitForApplicationContinuation();
     await waitForApplicationContinuation();
 
-    // A Session that cannot be opened is reported. It is not a reason to end
-    // the process, replace the child, or stop the Session already on screen.
     assert.deepEqual(log, [], "no process lifecycle action was taken");
     assert.equal(session.state, session.state);
 
@@ -519,7 +469,6 @@ describe("RustxTuiApp lifecycle", () => {
           page.resolve();
           return { records: [record] };
         },
-        // Refuse after observing the request: no client-local file is created.
         deliveryRanges: (requested: unknown) => async () => {
           reads.push(requested);
           read.resolve(requested);
@@ -536,7 +485,6 @@ describe("RustxTuiApp lifecycle", () => {
       await waitForApplicationContinuation();
       process.stdin.emit("data", "s");
       if (access) {
-        // The destination is explicit: replace the default name, then submit.
         process.stdin.emit("data", "\u0015");
         process.stdin.emit("data", "/nonexistent-rustx-dir/copy.md");
         process.stdin.emit("data", "\r");
@@ -572,8 +520,6 @@ describe("RustxTuiApp lifecycle", () => {
       originalSettle.call(this, operation, level, text);
     };
     try {
-      // Save availability depends on delivery access alone: not on the
-      // platform, and not on whether the server's files are on this machine.
       for (const ownership of ["owned_child", "external"] as const) {
         settled = deferred<string>();
         const dir = mkdtempSync(join(tmpdir(), "rustx-files-save-"));
@@ -659,8 +605,8 @@ describe("RustxTuiApp lifecycle", () => {
         await page.promise;
         await waitForApplicationContinuation();
         process.stdin.emit("data", "s");
-        process.stdin.emit("data", "\u0005"); // end of the prefilled name
-        process.stdin.emit("data", "\u0015"); // delete it: the destination is explicit
+        process.stdin.emit("data", "\u0005");
+        process.stdin.emit("data", "\u0015");
         process.stdin.emit("data", destination);
         process.stdin.emit("data", "\r");
         const signal = await reading.promise;
@@ -686,7 +632,6 @@ describe("RustxTuiApp lifecycle", () => {
         }
         await waitForApplicationContinuation();
         assert.equal(signal.aborted, true, `${retirement} cancels the native read`);
-        // The server's publication won the race anyway: the bytes arrive late.
         served.resolve(body);
         await waitForApplicationContinuation();
         await waitForApplicationContinuation();
@@ -734,8 +679,6 @@ describe("RustxTuiApp lifecycle", () => {
       originalSettle.call(this, operation, level, text);
     };
     try {
-      // `escape` with an action in flight cancels that action and keeps the
-      // surface; `snapshot` and `replacement` retire the surface.
       for (const [when, retirement, exit] of [
         ["before launch", "snapshot", 0],
         ["after launch", "snapshot", 0],
@@ -797,8 +740,6 @@ describe("RustxTuiApp lifecycle", () => {
           await waitForApplicationContinuation();
           const opens = reports.filter((report) => report.includes("open request") || report.includes("to open"));
           if (retirement === "escape") {
-            // Still on screen: the one report is the selector's, and a
-            // cancellation after the launch does not turn it into "nothing".
             assert.deepEqual(settled, [`xdg-open accepted the request to open ${path}`], label);
             assert.deepEqual(opens, [], label);
             continue;
@@ -868,26 +809,19 @@ describe("RustxTuiApp lifecycle", () => {
     const running = app.run();
 
     try {
-      // Inspection overlay: Esc closes it and must not reach /cancel, even
-      // though the authoritative presentation says an attempt is unsettled.
       process.stdin.emit("data", "/help\r");
       await waitForApplicationContinuation();
       process.stdin.emit("data", "\u001b");
       await waitForPiEscapeDisambiguation();
       assert.equal(cancelled, 0);
 
-      // Overlay open: Esc closes it and must not reach /cancel, even though
-      // the authoritative presentation says an attempt is unsettled.
       process.stdin.emit("data", "/resume\r");
       await sessionsListedObserved;
-      // The list response is observed above; this microtask lets the awaiting
-      // dispatcher install the overlay before the next input event.
       await Promise.resolve();
       process.stdin.emit("data", "\u001b");
       await waitForPiEscapeDisambiguation();
       assert.equal(cancelled, 0);
 
-      // No overlay: the same Esc input reaches the existing /cancel route once.
       process.stdin.emit("data", "\u001b");
       await waitForPiEscapeDisambiguation();
       assert.equal(cancelled, 1);
@@ -924,8 +858,6 @@ describe("RustxTuiApp lifecycle", () => {
       process.stdin.emit("data", "\x04"); await waitForApplicationContinuation();
       process.stdin.emit("data", "\t\r"); await waitForApplicationContinuation();
       assert.equal(previews, 2); assert.equal(executes, 1);
-      // Deleting some other Session neither replaces the visible projection
-      // nor touches the owned process.
       assert.equal(session.state, state); assert.deepEqual(log, []);
       assert.equal(editorWrites, writesBeforeDeletion, "deletion never resets the editor");
     } finally { Editor.prototype.setText = originalSetText; await app.quit(); await running; }
@@ -957,7 +889,6 @@ describe("RustxTuiApp lifecycle", () => {
       process.stdin.emit("data", "\x04"); await waitForApplicationContinuation();
       process.stdin.emit("data", "\t\r"); await waitForApplicationContinuation();
       assert.equal(executes, 1);
-      // Kitty's complete Escape sequence avoids the bare-ESC disambiguation timer.
       process.stdin.emit("data", "\x1b[27u\x1b[27u"); await waitForApplicationContinuation();
       assert.equal(cancelled, 0);
       execution.resolve({ status: "committed_cleanup_pending", session_id: "old" });
@@ -1158,7 +1089,6 @@ describe("RustxTuiApp lifecycle", () => {
     const running = app.run();
     await waitForApplicationContinuation();
 
-    // A bare Enter on the freshly opened surface answers Deny, never Allow.
     process.stdin.emit("data", "\r");
     await waitForApplicationContinuation();
     assert.deepEqual(responses, [
@@ -1235,7 +1165,6 @@ describe("RustxTuiApp lifecycle", () => {
     const running = app.run();
     await waitForApplicationContinuation();
 
-    // The server published the child questionnaire first. Esc declines it.
     process.stdin.emit("data", "\u001b");
     await waitForPiEscapeDisambiguation();
     await waitForApplicationContinuation();
@@ -1246,8 +1175,6 @@ describe("RustxTuiApp lifecycle", () => {
       },
     ]);
 
-    // The runtime settles the declined questionnaire; focus advances to the
-    // surviving primary approval, which a bare Enter denies.
     session.publishState({ ...state, pendingInteractions: [approval] });
     await waitForApplicationContinuation();
     process.stdin.emit("data", "\r");
@@ -1283,8 +1210,6 @@ describe("RustxTuiApp lifecycle", () => {
     const running = app.run();
     await waitForApplicationContinuation();
 
-    // Esc dismisses the surface; nothing is answered, and ordinary editor
-    // submission stays ordinary (an empty editor submits nothing at all).
     process.stdin.emit("data", "\u001b");
     await waitForPiEscapeDisambiguation();
     await waitForApplicationContinuation();
@@ -1293,7 +1218,6 @@ describe("RustxTuiApp lifecycle", () => {
     await waitForApplicationContinuation();
     assert.equal(responses.length, 0, "editor Enter never answers an approval");
 
-    // Ctrl+G reopens the surface; the same Enter now answers Deny.
     process.stdin.emit("data", "\u0007");
     await waitForApplicationContinuation();
     process.stdin.emit("data", "\r");
@@ -1334,25 +1258,18 @@ describe("RustxTuiApp lifecycle", () => {
     const running = app.run();
     await waitForApplicationContinuation();
 
-    // Esc dismisses the approval surface: A stays pending and unanswered.
     process.stdin.emit("data", "\u001b");
     await waitForPiEscapeDisambiguation();
     await waitForApplicationContinuation();
     assert.equal(responses.length, 0);
-    // The dismissal holds while the queue is unchanged: Enter answers nothing.
     process.stdin.emit("data", "\r");
     await waitForApplicationContinuation();
     assert.equal(responses.length, 0);
 
-    // A distinct questionnaire arrives. The dismissal of A is scoped to A and
-    // cannot hide B: the surface reopens focused on the new arrival, and the
-    // focus move itself emits no response.
     session.publishState({ ...state, pendingInteractions: [approval, question] });
     await waitForApplicationContinuation();
     assert.equal(responses.length, 0, "superseding a dismissal settles nothing");
 
-    // The focused panel is the newly arrived questionnaire: Esc is its typed
-    // decline, proving B became presented rather than suppressed behind A.
     process.stdin.emit("data", "\u001b");
     await waitForPiEscapeDisambiguation();
     await waitForApplicationContinuation();
@@ -1363,8 +1280,6 @@ describe("RustxTuiApp lifecycle", () => {
       },
     ]);
 
-    // A was never answered and is still pending: once the runtime settles B,
-    // focus falls back to A, which remains answerable.
     session.publishState({ ...state, pendingInteractions: [approval] });
     await waitForApplicationContinuation();
     process.stdin.emit("data", "\r");
@@ -1410,9 +1325,6 @@ describe("RustxTuiApp lifecycle", () => {
     const running = app.run();
     await waitForApplicationContinuation();
 
-    // The authoritative resync replaces the projection: the questionnaire is
-    // gone, an approval is pending instead. The stale surface is closed, so
-    // the following Enter can only target the new authoritative interaction.
     session.publishSnapshot();
     session.publishState({ ...state, pendingInteractions: [approval] });
     await waitForApplicationContinuation();
@@ -1460,8 +1372,6 @@ describe("RustxTuiApp lifecycle", () => {
     const running = app.run();
     await waitForApplicationContinuation();
 
-    // The child died: the runtime removes its interaction only. The primary
-    // approval survives, takes the focus, and remains answerable.
     session.publishState({ ...state, pendingInteractions: [approval] });
     await waitForApplicationContinuation();
     process.stdin.emit("data", "\r");
@@ -1511,8 +1421,6 @@ describe("RustxTuiApp lifecycle", () => {
     await waitForApplicationContinuation();
     snapshotListener();
 
-    // The snapshot callback closes the old inspection before Escape is
-    // interpreted as cancellation intent.
     process.stdin.emit("data", "\u001b");
     await waitForPiEscapeDisambiguation();
     assert.equal(cancelled, 1);
@@ -1560,9 +1468,6 @@ describe("RustxTuiApp lifecycle", () => {
         },
         readSession: async () => {
           refreshCalls += 1;
-          // 1: the footer's read when A is bound.
-          // 2: the `/session` command, held open on purpose.
-          // 3+: the footer's read once B is bound.
           if (refreshCalls === 1) return sessionView({ id: "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", name: "A" });
           if (refreshCalls === 2) {
             oldInspectionStarted();
@@ -1586,14 +1491,11 @@ describe("RustxTuiApp lifecycle", () => {
     await nextBoundObserved;
     await waitForApplicationContinuation();
 
-    // The old request really completes after B is visible. Its inspection
-    // result must not acquire B's overlay or steal its editor focus.
     oldInspection.resolve(sessionView({ id: "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", name: "stale A" }));
     await waitForApplicationContinuation();
     process.stdin.emit("data", "\u001b");
     await waitForPiEscapeDisambiguation();
 
-    // A is still attached and still running; Escape reached B, not A.
     assert.equal(oldCancelled, 0);
     assert.equal(nextCancelled, 1, "Escape must reach the visible Session");
 
@@ -1652,8 +1554,6 @@ describe("RustxTuiApp lifecycle", () => {
       await nextBoundObserved;
       await waitForApplicationContinuation();
 
-      // Establish a current B-owned feedback item before releasing A's old
-      // operation. A stale completion must not replace it or request a redraw.
       process.stdin.emit("data", "/name current B\r");
       await waitForApplicationContinuation();
       renders.start();
@@ -1730,14 +1630,11 @@ describe("RustxTuiApp lifecycle", () => {
       await firstPageObserved;
       await waitForApplicationContinuation();
 
-      // The only row is selected, so Down starts the deferred continuation.
       process.stdin.emit("data", "\u001b[B");
       await waitForApplicationContinuation();
       snapshotListener();
       await waitForApplicationContinuation();
 
-      // Snapshot replacement closes every overlay, including non-inspection
-      // pickers. The late page error must not repaint the new presentation.
       renders.start();
       latePage.reject(new Error("stale page failure"));
       await waitForApplicationContinuation();
@@ -1792,9 +1689,6 @@ describe("RustxTuiApp lifecycle", () => {
     await attachObserved;
     await waitForApplicationContinuation();
 
-    // Creating and showing a Session is two App Server operations and no
-    // process lifecycle at all: the child is untouched, and the Session that
-    // was visible before is neither detached nor unloaded.
     assert.deepEqual(log, ["create", "attach"]);
     assert.equal(oldSession.released, false);
 
@@ -1852,14 +1746,11 @@ describe("RustxTuiApp lifecycle", () => {
     const running = app.run();
     process.stdin.emit("data", "/new\r");
     await attachObserved;
-    // Let the app's awaited focus continuation install the draft before the
-    // next input event is delivered.
     await waitForApplicationContinuation();
     await waitForApplicationContinuation();
 
     process.stdin.emit("data", "\r");
     assert.equal(await submittedObserved, prompt);
-    // The draft was restored by changing focus, not by replacing a process.
     assert.ok(!log.includes("close_stdin"));
 
     await app.quit();
@@ -1899,7 +1790,6 @@ describe("RustxTuiApp lifecycle", () => {
     process.stdin.emit("data", "\f");
     await catalogReadObserved;
     await waitForApplicationContinuation();
-    // The focused overlay owns Ctrl+L; it must not open a second selector.
     process.stdin.emit("data", "\f");
     process.stdin.emit("data", "\u001b[B");
     process.stdin.emit("data", "\r");
@@ -1913,7 +1803,6 @@ describe("RustxTuiApp lifecycle", () => {
   });
 });
 
-/** Real app routing with native operations held at explicit submission gates. */
 async function deletionAppHarness(overlapInitial = false, currentTarget = false) {
   const state = { ...emptyPresentationState(sessionModel("alpha/model-a")), attempt: { ...attemptView(), phase: { type: "running" as const } } };
   const session = fakeSession(state, currentTarget ? "old" : undefined) as unknown as Record<string, unknown> & {
@@ -1930,8 +1819,6 @@ async function deletionAppHarness(overlapInitial = false, currentTarget = false)
   let cancelled = 0;
   let rows: SessionSummaryView[] = [{ id: "old", name: "historical-target", updated_at: "today", cwd: "/server/work", ownership_generation: "1", active_node: "node_1779f59f-4df2-71f6-b81a-eb08fb52a5d8", }];
   let listResponse: ((query?: string, offset?: number) => Promise<{ sessions: SessionSummaryView[]; nextOffset?: number }>) | undefined;
-  // Deletion addresses the durable Session catalog on the host; the attached
-  // Session owns only what an attachment owns.
   const catalog = {
     listSessions: async (query?: string, offset = 0) => {
       lists.push([query, offset]);
@@ -2004,7 +1891,7 @@ it("execute settlement survives approval takeover and retains exact cleanup reco
     assert.equal(h.surface(), approvalSurface, "cleanup cannot steal HITL focus");
     assert.deepEqual(h.lists, [[undefined, 0], ["", 0]]);
     assert.deepEqual(h.responses, []); assert.equal(h.cancelled(), 0);
-    await h.input("\x1b[27u"); // ordinary approval dismissal, not an answer
+    await h.input("\x1b[27u");
     assert.match(h.text(), /removed and cannot be resumed/);
     assert.match(h.text(), /R retry native cleanup/);
     assert.doesNotMatch(h.text(), /historical-target/);
@@ -2169,7 +2056,7 @@ for (const outcome of ["committed_cleanup_pending", "committed_durability_uncert
   for (const empty of [false, true]) it(`${outcome}: reopening after failed reconciliation honors fresh ${empty ? "empty" : "matching"} authority and retains observation`, async () => {
     const h = await deletionAppHarness();
     try {
-      await h.input("\x1b[27u"); // cancel the initial disposable preview
+      await h.input("\x1b[27u");
       await h.input("histor");
       await h.input("\x04"); await h.resolvePreview(); await h.input("\t\r");
       const refresh = deferred<{ sessions: SessionSummaryView[] }>();
@@ -2195,7 +2082,6 @@ for (const outcome of ["committed_cleanup_pending", "committed_durability_uncert
         assert.match(h.text(), /no persisted session matches/);
       }
       else { assert.match(h.text(), /histor-A/); assert.match(h.text(), /histor-C/); }
-      // The retained action remains available on reopening even with no rows.
       await h.input("\x1b[27u"); await h.input("/resume\r"); await h.input("rr");
       assert.deepEqual(h.recovers, outcome === "unknown" ? [] : ["old"]); assert.equal(h.executes.length, 1);
       assert.equal(h.cancelled(), 0);
@@ -2350,7 +2236,6 @@ it("remote recovery installs a fresh attachment and fences old callbacks without
   await running;
 });
 
-/** One source repair observation at ledger `sequence`. */
 function repairObservation(id: string | undefined, target: SourceTarget, sequence: string, status: "repaired" | "unresolved" = "repaired"): SourceRepairObservation {
   return { target, sequence, receipt: id === undefined ? undefined : {
     id, target, status, before_revision: "sha256:before", after_revision: status === "repaired" ? "sha256:after" : null, changed_count: 1,
@@ -2361,12 +2246,6 @@ function repairObservation(id: string | undefined, target: SourceTarget, sequenc
 
 const REPAIR_WORKSPACE = { kind: "workspace", directory: "/srv/project" } as const;
 
-/**
- * A TUI whose App Server connections are scripted fakes: the first is `a1`,
- * and each reconnect takes the next of `later`. Every authoritative read is
- * held until the test settles it; settling publishes the read's observations
- * through that connection, as a real host folds them in.
- */
 function repairConnections(first: { authorityId: string; sourceRepairs: SourceRepairObservation[] }, later: { name: string; authorityId: string; sourceRepairs: SourceRepairObservation[] }[]) {
   let close!: (error: TransportClosedError) => void;
   const publish = new Map<string, (observation: SourceRepairObservation) => void>();
@@ -2417,15 +2296,12 @@ function repairConnections(first: { authorityId: string; sourceRepairs: SourceRe
 it("repair status is scoped to the App Server authority across reconnects and replacement", async () => {
   const userRepair = repairObservation("receipt-user-1", { kind: "user" }, "1");
   const workspaceRepair = repairObservation("receipt-workspace-1", REPAIR_WORKSPACE, "2", "unresolved");
-  // a1 and a2 reach the same server process; b replaced it at the endpoint.
   const t = repairConnections({ authorityId: "authority-a", sourceRepairs: [userRepair, workspaceRepair] },
     [{ name: "a2", authorityId: "authority-a", sourceRepairs: [userRepair] }, { name: "b", authorityId: "authority-b", sourceRepairs: [] }]);
   try {
     await waitForApplicationContinuation();
     assert.deepEqual(t.announced, ["authority-a:receipt-user-1", "authority-a:receipt-workspace-1"]);
     assert.match(t.line(), /Workspace rustx\.toml could not be auto-repaired/);
-    // The same authority again: nothing is announced twice, and the pending
-    // Workspace warning is reread rather than trusted.
     await t.reconnect();
     assert.equal(t.hosts.length, 1);
     assert.deepEqual(t.reads.map(read => [read.host, read.target]), [["a2", REPAIR_WORKSPACE]]);
@@ -2433,15 +2309,11 @@ it("repair status is scoped to the App Server authority across reconnects and re
     await waitForApplicationContinuation();
     assert.deepEqual(t.announced, ["authority-a:receipt-user-1", "authority-a:receipt-workspace-1"]);
     assert.match(t.line(), /Workspace rustx\.toml could not be auto-repaired/);
-    // A late notice of the previous connection changes nothing; the current
-    // connection's newer withdrawal does.
     t.publish.get("a1")!(repairObservation(undefined, REPAIR_WORKSPACE, "5"));
     assert.match(t.line(), /Workspace rustx\.toml could not be auto-repaired/);
     t.publish.get("a2")!(repairObservation(undefined, REPAIR_WORKSPACE, "6"));
     assert.doesNotMatch(t.line(), /Workspace/);
     assert.equal(t.status.visible, true, "the User receipt is still unacknowledged");
-    // A replacement process holding no receipt retires the old line, and
-    // rereads nothing of it.
     await t.reconnect();
     assert.equal(t.hosts.length, 0);
     assert.equal(t.status.visible, false);
@@ -2449,7 +2321,6 @@ it("repair status is scoped to the App Server authority across reconnects and re
     assert.equal(t.reads.length, 1);
     t.publish.get("a2")!(repairObservation("late", { kind: "user" }, "7"));
     assert.equal(t.status.visible, false, "a replaced connection never reaches the new line");
-    // Its own receipt with an equal id is a new announcement.
     t.publish.get("b")!(repairObservation("receipt-user-1", { kind: "user" }, "1"));
     assert.deepEqual(t.announced.at(-1), "authority-b:receipt-user-1");
     assert.match(t.line(), /Auto-repaired 1 entry in User/);
@@ -2458,8 +2329,6 @@ it("repair status is scoped to the App Server authority across reconnects and re
 
 it("REC-01 a withdrawal while away retires the warning through the reconnect read", async () => {
   const t = repairConnections({ authorityId: "authority-a", sourceRepairs: [repairObservation("w1", REPAIR_WORKSPACE, "3", "unresolved")] },
-    // The returning connection is told nothing about the Workspace until it
-    // addresses it again: only the User is observed at once.
     [{ name: "a2", authorityId: "authority-a", sourceRepairs: [] }]);
   try {
     await waitForApplicationContinuation();
@@ -2523,7 +2392,6 @@ it("REC-06/REC-07 a replacement authority retires the line and a replaced connec
     await waitForApplicationContinuation();
     await t.reconnect();
     const held = t.reads[0]!;
-    // Replaced while its read is held; b establishes its own observations.
     await t.reconnect();
     assert.match(t.line(), /Auto-repaired 1 entry in User/);
     held.settle([repairObservation("w1", REPAIR_WORKSPACE, "9", "unresolved"), repairObservation("a-user", { kind: "user" }, "9")]);
@@ -2541,8 +2409,6 @@ it("REC-07 a held read of a replaced connection to the same authority is fenced 
     await waitForApplicationContinuation();
     await t.reconnect();
     const held = t.reads[0]!;
-    // a3 reaches the same authority; its sequences are comparable, so only
-    // the host fence keeps a2's answer out.
     await t.reconnect();
     assert.deepEqual(t.reads.map(read => read.host), ["a2", "a3"]);
     held.settle([repairObservation(undefined, REPAIR_WORKSPACE, "99")]);
@@ -2565,7 +2431,6 @@ it("REC-05 a failed reconnect read is not a withdrawal and leaves the client usa
     await t.reconnect();
     t.reads[0]!.fail(new Error("the read was refused"));
     await waitForApplicationContinuation();
-    // The next source is still reread; the failed one keeps its entry.
     assert.equal(t.reads.length, 2);
     t.reads[1]!.settle([repairObservation(undefined, t.reads[1]!.target, "9")]);
     await waitForApplicationContinuation();
@@ -2596,7 +2461,6 @@ it("REC-09 reconnect rereads are bounded by the line's finite sources, one at a 
     }
     t.reads.at(-1)!.settle([]);
     await waitForApplicationContinuation();
-    // Each Workspace read rereads the User too: 64 reads, never 65 or more.
     assert.equal(t.reads.length, 64);
     assert.ok(t.reads.every(read => read.target.kind === "workspace"));
     assert.equal(t.maxInFlight, 1);
@@ -2625,8 +2489,6 @@ it("REC-08 quitting during a reconnect read leaves the retired line untouched", 
 
 const REPAIR_USER = { kind: "user" } as const;
 
-/** A pending User warning and pending Workspace warnings, reconnected to
- * the same authority, which announces nothing of them again. */
 async function pendingUserAndWorkspaces(directories: string[], later = [{ name: "a2", authorityId: "authority-a", sourceRepairs: [] as SourceRepairObservation[] }]) {
   const t = repairConnections({ authorityId: "authority-a", sourceRepairs: [
     repairObservation("u1", REPAIR_USER, "1", "unresolved"),
@@ -2647,7 +2509,6 @@ it("ISOLATE-01 a Workspace that cannot be read never keeps the User from its own
     assert.deepEqual(t.reads.map(read => read.target), [REPAIR_WORKSPACE, REPAIR_USER]);
     t.reads[1]!.settle([repairObservation(undefined, REPAIR_USER, "9")]);
     await waitForApplicationContinuation();
-    // The User warning is gone; the Workspace's state is unproven and stays.
     assert.deepEqual(t.status.pendingSources(), [REPAIR_WORKSPACE]);
     assert.doesNotMatch(t.line(), /User/);
     assert.match(t.line(), /Workspace rustx\.toml could not be auto-repaired/);
@@ -2715,13 +2576,11 @@ it("ISOLATE-05 a User fallback read retired by a replaced connection or a quit r
     await waitForApplicationContinuation();
     const fallback = t.reads[1]!;
     assert.deepEqual([fallback.host, fallback.target], ["a2", REPAIR_USER]);
-    // Replaced by a3 of the same authority while the fallback is held.
     await t.reconnect();
     assert.deepEqual(t.reads.map(read => read.host), ["a2", "a2", "a3"]);
     fallback.settle([repairObservation(undefined, REPAIR_USER, "99")]);
     await waitForApplicationContinuation();
     assert.deepEqual(t.status.pendingSources(), [REPAIR_USER, REPAIR_WORKSPACE]);
-    // a3's own fallback is held, then the client quits.
     t.reads[2]!.fail(new Error("refused"));
     await waitForApplicationContinuation();
     const quitFallback = t.reads[3]!;
@@ -2754,8 +2613,6 @@ it("immediate automatic reconnect retains an outstanding model request's unknown
     const uncertain = assert.rejects(previous.session.modelSet({ model: "beta/model-b" }), UncertainOutcomeError);
     await previous.transport.log.awaitMethod("session/setModel");
     previous.transport.fail("input_eof");
-    // The real close listener begins recovery synchronously. Do not await the
-    // modelSet catch before verifying the evidence seen by replacement attach.
     assert.equal(await attachedWithUnknown.promise, true);
     await uncertain;
     assert.equal(replacement.session.state.sessionModel?.configured.model, "alpha/model-a");

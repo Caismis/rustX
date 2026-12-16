@@ -47,8 +47,6 @@ export function createSection(bounds: Box3, center: Vector3, saved?: Section) {
 export function pickGeometry(root: Object3D, raycaster: Raycaster, retains: (point: Vector3) => boolean): Intersection | undefined {
   const candidates: Mesh[] = [];
   root.traverseVisible(item => { if (item instanceof Mesh) candidates.push(item); });
-  // The original graph is restored after every synchronous draw. Walk past
-  // discarded hits instead of letting a clipped foreground occlude the ray.
   return raycaster.intersectObjects(candidates, false).find(hit => retains(hit.point));
 }
 

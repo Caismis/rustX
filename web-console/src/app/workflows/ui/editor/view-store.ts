@@ -13,11 +13,11 @@ export function readViewport(key: string): ViewportPreference | undefined {
   } catch { return undefined; }
 }
 export function writeViewport(key: string, viewport: ViewportPreference): void {
-  try { localStorage.setItem(key, JSON.stringify(viewport)); } catch { /* Optional personal preference. */ }
+  try { localStorage.setItem(key, JSON.stringify(viewport)); } catch {  }
 }
 export function readInspectorWidth(): number {
   try { const width = Number(localStorage.getItem(WIDTH_KEY)); return width >= 320 && width <= 640 ? width : 392; } catch { return 392; }
 }
 export function writeInspectorWidth(width: number): void {
-  try { localStorage.setItem(WIDTH_KEY, String(width)); } catch { /* Optional personal preference. */ }
+  try { localStorage.setItem(WIDTH_KEY, String(width)); } catch {  }
 }

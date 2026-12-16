@@ -164,13 +164,6 @@ export function TerminalBlock({
 }: TerminalBlockProps) {
   const copy = labels
   const text = output ?? ''
-  // A command's output ends with a newline; that terminator is not an extra
-  // blank line to draw or to count against the height cap. The check runs on the
-  // PARSED lines rather than on the raw text, because a reset after the final
-  // newline (`line\n\x1b[0m`) leaves the string not ending in one while still
-  // producing a last line with nothing visible in it. A genuinely blank final
-  // line — the double newline — survives, since it has a real empty line before
-  // the terminator. The copy control still copies `text` untouched.
   const lines = useMemo(() => {
     const parsed = parseAnsiLines(text)
     const last = parsed[parsed.length - 1]
@@ -187,22 +180,12 @@ export function TerminalBlock({
 
   const status = background ? undefined : statusText(exitCode, signal, copy)
   const state = lifecycle
-  // A multi-line command gets one prompt row per line, so a two-command shell
-  // snippet reads as the two commands it is instead of collapsing into one
-  // ellipsized row. A trailing newline is a terminator, not an empty command.
   const commandLines = useMemo(() => {
     const body = command.endsWith('\n') ? command.slice(0, -1) : command
     return body.split('\n')
   }, [command])
-  // Read from the parsed lines the card actually renders, not from the raw text:
-  // output that is only escapes or control bytes (a lone reset, an OSC title, an
-  // erase) survives `text.trim()` yet parses to nothing visible. Judging it on
-  // the raw text would draw an output box of blank rows plus a copy control
-  // for invisible bytes, and hide the placeholder that belongs there.
   const empty = lines.every(line => line.every(span => span.text.trim() === ''))
   const { hidden, capped, headLines, tailLines } = headTailCap(lines.length, maxLines, expanded)
-  // A running command with nothing printed yet is banner-only; once it has
-  // printed, the output streams in under the banner as it would in a terminal.
   const body = !empty || !background && !running
 
   return (

@@ -56,7 +56,6 @@ pub use configuration::SourceSettingsError;
 pub(crate) use configuration::plugins::{PluginRefreshError, client_import, is_plugin_config};
 pub(crate) use model_selection::ModelSelectionError;
 
-/// Execution authority for a catalog read from a Session or workspace context.
 pub(crate) enum SourceCatalogExecution {
     Session(Option<SessionId>),
     Workspace(SessionExecutionScope),
@@ -88,9 +87,6 @@ pub(super) type NativeOperationTail =
 #[derive(schemars::JsonSchema)]
 pub struct RuntimeIncarnationId(u64);
 
-// Identity only, never a global active Session or runtime state. A stale handle
-// cannot alias a later manager even if the durable controller is reopened in
-// this process after all its live allocations have been released.
 static NEXT_INCARNATION: AtomicU64 = AtomicU64::new(1);
 
 /// Residency only; execution and interaction state remain runtime-owned.
@@ -148,7 +144,6 @@ fn error(e: impl std::fmt::Display) -> RuntimeManagerError {
     RuntimeManagerError::TransitionFailed(e.to_string())
 }
 
-/// Operation failure is independent of writer retirement certainty.
 #[derive(Clone, Debug)]
 enum Outcome {
     Resident(Arc<ManagedRuntime>),
@@ -171,8 +166,6 @@ enum WriterCertainty {
 }
 type CompositionOutcome = Result<Option<Arc<ResidentRuntime>>, RuntimeManagerError>;
 
-/// One initialization's retirement provenance and native admission handoff.
-/// The short control mutex never covers native retirement or activation.
 #[derive(Debug, Default)]
 pub(crate) struct Initialization {
     cancellation: crate::runtime::cancellation::CancellationSignal,
@@ -184,7 +177,6 @@ struct InitializationControl {
     prepared_runtime: Option<ConversationRuntime>,
 }
 impl Initialization {
-    /// Safe under residency/host locks: mark provenance, without native work.
     fn request_retirement(&self) {
         let mut control = self.control.lock().expect("initialization control");
         control.retirement_requested = true;
@@ -194,8 +186,6 @@ impl Initialization {
             self.cancellation.cancel();
         }
     }
-    /// Close native admission before publishing cancellation to observers.
-    /// Call only after releasing host, registry and control locks.
     pub(crate) fn retire(&self) {
         let prepared = {
             let mut control = self.control.lock().expect("initialization control");
@@ -277,9 +267,6 @@ impl Flight {
         Ok(())
     }
 
-    /// Linearizes short preparation decisions with retirement. Physical I/O
-    /// stays outside both locks; its owners still finish before the terminal
-    /// cancellation or failure is published.
     fn with_admission<T>(
         &self,
         owner: &SessionRuntimeManager,
@@ -310,8 +297,6 @@ impl Flight {
     }
 }
 
-/// One accepted real submission, retained by its counted native request until
-/// exact target registration settles. This owns no Session or physical resource.
 #[derive(Debug)]
 struct AcceptedSubmission {
     session: SessionId,
@@ -406,14 +391,12 @@ impl ManagedRuntime {
         }
     }
 
-    /// Test-only inspection for parking real native admission/settlement gates.
     #[cfg(test)]
     fn inspect_runtime(&self) -> Option<ConversationRuntime> {
         self.resident.upgrade()?.shutdown_runtime()
     }
 }
 
-/// Sole strong composition owner, retained only by registry/transition machinery.
 #[derive(Debug)]
 struct ResidentRuntime {
     status_read: tokio::sync::Mutex<()>,
@@ -429,7 +412,6 @@ struct ResidentRuntime {
     idle: Mutex<Option<(u64, u64, u64)>>,
 }
 
-/// External semantic relationship, independent of internal Runtime Client plumbing.
 #[derive(Debug)]
 pub(crate) struct RuntimeResidencyPin {
     registry: Weak<RuntimeRegistry>,
@@ -437,8 +419,6 @@ pub(crate) struct RuntimeResidencyPin {
     released: std::sync::atomic::AtomicBool,
 }
 impl RuntimeResidencyPin {
-    /// # Panics
-    /// Panics if an internal ownership mutex is poisoned.
     pub(crate) fn release(&self) {
         if let Some(registry) = self.registry.upgrade() {
             let _state = registry.0.lock().expect("registry mutex");
@@ -496,7 +476,6 @@ pub struct SessionResidencyDiagnostic {
 }
 
 impl ResidentRuntime {
-    /// Scoped native request owners release their leases before composition can retire.
     async fn settle_operations(&self) {
         self.operations
             .subscribe()
@@ -506,8 +485,6 @@ impl ResidentRuntime {
     }
 
     async fn release_composition(&self) {
-        // Readers can still hold a native reference after shutdown. Take
-        // the composition under their guard before reporting writer absence.
         let _status_read = self.status_read.lock().await;
         self.composition.lock().expect("composition mutex").take();
     }
@@ -519,7 +496,6 @@ impl ResidentRuntime {
             .as_ref()
             .map(|c| c.runtime().clone())
     }
-    // Shutdown alone may clone execution authority. Never exposed to clients.
     fn shutdown_runtime(&self) -> Option<ConversationRuntime> {
         self.composition
             .lock()
@@ -540,11 +516,9 @@ enum Entry {
     },
 }
 #[derive(Debug)]
-#[cfg_attr(test, allow(clippy::struct_excessive_bools))] // independent test hooks
+#[cfg_attr(test, allow(clippy::struct_excessive_bools))]
 struct RegistryState {
     entries: status::ResidencyEntries,
-    // WriterAbsent results are observation receipts, never residency owners.
-    // Keep them per Conversation so automatic attachment cannot retry a failure.
     failed_submissions: HashMap<ConversationId, Arc<Flight>>,
     pending_creations: usize,
     draining: bool,
@@ -557,13 +531,8 @@ struct RegistryState {
     schedule_reads: watch::Sender<usize>,
     schedule_drivers: watch::Sender<usize>,
     schedule_commits: watch::Sender<usize>,
-    // Runtime residency index only, excluding finite StorageOnly entries.
-    // Covers every runtime entry,
-    // including replacement handoff and failed (unproven) shutdown.
     by_session: HashMap<SessionId, ConversationId>,
-    // Only live, host-admitted Send requests can retain these weak entries.
     submission_receipts: Vec<Weak<AcceptedSubmission>>,
-    // Session admission fencing shares every registry transition, including absence.
     retiring_sessions: std::collections::HashSet<SessionId>,
     #[cfg(test)]
     probes: HashMap<ConversationId, Arc<tests::Probe>>,
@@ -571,21 +540,14 @@ struct RegistryState {
     source_watch_captured: Arc<tests::AsyncGate>,
     #[cfg(test)]
     source_watch_signals: Option<Arc<source_watch::Pending>>,
-    /// Treats every case variant as the entry the loaders open, as a
-    /// case-folding volume does.
     #[cfg(test)]
     source_watch_case_aliases: bool,
-    /// Whether the source watch registers platform watches; without them only
-    /// injected notifications arrive.
     #[cfg(test)]
     source_watch_platform: bool,
     /// Counts the source watch's settled passes: every watch registered and
     /// every newly found input captured again.
     #[cfg(test)]
     source_watch_settled: tokio::sync::watch::Sender<u64>,
-    /// Parks the catalog observer between its cut of the runtime's binding
-    /// revision and its write of the retained binding. Consumed by the next
-    /// observer; the test's scoped release also unblocks assertion unwinding.
     #[cfg(test)]
     catalog_rebase_cut: Option<Arc<crate::runtime::conversation_runtime::Gate>>,
     #[cfg(test)]
@@ -690,7 +652,6 @@ impl RegistryState {
         self.by_session.retain(|_, resident| resident != id);
     }
 }
-/// Owned only by the process runtime manager and its in-progress flights.
 #[derive(Debug)]
 struct RuntimeRegistry(Mutex<RegistryState>);
 
@@ -790,8 +751,6 @@ impl SessionRuntimeManager {
                 candidates,
             )
         };
-        // Native observations can wait behind storage work. They must never
-        // hold the process admission lock or become admission authority.
         let now = self.clock.now_millis();
         for (session_id, conversation_id, residency, resident) in candidates {
             #[cfg(feature = "issue-387-profile")]
@@ -969,8 +928,6 @@ impl SessionRuntimeManager {
         })
     }
 
-    /// A live node's read authorization comes from its sole native Projection.
-    /// Loading/unloading residency cannot silently become a cold Store-head read.
     pub(crate) fn history_observation_cut(
         &self,
         conversation: &ConversationId,
@@ -1046,9 +1003,6 @@ impl SessionRuntimeManager {
 #[path = "../../tests/scripted/app_server/mod.rs"]
 pub(crate) mod tests;
 
-/// Cache frees can stay resident in the system allocator. Return whole unused
-/// pages once after a maintenance batch, with no native/store/registry lock held.
-/// Other system allocators retain their own normal release policy.
 fn release_allocator_pages() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {

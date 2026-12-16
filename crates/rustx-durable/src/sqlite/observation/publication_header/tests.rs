@@ -169,9 +169,6 @@ fn raw_message(name_length: usize) -> MessageBlock {
 }
 
 fn captured_at_budget(budget: usize) -> (SqliteConversationStore, PublicationHeader, MessageBlock) {
-    // The original arguments and text blocks always exceed whole-message
-    // admission. The per-block Capture shape is fixed; only the retained Tool
-    // name varies, so its conservative structural charge changes linearly.
     let (_, initial) = captured(&raw_message(2_000));
     let initial_budget = required_budget(&initial.header, 128 * 1024).unwrap();
     let name_length = 2_000_usize

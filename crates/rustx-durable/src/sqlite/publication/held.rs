@@ -1,4 +1,3 @@
-//! The open generation's readable content and uncommitted suffix.
 use super::{
     Connection, ConversationId, ConversationStoreError, PublicationFrame, PublicationStreamStart,
     SqliteConversationStore, Transaction, configuration, document, ensure_publication_stream_tx,

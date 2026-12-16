@@ -80,7 +80,6 @@ pub struct FrozenProviderBinding {
 
 impl PartialEq for FrozenProviderBinding {
     fn eq(&self, other: &Self) -> bool {
-        // The in-process credential cache is not serialized binding identity.
         self.provider == other.provider
             && self.base_url == other.base_url
             && self.credential == other.credential
@@ -174,11 +173,6 @@ impl FrozenModelInvocation {
             max_output_tokens: self.model_max_output_tokens,
             declared_capabilities: self.declared_capabilities.clone(),
             effective_capabilities: self.capabilities.clone(),
-            // A frozen authority carries only the profile that was
-            // selected; the rest of the model's declared profiles are
-            // catalog state the child deliberately does not hold.
-            // The profile's own output default is catalog state the child
-            // does not hold; its effect is already in `max_output_tokens`.
             profiles: self.profile.as_ref().map_or_default(|id| {
                 vec![ModelProfileView {
                     id: id.clone(),
@@ -216,8 +210,6 @@ pub struct FrozenModelSpec {
 }
 
 impl FrozenModelSpec {
-    /// Transfer the admitted provider instance through private child environment,
-    /// leaving only references on the serialized control channel.
     pub(crate) fn export_process_credentials(&mut self, output: &mut Vec<(String, String)>) {
         let mut export = |binding: &mut FrozenProviderBinding, slot: &str| {
             let value = binding
@@ -239,14 +231,6 @@ impl FrozenModelSpec {
         export(&mut self.summary.0.binding, "SUMMARY");
     }
 
-    /// Restores the resolved credentials escrowed out of this authority by
-    /// [`FrozenModelSpec::export_process_credentials`], so a reloaded durable
-    /// authority materializes without the spawning process's environment.
-    ///
-    /// # Errors
-    ///
-    /// Returns the credential-resolution failure when the snapshot does not
-    /// carry an escrowed reference this binding names.
     pub(crate) fn restore_admitted_credentials(
         &mut self,
         credentials: &dyn CredentialEnvironment,
@@ -381,12 +365,6 @@ impl Serialize for FrozenCatalogReadView<'_> {
     }
 }
 
-/// A minimal frozen authority for in-crate tests that need the *shape* of a
-/// frozen model specification without composing a catalog.
-///
-/// The binding names a literal credential and an unroutable endpoint: a test
-/// that only composes a runtime never issues a provider request, and a test
-/// that does would fail loudly rather than reach a real service.
 #[cfg(test)]
 #[must_use]
 pub(crate) fn test_frozen_model_spec(model: ModelRef) -> FrozenModelSpec {
@@ -416,7 +394,6 @@ pub(crate) fn test_frozen_model_spec(model: ModelRef) -> FrozenModelSpec {
     }
 }
 
-/// Resolves one frozen credential source in the consuming process.
 fn resolve_frozen_credential(
     binding: &FrozenProviderBinding,
     credentials: &dyn CredentialEnvironment,
@@ -485,8 +462,6 @@ chat_reasoning_replay = "omit"
         SessionModelConfig::of(ModelRef::parse("local/m").expect("reference"))
     }
 
-    /// The freeze carries the exact resolved semantics, and materializing
-    /// it reproduces the same invocation without any catalog.
     #[test]
     fn a_freeze_round_trips_the_exact_resolved_semantics() {
         let registry = registry(M1);
@@ -509,10 +484,6 @@ chat_reasoning_replay = "omit"
         assert_eq!(decoded.summary.0.model, decoded.primary.model);
     }
 
-    /// The declared credential source crosses as a *source*, never as a
-    /// resolved value: an environment source is read from the consuming
-    /// process, so a different environment is a materialization failure
-    /// rather than a silent parent-credential capture.
     #[test]
     fn an_admitted_credential_is_frozen_without_serializing_its_value() {
         let frozen = FrozenModelSpec::freeze(&registry(M1), &config()).expect("freeze");
@@ -530,9 +501,6 @@ chat_reasoning_replay = "omit"
         );
     }
 
-    /// Both spellings of the bounded credential syntax survive the wire
-    /// unchanged, so a frozen binding names the same source the catalog
-    /// declared.
     #[test]
     fn references_round_trip_and_literal_projections_are_not_replayable() {
         use crate::model::catalog::{CredentialSource, CredentialSourceView};
@@ -561,7 +529,6 @@ chat_reasoning_replay = "omit"
         }
     }
 
-    /// A frozen authority serves only the model it froze.
     #[test]
     fn the_frozen_catalog_view_contains_only_the_frozen_model() {
         let frozen = FrozenModelSpec::freeze(&registry(M1), &config()).expect("freeze");
@@ -575,10 +542,6 @@ chat_reasoning_replay = "omit"
         assert_eq!(view.models[0].context_window, 128_000);
     }
 
-    /// Issue #456: a delegated child receives the complete invocation the
-    /// parent resolved — the selected Model Profile,
-    /// output default and parameters — and an edit of the catalog after the
-    /// freeze cannot reach the child.
     #[test]
     fn a_frozen_profile_is_complete_and_immune_to_later_catalog_edits() {
         const PROFILED: &str = r#"[providers.local]
@@ -614,8 +577,6 @@ request_params = '{"reasoning_effort":"high"}'
         let frozen = FrozenModelSpec::freeze(&registry(PROFILED), &configured).expect("freeze");
         let decoded: FrozenModelSpec =
             serde_json::from_slice(&serde_json::to_vec(&frozen).expect("encode")).expect("decode");
-        // The parent edits the profile after the freeze; the child never
-        // reopens the catalog, so it cannot observe the edit.
         let edited = PROFILED
             .replace(
                 r#"{"reasoning_effort":"none","stop":[null]}"#,

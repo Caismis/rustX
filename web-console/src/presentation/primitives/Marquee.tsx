@@ -2,11 +2,8 @@ import { forwardRef, useCallback, useEffect, useMemo, useRef } from 'react';
 import type { HTMLAttributes, PointerEvent, RefObject } from 'react';
 import clsx from 'clsx';
 
-/* Overflow this small hides no meaningful tail; travelling for it reads as an
-   accidental jitter, so the text stays put. */
 const MIN_REVEAL_PX = 8;
 
-/* Travel speed: slow enough to read the text as it passes. */
 const PX_PER_MS = 0.03;
 
 /** Pointer handlers of the row whose hover marquees one text; spread them onto the row. */

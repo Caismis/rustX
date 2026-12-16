@@ -1,23 +1,3 @@
-//! Issue #61: the production composition lifecycle.
-//!
-//! The real local runtime composition is split into a shared semantic
-//! assembly ([`LocalConversationCore`]) and two final paths: the
-//! interactive runtime (core + `RuntimeClientHost`) and the headless
-//! runtime (core, no `RuntimeClientHost`). These tests prove against the
-//! **real** production composition — the real catalog, current runtime config,
-//! provider bindings, tool plane, capability plane, and context pieces —
-//! that:
-//!
-//! - interactive and headless resolve the same semantic composition
-//!   (identity, session model, tool runtime ownership, capability
-//!   revision, context policy, workspace/artifact boundaries) and differ
-//!   only in the Runtime Client adapter (Test F);
-//! - a headless production runtime executes a real turn through the same
-//!   `AgentExecution` path with no Runtime Client host ever constructed
-//!   (Test G);
-//! - the interactive production path still builds and runs over the same
-//!   semantic composition (Test H).
-
 use crate::launch_fixture::LaunchFixture;
 use rustx::durable::CanonicalStore;
 use std::sync::Arc;
@@ -36,9 +16,6 @@ const CREDENTIAL_VARIABLE: &str = "RUSTX_CONFORMANCE_KEY";
 const CREDENTIAL_VALUE: &str = "conformance-secret";
 const CHAT_MODEL: &str = "chat-model";
 
-/// A catalog whose credential comes from the environment. The base URL is
-/// unreachable: the composition tests never invoke a provider, so startup
-/// succeeds exactly as in production.
 const MODELS_TOML: &str = r#"[providers.local]
 protocol = "openai_chat_completions"
 base_url = "https://local.fixture.invalid/v1"
@@ -70,8 +47,6 @@ RUSTX_FIXTURE = "1"
 model = "local/composed-model"
 "#;
 
-/// Writes the startup files into a temporary root and returns the explicit
-/// paths.
 fn startup(root: &std::path::Path, models: &str, config: &str) -> LaunchFixture {
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
@@ -101,9 +76,6 @@ fn submit_content(text: &str) -> Vec<UserContentBlock> {
     })]
 }
 
-/// The semantic projection of one composed runtime, restricted to the
-/// pieces that must be identical across the interactive and headless
-/// paths. Runtime Client-specific state is deliberately absent.
 struct SemanticProjection {
     conversation_id: String,
     agent_id: String,
@@ -138,11 +110,6 @@ fn semantic_projection(
     }
 }
 
-/// Test F — the interactive and headless production compositions share one
-/// semantic assembly: same conversation identity, same agent, same session
-/// model configuration, same context policy, same tool runtime ownership
-/// (workspace, artifacts, mailbox, background), and the same committed
-/// capability revision. They differ only in the Runtime Client adapter.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn interactive_and_headless_share_one_semantic_composition() {
     let root = tempfile::tempdir().expect("temp root");
@@ -150,11 +117,6 @@ async fn interactive_and_headless_share_one_semantic_composition() {
     let dependencies = dependencies();
 
     let interactive_paths = paths.resolve();
-    // Semantic shutdown drains execution, but the host's projection worker can
-    // still hold a temporary strong reference while folding its last event.
-    // Join this fixture's executor before asserting that *all* owners of the
-    // OS controller lock have exited. This is a teardown barrier, not a retry
-    // of composition or a scheduling delay.
     let interactive_projection = tokio::task::spawn_blocking(move || {
         let executor = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
@@ -168,7 +130,6 @@ async fn interactive_and_headless_share_one_semantic_composition() {
                     .expect("the interactive composition succeeds");
             assert!(interactive.runtime().is_activated());
 
-            // The semantic composition resolves identically on both paths.
             let projection = semantic_projection(
                 interactive.runtime().conversation_id(),
                 interactive.runtime().agent_id(),
@@ -180,8 +141,6 @@ async fn interactive_and_headless_share_one_semantic_composition() {
                 interactive.tool_runtime().is_runtime_client_bound(),
                 "the interactive runtime bound its Runtime Client"
             );
-            // The interactive runtime's protocol surface still speaks for the same
-            // conversation.
             let (attachment, result) = interactive
                 .host()
                 .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
@@ -244,8 +203,6 @@ async fn interactive_and_headless_share_one_semantic_composition() {
         "the committed startup capability revision is the same"
     );
 
-    // The one protocol-shaped difference: the interactive runtime owns a
-    // Runtime Client host, the headless runtime owns none.
     assert!(
         !headless.tool_runtime().is_runtime_client_bound(),
         "no Runtime Client host was ever constructed for the headless runtime"
@@ -256,8 +213,6 @@ async fn interactive_and_headless_share_one_semantic_composition() {
     );
 }
 
-/// The catalog for the emulator-driven tests, mirroring the issue 47
-/// conformance shapes.
 fn emulator_models_json(emulator: &ProviderEmulator) -> String {
     toml::to_string_pretty(&serde_json::json!({
         "providers": { "emulator": {"protocol":"openai_chat_completions","base_url": emulator.openai_base_url(), "api_key": format!("${CREDENTIAL_VARIABLE}")} },
@@ -274,10 +229,6 @@ fn emulator_session_json() -> String {
     .unwrap()
 }
 
-/// Test G — the production headless turn: the real headless composition
-/// publishes ordinary inbound, runs the real `AgentExecution` through the
-/// real provider boundary, and settles — with no Runtime Client host ever
-/// constructed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn headless_production_turn_runs_without_any_client_host() {
     let Some(emulator) = ProviderEmulator::start("openai_chat_streamed_turn").await else {
@@ -297,8 +248,6 @@ async fn headless_production_turn_runs_without_any_client_host() {
         "the headless runtime has no Runtime Client host"
     );
 
-    // Publish one ordinary inbound turn through the runtime's own boundary.
-    // Armed before the trigger: settlement wakes only registered waiters.
     let settled = runtime.runtime().settlement_signal().notified();
     tokio::pin!(settled);
     settled.as_mut().enable();
@@ -308,11 +257,8 @@ async fn headless_production_turn_runs_without_any_client_host() {
         .await
         .expect("inbound accepted");
 
-    // Deterministic settlement: the runtime's settlement signal fires once
-    // when the authoritative state returns to the coordinator.
     settled.await;
 
-    // The real provider path ran exactly once and the attempt settled.
     let requests = emulator.requests().await;
     assert_eq!(requests.len(), 1, "exactly one provider request");
     assert_eq!(
@@ -328,9 +274,6 @@ async fn headless_production_turn_runs_without_any_client_host() {
     emulator.finish().await;
 }
 
-/// Test H — the interactive production path continues to build over the
-/// same semantic composition and drive a real turn through the Runtime
-/// Client host.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn interactive_production_turn_still_builds_over_the_same_composition() {
     let Some(emulator) = ProviderEmulator::start("openai_chat_streamed_turn").await else {
@@ -351,9 +294,6 @@ async fn interactive_production_turn_still_builds_over_the_same_composition() {
     );
     assert!(runtime.runtime().is_activated());
 
-    // The observation cut is the attach snapshot: subscribing after its
-    // cursor before submitting means the turn's settlement is always after
-    // the cut, however fast the provider runs.
     let (attachment, initialized) = runtime
         .host()
         .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
@@ -397,9 +337,6 @@ async fn interactive_production_turn_still_builds_over_the_same_composition() {
     emulator.finish().await;
 }
 
-/// A real composed Session runtime and its Runtime Client stay attached
-/// throughout historical Session B's deletion preflight while A executes a
-/// complete provider-backed ordinary turn, over an aliased product root.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn active_session_a_executes_while_historical_b_preflight_retains_authority() {
     use rustx::durable::SqliteConversationStore;
@@ -443,8 +380,6 @@ async fn active_session_a_executes_while_historical_b_preflight_retains_authorit
         ))
         .unwrap();
     drop(store);
-    // Join both semantic and presentation ownership before the same product
-    // root is cold-composed; logical handle drop alone is not that boundary.
     historical.shutdown().await.unwrap();
     drop(historical);
     let product = paths.clone().compose(&dependencies()).await.unwrap();
@@ -477,7 +412,6 @@ async fn active_session_a_executes_while_historical_b_preflight_retains_authorit
     assert_eq!(preflight.conversations()[0].conversation_id, b_conversation);
     let revision = *preflight.ownership_revision();
     assert!(product.runtime().is_activated());
-    // Armed before the trigger: settlement wakes only registered waiters.
     let settled = product.runtime().settlement_signal().notified();
     tokio::pin!(settled);
     settled.as_mut().enable();

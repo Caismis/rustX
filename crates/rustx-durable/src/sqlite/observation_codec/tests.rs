@@ -370,8 +370,6 @@ fn compact_observation_read_certificate_visits_normal_public_values_once() {
     check(&witness());
 }
 
-// A valid stored cell need not pass today's conservative writer admission.
-// Construct the closed private record directly to exercise that reader boundary.
 fn admitted_witness(value: &ObservationEventWitness) -> Vec<u8> {
     encode_admitted(&(
         &value.occupancy,

@@ -1,5 +1,3 @@
-//! Management RPCs on the authenticated Product Host transport.
-
 use crate::app_server::{RequestLane, host::AppServerHost, transport::MAX_MESSAGE_BYTES};
 use crate::local_runtime::{
     configuration::settings::SourceMutation, environment::workspaces::WorkspaceRegistration,
@@ -367,8 +365,6 @@ where
     for cancelled in pending.values() {
         cancelled.cancel();
     }
-    // An in-flight Client exchange still owns its reply, including a mutation
-    // that may already have committed when the caller disconnected.
     while work.next().await.is_some() {}
     outcome
 }

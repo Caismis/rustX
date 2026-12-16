@@ -18,7 +18,6 @@ export type HistoryAction = 'fork' | 'branch' | 'retry';
 /** The lineage actions a completed response offers in place. */
 export type ResponseAction = Extract<HistoryAction, 'fork' | 'retry'>;
 
-/** Preserve the destination-owned receipts and the original block layout for unchanged retries. */
 function replaceEditorText(content: UserInputBlock[], text: string): UserInputBlock[] {
   const edited: UserInputBlock[] = [];
   let sawText = false;
@@ -60,8 +59,6 @@ export class CommandSession {
   }
   async setModel(model: string, profile?: string) {
     this.requireCurrent();
-    // Pick an exact catalog identity. Changing model resets model-specific overrides
-    // to its native defaults; no provider inference or configuration editor.
     await selectSessionModel(this.client, this.sessionId, { model, ...(profile === undefined ? {} : { profile }) });
     if (!this.current()) return;
     await this.client.repairAgentModel(this.sessionId);
@@ -98,17 +95,13 @@ export class CommandSession {
     const boundary: CanonicalContentLocator | undefined | null = response ? (action === 'retry' ? response.retry_locator : response.closing_locator) : ('locator' in selection.boundary ? selection.boundary.locator : undefined);
     if (!boundary) throw new Error('No native replay input for this response.');
     const params = { side: response && action !== 'retry' ? 'after' as const : 'before' as const, session_id: this.sessionId, node_id: selection.nodeId, surface_revision: selection.boundary.surface_revision, boundary };
-    // Fork copies native settings: authorize the source before creating a child,
-    // even when its existing attachment needs no new admission.
     const admitted = action === 'fork' ? await this.client.admitSessionOperation(this.sessionId, this.current) : this.current;
     if (!admitted || !(typeof admitted === 'function' ? admitted() : admitted.current())) return;
     this.requireCurrent();
     const state = this.client.getSnapshot();
     const source = state.views[this.sessionId]?.summary ?? state.sessions.find(session => session.id === this.sessionId);
     const sourceTitle = source?.name ?? source?.generated_title?.text ?? source?.preview;
-    // Never substitute a newer revision, retry on refusal, or copy browser history.
     const result = await this.client.request(action === 'fork' ? { method: 'thread/fork', params } : { method: 'session/branch', params }, 'session_transition', undefined, admitted);
-    // Native acknowledgement remains observable after presentation supersession.
     const warning = action === 'fork' ? await finishForkSession(this.client, result, sourceTitle, this.generation) : undefined;
     if (action !== 'fork' && this.client.getSnapshot().generation === this.generation) void this.client.listSessions().catch(() => {});
     if (!this.current()) return;
@@ -116,7 +109,6 @@ export class CommandSession {
     if (result.durability_diagnostic) throw new Error(`Lineage committed with durability uncertainty: ${result.durability_diagnostic}. Inspect Sessions/tree; do not repeat the mutation.`);
     const session = result.session;
     const continuing = () => this.navigationCurrent() && this.client.getSnapshot().generation === this.generation;
-    // Retry can read the successor's durable locator while the source is still selected.
     const readCurrent = action === 'retry' ? this.current : continuing;
     const locator = result.editor;
     const restore = async () => {
@@ -206,7 +198,6 @@ export class CommandSession {
     return result;
   }
   private attachForCommand(sessionId: string, node: string, current: () => boolean) {
-    // Supplementary model/catalog reads may finish after the claim is usable.
     return new Promise<void>((resolve, reject) => {
       void this.client.attach(sessionId, node, current, () => resolve()).then(resolve, reject);
     });

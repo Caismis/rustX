@@ -649,8 +649,6 @@ fn pair_results(
     Ok(tools)
 }
 
-/// Compare one native replay unit at a time. A Derived item can cite many
-/// Originals, but no source body has to survive the next dependency read.
 struct NativeReplay<'a> {
     content: &'a [AssistantContentBlock],
     unmatched: Vec<&'a crate::message::types::ReasoningBlock>,
@@ -931,7 +929,7 @@ mod tests {
                     let ProjectedMessage::Assistant { content } = &mut body.message else {
                         unreachable!()
                     };
-                    content.swap(0, 2); // canonical block 2 is now projected block 0.
+                    content.swap(0, 2);
                     call_item.call_sources = vec![
                         ProjectedCallSource {
                             block: CheckpointBlockIndex(1),
@@ -962,7 +960,6 @@ mod tests {
                     first_item.result_call = Some(target(0, first_block));
                     second_item.result_call = Some(target(0, second_block));
                 }
-                // Results may reorder within a complete legitimate batch.
                 let projection = candidate(vec![call_item, second_item, first_item]);
                 let compiled = compile(
                     &projection,

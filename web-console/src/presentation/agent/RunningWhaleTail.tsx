@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from Harness; see PROVENANCE.md. */
-/** Animated whale mask and static SVG fallback for the running Chat status. */
 import type { CSSProperties } from 'react';
 import { chatCss } from './chatCss';
 import whaleUrl from './running-whale@2x.png';

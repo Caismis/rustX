@@ -137,7 +137,6 @@ export class SelectorSurfaces {
     if (!this.#port.isCurrent(lease)) return;
     if (this.#port.humanInputOverlay() !== undefined) return;
     const workflow = this.#port.deletion();
-    // Initial /resume command responses obey the same mutation boundary as pages.
     if (lease.sessionListGeneration !== workflow.generation) return;
     if (this.#port.session() !== undefined && sessions?.length === 0 && workflow.state.kind === "idle") {
       this.#port.showTransient("info", "no persisted sessions are available");
@@ -162,8 +161,6 @@ export class SelectorSurfaces {
         if (!this.#port.isCurrent(lease) || this.#port.overlay() !== handle || this.#port.switching()) return;
         const outcome = await this.#port.dispatcher().newSession();
         if (!this.#port.isCurrent(lease)) return;
-        // A committed create invalidates the empty catalog even if attach fails.
-        // Retire its action now; reopening resume must read fresh authority.
         if (outcome.kind === "focus_session") this.#port.closeOverlay();
         await this.#port.handleOutcome(outcome, lease);
       };
@@ -268,7 +265,6 @@ export class SelectorSurfaces {
     selector.onLoadMore = () => {
       const request = selector.nextPageRequest();
       if (request === undefined) return;
-      // The graph page and the boundary page come from their own owners.
       void Promise.all([
         this.#port.host().sessionTree(session.id, request.nodeOffset),
         attachedSession.boundaries(request.historyOffset),
@@ -330,11 +326,6 @@ export class SelectorSurfaces {
           : opener === undefined ? "no system opener on this platform" : undefined,
     };
     const selector = new DeliverySelector(page, availability);
-    // The one owner of this interaction's work. Every way it ends — Escape,
-    // another overlay replacing it, Session focus change, attachment or
-    // snapshot replacement, reconnect, terminal failure, quit — closes the
-    // overlay, and closing aborts it: uncommitted local effects stop and the
-    // native read or locate is cancelled on the server.
     const interaction = new AbortController();
     const handle = this.#port.showPopup(selector, { width: "80%", heightPercent: 70 }, () => interaction.abort());
     let inFlight: { operation: number; abort: AbortController } | undefined;
@@ -372,8 +363,6 @@ export class SelectorSurfaces {
       const abort = new AbortController();
       const signal = AbortSignal.any([interaction.signal, abort.signal]);
       inFlight = { operation, abort };
-      // What this action has done outside the process, recorded by the
-      // action at the moment it happens.
       const effect = localEffect();
       const task = (async () => {
         if(action === "metadata") {
@@ -403,12 +392,6 @@ export class SelectorSurfaces {
         });
         return `${requested.opener} accepted the request to open ${requested.path}`;
       })();
-      // One terminal report per operation. A live surface shows every
-      // outcome. Once the interaction is retired, an outcome is still owed
-      // only if the action committed an external effect (a dispatched save
-      // link or a spawned opener) or left a staged file behind: it is reported
-      // once, on the transient surface, never into a successor surface. A
-      // cancelled or failed action that did neither is not reported.
       const report = (level: "info" | "error", text: string) => {
         const safe = sanitizeField(text);
         if (current()) selector.settle(operation, level, safe);
@@ -425,12 +408,8 @@ export class SelectorSurfaces {
 
 }
 
-/** One bounded line for a failed or cancelled delivery action. */
 function deliveryFailure(error: unknown, signal: AbortSignal, effect: LocalEffect): string {
   if (error instanceof DeliveryResidueError || error instanceof DeliveryUncertainError) return error.message;
-  // Cancellation won before Save's publication admission, Open's launch, or
-  // the server's response publication. A committed effect is never
-  // described as nothing having happened, whatever aborted afterwards.
   if (!effect.committed && ((signal.aborted && error === signal.reason) || isDeliveryCancelled(error))) {
     return "Cancelled; nothing was saved or opened";
   }

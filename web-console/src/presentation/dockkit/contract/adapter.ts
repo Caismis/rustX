@@ -1,11 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * The kit's outward contracts: state in, intents out.
- *
- * Everything host-specific arrives through these — every rendered string, every
- * tab body, and every net gesture result. The kit itself holds no copy, no icon
- * set, and no knowledge of what a tab's `kind` means.
- */
 import type { ReactNode } from 'react'
 import type { DockZone, FloatRect, PaneId, SplitId, TabId, TabRecord } from './types.ts'
 

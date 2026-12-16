@@ -1,8 +1,3 @@
-//! The private, fallible first stage of a start: input validation, identity
-//! allocation, process staging and runtime activation, with no published
-//! conversation state. [`SubagentRegistry::commit`] is the only linearization
-//! point that can make a prepared child visible.
-
 use super::super::activity::SubagentExecutionProfile;
 use super::super::catalog::NamedAgentDefinitionDigest;
 use super::super::catalog::SubagentExecutionDeadline;
@@ -79,8 +74,6 @@ pub use rustx_types::runtime::subagent::AgentActivationOrigin;
 pub struct PreparedSubagent {
     pub(crate) report_reader: crate::capabilities::selection::SourceExposure,
     pub(super) authority: agents::DurableAgentAuthority,
-    /// The Session execution binding this child runs in, frozen before the
-    /// ownership commit and retained by a durable Agent for every activation.
     pub(super) workspace: std::path::PathBuf,
     pub(super) subagent_id: SubagentId,
     pub(super) child_agent_id: AgentId,
@@ -92,11 +85,7 @@ pub struct PreparedSubagent {
     pub(super) profile_digest: SubagentExecutionProfileDigest,
     pub(super) terminal: SubagentTerminalMode,
     pub(super) delegation: DelegationFrame,
-    /// The definition-level deadline frozen before preparation. It is only
-    /// scheduled after durable ownership commits.
     pub(super) execution_deadline: Option<SubagentExecutionDeadline>,
-    /// The redacted execution profile derived from the frozen model
-    /// authority at preparation time (Issue #178).
     pub(super) profile: SubagentExecutionProfile,
     pub(super) staged: StagedChild,
 }
@@ -243,9 +232,6 @@ impl core::fmt::Display for SubagentStartError {
 impl std::error::Error for SubagentStartError {}
 
 impl SubagentStartError {
-    /// Exhaustive typed accounting: every error except explicit rollback
-    /// uncertainty is returned only after its resource owner proved teardown,
-    /// or before that owner could acquire any physical resource.
     pub(crate) fn rollback_is_proven(&self) -> bool {
         match self {
             Self::Rollback { .. } => false,
@@ -299,7 +285,7 @@ impl SubagentRegistry {
     /// Returns the typed [`SubagentStartError`] of the first failing stage,
     /// or [`SubagentStartError::Cancelled`] when the attempt cancellation
     /// won before the ownership commit.
-    #[allow(clippy::too_many_lines)] // one ordered staged-start pipeline
+    #[allow(clippy::too_many_lines)]
     pub async fn prepare(
         &self,
         spec: &SubagentStartSpec,
@@ -338,19 +324,12 @@ impl SubagentRegistry {
         if self.config.mailbox.begin_running_admission().is_err() {
             return Err(SubagentStartError::ConversationInactive);
         }
-        // The redacted observation-plane profile derives from the frozen
-        // model authority exactly once, at preparation time.
         let profile = SubagentExecutionProfile::from_frozen(&spec.authority.resolved.model);
-        // A new child receives the Session binding; a resumed Agent keeps the
-        // binding it froze at creation. Neither is ever replaced, re-resolved
-        // or substituted with a fallback CWD, and nothing is created here.
         let workspace = resume.map_or_else(
             || self.config.workspace.clone(),
             |resume| resume.workspace.clone(),
         );
         validate_execution_workspace(&workspace, self.execution_scope.as_ref())?;
-        // Fail an explicit duplicate before staging any process. The commit
-        // remains the authoritative reservation point.
         if resume.is_none()
             && matches!(spec.admission.terminal, SubagentTerminalMode::Normal)
             && let Some(name) = &spec.task_name
@@ -362,10 +341,6 @@ impl SubagentRegistry {
         {
             return Err(SubagentStartError::NameConflict { name: name.clone() });
         }
-        // Physical-root allocation is staged child ownership. A pre-commit
-        // crash can leave a durable store for an identity that was never
-        // published; skip that identity rather than ever allowing a new child
-        // to append to its history.
         let mut identity_attempts = 0;
         let (subagent_id, child_conversation_id, child_agent_id, staged) = loop {
             if preparation_cancellation.is_cancelled() {
@@ -429,7 +404,6 @@ impl SubagentRegistry {
                     hook.entered.send(()).unwrap();
                     hook.stage
                 });
-            // Allocate recoverable physical authority before any child exists.
             let runtime_root = if overridden {
                 None
             } else {
@@ -547,7 +521,6 @@ impl SubagentRegistry {
             crate::runtime::process_death::reach("after:subagent_staged");
             break (subagent_id, child_conversation_id, child_agent_id, staged);
         };
-        // Never publish ownership until both inputs and the exact envelope are ready.
         let input = DelegationFrame::stage(
             &spec.admission,
             staged.input_root(),
@@ -593,8 +566,6 @@ impl SubagentRegistry {
         })
     }
 
-    /// Installs a pre-staged child `prepare` consumes instead of spawning
-    /// (tests only).
     #[cfg(test)]
     pub(crate) fn prepared_execution_policies(
         &self,

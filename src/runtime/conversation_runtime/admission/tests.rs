@@ -94,8 +94,6 @@ async fn failed_follow_up_preparation_leaves_edited_input_pending() {
     assert_eq!(pending[0].message.content, text_content("edited follow-up"));
 }
 
-/// A queued prompt that crosses the hard limit needs a Summary of committed
-/// history while the prompt itself stays private until request start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn queued_follow_up_can_trigger_blocking_compaction() {
     use crate::model::types::ModelProtocol;
@@ -187,10 +185,6 @@ async fn queued_follow_up_can_trigger_blocking_compaction() {
     );
 }
 
-/// The headless full turn: a conversation runtime with zero Runtime
-/// Client attachments publishes ordinary inbound, runs a real
-/// `AgentExecution` through the real Context Assembly / provider path,
-/// and settles canonically.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn headless_full_turn_without_any_runtime_client() {
     let fixture = headless_fixture().await;
@@ -206,9 +200,6 @@ async fn headless_full_turn_without_any_runtime_client() {
     );
     assert_eq!(admission.inbound_sequence.get(), 1);
 
-    // The terminal settlement is observable through the runtime-owned
-    // observation queue: the Agent Loop emits exactly one terminal
-    // event, then the settlement handoff restores the conversation.
     let terminal = await_observation(
         fixture
             .pending
@@ -228,9 +219,6 @@ async fn headless_full_turn_without_any_runtime_client() {
         "exactly one terminal settlement event"
     );
 
-    // The canonical conversation committed the inbound message and the
-    // assistant reply: the same real AgentExecution path an interactive
-    // runtime uses.
     let ledger = await_settled_ledger(&fixture.runtime, 0).await;
     let roles: Vec<&str> = ledger
         .iter()
@@ -245,14 +233,11 @@ async fn headless_full_turn_without_any_runtime_client() {
         vec!["user", "user", "user", "assistant"],
         "inbound + Agent Status + permission reminder + assistant reply"
     );
-    // The real provider path observed the inbound message.
     let requests = fixture.model.requests();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].messages.iter().any(|message| {
         matches!(message, crate::model::ModelInputMessage::Canonical(MessageBlock::User(user)) if user.id == admission.message_id)
     }));
-    // The attempt was admitted exactly once and the runtime is idle
-    // again.
     assert!(!fixture.runtime.has_current_attempt());
     assert_eq!(
         request_snapshots(&fixture.runtime.request_history()).len(),
@@ -260,12 +245,6 @@ async fn headless_full_turn_without_any_runtime_client() {
     );
 }
 
-/// The mailbox and every full-store operation are derived from one
-/// `ConversationStoreBinding`. Two independent stores may happen to use
-/// the same `ConversationId`, but there is no production constructor that
-/// can pair one store's mailbox with the other's canonical/event store.
-/// The runtime also performs a normal turn without enumerating its
-/// historical Request Snapshots.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn runtime_uses_one_durable_binding_without_snapshot_enumeration() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -340,9 +319,6 @@ async fn headless_tool_cycle_with_zero_attachments() {
     use crate::tools::executor::ToolRegistry;
     use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolReplayPolicy};
 
-    // The real tool: registered in the base registry the capability
-    // coordinator composes over, executed by the production
-    // ConversationToolRuntime path.
     let definition = ToolDefinition {
         output_schema: None,
         id: ToolId::new("tool-echo"),
@@ -362,7 +338,6 @@ async fn headless_tool_cycle_with_zero_attachments() {
     let dir = tempfile::tempdir().expect("temp dir");
     let call_id = "call-echo";
     let scripts = vec![
-        // Turn 1: one real tool call.
         vec![
             FakeStep::Emit(ModelEvent::Started),
             FakeStep::Emit(ModelEvent::ToolCallStarted {
@@ -393,7 +368,6 @@ async fn headless_tool_cycle_with_zero_attachments() {
                 usage: None,
             }),
         ],
-        // Turn 2: the final assistant answer.
         vec![
             FakeStep::Emit(ModelEvent::Started),
             FakeStep::Emit(ModelEvent::TextDelta {
@@ -406,8 +380,6 @@ async fn headless_tool_cycle_with_zero_attachments() {
             }),
         ],
     ];
-    // Zero observation bridge, zero client: the runtime runs the exact
-    // production path with no consumer attached.
     let (runtime, model) = headless_runtime(&dir, scripts, Some(registry), None).await;
     runtime.activate();
 
@@ -422,16 +394,11 @@ async fn headless_tool_cycle_with_zero_attachments() {
     runtime.attempt_settlement(0).await;
     let ledger = runtime.coordinator_ledger().expect("settled");
 
-    // The real tool executed exactly once under the canonical ToolCall
-    // identity.
     let invocations = calls.borrow().clone();
     assert_eq!(invocations.len(), 1, "exactly one real tool execution");
     assert_eq!(invocations[0].tool_name, "echo");
     assert_eq!(invocations[0].arguments, serde_json::json!({"text": "hi"}));
 
-    // Structural ordering: inbound user + Agent Status + the Assistant
-    // ToolCall message + the canonical ToolResult + the final
-    // assistant reply.
     let roles: Vec<&str> = ledger
         .iter()
         .map(|message| match message {
@@ -445,7 +412,6 @@ async fn headless_tool_cycle_with_zero_attachments() {
         vec!["user", "user", "user", "assistant", "tool", "assistant"],
         "inbound + status + tool call + canonical tool result + final reply"
     );
-    // The canonical ToolResult commits under the real call identity.
     let tool_message = ledger
         .iter()
         .find_map(|message| match message {
@@ -456,8 +422,6 @@ async fn headless_tool_cycle_with_zero_attachments() {
     assert_eq!(tool_message.tool_call_id.as_str(), call_id);
     assert_eq!(tool_message.tool_id.as_str(), "tool-echo");
 
-    // Two real primary provider requests; the second observes the
-    // canonical ToolResult.
     let requests = model.requests();
     assert_eq!(requests.len(), 2, "two primary provider requests");
     assert!(requests[0].messages.iter().any(|message| {
@@ -471,8 +435,6 @@ async fn headless_tool_cycle_with_zero_attachments() {
         "the second provider request observes the canonical ToolResult"
     );
 
-    // Terminal settlement happened exactly once and the runtime owns
-    // the authoritative state again, with the request facts retained.
     assert!(!runtime.has_current_attempt());
     let history = runtime.request_history();
     let snapshots = request_snapshots(&history);
@@ -504,8 +466,6 @@ async fn headless_tool_cycle_with_zero_attachments() {
             index == 0
         );
     }
-    // The coordinator owns the one authoritative ConversationState
-    // again: the runtime keeps no second derived read model to reset.
     assert!(runtime.coordinator_ledger().is_some());
 }
 
@@ -516,8 +476,6 @@ async fn headless_tool_cycle_with_zero_attachments() {
 async fn idle_async_inbound_wakes_the_runtime_without_a_client_request() {
     let fixture = headless_fixture().await;
 
-    // A purely async producer: a Runtime-source message enqueued
-    // directly into the authoritative mailbox. No client exists at all.
     fixture
         .runtime
         .tool_runtime()
@@ -527,8 +485,6 @@ async fn idle_async_inbound_wakes_the_runtime_without_a_client_request() {
         ))
         .expect("enqueue");
 
-    // No client command: the runtime wake gate admits exactly one
-    // attempt.
     fixture.runtime.attempt_settlement(0).await;
     assert_eq!(
         fixture.model.requests().len(),
@@ -545,10 +501,6 @@ async fn idle_async_inbound_wakes_the_runtime_without_a_client_request() {
     );
 }
 
-/// The async-wake vs client-submit race: while an admission is gated,
-/// an async enqueue and a client submit both land in the mailbox; the
-/// single admission drains one finite batch in mailbox order and
-/// admits exactly one attempt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn async_wake_vs_client_submit_admits_exactly_one_attempt() {
     let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
@@ -576,8 +528,6 @@ async fn async_wake_vs_client_submit_admits_exactly_one_attempt() {
     .await;
     gate.arm();
 
-    // The async producer enqueues first; the wake gate starts an
-    // admission that parks before the coordinator lock.
     fixture
         .runtime
         .tool_runtime()
@@ -588,15 +538,12 @@ async fn async_wake_vs_client_submit_admits_exactly_one_attempt() {
         .expect("async enqueue");
     gate.wait_entered();
 
-    // The client submit races the gated admission: it can still publish
-    // because the admission parks before the coordinator lock.
     fixture
         .runtime
         .submit_inbound(text_content("client"))
         .await
         .expect("client submit accepted");
 
-    // Release: one admission drains both messages in mailbox order.
     gate.release();
     let mut terminal_seen = false;
     let mut adoption_seen = false;
@@ -634,11 +581,7 @@ async fn async_wake_vs_client_submit_admits_exactly_one_attempt() {
         })
         .collect();
     assert_eq!(inbound[0], "conv_2d631b33-df46-75b2-8fc6-0b2b4f2a77d4");
-    // The client submit is the second item of the one durable sequence
-    // domain, so its deterministic identity derives from sequence 2.
     assert!(inbound.contains(&"conv_d9e0ddde-2c51-755b-8a4e-1932c402870e-inbound-2"));
-    // Exactly one finite drain was observed, carrying both messages in
-    // mailbox order.
     let drained: Vec<_> = observations
         .iter()
         .filter_map(|observation| match observation {
@@ -658,9 +601,6 @@ async fn async_wake_vs_client_submit_admits_exactly_one_attempt() {
     );
 }
 
-/// Durable pending inbound accepted before the runtime exists (for
-/// example by a crashed process) drives admission on recovery without a
-/// new client request (Issue #63 recovery seam).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recovered_durable_pending_drives_admission_without_a_client_request() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -668,8 +608,6 @@ async fn recovered_durable_pending_drives_admission_without_a_client_request() {
     std::fs::create_dir_all(&workspace).expect("workspace");
     let artifacts = dir.path().join("artifacts");
 
-    // First process: accept one inbound item durably, then die before
-    // any adoption.
     {
         let _tool_runtime = crate::tools::runtime::ConversationToolRuntime::from_config(
             ConversationId::new("conv_d9e0ddde-2c51-755b-8a4e-1932c402870e"),
@@ -699,9 +637,6 @@ async fn recovered_durable_pending_drives_admission_without_a_client_request() {
             .expect("durable acceptance");
     }
 
-    // Second process: reconstruct the runtime over the same durable
-    // store and activate. The recovered pending item drives admission by
-    // itself, without any new submit.
     let (runtime, model) = headless_runtime(&dir, vec![one_turn_script()], None, None).await;
     runtime.activate();
     let ledger = await_settled_ledger(&runtime, 0).await;
@@ -729,10 +664,6 @@ async fn recovered_durable_pending_drives_admission_without_a_client_request() {
     );
 }
 
-/// External resource edits made while an admitted provider call is
-/// parked cannot splice a new generation into that attempt's automatic
-/// overflow-compaction retry. Project instructions, Skill metadata, and
-/// Tool definitions all remain byte-identical across the retry.
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn automatic_compaction_keeps_attempt_pinned_resources_after_external_edits() {
@@ -1010,8 +941,6 @@ async fn refused_inbound_is_rejected_before_attempt_readiness_work() {
         state.child = Some(crate::runtime::conversation_runtime::ChildControlState::default());
         state.child_mut().parent_guidance_sealed = true;
     }
-    // Open lifecycle admission without starting its worker: the refused input
-    // must not run readiness's durable query before reporting the sealed gate.
     assert!(runtime.inner.lifecycle.activate());
     store
         .lock()

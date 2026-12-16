@@ -181,7 +181,6 @@ it('detail descriptor replacement invalidates the reader while the existing fini
  for(let n=1;n<=12;n++){const page={...descriptor(cut),domain:`trace.records.${n}.detail`,items:[{...descriptor(cut).items[0],identity:`trace:${n}`,value:{id:`trace:${n}`,request:{model:'original model'}}}]};cache=completeTraceDetail(cache,`trace:${n}`,cache.epoch,undefined,undefined,undefined,undefined,page);}
  expect(Object.keys(cache.details)).toHaveLength(TRACE_DETAIL_LIMIT);expect(Object.values(cache.details).every(row=>row.page&&!row.detail&&!row.error)).toBe(true);
  const detail=server.client.getSnapshot().views.A.trace!.details;
- // Same epoch/owner, a different retained detail page still cannot authorize the old reader.
  server.client.getSnapshot().views.A.trace!.details={...detail,'trace:4':{...entry,page:structuredClone(entry.page)}};
  await expect(entry.reader!.value(cut,{domain:'trace.records.4.detail.request.model',item_offset:0,path:[]},0,()=>true)).rejects.toThrow('replaced');
  expect(server.requests.filter(row=>row.request.method==='session/traceValueRead')).toHaveLength(0);
@@ -279,7 +278,6 @@ it.each(['terminal refresh','owner terminal refresh','explicit reselect'] as con
  await waitFor(()=>expect(reader.snapshot().details[row.id].error).toBeUndefined());
  expect(reader.snapshot().details[row.id].page).toEqual(descriptor(cut));
  expect(screen.queryByText(/native child checkpoint is required/)).toBeNull();
- // Successful immutable detail is retained over further lifecycle-only refreshes.
  const body=reader.snapshot().details[row.id];await act(async()=>reader.refresh());
  expect(reader.snapshot().details[row.id]).toBe(body);
  expect(server.requests.filter(item=>item.request.method==='agent/traceDetail')).toHaveLength(2);

@@ -1,5 +1,5 @@
 import { editMcpConnection, expandModelAuthoring, leaveRetainedDetail } from './shell-actions';
-import { openEmptySession } from './shell-actions';
+import { discardDraftForReconnect, openEmptySession } from './shell-actions';
 import { connectionAction, connectRemote, openSettingsPage, selectedSettingsPage, settingsSectionMenu } from './shell-actions';
 import { expect, test } from '@playwright/test';
 import { readFileSync, appendFileSync } from 'node:fs';
@@ -22,13 +22,11 @@ test('CFG3 committed write and reconciliation response loss reconstructs native 
     const model = page.getByRole('dialog', { name: 'Model fixture/console-model', exact: true });
     expect(await selectedSettingsPage(page)).toBe('General');
     const writes = () => wire.requests.filter(request => request.method === 'configuration/sourceWrite');
-    const reconnect = async () => {
+    const reconnect = async (draft?: 'discard') => {
       await expect(page.locator('button[data-phase=disconnected]')).toBeVisible();
       if (await model.isVisible()) await model.getByRole('button', { name: 'Close', exact: true }).click();
-      // The retained model focus can reopen a modal after reconnect. Stay on
-      // Advanced until the authoritative reread is complete, rather than
-      // asking connectionAction to inspect a tab behind that modal.
-      await openSettingsPage(page, 'Advanced');
+      if (draft === 'discard') await discardDraftForReconnect(page);
+      else await openSettingsPage(page, 'Advanced');
       await connectionAction(page, 'Reconnect');
       await expect(page.getByLabel('Access token')).toBeHidden();
       await settings.getByRole('button', { name: 'Reload configuration', exact: true }).click();
@@ -43,9 +41,6 @@ test('CFG3 committed write and reconciliation response loss reconstructs native 
       // tabpanel remains rendered but is aria-hidden while the modal is open.
       await expect(page.getByRole('tabpanel', { name: 'Models', exact: true, includeHidden: true })).toBeVisible();
       if (mode === 'restore') {
-        // Reconnecting restores the retained Models surface: the dialog when
-        // its transaction survived, or the provider detail it was opened
-        // from — reopen the row edit in that case.
         const heading = model.getByRole('heading', { name: 'Edit Model', exact: true });
         if (!(await heading.waitFor({ timeout: 5000 }).then(() => true).catch(() => false))) {
           await leaveRetainedDetail(settings.getByRole('button', { name: 'Model Settings', exact: true }), settings.getByRole('button', { name: 'fixture →', exact: true }));
@@ -57,8 +52,6 @@ test('CFG3 committed write and reconciliation response loss reconstructs native 
         return;
       }
       await expandModelAuthoring(page);
-      // Model rows live on the provider's in-page detail; a retained detail
-      // must be left before the landing cards are visible.
       await leaveRetainedDetail(settings.getByRole('button', { name: 'Model Settings', exact: true }), settings.getByRole('button', { name: 'fixture →', exact: true }));
       await settings.getByRole('button', { name: 'fixture →', exact: true }).click();
       await settings.getByRole('listitem', { name: 'fixture/console-model', exact: true }).getByRole('button', { name: 'Edit Model', exact: true }).click();
@@ -68,23 +61,16 @@ test('CFG3 committed write and reconciliation response loss reconstructs native 
     const openMcp = async () => {
       if (await model.isVisible()) {
         await model.getByRole('button', { name: 'Close', exact: true }).click();
-        // The guard also asks on a dirty Close, before the navigation below.
         if (await leave.waitFor({ state: 'visible', timeout: 3000 }).then(() => true).catch(() => false)) {
           await leave.getByRole('button', { name: 'Discard and leave', exact: true }).click();
         }
       }
-      // A save whose response was deliberately lost above leaves genuinely
-      // uncertain intent — the guard may ask, and discarding abandons only the
-      // local record (the write already landed server-side). A surface with no
-      // pending uncertainty must NOT ask on this crossing.
       await page.getByRole('navigation',{name:'Primary navigation'}).getByRole('button',{name:'MCP servers',exact:true}).click();
       if (await leave.isVisible()) await leave.getByRole('button', { name: 'Discard and leave', exact: true }).click();
       await expect(mcp).toBeVisible();
       await expect(mcp).toHaveAttribute('data-lifecycle', 'ready');
       const back = mcp.getByRole('button', { name: 'MCP servers', exact: true });
       const create = mcp.getByRole('button', { name: '＋ New MCP server', exact: true });
-      // Reconnecting can restore the retained editor after the tabpanel mounts.
-      // Wait for its actual surface before deciding whether to return to the list.
       await expect(back.or(create).first()).toBeVisible();
       if (await back.isVisible()) { await back.click(); await expect(back).toHaveCount(0); }
       await mcp.getByRole('tab', { name: 'Global', exact: true }).click();
@@ -103,8 +89,7 @@ test('CFG3 committed write and reconciliation response loss reconstructs native 
     await model.getByRole('button', { name: 'Save Model fixture/console-model', exact: true }).click();
     await expect.poll(wire.lost).toBe(1);
     expect(readFileSync(fixture.settings, 'utf8')).toContain('250000');
-    await reconnect();
-    // Reopen the independent Model dialog after the authoritative native reread.
+    await reconnect('discard');
     await openModel('restore');
     await expect(model.getByLabel('Context window')).toHaveValue('250000');
     expect(writes()).toHaveLength(2);
@@ -128,9 +113,6 @@ test('CFG3 committed write and reconciliation response loss reconstructs native 
     await expect(settings.getByText(/Preparing configuration/)).toHaveCount(0);
     expect(wire.requests.filter(request => request.method === 'configuration/reconcile')).toHaveLength(1);
     expect(writes()).toHaveLength(3);
-    // A User draft remains User-owned until the dirty surface is left: the
-    // guard asks first, Keep editing preserves the draft, Discard and leave
-    // abandons it — a draft cannot cross a confirmed leave.
     await openMcp();
     await editMcpConnection(mcp, 'loss-fixture');
     await mcp.getByLabel('Command', { exact: true }).fill('unsaved-draft');
@@ -146,8 +128,6 @@ test('CFG3 committed write and reconciliation response loss reconstructs native 
     expect(await selectedSettingsPage(page)).toBe('Advanced');
     await openMcp();
     await editMcpConnection(mcp, 'loss-fixture');
-    // The abandoned draft stayed abandoned: the committed command is what
-    // the editor shows now.
     await expect(mcp.getByLabel('Command', { exact: true })).toHaveValue('inert-fixture');
     expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toMatch(/250000|loss-fixture|unsaved-draft/);
   } finally { await page.close(); const report = await fixture.stop(false); expect(report.requestCount).toBe(0); }

@@ -29,18 +29,11 @@ use crate::credentials::SourceCredentials;
 #[cfg(any(test, feature = "test-support"))]
 use crate::tools::limits::bounded_text_preview;
 
-/// The bounded serde diagnostic retained for a protocol violation.
 #[cfg(any(test, feature = "test-support"))]
 const VIOLATION_REASON_BYTES: usize = 256;
-/// The bounded preview of the offending wire line retained for a protocol
-/// violation. Peer output is evidence, not a log stream: diagnostics never
-/// echo unlimited stdout.
 #[cfg(any(test, feature = "test-support"))]
 const VIOLATION_LINE_PREVIEW_BYTES: usize = 160;
 
-/// The recorded fact that one connection observed a structurally invalid
-/// MCP peer message. The first violation wins: it is the one the protocol
-/// machine acted on, and later lines were never delivered.
 pub(crate) struct ProtocolViolationRecorder {
     first: Mutex<Option<String>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -67,8 +60,6 @@ impl ProtocolViolationRecorder {
             });
     }
 
-    /// Records the first confirmed violation. Later violations are
-    /// irrelevant: the stream ended at the first one.
     #[cfg(any(test, feature = "test-support"))]
     fn record(&self, error: &serde_json::Error, line: &[u8]) {
         let mut first = self
@@ -96,7 +87,6 @@ impl ProtocolViolationRecorder {
         ));
     }
 
-    /// The bounded first-violation diagnostic, when one was recorded.
     pub(crate) fn violation(&self) -> Option<String> {
         self.first
             .lock()
@@ -105,8 +95,6 @@ impl ProtocolViolationRecorder {
     }
 }
 
-/// How one completed wire line classifies under the framing authority's
-/// own accept set.
 #[cfg(any(test, feature = "test-support"))]
 enum LineVerdict {
     /// A valid MCP message, or a notification rmcp deliberately ignores for
@@ -135,8 +123,6 @@ fn classify_line(line: &[u8]) -> LineVerdict {
             Category::Syntax | Category::Eof => LineVerdict::Noise,
             Category::Data | Category::Io => LineVerdict::Violation(error),
         },
-        // `MaxLineLengthExceeded` needs an explicit bound the default codec
-        // never installs, and an `Io` error cannot come from a slice decode.
         Err(_) => LineVerdict::Noise,
     }
 }
@@ -150,14 +136,8 @@ fn classify_line(line: &[u8]) -> LineVerdict {
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) struct ViolationObservingReader<R> {
     inner: R,
-    /// Bytes read from `inner` but not yet delivered downstream.
     pending: Vec<u8>,
-    /// Offset into `pending` already delivered downstream.
     delivered: usize,
-    /// The current unterminated line. Classification happens at line
-    /// granularity, so partial-line bytes survive across reads and
-    /// deliveries until their newline arrives — exactly like the framing
-    /// buffer of the transport this wraps.
     line: Vec<u8>,
     /// Set once a violation was recorded: deliver the remainder of the
     /// (truncated) `pending`, then EOF.
@@ -178,10 +158,6 @@ impl<R> ViolationObservingReader<R> {
         }
     }
 
-    /// Observes the bytes `pending[start..]` (just read from `inner`),
-    /// classifying each completed line. On the first violation, records it
-    /// and truncates `pending` at the offending line's end: bytes after a
-    /// confirmed violation never reach the protocol machine.
     fn observe(&mut self, start: usize) {
         let mut index = start;
         while index < self.pending.len() {
@@ -237,7 +213,6 @@ impl<R: AsyncRead + Unpin> AsyncRead for ViolationObservingReader<R> {
                 Poll::Ready(Ok(())) => {
                     let filled = chunk_buf.filled();
                     if filled.is_empty() {
-                        // Genuine peer EOF.
                         return Poll::Ready(Ok(()));
                     }
                     let start = this.pending.len();
@@ -397,8 +372,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_line_split_across_reads_is_classified_once_complete() {
-        // A partial line must never be classified: the seam observes at
-        // line granularity, exactly like the framing it wraps.
         let (mut writer, reader) = tokio::io::duplex(64);
         let recorder = ProtocolViolationRecorder::new(SourceCredentials::default());
         let mut reader = ViolationObservingReader::new(reader, recorder.clone());

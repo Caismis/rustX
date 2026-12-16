@@ -37,7 +37,6 @@ function receipt(overrides: Partial<ConfigRepairReceipt> = {}): ConfigRepairRece
     truncated: false, backup_available: true, diagnostic: null, ...overrides,
   };
 }
-/** Native ledger sequences of announced observations, in announcement order. */
 let announcedSequence = 0;
 async function announce(s: Server, target: SourceTarget, value: ConfigRepairReceipt | null) {
   await act(async () => { s.socket.deliver({ jsonrpc: '2.0', method: 'configuration/sourceRepairChanged', params: { target, receipt: value, sequence: String(++announcedSequence) } }); });
@@ -51,17 +50,14 @@ it('keeps source repair observations source-scoped, deduplicated and per connect
   const observed = s.client.getSnapshot().sourceRepairs;
   expect(observed).toEqual({ user: { authorityId: s.authorityId, target: { kind: 'user' }, receipt: receipt(), sequence: String(announcedSequence) } });
   const publications = listener.mock.calls.length;
-  // The same level again, at the same sequence, is no change.
   await act(async () => { s.socket.deliver({ jsonrpc: '2.0', method: 'configuration/sourceRepairChanged', params: { target: { kind: 'user' }, receipt: receipt(), sequence: String(announcedSequence) } }); });
   expect(listener.mock.calls.length).toBe(publications);
   expect(s.client.getSnapshot().sourceRepairs).toBe(observed);
   await announce(s, workspace, receipt({ id: 'w', target: workspace, status: 'unresolved', after_revision: null }));
   await announce(s, workspace, null);
   expect(s.client.getSnapshot().sourceRepairs?.['workspace:/workspace/A']).toEqual({ authorityId: s.authorityId, target: workspace, receipt: undefined, sequence: String(announcedSequence) });
-  // Never Session, application or conversation state.
   expect(s.client.getSnapshot().configuration).toEqual({});
   expect(Object.keys(s.client.getSnapshot().views)).toEqual([]);
-  // A new connection starts empty; its server announces again.
   s.client.disconnect(); await s.connect();
   expect(s.client.getSnapshot().sourceRepairs).toEqual({});
   s.client.disconnect();
@@ -85,19 +81,12 @@ async function replaceProcess(s: Server, authorityId: string) {
   await s.connect();
 }
 
-/** What native currently answers for each source's authoritative read. */
 interface NativeSources {
   user?: ConfigRepairReceipt;
   workspace?: ConfigRepairReceipt;
-  /** The authoritative read fails. */
   unreadable?: boolean;
 }
 
-/** Settings, the repair notice and the shared acknowledgements composed as
- * `App` composes them: the real navigation machine — here with a controlled
- * owner lookup — completes a View details inspection through
- * `inspectionAcknowledger`, and the real Settings surface reads each source
- * authoritatively from the fixture App Server. */
 async function inspectionShell(native: NativeSources = {}) {
   const s = new Server();
   s.handlers.set('configuration/sourcesRead', request => {
@@ -111,8 +100,6 @@ async function inspectionShell(native: NativeSources = {}) {
   });
   const lookups: { directory: string; answer: (resolution: OwnerResolution) => void }[] = [];
   const directory = (id: string) => id === 'wA' ? '/workspace/A' : '/workspace/B';
-  // The Product Host performs Workspace source I/O; here it reads through the
-  // fixture App Server, exactly as the Host does.
   const host: ProductHostWorkspaces = { ...s.workspaceHost, resolveWorkspace: async id => ({ cwd: directory(id) }),
     configureWorkspace: async (id, _endpoint, operation) => {
       if (operation.kind !== 'read') throw new Error('read only');
@@ -142,13 +129,11 @@ async function inspectionShell(native: NativeSources = {}) {
   render(<Surface/>);
   if (native.user) await announce(s, { kind: 'user' }, native.user);
   if (native.workspace) await announce(s, workspace, native.workspace);
-  /** Answer the owner lookup in flight for `directory`. */
   const resolve = async (resolution: OwnerResolution) => {
     const lookup = lookups.shift()!;
     expect(lookup.directory).toBe('/workspace/A');
     await act(async () => lookup.answer(resolution));
   };
-  /** The Auto Repair details on screen, once their authoritative read lands. */
   const details = () => screen.findByRole('region', { name: 'Auto Repair' });
   const acknowledged = (receiptId: string) => acknowledgements.has({ authorityId: s.client.getSnapshot().authorityId!, receiptId });
   return { s, navigation, acknowledgements, viewDetails, lookups, resolve, details, acknowledged };
@@ -160,13 +145,11 @@ const viewDetails = () => fireEvent.click(within(notice()!).getByRole('button', 
 
 it('notifies once per receipt identity and is silent when healthy', async () => {
   const shell = await inspectionShell();
-  // A healthy source has no receipt: nothing is presented.
   expect(notice()).toBeNull();
   await announce(shell.s, { kind: 'user' }, receipt());
   await announce(shell.s, workspace, workspaceReceipt());
   const presented = screen.getByRole('status', { name: 'Configuration repair' });
   expect(presented.textContent).toMatch(/3 changes in User configuration and 1 change in Workspace configuration/);
-  // Nonblocking: no dialog, nothing modal, no navigation until asked.
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(shell.viewDetails).not.toHaveBeenCalled();
   expect(sent(shell.s, 'configuration/sourcesRead')).toHaveLength(0);
@@ -178,7 +161,6 @@ describe('View details acknowledges a receipt only once its exact details are pr
     const shell = await inspectionShell({ user: receipt(), workspace: workspaceReceipt() });
     viewDetails();
     expect(shell.viewDetails).toHaveBeenCalledWith({ authorityId: 'fixture-app-server-authority', receiptId: 'receipt-user-1', source: { kind: 'user' } });
-    // Navigating is not inspecting: nothing is acknowledged before the read.
     expect(shell.acknowledged('receipt-user-1')).toBe(false);
     const details = await shell.details();
     expect(within(details).getByRole('status').textContent).toBe('Automatically repaired: 3 changes committed.');
@@ -186,8 +168,6 @@ describe('View details acknowledges a receipt only once its exact details are pr
     expect(shell.acknowledged('w')).toBe(false);
     expect(notice()?.textContent).toMatch(/^Configuration automatically repaired · 1 change in Workspace configuration/);
     expect(shell.navigation.getSnapshot().context.inspection).toBeUndefined();
-    // Reconnecting to the same authority: the User stays acknowledged, the
-    // Workspace stays presented.
     shell.s.client.disconnect(); await shell.s.connect();
     await announce(shell.s, { kind: 'user' }, receipt());
     await announce(shell.s, workspace, workspaceReceipt());
@@ -198,7 +178,6 @@ describe('View details acknowledges a receipt only once its exact details are pr
 
   it('Workspace owner resolved: acknowledged only once its details are presented', async () => {
     const shell = await inspectionShell({ user: receipt(), workspace: workspaceReceipt(unresolved) });
-    // Failure first: the Workspace is the subject.
     expect(screen.getByRole('alert', { name: 'Configuration repair' }).textContent).toMatch(/Workspace configuration could not be repaired automatically/);
     shell.s.held.add('configuration/sourcesRead');
     const reading = shell.s.waitFor('configuration/sourcesRead');
@@ -207,7 +186,6 @@ describe('View details acknowledges a receipt only once its exact details are pr
     expect(shell.navigation.getSnapshot().context.pendingInspection).toMatchObject({ receiptId: 'w' });
     expect(shell.acknowledged('w')).toBe(false);
     await shell.resolve({ kind: 'resolved', id: 'wA', displayName: 'Workspace A' });
-    // Landed at the exact owner, but its details are not presented yet.
     const read = await reading;
     expect(shell.navigation.getSnapshot().context).toMatchObject({ page: 'advanced', inspection: { receiptId: 'w' } });
     expect(shell.acknowledged('w')).toBe(false);
@@ -250,7 +228,6 @@ describe('View details acknowledges a receipt only once its exact details are pr
       const cancelled = shell.lookups[0];
       act(() => abandon(shell));
       expect(shell.navigation.getSnapshot().context.pendingInspection).toBeUndefined();
-      // The stopped lookup completing later has no path to land or inspect.
       await act(async () => cancelled.answer({ kind: 'resolved', id: 'wA', displayName: 'Workspace A' }));
       expect(shell.navigation.getSnapshot().context.inspection).toBeUndefined();
       expect(shell.acknowledged('w')).toBe(false);
@@ -290,7 +267,6 @@ describe('View details acknowledges a receipt only once its exact details are pr
     const native: NativeSources = { workspace: workspaceReceipt() };
     const shell = await inspectionShell(native);
     viewDetails();
-    // Native repairs the source again while the owner lookup is in flight.
     native.workspace = workspaceReceipt({ id: 'w-2', changed_count: 2 });
     await announce(shell.s, workspace, native.workspace);
     await shell.resolve({ kind: 'resolved', id: 'wA', displayName: 'Workspace A' });
@@ -299,7 +275,6 @@ describe('View details acknowledges a receipt only once its exact details are pr
     expect(shell.acknowledged('w')).toBe(false);
     expect(shell.acknowledged('w-2')).toBe(false);
     expect(notice()?.textContent).toMatch(/2 changes in Workspace configuration/);
-    // An explicit View details of the newer receipt inspects it.
     viewDetails();
     await shell.resolve({ kind: 'resolved', id: 'wA', displayName: 'Workspace A' });
     await waitFor(() => expect(shell.acknowledged('w-2')).toBe(true));
@@ -313,7 +288,6 @@ describe('View details acknowledges a receipt only once its exact details are pr
     const reading = shell.s.waitFor('configuration/sourcesRead');
     viewDetails();
     const read = await reading;
-    // The App Server process is replaced at the same endpoint mid-navigation.
     await act(async () => { await replaceProcess(shell.s, 'replacement-authority'); });
     act(() => shell.navigation.send({ type: 'RETIRE' }));
     shell.s.held.delete('configuration/sourcesRead');
@@ -387,7 +361,6 @@ describe('View details acknowledges a receipt only once its exact details are pr
     await announce(shell.s, { kind: 'user' }, receipt());
     await announce(shell.s, workspace, workspaceReceipt(unresolved));
     expect(notice()).toBeNull();
-    // The same receipts from a replacement process are presented again.
     await replaceProcess(shell.s, 'replacement-authority');
     await announce(shell.s, { kind: 'user' }, receipt());
     await announce(shell.s, workspace, workspaceReceipt(unresolved));
@@ -398,28 +371,22 @@ describe('View details acknowledges a receipt only once its exact details are pr
 });
 
 it('keeps acknowledgements bounded, merged across tabs and in memory when storage is denied', async () => {
-  // Normal persistent storage: acknowledgements survive a fresh ledger, and
-  // only opaque authority and receipt identities are stored.
   new RepairAcknowledgements(localStorage).acknowledge([identity('kept')]);
   expect(new RepairAcknowledgements(localStorage).has(identity('kept'))).toBe(true);
   expect(new RepairAcknowledgements(localStorage).has(identity('kept', 'authority-2'))).toBe(false);
   expect(JSON.parse(localStorage.getItem(RepairAcknowledgements.KEY)!)).toEqual([['authority-1', 'kept']]);
-  // Entries of any other shape are ignored, never trusted.
   localStorage.setItem(RepairAcknowledgements.KEY, JSON.stringify(['kept', ['authority-1'], ['authority-1', 7], ['authority-1', 'kept']]));
   expect(new RepairAcknowledgements(localStorage).has(identity('kept'))).toBe(true);
-  // getItem and setItem throwing: the ledger reads empty and stays in memory.
   const failing = { getItem: () => { throw new DOMException('denied', 'SecurityError'); }, setItem: () => { throw new DOMException('full', 'QuotaExceededError'); } };
   const memory = new RepairAcknowledgements(failing, undefined);
   expect(memory.has(identity('kept'))).toBe(false);
   for (let index = 0; index < RepairAcknowledgements.LIMIT + 2; index++) memory.acknowledge([identity(`r${index}`)]);
   expect(memory.has(identity('r0'))).toBe(false);
   expect(memory.has(identity(`r${RepairAcknowledgements.LIMIT + 1}`))).toBe(true);
-  // Persistent storage stays bounded too.
   localStorage.clear();
   const bounded = new RepairAcknowledgements(localStorage);
   for (let index = 0; index < RepairAcknowledgements.LIMIT + 2; index++) bounded.acknowledge([identity(`b${index}`)]);
   expect(JSON.parse(localStorage.getItem(RepairAcknowledgements.KEY)!)).toHaveLength(RepairAcknowledgements.LIMIT);
-  // Reading the storage property itself throwing must not stop the notice.
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')!;
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, get: () => { throw new DOMException('denied', 'SecurityError'); } });
   const s = new Server(); await s.connect();
@@ -428,7 +395,6 @@ it('keeps acknowledgements bounded, merged across tabs and in memory when storag
     await announce(s, { kind: 'user' }, receipt());
     fireEvent.click(within(notice()!).getByRole('button', { name: 'Dismiss' }));
     expect(notice()).toBeNull();
-    // The in-memory acknowledgement still deduplicates the same receipt.
     await announce(s, { kind: 'user' }, receipt());
     expect(notice()).toBeNull();
   } finally {
@@ -438,30 +404,24 @@ it('keeps acknowledgements bounded, merged across tabs and in memory when storag
 });
 
 it('merges another tab’s acknowledgements before writing and presents them when observed', async () => {
-  // Two tabs, each with its own ledger over the shared browser storage.
   const first = new RepairAcknowledgements(localStorage);
   const second = new RepairAcknowledgements(localStorage);
   first.acknowledge([identity('a')]);
-  // The second tab's snapshot predates `a`; its write merges, never erases it.
   second.acknowledge([identity('b')]);
   expect(JSON.parse(localStorage.getItem(RepairAcknowledgements.KEY)!)).toEqual([['authority-1', 'a'], ['authority-1', 'b']]);
   first.acknowledge([identity('c')]);
   expect(JSON.parse(localStorage.getItem(RepairAcknowledgements.KEY)!)).toEqual([['authority-1', 'a'], ['authority-1', 'b'], ['authority-1', 'c']]);
-  // The merge stays bounded, newest last.
   for (let index = 0; index < RepairAcknowledgements.LIMIT; index++) second.acknowledge([identity(`n${index}`)]);
   const stored = JSON.parse(localStorage.getItem(RepairAcknowledgements.KEY)!) as unknown[];
   expect(stored).toHaveLength(RepairAcknowledgements.LIMIT);
   expect(stored.at(-1)).toEqual(['authority-1', `n${RepairAcknowledgements.LIMIT - 1}`]);
 
-  // A presented notice disappears when another tab's acknowledgement of the
-  // same receipt is observed through the browser's `storage` event.
   localStorage.clear();
   const s = new Server(); await s.connect();
   const here = new RepairAcknowledgements(localStorage);
   render(<RepairNotice client={s.client} viewDetails={vi.fn()} acknowledgements={here} />);
   await announce(s, { kind: 'user' }, receipt());
   expect(notice()).not.toBeNull();
-  // Another key, or an unchanged list, changes nothing.
   const version = here.version();
   act(() => { window.dispatchEvent(new StorageEvent('storage', { key: 'unrelated' })); });
   expect(here.version()).toBe(version);
@@ -480,22 +440,17 @@ it('acknowledges a receipt only for the App Server authority that produced it', 
   await announce(s, { kind: 'user' }, receipt());
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
   expect(notice()).toBeNull();
-  // Reconnecting to the same authority re-announces the receipt: suppressed.
   s.client.disconnect(); await s.connect();
   await announce(s, { kind: 'user' }, receipt());
   expect(notice()).toBeNull();
-  // A reload against the same authority reads the same browser storage.
   view.unmount();
   render(<RepairNotice client={s.client} viewDetails={vi.fn()} acknowledgements={new RepairAcknowledgements(localStorage)} />);
   expect(notice()).toBeNull();
-  // A new App Server process at the same endpoint is another authority: its
-  // equal receipt id is a repair of its own.
   await replaceProcess(s, 'replacement-authority');
   await announce(s, { kind: 'user' }, receipt());
   expect(notice()?.textContent).toMatch(/3 changes in User configuration/);
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
   expect(notice()).toBeNull();
-  // Another App Server, sharing this browser's storage, announcing the same id.
   const other = new Server(); other.authorityId = 'other-authority'; await other.connect();
   cleanup();
   render(<RepairNotice client={other.client} viewDetails={vi.fn()} acknowledgements={new RepairAcknowledgements(localStorage)} />);
@@ -512,16 +467,12 @@ it('OCC-WEB acknowledging one occurrence never suppresses a second of identical 
   const s = new Server(); await s.connect();
   const acknowledgements = new RepairAcknowledgements(localStorage);
   render(<RepairNotice client={s.client} viewDetails={vi.fn()} acknowledgements={acknowledgements} />);
-  // R1: A repaired to B.
   await announce(s, { kind: 'user' }, receipt({ id: 'repair-1' }));
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
   expect(notice()).toBeNull();
-  // R2: A restored externally and repaired to B again — identical content,
-  // another native occurrence of the same authority.
   await announce(s, { kind: 'user' }, receipt({ id: 'repair-2' }));
   expect(notice()?.textContent).toMatch(/3 changes in User configuration/);
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-  // Delivered again, or after a reconnect to the same authority: still one.
   await announce(s, { kind: 'user' }, receipt({ id: 'repair-2' }));
   s.client.disconnect(); await s.connect();
   await announce(s, { kind: 'user' }, receipt({ id: 'repair-2' }));
@@ -557,7 +508,6 @@ it('attributes a receipt delivered during initialization to the authority that c
     const initialize = s.waitFor('initialize');
     const connecting = s.client.connect(endpoint, TOKEN);
     const request = await initialize;
-    // The client still holds the previous connection's authority here.
     await announce(s, { kind: 'user' }, receipt());
     expect(s.client.getSnapshot().sourceRepairs).toEqual({});
     expect(notice()).toBeNull();
@@ -565,14 +515,10 @@ it('attributes a receipt delivered during initialization to the authority that c
     await act(async () => { s.reply(request); await connecting; });
     expect(s.client.getSnapshot().sourceRepairs?.user).toEqual({ authorityId, target: { kind: 'user' }, receipt: receipt(), sequence: String(announcedSequence) });
   };
-  // The same authority: the early receipt is the acknowledged one.
   await duringInitialize('fixture-app-server-authority');
   expect(notice()).toBeNull();
-  // A replacement process: the early receipt belongs to it, not to the
-  // authority the client knew when the notification arrived.
   await duringInitialize('replacement-authority');
   expect(notice()?.textContent).toMatch(/3 changes in User configuration/);
-  // A connection that ends before initializing attributes nothing.
   s.client.disconnect();
   s.held.add('initialize');
   const initialize = s.waitFor('initialize');
@@ -597,7 +543,6 @@ it('opens the exact source owner at Advanced → Auto Repair', async () => {
   expect(lookup).toHaveBeenCalledWith('/workspace/A');
   await act(async () => resolve({ kind: 'resolved', id: 'wA', displayName: 'Workspace A' }));
   expect(navigation.getSnapshot().context).toMatchObject({ target: workspaceSettingsTarget('wA', 'Workspace A'), page: 'advanced', focus: { advanced: { kind: 'auto_repair' } } });
-  // An ordinary owner opening lands on the owner's landing page again.
   navigation.send({ type: 'OPEN.OWNER', directory: '/workspace/A' });
   await act(async () => resolve({ kind: 'resolved', id: 'wA', displayName: 'Workspace A' }));
   expect(navigation.getSnapshot().context.page).toBe('models');
@@ -606,7 +551,6 @@ it('opens the exact source owner at Advanced → Auto Repair', async () => {
 
 const automaticGuidance = () => screen.getByRole('switch', { name: 'Automatically load project guidance' });
 
-/** One User source whose native revision and repair receipt advance independently. */
 class Native {
   revision = 'user-1';
   repair: ConfigRepairReceipt | undefined;
@@ -625,15 +569,11 @@ class Native {
 async function leaveSettings(name: string) {
   fireEvent.click(screen.getByRole('tab', { name }));
   const modal = screen.queryByRole('dialog');
-  // Leaving a page with staged edits requires the explicit discard; staying
-  // would keep them, which is the other half of the guard.
   if (modal) fireEvent.click(within(modal).getByRole('button', { name: 'Discard and leave' }));
   await screen.findByRole('tab', { name, selected: true });
 }
 
 const pageSave = () => within(document.querySelector<HTMLElement>('[data-settings-footer]')!).getByRole<HTMLButtonElement>('button', { name: 'Save' });
-/** A staged edit writes nothing on its own: past any typing pause the page is
- * still dirty and offers Save, and no write has left. Then Save commits it. */
 async function savePageAfterNoWrite(s: Server) {
   await act(() => new Promise(resolve => setTimeout(resolve, 500)));
   expect(sent(s, 'configuration/sourceWrite')).toHaveLength(0);
@@ -650,21 +590,15 @@ it('renders Auto Repair from the authoritative read and keeps an unsaved draft f
   await settingsReady();
   await openSettingsPage('Advanced');
   expect(screen.queryByRole('region', { name: 'Auto Repair' })).toBeNull();
-  // An unsaved draft on another page.
   await openSettingsPage('Agent');
   fireEvent.click(automaticGuidance());
-  // Native repairs the source: a new revision, a receipt, its notice, and the
-  // separate application publication of the committed bytes.
   native.revision = 'user-2'; native.repair = receipt({ after_revision: 'user-2' }); native.version = 2;
   await announce(s, { kind: 'user' }, native.repair);
   await act(async () => { s.socket.deliver({ jsonrpc: '2.0', method: 'configuration/changed', params: { application: applicationReceipt(native.application()) } }); });
   await waitFor(() => expect(sent(s, 'configuration/sourcesRead').length).toBeGreaterThan(1));
-  // The draft is neither erased, submitted nor silently rebased: the moved
-  // source requires the explicit review gesture.
   expect(automaticGuidance().getAttribute('aria-checked')).toBe('false');
   expect(await screen.findByRole('button', { name: 'Use latest setting' })).toBeTruthy();
   expect(sent(s, 'configuration/sourceWrite')).toHaveLength(0);
-  // Leaving discards the staged draft — the explicit gesture is what fences it.
   await leaveSettings('Advanced');
   const repaired = await screen.findByRole('region', { name: 'Auto Repair' });
   expect(within(repaired).getByRole('status').textContent).toBe('Automatically repaired: 3 changes committed.');
@@ -673,7 +607,6 @@ it('renders Auto Repair from the authoritative read and keeps an unsaved draft f
   expect(within(repaired).getByText('An exact private copy of the original file is kept in rustX storage.')).toBeTruthy();
   expect(within(repaired).queryByText(/sha256:/)).toBeNull();
   await openSettingsPage('Agent');
-  // The discarded draft is gone; the switch shows the authored value again.
   expect(automaticGuidance().getAttribute('aria-checked')).toBe('true');
   expect(sent(s, 'configuration/sourceWrite')).toHaveLength(0);
   s.client.disconnect();
@@ -697,18 +630,12 @@ it('shows an unresolved repair as a failure next to the manual repair', async ()
   s.client.disconnect();
 });
 
-// P1-02: the client retains a finite set of source observations — the User
-// and SOURCE_REPAIR_WORKSPACES Workspaces — ordered by native sequence, and
-// recovers what it forgot from native authority.
-
 const workspaceAt = (index: number): SourceTarget => ({ kind: 'workspace', directory: `/workspace/w${index}` });
 const receiptOf = (target: SourceTarget, id: string, overrides: Partial<ConfigRepairReceipt> = {}) => receipt({ id, target, changed_count: 1, ...overrides });
-/** Announces a receipt for each of Workspaces `from` up to `to` (exclusive). */
 async function announceWorkspaces(s: Server, from: number, to: number) {
   for (let index = from; index < to; index++) await announce(s, workspaceAt(index), receiptOf(workspaceAt(index), `w${index}`));
 }
 const observedKeys = (s: Server) => Object.keys(s.client.getSnapshot().sourceRepairs ?? {});
-/** A native read of `target`: its repair at `sequence`, and the User's. */
 function nativeRead(target: SourceTarget, sequence: string, workspaceRepair: ConfigRepairReceipt | null, userRepair: ConfigRepairReceipt | null = null): SourceSettings {
   const projection = cfg3Source();
   projection.target = target;
@@ -723,10 +650,7 @@ it('WEB-BOUND-01/02 retains the User and at most 64 Workspaces, forgetting the l
   await announce(s, { kind: 'user' }, receipt());
   await announceWorkspaces(s, 0, 70);
   const retained = s.client.getSnapshot().sourceRepairs!;
-  // The User, never evicted although observed first, and the 64 newest.
   expect(observedKeys(s)).toEqual(['user', ...Array.from({ length: 64 }, (_, index) => `workspace:/workspace/w${index + 6}`)]);
-  // A Workspace observed again becomes the most recent; the next one forgets
-  // the least recent remaining, never the User.
   await announce(s, workspaceAt(10), receiptOf(workspaceAt(10), 'w10-again'));
   await announce(s, workspaceAt(70), receiptOf(workspaceAt(70), 'w70'));
   const keys = observedKeys(s);
@@ -734,10 +658,8 @@ it('WEB-BOUND-01/02 retains the User and at most 64 Workspaces, forgetting the l
   expect(keys[0]).toBe('user');
   expect(keys).not.toContain('workspace:/workspace/w6');
   expect(keys.slice(-2)).toEqual(['workspace:/workspace/w10', 'workspace:/workspace/w70']);
-  // Published immutably: an earlier snapshot is never changed.
   expect(Object.keys(retained)).toHaveLength(65);
   expect(retained['workspace:/workspace/w6']).toBeDefined();
-  // A forgotten source is retired from what the notice presents.
   render(<RepairNotice client={s.client} acknowledgements={new RepairAcknowledgements(undefined, undefined)} viewDetails={vi.fn()} />);
   expect(notice()!.textContent).not.toMatch(/w6\b/);
   s.client.disconnect();
@@ -755,7 +677,6 @@ it('WEB-BOUND-03 one Dismiss acknowledges a presented User and 64 Workspaces wit
   for (const [, observation] of Object.entries(s.client.getSnapshot().sourceRepairs!)) {
     expect(acknowledgements.has({ authorityId: observation.authorityId, receiptId: observation.receipt!.id })).toBe(true);
   }
-  // Delivered again by the same authority: still acknowledged, so nothing.
   await announce(s, { kind: 'user' }, receipt());
   await announceWorkspaces(s, 0, 64);
   expect(notice()).toBeNull();
@@ -768,9 +689,7 @@ describe('WEB-BOUND-04 a revisited Workspace the client forgot is recovered from
       const s = new Server();
       const directory = '/workspace/A';
       const target: SourceTarget = { kind: 'workspace', directory };
-      // Both fixture Sessions belong to Workspace A.
       s.handlers.set('session/settings', () => settingsReceipt({ cwd: directory }, '0'));
-      // Native's current answer for the Workspace, once it is read.
       s.handlers.set('configuration/sourcesRead', request => {
         const asked = (request.params as { target: SourceTarget }).target;
         return { type: 'source_settings', projection: boundedSettings(nativeRead(asked, '1000', current === null ? null : receiptOf(asked, current))) };
@@ -778,11 +697,9 @@ describe('WEB-BOUND-04 a revisited Workspace the client forgot is recovered from
       await s.connect();
       render(<RepairNotice client={s.client} acknowledgements={new RepairAcknowledgements(undefined, undefined)} viewDetails={vi.fn()} />);
       await announce(s, target, receiptOf(target, 'w-stale'));
-      // 64 newer Workspaces: the client forgets Workspace A.
       await announceWorkspaces(s, 0, 64);
       expect(observedKeys(s)).not.toContain(`workspace:${directory}`);
       expect(sent(s, 'configuration/sourcesRead')).toHaveLength(0);
-      // Attaching a Session of Workspace A reads it again, read-only.
       await s.client.attach('A');
       await waitFor(() => expect(sent(s, 'configuration/sourcesRead')).toHaveLength(1));
       expect(sent(s, 'configuration/sourcesRead')[0].params).toEqual({ target });
@@ -790,15 +707,11 @@ describe('WEB-BOUND-04 a revisited Workspace the client forgot is recovered from
       const recovered = s.client.getSnapshot().sourceRepairs![`workspace:${directory}`];
       expect(recovered.sequence).toBe('1000');
       expect(recovered.receipt?.id).toBe(current ?? undefined);
-      // The forgotten receipt is never resurrected, even delivered late.
       await act(async () => { s.socket.deliver({ jsonrpc: '2.0', method: 'configuration/sourceRepairChanged', params: { target, receipt: receiptOf(target, 'w-stale'), sequence: '1' } }); });
       expect(s.client.getSnapshot().sourceRepairs![`workspace:${directory}`].receipt?.id).toBe(current ?? undefined);
       expect(Object.values(s.client.getSnapshot().sourceRepairs!).some(observation => observation.receipt?.id === 'w-stale')).toBe(false);
-      // Read-only: nothing was written or reconciled.
       expect(sent(s, 'configuration/sourceWrite')).toHaveLength(0);
       expect(sent(s, 'configuration/reconcile')).toHaveLength(0);
-      // Another Session of the same Workspace, while the client holds it,
-      // reads nothing more.
       await s.client.attach('B');
       expect(s.client.getSnapshot().views.B?.settings?.cwd).toBe(directory);
       expect(sent(s, 'configuration/sourcesRead')).toHaveLength(1);
@@ -816,15 +729,11 @@ describe('WEB-BOUND-05 a delayed read never overwrites a newer native notificati
       const target: SourceTarget = { kind: 'workspace', directory: '/workspace/A' };
       s.handlers.set('configuration/sourcesRead', request => ({ type: 'source_settings', projection: boundedSettings(nativeRead((request.params as { target: SourceTarget }).target, '90', receiptOf(target, 'older'))) }));
       await s.connect();
-      // 65 Workspaces: this connection has forgotten one, so an absent
-      // Workspace is read when one of its Sessions is attached.
       for (let index = 0; index < 65; index++) await deliverAt(s, workspaceAt(index), receiptOf(workspaceAt(index), `w${index}`), 1 + index);
       s.held.add('configuration/sourcesRead');
       const reading = s.waitFor('configuration/sourcesRead');
       await s.client.attach('A');
       const read = await reading;
-      // Native announces a newer receipt while the read (answering at 90) is
-      // in flight.
       await deliverAt(s, target, receiptOf(target, 'newer'), 100);
       if (evict) {
         for (let index = 100; index < 164; index++) await deliverAt(s, workspaceAt(index), receiptOf(workspaceAt(index), `w${index}`), 1 + index);
@@ -852,11 +761,9 @@ it('WEB-BOUND-06 reconnecting to the same authority keeps acknowledgements and a
   for (let reconnect = 0; reconnect < 3; reconnect++) {
     s.client.disconnect(); await s.connect();
     expect(s.client.getSnapshot().sourceRepairs).toEqual({});
-    // The same authority announces every latest receipt again, and more.
     await announce(s, { kind: 'user' }, receipt());
     await announceWorkspaces(s, 0, 64);
     expect(notice()).toBeNull();
-    // Six new occurrences beyond the bound.
     for (let index = 64; index < 70; index++) await announce(s, workspaceAt(index), receiptOf(workspaceAt(index), `w${index}-${reconnect}`));
     expect(observedKeys(s)).toHaveLength(65);
     expect(notice()!.textContent).toMatch(/6 Workspace|Workspace configuration/);
@@ -891,18 +798,15 @@ it('WEB-BOUND-08 repair observations never touch a Settings draft, its CAS base,
   await settingsReady();
   await openSettingsPage('Agent');
   fireEvent.click(automaticGuidance());
-  // An in-flight Save of another unit, held at native.
   await leaveSettings('Advanced');
   s.held.add('configuration/sourceWrite');
   fireEvent.change(screen.getByLabelText('Response start timeout (seconds)'), { target: { value: '19' } });
-  // Page Save commits the staged scalar; native holds the write in flight.
   await savePageAfterNoWrite(s);
   await waitFor(() => expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1));
   const [write] = sent(s, 'configuration/sourceWrite');
   expect(write.params).toMatchObject({ expected_revision: 'user-1' });
   const before = s.client.getSnapshot();
   const reads = sent(s, 'configuration/sourcesRead').length;
-  // Observations of every source, past the retention bound.
   await announce(s, { kind: 'user' }, receipt());
   await announceWorkspaces(s, 0, 70);
   await announce(s, { kind: 'user' }, null);
@@ -919,15 +823,10 @@ it('WEB-BOUND-08 repair observations never touch a Settings draft, its CAS base,
   s.client.disconnect();
 });
 
-// P1-04 / P2-05: native ledger sequence alone orders a source's observations;
-// an empty level is a state; native re-admission converges a stale receipt.
-
-/** Delivers one native observation of `target` at exactly `sequence`. */
 const deliverAt = (s: Server, target: SourceTarget, value: ConfigRepairReceipt | null, sequence: number) =>
   act(async () => { s.socket.deliver({ jsonrpc: '2.0', method: 'configuration/sourceRepairChanged', params: { target, receipt: value, sequence: String(sequence) } }); });
 const held = (s: Server, target: SourceTarget) => s.client.getSnapshot().sourceRepairs?.[target.kind === 'user' ? 'user' : `workspace:${target.directory}`];
 const unresolvedAt = (target: SourceTarget, id: string) => receiptOf(target, id, unresolved);
-/** Native answers every Workspace read with `current()` at `sequence()`. */
 function answering(s: Server, sequence: () => number, current: () => ConfigRepairReceipt | null) {
   s.handlers.set('configuration/sourcesRead', request => {
     const asked = (request.params as { target: SourceTarget }).target;
@@ -944,7 +843,6 @@ it('WEB-SEQ-01 a higher sequence of the same receipt advances its observation wi
   expect(presented!.textContent).toMatch(/Workspace configuration could not be repaired automatically/);
   await deliverAt(s, workspace, unresolvedAt(workspace, 'repair-12'), 100);
   expect(held(s, workspace)).toMatchObject({ sequence: '100', receipt: { id: 'repair-12' } });
-  // The same occurrence: the same notice element, not a new one.
   expect(notice()).toBe(presented);
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
   await deliverAt(s, workspace, unresolvedAt(workspace, 'repair-12'), 150);
@@ -960,7 +858,6 @@ it('WEB-SEQ-02 a higher empty level advances an empty observation', async () => 
   expect(held(s, workspace)).toMatchObject({ sequence: '20', receipt: undefined });
   await deliverAt(s, workspace, null, 100);
   expect(held(s, workspace)).toMatchObject({ sequence: '100', receipt: undefined });
-  // An empty level is a state, never a notice.
   expect(notice()).toBeNull();
   s.client.disconnect();
 });
@@ -975,8 +872,6 @@ describe('WEB-SEQ-03/04 an empty level at a higher sequence withdraws a receipt,
       await deliverAt(s, workspace, unresolvedAt(workspace, 'w-20'), 20);
       expect(notice()!.textContent).toMatch(/could not be repaired automatically/);
       if (byRead) {
-        // An inconsistent notice at the held sequence is never applied; the
-        // source is read from native authority instead.
         await deliverAt(s, workspace, null, 20);
         await waitFor(() => expect(held(s, workspace)!.sequence).toBe('100'));
         expect(sent(s, 'configuration/sourcesRead').map(request => request.params)).toEqual([{ target: workspace }]);
@@ -985,7 +880,6 @@ describe('WEB-SEQ-03/04 an empty level at a higher sequence withdraws a receipt,
       }
       expect(held(s, workspace)).toMatchObject({ sequence: '100', receipt: undefined });
       expect(notice()).toBeNull();
-      // WEB-SEQ-04: a delayed notice ordered before the withdrawal.
       await deliverAt(s, workspace, unresolvedAt(workspace, 'w-90'), 90);
       expect(held(s, workspace)).toMatchObject({ sequence: '100', receipt: undefined });
       expect(notice()).toBeNull();
@@ -999,7 +893,6 @@ it('WEB-SEQ-05 a delayed read cannot overwrite a newer notice of a held source',
   answering(s, () => 90, () => unresolvedAt(workspace, 'w-older'));
   await s.connect();
   await deliverAt(s, workspace, unresolvedAt(workspace, 'w-20'), 20);
-  // A conflicting notice at 20 sends a recovery read, held at native.
   s.held.add('configuration/sourcesRead');
   const reading = s.waitFor('configuration/sourcesRead');
   await deliverAt(s, workspace, null, 20);
@@ -1019,7 +912,6 @@ it('WEB-SEQ-06 a newer observation of the same receipt refreshes its retention w
   await deliverAt(s, w0, unresolvedAt(w0, 'w0'), 1);
   for (let index = 1; index < 64; index++) await deliverAt(s, workspaceAt(index), null, 1 + index);
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-  // W0's receipt observed again, later: it is now the most recently observed.
   await deliverAt(s, w0, unresolvedAt(w0, 'w0'), 70);
   expect(notice()).toBeNull();
   await deliverAt(s, workspaceAt(64), null, 71);
@@ -1040,12 +932,9 @@ describe('WEB-SEQ-07 an equal-sequence conflict never overwrites the held observ
       const before = held(s, workspace);
       await deliverAt(s, workspace, conflicting, 20);
       expect(held(s, workspace)).toBe(before);
-      // Recovered from native authority: one read, whose answer at the same
-      // sequence agrees with what is held and changes nothing.
       await waitFor(() => expect(sent(s, 'configuration/sourcesRead')).toHaveLength(1));
       await act(async () => { await Promise.resolve(); });
       expect(held(s, workspace)).toMatchObject({ sequence: '20', receipt: { id: 'w-20' } });
-      // A conflicting read is never applied either, and reads nothing more.
       answering(s, () => 20, () => null);
       await deliverAt(s, workspace, conflicting, 20);
       await waitFor(() => expect(sent(s, 'configuration/sourcesRead')).toHaveLength(2));
@@ -1081,10 +970,8 @@ describe('WEB-SEQ-08 an in-flight recovery read never publishes into a later con
   }
 });
 
-/** The repair notice, also while open Settings hides the page behind it. */
 const shownNotice = () => screen.queryByRole('status', { name: 'Configuration repair', hidden: true }) ?? screen.queryByRole('alert', { name: 'Configuration repair', hidden: true });
 
-/** Every persisted browser entry, acknowledgements included. */
 const stored = () => Object.fromEntries(Array.from({ length: localStorage.length }, (_, index) => {
   const key = localStorage.key(index)!;
   return [key, localStorage.getItem(key)];
@@ -1105,27 +992,17 @@ it('LEDGER-EVICT-08 a warning whose receipt native forgets retires while W0 stay
   await settingsReady();
   await openSettingsPage('Agent');
   fireEvent.click(automaticGuidance());
-  // 1. W0's unresolved receipt R0, delivered at 1, warns.
   await deliverAt(s, w0, unresolvedAt(w0, 'w0-1'), 1);
   expect(shownNotice()!.textContent).toMatch(/Workspace configuration could not be repaired automatically/);
   const requests = s.requests.length;
   const before = s.client.getSnapshot();
   const persisted = stored();
-  // 2. Another connection records 64 receipts of Workspaces this connection
-  //    never addressed (sequences 2…65), so the finite ledger forgets W0.
-  //    Native interest still holds W0, so native delivers W0's absence once
-  //    at the ledger sequence it read it at — with no request and no
-  //    re-admission.
   await deliverAt(s, w0, null, 65);
   expect(held(s, w0)).toMatchObject({ sequence: '65', receipt: undefined });
   expect(shownNotice()).toBeNull();
-  // 3. Older notices of R0 never restore it.
   for (const older of [64, 1]) await deliverAt(s, w0, unresolvedAt(w0, 'w0-1'), older);
   expect(held(s, w0)).toMatchObject({ sequence: '65', receipt: undefined });
   expect(shownNotice()).toBeNull();
-  // Observation alone: no request, nothing presented as a success, nothing
-  // acknowledged or forgotten in the browser, no Session or application
-  // state changed.
   expect(s.requests.length).toBe(requests);
   expect(stored()).toEqual(persisted);
   const authorityId = s.client.getSnapshot().authorityId;
@@ -1137,11 +1014,9 @@ it('LEDGER-EVICT-08 a warning whose receipt native forgets retires while W0 stay
   expect(after.sessions).toBe(before.sessions);
   expect(sent(s, 'configuration/sourceWrite')).toHaveLength(0);
   expect(sent(s, 'configuration/reconcile')).toHaveLength(0);
-  // The Settings draft and its CAS base are untouched.
   expect(automaticGuidance().getAttribute('aria-checked')).toBe('false');
   await leaveSettings('Advanced');
   fireEvent.change(screen.getByLabelText('Response start timeout (seconds)'), { target: { value: '19' } });
-  // Page Save commits the staged scalar on the untouched base.
   await savePageAfterNoWrite(s);
   await waitFor(() => expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1));
   expect(sent(s, 'configuration/sourceWrite')[0].params).toMatchObject({ expected_revision: 'user-1' });
@@ -1152,7 +1027,6 @@ it('CONVERGE-WEB a stale warning retires when native re-admits its forgotten Wor
   const native = new Native();
   const s = new Server();
   const w0 = workspace;
-  // Native's state of W0, which another connection withdraws.
   let sequence = 0;
   let w0Receipt: ConfigRepairReceipt | null = null;
   s.handlers.set('configuration/sourcesRead', request => {
@@ -1171,39 +1045,26 @@ it('CONVERGE-WEB a stale warning retires when native re-admits its forgotten Wor
   await settingsReady();
   await openSettingsPage('Agent');
   fireEvent.click(automaticGuidance());
-  // 1. W0 is unresolved, and the notice warns.
   w0Receipt = unresolvedAt(w0, 'w0-1');
   await deliverAt(s, w0, w0Receipt, ++sequence);
-  // 2. This connection addresses 63 more Workspaces: native announces each
-  //    empty level, and its interest is full.
   for (let index = 1; index < 64; index++) await deliverAt(s, workspaceAt(index), null, ++sequence);
-  // 3. W0's unresolved document changes: a newer level, observed most
-  //    recently by the client, while native interest still orders W0 first.
   w0Receipt = unresolvedAt(w0, 'w0-2');
   await deliverAt(s, w0, w0Receipt, ++sequence);
-  // 4. A 65th Workspace: native forgets W0; the client forgets W1, keeps W0.
   await deliverAt(s, workspaceAt(64), null, ++sequence);
   expect(observedKeys(s)).toContain(`workspace:${w0.directory}`);
   expect(observedKeys(s)).not.toContain('workspace:/workspace/w1');
-  // 5. Another connection withdraws W0; native tells this one nothing.
   w0Receipt = null; ++sequence;
   expect(shownNotice()!.textContent).toMatch(/Workspace configuration could not be repaired automatically/);
   const requests = s.requests.length;
   const before = s.client.getSnapshot();
-  // 6. Re-admission: native announces W0's current level, which is empty.
   await deliverAt(s, w0, null, sequence);
   expect(held(s, w0)).toMatchObject({ sequence: String(sequence), receipt: undefined });
   expect(shownNotice()).toBeNull();
-  // Observation alone: no request, and no Session, application or summary
-  // state changed.
   expect(s.requests.length).toBe(requests);
   const after = s.client.getSnapshot();
   expect(after.views).toBe(before.views);
   expect(after.configuration).toBe(before.configuration);
   expect(after.sessions).toBe(before.sessions);
-  // 7. Older notices never restore it; attaching a Session of W0 reads
-  //    nothing while W0 is held; a reconnect to the same authority converges
-  //    again from native levels.
   await deliverAt(s, w0, unresolvedAt(w0, 'w0-2'), sequence - 2);
   await deliverAt(s, w0, unresolvedAt(w0, 'w0-1'), 1);
   await s.client.attach('A');
@@ -1214,11 +1075,9 @@ it('CONVERGE-WEB a stale warning retires when native re-admits its forgotten Wor
   expect(shownNotice()).toBeNull();
   expect(sent(s, 'configuration/sourceWrite')).toHaveLength(0);
   expect(sent(s, 'configuration/reconcile')).toHaveLength(0);
-  // The Settings draft and its CAS base are untouched.
   expect(automaticGuidance().getAttribute('aria-checked')).toBe('false');
   await leaveSettings('Advanced');
   fireEvent.change(screen.getByLabelText('Response start timeout (seconds)'), { target: { value: '19' } });
-  // Page Save commits the staged scalar on the untouched base.
   await savePageAfterNoWrite(s);
   await waitFor(() => expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1));
   expect(sent(s, 'configuration/sourceWrite')[0].params).toMatchObject({ expected_revision: 'user-1' });

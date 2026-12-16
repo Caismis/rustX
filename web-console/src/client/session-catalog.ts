@@ -16,30 +16,18 @@ export interface SessionCatalogPort {
  * reads, and the post-commit invalidations that reopen them (Issue #386). */
 export class SessionCatalog {
   constructor(private readonly port: SessionCatalogPort) {}
-  // Native metadata invalidation (Issue #386). One monotonic clock orders every
-  // metadata observation this client makes: `readSequence` is ticked at
-  // the *start* of each catalog list and each exact summary read — its causal
-  // start cut — and again for each `session/summaryInvalidated` notification.
-  // `invalidated` holds the ticket of the latest invalidation observed
-  // for a Session, so an observation discharges it only when it started later.
-  // `settled` records that a causally later read completed, so it is
-  // evidence about a read, never a permanent conclusion drawn from canonical
-  // history. A newer invalidation always outranks an older settlement.
   private invalidated = new Map<string, number>();
   private settled = new Set<string>();
   private observedEpoch = new Map<string, number>();
   private inFlight = new Map<string, { generation: number; invalidations: number; work: Promise<void> }>();
   private readSequence = 0;
-  // Start cuts of the metadata observations still outstanding on this connection.
   private observations = new Set<number>();
-  // Minimum acceptable metadata sequence: last observation or a committed rename read floor.
   private readFloors = new Map<string, number>();
   private listEpoch = 0;
   private listOffset = 0;
   private listQuery = '';
   async list(offset = this.listOffset, query = this.listQuery, current: () => boolean = () => true) {
     const epoch = ++this.listEpoch;
-    // The causal start cut of this page: the server captured its rows no earlier.
     const summaryRead = ++this.readSequence;
     this.observations.add(summaryRead);
     this.listOffset = offset; this.listQuery = query;
@@ -53,9 +41,6 @@ export class SessionCatalog {
           const fence = this.readFloors.get(row.id) ?? 0;
           const cached = views[row.id]?.summary ?? this.port.state().sessions.find(item => item.id === row.id);
           const summary = fence > summaryRead && cached ? cached : row;
-          // Accepting a row never discharges an invalidation observed after this
-          // request's start cut — including for a Session this page introduces,
-          // which no exact read could have been issued for while it was uncached.
           if (summary === row) {
             if (fence > summaryRead) stale.add(row.id); else this.readFloors.set(row.id, summaryRead);
           }
@@ -63,10 +48,8 @@ export class SessionCatalog {
           if (views[row.id]) views[row.id] = { ...views[row.id], summary };
           return summary;
         });
-        // Retain ordering fences only for metadata actually cached by this client.
         for (const id of this.readFloors.keys()) if (!views[id] && !sessions.some(row => row.id === id)) this.readFloors.delete(id);
         this.port.publish({ sessions, nextOffset: result.next_offset, views });
-        // Exact metadata repair only: never page membership, ordering, or query.
         for (const id of stale) void this.readSummary(id).catch(() => {});
       }
     } finally {
@@ -116,9 +99,6 @@ export class SessionCatalog {
   readSummary(id: string): Promise<void> {
     const invalidations = this.invalidated.get(id) ?? 0;
     const existing = this.inFlight.get(id);
-    // Coalesce only reads that are causally equivalent. A read begun before an
-    // invalidation can neither satisfy nor clear that newer invalidation, so it
-    // never stands in for the causally later read it requires.
     if (existing?.generation === this.port.state().generation && existing.invalidations === invalidations) return existing.work;
     const generation = this.port.state().generation, summaryRead = ++this.readSequence;
     this.observations.add(summaryRead);
@@ -133,9 +113,6 @@ export class SessionCatalog {
           views: this.port.state().views[id] ? { ...this.port.state().views, [id]: { ...this.port.state().views[id], summary } } : this.port.state().views });
         if (epoch !== undefined && this.port.state().views[id]?.attachmentIntent === 'wanted') {
           this.observedEpoch.set(id, epoch);
-          // Settle only when this read was causally after every invalidation
-          // observed so far. One that arrived mid-flight keeps the Session
-          // dirty and is answered by the read `invalidateSummary` started.
           if (canonicalUser && (this.invalidated.get(id) ?? 0) === invalidations) this.settled.add(id);
         }
       }
@@ -174,9 +151,6 @@ export class SessionCatalog {
     if (!this.port.current(generation)) return;
     this.invalidated.set(id, ++this.readSequence);
     this.settled.delete(id);
-    // Evidence is retained even for a Session this client does not cache: an
-    // older list request still in flight can introduce that row, and accepting
-    // it must not lose this invalidation.
     if (!this.port.state().views[id] && !this.port.state().sessions.some(row => row.id === id)) { this.retireInvalidations(); return; }
     void this.readSummary(id).catch(() => {});
   }

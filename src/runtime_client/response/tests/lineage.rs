@@ -6,7 +6,7 @@ use crate::durable::{CanonicalStore, JournalStore, ObservationStore, ProjectionS
 use crate::local_runtime::session::remap_seed;
 
 #[test]
-#[allow(clippy::too_many_lines)] // One three-generation bootstrap/reopen/local-execution contract.
+#[allow(clippy::too_many_lines)]
 fn deep_lineage_reopen_preserves_response_facts_without_execution_ownership() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = SqliteConversationStore::open(
@@ -24,8 +24,6 @@ fn deep_lineage_reopen_preserves_response_facts_without_execution_ownership() {
     let original = page(&store, None, 64);
     let original_b = tails(&original)[1].clone();
     let original_turns = store.conversation_turns(0, 64).unwrap();
-    // As a Harness fork folds its copied prefix, every generation reads the
-    // origin's totals and context, owning neither its execution nor its clock.
     let inherited_totals = ConversationStatistics {
         latest_turn: None,
         ..original.statistics.clone().unwrap()
@@ -138,7 +136,6 @@ fn deep_lineage_reopen_preserves_response_facts_without_execution_ownership() {
         assert_eq!(tails(&paged), vec![b]);
         drop(child);
         store = SqliteConversationStore::open(id, &path).unwrap();
-        // Production reopen supplies canonical bootstrap history, never execution residue.
         store
             .initialize(&store.load_bootstrap_history().unwrap())
             .unwrap();
@@ -155,8 +152,6 @@ fn deep_lineage_reopen_preserves_response_facts_without_execution_ownership() {
             Err(ConversationStoreError::InitialHistoryMismatch)
         ));
     }
-    // Local execution adds to the inherited totals; its own request replaces
-    // the inherited context reading.
     user(&store, "local-user");
     append(
         &store,
@@ -323,7 +318,6 @@ fn interrupted_process_content_retains_native_origin_outcome_and_destination_loc
                 && turn.attempt_id_source.is_none()
                 && turn.outcome == TurnProcessOutcome::Cancelled)
     );
-    // The cancelled turn's own recorded execution travels with it.
     assert_eq!(
         projected.statistics,
         Some(ConversationStatistics {
@@ -353,7 +347,7 @@ fn interrupted_process_content_retains_native_origin_outcome_and_destination_loc
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One ordered lineage contract across three generations and local admission.
+#[allow(clippy::too_many_lines)]
 fn lineage_preserves_success_failed_and_terminal_only_turns_in_native_order() {
     let source = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     user(&source, "input");

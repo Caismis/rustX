@@ -22,7 +22,7 @@ export class LocaleController {
   private readonly listeners = new Set<() => void>();
   constructor(private readonly environment: LocaleEnvironment = browser) {
     let active: LocaleId | undefined;
-    try { const stored = environment.read(); if (stored === 'en' || stored === 'zh') active = stored; } catch { /* Optional browser preference. */ }
+    try { const stored = environment.read(); if (stored === 'en' || stored === 'zh') active = stored; } catch {  }
     if (!active) {
       try { active = /^zh(?:-|$)/i.test(environment.languages().find(tag => tag.length > 0) ?? '') ? 'zh' : 'en'; } catch { active = 'en'; }
     }
@@ -32,15 +32,14 @@ export class LocaleController {
   getSnapshot = (): LocaleSnapshot => this.snapshot;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   setLocale = (active: LocaleId): void => {
-    // Runtime callers cannot widen the two-locale contract.
     if (active !== 'en' && active !== 'zh') return;
-    try { this.environment.write(active); } catch { /* A denied write does not prevent live switching. */ }
+    try { this.environment.write(active); } catch {  }
     if (active === this.snapshot.active) return;
     this.snapshot = Object.freeze({ active, revision: this.snapshot.revision + 1 });
     this.syncDocument();
     for (const listener of [...this.listeners]) listener();
   };
-  private syncDocument() { try { this.environment.documentLanguage(documentLanguage(this.snapshot.active)); } catch { /* Non-browser rendering. */ } }
+  private syncDocument() { try { this.environment.documentLanguage(documentLanguage(this.snapshot.active)); } catch {  } }
 }
 /** The single page owner, created once outside React lifecycle. */
 export const localeController = new LocaleController();

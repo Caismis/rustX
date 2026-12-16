@@ -196,9 +196,6 @@ impl SqliteConversationStore {
                 .map(|(ordinal, request)| {
                     let request = request
                         .ok_or_else(|| error("archived request identity exceeds byte bound"))?;
-                    // Archives expose the original logical Snapshot, not its
-                    // normalized storage metadata. The native loader checks the
-                    // exact root and the combined 64 MiB bound before hydration.
                     let snapshot = super::request::snapshot::load_request_snapshot(
                         &connection,
                         &self.conversation_id,

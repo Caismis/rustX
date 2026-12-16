@@ -111,7 +111,6 @@ impl CancellationSignal {
 }
 
 impl From<&CancellationSignal> for rustx_process_supervisor::signal::ProcessSignal {
-    /// Old driver consumers take the physical signal family directly.
     fn from(signal: &CancellationSignal) -> Self {
         signal.physical()
     }
@@ -143,12 +142,6 @@ pub trait CancellationCause: Send + Sync {
     fn cause(&self) -> CancellationReason;
 }
 
-/// A fixed cause with no live authority behind it.
-///
-/// This exists only for executions that have no attempt and no background
-/// record to answer for them (standalone/direct executor invocations and
-/// fixtures). It is not a second store for an owned execution: an owned
-/// execution always carries its owner's authority.
 #[derive(Debug, Clone, Copy)]
 struct DetachedCause(CancellationReason);
 
@@ -171,17 +164,10 @@ pub struct ExecutionCancellation {
     signal: CancellationSignal,
     cause: Arc<dyn CancellationCause>,
     native_cause: Option<Arc<NativeCancellationAuthority>>,
-    /// Fixed hard deadline captured at the native execution frontier.
     deadline: Option<tokio::time::Instant>,
-    /// A process-local failure marker for semantic control paths that can no
-    /// longer safely release the owning execution. It is deliberately
-    /// separate from cancellation: a broken interaction route must not be
-    /// rewritten as a human cancellation outcome.
     interaction_failure: InteractionFailureSignal,
 }
 
-/// The lifecycle that wins a native race publishes its cause before signalling
-/// descendants. Unrequested scopes read through to their ancestor authority.
 struct NativeCancellationAuthority {
     winner: std::sync::OnceLock<crate::tools::deadline::ToolCancellationCause>,
     parent: ExecutionCancellation,
@@ -194,8 +180,6 @@ pub struct ExecutionCancellationTrigger {
 
 impl ExecutionCancellationTrigger {
     pub fn cancel(&self, cause: crate::tools::deadline::ToolCancellationCause) {
-        // Semantic linearization point. The absorbing cause is visible before
-        // any child can observe the locally requested cancellation signal.
         let _ = self.authority.winner.set(cause);
         self.signal.cancel();
     }
@@ -397,8 +381,6 @@ impl InteractionFailureSignal {
 mod tests {
     use super::CancellationSignal;
 
-    /// A fresh cancellation signal is not cancelled and resolves `cancelled`
-    /// only after `cancel` is invoked.
     #[tokio::test]
     async fn cancellation_signal_transitions() {
         let signal = CancellationSignal::new();
@@ -408,7 +390,6 @@ mod tests {
         signal.cancelled().await;
     }
 
-    /// Clones share the same underlying signal.
     #[tokio::test]
     async fn cloned_signals_share_cancellation() {
         let first = CancellationSignal::new();
@@ -418,8 +399,6 @@ mod tests {
         assert!(second.is_cancelled());
     }
 
-    /// `cancelled` resolves even if cancellation arrived before it was
-    /// awaited, which is how a stream loop notices an early cancellation.
     #[tokio::test]
     async fn cancelled_after_the_fact_resolves_immediately() {
         let signal = CancellationSignal::new();
@@ -429,8 +408,6 @@ mod tests {
             .expect("cancelled must resolve without waiting");
     }
 
-    /// The execution view reads its authority dynamically: an executor that
-    /// started before the cancellation race still reports the winning cause.
     #[tokio::test]
     async fn execution_cancellation_reads_the_authority_dynamically() {
         use super::{CancellationCause, ExecutionCancellation};
@@ -455,8 +432,6 @@ mod tests {
         });
         let signal = CancellationSignal::new();
         let view = ExecutionCancellation::new(signal.clone(), authority.clone());
-        // The view is taken before the cancellation race: it must not freeze
-        // the default cause.
         assert_eq!(view.reason(), CancellationReason::UserRequested);
         *authority.winner.lock().expect("winner lock") = Some(CancellationReason::RuntimeShutdown);
         signal.cancel();
@@ -464,9 +439,6 @@ mod tests {
         assert_eq!(view.reason(), CancellationReason::RuntimeShutdown);
     }
 
-    /// An execution view derives one-way cancellation for subordinate work:
-    /// the owner reaches the child, while the child cannot reach the owner or
-    /// alter the owner's live cause.
     #[test]
     fn execution_child_cancellation_is_downward_only() {
         use super::{CancellationCause, ExecutionCancellation};
@@ -508,8 +480,6 @@ mod tests {
         assert_eq!(view.reason(), CancellationReason::RuntimeShutdown);
     }
 
-    /// A child signal is cancelled when its parent is cancelled, so one
-    /// owner-level signal can govern every operation of an owner.
     #[tokio::test]
     async fn child_signals_follow_parent_cancellation() {
         let parent = CancellationSignal::new();

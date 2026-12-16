@@ -10,7 +10,7 @@
 //! blocks on the correlated response. Wall-clock timeouts are outer liveness
 //! guards only.
 
-#![allow(clippy::too_many_lines)] // deterministic scenario bodies stay linear
+#![allow(clippy::too_many_lines)]
 
 #[path = "../common/mod.rs"]
 mod common;

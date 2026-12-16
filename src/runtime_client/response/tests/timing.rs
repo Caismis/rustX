@@ -54,7 +54,6 @@ fn single_request_uses_native_offsets_not_scaled_wall_time() {
             output_tokens_per_second: Some(15.625)
         }
     );
-    // The 400ms durable-start bridge is not added to dispatch-relative TTFT.
     let no_bridge = GenerationEvidence {
         dispatch_after_start_ms: None,
         ..sample_generation()
@@ -92,7 +91,7 @@ fn failed_requests_and_retries_contribute_real_model_work() {
 fn missing_zero_and_no_output_are_distinct() {
     let known = (Some(sample_generation()), Some(usage(None)), false);
     let absent = timing_case(&[(None, Some(usage(None)), true), known.clone()]);
-    assert_eq!(absent.ttft_ms, None); // Never substitute the second request's TTFT.
+    assert_eq!(absent.ttft_ms, None);
     assert_eq!(absent.generation_ms, None);
     assert_eq!(absent.output_tokens_per_second, None);
     assert_eq!(absent.total_duration_ms, Some(19_000));

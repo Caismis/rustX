@@ -1,5 +1,3 @@
-//! Bounded value reads over immutable native display-domain values.
-//! Selection and encoding happen after the Projection lock releases its Arc.
 use super::checkpoint::CheckpointValueChunk;
 use super::types::RuntimeClientError;
 use crate::observation::cut::CheckpointReadCut;
@@ -163,8 +161,6 @@ impl DomainSource {
         }
     }
 }
-/// Immutable native authority and its once-built seekable read layout.
-/// The layout belongs to this exact source generation and disappears with it.
 pub(crate) struct SourceValue<T> {
     value: Arc<T>,
     layout: rustx_durable::read_layout::ObservationLayoutCache,

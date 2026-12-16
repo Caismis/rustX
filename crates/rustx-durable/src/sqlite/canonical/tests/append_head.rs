@@ -1,5 +1,3 @@
-//! Canonical ledger, surface, and transcript regressions: append head.
-
 use crate::sqlite::canonical::ledger::*;
 use crate::sqlite::test_support::*;
 use crate::sqlite::*;
@@ -319,7 +317,6 @@ fn append_certificate_checks_external_writers_and_reopen() {
     assert_eq!(append_validation::take_work(), (1, 0));
     store.append_canonical(&user_message("c", "C")).unwrap();
     assert_eq!(append_validation::take_work(), (0, 1));
-    // A writer between COMMIT and seating is detected inside the next TX.
     let mut connection = store.conn.lock().unwrap();
     let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
     let transaction = connection
@@ -445,7 +442,6 @@ fn append_certificate_preserves_checkpoint_original_dependencies() {
     store.append_canonical(&user_message("c", "C")).unwrap();
     append_validation::take_work();
     let mut candidate = checkpoint_fixture(&store, "certificate-checkpoint", 1, "unused");
-    // The candidate covers the full current frontier; select only Original a.
     assert_eq!(candidate.base_frontier.0, 3);
     candidate.summary_metadata = None;
     candidate.items = vec![CheckpointItem {
@@ -491,8 +487,6 @@ fn append_certificate_does_not_certify_trigger_replacement() {
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
-    // Exercise the native writer directly: optional receipt construction must
-    // not hide a certificate error behind an unrelated malformed-ID rejection.
     validation
         .append(&transaction, &user_message("b", "B"), None)
         .unwrap();
@@ -522,7 +516,6 @@ fn read_only_rollback_preserves_committed_append_proof_but_write_rollback_fences
                 })
                 .unwrap();
             assert_eq!(count, i + 1);
-            // Native readers drop their read transaction, which runs ROLLBACK.
         }
         store
             .append_canonical(&user_message(&format!("after-read-{i}"), "B"))
@@ -537,7 +530,6 @@ fn read_only_rollback_preserves_committed_append_proof_but_write_rollback_fences
             .append(&transaction, &user_message("not-committed", "ghost"), None)
             .unwrap();
         transaction.rollback().unwrap();
-        // Even an accidental publication after rollback cannot seat the batch.
         batch.committed(&connection);
     }
     append_validation::take_work();
@@ -567,13 +559,10 @@ fn the_identity_frontier_advances_with_each_validated_append() {
     store
         .initialize(&[user_message("a", "A"), user_message("b", "B")])
         .unwrap();
-    // Seeded identities are validated by the first native append.
     store.append_canonical(&user_message("c", "C")).unwrap();
     assert_eq!(identity_frontier(&store), (3, 3));
     store.append_canonical(&user_message("d", "D")).unwrap();
     assert_eq!(identity_frontier(&store), (4, 4));
-    // An identity over the bound is admitted but never covered: the next
-    // validation still reaches and rejects it.
     store
         .append_canonical(&user_message(&"x".repeat(4097), "oversized"))
         .unwrap();
@@ -588,7 +577,6 @@ fn an_identity_frontier_that_disagrees_with_the_ledger_fails_closed() {
     store.append_canonical(&user_message("a", "A")).unwrap();
     store.append_canonical(&user_message("b", "B")).unwrap();
     store.validate_head().unwrap();
-    // A frontier ahead of the Ledger is rejected.
     store
         .conn
         .lock()
@@ -602,7 +590,6 @@ fn an_identity_frontier_that_disagrees_with_the_ledger_fails_closed() {
         store.validate_head(),
         Err(ConversationStoreError::InvalidReference(_))
     ));
-    // An anchor at a missing Ledger position is equally rejected.
     {
         let connection = store.conn.lock().unwrap();
         connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.message_ordinal',5) WHERE message_ordinal=2; UPDATE conversations SET record=json_set(record,'$.surface_revision',5,'$.identity_through',2,'$.identity_count',2) WHERE rowid=1; PRAGMA foreign_keys=ON").unwrap();

@@ -49,7 +49,6 @@ export const spawnOwned: Spawn = (spec, exited, ownerShutdown) => {
   let resolveReady!: (value: string) => void, rejectReady!: (error: Error) => void;
   let readySettled = false;
   const ready = new Promise<string>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
-  // A child may fail before composition reaches its readiness await.
   void ready.catch(() => {});
   const finishReady = (value: string | Error) => {
     if (readySettled) return;
@@ -77,7 +76,6 @@ export const spawnOwned: Spawn = (spec, exited, ownerShutdown) => {
       && 'host' in message && typeof message.host === 'string')
       finishReady(new AddressInUse('web', message.host, message.addressInUse));
   });
-  // Readiness uses the native startup contract, bounded independently of logs.
   let line = '', discardLine = false;
   const decoder = new StringDecoder('utf8');
   child.stderr?.on('data', (chunk: Buffer) => {
@@ -105,7 +103,6 @@ export const spawnOwned: Spawn = (spec, exited, ownerShutdown) => {
   const stdinEnded = () => { if (observingStdin) ownerShutdown(); };
   if (observingStdin) {
     process.stdin.once('end', stdinEnded);
-    // Defer until the composition has registered this child's ownership.
     if (process.stdin.readableEnded) queueMicrotask(stdinEnded);
   }
   if (spec.protocolStdio) process.stdin.pipe(child.stdin!);
@@ -129,8 +126,7 @@ export const spawnOwned: Spawn = (spec, exited, ownerShutdown) => {
       else if (!closed) child.kill('SIGTERM');
       const escalation = setTimeout(() => signalGroup('SIGKILL'), 10_000);
       try {
-        if (!closed) await close; // close proves exit AND drained inherited pipes
-        // An exited group leader must not leave a surviving descendant.
+        if (!closed) await close;
         signalGroup('SIGKILL');
         // SIGKILL delivery is not settlement. Observe group disappearance before
         // declaring cleanup complete, including descendants without our pipes.

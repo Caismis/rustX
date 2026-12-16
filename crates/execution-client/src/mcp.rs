@@ -1,5 +1,3 @@
-//! Physical ownership of admitted stdio MCP connections.
-
 use std::{
     collections::HashMap,
     future::Future,
@@ -47,7 +45,6 @@ pub(crate) struct Sessions {
     packages: Option<crate::skills::PluginAccess>,
 }
 
-/// This owner never takes the data-lane Sessions lock or performs path admission.
 #[derive(Default)]
 pub(crate) struct Lane {
     signal: ProcessSignal,
@@ -542,8 +539,6 @@ fn launch_parameters(
         .and_then(|directory| directory.verify())
         .map_err(|_| Failure::Invalid)?;
     let cwd = operations.workspace().join(&launch.cwd);
-    // Classify the authored interpreter spelling on both sides, even when
-    // the Client pins that executable through a Workspace symlink.
     let args = client_arguments(
         operations.workspace_root(),
         operations.workspace(),
@@ -566,9 +561,6 @@ fn launch_parameters(
     })
 }
 
-// Path-valued Workspace programs use the same contained resolution as
-// authored resources. Explicit system executables and PATH names are
-// provided by the admitted Client's runtime.
 fn client_program(
     root: &rustx_confined_fs::PackageDirectory,
     workspace: &std::path::Path,
@@ -614,7 +606,6 @@ fn client_program(
         .then(|| workspace.join(resolved.relative_path))
 }
 
-/// Check each path according to its input or output role.
 fn client_arguments(
     root: &rustx_confined_fs::PackageDirectory,
     workspace: &std::path::Path,
@@ -643,7 +634,6 @@ fn client_arguments(
     Some(args)
 }
 
-/// Distinguish a missing operand from one that cannot be admitted.
 fn existing_argument(
     root: &rustx_confined_fs::PackageDirectory,
     workspace: &Path,
@@ -704,8 +694,6 @@ fn optional_argument_is_admitted(
     let Ok(relative) = path.strip_prefix(workspace) else {
         return existing_argument(root, workspace, path).is_ok();
     };
-    // Only a component actually reached by confined resolution may be absent.
-    // External or cyclic links have no confined unresolved component.
     root.resolve_resource(workspace, relative)
         .is_ok_and(|resolution| {
             resolution.entry.is_some()
@@ -727,8 +715,6 @@ fn commonjs_input_exists(
     if exact == Some(EntryKind::RegularFile) {
         return Some(true);
     }
-    // Match the file candidates Node tries before directory resolution. The
-    // interpreter still owns package.json, index files and module execution.
     for extension in [".js", ".json", ".node"] {
         let mut candidate = path.as_os_str().to_owned();
         candidate.push(extension);
@@ -1040,8 +1026,6 @@ mod identity_tests {
         }
     }
 
-    // Park a worker just before it publishes proof. Control its last receipt
-    // explicitly so the test never depends on scheduler timing.
     fn park(sessions: &mut Sessions, key: &ProcessOperationKey) -> Arc<Mutex<Status>> {
         let Request::Open {
             source_id, launch, ..
@@ -1318,7 +1302,7 @@ mod launch_tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // One Client-side path and interpreter admission matrix.
+    #[allow(clippy::too_many_lines)]
     fn path_valued_programs_stay_in_the_client_workspace() {
         let temporary = tempfile::tempdir().unwrap();
         let base = temporary.path().canonicalize().unwrap();

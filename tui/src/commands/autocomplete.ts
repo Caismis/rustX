@@ -32,8 +32,6 @@ export class SlashCommandAutocompleteProvider implements AutocompleteProvider {
     lines: string[],
     cursorLine: number,
     cursorCol: number,
-    // Completion is a synchronous table lookup, so there is nothing to abort
-    // and nothing to force; the parameter exists to satisfy the interface.
     _options: { signal: AbortSignal; force?: boolean },
   ): Promise<AutocompleteSuggestions | null> {
     const prefix = commandPrefix(lines, cursorLine, cursorCol);
@@ -109,7 +107,6 @@ export function commandPrefix(
     return undefined;
   }
   const upToCursor = line.slice(0, cursorCol);
-  // Once an argument has been typed the command itself is settled.
   if (upToCursor.includes(" ")) {
     return undefined;
   }

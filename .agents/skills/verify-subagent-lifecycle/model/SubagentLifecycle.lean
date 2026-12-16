@@ -72,6 +72,14 @@ theorem reservation_requires_exact_native_proof {after : Ledger Activation}
     release_requires_native_proof execution prior
       (reservation_preserves_exact_release execution prior next predecessor)
 
+def claim (current : Option Child) (candidate : Child) : Option Child :=
+  current.orElse (fun _ => some candidate)
+
+theorem sibling_cannot_replace_winner (first second : Child) :
+    claim (claim none first) second = some first := by
+  rfl
+
+#print axioms sibling_cannot_replace_winner
 #print axioms release_requires_native_proof
 #print axioms reservation_preserves_exact_release
 #print axioms reservation_requires_exact_native_proof

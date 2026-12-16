@@ -179,7 +179,6 @@ it.each(['residency_capacity', 'attachment_capacity'] as const)('%s supports pas
   const opening = server.client.attach('A');
   const attachingTrace = await server.waitFor('session/traceHistory', 1);
   await expect(opening).rejects.toThrow(/Operation rejected/);
-  // The attaching prefetch's open admission retired on refusal; its reply cannot land.
   server.reply(attachingTrace);
   await Promise.resolve();
   expect(isDurableColdRead(server.client.getSnapshot().views.A)).toBe(true);
@@ -206,7 +205,6 @@ it.each(['residency_capacity', 'attachment_capacity'] as const)('%s supports pas
     .every(row => 'node_id' in row.request.params && row.request.params.node_id === 'node-A')).toBe(true);
   expect(mutations(server)).toEqual(['thread/resume']);
 
-  // An in-flight detail read retired by the connection loss cannot land.
   server.held.add('session/traceHistoryDetail');
   const stale = server.client.loadTraceDetail('A', 'trace:52');
   const staleRequest = await server.waitFor('session/traceHistoryDetail');
@@ -217,8 +215,6 @@ it.each(['residency_capacity', 'attachment_capacity'] as const)('%s supports pas
   server.held.delete('session/traceHistoryDetail');
   expect(server.client.getSnapshot().views.A.tracePreview?.cache.details['trace:52']).toBeUndefined();
 
-  // Reconnecting preserves passive record pages and selection while
-  // invalidating detail readers bound to the retired cold scope.
   await server.connect();
   await server.client.loadInitialTrace('A');
   const preserved = server.client.getSnapshot().views.A!.tracePreview!.cache;
@@ -227,8 +223,6 @@ it.each(['residency_capacity', 'attachment_capacity'] as const)('%s supports pas
   expect(preserved.details['trace:51']).toBeUndefined();
   expect(preserved.details['trace:52']).toBeUndefined();
 
-  // Reopening the same record refetches its deferred detail in the new cold
-  // scope; its unexpanded field and content resolve on the new connection.
   await server.client.loadTraceDetail('A', 'trace:51');
   const rebound = server.client.getSnapshot().views.A!.tracePreview!.cache.details['trace:51']!;
   expect(rebound).not.toBe(cached);
@@ -242,12 +236,10 @@ it.each(['residency_capacity', 'attachment_capacity'] as const)('%s supports pas
   expect(server.requests.filter(row => ['session/traceValueRead', 'session/traceContentRead'].includes(row.request.method)).every(row => row.socket === server.socket)).toBe(true);
   expect(server.requests.filter(row => row.request.method === 'session/traceHistoryDetail' && row.socket === server.socket)).toHaveLength(1);
 
-  // Further detail reads still work without retrying thread/resume.
   await server.client.loadTraceDetail('A', 'trace:102');
   expect(server.client.getSnapshot().views.A.tracePreview?.cache.details['trace:102']?.detail).toEqual(requestDetail(102));
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
 
-  // Releasing retires an in-flight passive detail read so it cannot land.
   server.held.add('session/traceHistoryDetail');
   const pending = server.client.loadTraceDetail('A', 'trace:52');
   const inFlight = await server.waitFor('session/traceHistoryDetail');
@@ -319,19 +311,15 @@ it('passive Trajectory UI loads initial trace, paginates, selects and opens deta
   expect(ui.queryByText(/Operation rejected/)).toBeNull();
   await waitFor(() => expect(server.client.getSnapshot().views.B.tracePreview?.cache.page.records).toHaveLength(51));
 
-  // Page older history directly through the Trajectory timeline control.
   await act(async () => { fireEvent.click(within(ui.getByRole('region', { name: 'Trajectory timeline' })).getByRole('button', { name: 'Load earlier history' })); });
   await waitFor(() => expect(server.client.getSnapshot().views.B.tracePreview?.cache.page.records[0]?.id).toBe('trace:19'));
 
-  // Select a request row and inspect its durable detail.
   await act(async () => { fireEvent.click(ui.container.querySelector('[data-request-owner="trace:70"]')!); });
   await waitFor(() => expect(ui.getByRole('complementary', { name: 'Event details' }).textContent).toContain('openai_chat_completions'));
   expect(server.client.getSnapshot().views.B.tracePreview?.cache.selection?.id).toBe('trace:70');
   expect(server.client.getSnapshot().views.B.tracePreview?.cache.details['trace:70']?.page).toEqual(native.page);
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
 
-  // A reconnect invalidates the selected record's retained detail readers; the
-  // surviving inspector reopens the same record on the new connection.
   await act(async () => { server.socket.close(); });
   expect(server.client.getSnapshot().views.B.tracePreview?.cache.details['trace:70']).toBeUndefined();
   await act(async () => { await server.connect(); });

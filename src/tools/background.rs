@@ -217,23 +217,6 @@ use crate::tools::workspace::Workspace;
 mod jobs;
 pub use jobs::JobControlError;
 
-/// The **default** cancellation reason of conversation-owned background
-/// cancellation.
-///
-/// Direct control-path cancellation (`job_kill` or
-/// [`ConversationBackgroundRegistry::cancel`]) is a user-requested control
-/// action and therefore defaults to this reason. It is not the only possible
-/// reason: runtime drain (M9c) requests cancellation of every owned execution
-/// through [`ConversationBackgroundRegistry::cancel_with_reason`] with
-/// [`CancellationReason::RuntimeShutdown`].
-///
-/// The authoritative cause store is the record's `cancel_reason`, committed
-/// once at the `Starting|Running -> Cancelling` transition and never
-/// rewritten, so the first winning reason is absorbing. When the executor
-/// proves physical cancellation settlement, the registry canonicalizes the
-/// final terminal result from that stored reason, so the registry winner and
-/// the stored result can never disagree. The stored reason never
-/// manufactures a cancellation the executor did not prove.
 const BACKGROUND_CANCEL_REASON: CancellationReason = CancellationReason::UserRequested;
 
 const PRIVATE_PROMOTION_TAIL_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
@@ -437,8 +420,6 @@ pub struct BackgroundExecutionListing {
     pub next_cursor: Option<String>,
 }
 
-/// Records are append-only. The exclusive admission index is a stable key
-/// even when a new Job becomes the head. No per-reader history is retained.
 #[derive(serde::Serialize, serde::Deserialize, Hash)]
 struct JobListCut {
     before: usize,
@@ -449,7 +430,6 @@ struct JobListCut {
 impl JobListCut {
     fn tag(&self, state: &BackgroundRegistryState, active_only: bool) -> u64 {
         use std::hash::BuildHasher;
-        // A fresh key per conversation registry also invalidates cursors on reopen.
         state.listing_key.hash_one((active_only, self))
     }
 
@@ -462,7 +442,6 @@ impl JobListCut {
 
     fn decode(cursor: &str, state: &BackgroundRegistryState, active_only: bool) -> Option<Self> {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-        // Two MessagePack array headers and four at-most-nine-byte integers.
         let mut bytes = [0; 38];
         let len = URL_SAFE_NO_PAD.decode_slice(cursor, &mut bytes).ok()?;
         let (cut, tag): (Self, u64) = rmp_serde::from_slice(&bytes[..len]).ok()?;
@@ -695,7 +674,6 @@ impl PrivateBashStage {
         self.progress_rx.try_recv().ok()
     }
 
-    /// Drops the private stage without publishing a job or a terminal inbound.
     pub(crate) fn release_finished(mut self, result: ToolExecutionResult) -> ToolExecutionResult {
         self.registry.state().prepared.remove(&self.execution_id);
         self.dispatch.committed = true;
@@ -713,8 +691,6 @@ impl PrivateBashStage {
         cancellation: &CancellationSignal,
         budget: std::time::Duration,
     ) -> Result<BackgroundDispatchOutcome, BackgroundDispatchError> {
-        // Bound the wait for the optional preview while letting any in-flight
-        // data exchange drain normally.
         let output = tokio::select! {
             biased;
             () = cancellation.cancelled() => None,
@@ -761,16 +737,9 @@ impl PrivateBashStage {
     }
 }
 
-/// A failure of the `ConversationToolRuntime -> ConversationRuntime`
-/// ownership transfer.
-///
-/// See [`ConversationBackgroundRegistry::claim_conversation_runtime_inactive`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BackgroundOwnershipClaimError {
-    /// The identity is already bound to a conversation runtime.
     AlreadyClaimed,
-    /// The background plane is not pristine: it already holds a prepared
-    /// dispatch or a committed execution record.
     NotQuiescent,
 }
 
@@ -793,13 +762,6 @@ pub struct BackgroundResources {
     pub event_sink: Option<Arc<dyn RuntimeEventSink>>,
 }
 
-/// The per-execution publication state of the terminal inbound message.
-///
-/// The durable terminal inbound must obtain ownership **before** the record
-/// becomes terminal (Issue #63, Finding 3): `finish` durably accepts the
-/// terminal notification first and only then commits the terminal lifecycle
-/// with `Published`. A durable acceptance failure keeps the record
-/// non-terminal and records `Failed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NotificationState {
     Pending,
@@ -807,22 +769,15 @@ enum NotificationState {
     Failed,
 }
 
-/// One published background record.
 struct BackgroundRecord {
-    /// One-based publication order. Terminal states are absorbing, so this
-    /// single ordinal suffices to reconstruct activity at any earlier cut.
     terminal_order: Option<usize>,
     observation_layout: rustx_durable::read_layout::ObservationLayoutCache,
     bash: Option<Arc<crate::tools::types::BashPresentation>>,
     client_output: Option<std::path::PathBuf>,
-    /// Absorbing logical start frontier, owned by `mark_running`.
     executor_started: bool,
     execution_id: ToolExecutionId,
-    /// Assigned by the durable ownership commit; absent only while prepared.
     job_id: Option<JobId>,
     invocation_id: ToolInvocationId,
-    /// Native process settlement is still unproven. Keep custody and the
-    /// original outcome private until the Client confirms containment.
     unconfirmed: Option<Arc<ToolExecutionResult>>,
     started_at: Option<chrono::DateTime<chrono::Utc>>,
     finished_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -830,45 +785,20 @@ struct BackgroundRecord {
     tool_name: Arc<str>,
     lifecycle: BackgroundLifecycle,
     cancellation: CancellationSignal,
-    /// The retained cancellation reason when cancellation intent committed
-    /// (`Cancelling`): the registry keeps it so an executor-proven
-    /// cancellation is canonicalized with the winning reason, and the stored
-    /// result always agrees with the registry winner. It never manufactures
-    /// a cancellation settlement on its own.
     cancel_reason: Option<CancellationReason>,
     progress: Option<ToolProgress>,
     result: Option<Arc<ToolExecutionResult>>,
-    /// The retained terminal candidate while durable terminal publication is
-    /// pending (`PublishingTerminal`). This is the settlement owner: after the
-    /// executor returns, the registry retains the candidate until publication
-    /// reaches a terminal outcome.
     pending_terminal: Option<TerminalCandidate>,
-    /// Set when the runner spent its whole bounded terminal-publication
-    /// budget without obtaining durable ownership (Issue #63). The runner
-    /// has returned, so this record can no longer produce any external
-    /// effect: it has reached its strongest available settlement while
-    /// staying explicitly non-terminal, with the candidate retained. Runtime
-    /// drain treats it as settled-with-failure evidence instead of waiting
-    /// for a terminal state that can never arrive.
     publication_abandoned: bool,
     notification: NotificationState,
 }
 
-/// The registry-owned terminal settlement candidate of one execution.
-///
-/// Once the executor returns, this value is retained by the registry (in
-/// [`BackgroundRecord::pending_terminal`]) so a durable publication failure
-/// can never lose the executor result or leave a `Running` record with no
-/// runner.
 #[derive(Clone)]
 struct TerminalCandidate {
-    /// The terminal lifecycle the candidate settles to.
     settled: BackgroundLifecycle,
-    /// The exact terminal result the candidate carries.
     result: Arc<ToolExecutionResult>,
 }
 
-/// One prepared (not yet committed) background dispatch.
 struct PreparedRecord {
     prepared_at: tokio::time::Instant,
     record: BackgroundRecord,
@@ -909,46 +839,27 @@ impl BackgroundExecutor {
     }
 }
 
-/// The synchronized registry state.
 struct BackgroundRegistryState {
     job_owner: Option<jobs::JobOwner>,
     supervisor: Option<ConversationInboundMailbox>,
     listing_key: std::collections::hash_map::RandomState,
     terminal_count: usize,
     activity_records: std::collections::HashSet<usize>,
-    /// A scoped Goal admission excludes new preparations while its durable
-    /// callback runs outside this mutex. Existing preparations preclude it.
     goal_idle_claimed: bool,
     prepared: HashMap<ToolExecutionId, PreparedRecord>,
     observation_generation: u64,
     records: Vec<BackgroundRecord>,
     index: HashMap<ToolExecutionId, usize>,
     jobs: HashMap<JobId, usize>,
-    /// The read-only state observer, installed by the owning runtime client
-    /// boundary (Issue #37). It fires while the registry lock is held.
     observer: Option<Arc<dyn BackgroundObserver>>,
-    /// The narrow durability-failure seam of the owning conversation
-    /// runtime (Issue #63), installed while the runtime is still inactive.
-    /// It is invoked by the runner after the bounded terminal-publication
-    /// budget is exhausted, never while the registry lock is held.
     failure_sink: Option<Arc<dyn BackgroundDurabilityFailureSink>>,
-    /// The owning `ConversationRuntime`'s durability frontier (Issue #60):
-    /// a new conversation-owned durable ownership commit must linearize
-    /// against the runtime's `DurabilityFailed` commit on this shared gate.
-    /// Installed by `ConversationRuntime::new` after the ownership
-    /// transfer; a standalone registry has none and commits through the
-    /// unbound-mailbox path.
     durability_gate: Option<Arc<DurabilityGate>>,
-    /// Test-only synchronization hook at the dispatch ownership commit
-    /// boundary; never present outside `#[cfg(test)]`.
     #[cfg(test)]
     commit_hook: Option<Arc<test_sync::CommitBoundaryHook>>,
     #[cfg(test)]
     publication_hook: Option<Arc<test_sync::CommitBoundaryHook>>,
     #[cfg(test)]
     ownership_wait: Option<Arc<Notify>>,
-    /// Test-only asynchronous gate at the runner's first executor-poll
-    /// authority arbitration; never present outside `#[cfg(test)]`.
     #[cfg(test)]
     first_poll_hook: Option<Arc<test_sync::FirstPollGate>>,
     #[cfg(test)]
@@ -957,7 +868,6 @@ struct BackgroundRegistryState {
 
 impl BackgroundRegistryState {
     fn record_terminal_order(&mut self, index: usize) {
-        // Each append-only record commits at most once, so this is bounded by len().
         self.terminal_count += 1;
         self.records[index].terminal_order = Some(self.terminal_count);
     }
@@ -977,8 +887,6 @@ pub struct ConversationBackgroundRegistry {
     state_version: tokio::sync::watch::Sender<u64>,
 }
 
-/// The synchronous Goal admission owns exactly one idle claim. Dropping it also
-/// releases the frontier if the durable callback unwinds.
 struct BackgroundGoalIdleClaim<'a>(&'a ConversationBackgroundRegistry);
 
 impl Drop for BackgroundGoalIdleClaim<'_> {
@@ -1058,9 +966,6 @@ impl ConversationBackgroundRegistry {
         });
     }
 
-    /// Installs the test-only synchronization hook at the dispatch
-    /// ownership commit boundary. Only available under `#[cfg(test)]`;
-    /// never used by production code.
     #[cfg(test)]
     pub(crate) fn install_commit_boundary_hook(&self, hook: Arc<test_sync::CommitBoundaryHook>) {
         let mut state = self.state();
@@ -1077,47 +982,19 @@ impl ConversationBackgroundRegistry {
         self.state().publication_hook = Some(hook);
     }
 
-    /// Installs the test-only asynchronous gate at the runner's first
-    /// executor-poll authority arbitration. Only available under
-    /// `#[cfg(test)]`; never used by production code.
     #[cfg(test)]
     pub(crate) fn install_first_poll_hook(&self, hook: Arc<test_sync::FirstPollGate>) {
         self.state().first_poll_hook = Some(hook);
     }
 
-    /// Installs the durability-failure sink of the owning conversation
-    /// runtime (Issue #63).
-    ///
-    /// `ConversationRuntime::new` installs it while the runtime is still
-    /// inactive — and an inactive runtime refuses every background dispatch
-    /// commit, so no execution record or runner exists yet and the
-    /// installation can never race a settlement.
     pub(crate) fn install_failure_sink(&self, sink: Arc<dyn BackgroundDurabilityFailureSink>) {
         self.state().failure_sink = Some(sink);
     }
 
-    /// Installs the owning runtime's durability frontier (Issue #60).
-    ///
-    /// A new conversation-owned background ownership commit must linearize
-    /// against the runtime's `DurabilityFailed` commit on this shared gate.
-    /// `ConversationRuntime::new` installs it after the ownership transfer;
-    /// the runtime remains inactive until activation, so no dispatch commit
-    /// can race the installation. A standalone registry never has one.
     pub(crate) fn install_durability_gate(&self, gate: Arc<DurabilityGate>) {
         self.state().durability_gate = Some(gate);
     }
 
-    /// Installs the observer and captures every retained record snapshot
-    /// as one atomic registry section.
-    ///
-    /// This is the background-registry half of the Issue #61 adapter
-    /// bootstrap handshake: because installation and the record snapshot
-    /// share the one registry synchronization boundary, a transition
-    /// either linearizes before the section (its snapshot is in the
-    /// returned seed and no observation was fired — the observer did not
-    /// exist yet) or after it (the installed observer fires it into the
-    /// bridge queue). No transition can be lost between the seed and the
-    /// live observation stream and none can be applied twice.
     pub(crate) fn install_observer_and_snapshots(
         &self,
         observer: Arc<dyn BackgroundObserver>,
@@ -1205,23 +1082,12 @@ impl ConversationBackgroundRegistry {
         Ok(())
     }
 
-    /// Reverts a claim taken by [`ConversationBackgroundRegistry::claim_conversation_runtime_inactive`]
-    /// that a `ConversationRuntime` construction then failed after.
-    ///
-    /// Under the registry synchronization boundary the mailbox is restored
-    /// to its exact previous standalone unbound state and the coordinator
-    /// claim is cleared, so a rejected construction leaves no residue and a
-    /// fresh claim of the same identity may be attempted again. This is
-    /// never called on runtime drop: a successfully constructed
-    /// `ConversationRuntime` owns its identity for its lifetime.
     pub(crate) fn release_conversation_runtime_claim(&self, coordinator_claimed: &AtomicBool) {
         let _state = self.state();
         self.resources.mailbox.unbind();
         coordinator_claimed.store(false, Ordering::Release);
     }
 
-    /// Fires the installed observer for one record snapshot while the
-    /// registry lock is held.
     fn observe_record(state: &mut BackgroundRegistryState, index: usize) {
         state.records[index].observation_layout = Arc::default();
         state.observation_generation = state.observation_generation.saturating_add(1);
@@ -1320,10 +1186,6 @@ impl ConversationBackgroundRegistry {
         )
     }
 
-    /// Stages a background dispatch while transferring explicit physical MCP
-    /// generation leases from the originating attempt. The leases are owned
-    /// by the detached runner after the dispatch commit and are released only
-    /// when that runner settles or is rolled back.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn prepare_dispatch_with_mcp_leases(
         &self,
@@ -1409,11 +1271,6 @@ impl ConversationBackgroundRegistry {
         if invocation.mode != ToolInvocationMode::Background {
             return Err(BackgroundDispatchError::NotBackgroundInvocation);
         }
-        // Preparation is allowed during inactive composition, but a
-        // draining/quiescent runtime cannot create another parked runner.
-        // The counted guard remains held through insertion so drain can
-        // either observe the prepared record or wait for this operation to
-        // finish before aborting the private runner.
         let _admission = self
             .resources
             .mailbox
@@ -1422,7 +1279,6 @@ impl ConversationBackgroundRegistry {
                 conversation_id: self.conversation_id.clone(),
             })?;
         let mut state = self.state();
-        // The private native stage must reserve its handoff before START.
         if state.goal_idle_claimed && (!private || matches!(&executor, BackgroundExecutor::Bash(_)))
         {
             return Err(BackgroundDispatchError::GoalAdmissionInProgress);
@@ -1457,11 +1313,6 @@ impl ConversationBackgroundRegistry {
         };
         let cancellation = CancellationSignal::new();
         let gate = Arc::new(Notify::new());
-        // The effective attempt environment is captured here, at prepare
-        // time — strictly before the background ownership commit — and the
-        // detached runner retains exactly this immutable value for its whole
-        // lifetime. It never queries the conversation's current capability
-        // state later.
         let runner = self.spawn_runner(
             execution_id.clone(),
             invocation.clone(),
@@ -1518,10 +1369,6 @@ impl ConversationBackgroundRegistry {
         })
     }
 
-    /// Aborts every prepared-but-uncommitted runner when conversation drain
-    /// closes the ownership boundary. Prepared work has no durable ownership
-    /// fact and its start gate has never been released, so aborting it cannot
-    /// reclaim conversation-owned execution or discard a terminal fact.
     pub(crate) fn abort_prepared_for_drain(&self) {
         let mut state = self.state();
         state.prepared.retain(|execution_id, prepared| {
@@ -1674,7 +1521,7 @@ impl ConversationBackgroundRegistry {
     ///
     /// Returns [`BackgroundDispatchError::ConversationInactive`] when the
     /// owning conversation runtime has not been activated.
-    #[allow(clippy::too_many_lines)] // Ownership COMMIT, rollback and native installation form one boundary.
+    #[allow(clippy::too_many_lines)]
     fn commit_dispatch_with_permission(
         &self,
         execution_id: &ToolExecutionId,
@@ -1682,11 +1529,6 @@ impl ConversationBackgroundRegistry {
         ownership_permission: Option<&Result<DurabilityCommitGuard, OwnershipCommitRefused>>,
         promotion: Option<&BashPromotion>,
     ) -> Result<BackgroundDispatchOutcome, BackgroundDispatchError> {
-        // Hold the shared lifecycle admission guard across the prepared
-        // registry transfer. This keeps a parked ownership attempt inside
-        // the runtime's settlement accounting; the narrower lifecycle
-        // commit boundary below gives drain and the actual durable ownership
-        // fact a deterministic total order.
         let _admission = self
             .resources
             .mailbox
@@ -1695,23 +1537,7 @@ impl ConversationBackgroundRegistry {
                 conversation_id: self.conversation_id.clone(),
             })?;
         let mut state = self.state();
-        // Runtime durability frontier (Issue #60): a new conversation-owned
-        // durable ownership commit must linearize against the owning
-        // runtime's `DurabilityFailed` commit on one synchronization
-        // boundary. The permission guard is held across the durable
-        // ownership write and the record publication below, so a failure
-        // that wins the gate first rejects this dispatch (the prepared
-        // runner is aborted while still parked behind its gate), and an
-        // ownership that wins first is already durably owned before the
-        // failure can be published. A standalone registry has no runtime
-        // gate and commits through the unbound-mailbox path. The gate
-        // handle is copied out of the registry state first: the guard
-        // borrows the gate, never the registry state, so the ownership
-        // commit below may still mutate the state while the guard is held.
         if let Some(Err(refused)) = ownership_permission {
-            // Reject: roll the prepared dispatch back completely — the
-            // runner is aborted while still parked behind its start gate —
-            // and report the runtime-owned health diagnostic.
             self.discard_parked_record(&mut state, execution_id);
             drop(state);
             self.notify_state_change();
@@ -1720,29 +1546,15 @@ impl ConversationBackgroundRegistry {
                 detail: refused.diagnostic.clone(),
             });
         }
-        // The activation gate: observed under this registry critical
-        // section, so the commit linearizes cleanly against
-        // `ConversationRuntime::activate` — a commit that observes the
-        // pre-activation state is refused, one that observes the
-        // post-activation state is a real post-activation transition. On
-        // refusal the prepared handle drops and rolls the dispatch back.
         if self.resources.mailbox.is_bound_inactive() {
             return Err(BackgroundDispatchError::ConversationInactive {
                 conversation_id: self.conversation_id.clone(),
             });
         }
-        // TEST-ONLY ownership-commit boundary: the registry lock is held and
-        // the deciding cancellation observation is next. Tests park here to
-        // make the linearization exact.
         #[cfg(test)]
         if let Some(hook) = &state.commit_hook {
             hook.enter();
         }
-        // The hook above parks before the final ownership boundary. The
-        // lifecycle commit boundary below serializes the decisive lifecycle
-        // read, durable ownership fact, record publication, and runner-gate
-        // release against `Running -> Draining`: drain wins first and this
-        // closure is refused; the closure wins first and drain follows it.
         let commit_result = self.resources.mailbox.with_running_commit(|| {
             if self.resources.mailbox.is_bound_inactive() {
                 self.discard_parked_record(&mut state, execution_id);
@@ -1751,8 +1563,6 @@ impl ConversationBackgroundRegistry {
                 });
             }
             if attempt_cancellation.is_cancelled() {
-                // An unstarted dispatch rolls back at this cut. A private
-                // foreground operation keeps its result and output here.
                 self.discard_parked_record(&mut state, execution_id);
                 return Ok(BackgroundDispatchOutcome::RolledBack);
             }
@@ -1771,14 +1581,6 @@ impl ConversationBackgroundRegistry {
                     ),
                 ));
             }
-            // Issue #12 (M9a): the durable ownership fact commits **before**
-            // the runner's start gate is released, so a detached external
-            // side effect can never begin without durable evidence of its
-            // `ToolExecutionId`, its owning tool call, and the fact that
-            // ownership committed. On a durable failure the dispatch rolls
-            // back completely — the runner is aborted while still parked
-            // behind its gate — so the crash-recovery fold never has to
-            // reason about an execution the store never saw.
             let ownership = background_ownership_event(
                 self.conversation_id.clone(),
                 execution_id.clone(),
@@ -1860,19 +1662,10 @@ impl ConversationBackgroundRegistry {
             })
         });
         if commit_result.is_err() {
-            // A drain that won before the final boundary leaves the prepared
-            // record private. Roll it back before the counted admission is
-            // released, so quiescence cannot become visible with a stale
-            // prepared runner still owned by this dispatch.
             self.discard_parked_record(&mut state, execution_id);
         }
-        // `ownership_permission` (the gate guard) drops with this scope,
-        // after the record publication above: the DurabilityFailed commit
-        // and this ownership commit have one total order on the gate.
         drop(state);
         self.notify_state_change();
-        // A private preparation may have blocked the Goal idle cut. Refusals
-        // and rollback have no terminal inbound of their own to wake admission.
         if !matches!(
             &commit_result,
             Ok(Ok(BackgroundDispatchOutcome::Accepted { .. }))
@@ -1980,7 +1773,6 @@ impl ConversationBackgroundRegistry {
         })
     }
 
-    // The direct diagnostic fixtures use this same transition's owner.
     #[cfg_attr(not(any(test, feature = "test-support")), allow(clippy::unused_self))]
     fn finish_private_output(
         &self,
@@ -2057,9 +1849,6 @@ impl ConversationBackgroundRegistry {
         self.cancel_with_reason(execution_id, BACKGROUND_CANCEL_REASON)
     }
 
-    /// Requests cancellation with the cause owned by the caller. The first
-    /// cancellation transition remains the absorbing registry winner; later
-    /// requests are idempotent and cannot rewrite its cause.
     pub(crate) fn cancel_with_reason(
         &self,
         execution_id: &ToolExecutionId,
@@ -2069,7 +1858,6 @@ impl ConversationBackgroundRegistry {
             .unwrap_or_else(|_| self.snapshot(execution_id))
     }
 
-    /// Commit cancellation intent at the native owner cut without awaiting physical settlement.
     pub(crate) fn cancel_intent(
         &self,
         execution_id: &ToolExecutionId,
@@ -2087,10 +1875,6 @@ impl ConversationBackgroundRegistry {
         stop_reason: Option<&str>,
         project: impl FnOnce(&BackgroundRecord) -> T,
     ) -> Result<Option<T>, crate::runtime::inbound::MailboxError> {
-        // Cancellation of an already-owned execution is a settlement/control
-        // mutation during drain, but a stale caller must not mutate the
-        // registry or publish an observation after quiescence. Standalone
-        // registries have no lifecycle and retain their existing behavior.
         let _settlement = self.resources.mailbox.begin_settlement_admission()?;
         let mut state = self.state();
         let Some(&index) = state.index.get(execution_id) else {
@@ -2296,7 +2080,6 @@ impl ConversationBackgroundRegistry {
         Some(snapshot_of(&state.records[index]))
     }
 
-    /// Hold the existing owner without changing any activity fact.
     #[cfg(test)]
     pub(crate) fn with_activity_lock_for_test(&self, read: impl FnOnce()) {
         let state = self.state();
@@ -2306,7 +2089,6 @@ impl ConversationBackgroundRegistry {
     pub(crate) fn wait_activity_ready(&self) {
         drop(self.state());
     }
-    /// Includes private preparations as well as committed live records.
     pub(crate) fn with_activity<T>(&self, read: impl FnOnce(bool) -> T) -> Option<T> {
         let state = self.inner.try_lock().ok()?;
         let result = read(!state.prepared.is_empty() || !state.activity_records.is_empty());
@@ -2381,43 +2163,7 @@ impl ConversationBackgroundRegistry {
         Ok(cut.page(&state, active_only, MAX_JOB_LIST_LIMIT))
     }
 
-    /// The runner-owned settlement boundary of one execution.
-    ///
-    /// The first registry transition that commits either terminal completion
-    /// or cancellation intent wins the race (see the module documentation).
-    /// A terminal transition may claim at most one runtime inbound
-    /// publication; duplicate settlement calls are idempotent no-ops.
-    ///
-    /// The durable terminal inbound commits **before** the terminal lifecycle
-    /// (Issue #63, Finding 3): the terminal candidate is computed first, the
-    /// notification is durably accepted, and only then is the record exposed
-    /// as terminal. A durable acceptance failure leaves the record
-    /// non-terminal and records the failure, so an observable terminal
-    /// settlement always implies the terminal inbound already committed
-    /// durably.
-    ///
-    /// When cancellation intent already committed (`Cancelling`), the
-    /// executor still owns the physical terminal outcome. An executor-proven
-    /// cancellation is canonicalized to `Cancelled` with the retained
-    /// registry reason, preserving useful bounded result data and artifacts
-    /// where present. Every other executor-proven settlement survives under
-    /// its own truthful terminal state: a proven success settles as
-    /// `Succeeded`, a known failure as `Failed`, a proven deadline
-    /// settlement as `TimedOut`, and an unproven external outcome as
-    /// `OutcomeUnknown` — a cancellation request is not a confirmed
-    /// cancellation, so it never manufactures `Cancelled` over an
-    /// executor-proven outcome and never collapses an unknown into
-    /// `Failed`.
-    ///
-    /// This is durable publication attempt #1 of the production settlement
-    /// continuation; [`ConversationBackgroundRegistry::settle_terminal`]
-    /// drives the bounded retry and the explicit failure report.
     pub(crate) fn finish(&self, execution_id: &ToolExecutionId, result: &ToolExecutionResult) {
-        // A committed runner may finish after the runtime has entered
-        // `Draining`; this narrow guard keeps its durable terminal inbound,
-        // observer callback, and terminal registry transition inside the
-        // runtime's settlement boundary. A stale callback after quiescence is
-        // refused before it can mutate anything.
         let Ok(_settlement) = self.resources.mailbox.begin_settlement_admission() else {
             return;
         };
@@ -2425,14 +2171,6 @@ impl ConversationBackgroundRegistry {
         let Some(index) = state.index.get(execution_id).copied() else {
             return;
         };
-        // Issue #63 (Finding 3 + Blocker 2): compute the terminal candidate
-        // **without** committing the lifecycle, durably accept the terminal
-        // inbound notification, and only then commit the terminal lifecycle.
-        // The observable terminal settlement therefore implies the terminal
-        // inbound already obtained durable ownership. After the executor
-        // returns, the candidate is retained by the registry until settlement
-        // reaches a terminal outcome — it never disappears on a publication
-        // failure.
         let candidate = {
             let record = &state.records[index];
             if record.lifecycle.is_terminal() {
@@ -2450,10 +2188,6 @@ impl ConversationBackgroundRegistry {
         };
         let (settled, stored) = candidate;
         let stored = Arc::new(stored);
-        // The registry retains the terminal candidate before publication, so
-        // a durable acceptance failure cannot lose the executor result and
-        // cannot leave a false `Running` state after the executor has
-        // returned.
         state.records[index].pending_terminal = Some(TerminalCandidate {
             settled,
             result: stored.clone(),
@@ -2469,11 +2203,6 @@ impl ConversationBackgroundRegistry {
             &stored,
             self.resources.clock.now(),
         );
-        // The background terminal notification uses the same durable
-        // acceptance owner as every other inbound producer (Issue #63), with
-        // a deterministic producer correlation so a retry with the same
-        // committed correlation can never publish a duplicate notification.
-        // Durable acceptance commits **before** the terminal lifecycle.
         let correlation = format!("background-terminal:{}", execution_id.as_str());
         let event_id = EventId::new(format!("background-terminal-event:{execution_id}"));
         let event = crate::durable::background_facts::background_terminal_event(
@@ -2509,12 +2238,6 @@ impl ConversationBackgroundRegistry {
                 record.pending_terminal = None;
             }
             Err(_error) => {
-                // The terminal inbound did not obtain durable ownership, so
-                // the record must NOT become terminal and must NOT stay
-                // `Running` after the executor has returned; the runner now
-                // continues only as the registry-owned settlement
-                // continuation, which performs the bounded retry immediately
-                // after this call returns.
                 let record = &mut state.records[index];
                 record.lifecycle = BackgroundLifecycle::PublishingTerminal;
                 record.notification = NotificationState::Failed;
@@ -2540,37 +2263,12 @@ impl ConversationBackgroundRegistry {
         self.notify_state_change();
     }
 
-    /// The production settlement continuation of one returned executor
-    /// (Issue #63): the runner drives the bounded terminal-publication
-    /// budget itself, so no runtime-owned execution can leave its settlement
-    /// path without terminal publication or an explicit degraded outcome.
-    /// A standalone never-claimed registry may retain the candidate in
-    /// `PublishingTerminal` after the bounded budget is exhausted because it
-    /// has no owning `ConversationRuntime` to degrade.
-    ///
-    /// Attempt #1 runs inside [`ConversationBackgroundRegistry::finish`];
-    /// exactly one registry-owned retry follows under the same
-    /// deterministic correlation (`background-terminal:{execution_id}`),
-    /// which resolves exactly-once even when attempt #1 committed durably
-    /// but observed an error. When the bounded budget is exhausted, the
-    /// terminal candidate remains retained in the explicit non-terminal
-    /// `PublishingTerminal` state and the failure is reported to the
-    /// owning conversation runtime through the installed
-    /// [`BackgroundDurabilityFailureSink`]. There is no sleep, no hot loop,
-    /// and no further attempt after the budget is spent.
-    ///
-    /// The failure report commits **before** the abandoned settlement fact
-    /// (M9c): the sink callback is real semantic runtime work, so
-    /// `publication_abandoned` — the fact runtime drain consumes as this
-    /// owner's settlement — becomes observable only once that callback has
-    /// returned and no conversation callback authority remains.
     fn settle_terminal(&self, execution_id: &ToolExecutionId, result: &ToolExecutionResult) {
         #[cfg(any(test, feature = "test-support"))]
         self.resources
             .tool_output
             .settle_background_output(execution_id);
         let supervisor = self.state().supervisor.clone();
-        // Keep the root's settlement admission until its notification has finished.
         let _publication = supervisor
             .as_ref()
             .and_then(|mailbox| mailbox.begin_settlement_admission().ok());
@@ -2615,16 +2313,8 @@ impl ConversationBackgroundRegistry {
         // (failed shutdown, which leaves the lifecycle `Draining` and cannot
         // rely on admission refusal) can complete while the callback is live.
         let Ok(_settlement) = self.resources.mailbox.begin_settlement_admission() else {
-            // Settlement is refused only after `Quiescent`, which drain
-            // cannot publish while this record is still an unsettled
-            // `PublishingTerminal` owner. Nothing may call back into the
-            // conversation from here.
             return;
         };
-        // The sink acquires the coordinator lock and the lock graph already
-        // has a coordinator -> registry edge (the bootstrap handshake), so
-        // the sink is invoked only after every registry lock acquisition
-        // above has been released — never while the registry lock is held.
         let sink = self.state().failure_sink.clone();
         if let Some(sink) = sink {
             sink.terminal_publication_failed(
@@ -2634,24 +2324,9 @@ impl ConversationBackgroundRegistry {
                 ),
             );
         }
-        // The last conversation-facing callback of this runner has returned.
-        // Publishing the abandoned fact is what lets runtime drain stop
-        // waiting on *this* record without abandoning any other owner; from
-        // here the execution owns no remaining callback authority.
         self.mark_publication_abandoned(execution_id);
     }
 
-    /// The bounded retry of the durable terminal publication of one
-    /// execution that is in [`BackgroundLifecycle::PublishingTerminal`],
-    /// using the retained terminal candidate and the stable correlation.
-    ///
-    /// This is attempt #2 of the runner-owned settlement continuation
-    /// ([`ConversationBackgroundRegistry::settle_terminal`]), never an
-    /// external polling API: a `PublishingTerminal` record always retains
-    /// its candidate and reaches a terminal outcome through this seam
-    /// without duplicating the terminal inbound (the correlation is
-    /// exactly-once). For an already-terminal record it is an idempotent
-    /// no-op returning the current snapshot.
     #[must_use]
     fn retry_terminal_publication(
         &self,
@@ -2749,17 +2424,6 @@ impl ConversationBackgroundRegistry {
         Some(snapshot)
     }
 
-    /// Records that one execution spent its whole bounded terminal-publication
-    /// budget and completed its last conversation-facing failure callback;
-    /// only the durable terminal fact is missing.
-    ///
-    /// This is the settlement commit of the runner's continuation: it is
-    /// invoked only after [`BackgroundDurabilityFailureSink::terminal_publication_failed`]
-    /// has returned, so once `publication_abandoned` is observable the
-    /// execution owns no remaining conversation callback authority — no
-    /// failure-sink callback, no observer callback, no Pending Inbound
-    /// attempt, no durability-health mutation, no terminal retry and no
-    /// semantic registry mutation can follow it.
     fn mark_publication_abandoned(&self, execution_id: &ToolExecutionId) {
         {
             let mut state = self.state();
@@ -2775,18 +2439,6 @@ impl ConversationBackgroundRegistry {
         self.notify_state_change();
     }
 
-    /// The active executions that runtime drain must still supervise.
-    ///
-    /// Exclude exhausted native control failures as well as abandoned
-    /// publications. Both retain unresolved ownership evidence for drain.
-    /// A record whose durable terminal publication was abandoned is excluded:
-    /// the abandoned fact is published only after the runner exhausted
-    /// durable terminal publication *and* completed every remaining
-    /// conversation-facing failure callback, so it owns no callback authority
-    /// and can produce no further external effect — re-cancelling and
-    /// re-awaiting it would spin forever. It remains explicit non-terminal
-    /// evidence through
-    /// [`ConversationBackgroundRegistry::abandoned_publications`].
     #[must_use]
     pub(crate) fn unsettled_snapshot(&self) -> Vec<BackgroundExecutionSnapshot> {
         let state = self.state();
@@ -2836,9 +2488,6 @@ impl ConversationBackgroundRegistry {
         Some(operation())
     }
 
-    /// Executions without a durable terminal publication after the runner
-    /// returned. This includes native custody failures that prevented any
-    /// publication attempt. Drain must not claim successful quiescence.
     #[must_use]
     pub(crate) fn abandoned_publications(&self) -> Vec<ToolExecutionId> {
         let state = self.state();
@@ -2850,18 +2499,7 @@ impl ConversationBackgroundRegistry {
             .collect()
     }
 
-    /// Waits until one execution reaches its strongest available settlement:
-    /// a terminal lifecycle, an exhausted native control failure, or an
-    /// abandoned durable terminal publication. The runner has no remaining
-    /// conversation callback authority — the abandoned fact is committed only
-    /// after the runner's last conversation-facing failure callback returned.
-    ///
-    /// Unlike a terminal-only wait this can never strand runtime drain, and
-    /// unlike a global durability-health check it never reports one record's
-    /// failure as another record's settlement.
     pub(crate) async fn wait_until_settled(&self, execution_id: &ToolExecutionId) {
-        // Runtime drain checks abandoned_publications separately to report its
-        // aggregate failure. Both observers use the exact same owner frontier.
         let _ = self.wait_job(execution_id).await;
     }
 
@@ -2903,8 +2541,6 @@ impl ConversationBackgroundRegistry {
         }
         Self::observe_record(&mut state, index);
         let record = &state.records[index];
-        // This event describes a canonical Assistant call. Other callers own
-        // their exact progress in the Job record without inventing an alias.
         let event = record.invocation_id.canonical_call_id().map(|call_id| {
             RuntimeEvent::ToolExecutionProgress {
                 tool_call_id: call_id.clone(),
@@ -2920,21 +2556,12 @@ impl ConversationBackgroundRegistry {
         self.notify_state_change();
     }
 
-    /// The synchronized registry state.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the registry lock is poisoned, which would mean a
-    /// previous operation panicked while holding the lock.
     fn state(&self) -> std::sync::MutexGuard<'_, BackgroundRegistryState> {
         self.inner
             .lock()
             .expect("background registry lock poisoned")
     }
 
-    /// The runner-owned start boundary: the published `Starting` record
-    /// transitions to `Running` immediately before the executor begins.
-    /// A record already claimed by cancellation intent stays `Cancelling`.
     fn mark_running(&self, execution_id: &ToolExecutionId) {
         let mut state = self.state();
         if let Some(prepared) = state.prepared.get_mut(execution_id) {
@@ -3014,10 +2641,6 @@ impl ConversationBackgroundRegistry {
         })
     }
 
-    /// Waits for one execution to enter cancellation settlement using the
-    /// registry's state-change notification. This narrow seam is used by
-    /// runtime supervision tests to distinguish cancellation intent from the
-    /// later terminal transition without polling.
     #[cfg(test)]
     pub(crate) async fn wait_until_cancelling(
         &self,
@@ -3046,14 +2669,10 @@ impl ConversationBackgroundRegistry {
         };
         if discarded {
             self.notify_state_change();
-            // No canonical terminal notification exists for a private owner.
-            // Revisit a Goal idle decision that this preparation blocked.
             self.resources.mailbox.wake().notify_one();
         }
     }
 
-    /// A handoff refusal leaves the running operation and its output with
-    /// the foreground caller. Only an unstarted detached dispatch rolls back.
     fn discard_parked_record(
         &self,
         state: &mut BackgroundRegistryState,
@@ -3068,10 +2687,6 @@ impl ConversationBackgroundRegistry {
         }
     }
 
-    /// The shared prepared-dispatch rollback under the held registry lock:
-    /// aborts the parked runner and discards its allocated live-output
-    /// file.
-    // The direct diagnostic fixtures use this same transition's owner.
     #[cfg_attr(not(any(test, feature = "test-support")), allow(clippy::unused_self))]
     fn discard_prepared_record(
         &self,
@@ -3100,7 +2715,6 @@ impl ConversationBackgroundRegistry {
         }
     }
 
-    /// Spawns the gated runner of one background execution.
     #[allow(clippy::too_many_arguments)]
     fn spawn_runner(
         &self,
@@ -3115,8 +2729,6 @@ impl ConversationBackgroundRegistry {
         let registry = self.clone();
         tokio::spawn(async move {
             gate.notified().await;
-            // Keep the explicit physical generation owners alive from
-            // dispatch publication until the detached execution settles.
             let _mcp_leases = mcp_leases;
             let mut private_owner = registry
                 .state()
@@ -3125,11 +2737,6 @@ impl ConversationBackgroundRegistry {
                 .and_then(|prepared| prepared.private_owner.clone());
             #[cfg(test)]
             let first_poll_hook = registry.state().first_poll_hook.clone();
-            // TEST-ONLY first-poll boundary: the cached owner is already
-            // acquired and the first executor poll is the next executor
-            // contact — exactly where a stale authority used to retire an
-            // already-adopted operation. The gate is awaited, so no OS
-            // worker ever parks here.
             #[cfg(test)]
             if let Some(gate) = &first_poll_hook {
                 gate.enter().await;
@@ -3140,15 +2747,10 @@ impl ConversationBackgroundRegistry {
                 execution_id: execution_id.clone(),
             };
             let resources = &registry.resources;
-            // The record — not a start-time copy — is the absorbing cause
-            // authority of this execution. The runner starts before any
-            // cancellation exists, so the executor must read the winner
-            // when it observes cancellation.
             let cause = Arc::new(BackgroundCancellationCause {
                 registry: registry.clone(),
                 execution_id: execution_id.clone(),
             });
-            // Detached work has no attempt or ToolResult-batch authority.
             let context = ToolExecutionContext::new(
                 &registry.conversation_id,
                 Some(&execution_id),
@@ -3159,9 +2761,6 @@ impl ConversationBackgroundRegistry {
                 &resources.tool_output,
                 &environment,
             );
-            // The registry remains the detached lifecycle owner. Cancellation
-            // transfers physical ownership to the same settlement plane used
-            // by foreground execution; foreground deadline policy is absent.
             let result = {
                 let crate::tools::executor::ToolExecutionHandle {
                     completion,
@@ -3183,35 +2782,6 @@ impl ConversationBackgroundRegistry {
                         owner
                             .with_active(|| completion.as_mut().poll(cx))
                             .unwrap_or_else(|| {
-                                // A refused grant is absorbing — the attempt
-                                // stays cancelled — so the second cut reads
-                                // the durable-ownership authority under the
-                                // same registry mutex the ownership commit
-                                // holds across its own deciding
-                                // attempt-cancellation check and the
-                                // prepared -> owned transfer:
-                                // - A commit that observes the
-                                //   already-cancelled attempt rolls back and
-                                //   never inserts `index`; the refused grant
-                                //   proves cancellation is already
-                                //   observable, so no commit that decides
-                                //   after this read can transfer either.
-                                // - A commit that passed that check before
-                                //   the cancellation keeps the registry lock
-                                //   through `index` insertion and finishes
-                                //   deciding before this read can start.
-                                // `index` membership is therefore the exact
-                                // transfer evidence: present means the
-                                // conversation-owned Job's own cancellation
-                                // authority governs this as-yet-unstarted
-                                // operation — the retired attempt's
-                                // cancellation is the expected
-                                // post-promotion teardown, not Job evidence —
-                                // while absent means the stage is still
-                                // private or already rolled back and the
-                                // refused attempt grant retires it. The
-                                // executor poll itself runs after the guard
-                                // drops, outside the registry mutex.
                                 let committed = registry.state().index.contains_key(&execution_id);
                                 if committed {
                                     completion.as_mut().poll(cx)
@@ -3255,8 +2825,6 @@ impl ConversationBackgroundRegistry {
         })
     }
 
-    /// Stores a private-stage result without a terminal inbound, or publishes
-    /// the normal terminal once the record has been adopted into the listing.
     async fn deliver_runner_result(
         &self,
         execution_id: &ToolExecutionId,
@@ -3299,13 +2867,6 @@ impl ConversationBackgroundRegistry {
     }
 }
 
-/// The conversation background registry record is the absorbing
-/// cancellation-cause authority of one detached execution.
-///
-/// The registry commits the cause at the one `Starting|Running -> Cancelling`
-/// transition and never rewrites it, so this view is a live read of that one
-/// store. It is deliberately not a second cause store: an execution that has
-/// not been cancelled reports the conversation-owned default.
 struct BackgroundCancellationCause {
     registry: ConversationBackgroundRegistry,
     execution_id: ToolExecutionId,
@@ -3341,11 +2902,6 @@ fn snapshot_of(record: &BackgroundRecord) -> BackgroundExecutionSnapshot {
     }
 }
 
-/// The deterministic accepted result of a successful background dispatch.
-///
-/// Renders the Job ID and stable Client output path for either launch.
-/// The executor appends decoded text to the file from the first byte. The
-/// receipt exposes its locator as ordinary textual metadata.
 fn accepted_result(
     job_id: JobId,
     elapsed: std::time::Duration,
@@ -3391,7 +2947,6 @@ fn accepted_result(
         "wall_time_seconds": elapsed.as_secs_f64(),
         "note": guidance,
     });
-    // Escaping control characters can expand the tail by up to six times.
     if value.to_string().len() > crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES {
         let start = output.ceil_char_boundary(output.len().saturating_sub(8 * 1024));
         value["output"] = serde_json::json!(&output[start..]);
@@ -3446,24 +3001,6 @@ fn terminal_inbound_message(
     }
 }
 
-/// Computes the terminal settlement candidate of one returned executor.
-///
-/// The lifecycle never claims a stronger external outcome than the canonical
-/// [`ToolExecutionStatus`] proves: a proven success settles as `Succeeded`,
-/// a known failure as `Failed`, policy/approval refusal as `Denied`,
-/// a proven deadline settlement as `TimedOut`,
-/// and an unproven external outcome as `OutcomeUnknown`. `Cancelling` is
-/// non-terminal: cancellation intent committed there, but the executor owns
-/// the physical terminal outcome. Only an executor-proven `Cancelled` is
-/// canonicalized to `Cancelled` with the retained registry reason and the
-/// phase derived from the registry's logical start frontier (`BeforeStart`
-/// or `DuringExecution`); a cancellation request alone can never
-/// manufacture a cancellation settlement over an executor-proven success,
-/// failure, timeout, or honest unknown — a cancellation request is not a
-/// confirmed cancellation.
-///
-/// Returns `None` when the record cannot transition (already terminal or
-/// `PublishingTerminal`).
 fn terminal_candidate(
     lifecycle: BackgroundLifecycle,
     cancel_reason: Option<CancellationReason>,
@@ -3479,10 +3016,6 @@ fn terminal_candidate(
         BackgroundLifecycle::Starting | BackgroundLifecycle::Running => match result.status {
             ToolExecutionStatus::Success => (BackgroundLifecycle::Succeeded, result.clone()),
             ToolExecutionStatus::Cancelled { reason, .. } => {
-                // `executor_started` records whether `mark_running` crossed
-                // the detached runner's logical start frontier. Do not trust a
-                // provisional executor-provided phase; the registry owns
-                // the canonical phase.
                 let mut canonical = result.clone();
                 canonical.status = ToolExecutionStatus::Cancelled { reason, phase };
                 (BackgroundLifecycle::Cancelled, canonical)
@@ -3495,34 +3028,14 @@ fn terminal_candidate(
             }
         },
         BackgroundLifecycle::Cancelling => match result.status {
-            ToolExecutionStatus::Success => {
-                // The executor raced past the cancellation request and
-                // proved physical success. Cancellation intent owns the
-                // request fact and its reason, but it cannot overwrite a
-                // terminal outcome the executor already proved.
-                (BackgroundLifecycle::Succeeded, result.clone())
-            }
+            ToolExecutionStatus::Success => (BackgroundLifecycle::Succeeded, result.clone()),
             ToolExecutionStatus::Denied { .. } => (BackgroundLifecycle::Denied, result.clone()),
             ToolExecutionStatus::Failed { .. } => (BackgroundLifecycle::Failed, result.clone()),
-            ToolExecutionStatus::TimedOut => {
-                // The executor proved the deadline settlement; the
-                // cancellation request did not manufacture it.
-                (BackgroundLifecycle::TimedOut, result.clone())
-            }
+            ToolExecutionStatus::TimedOut => (BackgroundLifecycle::TimedOut, result.clone()),
             ToolExecutionStatus::OutcomeUnknown { .. } => {
-                // The executor could not prove the external outcome after
-                // the cancellation request (for example an unconfirmed
-                // remote termination). A cancellation request is not a
-                // confirmed cancellation result, so the honest unknown
-                // survives the cancellation winner.
                 (BackgroundLifecycle::OutcomeUnknown, result.clone())
             }
             ToolExecutionStatus::Cancelled { .. } => {
-                // The executor proved physical cancellation settlement;
-                // the registry owns the canonical reason and phase. The
-                // `Starting|Running -> Cancelling` transition always commits
-                // the reason, so a missing reason here is a broken internal
-                // invariant, never a recoverable condition.
                 let reason = cancel_reason
                     .expect("Cancelling background execution must retain its cancellation reason");
                 let mut canonical = result.clone();
@@ -3540,17 +3053,6 @@ fn terminal_candidate(
     })
 }
 
-/// The durable ownership fact of one detached execution (Issue #12, M9a).
-///
-/// The fact carries exactly the identity a restart needs to answer "which
-/// `ToolExecutionId` existed, for which `ToolCall`/tool, and was ownership
-/// committed?" — never the invocation arguments, the environment, or any
-/// executor state, all of which are process-local runtime state.
-///
-/// The envelope carries no attempt identity: a committed background execution
-/// deliberately outlives the attempt that dispatched it, so binding the fact
-/// to that attempt's durable lifecycle would make the attempt's own terminal
-/// contradict a still-open background execution.
 fn background_ownership_event(
     conversation_id: ConversationId,
     execution_id: ToolExecutionId,
@@ -3579,23 +3081,6 @@ fn background_ownership_event(
     })
 }
 
-/// The recovery-generated terminal publication of one detached execution that
-/// was durably owned but never settled before the process restarted (Issue
-/// #12, M9a).
-///
-/// The identity contract is deliberately **identical** to the live settlement
-/// path — the same `MessageId` and the same producer correlation — so a live
-/// publication and a recovery publication are mutually exclusive by
-/// construction: whichever commits first owns the one notification, and the
-/// other is either refused by the durable `background:{execution_id}`
-/// lifecycle terminal or resolved as an idempotent correlation retry.
-///
-/// The published state is [`BackgroundTerminalState::OutcomeUnknown`], never
-/// `Failed`: the old task/process did not survive the restart and its actual
-/// external outcome is unknown. Nothing is relaunched.
-/// The background progress reporter handed to detached executors: it
-/// updates the registry's latest progress snapshot and emits the
-/// corresponding canonical execution fact.
 struct BackgroundProgressReporter {
     registry: ConversationBackgroundRegistry,
     execution_id: ToolExecutionId,
@@ -3631,7 +3116,6 @@ pub(crate) mod test_sync {
 
     use tokio::sync::watch;
 
-    /// The two-phase gate of the commit boundary.
     #[derive(Debug, Default)]
     pub(crate) struct CommitBoundaryHook {
         state: Mutex<HookState>,
@@ -3657,7 +3141,6 @@ pub(crate) mod test_sync {
             }
         }
 
-        /// Blocks until the commit boundary was entered.
         pub(crate) fn wait_entered(&self) {
             let mut state = self.state.lock().expect("commit hook lock poisoned");
             while !state.entered {
@@ -3665,7 +3148,6 @@ pub(crate) mod test_sync {
             }
         }
 
-        /// Releases a parked commit boundary.
         pub(crate) fn proceed(&self) {
             let mut state = self.state.lock().expect("commit hook lock poisoned");
             state.proceed = true;
@@ -3699,8 +3181,6 @@ pub(crate) mod test_sync {
     }
 
     impl FirstPollGate {
-        /// Publishes `entered`, then asynchronously parks until
-        /// [`FirstPollGate::resume`].
         pub(crate) async fn enter(&self) {
             self.entered.send_replace(true);
             self.resume
@@ -3710,7 +3190,6 @@ pub(crate) mod test_sync {
                 .expect("the first-poll gate outlives its parked runner");
         }
 
-        /// Asynchronously waits until the runner reached the boundary.
         pub(crate) async fn wait_entered(&self) {
             self.entered
                 .subscribe()
@@ -3719,7 +3198,6 @@ pub(crate) mod test_sync {
                 .expect("the first-poll gate outlives its parked runner");
         }
 
-        /// Releases the parked runner.
         pub(crate) fn resume(&self) {
             self.resume.send_replace(true);
         }
@@ -4079,8 +3557,6 @@ mod tests {
             crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
         let stage = stage_bash(&fixture, &executor, &cancellation);
 
-        // This is a current-thread test. The gate was opened, but the runner
-        // gets its first opportunity only after the attempt is cancelled.
         assert!(cancellation.request_cancel(CancellationReason::RuntimeShutdown));
         tokio::time::timeout(std::time::Duration::from_secs(5), stage.settled.notified())
             .await
@@ -4338,8 +3814,6 @@ mod tests {
             .await
             .expect("the runner reached the first-poll boundary");
 
-        // The foreground budget expires while the runner is parked: the
-        // ownership transfer commits durably and publishes the Job.
         let attempt_signal = cancellation.signal();
         let outcome = stage
             .adopt(&attempt_signal, std::time::Duration::ZERO)
@@ -4348,8 +3822,6 @@ mod tests {
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
             panic!("the parked runner must not block the ownership transfer")
         };
-        // The retiring attempt is cancelled after the transfer — the exact
-        // stale-owner trigger — while the runner is still parked.
         assert!(cancellation.request_cancel(CancellationReason::RuntimeShutdown));
         ParkedAdoption {
             first_poll,
@@ -4357,12 +3829,6 @@ mod tests {
         }
     }
 
-    /// The stale-owner regression: the ownership transfer commits and the
-    /// retired attempt is cancelled while the runner is parked between its
-    /// cached-owner snapshot and its first executor poll. Once released,
-    /// the already-adopted operation must still physically start and settle
-    /// under Job authority instead of retiring the accepted Job as
-    /// `Cancelled` without ever running.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn adopted_stage_still_starts_after_the_retired_attempt_is_cancelled() {
         let fixture = registry("conv_5229248d-eb62-70e9-8cd9-7c339ef1e616");
@@ -4401,11 +3867,6 @@ mod tests {
         );
     }
 
-    /// Post-promotion cancellation independence before the first poll: the
-    /// adopted Job records its own cancellation while the runner is still
-    /// parked, so the operation never physically starts and settles
-    /// `Cancelled` under the Job's recorded cause and start frontier —
-    /// never the stale attempt's reason.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn adopted_stage_settles_under_job_owned_cancellation() {
         let fixture = registry("conv_5229248d-eb62-70e9-8cd9-7c339ef1e617");
@@ -4415,9 +3876,6 @@ mod tests {
         });
         let parked = adopt_while_runner_is_parked(&fixture, &executor).await;
 
-        // The Job authority — not the retired attempt — owns cancellation
-        // of the transferred execution, already before the first executor
-        // poll.
         let cancelling = fixture
             .registry
             .cancel_with_reason(&parked.execution_id, CancellationReason::UserRequested)
@@ -4454,16 +3912,6 @@ mod tests {
         );
     }
 
-    // --- The background domain's own bounded discovery read model (#180) ---
-    //
-    // These prove the read model directly against the registry's own record
-    // vector: ordering, filtering, counting, and bounding involve no runner,
-    // no process, and no settlement. The listing type is the background
-    // domain's own — nothing here names the model-facing `execution`
-    // control plane.
-
-    /// Seeds one synthetic record in allocation order, so listing order can
-    /// be asserted against a known allocation sequence.
     fn seed_record(
         registry: &ConversationBackgroundRegistry,
         id: &str,
@@ -4678,8 +4126,6 @@ mod tests {
         ));
     }
 
-    /// The registry's authoritative order is its own allocation order,
-    /// reversed: the most recently allocated execution first.
     #[test]
     fn background_listing_is_newest_first_in_the_registrys_allocation_order() {
         let plane = registry("conv_3b3799ec-ed96-703a-86e9-da36ce2518b9");
@@ -4808,8 +4254,6 @@ mod tests {
         );
     }
 
-    /// `active_only` is the domain's own lifecycle classification, under
-    /// which `PublishingTerminal` is still active.
     #[test]
     fn background_listing_active_only_uses_the_domains_own_classification() {
         let plane = registry("conv_cfa2065c-060d-7e05-9af5-4453f632beb2");
@@ -4859,9 +4303,6 @@ mod tests {
         );
     }
 
-    /// `matched` counts every matching record before the bound, and the
-    /// materialized prefix stays finite — so a caller can report truncation
-    /// without the registry ever building an unbounded response.
     #[test]
     fn background_listing_counts_matches_before_its_materialization_bound() {
         let plane = registry("conv_6ea98e8f-3661-7844-a0aa-a982c3fc2d79");
@@ -4899,7 +4340,6 @@ mod tests {
             ]
         );
 
-        // A zero bound still reports the whole matching population.
         let none = plane.registry.listing(false, 0);
         assert_eq!(
             none.snapshots,
@@ -4908,7 +4348,6 @@ mod tests {
         assert_eq!(none.matched, 9);
     }
 
-    /// Listing is a pure read: it changes no lifecycle and no settlement.
     #[test]
     fn background_listing_mutates_neither_lifecycle_nor_settlement() {
         let plane = registry("conv_7262a935-6df4-75f3-952f-fde907534948");
@@ -4937,8 +4376,6 @@ mod tests {
         }
 
         assert_eq!(plane.registry.all_snapshots(), before);
-        // No settlement candidate is claimed and no terminal notification
-        // advances: a listing is not a settlement boundary.
         let state = plane.registry.state();
         assert!(
             state.records.iter().all(|record| {
@@ -4970,8 +4407,6 @@ mod tests {
     struct TestRegistry {
         registry: ConversationBackgroundRegistry,
         mailbox: ConversationInboundMailbox,
-        // Declared LAST: fields drop in declaration order, so the registry
-        // and its handles drop before the temporary directory is removed.
         _dir: tempfile::TempDir,
     }
 
@@ -5004,8 +4439,6 @@ mod tests {
         }
     }
 
-    /// A background registry over an explicit file-backed durable store, so a
-    /// test can inject acceptance faults and reopen the database.
     struct FileRegistry {
         _dir: tempfile::TempDir,
         registry: ConversationBackgroundRegistry,
@@ -5143,8 +4576,6 @@ mod tests {
         });
         entrance.await.unwrap();
 
-        // The callback is parked at the real Goal idle frontier. Registry reads,
-        // cancellation and admission refusal must finish before it is released.
         let observing = fixture.registry.clone();
         let preparing = executor.clone();
         let controls = tokio::task::spawn_blocking(move || {
@@ -5261,19 +4692,11 @@ mod tests {
         assert_eq!(fixture.registry.with_goal_idle(|| true), Some(true));
     }
 
-    /// A dispatch commit on a registry whose mailbox is bound to an
-    /// inactive conversation runtime is refused typed (Issue #61): no
-    /// published record, no accepted result, and the runner never begins —
-    /// the prepared dispatch rolls back completely. The shared lifecycle's
-    /// activation transition restores normal dispatch.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn commit_is_refused_while_the_owning_runtime_is_inactive() {
         let fixture = registry("conv_5229248d-eb62-70e9-8cd9-7c339ef1e603");
         let (executor, mut started, release) = IgnoreCancellationExecutor::new(success());
         let executor: Arc<dyn ToolExecutor> = Arc::new(executor);
-        // Claim the registry's mailbox exactly as
-        // `ConversationRuntime::new` does: the ownership transfer binds
-        // the mailbox with a fresh Inactive shared lifecycle.
         let lifecycle = crate::runtime::types::ConversationLifecycle::new();
         fixture.mailbox.bind_inactive(&lifecycle);
 
@@ -5298,8 +4721,6 @@ mod tests {
         );
         assert!(!*started.borrow(), "the rolled-back runner never began");
 
-        // Activation (the shared lifecycle transition) restores normal
-        // dispatch.
         assert!(lifecycle.activate(), "the first activation wins");
         let prepared = prepare(&fixture, &executor);
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = fixture
@@ -5322,11 +4743,6 @@ mod tests {
         );
     }
 
-    /// Cancellation observable at the ownership-commit boundary rolls the
-    /// prepared dispatch back: no published record, no accepted result, and
-    /// the runner never begins. The test parks the commit exactly between
-    /// lock acquisition and the deciding cancellation observation, so the
-    /// race is proven without timing assumptions.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancellation_observable_at_the_commit_boundary_rolls_back() {
         let fixture = registry("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
@@ -5380,9 +4796,6 @@ mod tests {
         );
     }
 
-    /// Ownership committed at the boundary is never reclaimable: after the
-    /// commit completes, a later attempt cancellation cannot stop the
-    /// conversation-owned runner.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn commit_wins_and_later_attempt_cancellation_cannot_reclaim() {
         let fixture = registry("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
@@ -5415,7 +4828,6 @@ mod tests {
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
             panic!("expected accepted");
         };
-        // Attempt cancellation after the commit cannot reclaim the work.
         attempt_cancellation.cancel();
         await_test_started(&mut started, "the conversation-owned runner still starts").await;
         release.send_replace(true);
@@ -5427,11 +4839,6 @@ mod tests {
         );
     }
 
-    /// M9c: the runtime drain wins before the background ownership boundary.
-    /// The deterministic hook parks the real registry commit after its first
-    /// lifecycle observation; drain then closes the shared lifecycle, so the
-    /// second observation rolls the prepared dispatch back and never releases
-    /// the runner's start gate.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn runtime_drain_wins_background_ownership_boundary() {
         let fixture = registry("conv_b8a79d0d-7164-7df2-87a6-81d0d1a98ab4");
@@ -5486,10 +4893,6 @@ mod tests {
         );
     }
 
-    /// M9c: the background ownership boundary wins before drain. The commit
-    /// returns its durable ownership result first; drain then treats the
-    /// record as conversation-owned, requests runtime cancellation, and
-    /// waits for the existing registry terminal/publication state machine.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn background_ownership_boundary_wins_runtime_drain() {
         let fixture = registry("conv_7870f0d8-bc08-7838-abf3-638d0f5eef7d");
@@ -5536,9 +4939,6 @@ mod tests {
             .cancel_with_reason(&execution_id, CancellationReason::RuntimeShutdown)
             .expect("owned execution remains cancellable during drain");
         assert_eq!(cancelling.state, BackgroundLifecycle::Cancelling);
-        // The executor ignores the drain's cancellation request and proves
-        // success: cancellation intent cannot overwrite the executor-proven
-        // outcome (Issue #202).
         release.send_replace(true);
         let terminal = wait_for_terminal(&fixture, &execution_id).await;
         assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
@@ -5556,16 +4956,6 @@ mod tests {
         );
     }
 
-    /// Cancellation winner consistency: cancellation commits while the
-    /// executor runs; the executor ignores cancellation and returns
-    /// `Success`; the registry canonicalizes the stored terminal result to
-    /// `Cancelled` with the retained reason, and exactly one terminal
-    /// inbound publication exists.
-    /// Outcome certainty (Issue #202): cancellation intent commits while the
-    /// executor runs, but the executor ignores the request and proves
-    /// physical success. Cancellation intent owns the request fact and its
-    /// reason, not the physical outcome: the execution settles as
-    /// `Succeeded` with `ToolExecutionStatus::Success` — never `Cancelled`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancellation_intent_preserves_an_executor_proven_success() {
         let fixture = registry("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
@@ -5583,11 +4973,8 @@ mod tests {
             panic!("accepted");
         };
         await_test_started(&mut started, "runner started").await;
-        // Cancellation intent commits in the registry while the executor is
-        // running.
         let cancelling = fixture.registry.cancel(&execution_id).expect("cancel");
         assert_eq!(cancelling.state, BackgroundLifecycle::Cancelling);
-        // The executor ignores cancellation and returns Success.
         release.send_replace(true);
         let terminal = wait_for_terminal(&fixture, &execution_id).await;
         assert_eq!(
@@ -5628,12 +5015,6 @@ mod tests {
         );
     }
 
-    /// Outcome certainty (Issue #202): cancellation intent commits while the
-    /// executor runs, and the executor proves physical cancellation
-    /// settlement. Only this case settles as `Cancelled`, and the registry
-    /// canonicalizes the result with the retained registry cancellation
-    /// reason and the `DuringExecution` phase, replacing the executor's
-    /// provisional reason and phase.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancellation_intent_canonicalizes_an_executor_proven_cancellation() {
         let fixture = registry("conv_f5ee60f1-f778-779f-879d-92f282e152be");
@@ -5659,11 +5040,8 @@ mod tests {
             panic!("accepted");
         };
         await_test_started(&mut started, "runner started").await;
-        // Cancellation intent commits in the registry while the executor is
-        // running.
         let cancelling = fixture.registry.cancel(&execution_id).expect("cancel");
         assert_eq!(cancelling.state, BackgroundLifecycle::Cancelling);
-        // The executor proves physical cancellation settlement.
         release.send_replace(true);
         let terminal = wait_for_terminal(&fixture, &execution_id).await;
         assert_eq!(
@@ -5702,10 +5080,6 @@ mod tests {
         );
     }
 
-    /// Outcome certainty (Issue #202): an executor that returns
-    /// `OutcomeUnknown` without a cancellation winner settles under the
-    /// truthful terminal lifecycle `OutcomeUnknown` — never `Failed` — and
-    /// the stored result keeps its unknown status.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn outcome_unknown_settles_as_outcome_unknown_not_failed() {
         let fixture = registry("conv_5977bd2b-f716-7747-bbdc-9e0d573554de");
@@ -5748,8 +5122,6 @@ mod tests {
         ));
     }
 
-    /// Outcome certainty (Issue #202): a proven deadline settlement settles
-    /// under `TimedOut`, not under the generic `Failed`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn timed_out_settles_as_timed_out_not_failed() {
         let fixture = registry("conv_b4656cbc-4ef4-7109-81cb-beddfc802ac8");
@@ -5781,12 +5153,6 @@ mod tests {
         ));
     }
 
-    /// Cancellation winner + unconfirmed external cancellation (Issue #202):
-    /// cancellation intent commits while the executor runs, and the executor
-    /// then reports `OutcomeUnknown` because remote termination could not be
-    /// confirmed. The unknown outcome survives the cancellation winner: the
-    /// lifecycle is neither rewritten to `Cancelled` (a cancellation request
-    /// is not a confirmed cancellation) nor collapsed into `Failed`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancellation_winner_preserves_an_unconfirmed_outcome_unknown() {
         let fixture = registry("conv_80ff6e84-42c6-7500-b9aa-34057d02f303");
@@ -5812,10 +5178,8 @@ mod tests {
             panic!("accepted");
         };
         await_test_started(&mut started, "runner started").await;
-        // Cancellation intent wins in the registry while the executor runs.
         let cancelling = fixture.registry.cancel(&execution_id).expect("cancel");
         assert_eq!(cancelling.state, BackgroundLifecycle::Cancelling);
-        // The executor cannot prove the remote termination.
         release.send_replace(true);
         let terminal = wait_for_terminal(&fixture, &execution_id).await;
         assert_eq!(
@@ -5839,9 +5203,6 @@ mod tests {
         ));
     }
 
-    /// A test observer collecting every published snapshot in order, so a
-    /// regression can prove the exact transition sequence (including the
-    /// intermediate non-terminal publication-pending state).
     #[derive(Default)]
     struct CollectingObserver {
         snapshots: std::sync::Mutex<Vec<super::BackgroundExecutionSnapshot>>,
@@ -6004,7 +5365,6 @@ mod tests {
                 .unwrap();
             registry
         };
-        // Reproduce the directory edge written by the child's admission.
         drop(reopen(supervisor.clone()));
         let database = rusqlite::Connection::open(plane.store_path()).unwrap();
         assert_eq!(database.execute(
@@ -6036,15 +5396,8 @@ mod tests {
         ));
     }
 
-    /// Issue #63 (Blocker 2, Tests 1+2): when the real runner's first
-    /// durable terminal-inbound publication fails, the **production**
-    /// settlement continuation — never a test-only manual retry — performs
-    /// the bounded registry-owned retry: the record passes through the
-    /// explicit `PublishingTerminal` state and reaches its terminal state
-    /// exactly once, with exactly one durable terminal inbound under the
-    /// stable deterministic correlation.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[allow(clippy::too_many_lines)] // One settlement path, asserted end to end.
+    #[allow(clippy::too_many_lines)]
     async fn first_publication_failure_is_retried_by_the_production_runner() {
         let fixture = file_registry("conv_9322b284-dad8-7d4c-bca9-737a4585658c");
         let observer = Arc::new(CollectingObserver::default());
@@ -6079,8 +5432,6 @@ mod tests {
         fixture.store.arm_fail_accept_times(1);
         release.send_replace(true);
 
-        // The production path itself advances the record to terminal; no
-        // test code drives the retry.
         let terminal = tokio::time::timeout(
             TEST_LIVENESS_GUARD,
             fixture.registry.wait_until_terminal(&execution_id),
@@ -6091,9 +5442,6 @@ mod tests {
         assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
         assert!(terminal.result.is_some(), "the terminal result is stored");
 
-        // The transition sequence proves attempt #1 failed into the
-        // explicit publication-pending state and the production retry
-        // committed the terminal lifecycle.
         let states: Vec<BackgroundLifecycle> = observer
             .snapshots
             .lock()
@@ -6127,8 +5475,6 @@ mod tests {
             "the retry commits the terminal lifecycle after the failed attempt: {states:?}"
         );
 
-        // Durable terminal inbound exactly once, under the stable
-        // correlation: the retry resolved the same acceptance.
         let items = fixture.store.load_pending().expect("load");
         assert_eq!(items.len(), 1, "exactly one durable terminal inbound");
         let expected_correlation = format!("background-terminal:{}", execution_id.as_str());
@@ -6138,9 +5484,6 @@ mod tests {
             "the bounded retry used the same deterministic correlation"
         );
         let events = fixture.store.read_events(None, 10).expect("events").events;
-        // The durable background lifecycle is exactly two facts: the
-        // ownership commit that preceded the external side effect (Issue #12,
-        // M9a) and the one terminal publication that closes it.
         assert!(
             matches!(
                 &events[0].event,
@@ -6172,13 +5515,6 @@ mod tests {
         ));
     }
 
-    /// Issue #63 (Blocker 2, Test 3): when the bounded publication budget
-    /// (attempt #1 in `finish` plus the one registry-owned retry) is
-    /// exhausted, the terminal candidate remains retained in the explicit
-    /// non-terminal `PublishingTerminal` state, no false terminal
-    /// publication exists, and the registry reports the failure through the
-    /// narrow durability-failure seam exactly once — no hot loop and no
-    /// further publication attempts.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn exhausted_publication_budget_retains_candidate_and_reports_failure() {
         let fixture = file_registry("conv_db8fb642-5db8-7a94-ba32-ec583e6b458a");
@@ -6217,14 +5553,10 @@ mod tests {
         fixture.store.arm_fail_accept_times(2);
         release.send_replace(true);
 
-        // The runner reports the exhausted budget through the failure seam
-        // after attempt #2 — deterministically, no polling.
         tokio::time::timeout(TEST_LIVENESS_GUARD, sink.notify.notified())
             .await
             .expect("the exhausted budget report exceeded the liveness guard");
 
-        // The candidate remains retained in the explicit non-terminal
-        // state; no false terminal publication exists.
         let snapshot = fixture.registry.snapshot(&execution_id).expect("record");
         assert_eq!(snapshot.state, BackgroundLifecycle::PublishingTerminal);
         assert_ne!(
@@ -6252,10 +5584,6 @@ mod tests {
             "no durable canonical record committed"
         );
 
-        // Bounded: exactly two publication attempts (two `PublishingTerminal`
-        // transitions) and exactly one exhaustion report — the sink fires
-        // after the last attempt, so no further attempt can still be in
-        // flight; there is no hot loop.
         let states: Vec<BackgroundLifecycle> = observer
             .snapshots
             .lock()
@@ -6279,9 +5607,6 @@ mod tests {
         assert_eq!(calls, 1, "the exhaustion was reported exactly once");
     }
 
-    /// Issue #63 (Finding 3): successful terminal settlement implies the
-    /// terminal inbound already obtained durable ownership, and that durable
-    /// delivery survives a reopen (process restart).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn successful_terminal_settlement_implies_durable_inbound_ownership() {
         let fixture = file_registry("conv_9332f327-f50a-7424-8d79-03312b58bac0");
@@ -6313,15 +5638,11 @@ mod tests {
             .await
             .expect("terminal");
         assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
-        // The durable terminal inbound is owned before the terminal registry
-        // state: it is durably pending, awaiting safe-boundary adoption.
         assert_eq!(
             fixture.store.load_pending().expect("load").len(),
             1,
             "exactly one durable terminal delivery"
         );
-        // A second connection over the same database file (the process
-        // restart boundary) observes the same durable delivery.
         let reopened = crate::durable::SqliteConversationStore::open(
             ConversationId::new("conv_9332f327-f50a-7424-8d79-03312b58bac0"),
             fixture.store_path(),
@@ -6462,28 +5783,17 @@ mod tests {
         .expect("execution record")
     }
 
-    /// The unused-reason guard: `BACKGROUND_CANCEL_REASON` is the
-    /// conversation-owned cancellation reason.
     #[test]
     fn background_cancel_reason_is_user_requested() {
         assert_eq!(BACKGROUND_CANCEL_REASON, CancellationReason::UserRequested);
     }
 
-    // -------------------------------------------------------------------
-    // Issue #86: the background live-output channel
-    // -------------------------------------------------------------------
-
-    /// A no-op progress reporter for direct native-tool invocations.
     struct NoopProgress;
 
     impl crate::tools::executor::ProgressReporter for NoopProgress {
         fn report(&self, _progress: ToolProgress) {}
     }
 
-    /// Background ownership captures the attempt's effective
-    /// `ToolEnvironment` at prepare time. The detached runner keeps exactly
-    /// that value even after the conversation's current capability state
-    /// moves on.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn background_execution_keeps_the_attempt_tool_environment() {
         let fixture = registry("conv_1aa45b76-00b5-7ed6-8bfb-0d97f8d64d36");
@@ -6523,7 +5833,6 @@ mod tests {
         );
     }
 
-    /// An executor that records the authorized environment it observed.
     struct EnvironmentRecordingExecutor(Arc<std::sync::Mutex<Vec<(String, String)>>>);
 
     impl ToolExecutor for EnvironmentRecordingExecutor {
@@ -6545,7 +5854,6 @@ mod tests {
         }
     }
 
-    /// An executor that returns its fixed result immediately.
     struct InstantExecutor(ToolExecutionResult);
 
     impl ToolExecutor for InstantExecutor {
@@ -6589,15 +5897,12 @@ mod tests {
             output_path.exists() && std::fs::read(&output_path).expect("read").is_empty(),
             "the live-output file exists, empty, from the prepare stage on"
         );
-        // Rollback (drop without commit): the allocated file is discarded.
         drop(prepared);
         assert!(
             !output_path.exists(),
             "a rolled-back dispatch leaves no orphan output file"
         );
 
-        // A fresh prepare gets the next identity (the sequence never
-        // reuses a prepared id) and allocates its own live-output file.
         let prepared = prepare(&fixture, &executor);
         assert_ne!(prepared.execution_id, first_id);
         let second_id = prepared.execution_id.clone();
@@ -6647,8 +5952,6 @@ mod tests {
                 .contains("job_output"),
             "the accepted result carries Job output guidance"
         );
-        // A non-streaming executor produces no output; the file exists and
-        // stays empty, and the execution still settles normally.
         let terminal = wait_for_terminal(&fixture, &execution_id).await;
         assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
         assert_eq!(std::fs::read(&output_path).expect("read"), b"");
@@ -6694,8 +5997,6 @@ mod tests {
             fixture.registry.all_snapshots().is_empty(),
             "no execution record exists"
         );
-        // A refused preparation creates no accepted work. A subsequent allocation
-        // obtains its own durable identity after the storage failure is lifted.
         fixture
             .registry
             .resources()
@@ -6731,7 +6032,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[allow(clippy::too_many_lines)] // The acceptance, cancellation and Read all share the same identity.
+    #[allow(clippy::too_many_lines)]
     async fn cancel_accepted_bash(window: BashCancellationWindow) {
         use crate::tools::types::ManagedOutputContinuation;
         use rustx_execution_protocol::process::{
@@ -7005,7 +6306,7 @@ mod tests {
     /// terminal settlement reuses the exact same path as the complete
     /// output — one file, one identity, no duplicate output authority.
     #[cfg(unix)]
-    #[allow(clippy::too_many_lines)] // one deterministic end-to-end lifecycle
+    #[allow(clippy::too_many_lines)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn background_live_output_is_readable_while_running_and_reused_at_settlement() {
         use crate::tools::types::ToolResultContent;
@@ -7170,8 +6471,6 @@ mod tests {
             .expect("the advertised live-output locator")
             .to_owned();
 
-        // Observe the committed first fragment. The FIFO prevents settlement at
-        // every iteration, regardless of how long the first append takes.
         let output = crate::tools::native::bash_operation_at(std::path::Path::new(&output_path))
             .expect("Client output identity");
         tokio::time::timeout(TEST_LIVENESS_GUARD, async {
@@ -7223,7 +6522,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(foreign.kind(), std::io::ErrorKind::NotFound);
 
-        // The ordinary native Read tool inspects the live output.
         let read_invocation = ToolInvocation {
             id: crate::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-read"),
@@ -7247,7 +6545,6 @@ mod tests {
             "Read observes the committed prefix while the execution runs"
         );
 
-        // Grep searches the same live file while the execution runs.
         let grep_invocation = ToolInvocation {
             id: crate::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-grep"),
@@ -7283,8 +6580,6 @@ mod tests {
             "Grep finds the committed prefix in the live file while the execution runs"
         );
 
-        // Release the barrier; the execution completes and its terminal
-        // message reuses the SAME locator as the complete output.
         let fifo_path = fifo.clone();
         tokio::task::spawn_blocking(move || std::fs::write(fifo_path, "go\n"))
             .await
@@ -7293,8 +6588,6 @@ mod tests {
         let terminal = wait_for_terminal(&fixture, &execution_id).await;
         assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
         let result = terminal.result.expect("terminal result");
-        // The complete-vs-partial output truth is the typed runtime-owned
-        // continuation metadata; the tool-owned JSON carries no magic keys.
         let Some(ToolResultContent::Json { value: content }) = result.content.first() else {
             panic!("expected JSON content, got {:?}", result.content);
         };
@@ -7351,7 +6644,6 @@ mod tests {
         if private.is_some() {
             assert!(!logical.join("bash-marker").exists());
         }
-        // No foreground-style result spill was created for the same payload.
         assert!(
             std::fs::read_dir(tool_output.root().unwrap())
                 .expect("results dir")
@@ -7361,8 +6653,6 @@ mod tests {
                 .is_none(),
             "background output never becomes a second result spill"
         );
-        // The canonical terminal inbound message carries the same locator
-        // and stays text-only.
         let batch = fixture
             .mailbox
             .select_pending_batch()
@@ -7381,10 +6671,6 @@ mod tests {
         assert!(!text.contains("line-A"), "{text}");
     }
 
-    /// A background execution with tiny output still owns its live-output
-    /// file from dispatch on: the "small output creates no file" contract
-    /// applies to foreground overflow storage, never to the background
-    /// live-output channel.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn small_background_output_still_owns_a_live_output_file() {
@@ -7431,8 +6717,6 @@ mod tests {
         let terminal = wait_for_terminal(&fixture, &execution_id).await;
         assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
         let result = terminal.result.expect("terminal result");
-        // Tiny output is not truncated, yet the typed live-output locator is
-        // the same one the dispatch advertised.
         assert!(result.truncation.is_none());
         assert_eq!(
             result.managed_output.as_deref().cloned(),
@@ -7456,10 +6740,6 @@ mod tests {
         );
     }
 
-    /// A background output-storage failure after the dispatch advertised
-    /// the path is never papered over by a zero exit code: the execution
-    /// settles Failed, the result names the file as honestly PARTIAL
-    /// output, and no "complete output" claim exists anywhere.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_background_output_write_failure_is_truthful_at_settlement() {
@@ -7467,7 +6747,6 @@ mod tests {
 
         let fixture = registry("conv_49f5727e-5c61-7861-92e5-e1f0c3538e94");
         let tool_output = fixture.registry.resources().tool_output.clone();
-        // Every append to the live-output file fails.
         tool_output.fail_writes_after(0);
         let executor: Arc<dyn ToolExecutor> =
             Arc::new(crate::tools::native::FixtureBashTool::with_test_control(
@@ -7520,8 +6799,6 @@ mod tests {
             panic!("the execution settles Failed, got {:?}", result.status);
         };
         assert!(error.contains("output capture"), "{error}");
-        // The typed continuation is honestly Partial: the partial file is
-        // the same advertised path, never a complete-output claim.
         let Some(crate::tools::types::ManagedOutputContinuation::Partial {
             locator,
             diagnostic,
@@ -7542,8 +6819,6 @@ mod tests {
             "the diagnostic names the output-storage failure: {diagnostic}"
         );
 
-        // The canonical terminal message is truthful too: it names the
-        // partial file and never claims complete output.
         let batch = fixture
             .mailbox
             .select_pending_batch()
@@ -7562,14 +6837,9 @@ mod tests {
         assert!(!text.contains("Complete output:"), "{text}");
     }
 
-    /// A background sink-OPEN failure after the dispatch advertised the
-    /// path never forgets the runtime-owned output lifecycle (Issue #86):
-    /// the execution settles Failed, and the typed continuation retains
-    /// the exact advertised locator as explicitly PARTIAL — never
-    /// complete, never `None`, never hidden inside an error string.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[allow(clippy::too_many_lines)] // the settlement assertion is deliberately exhaustive
+    #[allow(clippy::too_many_lines)]
     async fn a_background_sink_open_failure_retains_the_advertised_locator_as_partial() {
         let fixture = registry("conv_f1048835-d941-7b66-9ca2-d9571392b3d1");
         let executor: Arc<dyn ToolExecutor> =
@@ -7589,9 +6859,6 @@ mod tests {
             .registry
             .prepare_dispatch(&invocation, &executor, ToolEnvironment::new())
             .expect("prepare");
-        // The dispatch owns the live-output file from here on; force the
-        // executor's sink open to fail deterministically AFTER the
-        // allocation, before the executor task starts.
         fixture
             .registry
             .resources()
@@ -7632,9 +6899,6 @@ mod tests {
             panic!("the execution settles Failed, got {:?}", result.status);
         };
         assert!(error.contains("cannot be opened"), "{error}");
-        // The typed metadata retains exactly the advertised locator as
-        // explicitly partial — output storage was unreliable, so the file
-        // can never be claimed complete.
         let Some(crate::tools::types::ManagedOutputContinuation::Partial {
             locator,
             diagnostic,
@@ -7654,8 +6918,6 @@ mod tests {
             diagnostic.contains("cannot be opened"),
             "the diagnostic names the storage failure: {diagnostic}"
         );
-        // The canonical terminal message repeats the exact locator,
-        // labels it truthfully, and never claims complete output.
         let batch = fixture
             .mailbox
             .select_pending_batch()
@@ -7683,12 +6945,6 @@ mod tests {
         );
     }
 
-    /// A supervisor spawn failure before any subprocess exists: the
-    /// execution settles Failed, and because no textual output could have
-    /// been produced and output storage is healthy (the sink was open),
-    /// the empty live-output file is the COMPLETE observation of the
-    /// execution's textual output — status and output completeness are
-    /// independent axes.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_background_spawn_failure_settles_failed_with_complete_empty_output() {
@@ -7742,9 +6998,6 @@ mod tests {
             "the execution settles Failed, got {:?}",
             result.status
         );
-        // The injected spawn failure fires before the supervisor process
-        // exists, so no subprocess output could have existed: the empty
-        // advertised file is the complete textual output.
         assert_eq!(
             result.managed_output.as_deref().cloned(),
             Some(crate::tools::types::ManagedOutputContinuation::Complete {
@@ -7803,8 +7056,6 @@ mod tests {
             tool_id: ToolId::new("tool-bash"),
             tool_name: "bash".to_owned(),
             mode: ToolInvocationMode::Background,
-            // No `command`: BashInput parsing fails after the dispatch
-            // committed.
             arguments: serde_json::json!({}),
         };
         let prepared = fixture
@@ -7881,18 +7132,9 @@ mod tests {
         );
     }
 
-    /// Result bounding never truncates away the runtime-owned continuation
-    /// metadata: an escape-expensive oversized body (JSON control
-    /// characters cost six bytes each) stays within the projection bound,
-    /// and the exact output locator — rendered
-    /// from the TYPED metadata, not from tool-owned JSON keys — survive in
-    /// the canonical terminal message.
     #[test]
     fn the_terminal_projection_retains_the_locator_under_bounding() {
         let path = "/tmp/rx-0000000000000001/e-0000000000000009.output";
-        // \u0001 serializes as \u0001 in JSON (6 chars per byte): an
-        // escape-expensive body that crosses the projection bound many
-        // times over.
         let expensive = "\u{1}".repeat(crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES / 2);
         let result = ToolExecutionResult {
             todo_effects: Vec::new(),
@@ -7917,18 +7159,12 @@ mod tests {
                 },
             )),
         };
-        // The exact, directly testable bound: the result PROJECTION never
-        // exceeds MAX_MODEL_TOOL_RESULT_BYTES, continuation included.
         let projection = result.model_facing_projection().as_text();
         assert!(
             projection.len() <= crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES,
             "the projection — body plus continuation — stays within the exact bound: {} bytes",
             projection.len()
         );
-        // The canonical message is the fixed-format outer header plus the
-        // bounded projection; the header's only variable parts are the
-        // runtime-generated execution id and the registry-resolved tool
-        // name.
         let message = super::terminal_inbound_message(
             &ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000009"),
             JobId::FIRST,
@@ -8013,8 +7249,6 @@ mod tests {
         let terminal = wait_for_terminal(&fixture, &execution_id).await;
         assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
 
-        // The generic terminal publication owner itself: the canonical
-        // terminal inbound preserves every tool-owned property verbatim.
         let batch = fixture
             .mailbox
             .select_pending_batch()
@@ -8034,9 +7268,6 @@ mod tests {
             text.contains("business-owned-note"),
             "a tool-owned `note` stays ordinary JSON content: {text}"
         );
-        // No synthetic continuation section was created from the
-        // business-domain keys: neither a locator line nor a Read/Grep
-        // guidance sentence references them.
         assert!(
             !text.contains("Complete output:"),
             "no synthetic complete-output section: {text}"
@@ -8051,16 +7282,10 @@ mod tests {
         );
     }
 
-    /// The continuation itself can never exceed the projection bound: even
-    /// an enormous, byte-expensive continuation diagnostic (many times
-    /// `MAX_MODEL_TOOL_RESULT_BYTES`) is bounded, while the exact absolute
-    /// locator and the Partial/Complete labelling survive.
     #[test]
     fn the_continuation_cannot_exceed_the_projection_bound() {
         let bound = crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES;
         let path = "/tmp/rx-0000000000000001/e-0000000000000007.output";
-        // A byte-expensive diagnostic: every 'é' costs two bytes, and the
-        // payload is many times the projection bound.
         let enormous = "é".repeat(bound * 4);
         let result = ToolExecutionResult {
             todo_effects: Vec::new(),
@@ -8097,9 +7322,6 @@ mod tests {
             projection.contains("does NOT hold the complete output"),
             "the partial labelling survives"
         );
-        // The oversized diagnostic is bounded at the continuation
-        // diagnostic cap — no unbounded duplication enters canonical
-        // history.
         let cap = crate::tools::limits::MAX_OUTPUT_CONTINUATION_DIAGNOSTIC_BYTES;
         assert!(
             !projection.contains(&"é".repeat(cap)),
@@ -8110,9 +7332,6 @@ mod tests {
             "the bounded diagnostic is still presented"
         );
 
-        // A pathological over-long locator (longer than the whole bound)
-        // is handled explicitly and deterministically: the projection is
-        // still bounded rather than silently breaking the invariant.
         let giant_locator = format!("/{}", "a".repeat(bound * 2));
         let pathological = ToolExecutionResult {
             deliveries: Vec::new(),

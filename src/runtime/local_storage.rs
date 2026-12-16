@@ -7,29 +7,12 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The private local-root namespace that records Conversation identity
-/// consumption (Issue #387).
-///
-/// A marker file named after one canonical `ConversationId` is created with
-/// exclusive create-new semantics. The marker's existence is the whole
-/// reservation: it is identity consumption, never Session ownership, never
-/// execution authority, and never canonical history. It is deliberately not
-/// enumerable by any domain caller.
 const CONVERSATION_RESERVATION_NAMESPACE: &str = "conversation-reservations";
 
-/// Issue #387 measurement-only counters, compiled only for test builds or the
-/// explicit non-default `issue-387-profile` feature.
-///
-/// These counters are benchmark/test evidence, never production observability:
-/// no production decision reads them, and no ordinary build pays an atomic
-/// increment on the reservation, allocation or catalog-commit path. When the
-/// feature is disabled the recorder functions below are zero-cost no-ops, so
-/// the hot path is unchanged.
 #[cfg(any(test, feature = "issue-387-profile"))]
 mod issue_387_profile {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    /// Successful Conversation identity reservations in this process.
     static CONVERSATION_RESERVATIONS: AtomicU64 = AtomicU64::new(0);
     pub(super) fn record_reservation() {
         CONVERSATION_RESERVATIONS.fetch_add(1, Ordering::Relaxed);
@@ -40,9 +23,6 @@ mod issue_387_profile {
     }
 }
 
-/// Ordinary production build: no Issue #387 measurement counter exists and the
-/// recorders are zero-cost no-ops, so the create / allocation / catalog-commit
-/// hot path performs no measurement atomic increment.
 #[cfg(not(any(test, feature = "issue-387-profile")))]
 mod issue_387_profile {
     #[inline(always)]
@@ -97,23 +77,18 @@ pub fn conversation_reservation_count() -> u64 {
 pub mod logical_operations {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    // Reservation owner: the local-storage product root.
     static RESERVATION_MARKER_CREATE: AtomicU64 = AtomicU64::new(0);
     static RESERVATION_MARKER_WRITE: AtomicU64 = AtomicU64::new(0);
     static RESERVATION_MARKER_FILE_SYNC: AtomicU64 = AtomicU64::new(0);
     static RESERVATION_NAMESPACE_MKDIR: AtomicU64 = AtomicU64::new(0);
     static RESERVATION_NAMESPACE_DIR_SYNC: AtomicU64 = AtomicU64::new(0);
 
-    // Session allocation owner.
     static SESSION_ALLOCATION_MKDIR: AtomicU64 = AtomicU64::new(0);
 
-    // Conversation allocation owner (root Session preparation and child path).
     static CONVERSATION_ALLOCATION_MKDIR: AtomicU64 = AtomicU64::new(0);
 
-    // SQLite store open request at the rustX API boundary.
     static SQLITE_STORE_OPEN_REQUEST: AtomicU64 = AtomicU64::new(0);
 
-    // Catalog commit owner.
     static CATALOG_TEMP_OPEN: AtomicU64 = AtomicU64::new(0);
     static CATALOG_PAYLOAD_WRITE: AtomicU64 = AtomicU64::new(0);
     static CATALOG_FILE_SYNC: AtomicU64 = AtomicU64::new(0);
@@ -208,7 +183,6 @@ pub mod logical_operations {
     pub(crate) fn record_catalog_temp_open() {
         CATALOG_TEMP_OPEN.fetch_add(1, Ordering::Relaxed);
     }
-    /// Record one catalog payload write request and the logical bytes it supplied.
     pub(crate) fn record_catalog_payload_write(bytes: usize) {
         CATALOG_PAYLOAD_WRITE.fetch_add(1, Ordering::Relaxed);
         CATALOG_LOGICAL_BYTES_WRITTEN
@@ -259,13 +233,6 @@ pub mod logical_operations {
     pub(crate) fn record_catalog_directory_sync() {}
 }
 
-// Test-only hooks for the namespace-initialization durability contract.
-//
-// The barrier count proves a caller established the product-root parent-entry
-// barrier rather than inferring durability from the namespace's visibility.
-// The failure injection proves a failed barrier leaves visible residue that a
-// later retry cannot mistake for completed initialization. The gate makes the
-// concurrent fresh-root initialization race deterministic without a sleep.
 #[cfg(test)]
 thread_local! {
     static NAMESPACE_ROOT_BARRIERS_ON_THREAD: std::cell::Cell<u64> =
@@ -274,24 +241,17 @@ thread_local! {
         const { std::cell::Cell::new(0) };
 }
 
-/// The number of product-root durability barriers performed on the calling
-/// thread, regardless of whether the namespace was freshly created.
 #[cfg(test)]
 #[must_use]
 pub(crate) fn reservation_namespace_root_barrier_count_on_thread() -> u64 {
     NAMESPACE_ROOT_BARRIERS_ON_THREAD.with(std::cell::Cell::get)
 }
 
-/// Fail the next `count` product-root durability barriers on this thread with
-/// a deterministic I/O error. Used only to prove retry behavior after residue.
 #[cfg(test)]
 pub(crate) fn fail_next_reservation_namespace_root_barriers(count: u32) {
     NAMESPACE_ROOT_BARRIER_FAILURES.with(|failures| failures.set(count));
 }
 
-/// Establish the product-root parent-entry durability barrier for the
-/// reservation namespace. Visibility is not durability, so a caller that
-/// merely observes the namespace directory must still perform this barrier.
 fn reservation_namespace_root_barrier(root: &Path) -> io::Result<()> {
     #[cfg(test)]
     {
@@ -308,8 +268,6 @@ fn reservation_namespace_root_barrier(root: &Path) -> io::Result<()> {
     File::open(root)?.sync_all()
 }
 
-/// Surface errors for the owned directory. Ancestor power-loss persistence
-/// is outside the process-crash contract; do not sync unrelated ancestors.
 fn sync_directory(path: &Path) -> io::Result<()> {
     logical_operations::record_reservation_namespace_dir_sync();
     File::open(path)?.sync_all()
@@ -328,9 +286,6 @@ impl ProductRoot {
     pub fn create(root: &Path) -> io::Result<Self> {
         std::fs::create_dir_all(root)?;
         let product = Self::existing(root)?;
-        // Detect owned-root completion errors before reservation admission.
-        // Persisting newly created ancestors across machine failure is outside
-        // the process-crash contract.
         sync_directory(product.root())?;
         product.ensure_reservation_namespace()?;
         Ok(product)
@@ -347,14 +302,10 @@ impl ProductRoot {
         Ok(Self { root })
     }
 
-    /// The private reservation namespace path, never exposed to domain callers.
     fn reservation_namespace(&self) -> PathBuf {
         self.root.join(CONVERSATION_RESERVATION_NAMESPACE)
     }
 
-    /// Whether the private reservation namespace exists and is a directory.
-    /// This is a visibility check only; it says nothing about whether the
-    /// namespace-init durability barrier has completed.
     fn reservation_namespace_present(&self) -> io::Result<bool> {
         match std::fs::symlink_metadata(self.reservation_namespace()) {
             Ok(metadata) if metadata.is_dir() => Ok(true),
@@ -366,25 +317,15 @@ impl ProductRoot {
         }
     }
 
-    /// Ensure the private reservation namespace exists and its directory entry
-    /// is durable. This never enumerates Session or Conversation allocations.
     fn ensure_reservation_namespace(&self) -> io::Result<PathBuf> {
         let namespace = self.reservation_namespace();
         if self.reservation_namespace_present()? {
-            // The namespace name is visible, but visibility is not durability:
-            // it may be residue from an initializer that created it and then
-            // failed or crashed before the product-root parent-entry barrier.
-            // A later caller must not infer completed initialization from the
-            // directory's existence, so re-establish the barrier here. This is
-            // idempotent and also handles a retry after a failed barrier left
-            // the namespace visible.
             self.complete_namespace_initialization()?;
             return Ok(namespace);
         }
         logical_operations::record_reservation_namespace_mkdir();
         match std::fs::create_dir(&namespace) {
             Ok(()) => {}
-            // A concurrent initializer won the same exclusive directory creation.
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
@@ -392,13 +333,6 @@ impl ProductRoot {
         Ok(namespace)
     }
 
-    /// Complete the namespace-initialization durability obligation: persist
-    /// the namespace entry in the product root (and the root's own entry in its
-    /// parent when `create_dir_all` created it). Safe to call repeatedly and
-    /// required on every path that observes the namespace, because an
-    /// existing directory is not proof that the barrier already ran. A crash
-    /// before the barrier may lose the empty namespace, which is safe: nothing
-    /// was reserved yet, and a root with no `sessions` tree is fresh again.
     fn complete_namespace_initialization(&self) -> io::Result<()> {
         reservation_namespace_root_barrier(&self.root)
     }
@@ -448,8 +382,6 @@ impl ProductRoot {
         logical_operations::record_reservation_marker_file_sync();
         file.sync_all()?;
         drop(file);
-        // Persist the marker's directory entry in the namespace before
-        // reporting durable reservation success.
         logical_operations::record_reservation_namespace_dir_sync();
         File::open(&namespace)?.sync_all()?;
         issue_387_profile::record_reservation();
@@ -459,9 +391,6 @@ impl ProductRoot {
     pub fn root(&self) -> &Path {
         &self.root
     }
-    /// Freeze native ownership transitions, without excluding ordinary activity.
-    /// # Errors
-    /// A concurrent ownership transaction or preflight returns `WouldBlock`.
     pub(crate) fn freeze_ownership(&self) -> io::Result<OwnershipSnapshot> {
         Ok(OwnershipSnapshot {
             _lock: lock(directory(&self.root)?, FlockArg::LockExclusiveNonblock)?,
@@ -475,11 +404,6 @@ impl ProductRoot {
             _lock: lock(directory(&self.root)?, FlockArg::LockSharedNonblock)?,
         })
     }
-    /// Admit a runtime identity reservation or ownership commit behind a snapshot.
-    /// The uncontended path stays synchronous (including native capacity ordering).
-    /// Only OS lock contention moves to the blocking pool; callers must acquire
-    /// this before allocation/registry/lifecycle/durable commit mutexes, and release it before
-    /// child staging, capacity waiting, physical settlement or driver handoff.
     pub(crate) async fn runtime_ownership_admission(&self) -> io::Result<OwnershipMutation> {
         match self.ownership_mutation() {
             Ok(admission) => return Ok(admission),
@@ -561,8 +485,6 @@ impl ProductController {
 pub(crate) struct OwnershipSnapshot {
     _lock: Flock<File>,
 }
-/// OS-backed participation in local ownership transitions. Workspace disposal
-/// retains this authority through physical mutation and durable settlement.
 #[derive(Debug)]
 pub(crate) struct OwnershipMutation {
     _lock: Flock<File>,
@@ -603,15 +525,9 @@ impl ConversationAccess {
             allocation: path.clone(),
             controller: None,
         };
-        // Acquire private access BEFORE consulting catalog visibility. A delete
-        // cannot pass fresh preflight while this shared allocation lock exists;
-        // if it committed first, the atomic catalog read rejects residue.
         crate::local_runtime::session::SessionCatalog::check_allocation_live(root, &path)?;
         Ok(access)
     }
-    /// Read admission under the sole `ProductController` and its current live catalog.
-    /// Revalidate AFTER taking shared allocation exclusion; the callback must
-    /// consult the live owner, never a previously cloned catalog document.
     pub(crate) fn existing_for_catalog_read(
         controller: Arc<ProductController>,
         allocation: &Path,
@@ -649,9 +565,6 @@ impl ConversationAccess {
         })
     }
 
-    /// Explicit runtime startup reserves an allocation before any private writes.
-    /// # Errors
-    /// Unsafe paths or a destructive owner are rejected.
     pub(crate) fn start(controller: Arc<ProductController>, allocation: &Path) -> io::Result<Self> {
         let path = controller.confined(allocation)?;
         let _mutation = controller.ownership_mutation()?;
@@ -660,13 +573,11 @@ impl ConversationAccess {
         Self::existing_for_controller(controller, &path)
     }
 }
-/// Exclusive execution authority for one Conversation.
 #[derive(Debug)]
 pub(crate) struct ExecutionLease {
     _lock: Flock<File>,
 }
 
-/// Exclusive access acquired in sorted authoritative `ConversationId` order.
 #[derive(Debug)]
 pub(crate) struct ConversationExclusion {
     _lock: Flock<File>,
@@ -874,11 +785,6 @@ mod tests {
         assert!(product.reserve_conversation(&fresh).is_ok());
     }
 
-    /// A visible namespace is not proof that initialization durability
-    /// completed. Build the namespace without the barrier (exactly the residue
-    /// an initializer leaves if it dies after `create_dir`), then prove a later
-    /// reservation performs the product-root barrier itself instead of
-    /// inferring durability from the directory's existence.
     #[test]
     fn namespace_visibility_is_not_initialization_durability() {
         let directory = tempfile::tempdir().unwrap();
@@ -897,9 +803,6 @@ mod tests {
         );
     }
 
-    /// A failed initialization barrier leaves the namespace visible. A later
-    /// retry must not mistake that residue for completed durable initialization
-    /// and must complete the obligation itself before reporting success.
     #[test]
     fn failed_initialization_barrier_residue_is_completed_by_retry() {
         let directory = tempfile::tempdir().unwrap();
@@ -925,8 +828,6 @@ mod tests {
         assert!(reservation_namespace_root_barrier_count_on_thread() > before);
     }
 
-    /// Repeated open of a fully initialized root is valid and never consumes
-    /// or resets an existing reservation.
     #[test]
     fn repeated_open_of_initialized_root_is_valid() {
         let directory = tempfile::tempdir().unwrap();
@@ -969,8 +870,6 @@ mod tests {
         assert!(process.wait().unwrap().success());
         assert!(ProductController::acquire(root.root()).is_ok());
     }
-    /// Each shared mutation guard is an independent lock owner: releasing one
-    /// never admits a freeze while another transaction is still open.
     #[test]
     fn every_open_ownership_mutation_holds_off_a_freeze() {
         let directory = tempfile::tempdir().unwrap();

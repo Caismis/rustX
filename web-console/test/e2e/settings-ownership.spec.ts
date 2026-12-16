@@ -5,7 +5,7 @@ import { expect, test } from '@playwright/test';
 import { AppServerHost } from '../../../tui/src/app-server/host';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
-import { connectRemote, connectionAction, enableWorkspaceCustomization, returnHome, openSettingsPage, openWorkspaceSettings } from './shell-actions';
+import { connectRemote, enableWorkspaceCustomization, returnHome, openSettingsPage, openWorkspaceSettings } from './shell-actions';
 import { wireProbe } from './wire-probe';
 
 test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorization and lost-write recovery', async ({ page }) => {
@@ -20,8 +20,6 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    expect((await sessions()).sessions).toEqual([]);
    await page.getByRole('button', { name: 'Settings', exact: true }).click();
    const settings = page.getByRole('region', { name: 'Settings', exact: true });
-   // Dirty staged drafts intercept the Home navigation with the unsaved-changes
-   // modal, so the gesture and the discard run as one step.
    const discardLeave = async () => {
      await page.getByRole('button', { name: 'Home', exact: true }).click();
      const leave = page.getByRole('button', { name: 'Discard and leave', exact: true });
@@ -40,20 +38,14 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    await openSettingsPage(page, 'Tools & Permissions');
    await expect(settings.getByRole('switch', { name: 'Follow global settings', exact: true })).toBeChecked();
    await enableWorkspaceCustomization(page);
-   // The User source authors every Native Tool, so this Workspace displays the
-   // native effective value while authoring none of it.
    await expect(settings.getByRole('combobox', { name: 'Exposure for read', exact: true })).toHaveAttribute('data-value', 'direct');
    const builtinTools = () => settings.getByRole('form', { name: 'Built-in tools', exact: true });
    await expect(builtinTools()).toHaveAttribute('data-authored', 'absent');
    await expect(builtinTools()).not.toHaveAttribute('data-draft', /./);
-   // An explicit edit against that displayed value saves as Workspace A's own
-   // write — no staged draft to discard.
    await choose(settings, 'Exposure for read', 'Disabled');
    await savePage(settings);
    await openWorkspaceSettings(page, b.displayName);
    await openSettingsPage(page, 'Tools & Permissions');
-   // Workspace B is a different target: Follow global settings starts checked
-   // and Workspace A's write never reaches it.
    await expect(settings.getByRole('switch', { name: 'Follow global settings', exact: true })).toBeChecked();
    await enableWorkspaceCustomization(page);
    await expect(settings.getByRole('combobox', { name: 'Exposure for read', exact: true })).toHaveAttribute('data-value', 'direct');
@@ -72,7 +64,6 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    expect(wire.requests.some(row => ['thread/start', 'thread/resume', 'inbound/queue'].includes(row.method))).toBe(false);
    await expect(f.workspaceHost.host.configureWorkspace('unregistered', f.endpoint, { kind: 'read' })).rejects.toThrow('Unknown');
    await f.workspaceHost.host.removeWorkspace(await f.workspaceHost.host.listWorkspaces(), a.id);
-   // A revoked target fences the next authored change and retains the draft.
    await choose(settings, 'Exposure for read', 'Direct');
    await settings.locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true }).click();
    await expect(page.locator('[data-toast][data-foreground]').filter({ hasText: 'Unknown Workspace registration' })).toBeVisible();
@@ -81,19 +72,36 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    await page.getByRole('button', { name: 'Settings', exact: true }).click();
    await settings.getByRole('button', { name: 'User (global)', exact: true }).click();
    await openSettingsPage(page, 'Tools & Permissions');
-   // A fresh User lifetime carries no draft.
    const userTools = settings.getByRole('form', { name: 'Built-in tools', exact: true });
    await expect(userTools).not.toHaveAttribute('data-draft', /./);
-   const before = wire.requests.filter(row => row.method === 'configuration/sourceWrite').length;
-   wire.loseNext('configuration/sourceWrite');
-   // The saved write is lost on the wire; the unit keeps its draft so the
-   // change stays recoverable.
+   const writes = () => wire.requests.filter(row => row.method === 'configuration/sourceWrite').length;
+   const before = writes();
+   const mode = settings.getByRole('form', { name: 'Tool mode', exact: true });
+   const modeChoice = mode.getByRole('combobox', { name: 'Tool mode', exact: true });
+   await expect(modeChoice).toHaveAttribute('data-value', 'hybrid');
+   wire.holdNext('configuration/sourceWrite');
    await choose(settings, 'Exposure for read', 'Disabled');
    await settings.locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true }).click();
+   await expect.poll(wire.held).toBe(1);
+   await choose(mode, 'Tool mode', 'Direct');
+   await expect(mode).toHaveAttribute('data-draft', 'true');
+   wire.loseNext('configuration/sourceWrite');
+   wire.releaseHeld('configuration/sourceWrite');
    await expect.poll(wire.lost).toBe(1);
-   await connectionAction(page, 'Reconnect');
-   expect(wire.lost()).toBe(1);
-   expect(wire.requests.filter(row => row.method === 'configuration/sourceWrite')).toHaveLength(before + 1);
+   wire.holdNext('configuration/sourcesRead');
+   await page.getByRole('button', { name: 'Reconnect now', exact: true }).click();
+   await expect.poll(wire.held).toBe(1);
+   await expect(page.getByRole('tab', { name: 'Tools & Permissions', exact: true })).toHaveAttribute('aria-selected', 'true');
+   expect(writes()).toBe(before + 1);
+   wire.releaseHeld('configuration/sourcesRead');
+   await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
+   await expect(settings.getByRole('combobox', { name: 'Exposure for read', exact: true })).toHaveAttribute('data-value', 'disabled');
+   await expect(modeChoice).toHaveAttribute('data-value', 'direct');
+   await expect(mode).toHaveAttribute('data-draft', 'true');
+   const committed = (await readSource(remote, { kind: 'user' })).user.authored?.agent?.tools;
+   expect(committed?.native).toHaveProperty('read', 'disabled');
+   expect(committed?.mode).toBe('hybrid');
+   expect(writes()).toBe(before + 1);
    expect((await sessions()).sessions).toEqual([]);
  } finally { await remote.shutdown(); const report = await stopDogfoodPage(page, f, false); expect(report.requestCount).toBe(0); }
 });
@@ -114,7 +122,6 @@ test('C13 C15 real native automatic commit waits for Session work and preserves 
    const waiting = page.getByText('Configuration changes will apply automatically after the current work settles.');
    await expect(waiting).toBeVisible();
    await page.screenshot({ path: '/tmp/rustx-configuration-waiting.png' });
-   // The settled historical Request is frozen across the automatic commit.
    await page.getByRole('tab', { name: 'Trajectory', exact: true }).click();
    const requestBoundary = page.locator('[data-request-owner]').first();
    const recordId = await requestBoundary.getAttribute('data-request-owner');
@@ -129,12 +136,10 @@ test('C13 C15 real native automatic commit waits for Session work and preserves 
    const oldTrace = await readTrace();
    expect(oldTrace?.id).toBe(recordId);
    await f.release('finish-a');
-   // Success is silent: the line disappears once native commits.
    await expect(waiting).toHaveCount(0);
    await expect(page.getByLabel('Session configuration', { exact: true })).toHaveCount(0);
    expect(await remote.client.call('session/settings', { session_id: id }, 'settings')).toEqual(selection);
    expect(await readTrace()).toEqual(oldTrace);
-   // An instruction change is Trace-only: Chat shows no row for it.
    await page.getByRole('tab', { name: 'Chat', exact: true }).click();
    await expect(page.locator('[data-configuration-change]')).toHaveCount(0);
    expect((await f.control('requests')).requests).toHaveLength(1);

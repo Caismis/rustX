@@ -1,4 +1,3 @@
-//! Durable checkpoints of the active assistant output, one append per flush.
 use super::{
     Connection, ConversationId, ConversationStoreError, PublicationFrame, PublicationSettlement,
     PublicationStreamId, PublicationStreamRecord, PublicationStreamStart, Transaction, decode,

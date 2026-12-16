@@ -1,7 +1,6 @@
 import type { RuntimeClientJob, TraceState } from '../../../protocol/app-server/v96';
 import type { Translate, TranslationKey } from '../locale/translation';
 
-// Native states remain the keys. These exhaustive maps own only product labels.
 const jobStates = {
   starting: 'common:state.starting', running: 'common:state.running',
   cancelling: 'common:state.cancelling', publishing_terminal: 'common:state.publishing_terminal',

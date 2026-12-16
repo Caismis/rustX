@@ -15,7 +15,6 @@ pub struct SessionTransitionResult {
     pub durability_diagnostic: Option<String>,
 }
 
-/// One native cold statistics cut, independent of runtime admission.
 #[derive(Debug)]
 pub(crate) struct SessionStatisticsReading {
     pub(crate) conversation_id: crate::runtime::identity::ConversationId,
@@ -73,8 +72,6 @@ impl ScheduleReadPlan {
     }
 }
 
-/// Allocation retention for display reads. It never clones native Node origin
-/// strings or authored Session model/settings bodies.
 #[derive(Debug)]
 pub(crate) struct SessionReadAccess {
     pub(crate) conversation_id: crate::runtime::identity::ConversationId,
@@ -115,14 +112,9 @@ pub enum DisplayPreviewRepair {
     SessionGone,
 }
 
-/// The repair outcome plus the subject the repair read observed, so a caller
-/// arming the one-shot publisher can distinguish "no boundary yet" (arm) from
-/// "boundary without renderable text" (settled `None`, never arm).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DisplayPreviewRepairReport {
     pub(crate) repair: DisplayPreviewRepair,
-    /// The subject read, when a repair read happened (`None` when the
-    /// projection was already present or the Session was already gone).
     pub(crate) subject: Option<DisplayPreviewSubject>,
 }
 
@@ -186,16 +178,12 @@ pub struct SessionController {
     pub(crate) copy_publication_gate:
         Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
     pub(crate) catalog: Arc<tokio::sync::Mutex<SessionCatalog>>,
-    /// The catalog's post-commit summary invalidation log, held directly so
-    /// observers can subscribe without taking the catalog mutex.
     summary_invalidations: Arc<super::session::SessionSummaryInvalidations>,
-    /// Process-local adopted descriptors belong to Session identity, not residency.
     pub(crate) configuration_bindings: Arc<
         std::sync::Mutex<
             std::collections::BTreeMap<SessionId, super::configuration::AdmittedSessionConfig>,
         >,
     >,
-    // Allocation of the one process runtime owner, not ownership of its registry.
     pub(crate) runtime_owner: Arc<std::sync::OnceLock<()>>,
     pub(super) execution: Option<Arc<super::session_runtime_manager::SessionRuntimeManager>>,
     pub(crate) preparation: Arc<tokio::sync::Mutex<()>>,
@@ -249,8 +237,6 @@ impl SessionController {
         };
         catalog.retain_lifecycle(controller);
         catalog.recover_private_sessions()?;
-        // Recover derived activity after a process exit, before serving catalog pages.
-        // This inspects durable messages without composing or selecting runtimes.
         for id in catalog.persisted_session_ids() {
             match catalog.activity_subject(&id).and_then(|time| match time {
                 Some(time) => catalog.publish_activity(&id, time).map(|_| ()),
@@ -304,17 +290,9 @@ impl SessionController {
         *self.trace_observation_read_gate.lock().unwrap() = Some(gate);
     }
 
-    /// The shared catalog, downgraded for the one-shot display-projection
-    /// publisher (Issue #386). The publisher's weak handle never extends
-    /// native product ownership past the Session's own lifetime: when the
-    /// product drops, the catalog is released immediately, and a publisher
-    /// still parked on its observation queue cannot keep the storage locked.
     pub(crate) fn downgrade_catalog(&self) -> std::sync::Weak<tokio::sync::Mutex<SessionCatalog>> {
         std::sync::Arc::downgrade(&self.catalog)
     }
-    /// The post-commit summary invalidation log of this product root
-    /// (Issue #386), for observers that translate native metadata
-    /// invalidation onto a client transport.
     pub(crate) fn summary_invalidations(&self) -> Arc<super::session::SessionSummaryInvalidations> {
         self.summary_invalidations.clone()
     }
@@ -361,8 +339,6 @@ impl SessionController {
                 detail: "Session cwd must be absolute".into(),
             });
         }
-        // Blocking preparation outlives a cancelled async caller. Transfer the
-        // allocator guard into that work and retain it through publication.
         let preparation = self.acquire_preparation().await;
         let snapshot = {
             let catalog = self.catalog.lock().await;
@@ -427,8 +403,6 @@ impl SessionController {
             catalog.discard_prepared_session(&prepared)?;
             return Err(error);
         }
-        // Keep provisional bindings private from configuration coordination as
-        // well as attachment until the catalog visibility decision is complete.
         let mut bindings = self
             .configuration_bindings
             .lock()
@@ -453,8 +427,6 @@ impl SessionController {
             editor_content: None,
             durability_diagnostic,
         };
-        // Synchronous ownership registration shares the catalog visibility cut.
-        // Observers cannot resolve the new identity until this lock is released.
         published(&result);
         Ok(result)
     }
@@ -509,8 +481,6 @@ impl SessionController {
         let access = catalog.acquire_read(id, Some(node))?;
         Ok((access, origin))
     }
-    /// Resolve durable identity without taking allocation authority. The runtime
-    /// manager must register its flight before acquiring the selected allocation.
     pub(crate) async fn resolve_session_target(
         &self,
         id: &SessionId,
@@ -551,7 +521,6 @@ impl SessionController {
         self.repair_display_preview(id).await.map(|_| ())
     }
 
-    /// Finite destructive preview. Every guard is released before returning.
     pub(crate) async fn delete_preview(
         &self,
         id: &SessionId,
@@ -559,10 +528,6 @@ impl SessionController {
         let snapshot = self.catalog.lock().await.clone();
         snapshot.delete_preview(id)
     }
-    /// # Errors
-    /// A pre-visibility catalog error leaves the Session live.
-    // Durable primitive: production callers must be SessionRuntimeManager after
-    // writer-absence proof. Direct callers in tests isolate catalog durability.
     pub(crate) async fn delete_session(
         &self,
         id: &SessionId,
@@ -574,8 +539,6 @@ impl SessionController {
         };
         Ok(self.clean_deletion(work).await)
     }
-    /// Confirm an already observed absent identity after a possibly uncertain final rename.
-    /// Session identities are never reused; this grants no cleanup authority.
     pub(crate) async fn confirm_deletion_absence(
         &self,
         id: &SessionId,
@@ -591,9 +554,6 @@ impl SessionController {
             },
         }
     }
-    /// Retry only an observed frozen cleanup record, outside the metadata mutex.
-    /// Public callers must first reconcile through `SessionRuntimeManager`. A racing
-    /// cleanup may already have finalized that record; recovery confirms absence.
     pub(crate) async fn recover_deletion(
         &self,
         id: &SessionId,

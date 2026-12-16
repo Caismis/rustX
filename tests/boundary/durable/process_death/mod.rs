@@ -64,15 +64,10 @@ mod script;
 mod title;
 mod workflow_snapshot;
 
-/// The environment variable that selects a child scenario. Its absence means
-/// "this is an ordinary test run", so the child entry point below is inert.
 pub(crate) const SCENARIO_ENV: &str = "RUSTX_FND06_SCENARIO";
 
-/// The environment variable carrying the lab root a child runs against.
 pub(crate) const ROOT_ENV: &str = "RUSTX_FND06_ROOT";
 
-/// The libtest path of [`fnd06_child_runtime_process`], used to re-execute
-/// this binary in child mode.
 pub(crate) const CHILD_TEST: &str =
     "boundary_suites::durable::process_death::fnd06_child_runtime_process";
 

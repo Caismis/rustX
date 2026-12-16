@@ -1,4 +1,3 @@
-//! Discovery and index seeding across repositories and fresh runtimes.
 use super::*;
 
 async fn edit(root: &Path, name: &str, expected_before: &str) {
@@ -64,7 +63,6 @@ async fn fresh_runtimes_observe_checkout_commit_stash_and_index_replacement() {
     git(root, &["stash", "pop", "--quiet"]);
     edit(root, "tracked.txt", "stashed\n").await;
     git(root, &["checkout", "--force", "--detach", first.trim()]);
-    // Replace the actual index with a new one as reset/checkouts do.
     fs::remove_file(root.join(".git/index")).unwrap();
     git(root, &["reset", "--mixed", "HEAD"]);
     edit(root, "tracked.txt", "one\ntwo\n").await;
@@ -85,8 +83,6 @@ async fn linked_worktree_and_retargeted_gitfile_use_the_current_index() {
         dir.path(),
         &["worktree", "add", "--detach", other.to_str().unwrap()],
     );
-    // A changed gitfile is read afresh; worktree-local index/HEAD must not come
-    // from the preceding attempt's linked repository.
     fs::copy(other.join(".git"), linked.join(".git")).unwrap();
     edit(&linked, "tracked.txt", "changed\n").await;
 }

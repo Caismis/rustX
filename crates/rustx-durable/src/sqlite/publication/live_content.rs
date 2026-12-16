@@ -1,4 +1,3 @@
-//! Readable, revision-bounded content of the current assistant response.
 use super::{ConversationId, ConversationStoreError, PublicationFrame, PublicationStreamStart};
 use crate::read_layout::canonical;
 use crate::sqlite::content_metadata::PublicationMetadata;
@@ -220,7 +219,6 @@ impl LiveContent {
         start: &PublicationStreamStart,
         frames: &[PublicationFrame],
     ) -> Result<Vec<PublicationFrameReceipt>, ConversationStoreError> {
-        // Encode the bounded new batch before mutating the currently readable prefix.
         Ok(Self::updates(frames)?
             .into_iter()
             .map(|(revision, update)| self.push(conversation, start, revision, update))

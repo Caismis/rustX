@@ -30,8 +30,6 @@ import {
   extractAnsiCode,
   getGraphemeSegmenter,
   visibleWidth,
-  // The package root re-exports only the prose-oriented helpers; the
-  // character-faithful primitives live in its utils module.
 } from "@earendil-works/pi-tui/dist/utils.js";
 
 /**

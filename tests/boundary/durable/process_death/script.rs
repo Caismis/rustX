@@ -1,4 +1,3 @@
-//! Kill an admitted script with a real provider and one observable Write.
 use super::{
     child,
     harness::{Lab, runtime_json},

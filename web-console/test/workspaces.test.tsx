@@ -160,14 +160,12 @@ it.each(['same scope', 'replacement Host'] as const)('UX-04 unregister completio
     if (kind === 'replacement Host') {
       currentCatalog = { ...currentCatalog, authorityId: 'host-B' };
       await act(async () => { await authority.observe(); });
-      // B legitimately owns the same Workspace ID, fully classified before A completes.
       expect(authority.getCatalog()?.authorityId).toBe('host-B');
       expect(owner.getSnapshot()).toMatchObject({ status: 'ready', catalog: { authorityId: 'host-B' } });
       expect(owner.getSnapshot().catalog?.workspaces.map(row => row.id)).toEqual(['wA', 'wB']);
       expect(owner.getSnapshot().entries.get('A')).toMatchObject({ status: 'ready', confirmed: { workspaceId: 'wA' } });
     }
     const before = owner.getSnapshot(), reads = vi.mocked(host.listWorkspaces).mock.calls.length;
-    // Hold any accidental corrective reread: no self-healing can mask deletion.
     const reread = deferred<WorkspaceCatalog>();
     vi.mocked(host.listWorkspaces).mockReturnValue(reread.promise);
     await act(async () => completion.resolve());
@@ -183,7 +181,6 @@ it.each(['same scope', 'replacement Host'] as const)('UX-04 unregister completio
       expect(owner.getSnapshot().entries.get('A')?.confirmed).toEqual({});
       expect(host.listWorkspaces).toHaveBeenCalledTimes(reads + 1);
       expect(metadataChanged).toHaveBeenCalledWith('wA');
-      // Failure is independent of the committed removal; it cannot restore wA.
       await act(async () => reread.reject(new Error('reread failed')));
       expect(owner.getSnapshot().status).toBe('unavailable');
       expect(owner.getSnapshot().catalog?.workspaces.map(row => row.id)).toEqual(['wB']);
@@ -207,7 +204,6 @@ it.each(['success', 'failure'] as const)('UX-04 pending unregister survives App 
   const displayReads: AbortSignal[] = [];
   let currentCatalog = baseline;
   vi.mocked(host.listWorkspaces).mockImplementation(signal => {
-    // Composer reads are independent; gate the display owner's exact read lane.
     if (!signal) return Promise.resolve(currentCatalog);
     displayReads.push(signal);
     return displayReads.length === 1 ? r1.promise : r2.promise;
@@ -218,13 +214,12 @@ it.each(['success', 'failure'] as const)('UX-04 pending unregister survives App 
   expect(owner.getSnapshot().catalog).toBeUndefined();
   expect(displayReads).toHaveLength(1); expect(displayReads[0].aborted).toBe(false);
   const lists = vi.mocked(host.listWorkspaces).mock.calls.length;
-  // Registration is removed; exact-root authorization remains independent.
   vi.mocked(host.classifyLocations).mockImplementation(async cwds => cwds.map(cwd => ({ authorized: true, workspaceId: cwd === '/workspace/B' ? 'wB' : undefined })));
   currentCatalog = { ...baseline, workspaces: baseline.workspaces.filter(row => row.id !== 'wA') };
   await act(async () => completion.resolve());
   expect(displayReads).toHaveLength(2); expect(displayReads[0].aborted).toBe(true);
   expect(host.listWorkspaces).toHaveBeenCalledTimes(lists + 1);
-  expect(capture).toHaveBeenCalledTimes(1); // The old UI continuation commits through the surviving owner.
+  expect(capture).toHaveBeenCalledTimes(1);
   await act(async () => r2.resolve(currentCatalog));
   expect(owner.getSnapshot().status).toBe('ready');
   expect(owner.getSnapshot().catalog?.workspaces.map(row => row.id)).toEqual(['wB']);
@@ -268,7 +263,6 @@ it.each(['add', 'rename', 'remove'] as const)('Sidebar %s preserves the opened i
       await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: kind === 'rename' ? 'Rename' : 'Unregister Workspace' })));
       if (kind === 'rename') fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'renamed' } });
     }
-    // The Sidebar captures its intent against the exact catalog that rendered the action.
     expect(capture).toHaveBeenCalledExactlyOnceWith(catalog);
     catalog = { ...catalog, authorityId: 'host-B' };
     await act(async () => { await authority.observe(); });
@@ -509,8 +503,6 @@ it('a newer Open supersedes an obsolete catalog read for the same Session', asyn
   expect(server.client.getSnapshot().views.A.attachment).toBe('attached');
 });
 
-// Under CPU contention the four complete App lifecycles average about eight seconds.
-// Each navigation and reconnect is still awaited before checking the subscriptions.
 it('repeated product remount, Session navigation and reconnect release every presentation subscription', { timeout: 30_000 }, async () => {
   // The configuration actor system observes its client's authority for the
   // client's whole lifetime. That is not a presentation subscription, so it is
@@ -539,7 +531,6 @@ it('repeated product remount, Session navigation and reconnect release every pre
     expect(subscribed.size).toBe(baseline);
     await act(async () => view.unmount());
     expect(subscribed.size).toBe(0);
-    // UI cleanup must not become a runtime shutdown owner.
     expect(server.loaded.has('A')).toBe(true);
     expect(server.loaded.has('B')).toBe(true);
   }
@@ -570,8 +561,6 @@ async function failedSessionConfiguration(sources: readonly import('../../protoc
   server.handlers.set('session/settings', () => (settingsReceipt({ cwd: '/workspace/A' },'0')));
   server.handlers.set('session/configuration', () => ({
     type: 'session_configuration',
-    // A real Session application: `scope` is the Session identity the App
-    // Server read it under, and the authored owners are a separate fact.
     projection:(applicationReceipt(({ scope: 'A', sources: [...sources], version: '2', desired: { input_revision: 'input-1', attempt: '1' },
       units: { capabilities: { status: 'failed', diagnostic: 'resource failed' } } }))),
   }));
@@ -586,7 +575,6 @@ it('S1-10 a Workspace-owned Session failure opens the exact Workspace Settings t
   await failedSessionConfiguration([{ kind: 'user' }, { kind: 'workspace', directory: '/workspace/A' }]);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Workspace Settings — /workspace/A' })));
   expect(await screen.findByRole('button', { name: /^Workspace A$/ })).toBeTruthy();
-  // The concrete target is the registered Workspace, read through its own scope.
   await waitFor(() => expect(server.requests.some(row => row.request.method === 'thread/start')).toBe(false));
   expect(screen.queryByLabelText('Configuration owner')).toBeNull();
 });
@@ -604,10 +592,8 @@ it('S1-10 an unregistered owning Workspace reports an explicit error and never f
   const before = methods().length;
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Workspace Settings — /workspace/revoked' })));
   expect(screen.getAllByRole('alert').some(alert => alert.textContent?.includes('/workspace/revoked is not registered by this Product Host'))).toBe(true);
-  // The Settings page reports the exact unavailable owner without User authoring.
   expect(screen.queryByRole('heading', { name: 'General' })).toBeNull();
   expect(screen.queryByRole('button', { name: /^Workspace [AB]/ })).toBeNull();
-  // No hidden Workspace, Session or runtime is allocated to resolve it.
   expect(host.registerClientWorkspace).not.toHaveBeenCalled();
   expect(methods().slice(before)).toEqual([]);
 });
@@ -622,9 +608,6 @@ it('S1-10 Session focus changes never retarget an opened owning Settings editor'
   expect(await screen.findByRole('button', { name: /^Workspace A$/ })).toBeTruthy();
 });
 
-// Settings navigation is linearized by its dedicated actor. A delayed owning
-// Workspace catalog lookup is preparation, never authority to override a newer
-// navigation decision.
 async function pendingOwnershipLookup(sources: readonly import('../../protocol/app-server/v96').SourceTarget[]) {
   const host = await failedSessionConfiguration(sources);
   const catalog = await host.listWorkspaces();
@@ -702,10 +685,8 @@ it.each(['success', 'failure'] as const)('UX-04 normal next-page demand settles 
   const group = () => screen.getByRole('button', { name: 'Open Session B' }).closest('[data-workspace-group]')?.getAttribute('data-workspace-group');
   expect(group()).toBe('wB');
   expect(screen.queryByText('Refreshing Workspace associations…')).toBeNull();
-  // Default selection may now prepare B; the old page must cause no further reads.
   const readyClassifications = vi.mocked(host.classifyLocations).mock.calls.length;
   const readyLists = vi.mocked(host.listWorkspaces).mock.calls.length;
-  // A remains unresolved until B's group and aggregate ready notice are proven.
   await act(async () => {
     if (outcome === 'success') a.resolve([{ authorized: true, workspaceId: 'wA' }]);
     else a.reject(new Error('old page failed'));
@@ -859,7 +840,6 @@ it('preserves native recency order in grouped, flat and search views', async () 
   server.summaries.set('A', { cwd: '/workspace/A', updated_at: '2026-10-03T00:00:00Z' });
   await act(async () => server.invalidateSummary('A', server.socket, true));
   await waitFor(() => expect(order()).toEqual(['Open Session A', 'Open Session B']));
-  // Equal times use identity, independent of the catalog response order.
   server.summaries.set('B', { cwd: '/workspace/A', updated_at: '2026-10-03T00:00:00Z' });
   await act(async () => server.invalidateSummary('B', server.socket, true));
   expect(order()).toEqual(['Open Session A', 'Open Session B']);
@@ -945,7 +925,6 @@ it.each(['ready', 'failed', 'disconnected'] as const)('shows Send preparation on
   const host = hostFixture();
   const source = { ...cfg3Source(), target: { kind: 'workspace' as const, directory: '/workspace/A' }, prospective_approval_mode: 'plan' as const };
   server.handlers.set('configuration/sourcesRead', () => ({ type: 'source_settings', projection: boundedSettings(source) }));
-  // Hold the actual native read independently of the Product Host and React.
   host.configureWorkspace = vi.fn<NonNullable<ProductHostWorkspaces['configureWorkspace']>>(async (_id, _endpoint, operation) => {
     if (operation.kind !== 'read') throw new Error('Unexpected write');
     await server.client.request({ method: 'configuration/sourcesRead', params: { target: source.target } }, 'source_settings');
@@ -953,8 +932,6 @@ it.each(['ready', 'failed', 'disconnected'] as const)('shows Send preparation on
   });
   server.held.add('configuration/sourcesRead');
   await mount(host);
-  // The default Workspace is selected on mount and starts the same preparation
-  // that an explicit Workspace selection uses.
   const read = await server.waitFor('configuration/sourcesRead', 1);
   const preparing = await screen.findByRole('button', { name: 'Preparing to send…' });
   expect(preparing).toHaveProperty('disabled', true);
@@ -998,8 +975,6 @@ it.each(['native diagnostic', 'missing diagnostic'] as const)('explains settled 
   let source: SourceSettings = { ...cfg3Source(), target: { kind: 'workspace', directory: '/workspace/A' },
     prospective_approval_mode: null,
     prospective_diagnostic: diagnostic === 'native diagnostic' ? 'Unknown provider in current Workspace configuration; repair rustx.toml.' : null,
-    // A published runtime can still supply its catalog while current-file
-    // resolution fails. That catalog must never admit this draft by itself.
     session_models: { kind: 'available', default_model: { model: 'fixture/model' }, catalog: { models: [{
       model: 'fixture/model', protocol: 'openai_responses', contextWindow: 128000, maxOutputTokens: 8192,
       declaredCapabilities: capabilities, effectiveCapabilities: capabilities, profiles: [],
@@ -1084,14 +1059,12 @@ it('sidebar rows retain confirmed status across transient resync contention and 
       expect(server.client.getSnapshot().sessions.find(row => row.id === 'A')?.thread_status).toBeUndefined();
       expect(rowA().textContent).not.toContain('Observation unavailable');
 
-      // Recovery notification arrives before the grace window expires.
       await act(async () => {
         server.socket.deliver({ jsonrpc: '2.0', method: 'thread/status/changed', params: { threadId: 'conversation-A', status: { type: 'active', activeFlags: [] }, revision: '99', runtimeIncarnation: null } });
       });
       expect(rowA().textContent).toContain('Running');
       expect(flashes).toEqual([]);
 
-      // Unrecovered missing status after synchronization still surfaces unavailability after the grace window.
       await act(async () => {
         server.socket.deliver({ jsonrpc: '2.0', method: 'thread/status/resyncRequired', params: {} });
         await vi.advanceTimersByTimeAsync(100);
@@ -1145,9 +1118,7 @@ it('rapid cold/warm session switching keeps sidebar rows quiet while preserving 
   });
   observer.observe(browser, { childList: true, characterData: true, subtree: true });
   try {
-    // Warm A first.
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
-    // Switch rapidly to cold B while session/read is held, then back to warm A before thread/resume.
     server.held.add('session/read');
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session B' })));
     const read = await server.waitFor('session/read', 2);
@@ -1158,7 +1129,6 @@ it('rapid cold/warm session switching keeps sidebar rows quiet while preserving 
     expect(rowB().textContent).not.toContain('Connection interrupted');
     expect(rowB().textContent).not.toContain('Observation unavailable');
 
-    // Switch to cold B while thread/resume is held, then rapidly back to warm A, then settle B warmly.
     server.held.add('thread/resume');
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session B' })));
     const resume = await server.waitFor('thread/resume', 2);
@@ -1173,7 +1143,6 @@ it('rapid cold/warm session switching keeps sidebar rows quiet while preserving 
     observer.disconnect();
   }
 
-  // Real attach error on an unattached session still surfaces in the sidebar row.
   await act(async () => server.client.release('B'));
   server.handlers.set('thread/resume', () => { throw new RpcFailure({ code: -32000, message: 'B attach failed', data: { kind: 'operation_failed' } }); });
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session B' })));

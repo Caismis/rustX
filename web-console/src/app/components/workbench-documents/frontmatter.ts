@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** Leading YAML frontmatter split from a Markdown document before Markdown parsing. */
 
 /** Frontmatter source between its delimiters and the Markdown body after the closing delimiter. */
 export interface FrontmatterSplit {
@@ -7,8 +6,6 @@ export interface FrontmatterSplit {
   body: string
 }
 
-// Only an opening `---` on the first line (after an optional BOM) counts; the block ends at the
-// first closing `---` or `...` line, and `??` lets an empty block close on the next line.
 const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)??(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u
 
 /**

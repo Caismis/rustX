@@ -1,4 +1,3 @@
-/* Semantic coss styling utilities for Settings navigation, controls, and disclosures. */
 export const settingsWorkflowCss = {
   pageTabs: 'outline-none w-full bg-transparent p-0 gap-1',
   pageTab: 'flex items-center gap-2.5 h-10 sm:h-10 px-3 box-border border-0 rounded-[12px] bg-transparent cursor-pointer text-[14px] leading-[22px] text-muted-foreground font-medium text-left outline-none transition-colors hover:bg-accent hover:text-foreground data-active:bg-selection data-active:text-[var(--link)] data-active:font-medium focus-visible:ring-2 focus-visible:ring-ring',

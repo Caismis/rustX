@@ -2026,14 +2026,12 @@ mod tests {
             );
         }
 
-        // While the backend is still failing, an identical Sync must report complete: false.
         assert_eq!(
             watcher.sync(c1.clone(), &root, &workspace, &specs),
             ConfigWatchReply::Synced { complete: false }
         );
         assert_eq!(watcher.installed_mode_for_test(&skills), None);
 
-        // Once the backend recovers, an identical Sync repairs the watch and reports complete: true.
         rig.fail_watches.lock().unwrap().clear();
         calls.lock().unwrap().clear();
         assert_eq!(
@@ -2049,7 +2047,6 @@ mod tests {
             vec![BackendCall::Watch(skills.clone(), RecursiveMode::Recursive)]
         );
 
-        // Subsequent edit reaches BOTH subscribers (not just the initial resync hint).
         watcher.handle_event_for_test(Ok(Event::new(EventKind::Modify(ModifyKind::Data(
             DataChange::Content,
         )))
@@ -2104,7 +2101,6 @@ mod tests {
         );
         calls.lock().unwrap().clear();
 
-        // Inject backend failure when A unsubscribes and triggers Recursive -> NonRecursive downgrade.
         rig.fail_watches.lock().unwrap().insert(skills.clone());
         watcher.unsubscribe(&sub_a);
 
@@ -2129,14 +2125,12 @@ mod tests {
             })
         );
 
-        // Identical Sync while still failing returns complete: false.
         assert_eq!(
             watcher.sync(sub_b.clone(), &root, &workspace, &sub_b_specs),
             ConfigWatchReply::Synced { complete: false }
         );
         assert_eq!(watcher.installed_mode_for_test(&skills), None);
 
-        // Once failure clears, identical Sync repairs the NonRecursive watch and returns complete: true.
         rig.fail_watches.lock().unwrap().clear();
         calls.lock().unwrap().clear();
         assert_eq!(
@@ -2155,7 +2149,6 @@ mod tests {
             )]
         );
 
-        // Subsequent edit reaches B.
         watcher.handle_event_for_test(Ok(Event::new(EventKind::Modify(ModifyKind::Data(
             DataChange::Content,
         )))

@@ -10,8 +10,6 @@ const inventory = JSON.parse(readFileSync(resolve(web, 'source-inventory.json'),
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 assert(inventory.commit === 'ddefc45fbc7f8e46dd73185e68295696d1297887', 'Unreviewed Harness revision');
 assert(inventory.repository === 'https://github.com/deepseek-ai/deepseek-harness', 'Wrong upstream');
-// Optional maintainer audit against the external checkout. Ordinary build/CI
-// remains offline and never downloads or executes upstream source.
 const referenceIndex = process.argv.indexOf('--reference');
 const reference = referenceIndex < 0 ? undefined : process.argv[referenceIndex + 1];
 if (referenceIndex >= 0) {
@@ -77,8 +75,6 @@ for (const font of fonts) {
 }
 if (process.argv.includes('--artifact')) {
   for (const name of ['LICENSE-DeepSeek-Harness.txt', 'THIRD-PARTY-NOTICES.txt']) assert(readFileSync(resolve(web, 'dist', name)).equals(readFileSync(resolve(web, 'public', name))), `Missing production notice ${name}`);
-  // Form state, secret field values included, must have no devtools channel in
-  // the shipped bundle (see src/app/settings/forms/inert-devtools-event-client.ts).
   for (const file of walk(resolve(web, 'dist')).filter(path => path.endsWith('.js'))) assert(!readFileSync(file, 'utf8').includes('tanstack-connect'), `Form devtools channel shipped in ${file}`);
   const shipped = new Set(walk(resolve(web, 'dist')).filter(path => path.endsWith('.ttf')).map(path => sha256(readFileSync(path))));
   for (const font of fonts) assert(shipped.has(font.sha256), `Bundled font missing from dist: ${font.source}`);

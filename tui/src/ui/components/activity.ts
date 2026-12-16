@@ -156,10 +156,6 @@ export function renderBackground(
       budget: preferences.previewBudget,
     };
     lines.push(`  ${statusLabel(result)}`);
-    // The status header names the settlement; the runtime's prose explaining
-    // it goes in its own bounded band, exactly as on a foreground card — and
-    // under the *same* expansion state as the body, so expanding this card
-    // reveals every fact it holds rather than only half of them.
     const reason =
       result.status.type === "failed"
         ? toLines(result.status.error).map((line) => role.error(line))
@@ -183,8 +179,6 @@ export function renderBackground(
     for (const line of preview(body, context)) {
       lines.push(`  ${line}`);
     }
-    // The runtime's own truncation is a different fact: expanding restores
-    // what this client hid, never what the runtime never sent.
     if (result.truncation?.truncated === true) {
       const original = result.truncation.original_bytes;
       lines.push(
@@ -289,7 +283,6 @@ export function renderSubagentDetail(subagent: RuntimeClientAgent): string {
   return ["### Agent", ...lines].join("\n");
 }
 
-/** One compact row for a subagent identity and its optional live observation. */
 function renderSubagent(
   subagent: RuntimeClientAgent,
   _preferences: PresentationPreferences,
@@ -331,7 +324,6 @@ function renderSubagent(
   return lines.join("\n");
 }
 
-/** The one activity line of a subagent card, from the latest projection. */
 function activityLine(activity: RuntimeClientAgentActivity): string {
   switch (activity.type) {
     case "awaiting_activity":
@@ -358,12 +350,10 @@ function activityLine(activity: RuntimeClientAgentActivity): string {
   }
 }
 
-/** Bounds one externally derived value to a single finite line. */
 function bounded(value: string): string {
   return clipText(value.replace(/\r?\n/g, " "), HEADER_BUDGET.maxChars);
 }
 
-/** A compact runtime-relative duration (`5s`, `3m`, `2h`, `1d`). */
 function formatElapsed(now: Date, since: string): string {
   const ms = now.getTime() - Date.parse(since);
   if (!Number.isFinite(ms) || ms < 0) {
@@ -427,22 +417,6 @@ export function renderInteractionSection(
   ].join("\n");
 }
 
-/**
- * One pending approval, with its decision facts finite but never lost.
- *
- * The reason is runtime prose and the arguments are model output, so both are
- * externally derived and both are bounded by default — an approval prompt
- * that scrolls its own question off the screen is one nobody can answer. But
- * they are also the facts the decision is *made from*, so the bound must be
- * one the reader can lift: `/expand interaction <conversation-id>::<interaction-id>` reveals the complete
- * reason and the complete validated arguments, rendered from the interaction
- * the client already holds.
- *
- * Expanding is not a second approval gate. Nothing here requires the reader to
- * open the card before answering, and nothing here can edit what they answer
- * about: the arguments are drawn exactly as the runtime validated them, and
- * this client never sends back a modified call.
- */
 function renderInteraction(
   routed: DisplayInteraction,
   preferences: PresentationPreferences,
@@ -501,13 +475,6 @@ function sourceLabel(interaction: DisplayInteraction): string {
   return `source · subagent ${bounded(interaction.source.agent_name)} · ${bounded(interaction.source.child_conversation_id)}`;
 }
 
-/**
- * A bounded summary of one question's declared answer shape.
- *
- * The activity line describes what a legal answer is — the declared options,
- * the selection bounds, or the scalar kind — rather than assuming every
- * question is a choice with an always-available custom answer.
- */
 function answerSummary(answer: AnswerSpecification): string[] {
   switch (answer.type) {
     case "text":

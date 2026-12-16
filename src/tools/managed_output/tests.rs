@@ -336,7 +336,6 @@ fn genuine_cold_restart_keeps_the_original_locator() {
                 "--exact",
                 "tools::managed_output::tests::cold_restart_child",
                 "--ignored",
-                // Keep libtest's test-name prefix off the locator line.
                 "--quiet",
                 "--nocapture",
             ])

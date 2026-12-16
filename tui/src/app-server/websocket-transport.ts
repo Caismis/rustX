@@ -78,8 +78,6 @@ export class WebSocketTransport extends BaseTransport {
       );
     });
     socket.addEventListener("error", () => {
-      // The DOM error event carries no cause; `close` follows with the real
-      // lifecycle transition, and whichever arrives first settles once.
       this.terminate(
         new TransportClosedError(
           "socket_error",
@@ -160,9 +158,6 @@ export class WebSocketTransport extends BaseTransport {
           reject(
             new TransportClosedError(
               "handshake_failed",
-              // A rejected credential is an HTTP 401 the browser-shaped API
-              // does not expose, so the diagnostic names both possibilities
-              // rather than guessing one.
               `the App Server at ${endpoint} refused the connection; check that it is running and that the transport token is current`,
             ),
           ),
@@ -210,7 +205,6 @@ export class WebSocketTransport extends BaseTransport {
 
   #onMessage(data: unknown): void {
     if (typeof data !== "string") {
-      // The server never sends binary, and it rejects binary from clients.
       this.terminate(
         new TransportClosedError(
           "protocol_error",

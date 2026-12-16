@@ -1,10 +1,3 @@
-//! Issue #134: bounded generic model retries with deterministic frozen replay.
-//!
-//! These scenarios exercise the real Agent Loop, durable request-start
-//! boundary, publication plane, and context runtime over the in-crate fake
-//! provider. Retry timing is controlled by a monotonic manual clock and
-//! synchronization hooks; no test relies on elapsed wall-clock time.
-
 use super::super::{common, support};
 use support::audit::{assistant_texts, runtime_feedback};
 use support::user;
@@ -286,9 +279,6 @@ impl AgentStatusClock for FixedStatusClock {
     }
 }
 
-/// A transient recovery is a new durable request generation with its own
-/// snapshot, provisional Assistant identity, and publication stream, while
-/// replaying the same provider-neutral request semantics.
 #[tokio::test]
 async fn transient_retry_uses_shared_identity_and_frozen_request() {
     crate::model::adapter::validation::take_preparation_work();
@@ -400,9 +390,6 @@ async fn transient_retry_uses_shared_identity_and_frozen_request() {
     );
 }
 
-/// The three transient retries use exactly 2/4/8 seconds, and the test
-/// advances the captured absolute deadlines through one manual monotonic
-/// clock instead of sleeping.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn transient_backoff_is_deterministic_and_bounded_by_manual_clock() {
     use crate::agent::execution::test_sync::RetryBackoffPause;
@@ -525,8 +512,6 @@ async fn retry_after_hint_overrides_default_and_is_capped() {
     assert_eq!(model.requests().len(), 2);
 }
 
-/// Once three transient retries have been consumed, the fourth retryable
-/// failure is terminal and no fifth request is started.
 #[tokio::test]
 async fn transient_retry_budget_exhaustion_is_terminal() {
     use crate::observation::model_recovery::{AbortedDraftProvenance, ModelRetryState};
@@ -598,10 +583,6 @@ async fn transient_retry_budget_exhaustion_is_terminal() {
     }));
 }
 
-/// Transient and overflow recovery share one actual-request ordinal. A
-/// transient retry before compaction does not reset the overflow budget, and
-/// later transient failures do not reset the transient budget; the fifth
-/// primary request is the terminal fourth transient failure.
 #[tokio::test]
 async fn transient_and_overflow_recovery_share_ordinal_and_budgets() {
     let model = fake_model(vec![
@@ -688,8 +669,6 @@ async fn transient_and_overflow_recovery_share_ordinal_and_budgets() {
     ));
 }
 
-/// An overflow recovery followed by a transient retry cannot reset the one
-/// overflow-compaction budget: the second overflow is terminal at ordinal 2.
 #[tokio::test]
 async fn transient_retry_does_not_reset_overflow_budget() {
     let model = fake_model(vec![
@@ -807,9 +786,6 @@ async fn transient_retry_does_not_reset_overflow_budget() {
     ));
 }
 
-/// Inbound arriving after the failed request and before retry start remains
-/// in the mailbox. It is admitted only at the following safe logical-step
-/// boundary, never into the frozen retry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inbound_during_backoff_is_not_inserted_into_frozen_retry() {
     use crate::agent::execution::test_sync::RetryBackoffPause;
@@ -885,9 +861,6 @@ async fn inbound_during_backoff_is_not_inserted_into_frozen_retry() {
     );
 }
 
-/// `FreshInbound`, Agent Status, and extension contributor admission happen
-/// once for the logical step. The retry receives the exact admitted request
-/// semantics and does not run another status/contributor generation.
 #[tokio::test]
 async fn transient_retry_does_not_regenerate_status_or_contributors() {
     let model = fake_model(vec![
@@ -970,7 +943,6 @@ async fn transient_retry_does_not_regenerate_status_or_contributors() {
     );
 }
 
-/// Partial provider output is retained before the next request opens.
 #[tokio::test]
 async fn phase_b_failed_partial_is_retained_before_retry() {
     let model = fake_model(vec![
@@ -1062,8 +1034,6 @@ async fn phase_b_failed_partial_is_retained_before_retry() {
     assert!(!publication.released_text().contains("failed partial"));
 }
 
-/// A completed proposed `ToolCall` from a failed request never crosses the
-/// Tool Plane execution frontier.
 #[tokio::test]
 async fn failed_tool_call_proposal_never_executes() {
     let scripted = ScriptedCall {
@@ -1122,9 +1092,6 @@ async fn failed_tool_call_proposal_never_executes() {
     }));
 }
 
-/// Cancellation is placed after the schedule commit and captured deadline,
-/// while the retry waits. The existing attempt cancellation settlement wins;
-/// no retry start or provider invocation occurs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_during_retry_backoff_prevents_next_start() {
     use crate::agent::execution::test_sync::RetryBackoffPause;
@@ -1168,9 +1135,6 @@ async fn cancellation_during_retry_backoff_prevents_next_start() {
             .wait_for(|count| *count >= 1)
             .await
             .expect("retry deadline captured");
-        // At this point ModelRetryScheduled is durably committed and the
-        // backoff hook has captured the absolute deadline, but R1 has not
-        // entered start arbitration.
         controller_cancellation.cancel();
         release.send(()).expect("release cancelled backoff");
     });
@@ -1194,9 +1158,6 @@ async fn cancellation_during_retry_backoff_prevents_next_start() {
     ));
 }
 
-/// The retry start uses the same pre-start cancellation/start gate as an
-/// ordinary model request: cancellation before that gate's arbitration
-/// prevents both the durable start fact and provider invocation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_at_retry_start_frontier_uses_normal_arbitration() {
     use crate::agent::execution::test_sync::StartBoundaryPause;
@@ -1252,8 +1213,6 @@ async fn cancellation_at_retry_start_frontier_uses_normal_arbitration() {
     ));
 }
 
-/// Known cumulative usage before a failed stream is retained exactly once;
-/// missing usage stays `None`, and no generated-text estimate is fabricated.
 #[tokio::test]
 async fn failed_request_usage_is_latest_known_snapshot_and_not_duplicated() {
     let model = fake_model(vec![
@@ -1366,8 +1325,6 @@ async fn failed_request_usage_is_latest_known_snapshot_and_not_duplicated() {
     );
 }
 
-/// A successful prior turn establishes continuation; a transient failure in
-/// the next logical step replays that same continuation without mutation.
 #[tokio::test]
 async fn transient_retry_preserves_frozen_provider_continuation() {
     let continuation = rustx::runtime::continuation::OpenAiResponsesContinuation::Stored {
@@ -1462,8 +1419,6 @@ async fn transient_retry_preserves_frozen_provider_continuation() {
     );
 }
 
-/// The retry event serializes its failed request correlation and next ordinal;
-/// it does not persist a speculative next request identity.
 #[test]
 fn retry_schedule_wire_shape_has_failed_request_and_no_next_request_id() {
     let event = RuntimeEvent::ModelRetryScheduled {
@@ -1481,7 +1436,6 @@ fn retry_schedule_wire_shape_has_failed_request_and_no_next_request_id() {
     assert!(value.get("next_request_id").is_none());
 }
 
-/// Every stream terminal is a deterministic linearization point; no clock race.
 #[tokio::test]
 async fn corrective_overflow_transient_retry_retains_latest_input_and_context() {
     let model = fake_model(vec![

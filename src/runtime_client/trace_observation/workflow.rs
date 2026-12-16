@@ -63,8 +63,6 @@ pub(crate) fn workflow_page(
     })
 }
 
-/// A live label requires the complete run/block/visit identity in a current
-/// native owner. Retained finished runs and nodes are never positive evidence.
 fn repair_live(
     node: &mut WorkflowTraceNode,
     live: &crate::observation::workflow_source::WorkflowReadSource,

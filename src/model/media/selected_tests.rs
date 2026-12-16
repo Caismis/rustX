@@ -1,8 +1,6 @@
 use crate::model::SelectedInputManifest;
 use crate::model::projected::{CanonicalMessageRef, DerivedModelMessage, ProjectedMessage};
 
-// The previous two-copy algorithm is an independent semantics oracle. It
-// deliberately performs its original body comparisons only inside this test.
 fn legacy_materialize(snapshot: &MediaSnapshot, messages: &mut [ModelInputMessage]) {
     snapshot.validate_render_budget(messages.iter()).unwrap();
     count_copy(messages);
@@ -90,7 +88,6 @@ fn selected_media_copy_accounting_distinguishes_passes_items_and_exact_source_by
     assert_eq!(work.original_hashes, 0);
     assert_eq!(work.changed_items, 1);
 
-    // The same three passes over two changed occurrences copy six items.
     let repeated = [original[0].clone(), original[0].clone()];
     let manifest = SelectedInputManifest::from_messages(&scope, &repeated);
     let mut selected = manifest.messages();

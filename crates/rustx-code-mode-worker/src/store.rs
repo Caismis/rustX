@@ -1,6 +1,3 @@
-//! Invocation-local JSON snapshots. Loads always materialize a fresh JS value.
-//! Only the host's canonical commit can install the returned per-key changes.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustx_code_mode_protocol::{
@@ -50,8 +47,6 @@ impl Store {
         let next = value
             .map(|value| self.entry_size(&key, &value).map(|size| (value, size)))
             .transpose()?;
-        // Deleting even an absent key is significant if another concurrent
-        // script commits it first. Account for those native tombstones too.
         if !self.written.contains(&key) {
             let bytes = self.write_bytes + size_of::<String>() + key.len();
             if bytes > VM_HEAP_BYTES {

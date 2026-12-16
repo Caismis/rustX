@@ -1,4 +1,3 @@
-//! Pure views of native registry snapshots (background, agents, interactions, status window).
 #[cfg(target_os = "linux")]
 #[cfg(test)]
 use super::Arc;
@@ -13,7 +12,6 @@ use super::{
     RuntimeClientCursor, RuntimeClientEvent, RuntimeClientJob, bounded_diagnostic,
 };
 
-/// Whether the native event settles its attempt.
 #[cfg(test)]
 pub(crate) fn is_attempt_terminal(event: &RuntimeEvent) -> bool {
     matches!(
@@ -93,7 +91,6 @@ pub(super) fn set_checkpoint_transition_cursor(
 pub(crate) fn client_failure(failure: &AttemptFailure) -> RuntimeClientAttemptFailure {
     crate::observation::failure::finite_attempt_failure(failure).0
 }
-/// One pending inbound item of the diagnostics view.
 pub(super) fn inbound_item_view(item: &InboundItem) -> InboundItemView {
     let copied = crate::observation::bounded::bounded_clone(
         item.message(),
@@ -119,8 +116,6 @@ pub(super) fn inbound_item_view(item: &InboundItem) -> InboundItemView {
         message,
     }
 }
-/// Projects one authoritative background registry snapshot into the
-/// external Runtime Client shape.
 pub(crate) fn background_view(snapshot: &BackgroundExecutionSnapshot) -> RuntimeClientJob {
     let bash = snapshot
         .bash
@@ -237,15 +232,6 @@ pub(crate) fn agent_source_view(
         workspace: value.workspace.into(),
     }
 }
-/// Builds the deterministic active capability projection from the
-/// authoritative capability snapshot and the coordinator-owned
-/// availability state (Issue #81).
-///
-/// The tool catalog preserves registry order; the Skill catalog is
-/// ordered by Skill name (the two snapshot lists derive from one sorted
-/// package order); the source list preserves the deterministic
-/// source-identity order of the authoritative availability map. No
-/// executors, environment paths, or dependency internals ever appear.
 #[cfg(target_os = "linux")]
 #[cfg(test)]
 pub(crate) fn capability_view(
@@ -259,8 +245,6 @@ pub(crate) fn capability_view(
     source.prepare();
     source.header()
 }
-/// Inserts or replaces one background view, preserving execution
-/// allocation order.
 pub(super) fn upsert_background(
     background: &mut Vec<RuntimeClientJob>,
     view: RuntimeClientJob,
@@ -275,8 +259,6 @@ pub(super) fn upsert_background(
     background.insert(0, view);
     (background.len() > 32).then(|| background.pop().unwrap().job_id)
 }
-/// Projects one authoritative subagent registry snapshot into the external
-/// Runtime Client shape (Issue #60).
 pub(crate) fn agent_view(
     agent: &crate::runtime::subagent::AgentSnapshot,
     activation: &crate::runtime::subagent::SubagentSnapshot,
@@ -288,7 +270,6 @@ pub(crate) fn agent_view(
         &agent.title,
     )
 }
-/// Activation data enriches a view only with explicitly supplied Agent authority.
 pub(crate) fn activation_view(
     snapshot: &crate::runtime::subagent::SubagentSnapshot,
     state: crate::runtime::subagent::AgentState,
@@ -336,8 +317,6 @@ pub(crate) fn activation_view(
         workspace: snapshot.workspace.clone(),
     }
 }
-/// Activity enriches only a newer live observation of this exact activation.
-/// Lifecycle and all other owner fields remain the last authoritative receipt.
 pub(crate) fn activity_view(
     existing: &super::super::snapshot::RuntimeClientAgent,
     snapshot: &crate::runtime::subagent::SubagentSnapshot,
@@ -382,8 +361,6 @@ pub(super) fn upsert_subagent(
     });
     true
 }
-/// Inserts or replaces one live native interaction projection, preserving
-/// coordinator publication order. Identity never determines presentation order.
 pub(super) fn upsert_interaction(
     interactions: &mut Vec<crate::observation::interaction::RuntimeClientInteractionHeader>,
     request: crate::observation::interaction::RuntimeClientInteractionHeader,
@@ -397,19 +374,6 @@ pub(super) fn upsert_interaction(
         interactions.push(request);
     }
 }
-/// Admits one composed status into the bounded projection window and returns
-/// the composition that admission pushed out, when the window was full.
-///
-/// Identity is the composed status message: re-observing the same
-/// composition is idempotent rather than a second historical fact, and an
-/// admission that does nothing evicts nothing.
-///
-/// This is the **only** retention decision in the system. The returned
-/// eviction is published with the composition as one transition, so a client
-/// folding incrementally reproduces this window without ever knowing
-/// [`AGENT_STATUS_WINDOW`]. Because the window is only ever grown by one
-/// before it is trimmed, one admission can retire at most one composition,
-/// and the transition is fully described by a single optional identity.
 pub(super) fn admit_status(
     statuses: &mut Vec<AgentStatusView>,
     view: AgentStatusView,

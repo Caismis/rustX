@@ -24,7 +24,6 @@ it('reset precedes reentrancy and exceptions', () => {
 it('foreground consumption after capture discards the old arm synchronously', () => {
   const sequence = new StopSequence(), scope = { authority: {}, identity: 'A' }, cancel = vi.fn();
   sequence.prepare()(scope, cancel); sequence.prepare();
-  // The foreground owner consumed that candidate; only the next fresh event accepts.
   sequence.prepare()(scope, cancel); expect(cancel).not.toHaveBeenCalled(); sequence.reset();
 });
 

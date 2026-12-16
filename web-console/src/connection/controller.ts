@@ -9,7 +9,6 @@ export class ConnectionController {
   private state: ConnectionSelection = { mode: 'local', selectedMode: 'local', busy: false };
   private listeners = new Set<() => void>();
   private epoch = 0;
-  // Remember explicit Remote material for the page lifetime, including while Local is active.
   private remote?: { endpoint: string; token: string };
   constructor(private client: AppServerClient, private fetchBootstrap: (path: string, init?: RequestInit) => Promise<Response> = carrierFetch) {}
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
@@ -54,7 +53,6 @@ export class ConnectionController {
   }
   private async connect(endpoint: string, token: string, epoch: number, mode: ConnectionMode, dial?: string) {
     try { await this.client.connect(endpoint, token, this.client.isSameAuthority(endpoint) ? 'reconnect' : 'replace-authority', () => {
-      // Commit ownership even if the new socket subsequently fails. No fallback.
       if (mode === 'remote') this.remote = { endpoint, token };
       if (epoch === this.epoch) this.publish({ mode, selectedMode: mode });
     }, dial); }

@@ -1,5 +1,3 @@
-//! Request owner lookup and auxiliary task settlement.
-
 use super::{
     AUXILIARY_TERMINAL_ENVELOPE_ENCODED_MAX, AuxiliaryAuditCut, ConversationId,
     ConversationStoreError, ModelRequestOwner, RequestId, RuntimeEvent, RuntimeEventEnvelope,

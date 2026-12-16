@@ -16,15 +16,12 @@ use crate::runtime::continuation::{AnthropicContinuation, ProviderContinuationSt
 
 use super::wire::WireUsage;
 
-/// Maps an Anthropic stop reason to the canonical finish reason.
 pub(crate) fn map_finish_reason(stop_reason: Option<&str>) -> ModelFinishReason {
     match stop_reason {
         Some("end_turn" | "stop_sequence") => ModelFinishReason::Stop,
         Some("tool_use") => ModelFinishReason::ToolCalls,
         Some("max_tokens") => ModelFinishReason::Length,
         Some("refusal") => ModelFinishReason::Refusal,
-        // `pause_turn` has continuation semantics and is never mapped to an
-        // ordinary stop.
         Some("pause_turn") => ModelFinishReason::Other {
             reason: "pause_turn".to_owned(),
         },
@@ -37,7 +34,6 @@ pub(crate) fn map_finish_reason(stop_reason: Option<&str>) -> ModelFinishReason 
     }
 }
 
-/// Whether the provider wants partial output discarded (refusal semantics).
 pub(crate) fn is_refusal(stop_reason: Option<&str>) -> bool {
     matches!(stop_reason, Some("refusal"))
 }
@@ -105,7 +101,6 @@ pub(crate) fn normalize_usage(
     }
 }
 
-/// Normalizes an HTTP error into a runtime-owned error.
 pub(crate) fn normalize_http_error(
     status: StatusCode,
     headers: &HeaderMap,
@@ -154,7 +149,6 @@ pub(crate) fn normalize_http_error(
     .normalized()
 }
 
-/// Which fields in the actual `output_config` are owned by the native schema.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NativeFormat {
     Absent,
@@ -184,7 +178,6 @@ impl NativeFormat {
     }
 }
 
-/// Classify only explicit structured rejection of the actual native format.
 pub(super) fn is_native_format_rejection(
     native: NativeFormat,
     provider_type: Option<&str>,
@@ -299,12 +292,6 @@ fn http_retry_disposition(
         | ModelErrorKind::ContextWindowExceeded
         | ModelErrorKind::Cancelled
         | ModelErrorKind::Transport
-        // Generation defects — a malformed tool proposal, a degenerate
-        // generation, an exhausted generation budget — have their own
-        // bounded Agent-Loop semantic recovery and never join the transient
-        // budget. The last two are runtime-owned classifications an adapter
-        // never produces from provider evidence; the arm exists so the
-        // contract is stated in one place rather than by a wildcard.
         | ModelErrorKind::MalformedToolProposal
         | ModelErrorKind::GenerationDegenerated
         | ModelErrorKind::GenerationBudgetExceeded => ModelRetryDisposition::Never,
@@ -396,8 +383,6 @@ fn parse_error_body(body: &[u8]) -> (Option<String>, Option<String>, Option<Stri
     (provider_code, provider_type, message)
 }
 
-/// Serialize borrowed text, tools, and opaque parameters directly into the body.
-/// Tool correlations are resolved on the translated blocks before serialization.
 #[derive(serde::Serialize)]
 pub(crate) struct WireRequest<'a> {
     model: &'a str,
@@ -820,8 +805,6 @@ pub(crate) fn uncached_request<'a>(
     })
     .map_err(invalid_request)?;
 
-    // Only the parameter overlay needs an object. The protected-key check
-    // guarantees that flattening it cannot replace any structural field.
     #[cfg(feature = "issue-387-profile")]
     let _profile =
         crate::model::adapter::profile::phase(crate::model::adapter::profile::Phase::FinalParams);
@@ -858,7 +841,6 @@ fn translate_tools(tools: &[crate::tools::types::ModelToolDefinition]) -> Vec<Wi
         .collect()
 }
 
-/// Translates the canonical message list into Anthropic wire messages.
 #[cfg(test)]
 fn translate_messages(
     request: &crate::model::types::ModelRequest,
@@ -1126,7 +1108,6 @@ fn translate_tool_result(
     }))
 }
 
-/// Wire image encoding belongs exclusively to this adapter.
 fn image_block(
     image: &crate::message::content::ImageReference,
     images: &crate::model::images::ResolvedImages,
@@ -1298,9 +1279,6 @@ mod tests {
         }
     }
 
-    /// The adapter — not the agent loop — recovers the provider's own
-    /// measurement of a rejected oversized request, and it crosses the
-    /// model boundary as typed data.
     #[test]
     fn http_context_overflow_carries_the_typed_provider_measurement() {
         let body = br#"{"error":{"type":"invalid_request_error","message":"prompt is too long: 213462 tokens > 200000 maximum"}}"#;
@@ -1314,8 +1292,6 @@ mod tests {
         assert_eq!(report.reported_input_tokens, Some(213_462));
     }
 
-    /// An error that is not a context overflow carries no overflow report,
-    /// so no consumer can mistake an unrelated diagnostic for a budget.
     #[test]
     fn other_http_errors_carry_no_overflow_report() {
         let body =
@@ -1410,10 +1386,6 @@ mod tests {
         );
     }
 
-    /// Issue #202: a proven terminal timeout and an admitted unknown outcome
-    /// project their typed status feedback through the wire unchanged — the
-    /// adapter renders the canonical projection and manufactures no
-    /// provider-specific prose of its own.
     #[test]
     fn issue202_anthropic_translation_consumes_typed_timeout_and_unknown_outcome() {
         for (status, required) in [
@@ -1639,8 +1611,6 @@ mod tests {
         ));
     }
 
-    /// Cumulative usage snapshots are combined, not summed; effective input
-    /// consumption includes every provider input-token category.
     #[test]
     fn usage_combines_cumulative_snapshots() {
         use super::{WireUsage, normalize_usage};
@@ -1674,8 +1644,6 @@ mod tests {
         assert_eq!(details.reasoning_tokens, Some(7));
     }
 
-    /// Cache categories are never double counted and are not summed across
-    /// snapshots: the latest cumulative snapshot wins.
     #[test]
     fn usage_never_sums_snapshots() {
         use super::{WireUsage, normalize_usage};
@@ -1706,8 +1674,6 @@ mod tests {
         );
     }
 
-    /// Thinking-token details map when reported; absent counts are never
-    /// invented.
     #[test]
     fn usage_maps_thinking_tokens_only_when_reported() {
         use super::{WireUsage, normalize_usage};
@@ -1762,13 +1728,10 @@ mod prefix_publication_tests {
         assert_eq!(prepared(&old), oracle(&old));
         let tools =
             crate::model::adapter::validation::validate_request(&old, old.protocol()).unwrap();
-        // Pause the old request after it has taken its immutable cached prefix.
         let staged = stage_messages(&old, &tools).unwrap();
         append(&mut current, 1, true, true);
         let expected = oracle(&current);
         assert_eq!(prepared(&current), expected);
-        // Complete the old preparation after the new one has published its
-        // prefix and consumed the old call/result's relabeling work.
         finish_messages(&old, &tools, staged, None).unwrap();
         assert_eq!(prepared(&current), expected);
     }

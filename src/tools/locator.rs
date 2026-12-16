@@ -96,9 +96,7 @@ impl std::error::Error for LocatorError {}
 /// symlink traversal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OwningRoot {
-    /// The runtime workspace root.
     Workspace,
-    /// The read-only managed tool-output root (Read/Grep/Find only).
     ManagedOutput,
 }
 
@@ -182,8 +180,6 @@ fn normalize_lexical(path: &Path) -> PathBuf {
             std::path::Component::RootDir => normalized.push(component.as_os_str()),
             std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
-                // Pop the last normal component; at the root a parent
-                // directory is the root itself.
                 normalized.pop();
             }
             std::path::Component::Normal(part) => normalized.push(part),
@@ -266,9 +262,6 @@ mod tests {
     #[test]
     fn absolute_host_paths_outside_every_root_are_rejected() {
         let roots = roots();
-        // A real absolute file outside every authorized root (a fresh
-        // tempdir), so the assertion does not depend on a platform-specific
-        // host path existing.
         let outside = tempfile::tempdir().expect("outside");
         fs::write(outside.path().join("outside.txt"), "outside").expect("outside file");
         let outside_locator = absolute(&outside.path().join("outside.txt"));
@@ -276,8 +269,6 @@ mod tests {
             resolve(&roots.workspace, &roots.tool_output, &outside_locator),
             Err(LocatorError::OutsideAuthorizedRoots(_))
         ));
-        // The enclosing runtime-private directory of the managed-output
-        // root is not implicitly opened.
         let temporary_parent = roots
             .tool_output
             .root()
@@ -407,10 +398,6 @@ mod tests {
             .expect("a same-root workspace symlink resolves");
         assert!(resolved.starts_with(roots.workspace.root()));
 
-        // Lexical `..` / `.` normalization: the owning root is determined
-        // after lexical normalization, so `/workspace/sub/../file.txt`
-        // keeps its workspace owner and `/workspace/../<managed>` can
-        // never impersonate the workspace.
         let locator = format!("{}/sub/../file.txt", absolute(roots.workspace.root()));
         resolve(&roots.workspace, &roots.tool_output, &locator)
             .expect("a lexically normalized workspace locator resolves");

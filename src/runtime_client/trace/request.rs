@@ -1,6 +1,3 @@
-//! Test-only independent oracle of full historical request reconstruction.
-//! Production request message shaping is `crate::observation::trace::request`.
-
 use crate::durable::{ConversationStore, ConversationStoreError};
 use crate::model::inspection::REQUEST_OPTION_ALLOWLIST;
 use crate::model::snapshot::RequestSnapshot;
@@ -13,21 +10,12 @@ use crate::observation::trace::types::{
     TraceRequestDetail, TraceRequestFailure, TraceRequestOption, TraceToolDefinition,
 };
 
-/// The terminal outcome facts of one actual request, read from its own
-/// Journal terminal rather than from any later request's.
 pub(super) struct RequestOutcome {
     pub usage: Option<crate::model::types::ModelUsage>,
     pub failure: Option<TraceRequestFailure>,
     pub generation: Option<crate::observation::trace::types::TraceGeneration>,
 }
 
-/// Projects the exact historical request of one frozen snapshot.
-/// Returns None when a mandatory identity exceeds the Trace bound.
-///
-/// # Errors
-///
-/// Propagates the durable read failure of snapshot or immutable-input
-/// reconstruction; a failure is never interpreted as an empty request.
 pub(super) fn request_detail(
     store: &dyn ConversationStore,
     snapshot: &RequestSnapshot,
@@ -41,8 +29,6 @@ pub(super) fn request_detail(
     {
         return Ok(None);
     }
-    // Resolve only this snapshot's ordered frozen input and immutable dependencies.
-    // No historical selection or content transformation runs during reconstruction.
     let reconstructed = store.reconstruct_model_request(&snapshot.request_id)?;
     let (messages, messages_truncated) = request_messages(
         &reconstructed,
@@ -103,9 +89,6 @@ pub(super) fn request_detail(
             .map(|profile| profile.as_str().to_owned()),
         options,
         omitted_option_count,
-        // The prompt actually sent, from the snapshot rather than from the
-        // current prompt assembly. Reconstruction carries the same value;
-        // taking it from the snapshot keeps the authority explicit.
         effective_system_prompt: TraceText::detail(&snapshot.effective_system_prompt),
         messages,
         messages_truncated,
@@ -159,15 +142,11 @@ pub(super) fn contribution_metadata(
         .collect::<Result<Vec<_>, ConversationStoreError>>()
 }
 
-/// Projects the reconstructed provider-neutral request context, in wire order.
 fn request_messages(
     request: &ModelRequest,
     scope: &crate::runtime::identity::ConversationId,
     request_id: &crate::runtime::identity::RequestId,
 ) -> (Vec<TraceRequestMessage>, bool) {
-    // The newest items explain a request best, so an oversized context keeps
-    // its tail rather than its head: the request-scoped context, the current
-    // user turn and the tool results that prompted the call are all there.
     let truncated = request.messages.len() > TRACE_DETAIL_MESSAGES;
     let start = request.messages.len().saturating_sub(TRACE_DETAIL_MESSAGES);
     let selected = request.messages.range(start..request.messages.len());
@@ -188,7 +167,6 @@ fn request_messages(
     (messages, truncated)
 }
 
-/// Splits configured request parameters into allowlisted and omitted.
 fn request_options(
     params: &crate::model::invocation::RequestParams,
 ) -> (Vec<TraceRequestOption>, usize) {
@@ -211,8 +189,6 @@ fn request_options(
 mod tests {
     use super::{REQUEST_OPTION_ALLOWLIST, request_options};
 
-    /// Only allowlisted provider-neutral options cross the boundary, and the
-    /// rest are counted so the omission stays visible.
     #[test]
     fn request_options_use_a_typed_allowlist() {
         let mut params = serde_json::Map::new();
@@ -231,7 +207,6 @@ mod tests {
         assert!(!encoded.contains("x_vendor_tuning"));
     }
 
-    /// The allowlist itself contains no credential-shaped key.
     #[test]
     fn the_allowlist_names_no_credential_key() {
         for name in REQUEST_OPTION_ALLOWLIST {

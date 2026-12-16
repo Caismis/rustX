@@ -32,7 +32,6 @@ def append_sample(path):
         operations = value['operation_counters']
         if len(operations) != value['measured']:
             raise ValueError('cold operation counters incomplete')
-        # Preserve whole-phase counters, including reopen and sampling overhead.
         result['append_phase_with_reopens_cpu_ms_per_append'] = result['append_cpu_ms_per_append']
         result['append_phase_with_reopens_write_mib_per_append'] = result['append_write_mib_per_append']
         for key,field,divisor in [('cpu_ms','append_cpu_ms_per_append',value['measured']),

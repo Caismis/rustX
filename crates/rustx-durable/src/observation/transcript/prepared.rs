@@ -106,8 +106,6 @@ impl PreparedTranscriptRow {
         } else {
             build(capture)
         };
-        // Position belongs to the page, not the immutable row. Generated row
-        // metadata never participates in the row-body admission charge.
         if index != 0 {
             #[cfg(any(test, feature = "test-hooks"))]
             record_page_work(3);
@@ -131,7 +129,6 @@ impl PreparedTranscriptRow {
                 }
             }
         }
-        // `Some(row)` adds one conservative delimiter to the row's own charge.
         (value, fit.and_then(|fit| fit.checked_sub(1)))
     }
 }
@@ -191,8 +188,6 @@ impl PreparedTranscriptHead {
             #[cfg(any(test, feature = "test-hooks"))]
             record_page_work(0);
             let mut capture = Capture::new(0);
-            // Compose the array charge from the row certificates. Running the
-            // generic prepared builder here would traverse every row again.
             let (value, fit) = self.capture_rows(&mut capture);
             PreparedCapture {
                 value,
@@ -220,8 +215,6 @@ impl PreparedTranscriptHead {
         for (index, row) in self.0.rows.iter().enumerate() {
             let (value, fit) = row.capture(capture, index);
             let Some(value) = value else { break };
-            // Same conservative sequence charge as preflight's Check: length
-            // plus one delimiter per member, in addition to the member charge.
             budget = budget
                 .zip(fit)
                 .and_then(|(sum, item)| sum.checked_add(item)?.checked_add(2));
@@ -282,7 +275,6 @@ pub fn take_work() -> usize {
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
-// Page builds, budget-dependent rebuilds, page replays, row reindex visits.
 thread_local! { static PAGE_WORK: std::cell::Cell<[usize; 4]> = const { std::cell::Cell::new([0; 4]) }; }
 
 #[cfg(test)]

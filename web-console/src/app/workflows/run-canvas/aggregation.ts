@@ -67,8 +67,6 @@ export interface RunOverlaySummary {
 
 export const DEFAULT_MAX_VISITS_PER_NODE = 200;
 
-/** Severity rank for aggregating concurrent / repeated visits on one qualified
- * definition node: active states always outrank completed/settled ones. */
 const STATUS_PRECEDENCE: Record<AggregateNodeStatus, number> = {
   running: 100,
   waiting: 90,
@@ -105,10 +103,8 @@ function mergeVisitState(
 ): WorkflowNodeTraceState {
   if (!traceState) return liveState!;
   if (!liveState) return traceState;
-  // Once settled, a concrete visit never un-settles.
   if (traceState.type === 'settled') return traceState;
   if (liveState.type === 'settled') return liveState;
-  // Live waiting/running outranks a stale trace incomplete/pending marker.
   return liveState;
 }
 
@@ -155,7 +151,6 @@ export function aggregateRunOverlay(options: {
     : undefined;
   const targetRunId = options.runId ?? run?.id;
   const runSettled = run?.state.type === 'settled';
-  // Pending interaction badges require a live, non-settled authoritative WorkflowRunView.
   const reviewKeys = run && !runSettled
     ? pendingReviewVisitKeys(options.pendingInteractions, targetRunId)
     : new Set<string>();
@@ -308,7 +303,6 @@ export function aggregateRunOverlay(options: {
   for (const [viewId, bucket] of buckets) {
     let retained = bucket.records;
     if (retained.length > maxVisitsPerNode) {
-      // Preserve active visits, explicitly selected visit, and most recent visits under a strict bound.
       const pinnedKeys = new Set<string>();
       const prioritized = retained.filter(item => item.key === selectedKey);
       for (const item of prioritized) pinnedKeys.add(item.key);

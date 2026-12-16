@@ -57,7 +57,6 @@ impl CopyFixture {
             .map(|i| u8::try_from(i % 251).unwrap())
             .collect::<Vec<_>>();
         let mut writer = source.open_writer(&id).unwrap();
-        // Nonaligned producer writes must not become digest chunk boundaries.
         for part in bytes.chunks(777) {
             writer.write_all(part).unwrap();
         }
@@ -244,8 +243,6 @@ fn native_artifact_copy_cannot_reseal_changed_destination_as_an_inherited_origin
     VERIFIED.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move |_, _, offset| {
             if offset == 4 * 65_536 {
-                // Earlier verified source bytes have already been written;
-                // changing them must not become a new destination seal.
                 overwrite(&target, "artifact_1", 7);
             }
         }));

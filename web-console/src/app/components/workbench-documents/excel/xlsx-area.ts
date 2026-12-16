@@ -91,7 +91,6 @@ export function worksheetArea(source: string, maxCells: number): number {
       }
       default: return
     }
-    // Repeated coordinates must not create arbitrarily many intermediate records.
     const count = (records.get(tag.name) ?? 0) + 1
     if (count > maxCells) tooLarge()
     records.set(tag.name, count)
@@ -132,7 +131,6 @@ export function definedNamesArea(source: string, maxCells: number): number {
   parser.on('closetag', tag => {
     depth--
     if (tag.name !== 'definedName' || text === undefined) return
-    // Commas inside quoted worksheet names are not range separators.
     let quoted = false, start = 0
     for (let i = 0; i <= text.length; i++) {
       if (text[i] === "'") quoted = !quoted

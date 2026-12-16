@@ -1,4 +1,3 @@
-//! Opt-in native benchmark, identical on the issue's reference and implementation.
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

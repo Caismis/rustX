@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { enclosingOwnerName, siteHash } from './source-site.ts';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import ts from 'typescript';
@@ -54,27 +54,6 @@ export const DEFAULT_ALLOWLIST: EffectAllowlistEntry[] = [
 
 function normalizePosix(value: string): string {
   return value.replaceAll('\\', '/');
-}
-
-function enclosingOwnerName(node: ts.Node): string {
-  let current: ts.Node | undefined = node.parent;
-  while (current) {
-    if (ts.isFunctionDeclaration(current) && current.name) return current.name.text;
-    if (ts.isMethodDeclaration(current) && ts.isIdentifier(current.name)) return current.name.text;
-    if ((ts.isArrowFunction(current) || ts.isFunctionExpression(current)) && current.parent && ts.isVariableDeclaration(current.parent) && ts.isIdentifier(current.parent.name)) {
-      return current.parent.name.text;
-    }
-    if ((ts.isArrowFunction(current) || ts.isFunctionExpression(current)) && current.parent && ts.isPropertyAssignment(current.parent) && ts.isIdentifier(current.parent.name)) {
-      return current.parent.name.text;
-    }
-    current = current.parent;
-  }
-  return '<module>';
-}
-
-function siteHash(sf: ts.SourceFile, node: ts.CallExpression): string {
-  const normalized = node.getText(sf).replace(/\s+/g, ' ').trim();
-  return createHash('sha256').update(normalized).digest('hex').slice(0, 12);
 }
 
 export function findEffectSitesInSource(relFile: string, content: string): EffectSite[] {

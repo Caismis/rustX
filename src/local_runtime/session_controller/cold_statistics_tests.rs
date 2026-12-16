@@ -1,4 +1,3 @@
-// Cold reading retains one native cut and never admits a runtime.
 fn cold_statistics_compaction(
     store: &crate::durable::SqliteConversationStore,
     before: &str,
@@ -55,8 +54,6 @@ async fn t08_t12_t14_t19_cold_statistics_model_reads_keep_the_original_cut_witho
     .unwrap()
     .with_lifecycle(access.allocation);
     store.append_canonical(&user("cold-stats-input")).unwrap();
-    // The original occupancy stays native-admissible (<1 MiB), while its
-    // selected model bytes still greatly exceed every finite display header.
     let original = "\u{feff}original🙂水".repeat(20_000);
     cold_statistics_compaction(&store, "cold-stats-input", "cold-stats-summary", &original);
     std::fs::write(root.path().join("rustx.toml"), "malformed = [").unwrap();

@@ -16,7 +16,6 @@ async function fixture({ held = false, current = false, history = true, preserve
   const classify = gate<void>(), initialClassification = gate<readonly string[]>(); if (!held) classify.resolve();
   server.workspaceHost.classifyLocations = async paths => {
     initialClassification.resolve([...paths]);
-    // Hold history association separately from Home's fresh single-Session authorization.
     if (!holdHistory || paths.length > 1) await classify.promise;
     return paths.map(cwd => ({ authorized: true, workspaceId: cwd === '/workspace/B' ? 'workspace-b' : 'workspace-a' } satisfies SessionLocation));
   };

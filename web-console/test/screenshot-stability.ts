@@ -27,16 +27,12 @@ import { compareScreenshot, decodePng, type NoisePolicy, type RgbaImage, type Sc
  * captures (about 4.85s of settle waits) before an assertion is unstable. */
 export const settleSchedule: readonly number[] = [0, 100, 250, 500, 1000, 1000, 1000, 1000];
 
-/** Capture one encoded PNG after waiting `settleMs` for rendering to settle. */
 export type Capture = (settleMs: number) => Promise<Buffer>;
 
-/** Render equivalence: the same geometry and every RGBA byte identical. */
 export function sameRendering(a: RgbaImage, b: RgbaImage): boolean {
   return a.width === b.width && a.height === b.height && Buffer.compare(a.data, b.data) === 0;
 }
 
-/** Rendering never settled within the budget. Carries the last two captures,
- * which still differed, and their diff; no baseline comparison was made. */
 export interface UnstableCapture {
   stable: false;
   report: string;
@@ -48,7 +44,6 @@ export interface UnstableCapture {
 
 export type StableCapture = { stable: true; png: Buffer; image: RgbaImage; captures: number } | UnstableCapture;
 
-/** Describe why rendering never settled: bounded, no raw pixels. */
 function unstableReport(referenceName: string, captures: number, schedule: readonly number[], lastPair: ScreenshotComparison): string {
   const pair =
     lastPair.expectedWidth !== lastPair.actualWidth || lastPair.expectedHeight !== lastPair.actualHeight
@@ -63,8 +58,6 @@ function unstableReport(referenceName: string, captures: number, schedule: reado
   ].join('\n');
 }
 
-/** Capture until two consecutive captures render identically, within the
- * bounded schedule. The stable capture is the second of that pair. */
 export async function captureStable(
   capture: Capture,
   referenceName: string,
@@ -101,11 +94,8 @@ export async function captureStable(
 
 export type ScreenshotVerdict =
   | UnstableCapture
-  /** The stable capture, compared against the baseline exactly once. */
   | { stable: true; png: Buffer; captures: number; comparison: ScreenshotComparison };
 
-/** Stabilize, then judge the stable capture against `expected` exactly once
- * under the exact comparator and the reference's registered noise policy. */
 export async function verifyScreenshot(input: {
   capture: Capture;
   referenceName: string;

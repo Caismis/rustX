@@ -69,8 +69,6 @@ pub(crate) fn validate_request(request: &ModelRequest) -> Result<(), ModelError>
     Ok(())
 }
 
-/// Check protected keys before flattening opaque parameters. Ordinary requests
-/// borrow the original map. Native structured output adds the exact owned format.
 pub(crate) fn request_params(request: &ModelRequest) -> Result<Cow<'_, RequestParams>, ModelError> {
     #[cfg(feature = "issue-387-profile")]
     let _phase = super::profile::phase(super::profile::Phase::FinalParams);
@@ -116,7 +114,6 @@ pub(crate) fn request_params(request: &ModelRequest) -> Result<Cow<'_, RequestPa
             if value.get("output_config").is_none() {
                 value["output_config"] = json!({});
             }
-            // Anthropic's format contract has neither a name nor a strict flag.
             value["output_config"]["format"] = json!({
                 "type": "json_schema",
                 "schema": output.schema(),

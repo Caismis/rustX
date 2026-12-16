@@ -1,22 +1,3 @@
-//! Client-owned managed process operations.
-//!
-//! One binding owns a bounded live map and a disk replay index keyed by
-//! `OperationId`. A live record
-//! is `Full` (complete spec, descended cwd descriptor, ordered output
-//! journal, worker wiring) or `Minimal` (fingerprint, settled snapshot and
-//! independently retained results after `ReleaseOutput`). `Full` records — including
-//! settled-but-unreleased ones — occupy the per-Session slots.
-//!
-//! Every request is gated on the bound [`Admission`]: a key naming a
-//! foreign incarnation/session/instance/generation is refused before any
-//! lookup. Only `Start` may cross the physical spawn boundary: the outer
-//! supervisor spawn is *not* business START — `Running` is published only
-//! when the runner's [`ProcessWitness`] proves the complete START frame
-//! crossed its grant. Cancellation rides the operation's own
-//! [`ProcessSignal`]; `cancel_with` reads the crossing under the same
-//! grant, so `CancelledBeforeStart` vs `CancellationRequested` is atomic
-//! and containment is only ever claimed after real settlement.
-
 pub(crate) mod identity;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -45,18 +26,10 @@ use sha2::{Digest as _, Sha256};
 use crate::bash_capture::{Capture, CaptureFile, Captures};
 use crate::terminal::Terminal;
 
-/// The bounded ordered segment journal of one operation — a metadata
-/// bound, never one event per byte. When the bound is met the retained
-/// prefix freezes and the stream is honestly marked truncated.
 const MAX_JOURNAL_SEGMENTS: usize = 128;
 
-/// The bounded accepted-input queue; a write refused for capacity is a
-/// `Conflict`, never silently queued.
 const INPUT_QUEUE_DEPTH: usize = 8;
 
-/// One journal segment: `bytes` covers the global output offsets
-/// `[start, end)` of `stream`, whose first byte is that stream's
-/// `stream_offset`.
 struct Segment {
     start: u64,
     end: u64,
@@ -73,9 +46,6 @@ struct StreamStats {
     truncated: bool,
 }
 
-/// The interleaved ordered-output journal. The global cursor is a byte
-/// boundary in the retained interleaved region `[base, end)`; every
-/// segment knows its own stream-local offset.
 #[derive(Default)]
 struct Journal {
     segments: VecDeque<Segment>,
@@ -83,8 +53,6 @@ struct Journal {
     end: u64,
     stdout: StreamStats,
     stderr: StreamStats,
-    /// The metadata bound was hit: the retained prefix is frozen and no
-    /// further bytes are admitted — later totals still count truthfully.
     frozen: bool,
 }
 
@@ -96,10 +64,6 @@ impl Journal {
         }
     }
 
-    /// Append one drained chunk: totals always advance; the retained
-    /// prefix is bounded per stream and globally by segment count. Once
-    /// either bound is hit the prefix freezes and the stream is marked
-    /// truncated — the retained evidence is never silently edited.
     fn push(&mut self, stream: ProcessStream, bytes: &[u8], cap: u32) {
         if self.frozen {
             self.stream(stream).total += bytes.len() as u64;
@@ -179,17 +143,11 @@ struct RetainedInput {
     outcome: InputOutcome,
 }
 
-/// One admitted ordered control — the data lane acknowledges admission
-/// only; the worker records the physical outcome into `receipts` for a
-/// later `InputReceipt` query.
 struct InputEvent {
     kind: InputKind,
     sequence: u64,
 }
 
-/// Appended only under the registration lock. The last page is committed
-/// only if it completes the exact registered content. No filesystem name
-/// or mutable input channel can replace it between verification and START.
 #[derive(Default)]
 struct StagedStdin {
     bytes: Vec<u8>,
@@ -219,25 +177,17 @@ impl StagedStdin {
     }
 }
 
-/// A record while the operation owns physical resources.
 struct Operation {
     key: ProcessOperationKey,
     fingerprint: SpecFingerprint,
     spec: ProcessSpec,
-    /// The descended cwd descriptor retained at registration — the
-    /// spawn's cwd authority, never a Server-supplied path.
     cwd: PackageDirectory,
     state: OperationState,
     journal: Journal,
     input_sequence: u64,
     staged_stdin: StagedStdin,
     input: Option<tokio::sync::mpsc::Sender<InputEvent>>,
-    /// The receiver half created at registration — `Start` takes it into
-    /// the worker so ordered input admitted while `Registered`/`Starting`
-    /// queues honestly instead of being refused for a missing sink.
     input_rx: Option<tokio::sync::mpsc::Receiver<InputEvent>>,
-    /// Each admitted input owns a slot until its terminal receipt is
-    /// collected or the observer explicitly abandons it.
     receipts: BTreeMap<u64, RetainedInput>,
     #[cfg(test)]
     pipe_close_received: Option<std::sync::mpsc::Sender<()>>,
@@ -249,12 +199,6 @@ struct Operation {
     bash_result: Option<BashCaptureResult>,
 }
 
-/// A record after an exact `ReleaseOutput` consumed the journal, retaining
-/// the fingerprint, settled snapshot and any independently owned results.
-/// A `None` fingerprint is the cancelled-before-register
-/// tombstone a control-lane cancel plants for an owned key whose
-/// `Register` has not landed yet: a later `Register` attaches the
-/// `Cancelled` snapshot and can never spawn.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Minimal {
     fingerprint: Option<SpecFingerprint>,
@@ -350,14 +294,10 @@ struct Inner {
     #[cfg(test)]
     fail_pty_read: bool,
     records: BTreeMap<OperationId, Record>,
-    // Pending entries are fences. Only completed receipts may be evicted.
     cancellations: BTreeMap<OperationId, ProcessCancelDisposition>,
 }
 
 impl Inner {
-    /// Called before resolving cwd and again before first allocation. An
-    /// already-owned identity needs neither a new directory lookup nor room
-    /// in the registry. Every new record reserves its eventual tombstone.
     fn registration_reply(
         &mut self,
         key: &ProcessOperationKey,
@@ -368,8 +308,6 @@ impl Inner {
                 return Some(RegistrationReply::Preparing(pending.reply.clone()));
             }
             Some(Record::Full(op)) if op.key == *key && op.fingerprint == fingerprint => {
-                // The original journal is still owned. The caller can
-                // attach to it and retrieve the actual state with START or Query.
                 ProcessReply::Registered { key: key.clone() }
             }
             Some(Record::Minimal(minimal)) => {
@@ -391,23 +329,17 @@ impl Inner {
     }
 }
 
-/// The finite per-binding operation registry, the bound identity, and
-/// the Client-owned physical runtime.
 pub(crate) struct Operations {
     inner: Arc<Mutex<Inner>>,
     index: Arc<identity::Index>,
     admission: Admission,
     root: PackageDirectory,
     workspace: PathBuf,
-    /// The independent generation authority bound to every runner's
-    /// START guard — a different signal family than each operation's
-    /// invocation cancellation, so the grants never share a mutex.
     revoke: ProcessSignal,
     runtime: Mutex<Option<tokio::runtime::Runtime>>,
     workers: Arc<WorkerCount>,
     captures: Arc<Captures>,
     python: Arc<rustx_execution_client::workspace_python::WorkspacePython>,
-    /// Test-only physical controls, each owned by exactly one operation id.
     #[cfg(test)]
     runner_controls:
         Mutex<BTreeMap<OperationId, rustx_process_supervisor::process_runner::RunnerTestControl>>,
@@ -418,8 +350,6 @@ pub(crate) struct Operations {
 #[cfg(test)]
 pub(crate) type CaptureHold = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
 
-// Keep the capture ahead of its worker guard in the drop order, including
-// when the runtime discards the START future before polling it.
 struct ActiveProcess {
     capture: Option<Capture>,
     worker: WorkerGuard,
@@ -443,7 +373,6 @@ impl WorkerCount {
 #[derive(Default)]
 struct WorkerState {
     live: usize,
-    /// Completed workers for which no physical settlement was proven.
     unconfirmed: usize,
 }
 
@@ -455,8 +384,6 @@ fn registered_capture(op: &Operation) -> Option<(String, Arc<CaptureFile>)> {
 }
 
 impl Operations {
-    /// Creates the registry for one admitted binding; the workspace root
-    /// descriptor is the Client's own — never the Server's view.
     pub(crate) fn new(admission: Admission) -> io::Result<Self> {
         let revoke = ProcessSignal::new();
         let root = PackageDirectory::open(&admission.workspace)?;
@@ -503,9 +430,6 @@ impl Operations {
         self.index.lock()
     }
 
-    /// The bound identity gate: a key naming any foreign
-    /// incarnation/session/instance/generation is refused before lookup —
-    /// including `Register`.
     pub(crate) fn own_key(&self, key: &ProcessOperationKey) -> bool {
         key.incarnation == self.admission.server_incarnation
             && key.session == self.admission.session
@@ -593,7 +517,6 @@ impl Operations {
         })
     }
 
-    /// The control-lane cancellation for one keyed operation.
     pub(crate) fn cancel(&self, key: &ProcessOperationKey) -> ProcessCancelDisposition {
         if !self.own_key(key) {
             return ProcessCancelDisposition::Unknown;
@@ -608,10 +531,6 @@ impl Operations {
                 if let OperationState::Settled(snapshot) = operation.state {
                     settled_cancel_disposition(snapshot)
                 } else {
-                    // The crossing read shares the START grant: either
-                    // cancellation won before any business spawn, or
-                    // START provably crossed and the worker performs
-                    // real containment.
                     let crossed = operation.cancel.cancel_with(|| {
                         operation
                             .witness
@@ -621,17 +540,10 @@ impl Operations {
                     if crossed {
                         ProcessCancelDisposition::CancellationRequested
                     } else {
-                        // A `Registered` record has no worker to observe
-                        // the signal and nothing physical to retain —
-                        // demote it to the settled tombstone now so it
-                        // never pins a capacity slot waiting for a
-                        // `Start` or `ReleaseOutput` that cannot come.
                         if matches!(operation.state, OperationState::Registered) {
                             resolve_pending(operation);
                             let mut minimal =
                                 Minimal::cancelled_before_start(Some(operation.fingerprint));
-                            // START can lag behind Server-side background acceptance.
-                            // Only the output owner may discard a published capture.
                             minimal.bash_file = registered_capture(operation);
                             minimal.receipts = std::mem::take(&mut operation.receipts);
                             inner
@@ -648,8 +560,6 @@ impl Operations {
         }
     }
 
-    // Fence the UUID before handing off the lookup. The lane polls for a
-    // definitive receipt and remains available to signal other live workers.
     fn cancel_cold(
         &self,
         mut inner: std::sync::MutexGuard<'_, Inner>,
@@ -666,8 +576,6 @@ impl Operations {
                 (*result != ProcessCancelDisposition::Pending).then_some(*id)
             });
             let Some(completed) = completed else {
-                // The lane lost all its receipts with I/O still pending.
-                // Never let an untracked cancellation race a fresh START.
                 self.index.fence();
                 return ProcessCancelDisposition::Unknown;
             };
@@ -739,7 +647,6 @@ impl Operations {
         }
     }
 
-    /// The data-lane dispatch: one request, one honest reply.
     pub(crate) fn dispatch(self: &Arc<Self>, request: ProcessRequest) -> ProcessReply {
         match request {
             ProcessRequest::InspectHookCommand {
@@ -822,7 +729,6 @@ impl Operations {
         let Some(mut retired) = index.process(key.operation)? else {
             return Ok(None);
         };
-        // The first registration after a cold cancellation binds the spec.
         if retired.fingerprint.is_none() {
             retired.fingerprint = Some(fingerprint);
             index.retire_process(key.operation, &retired)?;
@@ -874,14 +780,11 @@ impl Operations {
             key: key.clone(),
             reason: SpecRefusal::IdentityStorageUnavailable,
         };
-        // An old identity never needs to resolve its original cwd again.
         match Self::replay_registration(&self.identities(), &key, fingerprint) {
             Ok(Some(reply)) => return reply,
             Err(()) => return unavailable(),
             Ok(None) => {}
         }
-        // Resolve cwd without either lock, then recheck under the index lock
-        // before reserving and publishing against cancellation and retirement.
         let cwd = self.root.descend(&spec.cwd);
         let index = self.identities();
         if self.flush_cancelled(&index).is_err() {
@@ -1001,8 +904,6 @@ impl Operations {
             }),
         );
         drop(inner);
-        // The counted registration on the blocking data lane owns allocation and
-        // rollback until the file is transferred to the registry.
         let result = self.prepare_bash_capture(operation);
         reply
             .set(result.clone())
@@ -1010,9 +911,6 @@ impl Operations {
         result
     }
 
-    // Control cancellation demotes an unstarted operation immediately. Drain
-    // that bounded set on the next data admission. A file remains hot until
-    // its independent capture owner confirms discard.
     fn flush_cancelled(&self, index: &identity::Access<'_>) -> Result<(), ()> {
         let pending: Vec<_> = self
             .inner
@@ -1058,8 +956,6 @@ impl Operations {
                 }
                 false
             });
-            // If deletion could not be confirmed, retain the file and its
-            // quota for explicit discard or the binding's revocation sweep.
             minimal.bash_file = registered_capture(&operation);
             let state = OperationState::Settled(minimal.snapshot);
             self.inner
@@ -1086,7 +982,7 @@ impl Operations {
         }
     }
 
-    #[allow(clippy::too_many_lines)] // one coherent registration→START-admission path
+    #[allow(clippy::too_many_lines)]
     fn start(self: &Arc<Self>, key: ProcessOperationKey) -> ProcessReply {
         if !self.own_key(&key) {
             return ProcessReply::Unknown { key };
@@ -1095,8 +991,6 @@ impl Operations {
         let operation = match inner.records.get_mut(&key.operation) {
             Some(Record::Full(operation)) if operation.key == key => operation,
             Some(Record::Minimal(minimal)) => {
-                // The settled tombstone is the authoritative answer —
-                // a second Start never resurrects or respawns.
                 return ProcessReply::State {
                     key,
                     state: OperationState::Settled(minimal.snapshot),
@@ -1120,8 +1014,6 @@ impl Operations {
         if self.index.failed() {
             return ProcessReply::Unknown { key };
         }
-        // A cancel that already owns the signal settles the record — the
-        // tombstone is written once, never resurrected by a later Start.
         let Some(active) = self
             .admit_auxiliary()
             .filter(|_| !operation.cancel.is_cancelled())
@@ -1143,9 +1035,6 @@ impl Operations {
                 state: operation.state,
             };
         };
-        // The append gate commits the last byte only after digest verification.
-        // Consume that immutable buffer under the START lock, alongside the
-        // retained cwd descriptor's final identity check.
         let staged = std::mem::take(&mut operation.staged_stdin).bytes;
         if matches!(operation.spec.stdin, ProcessStdin::Immutable { length, .. } if staged.len() != length as usize)
             || operation.cwd.verify().is_err()
@@ -1185,9 +1074,6 @@ impl Operations {
         drop(inner);
         #[cfg(test)]
         self.hold_capture(&key);
-        // A configured runtime may have loaded before its remote Client
-        // connected. An authorized Shell START can request the same readiness
-        // work again; it does not wait for it or affect argv-only commands.
         if matches!(&spec.program, ProcessProgram::Shell { .. }) {
             self.schedule_workspace_python();
         }
@@ -1321,8 +1207,6 @@ impl Operations {
             };
         }
         if op.spec.captures_bash_stdout() {
-            // Only a successful, physically settled capture exposes pages. No
-            // blocking file I/O under the process registry / cancellation lock.
             let OperationState::Settled(snapshot) = op.state else {
                 return ProcessReply::OutputPending { key };
             };
@@ -1375,13 +1259,6 @@ impl Operations {
         }
     }
 
-    /// One ordered input control: sequence-gated and admitted into the
-    /// bounded input queue — the reply acknowledges *admission* only;
-    /// the physical outcome is observed through `InputReceipt`, so the
-    /// data lane never waits on a full child pipe.
-    /// `Pending` is recorded under the registry hold itself, before the
-    /// admission leaves: a racing `InputReceipt` can never outrun the
-    /// record.
     fn input_control(
         &self,
         key: ProcessOperationKey,
@@ -1457,8 +1334,6 @@ impl Operations {
         ProcessReply::InputAccepted { key, sequence }
     }
 
-    /// Claim the physical receipt. Pending polling never consumes a slot,
-    /// and abandoning a receipt leaves the already-admitted input in order.
     fn input_receipt(
         &self,
         key: ProcessOperationKey,
@@ -1543,8 +1418,6 @@ impl Operations {
         delta_base64: &str,
         close: bool,
     ) -> ProcessReply {
-        // The encoding inflates by 4/3: an encoding too long to ever
-        // decode under the bound is refused before any allocation.
         if delta_base64.len() > MAX_PROCESS_DATA_BYTES.div_ceil(3) * 4 {
             return ProcessReply::Conflict { key };
         }
@@ -1567,8 +1440,6 @@ impl Operations {
         sequence: DecimalU64,
         size: PtySpec,
     ) -> ProcessReply {
-        // Only a genuine tty resize may be admitted; a pipe-mode
-        // operation gets an honest refusal, not a no-op ack.
         {
             let inner = self.inner.lock().expect("operation registry");
             if let Some(Record::Full(op)) = inner.records.get(&key.operation)
@@ -1609,9 +1480,6 @@ impl Operations {
         if op.key != key {
             return ProcessReply::Unknown { key };
         }
-        // Release is valid only over the *complete* settled journal —
-        // the caller consumed or discarded through the snapshot's final
-        // sequence exactly.
         let OperationState::Settled(snapshot) = op.state else {
             return ProcessReply::Conflict { key };
         };
@@ -1631,8 +1499,6 @@ impl Operations {
             never_started,
             receipts: op.receipts.clone(),
         };
-        // An unconfirmed worker may shed journal bytes but still owns its slot.
-        // For a proven exit, persist the replay facts before releasing anything.
         if snapshot.physical_settlement_proven {
             drop(inner);
             if index.retire_process(key.operation, &retired).is_err() {
@@ -1714,8 +1580,6 @@ impl Operations {
     ) -> ProcessReply {
         let path = self.with_bash_file(&key, conversation, |file| {
             if let Some(expected) = seal {
-                // Use the same proof for pre-START cancellation as BashCapture,
-                // including an already retired operation with an empty file.
                 let proven = {
                     let inner = self.inner.lock().expect("operation registry");
                     match inner.records.get(&key.operation)? {
@@ -1850,9 +1714,6 @@ impl Operations {
         (conversation == owner && !file.raw_stdout).then(|| file.clone())
     }
 
-    /// Fences every operation: the generation authority cancels all
-    /// pending START grants and each invocation's own signal cancels —
-    /// workers then perform and prove real containment.
     pub(crate) fn revoke(&self) {
         self.revoke.cancel();
         let inner = self.inner.lock().expect("operation registry");
@@ -1863,9 +1724,6 @@ impl Operations {
         }
     }
 
-    /// Await physical worker settlement within `budget`. Returns live
-    /// workers plus those that ended without confirming physical settlement.
-    /// A failed or dropped waiter cannot turn an unproven unit into evidence.
     pub(crate) fn settle(&self, budget: Duration) -> usize {
         let mut state = self.workers.state.lock().expect("worker count");
         let deadline = std::time::Instant::now() + budget;
@@ -1884,9 +1742,6 @@ impl Operations {
         state.live + state.unconfirmed
     }
 
-    /// After revocation, each idle capture can be reclaimed even if an
-    /// unrelated process has no settlement proof. A worker or reader
-    /// retaining a reference still owns its capture.
     fn release_bash_captures(&self) -> io::Result<()> {
         let mut failures = Vec::new();
         let owned = {
@@ -1916,9 +1771,6 @@ impl Operations {
                 Err(error) => failures.push(format!("Bash capture {id:?}: {error}")),
             }
         }
-        // An already admitted allocation might still be opening a file
-        // outside the registry. It can attach after this sweep, so keep
-        // the directory until the live owners are finished.
         let workers_idle = self.workers.state.lock().expect("worker count").live == 0;
         if workers_idle && let Err(error) = self.captures.close() {
             failures.push(format!("Bash capture directory: {error}"));
@@ -1947,11 +1799,6 @@ impl Operations {
         Err(io::Error::new(io::ErrorKind::TimedOut, detail))
     }
 
-    /// Signal every worker and await physical completion — including
-    /// registered-never-started records — then stop the runtime with a
-    /// bounded drain. A worker still live when the drain budget lapses
-    /// is reported honestly: the caller exits *unresolved*, never with
-    /// a forged clean shutdown.
     pub(crate) fn shutdown(&self) -> io::Result<()> {
         self.revoke();
         let unresolved = self.settle(Duration::from_secs(30));
@@ -1964,8 +1811,6 @@ impl Operations {
 
 impl Drop for Operations {
     fn drop(&mut self) {
-        // The teardown cannot propagate — the explicit `shutdown` call
-        // is where unresolved workers become a visible failure.
         let _ = self.shutdown();
     }
 }
@@ -2109,7 +1954,6 @@ struct PendingInput {
     bytes: Vec<u8>,
     offset: usize,
     close: bool,
-    // Immutable input belongs to the operation, without a streamed receipt.
     sequence: Option<u64>,
 }
 
@@ -2125,11 +1969,7 @@ fn private_stdin_pair() -> io::Result<(tokio::net::UnixStream, std::os::fd::Owne
     Ok((tokio::net::UnixStream::from_std(writer)?, reader.into()))
 }
 
-/// The physical worker of one operation. The outer supervisor spawn is
-/// not business START: `Running` publishes only on the runner's own
-/// witness of the crossed grant, `Exited` only on `ShellExited`, and the
-/// settled snapshot only after real drain + reap.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one coherent physical worker
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn run_operation(
     inner: Arc<Mutex<Inner>>,
     cwd_fd: std::os::unix::io::OwnedFd,
@@ -2148,15 +1988,11 @@ async fn run_operation(
 ) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    // Verify the descended directory one final time immediately before
-    // the irreversible boundary: dev/ino must still match what Register
-    // retained.
     let cwd_file = std::fs::File::from(cwd_fd);
     let Ok(metadata) = cwd_file.metadata() else {
         settle_outcome(&inner, &key, SettledDisposition::Failed, None, true);
         return;
     };
-    // Use the same device and inode representation as the supervisor's path check.
     let identity = (metadata.dev(), metadata.ino());
     let Ok(temporary) = tempfile::tempdir() else {
         settle_outcome(&inner, &key, SettledDisposition::Failed, None, true);
@@ -2236,15 +2072,11 @@ async fn run_operation(
         },
         cwd_identity: identity,
     };
-    // Pre-START cancellation under the same grant decides: a revoked or
-    // already-cancelled signal admits zero spawn.
     let spawn_blocked = signal.with_active(|| false).is_none() || revoke.is_cancelled();
     if spawn_blocked {
         settle_outcome(&inner, &key, SettledDisposition::Cancelled, None, true);
         return;
     }
-    // The verified bytes go only to the anonymous peer passed to our own
-    // supervisor. There is no workspace path or first-connector race.
     let (mut input_stream, private_stdin) = if matches!(spec.stdin, ProcessStdin::Immutable { .. })
     {
         let Ok((writer, reader)) = private_stdin_pair() else {
@@ -2266,8 +2098,6 @@ async fn run_operation(
         return;
     };
     active.worker.unconfirmed = true;
-    // The generation authority is an independent family — it never
-    // shares the invocation signal's grant mutex.
     runner.guard_start(revoke);
     let witness = runner.witness();
     {
@@ -2306,9 +2136,6 @@ async fn run_operation(
         let capture_key = key.clone();
         let owner = workers.retain_work();
         tokio::task::spawn_blocking(move || {
-            // The blocking task retains physical ownership even if its
-            // async waiter is dropped. Register the file before returning
-            // it to the writer or handing it to binding teardown.
             let _owner = owner;
             let file = captures.allocate_bash(&capture_key, false)?;
             let mut guard = inner.lock().expect("operation registry");
@@ -2336,8 +2163,6 @@ async fn run_operation(
         {
             break;
         }
-        // Publish lifecycle only from the physical witness — never from
-        // the outer helper's spawn or an assumption.
         if !running_published && witness.start_crossed() {
             running_published = true;
             let mut guard = inner.lock().expect("operation registry");
@@ -2363,8 +2188,6 @@ async fn run_operation(
             result = &mut settlement, if termination.is_none() => {
                 termination = result.ok();
                 let Some(proof) = &termination else {
-                    // A failed join is no settlement — the outcome stays
-                    // honestly Unknown rather than a fabricated one.
                     settle_outcome(&inner, &key, SettledDisposition::Unknown, None, false);
                     return;
                 };
@@ -2379,8 +2202,6 @@ async fn run_operation(
                         stdin_failed = true;
                     }
                 }
-                // Orphaned queued controls are answered false — the
-                // physical operation can never apply them now.
                 if let Some(rx) = &mut input_rx {
                     while let Ok(event) = rx.try_recv() {
                         record_input(&inner, &key, event.sequence, InputOutcome::Failed);
@@ -2577,8 +2398,6 @@ async fn run_operation(
     if let Some(capture) = active.capture.take() {
         use std::os::unix::process::ExitStatusExt as _;
         let signal = termination.exit_status.and_then(|status| status.signal());
-        // Log storage failure does not change the process verdict. A physical
-        // pipe failure is still accounted for separately by output_failed.
         let (result, _) = capture
             .finish(!output_failed, witness.start_crossed(), signal)
             .await;
@@ -2616,8 +2435,6 @@ async fn run_operation(
     );
 }
 
-/// Records one admitted input's physical outcome — the only writer of
-/// `Applied`/`Failed` after admission's `Pending`.
 fn record_input(
     inner: &Mutex<Inner>,
     key: &ProcessOperationKey,
@@ -2634,10 +2451,8 @@ fn record_input(
 }
 
 impl Operations {
-    /// The physical-boundary control for `key`. Production has no test
-    /// control; a test arms one START hold for exactly one operation.
     #[cfg(not(test))]
-    #[allow(clippy::unused_self)] // production never carries a test control
+    #[allow(clippy::unused_self)]
     fn run_control(
         &self,
         _key: &ProcessOperationKey,
@@ -2657,7 +2472,6 @@ impl Operations {
     }
 }
 
-/// Arms one START hold for exactly `key`; no other operation can take it.
 #[cfg(test)]
 fn arm_start_hold(
     ops: &Operations,
@@ -2691,8 +2505,6 @@ fn push(inner: &Mutex<Inner>, key: &ProcessOperationKey, stream: ProcessStream, 
     }
 }
 
-/// A settled operation can never physically apply a queued control —
-/// every `Pending` receipt resolves to `Failed`, never a guess.
 fn resolve_pending(operation: &mut Operation) {
     for receipt in operation.receipts.values_mut() {
         if receipt.outcome == InputOutcome::Pending {
@@ -2710,14 +2522,10 @@ fn settle_outcome(
 ) {
     let mut guard = inner.lock().expect("operation registry");
     if let Some(Record::Full(op)) = guard.records.get_mut(&key.operation) {
-        // The first settle wins: a later failure path never rewrites a
-        // proven outcome.
         if matches!(op.state, OperationState::Settled(_)) {
             return;
         }
         resolve_pending(op);
-        // Publish the sealed file's byte cursor atomically with settlement.
-        // Until then the live journal is empty, even for a multi-MiB return.
         if physical_settlement_proven
             && disposition == SettledDisposition::Known
             && op.bash_result.as_ref().is_some_and(|result| {
@@ -2882,9 +2690,6 @@ mod tests {
         });
     }
 
-    /// Whether the physical `bash-supervisor` sibling is staged beside
-    /// this test binary — the tests exercise real spawn, so they require
-    /// the prepared staging.
     fn supervisor_staged() -> bool {
         rustx_process_supervisor::invocation::supervisor_binary().is_file()
     }
@@ -2936,8 +2741,6 @@ mod tests {
         })
     }
 
-    /// Poll Query until the record settles — bounded, never busy-spins
-    /// forever.
     fn await_settled(ops: &Arc<Operations>, key: &ProcessOperationKey) -> SettledSnapshot {
         for _ in 0..400 {
             match ops.dispatch(ProcessRequest::Query { key: key.clone() }) {
@@ -3423,7 +3226,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // A real process group must settle while the data request is still held.
+    #[allow(clippy::too_many_lines)]
     fn lost_control_settles_stdio_mcp_without_waiting_for_blocked_data_dispatch() {
         use nix::sys::signal::kill;
         use nix::unistd::Pid;
@@ -3681,7 +3484,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // Keep physical resources and the terminal receipt together.
+    #[allow(clippy::too_many_lines)]
     fn revoke_releases_user_skill_resources_before_receipt() {
         use rustx_execution_protocol::skills::{LeaseId, Request};
         use rustx_execution_protocol::transport::{read_record, write_record};
@@ -4177,8 +3980,6 @@ mod tests {
             ops.dispatch(ProcessRequest::Start { key: key.clone() });
             assert_eq!(written.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
             if cancel {
-                // The anonymous socket can buffer the first byte before the
-                // supervisor grants START. Cancel only once the grant crossed.
                 let deadline = std::time::Instant::now() + Duration::from_secs(5);
                 while !matches!(
                     ops.dispatch(ProcessRequest::Query { key: key.clone() }),
@@ -4480,7 +4281,6 @@ mod tests {
         let ops = Arc::new(Operations::new(admission.clone()).unwrap());
         let first = register_bash_capture(&ops, &admission, ":", true);
         let second = register_bash_capture(&ops, &admission, ":", true);
-        // The sweep orders records by operation ID, not registration time.
         let (failed, other) = if first.operation < second.operation {
             (first, second)
         } else {
@@ -4980,10 +4780,6 @@ mod tests {
         assert!(!marker.exists(), "no business START was executed");
     }
 
-    /// The barrier-gated race at the physical START boundary: the hold
-    /// parks the runner inside its own START transaction — cancellation
-    /// delivered while held must be classified by the actual crossing
-    /// flag, never assumed. Cancelled-before-crossing writes no marker.
     #[test]
     fn held_start_cancelled_before_crossing_writes_no_marker() {
         assert!(
@@ -5002,16 +4798,12 @@ mod tests {
         );
         let hold = arm_start_hold(&ops, &key);
         ops.dispatch(ProcessRequest::Start { key: key.clone() });
-        // Parked inside the physical START transaction — the grant is
-        // entered but the crossing has not been published.
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
             .block_on(hold.await_entered());
         assert!(!marker.exists());
-        // Revoke cancels with the independent family — the runner's own
-        // grant evaluates the crossing atomically.
         ops.revoke();
         hold.release();
         let snapshot = await_settled(&ops, &key);
@@ -5047,13 +4839,10 @@ mod tests {
             &spec(&["/bin/sh", "-c", "touch other-marker"]),
         );
         let start_hold = arm_start_hold(&ops, &held);
-        // The other operation starts first: it must not receive the hold and
-        // runs to its own settlement.
         ops.dispatch(ProcessRequest::Start { key: other.clone() });
         let other_snapshot = await_settled(&ops, &other);
         assert_eq!(other_snapshot.disposition, SettledDisposition::Known);
         assert!(dir.path().join("other-marker").exists());
-        // The held operation parks inside its physical START transaction.
         ops.dispatch(ProcessRequest::Start { key: held.clone() });
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -5061,7 +4850,6 @@ mod tests {
             .unwrap()
             .block_on(start_hold.await_entered());
         assert!(!dir.path().join("held-marker").exists());
-        // Cancelled while parked before the crossing: zero business spawn.
         assert_eq!(
             ops.cancel(&held),
             ProcessCancelDisposition::CancelledBeforeStart
@@ -5083,8 +4871,6 @@ mod tests {
         let admission = admission(directory.path());
         let ops = Arc::new(Operations::new(admission.clone()).unwrap());
         let key = fresh_key(&admission);
-        // Different output for empty versus absent: printf would
-        // default a missing %s argument, so the shell checks argc first.
         let spec = spec(&[
             "/bin/bash",
             "-c",
@@ -5213,9 +4999,6 @@ mod tests {
         };
         accept(1);
         seen.recv_timeout(Duration::from_secs(5)).unwrap();
-        // The worker has removed the first item from the channel, but has
-        // not applied it. The receipt bound must refuse the ninth input
-        // while the channel still has room.
         let bound = u64::try_from(INPUT_QUEUE_DEPTH).unwrap();
         for next in 2..=bound {
             accept(next);
@@ -5277,7 +5060,6 @@ mod tests {
         spec.stdin = ProcessStdin::Streamed;
         register(&ops, &key, &spec);
         ops.dispatch(ProcessRequest::Start { key: key.clone() });
-        // Wait for Running before input so the listener exists.
         for _ in 0..200 {
             if let ProcessReply::State {
                 state: OperationState::Running,
@@ -5298,7 +5080,6 @@ mod tests {
             }),
             ProcessReply::InputAccepted { .. }
         ));
-        // Out-of-order sequence is a conflict, not a reorder.
         assert!(matches!(
             ops.dispatch(ProcessRequest::WriteStdin {
                 key: key.clone(),
@@ -5315,8 +5096,6 @@ mod tests {
             }),
             ProcessReply::InputAccepted { .. }
         ));
-        // The physical close receipt resolves through the query, not
-        // the admission reply.
         for _ in 0..200 {
             match ops.dispatch(ProcessRequest::InputReceipt {
                 key: key.clone(),
@@ -5455,7 +5234,6 @@ mod tests {
         let key = fresh_key(&adm);
         let spec = spec(&["/bin/pwd"]);
         register(&ops, &key, &spec);
-        // Not settled.
         assert!(matches!(
             ops.dispatch(ProcessRequest::ReleaseOutput {
                 key: key.clone(),
@@ -5463,7 +5241,6 @@ mod tests {
             }),
             ProcessReply::Conflict { .. }
         ));
-        // Wrong operation.
         let other = fresh_key(&adm);
         assert!(matches!(
             ops.dispatch(ProcessRequest::ReleaseOutput {
@@ -5489,7 +5266,6 @@ mod tests {
         register(&ops, &key, &spec);
         ops.dispatch(ProcessRequest::Start { key: key.clone() });
         let snapshot = await_settled(&ops, &key);
-        // A sequence that is not the exact final boundary is rejected.
         assert!(matches!(
             ops.dispatch(ProcessRequest::ReleaseOutput {
                 key: key.clone(),
@@ -5504,7 +5280,6 @@ mod tests {
             }),
             ProcessReply::OutputReleased { .. }
         ));
-        // The minimal tombstone still answers Query with the real snapshot.
         assert!(matches!(
             ops.dispatch(ProcessRequest::Query { key: key.clone() }),
             ProcessReply::State {
@@ -5512,7 +5287,6 @@ mod tests {
                 ..
             }
         ));
-        // And a same-fingerprint replay returns that snapshot.
         assert!(matches!(
             register(&ops, &key, &spec),
             ProcessReply::State {
@@ -5520,7 +5294,6 @@ mod tests {
                 ..
             }
         ));
-        // A different fingerprint is a conflict — no resurrection.
         let mut other = spec.clone();
         other.env.insert("X".into(), Some("1".into()));
         assert!(matches!(
@@ -5547,7 +5320,6 @@ mod tests {
         let mut spec = spec(&["/bin/sh", "-c", "echo M:$MARKER P:$OVERRIDE_PATH"]);
         spec.env = BTreeMap::from([
             ("MARKER".into(), Some("hello-env".into())),
-            // PATH is a fixed baseline — an override cannot replace it.
             ("OVERRIDE_PATH".into(), Some("x".into())),
         ]);
         register(&ops, &key, &spec);
@@ -5590,7 +5362,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // Keep the real control receipts and allocation barrier together.
+    #[allow(clippy::too_many_lines)]
     fn background_capture_preparation_keeps_control_independent_and_settles_its_owner() {
         use rustx_execution_protocol::transport::{read_record, write_record};
         use rustx_execution_protocol::{ControlPoll, ControlReply, ControlRequest, ControlTurn};
@@ -5659,7 +5431,6 @@ mod tests {
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
             let mut poll: ControlPoll = read_record(&mut server).unwrap();
-            // Keep the wire exchange and receipt adjacent while allocation is parked.
             send_turn(
                 &mut server,
                 &poll,
@@ -5893,7 +5664,7 @@ mod tests {
         ops.shutdown().unwrap();
     }
 
-    #[allow(clippy::too_many_lines)] // Keep the capture gate and physical receipt in the same scenario.
+    #[allow(clippy::too_many_lines)]
     fn revoke_during_capture_handoff(discard: bool) {
         use rustx_execution_protocol::transport::{read_record, write_record};
         use rustx_execution_protocol::{ControlPoll, ControlReply, ControlRequest, ControlTurn};

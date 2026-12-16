@@ -1,5 +1,3 @@
-//! Standard read-only MCP Resource requests on the existing invocation owner.
-
 use std::time::Instant;
 
 use base64::Engine as _;
@@ -22,7 +20,6 @@ const MAX_METADATA_BYTES: usize = 16 * 1024;
 pub(super) const MAX_RESOURCE_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_BLOB_BYTES: usize = 8 * 1024 * 1024;
 
-/// Exactly one protocol page or resource read. No operation traverses pages or replays.
 #[derive(Debug, Clone)]
 pub(crate) enum McpResourceOperation {
     List { cursor: Option<String> },
@@ -57,7 +54,6 @@ impl McpResourceOperation {
                 if uri.is_empty() {
                     return Err("MCP resource URI must not be empty");
                 }
-                // The URI belongs exclusively to this peer. No filesystem or URL API sees it.
                 Ok(ClientRequest::ReadResourceRequest(
                     ReadResourceRequest::new(ReadResourceRequestParams::new(uri.clone())),
                 ))
@@ -67,8 +63,6 @@ impl McpResourceOperation {
 }
 
 impl McpConnection {
-    /// Resolves the transport once, verifies its own negotiated capability,
-    /// and sends exactly one request through the shared physical request owner.
     pub(crate) async fn resource_request(
         &self,
         operation: McpResourceOperation,
@@ -191,9 +185,6 @@ impl McpServerRuntime {
     }
 }
 
-/// Redact source-owned secrets before any diagnostic or metadata bound can
-/// split them. Only protocol error data is sanitized; successful remote JSON
-/// keeps its ordinary data semantics, including keys named `artifactId`.
 fn translate_resource_error(
     error: rmcp::ErrorData,
     credentials: &crate::credentials::SourceCredentials,
@@ -317,7 +308,6 @@ fn project_page(
     Ok(result)
 }
 
-/// Count serialized bytes without allocating an unbounded second payload.
 fn bounded_json<T: serde::Serialize>(value: &T, limit: usize) -> Result<(), String> {
     struct Counter {
         remaining: usize,
@@ -336,8 +326,6 @@ fn bounded_json<T: serde::Serialize>(value: &T, limit: usize) -> Result<(), Stri
     serde_json::to_writer(Counter { remaining: limit }, value).map_err(|error| error.to_string())
 }
 
-/// Text blocks retain their native shape. Binary data is decoded to files for
-/// direct use, and only its descriptor enters the model's text preview.
 #[derive(serde::Serialize)]
 #[serde(untagged)]
 enum ResourceDescriptor<'a> {
@@ -366,8 +354,6 @@ struct ResourcePreview<'a> {
     contents: Vec<ResourceDescriptor<'a>>,
 }
 
-/// Validate every blob before reserving the first artifact identity. Decode
-/// into a sink here so validation never retains a second response body.
 fn validate_resource_contents(
     contents: &[ResourceContents],
 ) -> Result<Vec<ResourceDescriptor<'_>>, String> {
@@ -469,8 +455,6 @@ fn translate_resource_page(
     Ok(result)
 }
 
-/// Exercise the real Resource adapter while testing another runtime owner's
-/// integration without a second transport fixture or production API.
 #[cfg(all(test, feature = "mcp-fixture"))]
 pub(crate) fn translate_fixture_resource(
     uri: &str,

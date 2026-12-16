@@ -1,11 +1,3 @@
-//! M4 deterministic context fixtures: a scripted summarizer and a
-//! deterministic scripted token estimator.
-//!
-//! All M4 semantics are deterministic and network-free: the fake summarizer
-//! records every `SummaryRequest`, returns scripted summaries, can fail, and
-//! can park until cancellation, and the scripted estimator derives every
-//! decision from exact token weights.
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -18,23 +10,13 @@ use rustx::model::ModelInputMessage;
 use rustx::tools::types::ModelToolDefinition;
 use tokio::sync::watch;
 
-/// One scripted step of a fake summarizer invocation.
 #[derive(Debug, Clone)]
 pub enum FakeSummaryStep {
-    /// Return this summary text.
     Return(String),
-    /// Fail with this context error.
     Fail(ContextError),
-    /// Park until the owning operation is cancelled or reaches its deadline.
     ParkUntilCancelled,
 }
 
-/// A scripted deterministic summary service.
-///
-/// The script is a queue of invocation scripts: `summarize` pops the next
-/// step per invocation and records every request, so tests can prove which
-/// exact Surface span was selected, and cancellation, without network
-/// access.
 #[derive(Clone)]
 pub struct FakeContextSummarizer {
     scripts: Arc<Mutex<VecDeque<FakeSummaryStep>>>,
@@ -43,7 +25,6 @@ pub struct FakeContextSummarizer {
 }
 
 impl FakeContextSummarizer {
-    /// Creates a fake summarizer from one scripted step per invocation.
     #[must_use]
     pub fn new(scripts: Vec<FakeSummaryStep>) -> Self {
         Self {
@@ -53,14 +34,11 @@ impl FakeContextSummarizer {
         }
     }
 
-    /// The summary requests received so far, in order.
     #[must_use]
     pub fn requests(&self) -> Vec<SummaryRequest> {
         self.requests.lock().expect("fake summarizer lock").clone()
     }
 
-    /// A receiver observing whether the current invocation is parked
-    /// awaiting cancellation.
     #[must_use]
     pub fn parked(&self) -> watch::Receiver<bool> {
         self.parked.subscribe()
@@ -192,20 +170,6 @@ impl rustx::context::summarizer::PreparedSummary for FakePreparedSummary {
     }
 }
 
-/// A deterministic scripted token estimator.
-///
-/// Weights:
-///
-/// - `per_message`: one whole canonical User or Tool message.
-/// - `per_block`: one content block of an Assistant message.
-/// - `per_tool`: one tool definition.
-/// - `per_summary_byte`: one summary text byte; a compaction summary message
-///   weighs `ceil(bytes / 4)`, mirroring the default estimator formula, so
-///   scripted summaries can deterministically produce no-progress
-///   compactions.
-/// - the Effective System Prompt contributes to the full request estimate but
-///   never to the recent-conversation retention estimate.
-/// - per-message overrides by `MessageId`, applied before role defaults.
 #[derive(Debug, Clone)]
 pub struct ScriptedEstimator {
     per_message: u64,
@@ -215,7 +179,6 @@ pub struct ScriptedEstimator {
 }
 
 impl ScriptedEstimator {
-    /// Creates a scripted estimator with the given base weights.
     #[must_use]
     pub fn new(per_message: u64, per_block: u64, per_tool: u64) -> Self {
         Self {
@@ -226,7 +189,6 @@ impl ScriptedEstimator {
         }
     }
 
-    /// Overrides the weight of one message by its id.
     #[must_use]
     pub fn with_override(mut self, message_id: &str, tokens: u64) -> Self {
         self.overrides.insert(message_id.to_owned(), tokens);
@@ -254,8 +216,6 @@ impl TokenEstimator for ScriptedEstimator {
 }
 
 impl ScriptedEstimator {
-    /// The conversation-content estimate: message/block/summary weights only,
-    /// never the fixed per-tool overhead.
     fn items_estimate(&self, messages: &[ModelInputMessage]) -> u64 {
         messages
             .iter()
@@ -291,7 +251,6 @@ impl ScriptedEstimator {
             .sum()
     }
 
-    /// The weight of one complete canonical message.
     #[must_use]
     pub fn message_estimate(&self, message: &MessageBlock) -> u64 {
         if let Some(weight) = self.overrides.get(message_id(message).as_str()) {
@@ -300,9 +259,6 @@ impl ScriptedEstimator {
             && matches!(user.kind, rustx::message::types::InboundKind::Context(rustx::message::types::ContextKind::NativeEnvironment))
             && user.content.iter().any(|block| matches!(block, rustx::message::types::UserContentBlock::Text(text) if text.text.starts_with("<system-reminder>\nExecution permission mode:")))
         {
-            // Charge the runtime's fixed guidance by its actual text size,
-            // just as it was charged in the system prompt. Scripted weights
-            // continue to control the workload's ordinary messages.
             user.content.iter().filter_map(|block| match block {
                 rustx::message::types::UserContentBlock::Text(text) => Some(text.text.len() as u64),
                 _ => None,
@@ -323,15 +279,11 @@ fn message_id(message: &MessageBlock) -> rustx::runtime::identity::MessageId {
     }
 }
 
-/// A shared fake summarizer handle for tests that need to observe and
-/// release it across an execution.
 #[must_use]
 pub fn shared_summarizer(summarizer: FakeContextSummarizer) -> Arc<FakeContextSummarizer> {
     Arc::new(summarizer)
 }
 
-/// Native durable checkpoint fixture. Selection is explicit in model-input indices;
-/// the fixture never inserts a summary into the canonical Ledger.
 pub(crate) fn checkpoint_fixture(
     store: &dyn rustx::durable::ConversationStore,
     id: &str,

@@ -1,4 +1,3 @@
-//! Range and field pages over the existing native Goal, Todo, and Compaction sources.
 use crate::observation::cut::{CheckpointKey, CheckpointPageItem, CheckpointReadCut};
 use crate::runtime_client::checkpoint::{CheckpointPage, CheckpointValueChunk};
 use crate::runtime_client::types::{RuntimeClientCursor, RuntimeClientError};

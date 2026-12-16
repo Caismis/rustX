@@ -1,52 +1,3 @@
-/**
- * The searchable model selector, presented inside the shared PopupFrame:
- *
- * ```text
- * ╭─ Select model ─────────────────────────────────────────────────────╮
- * │ Search: sonnet▌                                                    │
- * │                                                                    │
- * │ ❯ alpha/claude-sonnet-x                              configured    │
- * │     Messages · 200k ctx · 8k out · in text/image                   │
- * │     catalog profiles: low medium high (catalog default medium)     │
- * │   beta/gpt-x                                         effective     │
- * │                                                                    │
- * │ configured  alpha/claude-sonnet-x                                  │
- * │ effective   beta/gpt-x                                             │
- * │ attempt     gamma/older-x · frozen at admission                    │
- * │ configured profile    high                                         │
- * │ effective profile     medium                                       │
- * ├────────────────────────────────────────────────────────────────────┤
- * │ ↑↓ navigate · Enter select · Esc close                             │
- * ╰────────────────────────────────────────────────────────────────────╯
- * ```
- *
- * Two kinds of fact share this overlay and are never merged. A row describes
- * the **catalog**: what a model offers, and which Model Profile the
- * catalog would fall back to. The context block below describes the
- * **session and the attempt**: what was configured, what is effective, and
- * what a running attempt froze. A catalog default is never labelled as the
- * current configuration, and a row is never labelled `current` when
- * `current` could mean either configured or effective.
- *
- * Every value shown is a `CatalogModelView` field the runtime published
- * through `model_catalog_get`. This component does not read `rustx.toml`,
- * does not contact a provider, does not know what "sonnet" means, and does
- * not invent a reasoning scale: a model that declares no
- * profiles is shown as exactly that, because there is no universal
- * off/low/medium/high and asserting one would make the client a second
- * model-configuration authority.
- *
- * Search runs over the same published catalog facts the rows display — the
- * model reference, the protocol, the modalities, the
- * Model Profile ids, the limits — and over nothing else. See
- * {@link searchTerms}: there is no `claude`-means-Messages alias and no
- * family taxonomy, because the client is not an authority on what a model is.
- *
- * Selection produces a `CatalogModelView` and nothing else. Applying it is
- * one `model_set` request, owned by the dispatcher; this component never
- * mutates session state.
- */
-
 import {
   fuzzyMatch,
   Input,
@@ -71,10 +22,8 @@ import {
   type PopupContent,
 } from "./popup-frame.ts";
 
-/** Default body rows when rendered without a frame (component tests). */
 const DEFAULT_BODY_HEIGHT = 24;
 
-/** Physical rows one list entry costs: the head row, plus details when selected. */
 const SELECTED_ENTRY_ROWS = 3;
 
 export interface ModelSelectorOptions {
@@ -168,7 +117,6 @@ export class ModelSelector implements PopupContent, Focusable {
   }
 
   invalidate(): void {
-    // Nothing is cached: the component renders from its inputs every time.
   }
 
   handleInput(data: string): void {
@@ -193,10 +141,6 @@ export class ModelSelector implements PopupContent, Focusable {
       this.#move(1, visible.length);
       return;
     }
-    // Let pi-tui's native input own cursor movement, insertion, deletion,
-    // word editing, undo, kill/yank, and bracketed paste. The selector owns
-    // only the model filter and list navigation; it never reimplements text
-    // editing policy.
     this.#searchInput.handleInput(data);
     const query = this.#searchInput.getValue();
     if (query !== this.#query) {
@@ -210,7 +154,6 @@ export class ModelSelector implements PopupContent, Focusable {
     const visible = this.visibleModels();
     const searchWidth = Math.max(1, width - plainWidth("Search: "));
     const search = this.#searchInput.render(searchWidth)[0] ?? "";
-    // The interactive header always renders first: it owns the input focus.
     const header = [truncate(`${role.meta("Search:")} ${search}`, width), ...(this.#deferredNotice ? [truncate(role.meta(this.#deferredNotice), width)] : []), ""];
     const budget = Math.max(1, this.#bodyHeight);
 
@@ -223,12 +166,6 @@ export class ModelSelector implements PopupContent, Focusable {
       ].slice(0, budget);
     }
 
-    // The selectable list owns the first claim on body rows after the
-    // header, and the selected entry is always inside the window. The
-    // trailing block — scroll position, then the configured/effective/
-    // attempt context — is subordinate: it fills the rows the list leaves
-    // and yields, lowest priority last-line-first, before the selected entry
-    // ever would.
     const tail: string[] = [
       role.meta(`${this.#selected + 1}/${visible.length}`),
       "",
@@ -252,7 +189,6 @@ export class ModelSelector implements PopupContent, Focusable {
       );
     }
     if (window.start === 0 && window.end === visible.length) {
-      // Nothing is scrolled out of view, so the position line is noise.
       tail.shift();
     }
     lines.push(...tail.slice(0, Math.max(0, budget - lines.length)));
@@ -284,7 +220,6 @@ export class ModelSelector implements PopupContent, Focusable {
     const roles = this.#rolesOf(model.model);
     const head = `${marker} ${name}${roles.length === 0 ? "" : ` ${role.success(roles.join(" · "))}`}`;
     const rows = [truncate(head, width)];
-    // Details only for the highlighted row, so the list stays scannable.
     if (selected) {
       rows.push(truncate(`    ${role.meta(capabilityLine(model))}`, width));
       rows.push(truncate(`    ${role.meta(profileLine(model))}`, width));
@@ -301,7 +236,6 @@ export class ModelSelector implements PopupContent, Focusable {
    */
   #rolesOf(model: ModelRef): string[] {
     const configured = this.#sessionModel.configured.model;
-    // An unavailable selection has no effective model for new work.
     const effective = this.#sessionModel.unavailable == null ? this.#sessionModel.effective?.model : undefined;
     const attempt = this.#attempt?.model?.primary.model;
     const unified = configured === effective && attempt === undefined;
@@ -334,15 +268,10 @@ export class ModelSelector implements PopupContent, Focusable {
     const effective = session.unavailable == null ? session.effective : undefined;
     const lines: string[] = [];
     if (effective == null) {
-      // The published catalog no longer admits the selection; choosing one
-      // it does is the only way forward, and nothing was chosen for the user.
       lines.push(role.warning(`configured  ${configured} · unavailable: ${session.unavailable ?? "not in the published catalog"}`));
     } else if (configured === effective.model) {
       lines.push(role.meta(`configured · effective  ${configured}`));
     } else {
-      // Two distinct runtime facts, so two distinct lines. Collapsing them
-      // into one "current" would hide that the session cannot use what it
-      // asked for.
       lines.push(role.meta(`configured  ${configured}`));
       lines.push(role.meta(`effective   ${effective.model}`));
     }
@@ -359,8 +288,6 @@ export class ModelSelector implements PopupContent, Focusable {
       );
     }
 
-    // The session's own profile configuration, which is neither a catalog
-    // default nor something this overlay may change: only `model_set` does.
     lines.push(
       role.meta(
         `configured profile  ${describeConfiguredProfile(session.configured)}`,
@@ -407,9 +334,6 @@ export function profileLine(model: CatalogModelView): string {
       return facts.length === 0 ? profile.id : `${profile.id} (${facts.join(", ")})`;
     })
     .join(" ");
-  // Explicitly the *catalog's* fallback, stated first so a narrow row keeps
-  // it. It is not evidence that the session configured this profile, and the
-  // context block below says what it did.
   const fallback =
     model.defaultProfile == null ? "" : ` (catalog default ${model.defaultProfile})`;
   return `catalog profiles${fallback}: ${names}`;
@@ -439,10 +363,6 @@ function truncate(text: string, width: number): string {
   return `${[...plain].slice(0, Math.max(0, width - 1)).join("")}…`;
 }
 
-// ---------------------------------------------------------------------------
-// Search
-// ---------------------------------------------------------------------------
-
 /**
  * The searchable terms of one catalog row, the model reference first.
  *
@@ -462,11 +382,7 @@ function truncate(text: string, width: number): string {
 export function searchTerms(model: CatalogModelView): string[] {
   const capabilities = model.effectiveCapabilities;
   const terms = [
-    // The head: the model reference.
     model.model,
-    // The tail: published metadata. Both spellings the runtime and this
-    // overlay use for one protocol fact, so `responses` and
-    // `openai_responses` both find the same rows.
     model.protocol,
     protocolLabel(model.protocol),
     ...capabilities.inputModalities,
@@ -479,7 +395,6 @@ export function searchTerms(model: CatalogModelView): string[] {
   return [...new Set(terms.filter((term) => term.length > 0))];
 }
 
-/** How much worse a metadata match ranks than a good reference match. */
 const METADATA_SCORE = 0;
 /** How much worse an infix metadata match ranks than a whole-term one. */
 const INFIX_PENALTY = 10;
@@ -511,7 +426,6 @@ export function filterModels(
 ): CatalogModelView[] {
   const queryTokens = query.split(/[\s/]+/).filter((token) => token.length > 0);
   if (queryTokens.length === 0) {
-    // The catalog's own order, untouched.
     return models;
   }
   const scored: Array<{ model: CatalogModelView; score: number; index: number }> =
@@ -527,12 +441,10 @@ export function filterModels(
     }
     scored.push({ model, score, index });
   });
-  // Ties break on catalog position, so the ordering is total and stable.
   scored.sort((a, b) => a.score - b.score || a.index - b.index);
   return scored.map((entry) => entry.model);
 }
 
-/** The best score one query token achieves against one row, if any. */
 function tokenScore(
   token: string,
   model: CatalogModelView,

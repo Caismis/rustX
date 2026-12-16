@@ -1,5 +1,3 @@
-//! Server-side admission and settlement for Session-bound Agent Bash.
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,7 +33,6 @@ const POLL: Duration = Duration::from_millis(20);
 const EXCHANGE_BUDGET: Duration = rustx_execution_protocol::transport::PAGE_REQUEST_TIMEOUT;
 const PROGRAMMATIC_PREVIEW_BYTES: usize = 1024 * 1024;
 
-/// A compact Client log path. The publishing binding resolves its operation.
 #[derive(Clone)]
 pub(crate) struct BashOutputLocator {
     path: PathBuf,
@@ -56,7 +53,6 @@ pub(crate) fn operation_at(path: &Path) -> Option<BashOutputLocator> {
     })
 }
 
-/// The exact capture authority shared by the driver and foreground handoff.
 pub(crate) struct BashCaptureOwner {
     endpoint: Arc<LocalExecutionEndpoint>,
     key: ProcessOperationKey,
@@ -146,9 +142,6 @@ impl BashCaptureOwner {
     }
 
     pub(crate) fn discard(&self) -> Option<tokio::task::JoinHandle<()>> {
-        // Claim before scheduling, including when foreground handoff runs
-        // under the registry lock. The task owns all admission and retry
-        // through a confirmed receipt or transfer to binding teardown.
         if self.discard_started.swap(true, Ordering::AcqRel) {
             return None;
         }
@@ -341,7 +334,6 @@ impl RemoteBash {
             pty: None,
             stdin,
             capture: workflow.is_some(),
-            // Workflow stdout uses sealed file pages, never the live journal.
             output_cap: 0,
         };
         spec.validate()
@@ -375,8 +367,6 @@ impl RemoteBash {
                 if let Some(bytes) = payload
                     && let Err(error) = operation.stage_stdin(&bytes, cancellation).await
                 {
-                    // No START was sent. Reclaim the registered operation and its
-                    // capture before a Workflow retry can consume another slot.
                     operation.capture.rollback().await;
                     operation.cleanup = false;
                     return Err(error);
@@ -399,8 +389,6 @@ impl RemoteBash {
         }
     }
 
-    /// A failed upload never sends START. The existing registration guard
-    /// cancels and releases the Client's private state on every early return.
     async fn stage_stdin(
         &self,
         payload: &[u8],
@@ -553,8 +541,6 @@ impl RemoteBash {
                 BashCaptureState::Complete | BashCaptureState::Partial
             )
         {
-            // Once promotion has settled, the Session receipt or the explicit
-            // failure is final. Neither outcome needs a live capture slot.
             discard_after_release = true;
             if snapshot.physical_settlement_proven {
                 output_path = self.promote_text(context, projection).await.ok();
@@ -568,7 +554,6 @@ impl RemoteBash {
         }
         let released = self.release(&snapshot).await;
         if !released {
-            // A lost journal receipt cannot invalidate a sealed Session copy.
             self.capture.endpoint.cut_pair_if_open();
         }
         let result = project(
@@ -584,8 +569,6 @@ impl RemoteBash {
         );
         if released
             && snapshot.physical_settlement_proven
-            // A private stage with a failed capture query may still be adopted.
-            // Its handoff owner decides when to discard the readable file.
             && (discard_after_release
                 || ((!self.live_output || self.capture.published.load(Ordering::Acquire))
                     && matches!(
@@ -745,9 +728,6 @@ impl Drop for RemoteBash {
         if !self.cleanup || self.capture.discard_started.load(Ordering::Acquire) {
             return;
         }
-        // Before ownership commits, dropping the gated executor rolls back
-        // the registration. If a driver was abandoned, the same cleanup also
-        // fences a late START and waits for Client-owned shutdown on failure.
         let capture = self.capture.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move { capture.rollback().await });
@@ -807,8 +787,6 @@ async fn exchange_with_gate(
             };
             #[cfg(test)]
             if expire_capture {
-                // Exhaust just this query's budget with real prewire connection
-                // contention, and release the lock before journal settlement.
                 let result = wire_endpoint.hold_data_exchange_for_test(dispatch)?;
                 assert_eq!(
                     result.as_ref().unwrap_err().kind(),

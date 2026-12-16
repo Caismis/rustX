@@ -21,8 +21,6 @@ for (const width of [1440, 390]) test(`workflow catalog counts three children be
   await expect(tree.getByRole('treeitem', { name: 'explore completed' })).toBeFocused();
   const screenshot = testInfo.outputPath(`workflow-catalog-${width}.png`);
   await page.screenshot({ path: screenshot }); await testInfo.attach('complete unvisited catalog', { path: screenshot, contentType: 'image/png' });
-  // A first visit in the sidebar must load meters independently of any
-  // main-chat child selection or retained view.
   expect(await page.evaluate(() => window.workflowCatalogFixture.meterReads())).toBe(0);
   await tree.getByRole('button', { name: 'Open explore in sidebar', exact: true }).click();
   const sidebar = page.locator('[data-workbench]');
@@ -45,7 +43,6 @@ for (const width of [1440, 390]) test(`workflow catalog counts three children be
   await expect(child).toContainText('One-shot subagent record');
   await expect(child.getByRole('textbox')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Wait for activation', exact: true })).toHaveCount(0);
-  // The switcher knows the other nodes even though none was previously opened.
   await list.click(); await tree.getByRole('treeitem', { name: 'review completed' }).click();
   await expect(child.getByRole('heading', { name: 'review report' })).toBeVisible();
   await page.getByRole('button', { name: 'Close Child view', exact: true }).click();

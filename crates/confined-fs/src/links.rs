@@ -1,5 +1,3 @@
-//! Read-only resolution of resource links within an admitted directory.
-
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;

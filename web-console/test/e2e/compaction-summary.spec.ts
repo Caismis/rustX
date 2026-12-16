@@ -1,7 +1,5 @@
 import { test, expect } from '@playwright/test';
 const origin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;
-// Every locale, theme and width of the Context summary card from a stable
-// native snapshot; compaction.spec.ts proves the native workflow itself.
 for (const locale of ['en', 'zh'] as const) for (const theme of ['light', 'dark']) for (const width of [1440, 390]) {
   test(`context summary card ${locale} ${theme} ${width}`, { tag: '@presentation' }, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
@@ -26,8 +24,6 @@ for (const locale of ['en', 'zh'] as const) for (const theme of ['light', 'dark'
     await page.screenshot({ path: `/tmp/rustx-compaction-expanded-${locale}-${theme}-${width}.png` });
     await page.keyboard.press('Space');
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    // The same native checkpoint keeps its seat as later conversation output
-    // arrives, including after another compaction. It is never a sticky footer.
     const first = page.locator('[data-compaction-checkpoint="checkpoint-1"]');
     await page.evaluate(() => window.compactionFixture.reply());
     await expect(page.getByText('New reply 2', { exact: true })).toBeVisible();

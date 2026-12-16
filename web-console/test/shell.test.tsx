@@ -24,8 +24,6 @@ it('collapse, rail expansion and Settings appearance gestures emit no native ope
   fireEvent.click(screen.getByRole('button', { name: 'Home' }));
   expect(document.querySelector('#home-sidebar')?.hasAttribute('hidden')).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-  // Appearance lives on General, the page global Settings opens at. It is a
-  // client preference: it applies at once and never writes native source.
   const theme = (option: string) => {
     fireEvent.click(screen.getByRole('button', { name: option }));
   };

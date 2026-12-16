@@ -45,8 +45,6 @@ export function goalSummary(view: import("../protocol/app-server.ts").RuntimeCli
   return lines.join("\n");
 }
 
-/* Renderers — Markdown text built purely from projection state. */
-
 export function renderHelp(): string {
   const rows = COMMANDS.map((command) => {
     const spelling =
@@ -89,8 +87,6 @@ export function renderModel(state: PresentationState): string {
   if (session === null) {
     return "Historical evidence is partial. Active Session model, approval, resources, and launch sources are unavailable. Consult retained Request Snapshots for request-specific evidence.";
   }
-  // A selection the published catalog no longer admits has no effective
-  // model for new work; the last resolved one is not offered as one.
   const effective = session.unavailable == null ? session.effective : undefined;
   const lines = [
     `### ${state.settingsEvidence === "frozen_child" ? "Parent-provided child" : "Session"} model (next independent admission)`,
@@ -107,8 +103,6 @@ export function renderModel(state: PresentationState): string {
       `- effective: \`${effective.model}\` via ${effective.protocol}`,
       `- context window: ${effective.contextWindow}`,
       `- max output tokens: ${effective.maxOutputTokens} (model maximum ${effective.modelMaxOutputTokens})`,
-      // Configured and effective profiles are separate facts: the session asks,
-      // the runtime resolves, and a catalog default is neither of them.
       `- configured profile: ${describeConfiguredProfile(session.configured)}`,
       `- effective profile: ${describeProfile(effective)}`,
       `- capabilities: ${capabilitySummary(effective)}`,
@@ -116,8 +110,6 @@ export function renderModel(state: PresentationState): string {
 
     const unavailable = unavailableInputModalities(effective);
     if (unavailable.length > 0) {
-      // Only effective capability is advertised; the declaration explains why
-      // something the catalog claims is not offered.
       lines.push(
         `- declared but not usable today: input ${unavailable.join(", ")}`,
       );
@@ -125,7 +117,6 @@ export function renderModel(state: PresentationState): string {
 
     const params = effective.requestParams ?? {};
     if (Object.keys(params).length > 0) {
-      // Opaque provider-owned configuration: displayed, never interpreted.
       lines.push(
         "- request parameters (provider-owned, opaque):",
         "```json",
@@ -313,8 +304,6 @@ export function renderDebug(
   ];
 
   if (diagnostics.stderrTail.length > 0) {
-    // A bounded tail. Startup diagnostics from rustX never carry a credential,
-    // and this client adds none.
     lines.push(
       "",
       `### Runtime stderr (last ${diagnostics.stderrTail.length} bytes, ${diagnostics.stderrTruncatedBytes} dropped)`,
@@ -326,7 +315,6 @@ export function renderDebug(
   return lines.join("\n");
 }
 
-/** The current/latest attempt, as the runtime published it. */
 function attemptDiagnosticsLines(state: PresentationState): string[] {
   const attempt = state.attempt;
   if (attempt === undefined) {

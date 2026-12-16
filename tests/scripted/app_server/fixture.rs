@@ -1,11 +1,7 @@
-//! The two-Session native fixture behind every App Server contract: a gated
-//! provider, two Workspaces, a real catalog and manager, and the bounded
-//! helpers the suites share.
 #![allow(clippy::too_many_lines)]
 use super::*;
 use std::fmt::Write as _;
 
-/// Bounded fixture timings, emitted only when an existing operation is dropped.
 pub(super) struct FixturePhase {
     label: &'static str,
     started: std::time::Instant,
@@ -129,7 +125,6 @@ impl Fixture {
         Self::with_provider_gating(None, count, false, None, Some((clock, policy)), None).await
     }
 
-    /// Build the Host with a locally configured alias already in place.
     pub(super) async fn with_user_root_alias(product_alias: bool) -> Self {
         Self::with_provider_gating(None, 1, false, None, None, Some(product_alias)).await
     }
@@ -192,7 +187,6 @@ impl Fixture {
                 let offers = |name: &str| request["tools"].as_array().unwrap().iter().any(|tool| tool["function"]["name"] == name);
                 let child = offers("workflow_output");
                 let messages = request["messages"].as_array().unwrap();
-                // Root calls the Workflow only when its adopted closure offers it.
                 if child || (offers("review") && messages.last().is_some_and(|message| message["role"] == "user")) {
                     let name = if child { "workflow_output" } else { "review" };
                     return tool_call_reply("workflow", name, "{}").with_header_gate(server_gates[index].clone());
@@ -290,9 +284,6 @@ impl Fixture {
             panic!("initialization intent")
         };
         let mut documents = crate::local_runtime::initialization::documents(&request).unwrap();
-        // Two identities, identical text-only production adapter capabilities.
-        // Admission races can change the selected model without inventing a
-        // multimodal adapter or bypassing the real request validator.
         let mut catalog: toml::Value =
             toml::from_str(std::str::from_utf8(&documents[0]).unwrap()).unwrap();
         if anthropic {
@@ -315,10 +306,6 @@ impl Fixture {
             .insert("local/b".into(), alternate);
         catalog["agent"].as_table_mut().unwrap().insert("tools".into(),
             toml::Value::try_from(serde_json::json!({"mode":"direct", "native": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "ls": "direct", "grep": "direct", "bash": "direct", "present": "direct", "ask_user_question": "direct"}})).unwrap());
-        // Tool-execution fixtures mutate via fake Builtin tools without a
-        // browser Ask; Full Access keeps Plan elevation from denying the turn.
-        // Configuration-transition fixtures keep the Plan product default so a
-        // later FullAccess write remains a real ExecutionPolicy change.
         if tool.is_some() {
             catalog.as_table_mut().unwrap().insert(
                 "approval_mode".into(),
@@ -352,8 +339,6 @@ impl Fixture {
                     .session,
             );
             if tool != Some("title") {
-                // These fixtures prove primary execution/transport contracts.
-                // A saved manual label suppresses independent optional inference.
                 let session = sessions.last_mut().expect("created Session");
                 *session = controller
                     .rename_session(&session.id, &format!("Fixture {ordinal}"))
@@ -435,9 +420,6 @@ impl Fixture {
         self.start_execution_via(index, None).await
     }
 
-    /// [`start_execution`](Self::start_execution) through an explicit launcher
-    /// program. The launcher is a test artifact that execs the staged Client
-    /// with its own environment; the default path is the staged binary itself.
     pub(super) async fn start_execution_via(
         &self,
         index: usize,
@@ -613,9 +595,6 @@ fn delivery_child_gate_uses_exact_task_text_not_parent_context_mentions() {
     assert_eq!(delivery_child_input_index(&tool), 0);
 }
 
-/// A hang guard, not a latency bound. A fixture's durable turns can take tens
-/// of seconds in a debug build while the whole suite shares the CPU and disk,
-/// so only a fixture that stops making progress for minutes is a failure.
 #[track_caller]
 pub(super) fn bounded<T>(
     future: impl std::future::Future<Output = T>,

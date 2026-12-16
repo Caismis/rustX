@@ -1,11 +1,10 @@
-// A committed compaction owns its head before asynchronous domain refinement.
 use super::*;
 use crate::durable::AuxiliaryStore;
 use crate::durable::{JournalStore, ObservationStore, ProjectionStore};
 use crate::runtime_client::types::RequestId;
 
 #[test]
-#[allow(clippy::too_many_lines)] // One bounded persisted operation covers cold start, accepted progress and cancellation.
+#[allow(clippy::too_many_lines)]
 fn cold_read_restores_full_bounded_progress_without_trace_or_completion() {
     use crate::durable::{CanonicalStore, SqliteConversationStore};
     use crate::events::types::RuntimeEventEnvelope;
@@ -47,7 +46,6 @@ fn cold_read_restores_full_bounded_progress_without_trace_or_completion() {
         started_progress.mode,
         crate::context::operation::CompactionMode::Overflow
     );
-    // Another operation's Started fact must never supply this operation's mode.
     append(RuntimeEvent::CompactionStarted {
         operation_id: CompactionOperationId::new("unrelated-manual"),
         mode: crate::context::operation::CompactionMode::Manual,
@@ -477,8 +475,6 @@ async fn manual_compaction_receipt_survives_unavailable_published_context() {
     let original = original_compactions(&fixture);
     assert_eq!(original.len(), 1);
     assert_receipt(result, &original[0]);
-    // The optional derived header failed inside its own savepoint. Native J
-    // and the immutable checkpoint committed; observation remains unavailable.
     let native_head = fixture
         .store
         .as_ref()
@@ -561,8 +557,6 @@ async fn manual_compaction_wire_receipt_keeps_a_after_a_valid_successor_b_commit
     let a = committed.await.unwrap();
     assert_eq!(committed_view(&a).generation, 1);
     assert!(!first.is_finished());
-    // Native A already released maintenance. A genuine new Attempt supplies
-    // new history before B; neither control nor native ownership is bypassed.
     completed_turn(&fixture, &subscription).await;
     let b_response = endpoint
         .handle_request_async(RuntimeClientRequest::CompactContext {
@@ -588,8 +582,6 @@ async fn manual_compaction_wire_receipt_keeps_a_after_a_valid_successor_b_commit
     );
     release.send(()).unwrap();
     let a_response = first.await.unwrap();
-    // Exercise the actual endpoint response and JSONL DTO, including its
-    // original request ID. Reading latest Projection here would return B.
     let wire = serde_json::to_vec(&a_response).unwrap();
     let decoded: crate::runtime_client::types::RuntimeClientResponse =
         serde_json::from_slice(&wire).unwrap();
@@ -650,8 +642,6 @@ async fn manual_compaction_lost_stdio_response_reconciles_without_replaying_oper
         transport.await.unwrap().unwrap(),
         StdioSessionEnd::OutputBrokenPipe
     );
-    // A new attachment reconciles the committed native operation through the
-    // existing checkpoint; it never submits another CompactContext request.
     let (reconnected, _) = fixture
         .host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
@@ -669,7 +659,7 @@ async fn manual_compaction_lost_stdio_response_reconciles_without_replaying_oper
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One frozen journal cut covers foreground and background owners.
+#[allow(clippy::too_many_lines)]
 fn cold_status_reads_two_admissions_at_cut_and_never_claims_live_work() {
     use crate::context::operation::{
         CompactionMode, CompactionOperationPhase as Phase, CompactionOperationStatus,
@@ -774,8 +764,6 @@ fn cold_status_reads_two_admissions_at_cut_and_never_claims_live_work() {
     );
 }
 
-/// Startup reconciliation precedes the live host binding, so the live seed
-/// must read the repaired native status at the same captured Journal cut.
 #[tokio::test]
 async fn live_bootstrap_keeps_reconciled_background_status_without_claiming_work() {
     use crate::context::operation::{

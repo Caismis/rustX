@@ -47,7 +47,6 @@ fn private_dir() -> (tempfile::TempDir, PathBuf) {
 
 struct Rig {
     private: tempfile::TempDir,
-    // Held only to keep the workspace directory alive.
     _workspace: tempfile::TempDir,
     workspace_path: PathBuf,
     binding: Binding,
@@ -96,8 +95,6 @@ fn spawn_client(rig: &Rig) -> Child {
     client(&rig.bundle).stderr(Stdio::piped()).spawn().unwrap()
 }
 
-/// Accepts the client's connection with a deadline, reporting an early
-/// client exit instead of hanging on a client that never connects.
 fn accept(rig: &Rig, child: &mut Child) -> UnixStream {
     rig.listener.set_nonblocking(true).unwrap();
     let deadline = Instant::now() + ACCEPT_DEADLINE;
@@ -118,16 +115,10 @@ fn accept(rig: &Rig, child: &mut Child) -> UnixStream {
         }
     };
     rig.listener.set_nonblocking(false).unwrap();
-    // BSD accepted streams inherit the listener's nonblocking flag.
     stream.set_nonblocking(false).unwrap();
     stream
 }
 
-/// The client must not have connected at all: nothing was admitted, spawned,
-/// or written.
-/// Runs the mandatory paired admission for one spawned client: the
-/// first accept is the data half (`Pending`), the second is the
-/// control lane carrying the pairing challenge (`Live`).
 fn admit_pair(rig: &Rig, child: &mut Child) -> rustx_execution_server::LocalConnection {
     let stream = accept(rig, child);
     admit_pair_stream(rig, child, stream)
@@ -140,8 +131,6 @@ fn context_id() -> ContextId {
     }
 }
 
-/// The paired admission when the data stream is already in hand — for
-/// tests that inspect or clone the data lane itself.
 fn admit_pair_stream(
     rig: &Rig,
     child: &mut Child,
@@ -240,7 +229,7 @@ fn handshake_ping_pong_and_clean_shutdown() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // The same peer proves START, input deduplication and journal continuity.
+#[allow(clippy::too_many_lines)]
 fn same_instance_recovery_preserves_the_process_and_output_cursor() {
     use rustx_execution_protocol::process::{
         OperationId, ProcessOperationKey, ProcessProgram, ProcessReply, ProcessRequest,
@@ -339,8 +328,6 @@ fn same_instance_recovery_preserves_the_process_and_output_cursor() {
         new.process_until(&start, deadline),
         Ok(ProcessReply::State { .. })
     ));
-    // The original write may already have taken effect. Matching the retained
-    // sequence attaches to that write without putting more bytes on stdin.
     assert_eq!(new.process_until(&input, deadline).unwrap(), accepted);
     assert_eq!(
         new.process_until(
@@ -428,7 +415,6 @@ fn real_client_recovers_after_losing_its_revoke_receipt() {
         let poll = read_record::<ControlPoll>(&mut client_control).unwrap();
         assert_eq!(poll.receipt, Some(ControlReply::Revoked));
         assert!(!rig.binding.revocation_confirmed());
-        // The Client's physical proof exists, but the Server never saw it.
         drop((proxy, client_control));
         assert!(settle.join().unwrap().is_err());
     });
@@ -593,8 +579,6 @@ fn credential_replay_after_eof_never_reconnects() {
     expect_success(&mut child);
     assert_eq!(rig.binding.status().phase, BindingPhase::Detached);
 
-    // The same owner-only file is still valid input, but the binding is
-    // detached: re-admission needs recovery proof, not credential replay.
     let mut replay = spawn_client(&rig);
     let stream = accept(&rig, &mut replay);
     let outcome = rig.binding.accept_local(stream).unwrap();
@@ -610,11 +594,9 @@ fn credential_replay_after_eof_never_reconnects() {
 fn world_accessible_credential_or_directory_is_denied() {
     let rig = rig();
 
-    // Loosen the credential file: the client refuses before connecting.
     fs::set_permissions(&rig.bundle, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(!client(&rig.bundle).status().unwrap().success());
 
-    // Restore the file but loosen the private directory instead.
     fs::set_permissions(&rig.bundle, fs::Permissions::from_mode(0o600)).unwrap();
     fs::set_permissions(rig.private.path(), fs::Permissions::from_mode(0o755)).unwrap();
     assert!(!client(&rig.bundle).status().unwrap().success());
@@ -636,7 +618,6 @@ fn rejected_hello_consumes_nothing_and_the_client_does_not_retry() {
     let rig = rig();
     let original = fs::read(&rig.bundle).unwrap();
 
-    // Replace the credential inside the published record with a wrong one.
     let mut file = fs::File::open(&rig.bundle).unwrap();
     let mut bootstrap: Bootstrap = read_record(&mut file).unwrap();
     drop(file);
@@ -654,8 +635,6 @@ fn rejected_hello_consumes_nothing_and_the_client_does_not_retry() {
     ));
     assert!(!child.wait().unwrap().success());
 
-    // The reject consumed nothing: reservation stands, the client did not
-    // retry, and no artifacts appeared in the private directory.
     assert_eq!(rig.binding.status().phase, BindingPhase::Reserved);
     rig.listener.set_nonblocking(true).unwrap();
     assert_eq!(
@@ -665,7 +644,6 @@ fn rejected_hello_consumes_nothing_and_the_client_does_not_retry() {
     let entries: Vec<_> = fs::read_dir(rig.private.path()).unwrap().collect();
     assert_eq!(entries.len(), 2);
 
-    // The honest bootstrap still wins the live connection.
     rig.listener.set_nonblocking(false).unwrap();
     fs::write(&rig.bundle, &original).unwrap();
     let mut child = spawn_client(&rig);
@@ -681,8 +659,6 @@ fn caller_controls_client_shutdown_without_orphan() {
     let connection = admit_pair(&rig, &mut child);
     assert_eq!(rig.binding.status().phase, BindingPhase::Live);
 
-    // The caller can always terminate and reap the client; no detached
-    // process outlives the test.
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
     drop(connection);
@@ -718,7 +694,6 @@ fn read_range_serves_verified_bytes_at_a_sparse_file_boundary() {
     assert_eq!(range.metadata.identity, expected.identity);
     assert_eq!(range.metadata.modified_at_ms, expected.modified_at_ms);
 
-    // A bounded mid-file read returns the exact slice and a live cursor.
     let range = connection
         .read_range(Path::new("blob"), 7, 64, None)
         .unwrap();
@@ -784,7 +759,6 @@ fn stale_expected_revision_is_a_conflict_not_a_read() {
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
 
-    // The connection survives an ordinary typed error reply.
     connection.ping().unwrap();
     drop(connection);
     expect_success(&mut child);
@@ -793,8 +767,6 @@ fn stale_expected_revision_is_a_conflict_not_a_read() {
 #[test]
 fn read_lines_pages_a_large_file_in_single_bounded_exchanges() {
     let rig = rig();
-    // ~1 MiB of short lines: an early small page and a late page each
-    // complete as one typed exchange — the client never ships the file.
     let path = rig.workspace_path.join("large.log");
     let mut file = fs::File::create(&path).unwrap();
     for index in 0..60_000u64 {
@@ -807,8 +779,6 @@ fn read_lines_pages_a_large_file_in_single_bounded_exchanges() {
     let mut child = spawn_client(&rig);
     let mut connection = admit_pair(&rig, &mut child);
 
-    // The early page returns only the requested window and a counted
-    // total over the whole — still-validated — source.
     let page = connection
         .read_lines(Path::new("large.log"), 1, Some(3), None)
         .unwrap();
@@ -847,7 +817,6 @@ fn read_lines_pages_a_large_file_in_single_bounded_exchanges() {
 fn read_lines_reports_end_reasons_and_keeps_stable_semantics() {
     let rig = rig();
     let path = rig.workspace_path.join("big-line");
-    // A first line over the 50KB budget: a diagnostic page, not an error.
     let mut bytes = vec![b'x'; 60 * 1024];
     bytes.extend_from_slice(b"\nrest");
     fs::write(&path, &bytes).unwrap();
@@ -868,14 +837,12 @@ fn read_lines_reports_end_reasons_and_keeps_stable_semantics() {
         }
     );
 
-    // An offset beyond the source is a typed page state, not an error.
     let page = connection
         .read_lines(Path::new("big-line"), 9, None, None)
         .unwrap();
     assert_eq!(page.end, LineEnd::OffsetPastEnd);
     assert_eq!(page.shown_lines, 0);
 
-    // Skipping the oversized line pages the remainder normally.
     let page = connection
         .read_lines(Path::new("big-line"), 2, None, None)
         .unwrap();
@@ -904,7 +871,6 @@ fn read_lines_stale_revision_is_a_conflict_not_a_read() {
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
 
-    // The connection survives an ordinary typed error reply.
     connection.ping().unwrap();
     drop(connection);
     expect_success(&mut child);
@@ -927,15 +893,12 @@ fn read_lines_refuses_non_utf8_and_keeps_the_connection_live() {
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     connection.ping().unwrap();
 
-    // Invalid bytes after the requested page are still the refusal: the
-    // scanner validates the whole source, not only the shown window.
     fs::write(&path, b"ok\n\xFF").unwrap();
     let error = connection
         .read_lines(Path::new("binary"), 1, Some(1), None)
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 
-    // The same connection still serves a clean page afterward.
     fs::write(&path, b"clean\n").unwrap();
     let page = connection
         .read_lines(Path::new("binary"), 1, None, None)
@@ -947,8 +910,6 @@ fn read_lines_refuses_non_utf8_and_keeps_the_connection_live() {
     expect_success(&mut child);
 }
 
-/// One committed document-fixture corpus file copied into the test
-/// workspace under the same leaf name.
 fn copy_document_fixture(rig: &Rig, fixture: &str) -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/read/documents")
@@ -963,8 +924,6 @@ fn copy_document_fixture(rig: &Rig, fixture: &str) -> PathBuf {
 #[test]
 fn read_document_decodes_every_whitelisted_format() {
     let rig = rig();
-    // Every whitelisted format decodes through the real client into the
-    // same deterministic Markdown the native Read tool projects.
     let fixtures: &[(&str, &[&str])] = &[
         (
             "pdf/small-text.pdf",
@@ -1001,8 +960,6 @@ fn read_document_decodes_every_whitelisted_format() {
         assert!(page.shown_lines >= 1);
         assert!(page.total_lines >= 1);
         assert_eq!(page.end, LineEnd::Complete, "{fixture}");
-        // The logical source is the decoded Markdown, independent of the
-        // compressed bytes the stamp describes.
         assert!(page.logical_bytes > 0);
         assert_eq!(page.source.revision, expected.revision);
         assert_eq!(page.source.identity, expected.identity);
@@ -1029,8 +986,6 @@ fn read_document_serves_deterministic_pages_and_stale_revisions_conflict() {
     let mut child = spawn_client(&rig);
     let mut connection = admit_pair(&rig, &mut child);
 
-    // One bounded exchange pages the decoded text: a limited window is a
-    // typed page, never the whole projection or the binary source.
     let page = connection
         .read_document(Path::new(&name), 1, Some(2), None)
         .unwrap();
@@ -1040,15 +995,11 @@ fn read_document_serves_deterministic_pages_and_stale_revisions_conflict() {
     let logical = page.logical_bytes;
     assert!(logical > page.text.len() as u64);
 
-    // The projection is deterministic: the identical request returns
-    // byte-for-byte the same page and the same stamp.
     let again = connection
         .read_document(Path::new(&name), 1, Some(2), None)
         .unwrap();
     assert_eq!(page, again);
 
-    // A stale expected revision is a conflict, never a served page —
-    // and the connection stays live.
     fs::write(&target, b"changed").unwrap();
     let error = connection
         .read_document(Path::new(&name), 1, None, Some(&page.source.revision))
@@ -1063,9 +1014,6 @@ fn read_document_serves_deterministic_pages_and_stale_revisions_conflict() {
 #[test]
 fn read_document_refuses_unsupported_corrupt_oversized_and_textless() {
     let rig = rig();
-    // A non-whitelisted source, a corrupt document, a sparse over-cap
-    // source, and a valid document with no text layer — each is a
-    // distinct typed refusal, never a page and never a disconnect.
     fs::write(rig.workspace_path.join("notes.md"), b"# notes\n").unwrap();
     fs::write(rig.workspace_path.join("legacy.doc"), b"old\n").unwrap();
     fs::write(rig.workspace_path.join("broken.docx"), vec![b'x'; 4096]).unwrap();
@@ -1092,8 +1040,6 @@ fn read_document_refuses_unsupported_corrupt_oversized_and_textless() {
         .read_document(Path::new("broken.docx"), 1, None, None)
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    // The over-cap source is refused by the stamped-size bound: the
-    // parser never ran, proven by the deterministic FileTooLarge kind.
     let error = connection
         .read_document(Path::new("huge.xlsx"), 1, None, None)
         .unwrap_err();
@@ -1104,7 +1050,6 @@ fn read_document_refuses_unsupported_corrupt_oversized_and_textless() {
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert!(error.to_string().contains("text layer"), "{error}");
 
-    // Every refusal left the connection live and still serving.
     let page = connection
         .read_document(Path::new("notes.md"), 1, None, None)
         .unwrap_err();
@@ -1178,7 +1123,6 @@ fn metadata_and_directory_cover_root_and_leaf_symlinks() {
     fs::write(rig.workspace_path.join("file"), b"bytes").unwrap();
     fs::create_dir(rig.workspace_path.join("sub")).unwrap();
     std::os::unix::fs::symlink("file", rig.workspace_path.join("link")).unwrap();
-    // A symlinked intermediate component must still be refused.
     let outside = private_dir();
     fs::write(outside.1.join("secret"), b"no").unwrap();
     std::os::unix::fs::symlink(&outside.1, rig.workspace_path.join("escape")).unwrap();
@@ -1186,8 +1130,6 @@ fn metadata_and_directory_cover_root_and_leaf_symlinks() {
     let mut child = spawn_client(&rig);
     let mut connection = admit_pair(&rig, &mut child);
 
-    // The root itself answers with a directory stamp and pages its names
-    // sorted, leaf symlinks reported — never followed.
     let root = connection.entry_metadata(Path::new("")).unwrap();
     assert_eq!(root.kind, EntryKind::Directory);
     let page = connection
@@ -1209,7 +1151,6 @@ fn metadata_and_directory_cover_root_and_leaf_symlinks() {
     assert_eq!(kind_of("link"), EntryKind::Symlink);
     assert_eq!(kind_of("sub"), EntryKind::Directory);
 
-    // A leaf symlink's own metadata is allowed.
     assert_eq!(
         connection.entry_metadata(Path::new("link")).unwrap().kind,
         EntryKind::Symlink
@@ -1219,10 +1160,6 @@ fn metadata_and_directory_cover_root_and_leaf_symlinks() {
         EntryKind::Directory
     );
 
-    // Traversal, symlinked intermediates, absolute and embedded-`.`
-    // paths are refused — the link itself is never followed. A raw `.`
-    // is refused on the wire too: only the endpoint's lexical helper may
-    // spell the root as `.`, normalizing to the empty path first.
     for path in [
         "../outside",
         "escape/secret",
@@ -1349,8 +1286,6 @@ fn directory_pages_bound_the_listing_and_reject_stale_revisions() {
     let mut child = spawn_client(&rig);
     let mut connection = admit_pair(&rig, &mut child);
 
-    // A bound smaller than the directory pages with a continuation
-    // cursor; resuming returns the remainder and no cursor.
     let first = connection
         .directory_page(Path::new(""), 0, 2, None)
         .unwrap();
@@ -1375,8 +1310,6 @@ fn directory_pages_bound_the_listing_and_reject_stale_revisions() {
     );
     assert_eq!(rest.next_offset, None);
 
-    // A membership change between pages makes the earlier revision
-    // stale: the expected revision conflicts like a file's does.
     fs::write(rig.workspace_path.join("d"), b"d").unwrap();
     let error = connection
         .directory_page(Path::new(""), 0, 16, Some(&first.revision))
@@ -1412,8 +1345,6 @@ fn revocation_linearizes_before_any_new_request() {
 
 #[test]
 fn a_tampered_bundle_cannot_advertise_capabilities_the_client_lacks() {
-    // A reservation demanding a capability the client does not implement:
-    // the client claims only what it physically owns and is rejected.
     let rig = rig_with(BTreeSet::from([Capability::Files]));
     let mut child = spawn_client(&rig);
     let stream = accept(&rig, &mut child);
@@ -1425,8 +1356,6 @@ fn a_tampered_bundle_cannot_advertise_capabilities_the_client_lacks() {
     assert!(!child.wait().unwrap().success());
     assert_eq!(rig.binding.status().phase, BindingPhase::Reserved);
 
-    // And a bundle carrying a foreign `capabilities` field is not a valid
-    // record at all: unknown fields are refused before any connect.
     let fresh = rig_with(BTreeSet::from([Capability::Connection]));
     let mut file = fs::File::open(&fresh.bundle).unwrap();
     let mut record: serde_json::Value = read_record(&mut file).unwrap();
@@ -1466,9 +1395,6 @@ fn spawn_mount_client(rig: &Rig, physical: &Path, scratch: &Path) -> Child {
         })
         .expect("the mount-view proof requires an executable `bwrap` on PATH");
 
-    // `bwrap --ro-bind / / --bind <physical> <workspace> -- <client>`:
-    // inside the namespace the same absolute workspace path resolves to a
-    // different physical directory than the server sees.
     let mut command = Command::new(bwrap);
     command
         .arg("--ro-bind")
@@ -1509,7 +1435,7 @@ fn spawn_mount_client(rig: &Rig, physical: &Path, scratch: &Path) -> Child {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "opt-in bwrap proof; run test-support/prove_execution_mount_view.sh"]
-#[allow(clippy::too_many_lines)] // One real namespace owns every asserted side effect.
+#[allow(clippy::too_many_lines)]
 fn filesystem_operations_use_the_private_mount_view() {
     use rustx_execution_protocol::changes::{ChangeReply, ChangeRequest};
     use rustx_execution_protocol::process::{OperationId, ProcessOperationKey};
@@ -1519,8 +1445,6 @@ fn filesystem_operations_use_the_private_mount_view() {
         std::env::var_os("RUSTX_MOUNT_VIEW_PROOF").is_some(),
         "opt-in proof only: run test-support/prove_execution_mount_view.sh"
     );
-    // bwrap is a hard requirement of the proof: its absence fails here
-    // rather than silently proving nothing.
     let rig = rig_with(BTreeSet::from([
         Capability::Connection,
         Capability::ReadRange,
@@ -1528,8 +1452,6 @@ fn filesystem_operations_use_the_private_mount_view() {
         Capability::FileWatches,
         Capability::WorkspaceChanges,
     ]));
-    // The marker lives only in the physical directory that the client's
-    // private mount view substitutes for the workspace path.
     let physical = private_dir();
     let marker = b"mount-view-proof-marker";
     fs::write(physical.1.join("marker"), marker).unwrap();
@@ -1552,15 +1474,12 @@ fn filesystem_operations_use_the_private_mount_view() {
 
     let mut connection = admit_pair(&rig, &mut child);
 
-    // Server side: the bound workspace path holds no marker before the RPC.
     let server_marker = rig.workspace_path.join("marker");
     assert_eq!(
         fs::metadata(&server_marker).unwrap_err().kind(),
         io::ErrorKind::NotFound
     );
 
-    // The client's distinct view still serves the exact bytes through the
-    // same absolute workspace path the bootstrap binds.
     let range = connection
         .read_range(Path::new("marker"), 0, 64, None)
         .unwrap();
@@ -1747,8 +1666,6 @@ fn filesystem_operations_use_the_private_mount_view() {
         connection.poll_watch(id, source).unwrap_err().kind(),
         io::ErrorKind::NotFound,
     );
-    // Remove a symlink without following its target. An absent leaf succeeds
-    // under the explicit force contract.
     std::os::unix::fs::symlink("../../marker", physical.1.join("new/nested/link")).unwrap();
     let unlink = TreeMutation::Remove {
         path: "new/nested/link".into(),
@@ -1783,7 +1700,7 @@ fn filesystem_operations_use_the_private_mount_view() {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "opt-in bwrap proof; run test-support/prove_execution_mount_view.sh"]
-#[allow(clippy::too_many_lines)] // One authenticated mount session owns all observed effects.
+#[allow(clippy::too_many_lines)]
 fn workspace_python_prepares_and_runs_in_the_private_mount_view() {
     use rustx_execution_protocol::WorkspacePythonStatus;
     use rustx_execution_protocol::process::{
@@ -2061,13 +1978,11 @@ fn orderly_shutdown_exits_and_a_truncated_record_requires_a_fresh_pair() {
     drop(connection);
     expect_success(&mut child);
 
-    // A truncated record cannot be recovered on the old byte stream.
     let fresh = rig_with(BTreeSet::from([Capability::Connection]));
     let mut child = spawn_client(&fresh);
     let stream = accept(&fresh, &mut child);
     let mut raw = stream.try_clone().unwrap();
     let connection = admit_pair_stream(&fresh, &mut child, stream);
-    // Promise a record body that never arrives.
     raw.write_all(&10_u32.to_be_bytes()).unwrap();
     raw.write_all(b"{\"pi").unwrap();
     raw.shutdown(std::net::Shutdown::Write).unwrap();
@@ -2080,8 +1995,6 @@ fn orderly_shutdown_exits_and_a_truncated_record_requires_a_fresh_pair() {
     expect_success(&mut child);
 }
 
-/// A bounded `wait`: the handshake deadline plus slack, then a kill so a
-/// misbehaving client can never hang the suite.
 fn wait_bounded(child: &mut Child) -> std::process::ExitStatus {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -2097,7 +2010,6 @@ fn wait_bounded(child: &mut Child) -> std::process::ExitStatus {
     }
 }
 
-/// Reads the exited child's bounded stderr diagnostic.
 fn stderr_of(child: &mut Child) -> String {
     let mut stderr = String::new();
     child
@@ -2109,8 +2021,6 @@ fn stderr_of(child: &mut Child) -> String {
     stderr
 }
 
-/// Waits for the honest child bounded and reports its redacted stderr
-/// diagnostic when it failed where success was the contract.
 fn expect_success(child: &mut Child) {
     let status = wait_bounded(child);
     assert!(
@@ -2124,9 +2034,6 @@ fn expect_success(child: &mut Child) {
 fn a_missing_handshake_reply_times_out_the_client() {
     let rig = rig();
     let mut child = client(&rig.bundle).stderr(Stdio::piped()).spawn().unwrap();
-    // The listener reads the client's complete Hello — the barrier that
-    // proves the handshake started — then just holds the socket. The
-    // client's absolute handshake budget expires; it does not hang.
     let mut stream = accept(&rig, &mut child);
     let PeerHello::Data(hello) = read_record(&mut stream).unwrap() else {
         panic!("the first lane declares the data half");
@@ -2138,7 +2045,6 @@ fn a_missing_handshake_reply_times_out_the_client() {
         "rustx-execution-client: handshake timed out\n"
     );
     drop(stream);
-    // No arbitration ever ran: the binding is untouched.
     assert_eq!(rig.binding.status().phase, BindingPhase::Reserved);
 }
 
@@ -2159,9 +2065,6 @@ fn a_partial_admission_delivery_times_out_the_client() {
     let rig = rig();
     let mut child = client(&rig.bundle).stderr(Stdio::piped()).spawn().unwrap();
     let mut stream = accept(&rig, &mut child);
-    // The client's Hello arrived in full; the reply is only ever a bare
-    // length prefix. The held socket keeps the client waiting on the
-    // body until the absolute deadline ends the handshake.
     let PeerHello::Data(hello) = read_record(&mut stream).unwrap() else {
         panic!("the first lane declares the data half");
     };
@@ -2189,8 +2092,6 @@ fn a_conditional_write_commits_reads_back_and_conflicts_on_stale_revision() {
     let mut child = spawn_client(&rig);
     let mut connection = admit_pair(&rig, &mut child);
 
-    // The authorized gate runs on the prepared original: a real stamp,
-    // never a re-stat by the Server.
     let first = connection
         .write_file(Path::new("file"), b"after", None, |original| {
             assert!(original.is_none());
@@ -2209,8 +2110,6 @@ fn a_conditional_write_commits_reads_back_and_conflicts_on_stale_revision() {
             b"after",
             Some(&source_stamp.revision),
             |original| {
-                // The gate sees the retained prepared original — the
-                // exact revision the request carried.
                 assert_eq!(original.unwrap().revision, source_stamp.revision);
                 Ok(())
             },
@@ -2218,13 +2117,11 @@ fn a_conditional_write_commits_reads_back_and_conflicts_on_stale_revision() {
         .unwrap();
     assert_eq!(fs::read(rig.workspace_path.join("file")).unwrap(), b"after");
 
-    // Read-after-write on the same connection serves the new bytes.
     let range = connection
         .read_range(Path::new("file"), 0, 64, Some(&written.revision))
         .unwrap();
     assert_eq!(range.bytes, b"after");
 
-    // A stale expected revision is a conflict, not a write.
     let stale = connection
         .write_file(
             Path::new("file"),
@@ -2251,8 +2148,6 @@ fn a_denied_gate_aborts_the_stage_and_leaves_the_target_untouched() {
     let mut child = spawn_client(&rig);
     let mut connection = admit_pair(&rig, &mut child);
 
-    // The prepare must succeed first: expected the real revision so the
-    // staged preparation exists when the gate denies it.
     let original = rustx_confined_fs::FileMetadata::of(
         &std::fs::File::open(rig.workspace_path.join("file")).unwrap(),
     )
@@ -2266,8 +2161,6 @@ fn a_denied_gate_aborts_the_stage_and_leaves_the_target_untouched() {
         )
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-    // The abort removed the private stage: no `.rustx-write-*` sibling
-    // survives and the target bytes are untouched.
     let staged: Vec<_> = fs::read_dir(&rig.workspace_path)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -2279,8 +2172,6 @@ fn a_denied_gate_aborts_the_stage_and_leaves_the_target_untouched() {
         b"before"
     );
 
-    // The aborted connection stays live: a fresh create-only write
-    // commits on the same ticket scope.
     let metadata = connection
         .write_file(Path::new("created"), b"new", None, |_| Ok(()))
         .unwrap();
@@ -2310,12 +2201,6 @@ fn a_revoked_binding_after_prepare_leaves_no_stage_and_no_commit() {
     let mut child = spawn_client(&rig);
     let mut connection = admit_pair(&rig, &mut child);
 
-    // The caller gate revokes the binding after the prepare but before
-    // the commit is dispatched: zero commit frames cross, the physical
-    // stream is shut down so the idle client exits, and its unpublished
-    // private stage is cleaned up by the dropped owner. The prepare must
-    // succeed first — the real revision is expected so the staged
-    // preparation exists when the revoke lands.
     let original = rustx_confined_fs::FileMetadata::of(
         &std::fs::File::open(rig.workspace_path.join("file")).unwrap(),
     )
@@ -2437,7 +2322,6 @@ fn a_conditional_edit_commits_bom_crlf_and_multiple_edits() {
                     old_text: "alpha".to_owned(),
                     new_text: "A".to_owned(),
                 },
-                // A fuzzy anchor: the curly quotes never appear literally.
                 TextReplacement {
                     old_text: "'gamma'".to_owned(),
                     new_text: "G".to_owned(),
@@ -2457,9 +2341,6 @@ fn a_conditional_edit_commits_bom_crlf_and_multiple_edits() {
     expect_success(&mut child);
 }
 
-/// Two ticketed preparations on one connection decide independently:
-/// committing the write never publishes the aborted edit, and aborting
-/// the edit never disturbs the committed write.
 #[test]
 fn parallel_prepared_mutations_commit_and_abort_independently() {
     let rig = rig_with(BTreeSet::from([
@@ -2507,7 +2388,6 @@ fn parallel_prepared_mutations_commit_and_abort_independently() {
         .unwrap();
     assert_ne!(write.ticket, edit.ticket);
 
-    // Commit one, abort the other — neither decision leaks across tickets.
     let published = connection
         .commit_prepared(&write, Some(deadline), &|| Ok(()), &|| ())
         .unwrap();
@@ -2522,13 +2402,11 @@ fn parallel_prepared_mutations_commit_and_abort_independently() {
         b"created"
     );
     assert_eq!(published.size.get(), 7);
-    // The aborted edit never published — the original is untouched.
     assert_eq!(
         fs::read_to_string(rig.workspace_path.join("edit-me")).unwrap(),
         "before
 "
     );
-    // No staging residue survives the abort.
     let staged: Vec<_> = fs::read_dir(&rig.workspace_path)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -2537,15 +2415,12 @@ fn parallel_prepared_mutations_commit_and_abort_independently() {
     assert_eq!(staged, Vec::<std::ffi::OsString>::new());
 }
 
-/// A chunked write over the wire chunk limit transfers deterministically
-/// and the `Written` receipt proves the exact submitted size.
 #[test]
 fn a_write_over_the_chunk_limit_prepares_and_commits() {
     let rig = rig_with(BTreeSet::from([
         Capability::Connection,
         Capability::ConditionalWrite,
     ]));
-    // The resident buffer budget is not a whole-request limit.
     let payload = "x".repeat(rustx_execution_protocol::MAX_WRITE_BYTES + 1);
     let mut child = spawn_client(&rig);
     let mut connection = admit_pair(&rig, &mut child);
@@ -2611,8 +2486,6 @@ fn a_streamed_batch_validates_every_anchor_before_one_publication() {
     expect_success(&mut child);
 }
 
-/// Both real process exchanges operate on bounded buffers. The first CR
-/// of the first newline is the last byte in the first scanner chunk.
 #[test]
 fn large_exact_edits_stream_across_chunks_before_atomic_publication() {
     let rig = rig_with(BTreeSet::from([
@@ -2684,8 +2557,6 @@ fn large_exact_edits_stream_across_chunks_before_atomic_publication() {
     expect_success(&mut child);
 }
 
-/// Every semantic `EditRefused` is a typed reason only — the connection
-/// stays live, nothing is staged, and no path or anchor text crosses.
 #[test]
 fn edit_refusals_are_typed_and_the_connection_stays_live() {
     let rig = rig_with(BTreeSet::from([
@@ -2767,7 +2638,6 @@ fn edit_refusals_are_typed_and_the_connection_stays_live() {
         .unwrap_err();
     assert_eq!(binary.kind(), io::ErrorKind::InvalidData);
 
-    // Nothing was ever staged and the connection is still live.
     let staged: Vec<_> = fs::read_dir(&rig.workspace_path)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -2780,9 +2650,6 @@ fn edit_refusals_are_typed_and_the_connection_stays_live() {
     expect_success(&mut child);
 }
 
-/// A denied authorization aborts the edit's private stage: the target is
-/// untouched and no `.rustx-write-*` sibling survives. A target replaced
-/// between prepare and commit is an honest conflict, never a publish.
 #[test]
 fn a_denied_edit_gate_aborts_and_a_replaced_target_conflicts() {
     let rig = rig_with(BTreeSet::from([
@@ -2803,7 +2670,6 @@ fn a_denied_edit_gate_aborts_and_a_replaced_target_conflicts() {
         new_text: "after".to_owned(),
     };
 
-    // Denied gate: abort removes the stage, file untouched, live on.
     let denied = connection
         .edit_file(Path::new("sub/file"), &stamp.revision, &[edit()], |_| {
             Err(io::Error::new(io::ErrorKind::PermissionDenied, "gate"))
@@ -2816,8 +2682,6 @@ fn a_denied_edit_gate_aborts_and_a_replaced_target_conflicts() {
     );
     connection.ping().unwrap();
 
-    // The leaf replaced between prepare and commit: the publish's
-    // recheck is a conflict and the outside bytes win.
     let workspace = rig.workspace_path.clone();
     let conflict = connection
         .edit_file(Path::new("sub/file"), &stamp.revision, &[edit()], |_| {
@@ -2832,8 +2696,6 @@ fn a_denied_edit_gate_aborts_and_a_replaced_target_conflicts() {
     );
     connection.ping().unwrap();
 
-    // The ancestor swapped between prepare and commit: the retained
-    // parent no longer names the live path, so the publish refuses.
     let restamped = rustx_confined_fs::FileMetadata::of(
         &std::fs::File::open(rig.workspace_path.join("sub").join("file")).unwrap(),
     )
@@ -2844,8 +2706,6 @@ fn a_denied_edit_gate_aborts_and_a_replaced_target_conflicts() {
             Path::new("sub/file"),
             &restamped.revision,
             &[TextReplacement {
-                // The anchor must match the current "outside" bytes — a
-                // missing anchor is an honest refusal before the gate.
                 old_text: "outside".to_owned(),
                 new_text: "after".to_owned(),
             }],
@@ -2865,7 +2725,6 @@ fn a_denied_edit_gate_aborts_and_a_replaced_target_conflicts() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(sub_entries, Vec::<std::ffi::OsString>::new());
-    // The live bytes moved with the renamed directory, untouched.
     assert_eq!(
         fs::read(rig.workspace_path.join("old-sub").join("file")).unwrap(),
         b"outside"
@@ -2892,9 +2751,6 @@ fn a_denied_edit_gate_aborts_and_a_replaced_target_conflicts() {
     expect_success(&mut child);
 }
 
-/// A malformed `PrepareEdit` on the wire — an empty replacement set the
-/// typed request could still carry — is a stable `Error`, never a stage,
-/// and the connection stays live.
 #[test]
 fn a_malformed_edit_request_is_an_error_not_a_stage() {
     let rig = rig_with(BTreeSet::from([
@@ -2905,9 +2761,6 @@ fn a_malformed_edit_request_is_an_error_not_a_stage() {
 
     let mut child = spawn_client(&rig);
     let stream = accept(&rig, &mut child);
-    // A raw sibling handle on the admitted socket: the typed request
-    // reaches the real Client's dispatch without a LocalConnection
-    // framing it.
     let mut peer = stream.try_clone().unwrap();
     let connection = admit_pair_stream(&rig, &mut child, stream);
 
@@ -3278,7 +3131,6 @@ fn a_replacement_client_refuses_the_retired_generation_save_identity() {
             },
         );
     }
-    // The new candidate still accepts its first byte at offset zero.
     assert!(matches!(
         replacement.save_by(&chunk(new_key.clone()), deadline, || Ok(())).unwrap(),
         SaveReply::Chunked { key, next_offset, duplicate: false, .. }
@@ -3299,7 +3151,7 @@ fn workspace_listing(workspace: &Path) -> Vec<String> {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One Client session proves all file operations and the protected tree.
+#[allow(clippy::too_many_lines)]
 fn file_tools_use_absolute_client_paths_and_protect_official_skills() {
     use rustx_execution_protocol::{DecimalU64, SearchSpec, WriteExpectation};
 
@@ -3604,7 +3456,7 @@ while IFS= read -r request; do :; done
 
 #[cfg(target_os = "linux")]
 #[test]
-#[allow(clippy::too_many_lines)] // Keep startup, disconnect, physical settlement and recovery in one proof.
+#[allow(clippy::too_many_lines)]
 fn detaching_client_connection_stops_the_stdio_process_group() {
     use rustx_execution_protocol::mcp::{Launch, Reply, Request};
     use rustx_execution_protocol::process::{OperationId, ProcessOperationKey};
@@ -3805,7 +3657,7 @@ fn stdio_combined_shell_flags_allow_a_new_output_but_reject_missing_inputs() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One real startup/cleanup proof for both documented Node spellings.
+#[allow(clippy::too_many_lines)]
 fn node_path_option_spellings_start_and_require_the_script() {
     use rustx_execution_protocol::mcp::{Failure, Launch, Reply, Request};
     use rustx_execution_protocol::process::{OperationId, ProcessOperationKey};
@@ -4111,7 +3963,6 @@ fn node_path_option_spellings_start_and_require_the_script() {
 #[test]
 fn search_serves_the_shared_universe_and_never_follows_links_outside() {
     let rig = rig();
-    // Find lists links themselves. Neither target may be traversed.
     let outside = private_dir().1;
     fs::create_dir_all(outside.join("escape-dir")).unwrap();
     fs::write(outside.join("escape.txt"), "needle\n").unwrap();
@@ -4130,7 +3981,6 @@ fn search_serves_the_shared_universe_and_never_follows_links_outside() {
     fs::write(rig.workspace_path.join("a.txt"), "needle\n").unwrap();
     fs::write(rig.workspace_path.join("b.txt"), "quiet\n").unwrap();
     fs::write(rig.workspace_path.join(".hidden.txt"), "needle\n").unwrap();
-    // An invalid byte after an apparent match excludes the whole file.
     fs::write(
         rig.workspace_path.join("tail.txt"),
         b"needle\nvalid\n\xff\xfe",
@@ -4140,7 +3990,6 @@ fn search_serves_the_shared_universe_and_never_follows_links_outside() {
     let mut child = spawn_client(&rig);
     let mut connection = admit_pair(&rig, &mut child);
 
-    // Find includes matching link names, even for dangling links.
     let page = connection
         .search(
             Path::new(""),
@@ -4182,8 +4031,6 @@ fn search_serves_the_shared_universe_and_never_follows_links_outside() {
     );
     assert_eq!(page.matches, 3);
 
-    // A single-file root is the whole universe; the match row names the
-    // file itself.
     let page = connection
         .search(
             Path::new("a.txt"),
@@ -4214,8 +4061,6 @@ fn search_serves_the_shared_universe_and_never_follows_links_outside() {
     assert!(listing.body.lines().any(|line| line == "z/"));
     assert!(!listing.body.contains("deep.txt"));
 
-    // The returned path lives on this Client and can be opened by ordinary
-    // read requests. Both the clipped line and omitted context survive.
     let text = "🦀".repeat(510);
     let data = format!(
         "before\nhit {text}\n{}outside\nhit excluded\n",
@@ -4254,7 +4099,6 @@ fn search_serves_the_shared_universe_and_never_follows_links_outside() {
     assert_eq!(last.total_lines, 32);
     assert!(bytes.get() > rustx_execution_protocol::MAX_TEXT_BYTES as u64);
 
-    // A symlinked search root is refused, and the connection stays live.
     let error = connection
         .search(
             Path::new("linked-dir"),

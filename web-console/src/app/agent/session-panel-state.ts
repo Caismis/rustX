@@ -65,7 +65,6 @@ function writePinnedPreference(pinned: boolean): void {
   try {
     if (typeof localStorage !== 'undefined') localStorage.setItem(PINNED_STORAGE_KEY, String(pinned));
   } catch {
-    // Ignore storage quota / privacy mode failures.
   }
 }
 
@@ -108,7 +107,7 @@ export class SessionPanelState {
   constructor(initialPinned: boolean = readPinnedPreference()) {
     this.pinned = createObservable(initialPinned);
     this.cachedVisibility = { pinned: initialPinned, overlay: null };
-    this.pinned.subscribe((/* value ignored; rebuild cached snapshot */) => {
+    this.pinned.subscribe(( ) => {
       writePinnedPreference(this.pinned.getSnapshot());
       this.cachedVisibility = { pinned: this.pinned.getSnapshot(), overlay: this.overlay.getSnapshot() };
     });

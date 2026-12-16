@@ -1,18 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Intent planning: each interaction, as a pure function from the current state to
- * the operations that carry it out.
- *
- * Planners mint the ids their operations create and enforce the interaction
- * limits, but they hold no state and apply nothing. That split is what lets the
- * same intent vocabulary serve two embeddings — a `DockController` that keeps the
- * state itself, and a host store that keeps it and only needs the operations —
- * without either one reimplementing `openContent`'s identity lookup, `dropTab`'s
- * region resolution, or the floating cascade.
- *
- * A planner returning no operations means the intent changes nothing; the caller
- * records nothing and notifies nobody.
- */
 import type {
   DockMode, DockZone, FloatRect, LayoutOp, LayoutState, PaneId, PaneNode, SplitId, TabId, TabRecord,
 } from '../contract/types.ts'
@@ -28,13 +14,10 @@ export interface Mint {
   (prefix: 'split'): SplitId
 }
 
-/** Distance each newly floated panel steps down and right from the last. */
 const FLOAT_CASCADE_STEP = 24
 
-/** Where the first floating panel appears, in viewport pixels. */
 const FLOAT_ORIGIN = { x: 160, y: 120 } as const
 
-/** No operations: the intent is a no-op against this state. */
 const NOTHING: readonly LayoutOp[] = []
 
 /** Where a new tab should go and what it should say. */
@@ -102,7 +85,6 @@ export function activeDockPaneId(state: LayoutState): PaneId {
   return active.host === 'dock' ? active.id : firstDockPaneId(state)
 }
 
-/** Send a tab into a docked pane, choosing the operation its current host needs. */
 function tabInto(source: PaneNode, tabId: TabId, toPaneId: PaneId, index: number): LayoutOp {
   return source.host === 'float'
     ? { type: 'unfloat', paneId: source.id, toPaneId, index }
@@ -155,9 +137,6 @@ export function planSplitPane(
     newPaneId,
     newSplitId: mint('split'),
   }]
-  // Seeding is its own operation inside the same intent: the record keeps the
-  // two apart, one step back undoes both — and the factory decides whether
-  // there is anything to seat.
   const seed = makePaneTab?.(mint('tab'))
   if (seed !== undefined) ops.push({ type: 'openTab', paneId: newPaneId, tab: seed, index: 0 })
   return ops
@@ -216,9 +195,6 @@ export function planReplaceContent(state: LayoutState, mint: Mint, tabId: TabId,
   }
   const pane = findTabPane(state, tabId)
   const tab: TabRecord = { id: mint('tab'), ...input }
-  // Publish the complete replacement as one intent. In particular, closing a
-  // floating tab alone destroys its pane; restore that same seat and rectangle
-  // before settlement or subscribers can observe an intermediate layout.
   const ops: LayoutOp[] = pane.host === 'dock' ? [
     { type: 'openTab', paneId: pane.id, tab, index: pane.tabs.indexOf(tabId) },
     { type: 'closeTab', tabId },
@@ -266,8 +242,6 @@ export function planPlaceTab(
   const source = findTabPane(state, tabId)
   if (getPane(state, toPaneId).host !== 'dock') return NOTHING
   if (source.id === toPaneId) {
-    // `reorderTab` indexes the strip without the tab: a caret past the chip
-    // counts one slot the chip itself vacates.
     const from = source.tabs.indexOf(tabId)
     const to = index > from ? index - 1 : index
     return to === from ? NOTHING : [{ type: 'reorderTab', tabId, index: to }]
@@ -320,8 +294,6 @@ export function planDropTab(
     newPaneId,
     newSplitId: mint('split'),
   }]
-  // The backfill seats before the move so the moved tab ends focused, as any
-  // other drop leaves it.
   if (vacates && makeTab !== undefined) {
     ops.push({ type: 'openTab', paneId: targetPaneId, tab: makeTab(mint('tab')), index: source.tabs.length })
   }

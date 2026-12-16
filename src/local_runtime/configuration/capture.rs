@@ -1,6 +1,3 @@
-//! Source capture: rereading the User and Workspace documents, overlaying
-//! them, resolving paths and resources, and producing one immutable
-//! [`ProspectiveSessionConfig`] or captured application input.
 #[cfg(test)]
 use super::ConfigurationHooks;
 use super::semantics::{SemanticFailure, composition_semantics};
@@ -44,14 +41,11 @@ struct ConfigurationDocuments<'a> {
     hooks: super::hook_sources::HookSources<'a>,
 }
 
-/// Canonical authoring identity determines the base of relative user bindings.
 pub(in crate::local_runtime) fn canonical_settings_source(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err("user settings source must be absolute".into());
     }
     let canonical = normalize_missing(path)?;
-    // Writer metadata lives beside its document, under names rustX reserves:
-    // a source with such a name would share its path with that metadata.
     if crate::local_runtime::settings::is_reserved_source(&canonical)
         .map_err(|error| format!("cannot check user settings source writer metadata: {error}"))?
     {
@@ -114,7 +108,6 @@ impl UserConfigManager {
         let manager = Self::new(sources)?;
         Ok(manager)
     }
-    /// Canonical native process bindings, without a wire projection.
     pub(crate) fn source_bindings(&self) -> &UserConfigSources {
         &self.sources
     }
@@ -171,11 +164,8 @@ impl UserConfigManager {
     clippy::too_many_lines,
     clippy::missing_panics_doc,
     clippy::unnecessary_debug_formatting
-)] // derived paths always have parents; debug escapes diagnostic paths
+)]
 impl UserConfigManager {
-    /// Capture policies independently of fallible context/resource preparation.
-    /// Both consume the same immutable source overlay. Policy publication never
-    /// borrows a second read merely because another closure fails.
     pub(crate) fn capture_application(
         &self,
         request: &SessionConfigInput,
@@ -206,11 +196,6 @@ impl UserConfigManager {
         )
     }
 
-    /// A Session scope's capture: its source generation, resolved and
-    /// validated with the source default, carrying the Session's own
-    /// selection unvalidated. Whether the new catalog still admits that
-    /// selection is the Session's fact to report and correct, never a reason
-    /// to fail every unit of a valid source generation.
     pub(crate) fn capture_session_application(
         &self,
         input: &SessionConfigInput,
@@ -451,7 +436,6 @@ impl UserConfigManager {
         Ok(capture)
     }
 
-    // Execution-domain validation belongs only to full Session resolution.
     fn resolve_runtime_configuration(
         capture: SourceCapture,
     ) -> Result<SourceCapture, LaunchFailure> {
@@ -459,10 +443,6 @@ impl UserConfigManager {
         Ok(capture)
     }
 
-    // One strict source parse, authority, overlay and provenance owner. Lowering
-    // is structural; semantic validation belongs to the consuming domain. Both
-    // documents are read through their admitted directories, which stay
-    // admitted for the capture's revision fence ([`Self::verify_documents`]).
     fn capture_layers<'a>(
         &self,
         request: &SessionConfigInput,
@@ -548,7 +528,6 @@ impl UserConfigManager {
         )?;
         revisions.extend(hooks.revisions());
         observed.clone_from(&revisions);
-        // Binding authoring remains strictly validated, but cannot rebind this manager.
 
         storage_disjoint(&locations.runtime_root, &locations.workspace)?;
 
@@ -656,12 +635,6 @@ impl UserConfigManager {
         ))
     }
 
-    /// The revision fence of a capture's two documents, after every other
-    /// input was read: each is reread through its admitted directory, which
-    /// the pathname must still name ([`AdmittedSource::reread`]), and must
-    /// still have its captured revision. A directory replaced or redirected
-    /// since admission is refused, never answered from the replacement, even
-    /// with identical bytes.
     #[cfg_attr(
         not(test),
         allow(
@@ -797,9 +770,6 @@ impl UserConfigManager {
         }
         let user_path = self.sources.config_path.clone();
         let catalog = if allow_unselected {
-            // A Global provider deletion cannot edit Workspace files. A
-            // missing provider of a User model is still invalid, since the
-            // User mutation owns and removes both entries together.
             super::semantics::available_catalog(&merged, |name| {
                 matches!(
                     provenance.get(&format!("models.{name}")),
@@ -810,10 +780,7 @@ impl UserConfigManager {
             super::semantics::authored_catalog(&merged)
         };
         let model_result = ModelCatalog::from_authoring(catalog);
-        // A semantic failure names the document that authored its field.
         let owner = |failure: &SemanticFailure| {
-            // Process policy stays outside the overlay; its source contract
-            // admits it in the bound User document only.
             if failure.field == "app_server" {
                 Some(user_path.clone())
             } else {
@@ -836,9 +803,6 @@ impl UserConfigManager {
                 .and_then(|agent| agent.model.as_ref())
                 .is_none_or(|model| model.model.is_none())
         {
-            // Incomplete only when everything the composition decides holds;
-            // an independently invalid value is invalid with or without a
-            // default model.
             composition_semantics(&merged).map_err(|failure| {
                 let document = owner(&failure);
                 failure.launch(document)
@@ -882,9 +846,6 @@ impl UserConfigManager {
                     .any(|reference| reference == &selection.model)
             })
         {
-            // An authored preference can outlive its model's eligibility for
-            // new choices. Project a visible default without rewriting that
-            // preference or the selection carried by an existing Session.
             let resolved = credentials
                 .map(|credentials| models.resolve(credentials))
                 .transpose()
@@ -973,8 +934,6 @@ impl UserConfigManager {
                         .any(|id| id.as_str() == definition.name)
                 }),
         );
-        // Authored plugin selections survive disable, removal, and replacement.
-        // Only demand their registrations in the runtime when this cut supplies them.
         config.agent.tools.sources.retain(|source, policy| {
             let crate::capabilities::ToolSourceId::Mcp(id) = source else {
                 return true;
@@ -1140,8 +1099,6 @@ impl UserConfigManager {
                 revisions.insert(path.clone(), revision.clone());
             }
         }
-        // An enabled Workflow that fails its check stays off: it is never
-        // admitted, and never keeps a Session from starting.
         let selected = config.agent.workflows.clone();
         let mut workflows = if let Some(previous) = retained.membership {
             let root = locations.workspace.join(".agents/workflows");
@@ -1162,8 +1119,6 @@ impl UserConfigManager {
             )
             .map_err(LaunchFailure::resource)?
         };
-        // A scope enables only the files it owns: a Global entry never
-        // enables the Workspace file that shadows it, nor the reverse.
         if let Some(resources) = session_resources {
             if retained.membership.is_none() {
                 workflows = super::super::workflow_resources::apply_session(workflows, resources)
@@ -1235,9 +1190,6 @@ impl UserConfigManager {
             let outcome = discovery.discover();
             (outcome.clone(), outcome)
         };
-        // Plugin identities join the already-merged native outcome, so every
-        // later consumer — exact selection, snapshot, subagent and Workflow
-        // resolution — sees one qualified name per plugin Skill.
         skill_discovery
             .admit_plugin_packages(plugin_skill_packages(&plugin_catalogs, &plugin_bindings));
         if let Some(crate::runtime::agent_profile::AgentSkillSelection::Exact(names)) =
@@ -1510,8 +1462,6 @@ impl UserConfigManager {
             .map_err(|error| LaunchFailure::from(error.to_string()))?;
         let plugin_revisions = plugin_catalogs.revisions();
         for (path, expected) in &revisions {
-            // Resource roots were compared above; the two documents are
-            // fenced through their admitted directories by the capture.
             if plugin_revisions.contains_key(path)
                 || path == &host.home_directory.join("rustx/.agents")
                 || path == &locations.workspace.join(".agents")
@@ -1567,8 +1517,6 @@ impl UserConfigManager {
         if verified_skills != captured_skills {
             return Err("Skill definitions changed during capture; rescan to retry".into());
         }
-        // The project Skill collection is the revision key of the complete
-        // User and Workspace inventory.
         let skill_scope = skill_workspace.map_or_else(
             || crate::skills::AutomaticSkillRoot::user(&host.home_directory),
             crate::skills::AutomaticSkillRoot::workspace,
@@ -1676,11 +1624,6 @@ pub(super) fn authored_workspace_identity(
     })
 }
 
-/// The plugin-qualified Skill packages of every enabled whole-package binding.
-///
-/// Each package keeps its parsed frontmatter and marker bytes; only its
-/// runtime identity is qualified with the manifest name. The package root is
-/// the retained Client location when bound, or the physical installation.
 pub(in crate::local_runtime) fn plugin_skill_packages(
     catalogs: &super::super::plugin_resources::PluginCatalogs,
     bindings: &super::super::plugin_resources::PluginBindingSet,
@@ -1734,9 +1677,6 @@ fn workspace_resource_failure(path: &Path, detail: impl std::fmt::Display) -> La
     )
 }
 
-/// The storage-isolation rule between the bound runtime root and one selected
-/// Workspace: neither contains the other. Session resolution and repair scope
-/// admission apply this one rule to the same canonical pathnames.
 pub(in crate::local_runtime) fn storage_disjoint(
     runtime_root: &Path,
     workspace: &Path,
@@ -1932,7 +1872,6 @@ impl<'a> BoundInstructions<'a> {
     }
 }
 
-/// A checked read of an admitted `rustx.toml` ([`AdmittedSource::reread`]).
 fn reread(source: &AdmittedSource) -> Result<Option<Vec<u8>>, LaunchFailure> {
     source.reread().map_err(|failure| match failure {
         SourceReread::Redirected => unavailable(
@@ -1947,7 +1886,6 @@ fn reread(source: &AdmittedSource) -> Result<Option<Vec<u8>>, LaunchFailure> {
     })
 }
 
-/// The layer authored by a document's bytes; an absent document authors none.
 fn layer_of(
     path: &Path,
     bytes: Option<&[u8]>,
@@ -1988,8 +1926,6 @@ pub(in crate::local_runtime) fn parse_layer(
     Ok(layer)
 }
 
-/// The source-specific contract of an already strictly parsed document: process
-/// policy belongs to the User scope, and an explicit version is the current one.
 pub(in crate::local_runtime) fn source_restrictions(
     path: &Path,
     layer: &RuntimeLayer,
@@ -2069,11 +2005,6 @@ fn plugin_binding_revision(
     format!("{:x}", hash.finalize())
 }
 
-/// The offline metadata-admission inputs of one composed configuration: the
-/// native and Workflow Tool metadata, every configured external source as
-/// `Unprepared`, and the native leaf identities. Capture and candidate
-/// Workflow authoring checks admit with exactly these facts; nothing here
-/// prepares a source, connects or reads a credential.
 pub(in crate::local_runtime) struct MetadataAdmission {
     pub(in crate::local_runtime) definitions: Vec<crate::tools::types::ToolDefinition>,
     pub(in crate::local_runtime) catalog: crate::capabilities::AvailableToolCatalog,
@@ -2162,17 +2093,14 @@ mod source_manifest_tests {
                 .map(|(path, revision)| (PathBuf::from(path), (*revision).to_owned()))
                 .collect::<BTreeMap<_, _>>()
         };
-        // Same concatenated payload, different path/revision split.
         assert_ne!(
             source_manifest_revision(&manifest(&[("ab", "c")])),
             source_manifest_revision(&manifest(&[("a", "bc")]))
         );
-        // Same concatenated payload, different entry boundaries/count.
         assert_ne!(
             source_manifest_revision(&manifest(&[("a", "bcde")])),
             source_manifest_revision(&manifest(&[("a", "b"), ("c", "de")]))
         );
-        // Same count and concatenated payload, different revision boundaries.
         assert_ne!(
             source_manifest_revision(&manifest(&[("a", "bc"), ("d", "e")])),
             source_manifest_revision(&manifest(&[("a", "b"), ("cd", "e")]))

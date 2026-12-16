@@ -1,8 +1,5 @@
 import type { Response } from '../../../protocol/app-server/v96';
 
-/** Request outcome contracts of one App Server connection. They sit below the
- * client and the application flows that classify its failures, so neither
- * depends on the other to recognise an unsent, refused or uncertain request. */
 /** The request owner proves that transport dispatch never began. */
 export type RequestNotDispatchedReason = 'offline' | 'stale_scope' | 'capacity';
 export class RequestNotDispatched extends Error {

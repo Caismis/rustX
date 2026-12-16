@@ -1,22 +1,4 @@
 import type { DisplayInteraction } from './interaction-display.ts';
-/**
- * The one TypeScript state model of the runtime projection.
- *
- * This state is **ephemeral, replaceable, and derived entirely from Runtime
- * Client facts**. It is not canonical conversation history, not execution
- * state, not mailbox state, not background ownership, not model or session
- * authority, not Agent Status, not capability state, and not durability. It
- * is a render cache.
- *
- * The governing invariant: given a fresh authoritative snapshot, the complete
- * meaningful UI state is reconstructable — no hidden local conversation log,
- * no client-side semantic history inference, and no Pi session object holding
- * anything the snapshot does not.
- *
- * Reasoning and refusal stay distinct presentation kinds all the way through.
- * Flattening either into generic assistant text here would make the client a
- * second interpreter of model output.
- */
 
 import type {
   AgentStatusView,
@@ -60,7 +42,6 @@ export interface TranscriptCommitted {
   messageId: MessageId;
   /** The committing attempt, absent for runtime-admitted commits. */
   attemptId?: AttemptId;
-  /** The durable transcript position; never the Runtime Client event cursor. */
   cursor: RuntimeClientTranscriptCursor;
   message: MessageBlock;
 }
@@ -158,15 +139,11 @@ export interface PresentationState {
   settingsEvidence: import("../protocol/app-server.ts").SettingsEvidence;
   workflows: import("../protocol/app-server.ts").WorkflowSnapshot;
   conversationId: ConversationId;
-  /** The cursor this state is consistent through. */
   cursor: RuntimeClientCursor;
-  /** Loaded durable transcript plus at most one streaming assistant message. */
   transcript: TranscriptEntry[];
-  /** Exclusive durable cursor for the next older page. */
   transcriptNextCursor?: RuntimeClientTranscriptCursor;
   attempt?: AttemptPresentation;
   inbound: InboundDiagnostics;
-  /** Runtime-owned live interactions, reconstructed from snapshot/events. */
   pendingInteractions: DisplayInteraction[];
   deferredTranscriptEntries: import("../../../protocol/app-server/v96.ts").CheckpointPageItem[];
   messageDescriptors: import("../../../protocol/app-server/v96.ts").RuntimeClientMessageDescriptor[];
@@ -185,44 +162,16 @@ export interface PresentationState {
    */
   statuses: AgentStatusView[];
   context: RuntimeClientContextView;
-  /** Terminal Summary notices already superseded by a locally observed checkpoint. */
   dismissedCompactionNotices?: readonly string[];
   capabilities: CapabilityView;
-  /** The active runtime resource generation: context files, agent profile. */
   resources: RuntimeClientResourcesView;
-  /** Published origins for visible qualified Skills when the inspection is deferred. */
   pluginSkillOrigins?: readonly import('../../../protocol/app-server/v96.ts').SkillProvenance[];
-  /** The session's *desired* model configuration. */
   sessionModel: SessionModelView | null;
-  /** Availability and deferral published by the native Session model owner. */
   modelStatus: import("../../../protocol/app-server/v96.ts").RuntimeClientModelStatus | null;
-  /**
-   * The attached Agent runtime's frozen native Agent Extension composition.
-   *
-   * `null` means the runtime published no authoritative composition to
-   * project (historical-only inspection), not "no extensions". The
-   * distinction between an absent extension and a disabled contributor lives
-   * inside the value itself.
-   */
   effectivePlugins: import("../protocol/app-server.ts").EffectivePlugins | null;
-  /** True once runtime drain begins; shutdown responses complete at quiescence. */
   runtimeShutdown: boolean;
-  /**
-   * The runtime's explicit degraded state, when it has entered one.
-   *
-   * While set, no new durable admission or execution work may begin. It is a
-   * runtime-published fact: nothing here decides that a runtime is degraded,
-   * and nothing here decides that it has recovered.
-   */
   durabilityFailure: import("../protocol/app-server.ts").RuntimeDurabilityFailure | null;
-  /**
-   * The conversation's task list, as the runtime derived it from canonical
-   * history. `undefined` before the first snapshot arrives, and whenever the
-   * attached runtime composes no Todo Agent Extension — see
-   * {@link isTodoComposed} for the composition fact itself.
-   */
   todos?: TodoSnapshot;
-  /** Approval policy of the published configuration generation. */
   effectiveApprovalMode: ApprovalMode;
 }
 

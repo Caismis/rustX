@@ -1,4 +1,3 @@
-//! Production Title ownership through real native composition and provider IO.
 use super::*;
 
 async fn title_published(f: &Fixture) -> crate::local_runtime::session::SessionSummary {
@@ -227,8 +226,6 @@ async fn title_lifecycle_busy_waits_for_commit_release_without_capacity_feedback
         let f = Fixture::with_titles().await;
         let managed = f.load(0).await.unwrap().unwrap();
         let runtime = managed.inspect_runtime().unwrap();
-        // Drive the production owner directly so Pending proves it has no
-        // runnable self-wake, without relying on scheduler timing or sleep.
         runtime.stop_title_for_test().await;
         runtime.append_title_source_for_test(&first_human());
         let lifecycle = runtime.lifecycle();
@@ -258,7 +255,7 @@ async fn title_lifecycle_busy_waits_for_commit_release_without_capacity_feedback
         std::future::poll_fn(|context| {
             assert!(owner.as_mut().poll(context).is_pending());
             match reads.load(Ordering::SeqCst) {
-                0 => std::task::Poll::Pending, // Catalog publication may precede the source read.
+                0 => std::task::Poll::Pending,
                 1 => std::task::Poll::Ready(()),
                 count => panic!("repeated source reads while lifecycle is held: {count}"),
             }

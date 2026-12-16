@@ -8,14 +8,12 @@ const pin = (profile: string): ModelSelectionIntent => ({ kind: 'profile', model
 const followDefault: ModelSelectionIntent = { kind: 'model-default', model: chat };
 
 it('pinning the current default and returning to the Model default change configured values; repeats still produce complete selections', () => {
-  // Following the default, which currently resolves to `balanced`.
   const following: SessionModelConfig = { model: chat };
   const pinned = nextModelSelection(following, pin('balanced'));
   expect(pinned).toEqual({ model: chat, profile: 'balanced' });
   expect(nextModelSelection(pinned, pin('balanced'))).toEqual(pinned);
   expect(nextModelSelection(pinned, followDefault)).toEqual({ model: chat });
   expect(nextModelSelection(following, followDefault)).toEqual(following);
-  // A native `null` Profile is the same absent intent.
   expect(nextModelSelection({ model: chat, profile: null }, followDefault)).toEqual({ model: chat, profile: null });
   expect(nextModelSelection({ model: chat, profile: null }, pin('balanced'))).toEqual({ model: chat, profile: 'balanced' });
 });
@@ -68,7 +66,6 @@ it('a same-Model Profile change keeps every independent setting; a different Mod
     expect(switched).toEqual({ ...primary, auxiliary });
     for (const field of ['requestParams', 'maxOutputTokens'] as const) expect(Object.hasOwn(switched, field)).toBe(false);
   }
-  // A Session-mode auxiliary is carried the same way; an absent one stays absent.
   expect(nextModelSelection({ model: chat, auxiliary: { mode: 'session' } }, { kind: 'model', model: 'example/other' })).toEqual({ model: 'example/other', auxiliary: { mode: 'session' } });
   expect(Object.hasOwn(nextModelSelection({ model: chat, maxOutputTokens: 512 }, { kind: 'model', model: 'example/other' })!, 'auxiliary')).toBe(false);
   // No configured selection yet: the gesture is the whole selection.
@@ -77,10 +74,6 @@ it('a same-Model Profile change keeps every independent setting; a different Mod
 });
 
 it('switching the primary Model agrees with the TUI `/model X` contract', () => {
-  // The configured state of tui/test/commands.test.ts "changes the model only
-  // through model_catalog_get + model_set". The TUI sends
-  // `{ model, requestParams: {}, auxiliary }`; an omitted `requestParams`
-  // is natively the same empty object.
   const auxiliary: SessionModelConfig['auxiliary'] = { mode: 'explicit', model: 'summary/model-s', profile: { mode: 'explicit', id: 'compact' }, request_params: { summary_tag: 'keep' }, max_output_tokens: 300 };
   const configured: SessionModelConfig = { model: 'alpha/model-a', profile: 'on', requestParams: { temperature: 0.2 }, maxOutputTokens: 777, auxiliary };
   const tui: SessionModelConfig = { model: 'beta/model-b', requestParams: {}, auxiliary };
@@ -93,8 +86,6 @@ it('a pinned Profile the Model no longer declares is cleared by the explicit def
   const stale: SessionModelConfig = { model: chat, profile: 'fast', requestParams: { top_k: 40 }, maxOutputTokens: 1024, auxiliary: { mode: 'explicit', model: 'example/summary' } };
   const withoutProfiles: ModelChoice = { id: chat, profiles: [] };
   const withOthers: ModelChoice = { id: chat, profiles: [{ id: 'balanced', label: 'balanced' }], defaultProfile: 'balanced' };
-  // Offered on the configured Model only while its pin is unavailable; no
-  // default Profile is named for a Model without Profiles.
   expect(profileUnavailable(withoutProfiles, 'fast')).toBe(true);
   expect(profileUnavailable(withOthers, 'fast')).toBe(true);
   expect(profileUnavailable(withOthers, 'balanced')).toBe(false);
@@ -103,8 +94,6 @@ it('a pinned Profile the Model no longer declares is cleared by the explicit def
   expect(offersModelDefault(withoutProfiles, chat, undefined)).toBe(false);
   expect(offersModelDefault(withoutProfiles, 'example/other', 'fast')).toBe(false);
   expect(offersModelDefault(withOthers, chat, undefined)).toBe(true);
-  // Choosing the selected Model keeps the stale pin; the default action
-  // removes only the pin. Repeated choices still produce a native selection.
   expect(nextModelSelection(stale, { kind: 'model', model: chat })).toEqual(stale);
   const recovered = nextModelSelection(stale, followDefault)!;
   expect(recovered).toEqual({ model: chat, requestParams: { top_k: 40 }, maxOutputTokens: 1024, auxiliary: { mode: 'explicit', model: 'example/summary' } });

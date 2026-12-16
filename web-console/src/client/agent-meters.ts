@@ -76,7 +76,6 @@ export class AgentMeters {
           }
         }
         if (!next) break;
-        // At most every other admission jumps the cursor for selection.
         this.priority = !preferred;
         if (!preferred) this.cursor = next.agent_id;
         const flight: Flight = { scope, id: next.agent_id, demand: meterDemand(next) };
@@ -84,11 +83,8 @@ export class AgentMeters {
         const current = () => this.valid(scope, flight.id, flight.demand);
         void this.read(scope.target, flight.id, current).then(outcome => {
           if (outcome.settled) this.flights.delete(flight);
-          // A rejected observer without settlement remains a charged slot.
           else flight.scope = undefined;
           if (outcome.deferred !== undefined) {
-            // Capacity is client-wide. Preserve the inventory demand but pause
-            // admission until a strictly newer readiness cut, even across scopes.
             this.deferredAt = Math.max(this.deferredAt ?? -1, outcome.deferred);
           } else if (current()) this.readings.set(flight.id, { demand: flight.demand, metrics: outcome.metrics, error: outcome.error });
         }, error => {

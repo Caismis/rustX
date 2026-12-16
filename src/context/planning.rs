@@ -1,4 +1,3 @@
-//! Bounded deterministic selection over compiled typed historical input.
 use super::engine::assemble_context_input;
 use crate::context::engine::{CompactionBudgets, CompactionConstraints};
 use crate::context::{ContextEngine, ContextError, ContextErrorKind};
@@ -8,7 +7,6 @@ use crate::runtime::CancellationSignal;
 use crate::tools::types::ModelToolDefinition;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Arbitrary estimators get a finite exact-query budget, not sampled infeasibility.
 pub(crate) const MAX_GENERIC_CANDIDATES: usize = 64;
 fn failure(kind: ContextErrorKind, text: &str) -> ContextError {
     ContextError::new(kind, text)
@@ -27,9 +25,6 @@ async fn cancellation_point(signal: &CancellationSignal) -> Result<(), ContextEr
     }
 }
 
-/// Render once, then perform a complete monotone interval search when the
-/// estimator proves that contract. Otherwise inspect descending boundaries
-/// within a finite budget, reporting incomplete search if preference is unknown.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) async fn summary_prefix(
     engine: &ContextEngine,
@@ -136,8 +131,6 @@ pub(crate) async fn summary_prefix(
             boundaries.push(n);
         }
     }
-    // Prefer new source when available, while allowing a Summary alone to
-    // be reduced when a smaller primary or provider overflow requires it.
     if let Some(first_new) = first_new {
         min = min.max(first_new);
         boundaries.retain(|&n| n >= min);
@@ -152,9 +145,6 @@ pub(crate) async fn summary_prefix(
     .map_err(|e| failure(ContextErrorKind::MalformedHistory, &e))?;
     let monotone = engine.supports_monotone_compaction(&complete);
     drop(complete);
-    // Historical progress is judged on the whole projected history, without
-    // request-only or staged inputs. The candidate uses the same accounting
-    // path as the final checkpoint validation.
     let history_before = engine.estimate_model_input(input, "", &[]);
     if first_new.is_none() && max == 1 && engine.supports_summary_floor() {
         let mut minimum = input.range(1..input.len());
@@ -184,7 +174,6 @@ pub(crate) async fn summary_prefix(
         ));
     }
     let selected = if monotone && eligible > 0 {
-        // Primary fit chooses retirement; summary capacity chooses chunks later.
         let upper = eligible;
         let lower = search
             .partition(|cost| cost.primary > limit || cost.history >= history_before)
@@ -211,7 +200,7 @@ pub(crate) async fn summary_prefix(
                 fallback = Some(index);
                 if cost.recent >= engine.config().keep_recent_tokens {
                     preferred = Some(index);
-                    break; // Every larger boundary has been excluded: exact preference.
+                    break;
                 }
             }
         }
@@ -234,9 +223,6 @@ pub(crate) async fn summary_prefix(
             .map(|cost| cost.primary)
             .min()
             .unwrap_or(u64::MAX);
-        // A synthetic price is proof only when the estimator certifies this
-        // Summary shape as its lower bound. Monotone prefix deletion alone
-        // does not establish that property for arbitrary estimators.
         let fit_witness = search.cache.values().any(|cost| cost.primary <= limit);
         let kind = if !engine.supports_summary_floor() {
             ContextErrorKind::SearchIncomplete
@@ -253,7 +239,6 @@ pub(crate) async fn summary_prefix(
             ),
         ));
     };
-    // A proof narrows search, never replaces authoritative whole-candidate pricing.
     let cost = search.cost(index).await?;
     if cost.primary > limit || cost.history >= history_before {
         return Err(failure(
@@ -265,9 +250,7 @@ pub(crate) async fn summary_prefix(
     Ok(boundaries[index])
 }
 
-/// Independent labeled estimates for diagnostics only. They are never added
-/// together or used to infer feasibility for an arbitrary estimator.
-#[allow(clippy::too_many_arguments)] // Each value names a separate frozen request authority.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn primary_fit_evidence(
     engine: &ContextEngine,
     input: &SelectedModelInput,
@@ -340,11 +323,6 @@ impl Search<'_, '_> {
         }
         let n = self.boundaries[index];
         let mut remaining = self.input.range(n..self.input.len());
-        // Price the shortest rendered Summary shape in the primary accounting
-        // path, including its message wrapper. It is a candidate witness, not
-        // a lower bound on an arbitrary estimator's price for other Summaries.
-        // Summary output tokens belong to another model and cannot be added
-        // as primary input tokens.
         remaining.insert(0, minimum_summary());
         let history = self.engine.estimate_model_input(&remaining, "", &[]);
         cancellation_point(self.cancellation).await?;
@@ -372,8 +350,6 @@ impl Search<'_, '_> {
         self.cache.insert(index, cost);
         Ok(cost)
     }
-    // The supplied predicate must be an initial true interval, proven by the
-    // estimator's capability, not inferred from any sampled neighbor.
     async fn partition(&mut self, predicate: impl Fn(Cost) -> bool) -> Result<usize, ContextError> {
         let (mut low, mut high) = (0, self.boundaries.len());
         while low < high {
@@ -424,7 +400,6 @@ pub(crate) fn take_copied_bytes() -> u64 {
 
 #[cfg(test)]
 pub(super) fn record_materialized_message(message: &ModelInputMessage) {
-    // Only newly cloned staged/carryover bodies; historical roots are shared.
     COPIED_BYTES.with(|total| {
         total.set(
             total.get().saturating_add(

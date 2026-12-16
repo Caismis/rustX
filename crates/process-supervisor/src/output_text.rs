@@ -144,7 +144,6 @@ impl TextPreviewCapture {
 /// chunk boundary where its final byte arrives.
 #[derive(Debug, Default)]
 pub struct IncrementalUtf8Decoder {
-    /// The held incomplete trailing sequence; at most three bytes.
     pending: Vec<u8>,
 }
 
@@ -188,8 +187,6 @@ impl IncrementalUtf8Decoder {
                             .expect("the valid prefix is valid"),
                     );
                     if let Some(len) = error.error_len() {
-                        // An invalid sequence: one U+FFFD, then continue
-                        // after it.
                         out.push('\u{FFFD}');
                         buffer.drain(..error.valid_up_to() + len);
                     } else {
@@ -226,8 +223,6 @@ fn ceil_char_boundary(text: &[u8], mut index: usize) -> usize {
 mod tests {
     use super::IncrementalUtf8Decoder;
 
-    /// Feeds `bytes` through one decoder in the given chunk sizes and
-    /// collects the decoded text.
     fn decode_in_chunks(bytes: &[u8], chunks: &[usize]) -> String {
         let mut decoder = IncrementalUtf8Decoder::default();
         let mut out = String::new();
@@ -244,9 +239,6 @@ mod tests {
         out
     }
 
-    /// A multi-byte sequence split across read boundaries decodes exactly
-    /// once, at the boundary where its final byte arrives, for every
-    /// possible split point.
     #[test]
     fn split_multibyte_sequences_decode_once_at_every_split_point() {
         // "aé😀z": 1 + 2 + 4 + 1 bytes of valid UTF-8.
@@ -258,7 +250,6 @@ mod tests {
                 "split at byte {split}"
             );
         }
-        // One byte per read: the most fragmented delivery possible.
         assert_eq!(decode_in_chunks(bytes, &[1]), "aé😀z");
     }
 
@@ -270,11 +261,8 @@ mod tests {
             decode_in_chunks(b"ok\xff\xffdone", &[1024]),
             "ok\u{FFFD}\u{FFFD}done"
         );
-        // A stray continuation byte is invalid on its own.
         assert_eq!(decode_in_chunks(b"a\x80b", &[1024]), "a\u{FFFD}b");
-        // An invalid sequence split across chunks stays invalid.
         assert_eq!(decode_in_chunks(b"\xff\xfe", &[1]), "\u{FFFD}\u{FFFD}");
-        // Agreement with the one-shot lossy contract for a mixed payload.
         let mixed = b"text\xC3\x28more";
         assert_eq!(
             decode_in_chunks(mixed, &[3]),
@@ -282,13 +270,10 @@ mod tests {
         );
     }
 
-    /// An incomplete sequence at end-of-stream flushes deterministically
-    /// to U+FFFD.
     #[test]
     fn an_incomplete_sequence_at_eof_flushes_to_replacement() {
         // The first two bytes of the 4-byte 😀 (F0 9F 98 80), then EOF.
         assert_eq!(decode_in_chunks(b"x\xF0\x9F", &[1024]), "x\u{FFFD}");
-        // The same bytes held across a chunk boundary flush identically.
         assert_eq!(decode_in_chunks(b"x\xF0\x9F", &[2]), "x\u{FFFD}");
         // A lone leading byte at EOF.
         assert_eq!(decode_in_chunks(b"\xC3", &[1]), "\u{FFFD}");
@@ -300,9 +285,6 @@ mod tests {
     /// raw multiplex instead would corrupt both sequences.
     #[test]
     fn interleaved_streams_never_fabricate_invalid_utf8() {
-        // stdout emits "é" (C3 A9) split into two reads; stderr emits "😀"
-        // (F0 9F 98 80) split into two reads; the runtime observes the
-        // interleaved order: stdout[0], stderr[0], stdout[1], stderr[1].
         let stdout: [&[u8]; 2] = [b"\xC3", b"\xA9"];
         let stderr: [&[u8]; 2] = [b"\xF0\x9F", b"\x98\x80"];
         let mut stdout_decoder = IncrementalUtf8Decoder::default();

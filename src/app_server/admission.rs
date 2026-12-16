@@ -1,5 +1,3 @@
-//! Finite connection-local association, installed before polling semantic work.
-//! An association lives through response disposition, not just future completion.
 use super::protocol::{AttachmentTarget, ErrorData, Method, RequestId};
 use crate::runtime::identity::AgentId;
 use std::{
@@ -22,8 +20,6 @@ impl RequestLane {
         match method {
             Method::SessionAttach { .. } => Self::Attachment,
             Method::AgentObserve { .. } => Self::Observation,
-            // Inert catalog reads and durable identity creation precede first
-            // submission; none initializes MCP or borrows control capacity.
             Method::ThreadToolsRead { .. }
             | Method::ThreadToolsStage { .. }
             | Method::ThreadToolsAbort { .. }
@@ -155,8 +151,6 @@ impl Associations {
                 ErrorData::RequestCapacity
             });
         }
-        // Validate shape under the association lock. Native admission hashes
-        // the full text on the blocking worker before looking up duplicates.
         match method {
             Some(Method::AuxiliaryClassify { submission, .. }) => {
                 submission
@@ -326,7 +320,6 @@ mod tests {
             table.admit(&RequestId::Integer(2), &observation()),
             Err(ErrorData::ObservationInUse)
         ));
-        // Model delayed cleanup after an exact owner has retired and its ID reused.
         table.0.lock().unwrap().remove(&id);
         let successor = table.admit(&id, &Method::ServerInfo {}).unwrap();
         drop(owner);
@@ -418,7 +411,7 @@ mod tests {
             table.admit(&RequestId::Integer(2), &observation()),
             Err(ErrorData::ObservationInUse)
         ));
-        drop(physical); // Actual owner proves termination, releasing capacity and occupancy.
+        drop(physical);
         assert!(table.admit(&id, &observation()).is_ok());
     }
 }

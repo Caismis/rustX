@@ -1,5 +1,3 @@
-//! Per-invocation limits on provider-visible image occurrences. These limits
-//! never govern artifact ingestion or canonical history.
 use super::{FrozenImage, ImageMeasurement, ResolvedImages, image_ids};
 use crate::model::{input::ModelInputMessage, types::ModelRequest};
 use rustx_identity::ArtifactId;
@@ -17,9 +15,6 @@ pub struct ImageRequestBudget {
 
 impl Default for ImageRequestBudget {
     fn default() -> Self {
-        // Conservative route defaults for undeclared limits. Count and encoded
-        // payload follow the pi-ai route precedent. Pixel and estimator work
-        // are separate from both encoded size and the model context window.
         Self {
             max_images: 50,
             max_base64_bytes: 20 * 1024 * 1024,

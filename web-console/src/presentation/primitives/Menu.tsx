@@ -1,7 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. See PROVENANCE.md. */
-// Menu: coss ui/Base UI menu behind rustX's declarative menu vocabulary.
-// The adapter keeps host-owned open state, composite anchors and focus-owner
-// settlement outside the external component API.
 
 import { flushSync } from 'react-dom'
 import clsx from 'clsx'
@@ -68,17 +65,12 @@ function takesFocus(element: HTMLElement | null | undefined, preventScroll = fal
 }
 
 
-/** Enabled rows whose nearest menu surface is `surface`, in display order. */
 function surfaceRows(surface: Element): HTMLElement[] {
   return [...surface.querySelectorAll<HTMLElement>('[role="menuitem"]')]
     .filter(row => row.closest('[data-slot="menu-popup"], [data-slot="menu-sub-content"]') === surface
       && !row.hasAttribute('data-disabled') && row.getAttribute('aria-disabled') !== 'true' && !(row as HTMLButtonElement).disabled)
 }
 
-/** Vertical arrows walk the rows of the surface holding the keyboard, one row
- * per keypress, wrapping at the ends. Base UI's own list navigation loses the
- * active row after pointer presses take rows over, so the adapter owns this
- * one contract directly. */
 function navigateRows(event: ReactKeyboardEvent<HTMLElement>): void {
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
   if (!(event.target instanceof HTMLElement)) return
@@ -86,8 +78,6 @@ function navigateRows(event: ReactKeyboardEvent<HTMLElement>): void {
   const rows = surfaceRows(surface)
   if (rows.length === 0) return
   const current = event.target.closest('[role="menuitem"]')
-  // Rows of a nested surface reach this capture through the React tree first:
-  // their own layer's handler owns them.
   if (current !== null && rows.includes(current as HTMLElement) === false) return
   const index = current === null ? -1 : rows.indexOf(current as HTMLElement)
   const step = event.key === 'ArrowDown' ? 1 : -1
@@ -172,8 +162,6 @@ function SubmenuRow({ entry, parentOpen, selected, select, selection, press }: {
   const [submenuOpen, setSubmenuOpen] = useState(false)
   const triggerRef = useRef<HTMLDivElement | null>(null)
   const suppressFocusOpen = useRef(false)
-  // Hover-opened submenus are presentation, not a press target: the first
-  // mouse activation on their trigger must not toggle them back closed.
   const hoverOpened = useRef(false)
   const keyboardOwned = ownership.owner === entry.id
   const hoverCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -200,9 +188,6 @@ function SubmenuRow({ entry, parentOpen, selected, select, selection, press }: {
       ownership.release(entry.id)
     }
   }, [parentOpen, ownership, entry.id])
-  // A hover-opened submenu closes once the pointer moves onto a sibling row
-  // of the parent list. Only pointer movement (not keyboard focus or the
-  // open itself) counts, and keyboard-owned submenus ignore the pointer.
   const lastPointerRow = useRef(ownership.pointerRow)
   useEffect(() => {
     const previous = lastPointerRow.current
@@ -214,22 +199,14 @@ function SubmenuRow({ entry, parentOpen, selected, select, selection, press }: {
     const trigger = triggerRef.current
     if (!trigger) return undefined
     let closing = false
-    // Base UI does not wire floating-ui's hide middleware, so anchor clipping
-    // is detected directly: overflow clipping removes intersection and the
-    // submenu closes once its row scrolls out of view.
     const measurable = document.documentElement.getBoundingClientRect().width > 0
     const settle = () => {
       if (closing || !measurable) return
       closing = true
       ownership.release(entry.id)
-      // The keyboard lands on the parent list before the closing surface
-      // unmounts, so it never falls through to the document.
       trigger.closest<HTMLElement>('[data-slot="menu-popup"]')?.focus({ preventScroll: true })
       flushSync(() => setSubmenuOpen(false))
     }
-    // Clipping must close the surface in the same frame the clip happens:
-    // scroll events run before the frame's paint (and before any rAF
-    // observer), so the measurement is taken synchronously in capture phase.
     const clipped = () => {
       const row = trigger.getBoundingClientRect()
       let scope = trigger.parentElement
@@ -282,6 +259,7 @@ function SubmenuRow({ entry, parentOpen, selected, select, selection, press }: {
     }
   }}>
     <MenuSubTrigger
+      nativeButton
       ref={triggerRef}
       render={<NativeMenuButton type="button" />}
       className={clsx(menuCss.item, entry.danger && menuCss.danger, selected(entry.id) && (selection === 'fill' ? menuCss.selectedFill : menuCss.selected))}
@@ -544,9 +522,6 @@ export function Menu({ open: requestedOpen, anchor, items, selectedId, selectedI
             .find(row => !row.hasAttribute('data-disabled') && row.getAttribute('aria-disabled') !== 'true' && !(row as HTMLButtonElement).disabled)
           if (first === undefined) { requestAnimationFrame(enter); return }
           const active = document.activeElement
-          // A row already holding the keyboard — ours or one the user walked
-          // to — settles the opening window; anything else (the popup itself,
-          // the trigger, the document) still needs the first row.
           if (active instanceof HTMLElement && active !== first && active.getAttribute('role')?.startsWith('menuitem') === true && popup.contains(active)) return
           if (active !== first) first.focus({ preventScroll: true })
           requestAnimationFrame(enter)
@@ -591,10 +566,6 @@ export function Menu({ open: requestedOpen, anchor, items, selectedId, selectedI
       if (!(event.target instanceof Element)) return
       const inSubmenu = event.target.closest('[data-slot="menu-sub-content"]') !== null
       const inMenu = event.target.closest('[data-slot="menu-popup"]') !== null
-      // Arrows walk the menu from the anchor too. The popup's own capture
-      // handler owns keys once a row holds the keyboard; until then the
-      // keyboard is still on the trigger (or Base UI parked it on the popup),
-      // and a portaled event never passes through the anchor subtree.
       const active = document.activeElement
       const popup = popupRef.current
       const activeRow = active instanceof HTMLElement ? active.closest('[role="menuitem"]') : null
@@ -617,7 +588,6 @@ export function Menu({ open: requestedOpen, anchor, items, selectedId, selectedI
               return
             }
           }
-          // The portal can mount a frame after the open state lands.
           if (attempts < 10) requestAnimationFrame(() => walk(attempts + 1))
         }
         walk()
@@ -656,9 +626,6 @@ export function Menu({ open: requestedOpen, anchor, items, selectedId, selectedI
       closing = true
       anchorLost.current = true
       focusAfterClose.current = false
-      // The keyboard leaves the closing surface for the host-named owner in
-      // the same task: moving it before the unmount keeps it from ever
-      // falling to the document.
       const owner = focusOwner?.current
       if (owner && focusable(owner)) owner.focus({ preventScroll: true })
       flushSync(() => onClose())
@@ -680,9 +647,6 @@ export function Menu({ open: requestedOpen, anchor, items, selectedId, selectedI
 
   const setPress = (next: HeldPress | null) => {
     heldPressRef.current = next
-    // Native pointer listeners outside React's event batching must settle the
-    // frozen press state synchronously: row owners read the resulting disabled
-    // surface before the browser dispatches the following click.
     flushSync(() => setHeldPress(next))
   }
   const select = (id: string) => {
@@ -696,8 +660,6 @@ export function Menu({ open: requestedOpen, anchor, items, selectedId, selectedI
     begin: (item, event, invoke) => {
       if (event.button !== 0 || event.isPrimary === false) return
       const element = event.currentTarget
-      // The press owns the keyboard before any state flush: sibling submenus
-      // unmounting in the same gesture must never release it to the document.
       element.focus({ preventScroll: true })
       setPress({ id: item.id, disabled: item.disabled === true, element, invoke })
     },

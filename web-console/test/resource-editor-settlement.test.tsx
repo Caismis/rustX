@@ -82,7 +82,6 @@ it.each(['earlier editor', 'native source'] as const)('MCP preserves a rejected 
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'server-a' } });
   expect(screen.getByRole('form')).toBeTruthy();
   expect((screen.getByLabelText('Command') as HTMLInputElement).value).toBe('unsaved-command-b');
-  // A duplicate identity vetoes the page Save rather than disabling it.
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await new Promise(done => setTimeout(done, 20));
   expect((screen.getByLabelText('Name') as HTMLInputElement).disabled).toBe(false);
@@ -130,8 +129,6 @@ async function exercise(kind: Editor, exact: boolean, newerDraft = false) {
     if (kind === 'new-agent') fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'helper' } });
     fireEvent.change(await screen.findByLabelText('Description'), { target: { value: 'After' } });
   }
-  // The page transaction footer renders outside the editor form; the Add
-  // Model dialog keeps its own submit as the one dialog affordance.
   const form = kind === 'model' ? screen.getByRole('dialog', { name: 'Add Model' }) : screen.getByRole('form');
   const save = kind === 'model' ? within(form).getByRole('button', { name: /^Save/ })
     : screen.getByRole('button', { name: /^Save/ });
@@ -160,8 +157,6 @@ async function exercise(kind: Editor, exact: boolean, newerDraft = false) {
     expect(screen.getByText(/saved setting changed elsewhere/)).toBeTruthy();
     const review = screen.getByRole('button', { name: 'Use latest setting' });
     expect((review as HTMLButtonElement).disabled).toBe(false);
-    // Review accepts the observed base; it cannot turn a diverged commit into
-    // proof that our write is still present or automatically submit it again.
     fireEvent.click(review);
     expect((kind === 'model' ? screen.getByRole('dialog', { name: 'Add Model' }) : screen.getByRole('form'))).toBe(form);
     if (kind === 'model') expect(screen.getByRole('dialog', { name: 'Add Model' })).toBeTruthy();

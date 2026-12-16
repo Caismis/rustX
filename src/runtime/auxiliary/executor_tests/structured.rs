@@ -1,5 +1,3 @@
-//! A separate internal consumer uses the production supervised executor.
-
 use super::*;
 use crate::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelRef};
 use crate::model::invocation::ModelBindingRegistry;
@@ -144,7 +142,7 @@ async fn entered(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<usize>) -> 
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[allow(clippy::too_many_lines)] // Keep the prepared request and both physical settlement paths in one scenario.
+#[allow(clippy::too_many_lines)]
 async fn permission_review_reaches_provider_and_settles_after_completion_or_cancellation() {
     use crate::runtime::permission::review::{
         AuxiliaryPermissionReviewer, PermissionReviewPort, PermissionReviewVerdict,
@@ -173,8 +171,6 @@ async fn permission_review_reaches_provider_and_settles_after_completion_or_canc
         };
         let tool_id = crate::runtime::identity::ToolId::new("write");
         let origin = crate::tools::types::ToolOrigin::Builtin;
-        // Exercise both output strategies with escaped and multibyte content
-        // beyond the old combined prompt limit.
         let content = format!("{}END OF FILE", "水\n\"".repeat(5_000));
         let arguments = serde_json::json!({"path": "notes.txt", "content": content});
         let audit_preview = serde_json::json!({"content": "preview"});

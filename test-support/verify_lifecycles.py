@@ -11,7 +11,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from formal_checks import JAR, LEAN, ROOT, check_lean, check_tlc, check_versions, run
+from formal_checks import JAR, LEAN, ROOT, check_lean, check_tlc, check_versions, run, theorem_lines
 
 SKILLS = ROOT / ".agents/skills"
 CASES = {
@@ -48,6 +48,10 @@ CASES = {
         "mcp_progress_refreshes_idle_liveness_and_never_extends_the_hard_deadline",
     ]),
     "SubagentLifecycle": ("subagent-lifecycle", [
+        "initial_uncommitted_physical_authority_consumes_activation_identity_on_restart",
+        "simultaneous_preparations_cannot_claim_the_same_sibling_name",
+        "admission_receipts_publish_rollback_and_owner_state",
+        "archive_wins_before_live_subagent_ownership_commit",
         "agent_resume_preserves_identity_and_wait_captures_only_one_activation",
         "reserved_commit_does_not_lock_registry_and_interrupt_captures_exact_reservation",
         "cancellation_between_ownership_and_control_publication_is_lossless",
@@ -56,19 +60,124 @@ CASES = {
         "agent411_crash_reconciliation_cannot_invent_physical_resume_proof",
         "agent411_resume_reservation_recovery_requires_rollback_containment_proof",
     ]),
+    "BackgroundJob": ("background-job", [
+        "runtime_drain_wins_background_ownership_boundary",
+        "background_ownership_boundary_wins_runtime_drain",
+        "cancellation_observable_at_the_commit_boundary_rolls_back",
+        "commit_wins_and_later_attempt_cancellation_cannot_reclaim",
+        "cancellation_intent_preserves_an_executor_proven_success",
+        "unproven_local_stop_retains_custody_and_never_issues_a_receipt",
+        "first_publication_failure_is_retried_by_the_production_runner",
+        "exhausted_publication_budget_retains_candidate_and_reports_failure",
+        "successful_terminal_settlement_implies_durable_inbound_ownership",
+    ]),
+    "BashPromotion": ("bash-promotion", [
+        "cancelling_after_transfer_preserves_the_same_shell_write_and_exit",
+        "cancelling_before_transfer_reaps_the_private_shell_without_a_job",
+        "shell_finishing_at_the_threshold_returns_only_its_foreground_exit",
+        "adopted_stage_still_starts_after_the_retired_attempt_is_cancelled",
+        "promoted_bash_keeps_the_same_log_until_natural_completion",
+        "bash_stays_private_when_a_goal_still_holds_the_idle_claim",
+        "bash_handoff_survives_a_hard_deadline_during_promotion",
+    ]),
+    "ExecutionOwnership": ("execution-ownership", [
+        "activation_shutdown_stops_only_foreground_work_and_session_drain_stops_the_job",
+        "inactive_job_survives_reactivation_and_only_its_owner_and_root_can_control_it",
+        "missing_job_control_refuses_the_channel_before_dispatch",
+        "workflow_agent_controls_only_its_own_job_after_reactivation",
+    ]),
+    "WorkflowExecution": ("workflow-execution", [
+        "parallel_runtime_capacity_one_waits_and_releases_for_every_branch",
+        "parallel_runtime_cancellation_drains_every_admitted_child",
+        "cancellation_before_node_admission_starts_zero_executors",
+        "workflow_output_and_cancellation_have_one_linearized_winner",
+        "simultaneous_leaf_completion_outer_deadline_and_cancellation_have_one_terminal",
+    ]),
+    "ScheduledWorkflow": ("scheduled-workflow", [
+        "workflow_admission_requires_the_resolved_target_and_retries_keep_the_original_start",
+        "scheduler85_claim_is_not_reissued_after_reopen_or_cancellation",
+        "scheduled_values_survive_reopen_claim_execution_and_return_recovery",
+        "scheduler85_missing_native_proof_stays_blocked_until_the_actual_owner_settles",
+        "scheduler85_review_unknown_completion_retains_native_capacity_and_deletion_blocker",
+        "scheduler85_review_settlement_guard_expiry_retains_native_capacity_and_deletion_blocker",
+    ]),
+    "WorkflowComposition": ("workflow-composition", [
+        "shared_admission_counts_agents_separately_and_rejection_commits_nothing",
+        "sibling_agents_share_one_budget_across_serial_graph_waves",
+        "fixed_admission_rejects_orchestration_background_and_composite_leaves",
+        "nested_control_guard_failure_preserves_unknown_instead_of_outer_timeout",
+        "committed_completion_is_not_overwritten_by_later_cancel_or_deadline",
+        "agent_tool_branch_return_uses_committed_typed_binding",
+    ]),
+    "SessionLifecycle": ("session-lifecycle", [
+        "issue419_creation_invalidation_tracks_visibility_even_with_durability_diagnostic",
+        "archive_cut_excludes_live_writes_and_later_descendants",
+        "deletion_before_visibility_preserves_every_source_and_live_authority",
+        "deletion_uncertain_visibility_never_cleans_and_recovery_confirms_same_record",
+        "deletion_cleanup_failure_and_final_publication_faults_remain_retryable",
+        "deletion_process_death_after_commit_and_mid_cleanup_converges_without_discovery",
+    ]),
+    "SessionLineage": ("session-lineage", [
+        "fork_seeds_before_user_and_returns_uncommitted_prompt",
+        "post_response_fork_and_branch_include_the_response_and_retry_excludes_input",
+        "tree_branch_is_a_distinct_linear_node_and_failed_publication_is_invisible",
+        "fork_rejects_equal_length_artifact_tamper_without_catalog_or_allocation_leaks",
+        "fork_binary_copies_survive_ordinary_source_session_deletion_and_cold_reopen",
+        "a_branched_lineage_cuts_the_history_and_inherits_no_durable_ownership",
+        "a_forked_lineage_cuts_the_history_and_inherits_no_durable_ownership",
+    ]),
+    "AuxiliaryLifecycle": ("auxiliary-lifecycle", [
+        "readable_btw_result_does_not_release_native_drain",
+        "admitted_btw_survives_detach_and_successor_cancels_without_observation",
+        "btw_runs_while_the_primary_tool_is_physically_parked_without_changing_its_continuation",
+        "btw_uses_frozen_input_budget_and_recovers_large_answer_by_call_id",
+        "temporary_pages_reassemble_exact_utf8_and_share_original_expiry",
+        "production_dispatch_grant_arbitrates_cancellation_and_parent_close",
+        "waiter_loss_and_parent_close_leave_cleanup_under_the_native_owner",
+        "dispatch_grant_wins_then_cancellation_exits_one_real_adapter_stream_before_settlement",
+        "admission_is_bounded_and_discard_wins_late_completion",
+    ]),
+    "SessionRetirement": ("session-retirement", [
+        "deletion_fence_before_load_prevents_allocation_acquisition",
+        "deletion_retirement_failure_retains_writer_slot_and_session_fence",
+        "runtime_shutdown_waits_for_workflow_child_native_quiescence",
+        "abandoned_subagent_publication_cannot_hide_unproven_physical_settlement",
+        "runtime_shutdown_waits_for_foreground_process_terminality",
+    ]),
+    "RecoveryComposition": ("recovery-composition", [
+        "resumed_admission_deletion_requires_exact_generation_settlement_proof",
+        "cold_shared_agent_deletion_retains_unproven_terminal_evidence",
+        "recovery_with_unproven_catalog_durability_retains_delete_fence",
+        "deletion_duplicate_recovery_cannot_regress_terminal_or_mint_a_second_snapshot",
+        "pre_reserved_allocation_blocks_destructive_deletion_until_exact_proof",
+    ]),
 }
 
 
-def verify(name):
-    directory = SKILLS / f"verify-{CASES[name][0]}" / "model"
+MODELS = {name: skill for name, (skill, _) in CASES.items()} | {"SettingsReset": "settings-reset"}
+
+
+def load_model(name):
+    directory = SKILLS / f"verify-{MODELS[name]}" / "model"
     tla = (directory / f"{name}.tla").read_text()
     cfg = (directory / f"{name}.cfg").read_text()
     lean = (directory / f"{name}.lean").read_text()
     mutations = json.loads((directory / "mutations.json").read_text())
     properties = set(re.findall(r"^(?:INVARIANT|PROPERTY) (\w+)$", cfg, re.MULTILINE))
     targets = {row[0] for row in mutations}
-    if not properties or properties - targets or not any(t.startswith("lean:") for t in targets):
-        sys.exit(f"Missing negative controls for {name}: {properties - targets}")
+    theorems = {f"lean:{claim}" for claim in theorem_lines(lean)}
+    missing = (properties | theorems) - targets
+    if not properties or not theorems or missing:
+        sys.exit(f"Missing negative controls for {name}: {sorted(missing)}")
+    for target, before, after in mutations:
+        source = lean if target.startswith("lean:") else tla
+        if target not in properties | theorems or source.count(before) != 1 or before == after:
+            sys.exit(f"Update the stale {name} mutation for {target}: {before}")
+    return tla, cfg, lean, mutations
+
+
+def verify(name):
+    tla, cfg, lean, mutations = load_model(name)
     with TemporaryDirectory(prefix=f"{name}-") as path:
         tmp = Path(path)
         print(name, flush=True)
@@ -77,8 +186,6 @@ def verify(name):
         for target, before, after in mutations:
             is_lean = target.startswith("lean:")
             source = lean if is_lean else tla
-            if source.count(before) != 1 or before == after:
-                sys.exit(f"Stale mutation for {target}: {before}")
             broken = source.replace(before, after)
             if is_lean:
                 check_lean(tmp, name, broken, target.removeprefix("lean:"))
@@ -86,26 +193,52 @@ def verify(name):
                 check_tlc(tmp, name, broken, cfg, target)
 
 
+def witnesses(names):
+    tests = []
+    for name in names:
+        cases = CASES[name][1]
+        if not cases:
+            sys.exit(f"Missing Rust witnesses for {name}")
+        tests.extend(cases)
+    if not tests or len(set(tests)) != len(tests):
+        sys.exit("Expected distinct Rust witnesses")
+    return tests
+
+
+def require_witnesses(tests, paths):
+    for case in tests:
+        matches = [path for path in paths if path.endswith(f"::{case}")]
+        if len(matches) != 1:
+            sys.exit(f"Expected exactly one runnable Rust witness for {case}, got {matches}")
+    print(f"Verified {len(tests)} Rust witnesses")
+
+
 def rust_tests(names):
-    tests = [case for name in names for case in CASES[name][1]]
+    tests = witnesses(names)
     cargo = ["cargo", "test", "--locked", "--all-features", "-p", "rustx", "--lib"]
     subprocess.run([sys.executable, "test-support/prepare_native_tests.py", "--", *cargo, "--no-run"],
                    cwd=ROOT, check=True)
     output = run([*cargo, "--", *tests, "--test-threads=1", "--format=pretty", "--color=never"], ROOT)
     print(output.strip())
-    for case in tests:
-        if not any(line.endswith(f"::{case} ... ok") for line in output.splitlines()):
-            sys.exit(f"Missing passing Rust witness: {case}")
+    require_witnesses(tests, re.findall(r"^test (\S+) \.\.\. ok$", output, re.MULTILINE))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("models", nargs="*", help=f"{', '.join(CASES)}. Omit to include request input and durable models.")
-    parser.add_argument("--formal-only", action="store_true", help="omit native integration tests")
+    parser.add_argument("models", nargs="*", help=f"{', '.join(MODELS)}. Omit to include request input and durable models.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--inventories", nargs=2, type=Path, help="audit both Rust shard inventories")
+    mode.add_argument("--formal-only", action="store_true", help="omit native integration tests")
     args = parser.parse_args()
-    names = args.models or list(CASES)
-    if set(names) - CASES.keys():
-        parser.error(f"Unknown model, choose from {list(CASES)}")
+    names = args.models or list(MODELS)
+    if set(names) - MODELS.keys():
+        parser.error(f"Unknown model, choose from {list(MODELS)}")
+    native = [name for name in names if name in CASES]
+    if args.inventories:
+        require_witnesses(witnesses(native), [
+            path for inventory in args.inventories for path in json.loads(inventory.read_text())["runnable"]
+        ])
+        sys.exit(0)
     check_versions()
     if not args.models:
         env = dict(os.environ, TLC_JAR=str(JAR), LEAN_BIN=shutil.which(LEAN) or LEAN)
@@ -114,4 +247,10 @@ if __name__ == "__main__":
     for name in names:
         verify(name)
     if not args.formal_only:
-        rust_tests(names)
+        if native:
+            rust_tests(native)
+        suites = {"SettingsReset": "test/settings.test.tsx", "AuxiliaryLifecycle": "test/btw-sidebar.test.tsx"}
+        selected = [suite for model, suite in suites.items() if model in names]
+        if selected:
+            subprocess.run(["pnpm", "exec", "vitest", "run", *selected],
+                           cwd=ROOT / "web-console", check=True)

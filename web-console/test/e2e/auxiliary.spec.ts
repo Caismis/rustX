@@ -57,8 +57,6 @@ for (const locale of ['en', 'zh'] as const) {
       await expect(page.locator('[data-conversation-scroll]')).not.toContainText('Temporary answer:');
       expect(errors).toEqual([]); passed = true;
     } catch (error) { console.error(fixture.diagnostics()); throw error; } finally {
-      // Retire browser observers and proxy requests while their fixture Host
-      // is still live, then settle the Host before its native process exits.
       try { await page.close(); } finally { await fixture.stop(passed); }
     }
   });

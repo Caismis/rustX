@@ -28,7 +28,6 @@ it.each(['converter', 'native reread'] as const)('real document orchestration pr
     .mockRejectedValueOnce(new WorkspaceHostError('native read retirement unknown', 'file_settlement_unknown'));
   try {
     await expect(host.previewDocument(scope, request)).rejects.toMatchObject({ kind: owner === 'converter' ? 'converter_settlement_unknown' : 'file_settlement_unknown' });
-    // Initial native read and reauthorization precede converter admission.
     expect(boundary.read).toHaveBeenCalledTimes(2);
     expect(boundary.convert).toHaveBeenCalledTimes(owner === 'converter' ? 1 : 0);
     await expect(host.previewDocument(scope, request)).rejects.toThrow('capacity');

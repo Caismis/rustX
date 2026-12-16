@@ -86,8 +86,6 @@ class LibclangSetup(unittest.TestCase):
         if path is None:
             self.skipTest("no usable system libclang with resource headers")
         self.assertTrue(finder.usable(path))
-        # The same loadable library produces a translation unit, but its
-        # stdarg.h diagnostic is fatal when all include directories are disabled.
         self.assertFalse(finder.usable(path, [b"-nostdinc"]))
 
     def test_non_library_is_rejected(self):

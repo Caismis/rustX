@@ -1,10 +1,3 @@
-/**
- * Presentation-only subagent row navigation.
- *
- * These tests deliberately exercise identities from Runtime Client snapshots,
- * not a client-owned transcript/history collection.
- */
-
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 

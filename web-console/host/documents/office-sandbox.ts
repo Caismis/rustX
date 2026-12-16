@@ -19,8 +19,6 @@ export interface OfficeSandbox {
 export async function startOfficeSandbox(directory: string, command: string[], signal: AbortSignal): Promise<OfficeSandbox> {
   signal.throwIfAborted();
   const unit = `rustx-document-${randomUUID()}.service`;
-  // Verify effective kernel controls inside the service BEFORE admitting payload.
-  // The stdin handshake also fences cancellation while systemd is starting it.
   const gate = `group=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)
     printf 'RUSTX-CGROUP %s\\n' "$group"
     read -r permit
@@ -92,8 +90,6 @@ export async function startOfficeSandbox(directory: string, command: string[], s
   child.stdin.on('error', () => {});
   child.stdout.on('data', header);
   child.on('error', () => stop(new Error('converter_unavailable')));
-  // Descendants can retain the pipes after the launcher exits. Retire them
-  // immediately so their inherited handles cannot delay physical settlement.
   child.once('exit', code => { if (code !== 0 && !stopping) stop(new Error(owner ? 'converter_failure' : 'converter_unavailable')); });
   child.once('close', () => { void (async () => {
     clearTimeout(timer); signal.removeEventListener('abort', abort);

@@ -41,9 +41,7 @@ pub struct RRule {
     month_days: Vec<i64>,
     year_days: Vec<i64>,
     weeks: Vec<i64>,
-    // Indexed by weekday from Monday. Zero means every such weekday.
     weekdays: [Vec<i64>; 7],
-    // Sorted seconds since local midnight, at most one entry per minute.
     times: Vec<i64>,
     positions: Vec<i64>,
 }

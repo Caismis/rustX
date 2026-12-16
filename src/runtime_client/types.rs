@@ -1071,8 +1071,6 @@ impl RuntimeClientError {
             }
         }
     }
-    /// Observation failures preserve the store's cut/source distinction. A
-    /// storage fault cannot request replay repair of an otherwise valid cut.
     pub(crate) fn tool_terminal_unavailable(
         error: crate::observation::tool::ToolTerminalUnavailable,
     ) -> Self {
@@ -1113,7 +1111,6 @@ pub struct RuntimeClientProtocolEvent {
     pub event: std::sync::Arc<RuntimeClientEvent>,
 }
 
-// Re-exported for use by the public protocol docs.
 pub use crate::runtime_client::snapshot::{RuntimeClientAgent, RuntimeClientJob};
 
 #[cfg(test)]
@@ -1201,9 +1198,6 @@ mod tests {
     }
     use crate::runtime_client::event::RuntimeClientEvent;
 
-    /// Session catalog control is App Server's (#428). Complete v55 Session
-    /// request, result and error shapes are unknown to strict decoding, so no
-    /// Runtime Client peer can reach a Session control path.
     #[test]
     fn retired_session_catalog_wire_is_rejected() {
         use serde_json::json;
@@ -1248,14 +1242,9 @@ mod tests {
         }
     }
 
-    /// The Runtime Client protocol version is independent from internal
-    /// event representation: representing or changing a protocol version
-    /// never implies anything about internal event types.
     #[test]
     fn protocol_version_is_independent_from_internal_event_types() {
         assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 98);
-        // Structural independence: no Runtime Client protocol type carries
-        // a `schema_version` field, and serialized requests never embed it.
         let request = RuntimeClientRequest::Initialize {
             id: super::RequestId::new(1),
             protocol_version: RUNTIME_CLIENT_PROTOCOL_VERSION,
@@ -1265,10 +1254,6 @@ mod tests {
         assert!(value.get("event_schema_version").is_none());
     }
 
-    /// The Runtime Client subagent projection carries the complete closed
-    /// lifecycle vocabulary on the wire, including the unknown-outcome
-    /// `Interrupted` terminal state, plus the Issue #178 observation-plane
-    /// fields and the Issue #187 logical/physical workspace projection.
     #[test]
     fn interrupted_subagent_projection_serializes_as_the_current_wire_state() {
         let subagent = RuntimeClientAgent {
@@ -1309,8 +1294,6 @@ mod tests {
         assert_eq!(decoded, subagent);
     }
 
-    /// Requests serialize deterministically with their method discriminator
-    /// and round-trip exactly.
     #[test]
     fn requests_round_trip_deterministically() {
         let request = RuntimeClientRequest::Initialize {
@@ -1340,9 +1323,6 @@ mod tests {
         assert_eq!(decoded, request);
     }
 
-    /// The interaction response is a typed decision only: its wire shape has
-    /// no field through which a client could replace the resolved tool
-    /// arguments.
     #[test]
     fn interaction_response_request_round_trips_without_replacement_arguments() {
         let request = RuntimeClientRequest::InteractionRespond {
@@ -1374,7 +1354,6 @@ mod tests {
         assert_eq!(decoded, request);
     }
 
-    /// Unknown methods and unknown request fields are rejected explicitly.
     #[test]
     fn unknown_methods_and_fields_are_rejected() {
         let unknown_method = r#"{"method": "future_method", "id": 1}"#;
@@ -1389,7 +1368,6 @@ mod tests {
         assert!(serde_json::from_str::<RuntimeClientRequest>(unknown_field).is_err());
     }
 
-    /// Responses echo the request id and carry exactly one of result/error.
     #[test]
     fn responses_correlate_request_ids() {
         let response = RuntimeClientResponse {
@@ -1404,8 +1382,6 @@ mod tests {
         assert_eq!(decoded, response);
     }
 
-    /// Notifications structurally carry no request id: an event envelope
-    /// serializes as cursor + typed payload only.
     #[test]
     fn notifications_never_fabricate_request_ids() {
         let notification = RuntimeClientProtocolEvent {
@@ -1426,9 +1402,6 @@ mod tests {
         assert_eq!(decoded, notification);
     }
 
-    /// `attempt_started` is self-contained: the frozen attempt model travels
-    /// with the event, so a continuously subscribed client never has to
-    /// infer the active attempt's model or take a second snapshot.
     #[test]
     fn attempt_started_carries_the_frozen_attempt_model() {
         let event = RuntimeClientEvent::AttemptStarted {
@@ -1444,7 +1417,6 @@ mod tests {
         assert_eq!(decoded, event);
     }
 
-    /// The redacted attempt model view of one model reference.
     fn attempt_model_view(reference: &str) -> crate::model::session::AttemptModelView {
         use crate::model::catalog::{ModelCapabilities, ModelRef};
         use crate::model::invocation::{ModelInvocationView, RequestParams};
@@ -1471,8 +1443,6 @@ mod tests {
         }
     }
 
-    /// Typed errors carry structured categories, never free-form strings
-    /// only, and round-trip exactly.
     #[test]
     fn typed_errors_round_trip() {
         let cases = [
@@ -1506,8 +1476,6 @@ mod tests {
         }
     }
 
-    /// The cursor is a distinct newtype: it is not `u64`, not the mailbox
-    /// `InboundSequence`, and not the internal event sequence.
     #[test]
     fn cursor_is_a_distinct_domain() {
         let cursor = RuntimeClientCursor::new(7);

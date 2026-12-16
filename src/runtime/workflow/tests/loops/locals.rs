@@ -1,4 +1,3 @@
-//! Integration coverage for retained producer lifetimes and effect admission.
 use super::*;
 
 #[derive(Default)]
@@ -38,8 +37,6 @@ fn large_chain(keep_all: bool) -> WorkflowDefinition {
     let mut outputs = BTreeMap::new();
     for index in 0..6 {
         let id = format!("check_{index}");
-        // Each effect reads only a Boolean, but the owning producer remains
-        // live while any consumer could still select one of its fields.
         let passed = if index == 0 {
             json!({"type":"literal","value":true})
         } else {
@@ -94,7 +91,6 @@ async fn simultaneous_producers_block_the_first_unfunded_effect() {
         json!({"task":"go"}),
     )
     .await;
-    // Three retained results fit. A fourth result plus its arguments cannot.
     assert_eq!(
         result,
         Err(WorkflowRunError::LimitExceeded(WorkflowLimit::RetainedData))
@@ -108,7 +104,6 @@ async fn skipped_readers_do_not_keep_producers_alive() {
     let mut definition = large_chain(false);
     let block = &mut definition.block;
     block.nodes.insert("choose".into(), serde_json::from_value(json!({"type":"branch","cases":[{"id":"selected","condition":{"type":"boolean","value":{"type":"literal","value":true}}}]})).unwrap());
-    // The unselected path is the only remaining reader of check_0.
     block
         .nodes
         .insert("check_1".into(), block.nodes["check_0"].clone());
@@ -125,8 +120,6 @@ async fn skipped_readers_do_not_keep_producers_alive() {
         branch_edge("choose", "check_1", WorkflowPort::case("selected")),
         branch_edge("choose", "unused", WorkflowPort::False),
     ]);
-    // check_1, the last result and its successor fit with their arguments
-    // only when the skipped reader has retired.
     block.nodes.insert(
         "done".into(),
         return_node(BTreeMap::from([

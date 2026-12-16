@@ -61,8 +61,6 @@ it('keeps independent scope and source-cut validation after reconstructing chang
   }
 });
 
-// Captured by the native fixed-turn workload, including warm-up and bounded
-// head eviction. `full` is frozen before the production delta encoder runs.
 it('reconstructs every actual native text/tool delta and preserves all display states', () => {
   const cases = JSON.parse(gunzipSync(readFileSync('../protocol/app-server/test-support/native-delta.json.gz')).toString()) as {
     kind: string; initial: RuntimeClientCheckpoint;

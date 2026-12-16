@@ -1,17 +1,3 @@
-/**
- * Agent Status as a deterministic contextual annotation.
- *
- * The invariant under test: *every composed Agent Status has exactly one
- * deterministic presentation anchor, and once observable in conversation
- * history its placement does not change or disappear because a later attempt
- * starts.*
- *
- * Every case drives exact runtime facts — a `status_message_id`, a
- * `target_message_id`, a durable transcript cursor — and asserts the
- * resulting placement. Nothing here sleeps, reads a clock, or depends on the
- * order things happened to arrive in.
- */
-
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -72,7 +58,6 @@ function fold(
   return current;
 }
 
-/** The indexes of every rendered status annotation, in transcript order. */
 function annotationIndexes(lines: string[]): number[] {
   return lines
     .map((line, index) => (line.startsWith("◇ status") ? index : -1))
@@ -157,16 +142,10 @@ describe("Agent Status placement", () => {
     );
     const [annotation] = anchors;
     assert.ok(annotation !== undefined);
-    // After the settled tool card, before the assistant text that follows it.
     assert.match(lines[annotation + 1] ?? "", /The boundary behaves as follows/);
   });
 
   it("keeps a PostToolBatch status above an unrelated inbound accepted after it", () => {
-    // The runtime published the tool batch's own position (cursor 3). The
-    // conversation then durably accepted an unrelated inbound turn at cursor
-    // 4 before the composition was even observed. Placement follows the
-    // published fact, so the annotation stays with the tool batch that
-    // caused it.
     const state = stateOf({
       messages: [
         userMessage("m1", "go"),
@@ -320,9 +299,6 @@ describe("Agent Status placement", () => {
       "status-1",
       "<system-reminder>\nTimezone: UTC\n</system-reminder>",
     );
-    // The canonical Context message is on the Surface, as model history. It
-    // carries no durable transcript cursor and is not a transcript item, so
-    // the loaded page holds only the visible turn.
     const state = stateOf({
       messages: [userMessage("m1", "hello"), hidden],
       transcript: {
@@ -342,7 +318,6 @@ describe("Agent Status placement", () => {
       ],
     });
 
-    // The live path agrees: a hidden Context commit produces no row either.
     const live = fold(state, [
       { type: "message_committed", attempt_id: "a1", message: hidden },
     ]);
@@ -386,9 +361,6 @@ describe("Agent Status projection convergence", () => {
     const populated = stateOf({ messages, statuses: [first, second] });
     assert.equal(populated.statuses.length, 2);
 
-    // A runtime that has projected only the newer composition produces a
-    // client that shows only the newer composition. Nothing survives from
-    // the state being replaced.
     const repaired = replaceFromSnapshot(
       snapshot({ messages, statuses: [second] }),
       runtimeCursor(5),
@@ -408,17 +380,6 @@ describe("Agent Status projection convergence", () => {
 });
 
 describe("Agent Status bounded-window convergence", () => {
-  /**
-   * The runtime's side of the bounded window, played back exactly.
-   *
-   * This helper is the *only* thing in the client tree that knows a
-   * retention bound, and it is standing in for the Runtime Client
-   * projection: it admits by identity, trims to its own bound, and publishes
-   * the eviction that trimming caused. The client under test is given only
-   * the events. `AGENT_STATUS_WINDOW` is deliberately not mirrored anywhere
-   * in `src/`, so the bound below is arbitrary — the point is that whatever
-   * the runtime's policy is, the client reproduces it without knowing it.
-   */
   function runtimeWindow(bound: number, count: number) {
     const events: RuntimeClientEvent[] = [];
     const authoritative: AgentStatusView[] = [];
@@ -453,7 +414,6 @@ describe("Agent Status bounded-window convergence", () => {
     return { events, authoritative };
   }
 
-  /** A transcript long enough that every composition's anchor is loaded. */
   function messagesFor(count: number) {
     return Array.from({ length: count }, (_, index) =>
       userMessage(`m${index + 1}`, `turn ${index + 1}`),
@@ -468,9 +428,7 @@ describe("Agent Status bounded-window convergence", () => {
       const messages = messagesFor(count);
       const { events, authoritative } = runtimeWindow(bound, count);
 
-      // 1. the live fold: one continuously subscribed client, every event.
       const folded = fold(stateOf({ messages }), events);
-      // 2. the snapshot repair: the authoritative window at the same cut.
       const repaired = stateOf({ messages, statuses: authoritative });
 
       assert.equal(
@@ -498,8 +456,6 @@ describe("Agent Status bounded-window convergence", () => {
         latestAgentStatus(repaired),
         "the newest composition agrees",
       );
-      // The compositions the runtime dropped are gone from both paths, so a
-      // repair cannot silently remove an annotation a live client still drew.
       for (let index = 0; index < overshoot; index += 1) {
         const dropped = `status-${index}`;
         assert.ok(
@@ -516,9 +472,6 @@ describe("Agent Status bounded-window convergence", () => {
       const { events, authoritative } = runtimeWindow(bound, count);
       const settled = fold(stateOf({ messages }), events);
 
-      // The runtime ignores a repeated composition, so the transition it
-      // publishes admits nothing and evicts nothing. A client that applied a
-      // retention rule of its own would drop its oldest entry here.
       const replayed = fold(settled, [
         events[events.length - 1]!,
         events[events.length - 2]!,
@@ -572,7 +525,6 @@ describe("Agent Status bounded-window convergence", () => {
       "the named composition left the window, and only that one",
     );
     assert.deepEqual(annotationIndexes(transcriptText(state)), [
-      // Only the surviving composition is still drawn.
       transcriptText(state).findIndex((line) => line.startsWith("◇ status")),
     ]);
     assert.equal(
@@ -590,7 +542,6 @@ describe("typed Agent Status sections", () => {
       formatStatusTime("2026-01-14T16:42:00Z", "America/Chicago"),
       "10:42 CST",
     );
-    // A shape this client cannot parse is shown, not guessed at.
     assert.equal(formatStatusTime("not-a-timestamp"), "not-a-timestamp");
   });
 
@@ -676,12 +627,9 @@ describe("typed Agent Status sections", () => {
     const annotation = lines[anchors[0]!]!;
     assert.equal(annotation.split("\n").length, 1, "the annotation is one row");
     assert.ok(annotation.length <= 80, `annotation was ${annotation.length} wide`);
-    // Ordering is unaffected: the annotation still sits between its own turn
-    // and the assistant answer that follows.
     assert.match(lines[anchors[0]! - 1] ?? "", /hi/);
     assert.match(lines[anchors[0]! + 1] ?? "", /answer/);
 
-    // The detail form bounds each externally derived value too.
     for (const line of renderAgentStatusDetail(status)) {
       assert.equal(line.split("\n").length, 1);
       assert.ok(line.length <= 200, `detail line was ${line.length} wide`);

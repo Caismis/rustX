@@ -407,7 +407,6 @@ fn identities_frontier(
     }
 }
 
-// The old, independently queried path is retained only as a differential oracle.
 #[cfg(any(test, feature = "test-hooks"))]
 fn decorate_numeric_legacy(
     store: &dyn ConversationStore,
@@ -581,7 +580,6 @@ struct ResponseProjection {
     models: BTreeMap<MessageId, (u64, u64, Option<u64>)>,
 }
 
-/// Resolves only the bounded page's native owners from indexed commit-owned summaries.
 #[cfg(any(test, feature = "test-hooks"))]
 fn project(
     store: &dyn ConversationStore,
@@ -1105,8 +1103,6 @@ fn merge_deferred_process(
             .iter()
             .map(|(key, value)| (key.clone(), value.clone())),
     );
-    // Keep the original encoded descriptor. Its UInt64 fields are already in
-    // wire form, so decoding it into a native DTO would lose that representation.
     while crate::observation::bounded::bounded_bytes(value, 14_336).is_none() {
         if !trim_descriptor_call(value, frontiers)? {
             let models = value
@@ -1234,7 +1230,6 @@ fn trim_descriptor_call(
     Ok(true)
 }
 
-/// Full native membership determines counts and seat, never the requested page.
 #[allow(clippy::too_many_arguments)]
 #[cfg(any(test, feature = "test-hooks"))]
 fn process_view(

@@ -114,7 +114,6 @@ it.each(['retired read', 'successor read', 'foreign retirement', 'shutdown'] as 
   readBarrier.resolve();
   if (rejected) { await rejected; expect(f.spawn).not.toHaveBeenCalled(); }
   else {
-    // The read completion is the controlled admission barrier, not elapsed time.
     await read.mock.results[0].value; await Promise.resolve();
     expect(f.spawn).toHaveBeenCalledOnce(); f.units[0].ready.resolve(); await work;
     const close = f.terminals.close(); f.units[0].done.resolve(); await close;
@@ -124,7 +123,6 @@ it.each(['retired read', 'successor read', 'foreign retirement', 'shutdown'] as 
 it('retirement while capacity eviction awaits settlement cannot admit an obsolete unit', async () => {
   const f = fixture();
   for(let i=0;i<8;i++){const a=f.create();await Promise.resolve();f.units[i].ready.resolve();await a.work;}
-  // A proven natural exit can be evicted; hold the stop completion separately.
   const evicted = gate(); f.units[0].stop.mockImplementation(()=>evicted.promise);
   f.units[0].done.resolve(); await f.units[0].done.promise;
   const work = f.create(); const rejected = expect(work.work).rejects.toThrow('retired');
@@ -168,11 +166,10 @@ it('a waiting Poll revalidates retirement before publication, independently of p
  vi.spyOn(controller.signal,'addEventListener').mockImplementation((...args)=>{listen(...args);entered.resolve();});
  const poll=f.terminals.request(f.owner,async()=>({cwd:'/tmp',ownershipGeneration:'1'}),{kind:'poll',id:a.id,cursor:0},controller.signal);
  const rejected=expect(poll).rejects.toThrow('retired');
- await entered.promise; // The long-poll wait has installed its existing abort listener.
+ await entered.promise;
  const retired=f.terminals.retireOwnership('A','1');
  f.units[0].output('buffered after retirement');await rejected;
  expect(f.units[0].stop).toHaveBeenCalledOnce();
- // Physical proof is still held: retirement has not released retained capacity.
  expect((await f.terminals.request(f.owner,async()=>({cwd:'/tmp',ownershipGeneration:'1'}),{kind:'terminals'})).terminals).toHaveLength(1);
  const id=randomUUID(),create=f.terminals.request(f.owner,async()=>({cwd:'/tmp',ownershipGeneration:'3'}),{kind:'create',id,shell:'/bin/sh'});
  await Promise.resolve();f.units[1].ready.resolve();await create;

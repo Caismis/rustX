@@ -1,5 +1,3 @@
-// Regressions for fields contributed by draft-2020-12 $ref siblings.
-// These must be usable through the public union, not a handwritten DTO.
 import type {MessageBlock, UserContentBlock, RuntimeClientSnapshot} from './v96.js';
 import type {Model, CatalogModelView} from './v96.js';
 const authoredOrder: Model['reasoning_profile_order'] = ['z-low', 'a-high'];
@@ -20,14 +18,12 @@ read(assistant);
 const incomplete: MessageBlock = {role: 'assistant'};
 void incomplete;
 
-// A numeric Rust default annotation must not narrow an exact string-domain ref.
 const revision: RuntimeClientSnapshot['capabilities']['revision'] = '9007199254740993';
 // @ts-expect-error Public exact revisions never become JSON numbers.
 const numericRevision: RuntimeClientSnapshot['capabilities']['revision'] = 0;
 void revision;
 void numericRevision;
 
-// Tool results carry native ownership independently of provider correlation.
 const tool = {
   role: 'tool', id: 'result-B',
   occurrence: {assistant_message_id: 'assistant-B', block_index: 2},
@@ -41,7 +37,6 @@ const invalidTool: MessageBlock = missingOwner;
 void nativeOwner;
 void invalidTool;
 
-// Native response projections and explicit cut side are the mandatory v96 contract.
 import type {CompletedResponseView, Request1} from './v96.js';
 const completed = {closing_locator:{type:'by_message_id',message_id:'destination-assistant'},deferred_fields:[],
   closing_message_id: 'destination-assistant',
@@ -54,10 +49,8 @@ const after: Extract<Request1, {method: 'session/branch'}>['params']['side'] = '
 const before: Extract<Request1, {method: 'session/branch'}>['params']['side'] = 'before';
 void after; void before;
 
-// Job pages require exact source cuts/counts; abandonment is a typed failure.
 import type { MethodResult, ErrorData } from './v96.js';
 
-// Plugin inventory supplies the scope and revision for targeted edits.
 const pluginSkillEdit = { kind: 'config', mutation: { unit: 'plugin_skill_selected', name: 'demo:check', selected: true } } satisfies Extract<Request1, { method: 'configuration/sourceWrite' }>['params']['mutation'];
 const sourcePolicyEdit = { kind: 'config', mutation: { unit: 'source_tools', id: 'plugin:demo:tools', authored: { exposure: 'direct', selection: ['measure'] } } } satisfies Extract<Request1, { method: 'configuration/sourceWrite' }>['params']['mutation'];
 const selectionMode: Extract<MethodResult, { type: 'plugins' }>['page']['skill_selection_mode'] = 'exact';
@@ -67,8 +60,6 @@ const jobs = { type: 'checkpoint_page', page:{domain:'jobs',items:[],read_cut:{c
 const dishonestJobs: MethodResult = { type:'checkpoint_page',page:{domain:'jobs',items:[]} };
 const failedJob = { kind: 'job_publication_abandoned', job_id: 'job-a' } satisfies ErrorData;
 void jobs; void dishonestJobs; void failedJob;
-// Creation intent already belongs to SessionPersistentState in mandatory v96.
-// A display-only projected default must be expressible as no explicit override.
 import type {SessionModelConfig} from './v96.js';
 const initialModel = {model: 'provider/selected', profile: 'high'} satisfies SessionModelConfig;
 const explicitCreate = {method: 'thread/start', params: {settings: {cwd: '/workspace', model: initialModel}}} satisfies Request1;
@@ -76,7 +67,6 @@ const nativeDefaultCreate = {method: 'thread/start', params: {settings: {cwd: '/
 void explicitCreate;
 void nativeDefaultCreate;
 
-// One canonical generation includes both mainline catalog invalidation and Jobs/Agents.
 import type { Notification } from './v96.js';
 const summaryOnly = { jsonrpc: '2.0', method: 'session/summaryInvalidated', params: { session_id: 'session', catalog_changed: false } } satisfies Notification;
 const membershipChanged = { ...summaryOnly, params: { session_id: 'session', catalog_changed: true } } satisfies Notification;
@@ -84,13 +74,11 @@ const membershipChanged = { ...summaryOnly, params: { session_id: 'session', cat
 const missingCatalogScope: Notification = { jsonrpc: '2.0', method: 'session/summaryInvalidated', params: { session_id: 'session' } };
 void summaryOnly; void membershipChanged; void missingCatalogScope;
 
-// Absence is a native unavailable fact in the mandatory vocabulary, not a decoder fallback.
 import type { TraceToolSummary } from './v96.js';
 const boundedToolArguments: TraceToolSummary['arguments'] = { text: '{"command":"pwd"}', truncated: false };
 const unavailableToolArguments: TraceToolSummary['arguments'] = null;
 void boundedToolArguments; void unavailableToolArguments;
 
-// Workspace files and immutable managed Artifact identities stay closed and distinct.
 import type {SessionFileReference, FileReference} from './v96.js';
 const delivered = {
   scope: {conversation_id: 'original-conversation', device: '1', inode: '123'},
@@ -105,7 +93,6 @@ const readFailure = {kind: 'session_file_read', reason: 'unavailable'} satisfies
 const ambiguousFailure: ErrorData = {kind: 'session_file_read', reason: 'whatever'};
 void managed; void forbiddenFileRead; void readFailure; void ambiguousFailure;
 
-// Compaction correlation remains the one native bounded string domain on v96.
 import type {ManualCompactionRequestId} from './v96.js';
 const compactionId: ManualCompactionRequestId = '550e8400-e29b-41d4-a716-446655440000';
 const compactId: Extract<Request1, {method: 'context/compact'}>['params']['request_id'] = compactionId;
@@ -115,7 +102,6 @@ const numericCompactionId: ManualCompactionRequestId = 1;
 void projectedId;
 void numericCompactionId;
 
-// Native Tool durations retain their entire u64 domain independently of JSON numbers.
 const exactDuration: typeof tool.result.duration_ms = '18446744073709551615';
 // @ts-expect-error A rounded numeric Tool duration is not the native wire quantity.
 const roundedDuration: typeof tool.result.duration_ms = 18446744073709551615;
@@ -124,27 +110,23 @@ void exactDuration; void roundedDuration;
 const traceHead: Extract<import('./v96.js').RuntimeClientEvent,{type:'read_domains_updated'}>['trace'] = {records:[],next_cursor:null};
 void traceHead;
 
-// Deferred display owners never become executable control identities.
 const deferredObservedAttempt:import('./v96.js').RuntimeClientAttempt={attempt_id:null,attempt_id_source:{type:'journal',domain:'journal.1',field:{sequence:1,path:['attempt_id'],encoded_bytes:9000}},phase:{type:'incomplete'},turn:0,foreground:[],model:null,execution_settings:null};
 // @ts-expect-error Native semantic IDs remain required, even when their display alias is deferred.
 const requiredNativeAttemptId:import('./v96.js').AttemptId=deferredObservedAttempt.attempt_id;
 void requiredNativeAttemptId;
 
-// Incomplete candidate contracts remain typed facts, not successful programs.
 const incompleteWorkflowOutput: import('./v96.js').WorkflowOutputDeclaration = {
   producer: { block: [], node: 'unfinished' }, schema: null,
   diagnostic: 'The output contract is not yet established',
 };
 void incompleteWorkflowOutput;
 
-// A bounded Trace reply acknowledges input positions independently of matches.
 const repairedTrace = {type:'trace',refreshed:1,page:{records:[],next_cursor:null,
  read_cut:{conversation_id:'original',revision:'1',through:'1',domain_revisions:{},collection_cuts:{}}}} satisfies MethodResult;
 // @ts-expect-error Missing anchors cannot make prefix progress implicit.
 const missingTraceProgress:MethodResult={type:'trace',page:repairedTrace.page};
 void repairedTrace;void missingTraceProgress;
 
-// Optional max_resident_runtimes defaults to unset/uncapped while allowing explicit bounded limits.
 import type { AppServerPolicy } from './v96.js';
 const uncappedPolicy: AppServerPolicy = {};
 const explicitNullPolicy: AppServerPolicy = { max_resident_runtimes: null };

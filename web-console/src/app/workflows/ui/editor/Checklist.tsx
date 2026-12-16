@@ -14,7 +14,6 @@ import { editorCss } from './editorCss';
 export function Checklist({ items, onGo }: { items: readonly ChecklistItem[]; onGo: (item: ChecklistItem, message: ChecklistMessage) => void }) {
   const tx = useTranslation();
   const [open, setOpen] = useState(false);
-  // Going to a problem focuses its field; focus then stays there.
   const going = useRef(false);
   const label = tx('workflows:checklist.title');
   const text = ({ text }: ChecklistMessage) => text.kind === 'required'
@@ -50,7 +49,6 @@ export function Checklist({ items, onGo }: { items: readonly ChecklistItem[]; on
   </Popover>;
 }
 
-/** Why the native admission blocks a node, in the author's words. */
 function dependency(tx: ReturnType<typeof useTranslation>, failure: WorkflowDependencyFailure): string {
   const tool = (error: Extract<WorkflowDependencyFailure, { kind: 'tool' }>['detail']) => {
     switch (error.kind) {

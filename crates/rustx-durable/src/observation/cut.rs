@@ -34,8 +34,6 @@ pub struct CheckpointReadCut {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContentBinding {
-    // Display positions vary across captures; native byte evidence is immutable
-    // and shared with the source-owned metadata root.
     /// Projection-owned structural selection inside `CanonicalJsonV1` bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_path: Option<Vec<String>>,

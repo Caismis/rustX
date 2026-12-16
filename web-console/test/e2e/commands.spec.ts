@@ -62,7 +62,6 @@ test('typed selectors, native upload-bearing retry branch, original lineage and 
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(page.getByText('Original native answer', { exact: true })).toBeVisible(); await settled();
     const usageButton = page.getByRole('button', { name: 'Usage 120 token', exact: true });
-    // The inherited response keeps its exact native usage across every lineage.
     const usageDetails = async () => {
       await usageButton.click();
       const detail = page.getByRole('dialog', { name: 'Turn usage', exact: true });
@@ -79,14 +78,10 @@ test('typed selectors, native upload-bearing retry branch, original lineage and 
     await page.keyboard.press('Escape'); await expect(usageDetail).toHaveCount(0);
     const originalUsage = await usageDetails();
     phase = 'regenerating the completed response';
-    // A completed response names its exact boundary: Regenerate runs on the click.
     await page.getByRole('button', { name: 'Regenerate', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     phase = 'awaiting validated retry provider request (branch → switchNode → attach → inbound/queue)';
     await test.step('native retry reaches the provider with validated editor content', async () => {
-      // The gate is reached only after the real provider validates model, native
-      // upload-bearing input and absence of old output. Its existing deadline is
-      // deadlock protection, not a five-second budget for the entire transition.
       expect(await fixture.gate('retry-request-reached')).toMatchObject({ kind: 'gate_reached', name: 'retry-request-reached', requestIndex: 1 });
       phase = 'validated retry request reached; checking attached native lineage while provider is parked';
       expect(await selectedSessionId(page)).toBe(originalId);
@@ -110,10 +105,6 @@ test('typed selectors, native upload-bearing retry branch, original lineage and 
     await page.getByRole('dialog', { name: 'Session tree', exact: true }).getByRole('option').filter({ hasText: originalConversation }).click();
     await expect(transcript.getByText('Original native answer', { exact: true })).toBeVisible();
     await expect(transcript.getByText('Regenerated native answer', { exact: true })).toHaveCount(0);
-    // The original history may render while its new attachment is still being
-    // installed. Wait for the native cut and for the action to settle within
-    // the conversation panel before clicking, rather than clicking a moving
-    // control during the tree-to-conversation layout handoff.
     await expect.poll(() => wire.responses.slice(beforeRestore).some(({ method, result }) =>
       method === 'thread/resume' && result?.type === 'attached' &&
       result.target.session_id === originalId && result.target.conversation_id === originalConversation
@@ -133,7 +124,6 @@ test('typed selectors, native upload-bearing retry branch, original lineage and 
     await fork.click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect.poll(() => wire.requests.filter(request => request.method === 'thread/fork').length).toBe(1);
-    // The Fork runs on the click; the attached Fork replaces the selected Session.
     await expect.poll(() => selectedSessionId(page)).not.toBe(originalId);
     await expect(message).toHaveValue('');
     const forkConversation = (await snapshot()).conversation_id;
@@ -142,8 +132,6 @@ test('typed selectors, native upload-bearing retry branch, original lineage and 
     await expect(page.getByLabel('Completed Turn', { exact: true })).toHaveCount(1);
     await expect(usageButton).toHaveCount(1);
     expect(await usageDetails()).toBe(originalUsage);
-    // As a Harness fork folds its copied prefix, the composer's session totals
-    // include the inherited turn rather than starting empty.
     await expect(page.getByLabel('Session statistics', { exact: true }).getByRole('button', { name: '120 token', exact: true })).toBeVisible();
     const root = join(fixture.workspaceA, '.agents/uploads');
     const batches = readdirSync(root);
@@ -152,11 +140,8 @@ test('typed selectors, native upload-bearing retry branch, original lineage and 
     await connectionAction(page, 'Reconnect');
     await expect(page.getByLabel('Access token')).toBeHidden();
     await expect(message).toBeEnabled();
-    // Model selection belongs to Session identity and is inherited by its Fork;
-    // cold lineage replacement does not select the global default again.
     await expect.poll(async () => (await snapshot()).model?.configured.model).toBe('fixture/second-model');
     expect((await snapshot()).effective_approval_mode).toBeTruthy();
-    // A reopened inherited Assistant remains a valid native continuation anchor.
     await expect(page.getByLabel('Completed Turn', { exact: true })).toHaveCount(1);
     await expect(usageButton).toHaveCount(1);
     expect(await usageDetails()).toBe(originalUsage);
@@ -172,8 +157,6 @@ test('typed selectors, native upload-bearing retry branch, original lineage and 
     await sessionTree(page);
     await page.getByRole('dialog', { name: 'Session tree', exact: true }).getByRole('option').filter({ hasText: forkConversation }).click();
     await expect.poll(() => wire.held()).toBe(2);
-    // Cold history is best-effort and may return stale_runtime as attach wins.
-    // Establish live controls first, then deliver the actual late history reply.
     wire.releaseHeld('thread/resume');
     await expect(page.getByRole('button', { name: 'Regenerate', exact: true })).toBeEnabled();
     expect((await snapshot()).conversation_id).toBe(forkConversation);
@@ -193,8 +176,6 @@ test('typed selectors, native upload-bearing retry branch, original lineage and 
     await page.screenshot({ path: 'test-results/commands-selector-mobile.png' });
     expect(errors).toEqual([]); passed = true;
   } catch (error) {
-    // Capture before shutdown: teardown closes the socket and can otherwise
-    // obscure the original failure. Read the current DOM without locator waits.
     try {
       const browser = page.isClosed() ? { closed: true } : await page.evaluate(() => ({
         notices: Array.from(document.querySelectorAll('.notice'), node => node.textContent),
@@ -204,7 +185,6 @@ test('typed selectors, native upload-bearing retry branch, original lineage and 
         body: JSON.stringify({ phase, diagnostics: fixture.diagnostics(), requests: wire.requests, responses: wire.responses, browser }, null, 2),
       });
     } catch {
-      // Failure diagnostics must never replace the original test exception.
     }
     throw error;
   } finally {

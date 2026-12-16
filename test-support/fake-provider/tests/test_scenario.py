@@ -182,8 +182,6 @@ async def _failed_is_terminal() -> None:
     assert "step 0" in message
     assert "'failed'" in message and "'settled'" in message
 
-    # The rejection changed nothing: not the state, not the report, and not
-    # the observation stream a driver waits on.
     assert run.step_states == ["failed"]
     assert not run.ok
     assert run.report()["unsettledSteps"] == [{"index": 0, "state": "failed"}]
@@ -273,14 +271,10 @@ def test_an_out_of_range_step_index_is_rejected():
 
 
 def test_every_registered_scenario_builds():
-    # A scenario carrying the {workspace} placeholder needs the concrete
-    # absolute root of the runtime under test; build() substitutes it.
     for name in SCENARIOS:
         scenario = build(name, "/tmp/rustx-test-workspace")
         assert scenario.name == name
         if name in {"web_artifact_document", "web_config_repair", "mcp_submission_refused"}:
-            # Preview, configuration repair and refused Workspace submission
-            # fixtures must reject every model request.
             assert scenario.steps == ()
         elif not isinstance(scenario, AdaptiveScenario):
             assert scenario.steps
@@ -315,7 +309,6 @@ def test_chunked_compaction_scenario_enforces_fallback_and_fragment_count():
     assert not final
     assert first_prompt.respond.script[0] == Gate("first-prompt-summary")
     assert '"response_format"' in first_prompt.expect.body_excludes
-    # An uncompacted primary may keep writing while Summary is in flight.
     concurrent, final = scenario.select([*history, native, primary])
     assert not final and concurrent.expect.model == "chat-model"
     final_primary = recorded({"model": "chat-model", "messages": [{"role": "user", "content": "chunked compaction kept the user's goal"}]})
@@ -403,7 +396,7 @@ def test_an_unknown_scenario_name_fails_loudly():
 def test_reading_scale_scenario_preserves_the_browser_workload():
     browser = build("web_reading_surface")
     measurement = build("web_reading_scale_1000")
-    assert len(browser.steps) == 301  # 300 Attempts plus the gated follow test.
+    assert len(browser.steps) == 301
     assert len(measurement.steps) == 1000
     assert measurement.steps[:300] == browser.steps[:300]
     assert measurement.steps[-1].expect.body_contains == ("Reading 999",)

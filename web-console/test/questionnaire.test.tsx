@@ -170,7 +170,6 @@ it('the native ask_user_question record projects its verdict and pairs answers b
   ] });
   expect(askUserRow(settled({ type: 'success' }, { answers: [{ id: 'scope', selected: [] }, { id: 'direction', selected: [] }] }))).toMatchObject({ verdict: 'answered', answered: 0 });
   expect(askUserRow(settled({ type: 'cancelled' }))).toEqual({ id: 'call-ask', verdict: 'interrupted', questions: ['Which direction?', 'Which scope?'] });
-  // Failures and records that cannot be paired fall back to the generic card.
   expect(askUserRow(settled({ type: 'failed' }))).toBeUndefined();
   expect(askUserRow(settled({ type: 'success' }, { answers: [{ id: 'unknown', selected: [] }, { id: 'direction', selected: [] }] }))).toBeUndefined();
   expect(askUserRow(settled({ type: 'success' }, { answers: [{ id: 'scope', selected: [] }, { id: 'scope', selected: [] }] }))).toBeUndefined();

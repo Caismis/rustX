@@ -1,5 +1,3 @@
-//! Attachment admission and the control surface forwarded to native owners.
-//! Detach is never cancellation; read-only attachments never control.
 use super::super::projection::views::background_view;
 use super::{
     Arc, AttachmentId, AttachmentState, CancelAttemptError, ClientInner, InboundAdmissionError,
@@ -30,7 +28,6 @@ fn job_control_error(
     }
 }
 
-/// Shared parameter authority, checked before resolving child ownership or storage.
 pub(super) fn agent_control_error(
     id: &crate::runtime::identity::AgentId,
     error: crate::runtime::subagent::AgentControlError,
@@ -208,14 +205,6 @@ impl ClientInner {
             .as_ref()
             .map(|runtime| Arc::clone(&runtime.tool_runtime().workspace_changes))
     }
-    /// Admits one attachment: the internal primitive behind the
-    /// `initialize` protocol method.
-    ///
-    /// Each attachment has an independent close gate and subscription. The
-    /// native Conversation remains the only execution writer.
-    ///
-    /// # Errors
-    /// Rejects unsupported versions and exhausted identity sequences.
     pub(crate) fn attach(
         self: &Arc<Self>,
         protocol_version: u16,
@@ -229,10 +218,6 @@ impl ClientInner {
         self.attach_with_mode(protocol_version, false)
     }
 
-    /// Admits one explicitly read-only attachment. Read-only attachments may
-    /// coexist with writable attachments and with one another; they
-    /// consume only projection subscription state and never change provider
-    /// admission or runtime lifecycle state.
     pub(crate) fn attach_read_only(
         self: &Arc<Self>,
         protocol_version: u16,
@@ -282,9 +267,6 @@ impl ClientInner {
         Ok((attachment, result))
     }
 
-    /// Identity admission does no Store reads and materializes no display state.
-    /// The Projection lock is the sole admission linearization point. Checkpoints
-    /// and subscriptions are independent reads after this finite receipt.
     pub(crate) fn admit_attachment_identity(
         self: &Arc<Self>,
         read_only_attachment: bool,
@@ -326,17 +308,7 @@ impl ClientInner {
             .and_then(|attachment| attachment.subscriber_id)
     }
 
-    /// Releases one attachment. Idempotent: a second detach (or an
-    /// attachment drop after an explicit detach) is a no-op. Detach is
-    /// never cancellation and never shutdown.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the host lock is poisoned, which would mean a
-    /// previous operation panicked while holding the lock.
     pub(crate) fn detach(&self, attachment_id: &AttachmentId) {
-        // Capture the registered gate without holding Projection while waiting
-        // for an admitted mutation. Transfer/cancel may publish into Projection.
         let authority = {
             let state = self.state.lock().expect("native projection lock");
             let attachment = state.attachments.get(attachment_id);
@@ -354,23 +326,6 @@ impl ClientInner {
         }
     }
 
-    /// Submits one inbound user message through the conversation runtime's
-    /// single publish path.
-    ///
-    /// The runtime owns authoritative metadata: the message identity, the
-    /// inbound sequence, the persisted timestamp, and the provenance are
-    /// all runtime-assigned. Success means accepted/published, never
-    /// assistant-finished: the runtime wake gate admits the next attempt
-    /// when the runtime is idle, and while an attempt is running the
-    /// message waits in the authoritative mailbox for the next safe-boundary
-    /// drain. The host never admits an attempt itself.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RuntimeClientError::InvalidRequest`] for empty content,
-    /// [`RuntimeClientError::RuntimeShutdown`] after shutdown, and
-    /// [`RuntimeClientError::InvalidState`] for a mailbox admission
-    /// failure.
     pub(crate) async fn submit_inbound(
         &self,
         content: Vec<crate::message::types::UserContentBlock>,
@@ -482,8 +437,6 @@ impl ClientInner {
                         message: error.to_string(),
                     }
                 }
-                // The activation guidance seal belongs to the child plane;
-                // the human submit path never enters that class.
                 error @ (InboundAdmissionError::HookGate { .. }
                 | InboundAdmissionError::GuidanceSealed
                 | InboundAdmissionError::StaleAttempt
@@ -498,15 +451,6 @@ impl ClientInner {
         })
     }
 
-    /// Requests cancellation through the native current-attempt owner.
-    ///
-    /// Selection and cancellation share the coordinator's admission/settlement
-    /// lock. Observation availability and publication progress do not select
-    /// the target or gate this control. The returned native identity denotes
-    /// acceptance, while terminal settlement remains owned by the Agent Loop.
-    ///
-    /// # Errors
-    /// Returns the native no-current-attempt or Goal-pause failure.
     pub(crate) fn cancel_current_attempt(&self) -> Result<RuntimeClientResult, RuntimeClientError> {
         self.ensure_writable_runtime()?;
         let result = self
@@ -521,9 +465,6 @@ impl ClientInner {
         match result {
             Ok(attempt_id) => Ok(RuntimeClientResult::AttemptCancellationAccepted { attempt_id }),
             Err(CancelAttemptError::NoCurrentAttempt) => Err(RuntimeClientError::NoCurrentAttempt),
-            // The attempt was cancelled, but the interrupt's durable Goal
-            // pause did not commit (Issue #351). The client is told the
-            // truth rather than shown a pause that does not exist.
             Err(CancelAttemptError::GoalPauseFailed { diagnostic }) => {
                 Err(RuntimeClientError::InvalidState {
                     message: format!(
@@ -534,8 +475,6 @@ impl ClientInner {
         }
     }
 
-    /// Runs one manual idle context compaction to its terminal result and
-    /// returns the exact native commit receipt for this invocation.
     pub(crate) async fn compact_context(
         &self,
         request_id: Option<crate::runtime::identity::ManualCompactionRequestId>,
@@ -573,8 +512,6 @@ impl ClientInner {
             .expect("writable runtime")
             .admit_compaction(request_id, instructions)
             .map_err(Self::compaction_error)?;
-        // The transferred reply must not retain the host's Runtime or Store
-        // allocation after native retirement. Only the exact receipt travels.
         Ok(Box::pin(Self::finish_compaction(
             handle,
             #[cfg(test)]
@@ -676,13 +613,6 @@ impl ClientInner {
         })
     }
 
-    /// Accepts one typed native interaction response through the
-    /// conversation-owned coordinator.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed Runtime Client error when the interaction is stale,
-    /// already settled, or the response fails bounded validation.
     pub(crate) async fn respond_interaction(
         &self,
         interaction: &InteractionRef,
@@ -760,42 +690,10 @@ impl ClientInner {
             .map_err(|message| RuntimeClientError::InvalidRequest { message })
     }
 
-    /// Reads the authoritative session model state through the folded
-    /// projection, so the value always agrees with the snapshot read model.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RuntimeClientError::ProjectionExhausted`] when the
-    /// observation stream is over.
     pub(crate) fn model_get(&self) -> Result<RuntimeClientResult, RuntimeClientError> {
         self.domain_page("model", 0, 32)
     }
 
-    /// Replaces a standalone conversation's in-memory model configuration.
-    /// Durable Session runtimes reject this control; their native Session owner
-    /// must commit settings, retained binding, and runtime authority together.
-    ///
-    /// # Linearization
-    ///
-    /// The runtime resolves from an immutable capture off the coordinator
-    /// lock, then fences and commits under the lock that also owns admission. An
-    /// update therefore either linearizes before an admission (and that
-    /// attempt observes it) or after it (and only later attempts observe
-    /// it). There is no third possibility and no timing assumption.
-    ///
-    /// # Transactionality
-    ///
-    /// A rejected update changes nothing: the session keeps its previous
-    /// configuration, no cursor is allocated, and no event is published.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RuntimeClientError::InvalidModelConfiguration`] when the
-    /// configuration cannot be resolved against the catalog or cannot run
-    /// under the session context policy, [`RuntimeClientError::InvalidState`]
-    /// for a durable Session or while the runtime is not yet activated, and
-    /// [`RuntimeClientError::ProjectionExhausted`] when the observation
-    /// stream is over.
     pub(crate) fn model_set(
         &self,
         config: SessionModelConfig,
@@ -866,8 +764,6 @@ impl ClientInner {
             };
             RuntimeClientError::ObservationUnavailable { message }
         })?;
-        // Keep both transports within one frame. The offset addresses this read's
-        // order, and no read mutates a Job or advances an owner-side cursor.
         let mut remaining = crate::observation::bounded::CHECKPOINT_TARGET_BYTES;
         let mut jobs = Vec::new();
         let mut next_offset = None;
@@ -1039,10 +935,6 @@ impl ClientInner {
         self.admit_job_wait(id)?.await
     }
 
-    /// Fences every semantic mutation from a durable inspection host. The
-    /// read-only host owns no coordinator, mailbox, registry, or lifecycle
-    /// handle, so an inspection client cannot accidentally become an
-    /// execution owner through a control request.
     pub(super) fn ensure_writable_runtime(&self) -> Result<(), RuntimeClientError> {
         if self.read_only {
             return Err(RuntimeClientError::InvalidState {
@@ -1057,7 +949,6 @@ impl ClientInner {
         Ok(())
     }
 
-    /// Read the native capability projection.
     pub(crate) fn capability(&self) -> Result<RuntimeClientResult, RuntimeClientError> {
         self.domain_page("capabilities", 0, 32)
     }

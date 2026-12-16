@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-/** Draft-attachment rail: scrollbar-less horizontal overflow paged by edge arrows. */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -28,7 +27,6 @@ export interface AttachmentRailLabels {
  * notch wheels report lines, not pixels). */
 const WHEEL_LINE_PX = 16
 
-/** Smooth paging unless the user asked for reduced motion. */
 function pageBehavior(): ScrollBehavior {
   // jsdom (the unit lane) implements no matchMedia despite lib.dom's
   // non-optional typing; the optional call keeps that lane on the default.
@@ -59,16 +57,12 @@ export function AttachmentRail<T extends AttachmentRailItem>({ items, labels, re
   renderItem: (item: T) => ReactNode
 }) {
   const railRef = useRef<HTMLDivElement | null>(null)
-  // null marks the first layout pass: a rail that MOUNTS over an existing
-  // draft (session switch back to held images) is initial display, not
-  // growth, and must not jump to the end.
   const countRef = useRef<number | null>(null)
   const [edges, setEdges] = useState({ left: false, right: false })
   const updateEdges = useCallback(() => {
     const el = railRef.current
     /* v8 ignore next -- defensive: every caller runs while the rail element is mounted. */
     if (el === null) return
-    // 1px slack: engines report fractional scroll positions at the edges.
     const left = el.scrollLeft > 1
     const right = el.scrollLeft < el.scrollWidth - el.clientWidth - 1
     setEdges(prev => prev.left === left && prev.right === right ? prev : { left, right })
@@ -79,7 +73,6 @@ export function AttachmentRail<T extends AttachmentRailItem>({ items, labels, re
     const el = railRef.current
     /* v8 ignore next -- defensive: the rail div renders unconditionally, so the layout effect always finds it. */
     if (el === null) return
-    // A newly added attachment lands at the rail's end: reveal it.
     if (grew) el.scrollLeft = el.scrollWidth - el.clientWidth
     updateEdges()
   }, [items.length, updateEdges])
@@ -129,8 +122,6 @@ export function AttachmentRail<T extends AttachmentRailItem>({ items, labels, re
     const el = railRef.current
     /* v8 ignore next -- defensive: the arrows render only while the rail is mounted, so a click cannot find a null ref. */
     if (el === null) return
-    // One viewport minus a card keeps the last visible thumbnail as context;
-    // the floor keeps narrow rails paging a useful distance.
     el.scrollBy({ left: direction * Math.max(el.clientWidth - 64, 200), behavior: pageBehavior() })
   }
   return (

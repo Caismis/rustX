@@ -59,24 +59,11 @@ use crate::tools::background::{
     BackgroundDispatchOutcome, BackgroundResources, ConversationBackgroundRegistry,
 };
 
-/// The per-test MCP server identity one harness connects as.
-///
-/// Every deterministic seam in this suite is keyed by the server id — the
-/// task-request barriers above all — and the whole suite runs in one binary
-/// **in parallel**, so a suite-wide id would let one test's barrier park
-/// another test's `tasks/get`. The id is therefore derived from the test's
-/// own path, exactly as the model-facing tool prefix is.
 fn server_id(test_name: &str) -> String {
     let leaf = test_name.rsplit("::").next().unwrap_or(test_name);
     format!("tasks-fixture-{leaf}")
 }
 
-/// A progress reporter that keeps every reported fact.
-///
-/// Polling is transport activity, not Tool progress: several tests assert
-/// that a task driven through many `tasks/get` requests reports **no**
-/// progress at all, which is what "rustX never fabricates liveness" means in
-/// an observable form.
 #[derive(Default)]
 struct RecordingProgress {
     reported: Mutex<Vec<ToolProgress>>,
@@ -94,8 +81,6 @@ impl RecordingProgress {
     }
 }
 
-/// Publishes every newly pending interaction on a channel, so a test answers
-/// exactly the interaction the executor published.
 struct PendingSink {
     sender: tokio::sync::mpsc::UnboundedSender<InteractionRequest>,
 }
@@ -121,8 +106,6 @@ impl InteractionObserver for PendingSink {
     }
 }
 
-/// One connected fixture peer plus the conversation-owned interaction
-/// authority its invocations use.
 struct Harness {
     prefix: String,
     server: String,
@@ -144,28 +127,22 @@ enum ExecutionOwner {
     Client,
 }
 
-/// The environment overlay one fixture launch runs with.
 #[derive(Default)]
 struct FixtureOptions {
     execution_owner: ExecutionOwner,
-    /// Publish the Tasks guard tools **without** advertising the extension.
     unadvertised: bool,
-    /// Narrow the fixture to one legacy MCP revision.
     legacy: bool,
     wrong_ack: Option<&'static str>,
     completing_gate: Option<String>,
     status_message: Option<String>,
 }
 
-/// The per-test model-facing tool-name prefix, derived from the test's path.
 fn tool_prefix(test_name: &str) -> String {
     let leaf = test_name.rsplit("::").next().unwrap_or(test_name);
     format!("{leaf}__")
 }
 
 impl Harness {
-    /// Connects the self-spawned stdio fixture with the Tasks guard tools
-    /// published, and builds a live interaction coordinator.
     async fn connect(test_name: &str, options: FixtureOptions) -> Self {
         let directory = tempfile::tempdir().expect("fixture root");
         let workspace_root = directory.path().join("workspace");
@@ -297,9 +274,6 @@ impl Harness {
         )
     }
 
-    /// Starts one invocation of `tool` through the canonical `ToolExecutor`
-    /// boundary. `interaction` decides whether this invocation holds the
-    /// runtime-owned Questionnaire authority.
     fn invoke<'a>(
         &'a self,
         tool: &str,
@@ -339,8 +313,6 @@ impl Harness {
         }
     }
 
-    /// Waits for the next published interaction — the coordinator's own
-    /// observation, never a poll.
     async fn next_pending(&self) -> InteractionRequest {
         self.pending
             .lock()
@@ -374,22 +346,18 @@ impl Harness {
             .expect("the questionnaire accepts the answer");
     }
 
-    /// The scoped model-facing name of one fixture tool.
     fn tool(&self, tool: &str) -> String {
         format!("{}{tool}", self.prefix)
     }
 
-    /// The scoped task id one fixture scenario materializes.
     fn task_id(&self, tool: &str) -> String {
         fixture_task_id(&self.tool(tool))
     }
 
-    /// Every task-protocol request the fixture actually received.
     fn observed(&self) -> Vec<TaskObservation> {
         task_observations(&self.observations)
     }
 
-    /// Every observed request of one method.
     fn observed_method(&self, method: &str) -> Vec<TaskObservation> {
         self.observed()
             .into_iter()
@@ -397,9 +365,6 @@ impl Harness {
             .collect()
     }
 
-    /// Installs a barrier at one task-request dispatch frontier of **this
-    /// harness's own** server, so a parallel test's requests can never park
-    /// on it.
     fn barrier(
         &self,
         method: &'static str,
@@ -410,7 +375,6 @@ impl Harness {
         TaskRequestBarrier::install(&self.server, method)
     }
 
-    /// The same barrier, holding only from the `first_held`-th request.
     fn barrier_from(
         &self,
         method: &'static str,
@@ -431,7 +395,6 @@ impl Harness {
     }
 }
 
-/// The published questionnaire of one pending interaction.
 fn questionnaire_of(
     request: &InteractionRequest,
 ) -> crate::events::interaction::QuestionnaireSpecification {
@@ -443,7 +406,6 @@ fn questionnaire_of(
     }
 }
 
-/// The canonical requester facts of one pending interaction.
 fn requester_of(request: &InteractionRequest) -> crate::events::interaction::InteractionRequester {
     match &request.kind {
         crate::runtime::interaction::InteractionKind::Questionnaire { requester, .. } => {
@@ -493,13 +455,6 @@ fn text(result: &ToolExecutionResult) -> String {
         .join("\n")
 }
 
-// ---------------------------------------------------------------------------
-// Capability advertisement
-// ---------------------------------------------------------------------------
-
-/// A foreground invocation that holds the runtime-owned Questionnaire
-/// authority advertises **both** capabilities on every request it sends, and
-/// they are independent facts rather than one bundled claim.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_foreground_invocation_advertises_tasks_and_elicitation() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -534,10 +489,6 @@ async fn a_foreground_invocation_advertises_tasks_and_elicitation() {
     harness.shutdown().await;
 }
 
-/// An invocation with **no** interaction authority still advertises Tasks and
-/// still drives `working -> working -> completed` to a result. Remote task
-/// execution and human interaction are orthogonal, and the advertisement says
-/// so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_invocation_without_interaction_authority_still_advertises_tasks() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -571,8 +522,6 @@ async fn an_invocation_without_interaction_authority_still_advertises_tasks() {
     harness.shutdown().await;
 }
 
-/// A legacy peer's requests carry no per-request capabilities at all: rustX
-/// never mutates the legacy handshake to make an extension reachable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_legacy_peer_receives_no_per_request_capabilities() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -600,9 +549,6 @@ async fn a_legacy_peer_receives_no_per_request_capabilities() {
     harness.shutdown().await;
 }
 
-/// Advertisement is authority in both directions: a peer that never declared
-/// the extension does not acquire the right to hand rustX a task lifecycle by
-/// simply answering with one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unadvertised_task_result_is_refused_without_being_driven() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -632,13 +578,6 @@ async fn an_unadvertised_task_result_is_refused_without_being_driven() {
     harness.shutdown().await;
 }
 
-// ---------------------------------------------------------------------------
-// The task lifecycle
-// ---------------------------------------------------------------------------
-
-/// The whole contract in one proof: one `tools/call` materializes one task,
-/// `working -> working -> completed` is driven by rustX's own poll loop, and
-/// the invocation publishes exactly one terminal result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn working_working_completed_produces_exactly_one_result() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -673,7 +612,6 @@ async fn working_working_completed_produces_exactly_one_result() {
         harness.observed_method(CANCEL_TASK).is_empty(),
         "a task that completes is never cancelled"
     );
-    // Polling is transport activity, not Tool liveness.
     assert!(
         progress.reported().is_empty(),
         "rustX never fabricates progress from its own polls: {:?}",
@@ -686,8 +624,6 @@ async fn working_working_completed_produces_exactly_one_result() {
     harness.shutdown().await;
 }
 
-/// A `CreateTaskResult` does **not** settle the invocation: the call is still
-/// running when the first poll reaches its dispatch frontier.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_created_task_does_not_settle_the_invocation() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -702,8 +638,6 @@ async fn a_created_task_does_not_settle_the_invocation() {
     let progress = RecordingProgress::default();
     let call = harness.invoke(TASK_SIMPLE_TOOL, "pending-1", &progress, true);
     tokio::pin!(call);
-    // The task exists — the server answered `tools/call` with it — and the
-    // invocation is still pending at the first poll's dispatch frontier.
     tokio::select! {
         result = &mut call => panic!("the created task settled the invocation: {result:?}"),
         () = barrier.wait_arrived(1) => {}
@@ -724,9 +658,6 @@ async fn a_created_task_does_not_settle_the_invocation() {
     harness.shutdown().await;
 }
 
-/// A synchronous SEP-2322 round may precede task creation: an
-/// `InputRequiredResult`, one Questionnaire, a continuation `tools/call`, and
-/// only then a `CreateTaskResult`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_continuation_round_may_materialize_the_task() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -773,10 +704,6 @@ async fn a_continuation_round_may_materialize_the_task() {
     harness.shutdown().await;
 }
 
-/// A remote task's `input_required` uses exactly the existing Questionnaire
-/// owner — the same crate-private authority `ask_user` and synchronous MRTR
-/// use — and its typed answer reaches the server as the exact
-/// `inputResponses` map the MCP elicitation translation produced.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn task_input_uses_the_existing_questionnaire_owner() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -797,8 +724,6 @@ async fn task_input_uses_the_existing_questionnaire_owner() {
         result = &mut call => panic!("the call settled before asking: {result:?}"),
         request = harness.next_pending() => request,
     };
-    // The provider-independent requester facts name the MCP server, not an
-    // rmcp value and not a display string.
     let requester = requester_of(&request);
     assert_eq!(
         requester.origin,
@@ -819,8 +744,6 @@ async fn task_input_uses_the_existing_questionnaire_owner() {
         settled.status
     );
     assert_eq!(text(&settled), "channel=stable");
-    // Exactly one interaction, and the update carried the exact typed
-    // protocol value — the option's own schema value, never a display label.
     assert_eq!(
         harness.audit.events().len(),
         2,
@@ -838,9 +761,6 @@ async fn task_input_uses_the_existing_questionnaire_owner() {
     harness.shutdown().await;
 }
 
-/// The eventually-consistent repeat: a `tasks/get` after a successful
-/// `tasks/update` may still name the key rustX just answered. It creates no
-/// second interaction and sends no second update.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stale_input_request_creates_no_duplicate_interaction_or_update() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -921,8 +841,6 @@ async fn an_excess_task_input_round_is_never_published() {
     harness.shutdown().await;
 }
 
-/// A later snapshot mixing one already-answered key with one genuinely new
-/// key processes only the new outstanding work.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_genuinely_new_input_request_is_still_processed() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -974,12 +892,6 @@ async fn a_genuinely_new_input_request_is_still_processed() {
     harness.shutdown().await;
 }
 
-// ---------------------------------------------------------------------------
-// Remote terminal facts
-// ---------------------------------------------------------------------------
-
-/// A remote `failed` task is one bounded deterministic failure carrying the
-/// protocol's own correlated error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_remote_failed_task_is_one_bounded_failure() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -1006,8 +918,6 @@ async fn a_remote_failed_task_is_one_bounded_failure() {
     harness.shutdown().await;
 }
 
-/// A remote `cancelled` task is a **protocol fact**, never a rustX
-/// cancellation: no local `CancellationReason` is invented for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_remote_cancelled_task_invents_no_local_cancellation() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -1039,13 +949,6 @@ async fn a_remote_cancelled_task_invents_no_local_cancellation() {
     harness.shutdown().await;
 }
 
-// ---------------------------------------------------------------------------
-// Malformed task state
-// ---------------------------------------------------------------------------
-
-/// A snapshot describing a **different** task id is a second remote execution
-/// identity trying to appear inside one invocation. It fails that invocation
-/// deterministically and leaves the connection healthy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_foreign_task_snapshot_fails_without_poisoning_the_server() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -1065,8 +968,6 @@ async fn a_foreign_task_snapshot_fails_without_poisoning_the_server() {
         detail.contains("with a snapshot of task"),
         "the diagnostic names both identities: {detail}"
     );
-    // The peer answered, so the transport is healthy: an unrelated call on
-    // the very same generation still succeeds.
     let healthy = harness
         .invoke("echo", "foreign-healthy", &progress, true)
         .await;
@@ -1079,8 +980,6 @@ async fn a_foreign_task_snapshot_fails_without_poisoning_the_server() {
     harness.shutdown().await;
 }
 
-/// An `input_required` task naming no input request at all is contradictory:
-/// it fails deterministically without publishing an interaction.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_contradictory_input_required_task_fails_deterministically() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -1109,9 +1008,6 @@ async fn a_contradictory_input_required_task_fails_deterministically() {
     harness.shutdown().await;
 }
 
-/// An unsupported in-task request kind is refused before anything is
-/// published, exactly as it is on the synchronous MRTR path: an MCP server
-/// may not initiate rustX model execution through a task either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn task_sampling_is_refused_without_publishing_anything() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -1145,14 +1041,6 @@ async fn task_sampling_is_refused_without_publishing_anything() {
     harness.shutdown().await;
 }
 
-// ---------------------------------------------------------------------------
-// Cancellation frontiers and effect certainty
-// ---------------------------------------------------------------------------
-
-/// Cancellation observed at the poll dispatch frontier prevents that
-/// `tasks/get` entirely, sends exactly one cooperative `tasks/cancel`, and
-/// settles as an honest unknown outcome — the remote task may still be
-/// running, and rustX does not pretend otherwise.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancellation_before_the_next_poll_dispatches_no_further_get() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -1166,7 +1054,6 @@ async fn cancellation_before_the_next_poll_dispatches_no_further_get() {
         },
     )
     .await;
-    // The first poll runs to completion; the second is held at its frontier.
     let (barrier, _guard) = harness.barrier_from(GET_TASK, 2);
     let progress = RecordingProgress::default();
     let call = harness.invoke(TASK_FOREVER_TOOL, "cancel-poll-1", &progress, true);
@@ -1204,7 +1091,6 @@ async fn cancellation_before_the_next_poll_dispatches_no_further_get() {
         "exactly one cooperative cancel: {cancels:?}"
     );
     assert_eq!(cancels[0].task_id, harness.task_id(TASK_FOREVER_TOOL));
-    // The acknowledgement is not evidence.
     assert!(
         detail.contains("does not prove the remote task stopped"),
         "an acknowledged tasks/cancel is never remote-stop proof: {detail}"
@@ -1212,12 +1098,6 @@ async fn cancellation_before_the_next_poll_dispatches_no_further_get() {
     harness.shutdown().await;
 }
 
-/// A human response that **loses** the race against cancellation cannot
-/// dispatch `tasks/update`, and a late answer cannot resurrect the task.
-///
-/// The barrier is the exact linearization point: the typed response is
-/// already accepted, mapped to `inputResponses`, and recorded as answered,
-/// and the invocation is held one step before the update dispatch frontier.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancellation_before_the_update_frontier_dispatches_no_update() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -1262,7 +1142,6 @@ async fn cancellation_before_the_update_frontier_dispatches_no_update() {
         "the late human response created no remote update"
     );
     assert_eq!(harness.observed_method(CANCEL_TASK).len(), 1);
-    // A late answer finds nothing to resurrect.
     assert_eq!(harness.coordinator.pending_count(), 0);
     assert!(
         harness
@@ -1284,8 +1163,6 @@ async fn cancellation_before_the_update_frontier_dispatches_no_update() {
     harness.shutdown().await;
 }
 
-/// Cancellation racing the poll that would have completed the task has one
-/// deterministic terminal winner and exactly one published result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancellation_before_completing_poll_frontier_prevents_dispatch() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -1296,8 +1173,6 @@ async fn cancellation_before_completing_poll_frontier_prevents_dispatch() {
         FixtureOptions::default(),
     )
     .await;
-    // Two polls run to completion; the third — the one that would complete
-    // the task — is held at its dispatch frontier.
     let (barrier, _guard) = harness.barrier_from(GET_TASK, 3);
     let progress = RecordingProgress::default();
     let call = harness.invoke(TASK_SIMPLE_TOOL, "race-complete-1", &progress, true);
@@ -1314,8 +1189,6 @@ async fn cancellation_before_completing_poll_frontier_prevents_dispatch() {
     );
     barrier.release();
     let settled = call.await;
-    // Deterministic winner: cancellation won the frontier, so the completing
-    // poll was never dispatched and the remote outcome is genuinely unknown.
     let detail = unknown(&settled);
     assert!(detail.contains("cancelled"), "{detail}");
     assert_eq!(
@@ -1327,9 +1200,6 @@ async fn cancellation_before_completing_poll_frontier_prevents_dispatch() {
     harness.shutdown().await;
 }
 
-/// A remote task the runtime can no longer reach settles through the existing
-/// bounded failure semantics, and the original `tools/call` is **never**
-/// replayed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn connection_loss_after_task_creation_never_replays_the_tool_call() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -1340,7 +1210,6 @@ async fn connection_loss_after_task_creation_never_replays_the_tool_call() {
         FixtureOptions::default(),
     )
     .await;
-    // One poll succeeds, then the next is held at its dispatch frontier.
     let (barrier, _guard) = harness.barrier_from(GET_TASK, 2);
     let progress = RecordingProgress::default();
     let call = harness.invoke(TASK_FOREVER_TOOL, "lost-1", &progress, true);
@@ -1349,8 +1218,6 @@ async fn connection_loss_after_task_creation_never_replays_the_tool_call() {
         result = &mut call => panic!("the call settled before polling: {result:?}"),
         () = barrier.wait_arrived(2) => {}
     }
-    // The generation goes away while the task is active and no request is in
-    // flight: the invocation holds no call gate at a dispatch frontier.
     let closing = harness.runtime.close();
     tokio::pin!(closing);
     let closed = tokio::select! {
@@ -1381,12 +1248,6 @@ async fn connection_loss_after_task_creation_never_replays_the_tool_call() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Foreground / background orthogonality
-// ---------------------------------------------------------------------------
-
-/// An attempted background task cannot establish a remote task or an
-/// interaction. The originating Job gets exactly one classified refusal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_background_invocation_cannot_start_a_remote_task() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -1455,7 +1316,6 @@ async fn a_background_invocation_cannot_start_a_remote_task() {
         .wait_until_terminal(&execution_id)
         .await
         .expect("the detached execution settles");
-    // The same detached identity throughout, and exactly one settlement.
     assert_eq!(snapshot.execution_id, execution_id);
     let result = snapshot.result.expect("one terminal result");
     assert!(matches!(
@@ -1475,8 +1335,6 @@ async fn a_background_invocation_cannot_start_a_remote_task() {
     harness.shutdown().await;
 }
 
-/// A background task that asks for a human fails honestly instead of creating
-/// hidden pending interaction state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_task_asking_a_detached_execution_for_a_human_fails_honestly() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -1505,19 +1363,11 @@ async fn a_task_asking_a_detached_execution_for_a_human_fails_honestly() {
         harness.observed_method(UPDATE_TASK),
         [] as [crate::tools::mcp::fixture::tasks::TaskObservation; 0]
     );
-    // The remote task is still the server's, so rustX asks it to stop and
-    // reports an unknown outcome rather than a proven failure of the effect.
     assert_eq!(harness.observed_method(CANCEL_TASK).len(), 1);
     assert!(detail.contains("does not prove the remote task stopped"));
     harness.shutdown().await;
 }
 
-// ---------------------------------------------------------------------------
-// No protocol state escapes
-// ---------------------------------------------------------------------------
-
-/// The remote task id is protocol state on one stack frame: it never becomes
-/// a `ToolExecutionId`, a canonical message, or a durable interaction fact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_remote_task_state_escapes_into_any_published_fact() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -1790,9 +1640,6 @@ async fn correlated_completion_after_frontier_outranks_cancellation() {
         },
     )
     .await;
-    // Freeze only the completing request's arbitration. It remains a real
-    // in-flight stdio request, and the ordinary biased response arbitration
-    // runs once both competing facts are observable.
     let (barrier, _guard) = harness.barrier_from("tasks/get:correlated", 3);
     let progress = RecordingProgress::default();
     let call = harness.invoke(TASK_SIMPLE_TOOL, "post-frontier", &progress, true);

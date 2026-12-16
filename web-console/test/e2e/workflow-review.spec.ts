@@ -43,7 +43,6 @@ for (const locale of ['en', 'zh'] as const) test(`native workflow review and nod
     await page.screenshot({ path: `/tmp/rustx-workflow-child-${locale}.png` });
     await page.getByRole('button', { name: parentTitle, exact: true }).click();
     await fixture.release('workflow-child-admitted');
-    // A Human Input asks in chat: its content, with its actions as the options.
     const review = page.getByRole('region', { name: copy('Questionnaire', '问卷'), exact: true });
     await expect(review.getByRole('heading', { name: copy('Human Input', '人工介入'), exact: true })).toBeVisible();
     await expect(review.getByRole('heading', { name: 'Review report' })).toBeVisible();
@@ -63,7 +62,6 @@ for (const locale of ['en', 'zh'] as const) test(`native workflow review and nod
     await expect(run.locator('[data-workflow-node="gate"]')).toContainText(copy('Waiting for review', '等待审阅'));
     await expect.poll(() => run.locator('[data-workflow-node]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-workflow-node')))).toEqual(['workflow_start', 'review', 'gate']);
     await page.screenshot({ path: `/tmp/rustx-workflow-review-${locale}.png` });
-    // The native review remains pending through reconnect; no choice is sent by rendering it.
     const sidebar = page.getByRole('button', { name: copy('Home', '主页'), exact: true });
     if (await sidebar.isVisible()) await sidebar.click();
     const sessionId = await selectedSessionId(page), runId = await run.getAttribute('data-workflow-run-id');
@@ -88,7 +86,6 @@ for (const locale of ['en', 'zh'] as const) test(`native workflow review and nod
     await expect(run).toHaveAttribute('data-workflow-run-id', runId!);
     await expect(review.getByRole('heading', { name: 'Review report' })).toBeVisible();
     await expect.poll(() => run.locator('[data-workflow-node]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-workflow-node')))).toEqual(['workflow_start', 'review', 'gate']);
-    // The chosen action is the exit the run takes.
     await review.getByRole('radio', { name: locale === 'zh' ? 'Revise' : 'Accept', exact: true }).click();
     await review.getByRole('button', { name: copy('Submit', '提交'), exact: true }).click();
     await expect(review).toHaveCount(0);
@@ -103,7 +100,6 @@ for (const locale of ['en', 'zh'] as const) test(`native workflow review and nod
     await expect(run).toContainText(copy('Nodes 4', '4 个节点'));
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: `/tmp/rustx-workflow-completed-${locale}.png` });
-    // The original pending record becomes one read-only ask_user-style card.
     await transcript.locator('[data-turn-process]').first().press('Enter');
     const activity = reviewRecord.locator('xpath=ancestor::*[@data-step-process][1]').locator(':scope > [data-process-activity]');
     if (await activity.isVisible() && await activity.getAttribute('aria-expanded') === 'false') await activity.press('Enter');
@@ -112,7 +108,6 @@ for (const locale of ['en', 'zh'] as const) test(`native workflow review and nod
     await expect(reviewRecord.getByRole('heading', { name: 'Review report' })).toBeVisible();
     await expect(reviewRecord.getByText(locale === 'zh' ? 'Revise' : 'Accept', { exact: true })).toHaveCount(1);
     await page.screenshot({ path: `/tmp/rustx-native-review-question-record-${locale}.png` });
-    // The real native execution is nested at its Tool call, with original node IO.
     await page.getByRole('tab', { name: copy('Trajectory', '轨迹'), exact: true }).click();
     const ledger = page.getByRole('table', { name: copy('Trace ledger', '追踪明细'), exact: true });
     const entry = ledger.locator('[data-workflow-entry]');

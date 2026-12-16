@@ -1,5 +1,3 @@
-//! Request snapshot and model-turn start regressions: header capture.
-
 use crate::durable::ConversationStore;
 use crate::durable::model::snapshot::RequestSnapshot;
 use crate::durable::sqlite::test_support::*;
@@ -14,7 +12,6 @@ use rustx_types::message::types::AssistantMessageBlock;
 use rustx_types::message::types::{AssistantContentBlock, MessageBlock};
 use rustx_types::runtime::identity::MessageId;
 
-// The private per-item hook must preserve the old producer's exact headers.
 pub(super) fn header_capture_fixture() -> (SqliteConversationStore, RequestSnapshot) {
     use crate::durable::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
     let store = store();

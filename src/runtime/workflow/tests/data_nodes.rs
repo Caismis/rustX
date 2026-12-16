@@ -40,8 +40,6 @@ fn template_compilation_checks_bindings_and_rendering_is_bounded() {
 
 #[test]
 fn template_matches_dify_undefined_whitespace_and_common_jinja_operations() {
-    // Expectations follow Dify's CodeExecutor Jinja2 SandboxedEnvironment,
-    // rather than Graphon's separate default/fallback renderer.
     let variables = BTreeMap::from([
         ("text".into(), reference("args.text")),
         ("items".into(), reference("args.items")),

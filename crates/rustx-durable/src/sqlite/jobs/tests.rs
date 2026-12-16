@@ -1,5 +1,3 @@
-//! Session-wide Job handle allocation.
-
 use super::{SqliteConversationStore, execution_of, next};
 use crate::sqlite::test_support::envelope;
 use crate::{CanonicalStore, ConversationStoreError, JournalStore};
@@ -62,7 +60,6 @@ fn conversations_in_one_session_share_one_monotonic_allocator_across_restart() {
     let second = commit(&child).unwrap();
     let third = commit(&parent).unwrap();
     assert_eq!([first, second, third].map(JobId::get), [1000, 1001, 1002]);
-    // A handle resolves only in the Conversation that owns it.
     assert!(resolves(&parent, first) && !resolves(&child, first));
     assert!(resolves(&child, second) && !resolves(&parent, second));
     drop((parent, child));
@@ -75,7 +72,6 @@ fn conversations_in_one_session_share_one_monotonic_allocator_across_restart() {
     assert_eq!(commit(&parent).unwrap().get(), 1003);
     assert!(resolves(&parent, first));
 
-    // An independent Session reuses the same decimal for its own Job.
     let other = open(
         &ConversationId::generate(),
         &directory.path().join("other.sqlite"),
@@ -131,8 +127,6 @@ fn a_refused_commit_consumes_no_handle_and_duplicates_are_rejected() {
     assert_eq!(super::frontier(&store.lock().unwrap()).unwrap(), None);
     let first = commit(&store).unwrap();
     assert_eq!(first, JobId::FIRST);
-    // The generic append path cannot bypass allocation, and the journal index
-    // refuses a second fact naming a committed handle.
     let execution = ToolExecutionId::generate();
     let forged = envelope(&id, "forged", None, fact(&execution, first));
     assert!(store.append_event(forged).is_err());
@@ -168,7 +162,6 @@ fn reservations_raise_the_frontier_grow_past_five_digits_and_exhaust_explicitly(
         super::frontier(&store.lock().unwrap()).unwrap(),
         Some(reserved)
     );
-    // Reserved handles have no owner, so an inherited reference never resolves.
     assert!(!resolves(&store, reserved));
     let grown = commit(&store).unwrap();
     assert_eq!(serde_json::to_string(&grown).unwrap(), "\"100000\"");

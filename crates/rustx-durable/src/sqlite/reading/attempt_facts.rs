@@ -29,8 +29,6 @@ pub static EXECUTION: LazyLock<String> = LazyLock::new(|| ordered(EXECUTION_KIND
 pub static LINEAGE: LazyLock<String> = LazyLock::new(|| ordered(LINEAGE_KINDS));
 
 pub(in crate::sqlite) fn ordered(kinds: &[&str]) -> String {
-    // Only the closed literal kind lists above enter SQL. ?1 and ?2 are shared
-    // by every branch, including nullable/mismatched native owner cases.
     let branches = kinds
         .iter()
         .map(|kind| {
@@ -86,8 +84,6 @@ mod tests {
                 1 => Some("other"),
                 _ => Some("selected"),
             };
-            // Deliberately incomplete native envelopes must reach the caller's
-            // decoder in exactly the same order instead of being filtered out.
             let json =
                 serde_json::json!({"event":{"type":kind},"attempt_id":"different"}).to_string();
             connection.execute("INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,id,context,kind,at) VALUES(?1,?2,rustx_conversation(),'time',?3,?4,(SELECT coalesce(max(position),0) FROM conversation_entries)+?1,0,'test_journal',0)", params![sequence, format!("event-{sequence}"), owner, json]).unwrap();

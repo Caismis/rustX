@@ -1,4 +1,3 @@
-//! Bounded connection-owned environment observations and physical output fence.
 use super::protocol::{JsonRpcVersion, Notification, NotificationMethod};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;

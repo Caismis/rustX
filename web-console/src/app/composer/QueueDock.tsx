@@ -6,10 +6,6 @@ import type { UploadAttachmentKey, UploadedAttachmentMetadata } from '../../clie
 import { message } from '../../locale/translation';
 import { useTranslation, useNotice } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-// Adapted from DeepSeek Harness ui-conversation QueueDock: one row renders
-// directly, several rows default to a collapsible count header, sending and
-// accepted submissions stay visibly provisional until exact native readback,
-// and human rows expose CAS-bound Edit / Remove / Steer controls.
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { FileTypeIcon } from '../../presentation/primitives/FileTypeIcon';
 import { writeClipboard } from '../../presentation/primitives/clipboard';
@@ -108,7 +104,7 @@ function QueueThumb({ artifactId, file, label }: {
  owned = resolved;
  setUrl(resolved);
  },
- () => { /* placeholder retained; the durable transcript surfaces read errors */ },
+ () => {  },
  );
  return () => {
  alive = false;
@@ -234,8 +230,6 @@ export function QueueDock({ rows, submissions, running, disabled = false, edit, 
  : message('agent:copy.this-item-cannot-be-edited-with-the-text-editor'));
  }
  };
- // Settle provisional submissions when an authoritative native row matches
- // either their server MessageId or their sending input_id.
  const admitted = new Set(rows.map(row => row.message.id));
  const admittedInputIds = new Set(
  rows.flatMap(row => row.input_id ? [row.input_id] : []),
@@ -253,7 +247,6 @@ export function QueueDock({ rows, submissions, running, disabled = false, edit, 
  if (!node) return;
  const fit = () => {
  node.style.height = 'auto';
- // scrollHeight excludes the border that the border-box height includes.
  node.style.height = `${node.scrollHeight + node.offsetHeight - node.clientHeight}px`;
  };
  fit();

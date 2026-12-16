@@ -31,8 +31,6 @@ CODECS: dict[str, ProtocolCodec] = {
     ANTHROPIC_MESSAGES: AnthropicMessagesCodec(),
 }
 
-#: Reverse lookup from the served path to the protocol that owns it, so an
-#: unexpected request can still be attributed to a protocol in the record.
 PATHS: dict[str, str] = {codec.default_path: name for name, codec in CODECS.items()}
 
 

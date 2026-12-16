@@ -61,8 +61,6 @@ pub(crate) use read::TOOL_ID as READ_TOOL_ID;
 pub(crate) use read::read_hooks;
 mod registration;
 pub(crate) use registration::input_schema;
-// The shared Server-side projection of a physical-search failure for Find, Ls
-// and Grep render the Client's wire codes onto the same diagnostics.
 mod search;
 pub(crate) mod subagent;
 pub(crate) mod support;
@@ -86,9 +84,6 @@ use registration::NativeToolRegistration;
 pub use subagent::SUBAGENT_TOOL_NAME;
 pub(crate) use workflow::{definition as workflow_definition, tool_id as workflow_tool_id};
 
-/// The Root-only Agent control group. These five model-facing Tools are one
-/// automatically composed capability. After withdrawal, a running delegate
-/// retains inspection, wait and interrupt controls.
 pub(crate) const AGENT_CONTROL_TOOL_NAMES: [&str; 5] = [
     SUBAGENT_TOOL_NAME,
     agents::NAMES[0],
@@ -97,7 +92,6 @@ pub(crate) const AGENT_CONTROL_TOOL_NAMES: [&str; 5] = [
     agents::NAMES[3],
 ];
 
-/// Whether `name` is one of the automatically composed Agent controls.
 pub(crate) fn is_agent_control(name: &str) -> bool {
     AGENT_CONTROL_TOOL_NAMES.contains(&name)
 }
@@ -106,20 +100,17 @@ pub(crate) fn is_agent_supervision(name: &str) -> bool {
     is_agent_control(name) && name != SUBAGENT_TOOL_NAME && name != agents::NAMES[1]
 }
 
-/// The canonical Tool identity of one Agent control.
 pub(crate) fn agent_control_tool_id(name: &str) -> crate::runtime::identity::ToolId {
     debug_assert!(is_agent_control(name));
     crate::runtime::identity::ToolId::new(format!("tool-{name}"))
 }
 
-/// Domain-owned vocabulary shared by admission policy and nested-tool eligibility.
 pub(crate) fn is_domain_control(name: &str) -> bool {
     jobs::NAMES.contains(&name)
         || agents::NAMES.contains(&name)
         || SCHEDULE_TOOL_NAMES.contains(&name)
 }
 
-/// Freeze per-Agent permission overrides without changing the default for other targets.
 pub(super) fn freeze_named_agent_permissions(
     registration: NativeToolRegistration,
     catalog: &crate::runtime::subagent::AgentCatalog,
@@ -130,9 +121,6 @@ pub(super) fn freeze_named_agent_permissions(
             targets.insert(definition.name().to_string(), set);
         }
     }
-    // Always keep per-agent target identity. A single authored override must
-    // never become whole-tool `resource_permissions`: other admitted agents
-    // that omit permissions still inherit product defaults, not that override.
     if targets.is_empty() {
         registration
     } else {
@@ -293,23 +281,12 @@ pub fn register_native_tools(
     resources: NativeToolResources,
     policies: NativeToolPolicies,
 ) -> Result<(), ToolRegistryError> {
-    // The explicit composition of the native tool plane: every entry is a
-    // tool-owned registration, and this list is the only place that knows
-    // which native capabilities exist.
     for registration in native_tool_registrations(resources, policies)? {
         registry.register_registration(registration.into_tool_registration())?;
     }
     Ok(())
 }
 
-/// Registers the concrete model-facing Workflow Tools of one immutable
-/// catalog generation.
-///
-/// Workflow admission is intentionally a separate composition step from the
-/// ordinary native plane: the catalog has already compiled and validated the
-/// programs, and each registration captures one immutable program snapshot.
-/// A reload therefore builds a new set off-side and a running invocation can
-/// never observe a later catalog generation.
 pub(crate) fn register_workflow_tools(
     registry: &mut ToolRegistry,
     runtime: &WorkflowRuntime,
@@ -318,7 +295,6 @@ pub(crate) fn register_workflow_tools(
     register_workflow_registrations(registry, workflow::registrations(runtime, catalog))
 }
 
-/// Prepare source identity metadata off-side; never a published model registry.
 pub(crate) fn register_workflow_sources(
     registry: &mut ToolRegistry,
     runtime: &WorkflowRuntime,
@@ -337,15 +313,6 @@ fn register_workflow_registrations(
     Ok(())
 }
 
-/// Builds every native Tool registration without activating any of them.
-///
-/// The capability coordinator uses this internal seam to keep all native
-/// tools available while applying the current startup activation policy.
-///
-/// # Errors
-///
-/// Returns [`ToolRegistryError::MissingService`] when the catalog admits
-/// named Agents but no subagent registry can serve the Agent control group.
 pub(crate) fn native_tool_registrations(
     resources: NativeToolResources,
     policies: NativeToolPolicies,
@@ -368,9 +335,6 @@ pub(crate) fn native_tool_registrations(
     ];
     registrations.extend(jobs::registrations(&background));
     registrations.extend(schedule::registrations());
-    // The Agent control group is one Root-only decision over the admitted
-    // catalog. An empty catalog has no satisfiable invocation, so none of
-    // the five controls is published for it.
     registrations.extend(agent_control_registrations(
         subagents.as_ref(),
         &subagent_catalog,
@@ -378,9 +342,6 @@ pub(crate) fn native_tool_registrations(
     Ok(registrations)
 }
 
-/// Materialize a selected child Builtin under its frozen policy. The child
-/// composes Todo through its extension and Job controls through its Session
-/// supervisor. Recursive delegation is unavailable.
 fn subagent_child_registration(
     name: &str,
     policy: ToolInvocationPolicy,
@@ -399,21 +360,11 @@ fn subagent_child_registration(
     })
 }
 
-/// The extension-provided `todo_write` Tool registration (Issue #259).
-///
-/// This is the *only* construction site of the `todo_write` Tool in the runtime,
-/// and its one caller is
-/// [`ExtensionToolPlane`](crate::extensions::ExtensionToolPlane).
-/// Ordinary native composition, subagent child materialization, and every
-/// selection surface deliberately cannot reach it.
 pub(crate) fn todo_tool_registration() -> crate::tools::executor::ToolRegistration {
     let NativeToolRegistration {
         definition,
         executor,
         normalizer,
-        // The `todo_write` Tool is an ordinary foreground leaf, which is exactly
-        // what `ToolRegistration::plain` composes. Asserting it here keeps a
-        // later policy change from silently crossing this seam.
         foreground: crate::tools::deadline::ForegroundPolicy::Leaf,
         ..
     } = todo::registration()
@@ -442,9 +393,6 @@ pub fn todo_tool_definition() -> crate::tools::types::ToolDefinition {
     todo::definition()
 }
 
-/// The canonical child-plane definition of one native capability under one
-/// invocation policy, for in-crate tests that need to build a frozen
-/// specification the child plane can actually materialize.
 #[cfg(test)]
 #[must_use]
 pub(crate) fn subagent_child_definition(
@@ -490,8 +438,6 @@ pub fn register_subagent_child_tools(
                 definition.name
             )));
         }
-        // The exact frozen definition is what the child registers. The
-        // child's active set is exactly its authorized set.
         registry.register_with_execution_metadata(
             definition.clone(),
             executor,
@@ -610,8 +556,6 @@ mod tests {
         );
     }
 
-    /// A sole authored Allow must stay target-keyed so an omitted sibling keeps
-    /// product defaults instead of inheriting that Allow as whole-tool freeze.
     #[test]
     fn freeze_named_agent_permissions_keeps_sole_override_as_target() {
         let allow = ResourcePermissionSet {
@@ -644,8 +588,6 @@ mod tests {
         );
     }
 
-    /// After `send_message` injects the named profile into `agent`, A's Allow
-    /// wins for that call even when sibling B is Deny (aggregate would Deny).
     #[test]
     fn send_message_permission_lookup_uses_named_profile_not_aggregate() {
         let allow = ResourcePermissionSet {
@@ -723,10 +665,6 @@ mod tests {
         assert_eq!(narrower.names(), vec!["grep"]);
     }
 
-    /// Recursive delegation and parent-owned Agent controls are structurally unregistrable
-    /// in a child, independently of definition admission. `ask_user_question` is a
-    /// valid explicit child capability because its coordinator route is
-    /// installed by child composition.
     #[test]
     fn child_unsafe_capabilities_are_structurally_absent() {
         for name in [
@@ -771,10 +709,6 @@ mod tests {
         assert_eq!(registry.names(), vec!["ask_user_question"]);
     }
 
-    /// Issue #144 blocker 2: the child registers the **exact** parent-frozen
-    /// definition, including a non-default policy on every axis. Rebuilding
-    /// from a default policy table would silently give the child different
-    /// semantics under the same tool name.
     #[test]
     fn a_non_default_frozen_policy_survives_child_registration_exactly() {
         let policy = ToolInvocationPolicy::new(ToolExecutionPolicy::BackgroundOnly);
@@ -806,8 +740,6 @@ mod tests {
         );
     }
 
-    /// A frozen definition this build cannot reproduce faithfully fails
-    /// closed rather than registering something the parent never authorized.
     #[test]
     fn an_unmaterializable_frozen_definition_fails_closed() {
         let mut tampered = subagent_child_definition("read", ToolInvocationPolicy::default())
@@ -823,8 +755,6 @@ mod tests {
         assert_eq!(registry.len(), 0);
     }
 
-    /// `ask_user_question` owns a fixed policy; a frozen definition that disagrees
-    /// with it is refused instead of being quietly rewritten.
     #[test]
     fn a_fixed_policy_tool_refuses_a_conflicting_frozen_policy() {
         let mut conflicting =
@@ -838,11 +768,6 @@ mod tests {
         );
     }
 
-    /// Issue #259: `todo_write` is structurally unregistrable as a child *ordinary*
-    /// capability. The child composes it — when its frozen extension set says
-    /// so — through the extension plane, and a frozen Builtin selection
-    /// naming it fails closed instead of materializing a second activation
-    /// path for the same Tool.
     #[test]
     fn ext259_todo_is_not_an_ordinary_child_capability() {
         assert!(
@@ -861,8 +786,6 @@ mod tests {
         );
         assert_eq!(registry.len(), 0);
 
-        // And the extension plane does register it — from a *materialized*
-        // Todo state owner, which is the one seam that can (Issue #259).
         let list = crate::tools::todo::ConversationTodoList::new(
             crate::runtime::identity::ConversationId::new(
                 "conv_76a81bf7-d858-7c44-81f8-d4f3684a63ef",

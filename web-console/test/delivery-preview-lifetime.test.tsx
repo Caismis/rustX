@@ -67,8 +67,6 @@ it.each(['hidden', 'returned'] as const)('root delivery preview survives A/B/A w
   fireEvent.click(ui.getByRole('button', { name: 'Download report.txt' }));
   expect(f.openPreview).toHaveBeenCalledTimes(1); expect(f.download).not.toHaveBeenCalled();
   if (timing === 'returned') {
-    // This tab's content owner keeps the old physical read as its barrier.
-    // Reactivating the view cannot admit a replacement before it settles.
     expect(f.calls).toHaveLength(1);
     expect(ui.queryByText('obsolete preview body')).toBeNull();
     await act(async () => f.reply(0, 'obsolete preview body'));

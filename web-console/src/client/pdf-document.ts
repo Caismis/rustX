@@ -80,8 +80,6 @@ export class PdfDocumentOwner {
   private rendering?: HTMLCanvasElement;
   private pageSize(page: Awaited<ReturnType<PDFDocumentProxy['getPage']>>): PdfPageSize {
     const { width, height } = page.getViewport({ scale: 96 / 72 });
-    // Admission stays in PDF points; CSS uses the same 96/72 conversion as DSH.
-    // Raster allocations below remain independently capped at the native limits.
     const pointsWidth = width * 72 / 96, pointsHeight = height * 72 / 96;
     if (!Number.isFinite(width * height) || pointsWidth < 1 || pointsHeight < 1 || pointsWidth > limits.canvasSide || pointsHeight > limits.canvasSide || pointsWidth * pointsHeight > limits.canvasPixels) throw new Error('parser_limit');
     return { width, height };
@@ -124,7 +122,6 @@ export class PdfDocumentOwner {
       if (document.numPages < 1 || document.numPages > limits.pdfPages) throw new Error('parser_limit');
       return document;
     });
-    // The owner observes terminal rejection even when closed before a consumer subscribes.
     void this.document.catch(() => {});
   }
   render(number: number, zoom: number, canvas: HTMLCanvasElement, container: HTMLDivElement, signal: AbortSignal): Promise<PdfPageSize> {
@@ -133,9 +130,6 @@ export class PdfDocumentOwner {
     const current = () => { signal.throwIfAborted(); if (this.retired) throw new Error('obsolete'); };
     const work = this.tail.catch(() => {}).then(async () => {
       current();
-      // The started physical operation owns this deadline through settlement.
-      // Visibility cancellation retires its caller, but an unresolved getPage,
-      // bitmap or text task can still hold the serialized slot until retirement.
       this.renderTimer = setTimeout(() => { this.dispose(); this.failed('parser_timeout'); }, limits.renderWatchdogMs);
       const clearDeadline = () => { clearTimeout(this.renderTimer); this.renderTimer = undefined; };
       try {
@@ -185,8 +179,6 @@ export class PdfDocumentOwner {
           await text.render(); current();
           const context = canvas.getContext('2d');
           if (!context) throw new Error('worker_failure');
-          // Publish a complete bitmap and matching text together. Zooming never
-          // clears the old readable page while a replacement is being rendered.
           canvas.width = width; canvas.height = height;
           context.drawImage(buffer, 0, 0);
           container.replaceChildren(layer);
@@ -202,8 +194,6 @@ export class PdfDocumentOwner {
       } finally { clearDeadline(); }
     });
     this.tail = work;
-    // Cancellation of a queued page settles immediately; its retired queue seat
-    // remains serialized until prior rendering has actually finished.
     return new Promise<PdfPageSize>((resolve, reject) => {
       const abort = () => reject(signal.reason);
       signal.addEventListener('abort', abort, { once: true });

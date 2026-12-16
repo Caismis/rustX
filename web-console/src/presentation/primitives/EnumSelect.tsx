@@ -1,4 +1,3 @@
-/** Shared closed-string select backed by coss ui/Base UI. */
 import type { ComponentPropsWithoutRef, ReactNode } from 'react';
 import {
   Select,

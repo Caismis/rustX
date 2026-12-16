@@ -4,11 +4,6 @@ import { useTranslation } from '../../../locale/react';
 import { Modal } from '../../../presentation/primitives/Modal';
 import { Button } from '@/components/ui/button';
 
-/** One navigation guard shared by every surface that can hold unsaved
- * drafts (Settings pages, the resource surface, detail editors). Each mounted
- * `PageTransactionProvider` reports its dirty state and cancel handler under
- * its own token; `guard(proceed)` either runs the navigation immediately or
- * asks first. */
 interface GuardContextValue {
   /** Called by a mounted transaction provider whenever its dirty state or
    * cancel handler changes. `dirty: false` clears the token. */
@@ -67,13 +62,6 @@ export function NavigationGuardProvider({ children }: { children: ReactNode }) {
     {children}
     <Modal open={confirming} onClose={keepEditing} title={tx('settings:unsaved.title')}
       rootClassName="z-[1600]"
-      // Keep editing must not hand the keyboard back to the rail tab that
-      // asked for the navigation: focus there reads as another request and
-      // the prompt reopens. The still-selected tab is active already, so it
-      // accepts focus without re-requesting anything. Any other requester —
-      // a resource editor's Back button, the compact section trigger — keeps
-      // its place instead, and hidden or unmounted requesters fall through to
-      // the visible navigation control of the active surface.
       finalFocus={() => {
         const visible = (element: HTMLElement | null | undefined): element is HTMLElement =>
           element?.isConnected === true && element.checkVisibility();
@@ -107,6 +95,5 @@ export function NavigationGuardProvider({ children }: { children: ReactNode }) {
 export function useNavigationGuard(): GuardContextValue {
   const ctx = useContext(GuardContext);
   if (ctx) return ctx;
-  // Outside a guarded surface navigation is always free.
   return { reportSurface: () => {}, dirty: false, guard: proceed => proceed() };
 }

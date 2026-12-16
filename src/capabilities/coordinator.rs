@@ -1,6 +1,3 @@
-//! The capability coordinator: preparation, quiescent commit, and attempt
-//! leases (M6).
-
 use super::ToolSourceId;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -29,7 +26,6 @@ use crate::tools::mcp::{
 use crate::tools::python::PythonToolStore;
 use crate::tools::workspace::Workspace;
 
-/// One bound for package builds and MCP discovery, including overlapping candidates.
 const SOURCE_PREPARATION_CONCURRENCY: usize = 4;
 
 mod mcp_preparation;
@@ -54,7 +50,6 @@ type McpPreparationOutcome = Result<
     String,
 >;
 
-/// A waiter requests cancellation; the preparation task retains physical ownership.
 struct PreparationWaiter(crate::runtime::cancellation::CancellationSignal);
 
 impl Drop for PreparationWaiter {
@@ -111,48 +106,18 @@ pub struct CapabilityCoordinatorConfig {
     pub environment_store_root: PathBuf,
 }
 
-/// The synchronized coordinator state.
 struct CoordinatorState {
     revision: CapabilityRevision,
-    /// Continuous per-source authorization; structural equality cannot revive
-    /// a result after an adopted binding changes away and later changes back.
     runtime_source_authorities: BTreeMap<ToolSourceId, Arc<()>>,
     snapshot: Arc<CapabilitySnapshot>,
-    /// The authoritative availability of every evaluated optional
-    /// capability source (Issue #81). Mutated only at the commit
-    /// linearization point; projected outward read-only. Never part of the
-    /// execution identity: it neither enters the `CapabilitiesManifest`
-    /// nor advances `CapabilityRevision`.
     availability: CapabilityAvailability,
-    /// The currently published physical MCP generation owners. These owners
-    /// are replaced only at the capability commit linearization point; each
-    /// retired owner closes after its explicit attempt/background leases
-    /// settle.
     mcp_runtimes: Vec<McpRuntimeGeneration>,
-    /// Catalog epochs accepted with the published declarations. Invalidation
-    /// does not mutate those declarations; an explicit refresh can detect it
-    /// without starting source I/O or borrowing an executor.
     mcp_epochs: BTreeMap<McpServerId, u64>,
-    /// The number of active attempt capability leases.
     active_attempts: u64,
-    /// The shared activation lifecycle of the claiming conversation
-    /// runtime (Issue #61).
-    ///
-    /// Set by [`CapabilityCoordinator::claim_conversation_runtime`] and
-    /// read by `commit`, both under this state lock — so it can never
-    /// disagree with the `coordinator_claimed` atomic. This is **not**
-    /// another activation authority: the capability keeps no activation
-    /// state of its own, and active/inactive is answered by the lifecycle
-    /// itself, the same handle the mailbox, the background registry, and
-    /// the coordinator observe. `None` = standalone/unclaimed, which
-    /// commits unconditionally.
     conversation_lifecycle: Option<ConversationLifecycle>,
-    /// Roll back only the lifecycle this claim installed. Startup may already
-    /// own the same inactive lifecycle and must retain it on construction error.
     claim_installed_preparation_lifecycle: bool,
 }
 
-/// The conversation/capability-owner coordination state.
 struct CoordinatorInner {
     #[cfg(test)]
     preparation_settled: Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>>,
@@ -188,31 +153,13 @@ struct CoordinatorInner {
     /// (a bounded `create_dir_all` sequence) — never across `.await`.
     #[cfg(test)]
     python_store: Mutex<Option<PythonToolStore>>,
-    /// Closed Plugin Tool registrations backed by this conversation's domain owners.
-    /// The owner-backed registration set is stable. Each candidate's resolved
-    /// profile independently selects explicitly enabled Plugins from that set;
-    /// configuration publication can change that selection at the safe publication
-    /// boundary without replacing Todo/Goal current state.
     extension_tools: crate::extensions::ExtensionToolPlane,
     state: Mutex<CoordinatorState>,
     condvar: Condvar,
-    /// Keep retirement supervision alive while published generations in
-    /// `state` retire during field destruction.
     mcp_owner: mcp_preparation::McpPreparationOwner,
-    /// The read-only state observer, installed by the owning runtime client
-    /// boundary (Issue #37). It fires while the coordinator lock is held.
     observer: Mutex<Option<Arc<dyn CapabilityObserver>>>,
-    /// The one-time Runtime Client binding of this coordinator identity.
-    ///
-    /// The coordinator carries one observer slot, so binding it twice would
-    /// silently replace the first host's capability projection. Like the
-    /// `ConversationToolRuntime` binding this is claimed once and never
-    /// released, and every clone shares it.
     runtime_client_bound: AtomicBool,
-    /// Claimed by the one conversation runtime coordinator of this
-    /// identity.
     coordinator_claimed: AtomicBool,
-    /// Test-only commit-boundary synchronization hook.
     #[cfg(test)]
     commit_hook: Mutex<Option<Arc<test_sync::CommitBoundaryHook>>>,
 }
@@ -224,20 +171,11 @@ impl std::ops::Deref for CoordinatorInner {
     }
 }
 
-/// One materialized capability: its exact definition and its executor.
 type MaterializedTool = (
     crate::tools::types::ToolDefinition,
     Arc<dyn crate::tools::executor::ToolExecutor>,
 );
 
-/// Verifies and materializes exactly the selected tools of one connected
-/// MCP server (Issue #145).
-///
-/// The verification is the whole point of the cross-process identity: the
-/// child derives the canonical identity of what the server *actually*
-/// publishes right now and compares it to what its parent generation froze.
-/// A missing tool and a changed tool are both refusals, never silent
-/// omissions and never silent substitutions.
 fn select_verified_mcp_tools(
     server_id: &McpServerId,
     binding: &crate::tools::mcp::McpServerBinding,
@@ -248,9 +186,6 @@ fn select_verified_mcp_tools(
     use crate::capabilities::selected::SelectedMaterializationError;
     let mut materialized = Vec::with_capacity(selected.len());
     for wanted in selected {
-        // The child looks up and verifies the **raw** remote declaration. The
-        // parent-frozen exposed name is installed afterwards, so a colliding
-        // sibling absent from this child cannot change its alias.
         let Some(candidate) = published.iter().find(|tool| tool.name == wanted.raw_name) else {
             return Err(SelectedMaterializationError::SourceToolMissing {
                 source_id: wanted.source_id.clone(),
@@ -281,10 +216,6 @@ fn select_verified_mcp_tools(
             );
             table
         });
-        // The executor is constructed only after verification, from a
-        // child-owned runtime binding. No parent executor, lease, transport
-        // handle, or process-local epoch is ever copied across the process
-        // boundary.
         materialized.extend(crate::tools::mcp::definitions_owned_for_source(
             &wanted.source_id,
             server_id,
@@ -390,10 +321,6 @@ pub struct CapabilityCoordinator {
     inner: Arc<CoordinatorInner>,
 }
 
-/// The unforgeable capability-publication authority held by a live
-/// `ConversationRuntime`. A runtime configuration publication must present this token
-/// to advance the capability generation; ordinary callers only retain the
-/// standalone coordinator commit API.
 pub(crate) struct RuntimeCapabilityPublication {
     coordinator: Arc<CoordinatorInner>,
 }
@@ -449,18 +376,9 @@ pub trait CapabilityObserver: Send + Sync {
     );
 }
 
-/// One committed capability generation, returned to a caller that owns its
-/// publication.
-///
-/// The pair is exactly what the observer callback would have carried. It is
-/// handed back instead of fired for
-/// [`CapabilityCoordinator::commit_runtime`], whose caller must publish it
-/// together with the matching resource generation.
 #[derive(Debug, Clone)]
 pub(crate) struct CommittedCapability {
-    /// The activated immutable capability snapshot.
     pub(crate) snapshot: Arc<CapabilitySnapshot>,
-    /// The authoritative per-source availability state at that commit.
     pub(crate) availability: CapabilityAvailability,
 }
 
@@ -476,19 +394,10 @@ pub struct PreparedCapabilityCandidate {
     effective_environment: ToolEnvironment,
     candidate_registry: Arc<ToolRegistry>,
     available_tools: Arc<AvailableToolCatalog>,
-    /// Exact physical owners and policies of validated resource capability facts.
-    /// Includes demanded sources; independent profile selection grants access.
     resource_bindings: BTreeMap<ToolSourceId, crate::tools::mcp::McpResourceBinding>,
     mcp_epochs: BTreeMap<McpServerId, u64>,
-    /// References to already-published owners, transferred only at commit.
     retained_mcp: BTreeMap<McpServerId, crate::tools::mcp::McpRuntimeBinding>,
-    /// The per-source availability outcome of this preparation (Issue
-    /// #81). Only sources whose state is [`CapabilitySourceState::Ready`]
-    /// contributed executors to `candidate_registry`.
     availability: CapabilityAvailability,
-    /// Physical MCP runtimes prepared for this candidate. They are owned by
-    /// the candidate until `commit` transfers them into the coordinator's
-    /// published generation state.
     mcp_runtimes: Vec<McpRuntimeGeneration>,
     /// The effective MCP server set of this candidate: the configured
     /// bindings plus the synthesized managed-Python-package bindings (Issue
@@ -498,14 +407,10 @@ pub struct PreparedCapabilityCandidate {
     /// publishes back as the coordinator's authoritative reload state.
     effective_mcp_servers: crate::tools::mcp::McpServerBindings,
     resource_inputs: CapabilityResourceInputs,
-    /// Explicit runtime-configuration publication must publish the candidate registry
-    /// even when model-facing definitions are byte-identical: executor
-    /// configuration is not represented by those definitions.
     force_publish: bool,
 }
 
 impl PreparedCapabilityCandidate {
-    /// Rebinds the candidate's root context profile to its AGENTS.md policy.
     pub(crate) fn set_context_profile(
         &mut self,
         agent: &crate::local_runtime::config::AgentProfileDocument,
@@ -517,8 +422,6 @@ impl PreparedCapabilityCandidate {
         let activation = &mut self.resource_inputs.agent_activation;
         activation.profile.agents_md.clone_from(&agent.agents_md);
     }
-    /// An admission-local view; the caller retains this candidate until the
-    /// child has frozen its materialization or the Workflow has settled.
     pub(crate) fn admitted_snapshot(
         &self,
         invoking: &CapabilitySnapshot,
@@ -554,8 +457,6 @@ impl PreparedCapabilityCandidate {
         )
     }
 
-    /// Attach the same frozen child semantics whose exact definitions the
-    /// selected-only materializer realized. No activation/discovery runs here.
     pub(crate) fn with_frozen_child(
         mut self,
         spec: &crate::runtime::subagent::ResolvedSubagentSpec,
@@ -571,7 +472,6 @@ impl PreparedCapabilityCandidate {
         &self.skills
     }
 
-    /// Complete Workflow admission and root selection before the existing commit.
     pub(crate) fn admit_workflows(
         &mut self,
         workflows: &mut crate::runtime::workflow::WorkflowCatalog,
@@ -611,9 +511,6 @@ impl PreparedCapabilityCandidate {
             .agent_activation
             .admitted_workflows
             .clone_from(&enabled);
-        // The ordinary catalog intentionally excludes dispatchers. Preserve
-        // their original candidate registrations while finalizing selection;
-        // they must never be inferred to be extension-provided capabilities.
         let mut ordinary = self.resource_inputs.base_tool_registry.registrations();
         for registration in self.available_tools.registrations() {
             if let Some(existing) = ordinary
@@ -625,8 +522,6 @@ impl PreparedCapabilityCandidate {
                 ordinary.push(registration.clone());
             }
         }
-        // In on/only the script plane contains every enabled extension,
-        // including those hidden from provider declarations.
         let registry = if self.resource_inputs.agent_activation.profile.tools.mode
             == super::selection::CodeMode::Direct
         {
@@ -678,11 +573,6 @@ impl PreparedCapabilityCandidate {
         self.resolved_profile.as_deref()
     }
 
-    /// Settles every physical runtime of a prepared candidate that will
-    /// never commit (Issue #145): pre-commit cancellation won the race
-    /// against this candidate's completion, so the preparation that owns
-    /// these runtimes retires them to physical settlement rather than
-    /// dropping the handles.
     pub(crate) async fn retire_uncommitted(self) {
         retire_candidate_runtimes(self.mcp_runtimes).await;
     }
@@ -727,12 +617,6 @@ impl CapabilityCoordinator {
         HookBindings(Arc::downgrade(&self.inner))
     }
 
-    /// The composition-identifying shape of the extension Tool plane this
-    /// coordinator serves (Issue #259).
-    ///
-    /// Read only by the `ConversationRuntime` ownership-transfer boundary,
-    /// which proves it equals the shape the attached conversation's frozen
-    /// composition requires.
     #[must_use]
     pub(crate) fn extension_tool_plane_shape(&self) -> crate::extensions::ExtensionToolPlaneShape {
         self.inner.extension_tools.shape()
@@ -761,8 +645,6 @@ impl CapabilityCoordinator {
     #[allow(clippy::too_many_lines)]
     pub fn new(config: CapabilityCoordinatorConfig) -> Result<Self, CapabilityPreparationError> {
         let store_root = establish_environment_store_root(&config)?;
-        // Uniqueness and ordering are structural: `McpServerBindings` is a
-        // `BTreeMap` keyed by identity. Only emptiness stays checkable.
         if config
             .mcp_servers
             .keys()
@@ -803,9 +685,6 @@ impl CapabilityCoordinator {
             config.conversation_id.clone(),
             config.workspace.root().to_path_buf(),
             CapabilityRevision::default(),
-            // Revision zero has not completed selection (external discovery
-            // may still be required). Only a prepared candidate may publish
-            // executable authority; bootstrap never exposes the base catalog.
             Arc::new(ToolRegistry::new()),
             Arc::new(AvailableToolCatalog::new(
                 config.base_tool_registry.validated_registrations(),
@@ -863,29 +742,12 @@ impl CapabilityCoordinator {
         })
     }
 
-    /// Claims the one-time Runtime Client binding of this coordinator
-    /// identity.
-    ///
-    /// Returns `true` for the one claim that wins and `false` for every
-    /// later claim on any clone. Never reset by dropping the bound host.
-    pub(crate) fn claim_runtime_client(&self) -> bool {
-        self.inner
-            .runtime_client_bound
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
-    /// Releases a Runtime Client binding claimed by a host construction
-    /// that then failed.
-    ///
-    /// This exists only so a rejected `RuntimeClientHost::new` (whose
-    /// observation bridge install failed after the claim) leaves no trace;
-    /// it is never called on host drop, and a successfully constructed
-    /// host never releases its binding.
-    pub(crate) fn release_runtime_client_claim(&self) {
-        self.inner
-            .runtime_client_bound
-            .store(false, Ordering::Release);
+    pub(crate) fn claim_runtime_client(
+        &self,
+    ) -> Option<crate::runtime::conversation_runtime::PendingClientClaim<'_>> {
+        crate::runtime::conversation_runtime::PendingClientClaim::acquire(
+            &self.inner.runtime_client_bound,
+        )
     }
 
     /// Whether this coordinator identity is already bound to a Runtime
@@ -895,19 +757,6 @@ impl CapabilityCoordinator {
         self.inner.runtime_client_bound.load(Ordering::Acquire)
     }
 
-    /// Claims the one-time conversation-runtime-coordinator binding of this
-    /// coordinator identity, together with the claiming runtime's shared
-    /// activation lifecycle.
-    ///
-    /// Returns the one publication authority for the claim that wins and
-    /// `None` for every later claim on any clone. Never reset by dropping the
-    /// bound coordinator.
-    ///
-    /// The claim and the lifecycle attachment share the capability state
-    /// lock — the same boundary `commit` reads them under — so a
-    /// runtime-owned `commit` can never observe a claimed coordinator
-    /// without its lifecycle. A standalone (unclaimed) coordinator keeps no
-    /// lifecycle and commits unconditionally.
     pub(crate) fn claim_conversation_runtime(
         &self,
         lifecycle: &ConversationLifecycle,
@@ -940,14 +789,6 @@ impl CapabilityCoordinator {
         })
     }
 
-    /// Reverts a conversation-runtime claim whose construction then failed.
-    ///
-    /// This exists only so a rejected `ConversationRuntime::new` leaves no
-    /// trace: the claim and the attached lifecycle are released together,
-    /// under the same capability state lock that took them, so the
-    /// coordinator returns to its exact previous standalone state. It is
-    /// never called on drop, and a successfully constructed runtime never
-    /// releases its binding.
     pub(crate) fn release_conversation_runtime_claim(&self) {
         let mut state = self
             .inner
@@ -1024,9 +865,6 @@ impl CapabilityCoordinator {
         &self,
         discovered: Option<crate::skills::SkillDiscoveryOutcome>,
     ) -> Result<PreparedCapabilityCandidate, CapabilityPreparationError> {
-        // Match publication's lock order: activation inputs and their base
-        // revision are one admission cut. A stale worker cannot attach old
-        // enabled inputs to a newly published disabled revision.
         let (inputs, base_revision) = {
             let state = self
                 .inner
@@ -1051,7 +889,6 @@ impl CapabilityCoordinator {
             .await
     }
 
-    /// Prepares a complete candidate from explicit candidate inputs.
     #[cfg(test)]
     pub(crate) async fn prepare_candidate_with_inputs(
         &self,
@@ -1067,7 +904,6 @@ impl CapabilityCoordinator {
             .await
     }
 
-    /// Preparation uses the single source capture made by the configuration owner.
     pub(crate) async fn prepare_captured_inputs(
         &self,
         inputs: CapabilityResourceInputs,
@@ -1085,8 +921,6 @@ impl CapabilityCoordinator {
         .await
     }
 
-    /// Materializes finite child/Workflow demand from an admitted generation.
-    /// This candidate never publishes to the Root runtime and never rereads files.
     pub(crate) async fn prepare_admitted_sources(
         &self,
         resources: &crate::runtime::resources::RuntimeResourceSnapshot,
@@ -1121,10 +955,6 @@ impl CapabilityCoordinator {
                 .filter(|(id, _)| !python_ids.contains(*id))
                 .map(|(id, binding)| (id.clone(), binding.clone()))
                 .collect(),
-            // The published environment is the configured native baseline.
-            // `PATH`, `HOME`, `LANG`, and `LC_ALL` are valid there.
-            // `from_authorized` rejects them and panics when a child
-            // rematerializes admitted sources for a nested agent.
             base_environment: crate::tools::environment::ToolEnvironment::from_configured(
                 capability
                     .effective_environment()
@@ -1179,9 +1009,6 @@ impl CapabilityCoordinator {
         .await
     }
 
-    /// Keep the full preparation alive until its work settles or its candidate
-    /// transfers. Dropping a caller cancels this owner without dropping source
-    /// futures, their concurrency permits, or their lifecycle admission.
     async fn prepare_owned<F, Fut>(
         &self,
         cancellation: Option<&crate::runtime::cancellation::CancellationSignal>,
@@ -1295,8 +1122,6 @@ impl CapabilityCoordinator {
         };
         let effective_environment = inputs.base_environment.clone();
         let skills = Arc::new(SkillSnapshot::from_discovery(discovered));
-        // Prepare each source independently. Admission below decides whether
-        // a failure rejects the whole generation or stays local to that source.
         let mut availability = CapabilityAvailability::new();
         // Managed Python preparation remains with PythonToolStore. This lower
         // boundary maps its prepared execution bindings into the existing MCP
@@ -1309,7 +1134,6 @@ impl CapabilityCoordinator {
             .keys()
             .map(|source| (crate::tools::mcp::source_server_id(source), source.clone()))
             .collect();
-        // Reject ownership collisions before creating any physical resource.
         if let Some(server_id) = python_source_bindings
             .keys()
             .find(|id| inputs.mcp_servers.contains_key(*id))
@@ -1337,8 +1161,6 @@ impl CapabilityCoordinator {
                 .count(),
         )?;
         let deadline = startup.as_ref().map(|startup| &startup.deadline);
-        // Each package connects as soon as its own build publishes. Its one
-        // source slot spans both phases; unrelated sources never form a barrier.
         let (python_bindings, configured_outcomes) = tokio::join!(
             self.prepare_python_packages(
                 &inputs.source_demand,
@@ -1346,9 +1168,6 @@ impl CapabilityCoordinator {
                 cancellation,
                 |server_id, binding| async move {
                     let publication = self.capture_mcp_catalog(&server_id, &binding);
-                    // Environment construction keeps its own policy. Once it
-                    // hands off a prepared package, its MCP continuation joins
-                    // the same first-submission clock without taking a new slot.
                     let outcome = match deadline {
                         Some(deadline) => {
                             let cancellation = cancellation
@@ -1397,9 +1216,6 @@ impl CapabilityCoordinator {
                 Err(reason) => rejected_sources.push((server_id, reason)),
             }
         }
-        // A refresh failure cannot erase a validated source, including a Ready
-        // source whose live catalog is empty.
-        // Explicit source removal remains a normal complete candidate.
         let (published, published_availability) = {
             let state = self.inner.state.lock().expect("capability state");
             (state.snapshot.clone(), state.availability.clone())
@@ -1451,10 +1267,6 @@ impl CapabilityCoordinator {
         }
         let mut discovered_tools = Vec::<ToolRegistration>::new();
         discovered_tools.extend(inputs.base_tool_registry.registrations());
-        // Plugin exposed names are allocated once over the whole admitted
-        // catalog, before any root or child selection narrows it, so a
-        // colliding sibling that one selection never sees cannot change
-        // another selection's alias.
         let plugin_aliases = match allocate_plugin_aliases(
             &inputs,
             self.inner.extension_tools.registrations(),
@@ -1486,8 +1298,6 @@ impl CapabilityCoordinator {
             .collect();
         for source in &lazy_sources {
             let server = crate::tools::mcp::source_server_id(source);
-            // Workflow and hook demand keeps its own admission contract. An
-            // unavailable shared MCP source contributes no Code Mode binding.
             let independently_demanded_mcp = matches!(source, ToolSourceId::Mcp(_))
                 && inputs.source_demand.live_mcp.contains(source);
             let unavailable = prepared_mcp
@@ -1509,7 +1319,6 @@ impl CapabilityCoordinator {
                 return Err(CapabilityPreparationError::Mcp(reason));
             }
         }
-        // `BTreeMap` iteration is the deterministic identity order.
         for (server_id, binding) in &effective_mcp_servers {
             let source_id = python_source_bindings
                 .get(server_id)
@@ -1590,9 +1399,6 @@ impl CapabilityCoordinator {
                 }
             }
         }
-        // Package-local failures land on the package's own synthesized
-        // source, after the generic loop so a sibling failure can never
-        // silently overwrite another source's rejection diagnostic.
         for (server_id, reason) in rejected_sources {
             availability.insert(
                 python_source_bindings[&server_id].clone(),
@@ -1634,11 +1440,6 @@ impl CapabilityCoordinator {
         })
     }
 
-    /// Prepare admitted frozen packages through the existing fingerprint store.
-    /// The continuation connects each ready package while retaining its source
-    /// slot. Shared builds observe the coordinator lifecycle, while candidate
-    /// cancellation only prevents that candidate's private MCP continuation.
-    /// Package and store failures remain source-local unavailable facts.
     async fn prepare_python_packages<F, Fut, T>(
         &self,
         demand: &super::source::ToolSourceDemand,
@@ -1797,8 +1598,6 @@ impl CapabilityCoordinator {
             .python_store_root
             .parent()
             .expect("Python store parent");
-        // Production composition places each conversation's mutable store at
-        // <product>/environments/<conversation>. Catalog authority is product-wide.
         environment
             .parent()
             .filter(|parent| parent.ends_with("environments"))
@@ -1939,10 +1738,6 @@ impl CapabilityCoordinator {
             retained_mcp: BTreeMap::new(),
             availability: CapabilityAvailability::new(),
             mcp_runtimes: Vec::new(),
-            // A base-only candidate has no MCP source at all, so there is
-            // nothing to carry forward.
-            // The base-only candidate connects nothing; its effective server
-            // set is the configured one, exactly as before.
             effective_mcp_servers: inputs.mcp_servers.clone(),
             resource_inputs: inputs,
             force_publish: false,
@@ -2026,9 +1821,6 @@ impl CapabilityCoordinator {
         plan: &crate::capabilities::selected::SelectedCapabilityPlan,
         preparation_cancellation: &crate::runtime::cancellation::CancellationSignal,
     ) -> Result<PreparedCapabilityCandidate, CapabilityPreparationError> {
-        // The frozen Builtin registrations, exactly as the parent admitted
-        // them. Deny by construction: this registry was composed from the
-        // frozen `ToolDefinition`s alone.
         let mut registrations: Vec<ToolRegistration> = inputs.base_tool_registry.registrations();
 
         // ---- MCP: connect only the required servers ----
@@ -2046,7 +1838,6 @@ impl CapabilityCoordinator {
                         && route.script == super::selection::RouteStatus::Pending
                 })
             });
-        // Validate the entire frozen binding set before starting external work.
         let mut bindings = Vec::with_capacity(required.len() + lazy.len());
         for source_id in required.iter().chain(&lazy) {
             let server_id = crate::tools::mcp::source_server_id(source_id);
@@ -2131,8 +1922,6 @@ impl CapabilityCoordinator {
             return Err(error);
         }
 
-        // The child materializes the frozen union. Route filtering occurs only
-        // after canonical identity verification, exactly as it does for Root.
         let selection = super::tools::capture_tools(
             &registrations,
             self.inner.extension_tools.registrations(),
@@ -2173,49 +1962,17 @@ impl CapabilityCoordinator {
                 )
                 .collect(),
             mcp_runtimes,
-            // A child composition has no prior authoritative generation to
-            // carry forward: its frozen selected set is required, so a
-            // failure is a preparation error rather than a degraded catalog.
-            // The frozen selected set IS the effective set: the child's
-            // composition never learns about any other server.
             effective_mcp_servers: inputs.mcp_servers.clone(),
             resource_inputs: inputs,
             force_publish: false,
         })
     }
 
-    /// Requests cancellation of every in-flight conversation-owned
-    /// preparation owner (Issue #12, M9c; Issue #145).
-    ///
-    /// This is a synchronous non-blocking control operation taken by the
-    /// runtime drain transition and by a settled child preparation. It
-    /// never waits: each owner settles its own physical process and only
-    /// then releases the counted lifecycle admission that quiescence waits
-    /// on.
     pub(crate) fn cancel_conversation_preparation(&self) {
         self.inner.preparation_cancellation.cancel();
-        // Prepared candidates may be retained by a configuration application
-        // or headless caller. Their physical ownership belongs to this
-        // Conversation and must settle without waiting for that caller's drop.
         self.inner.mcp_retirements.retire_all();
     }
 
-    /// Settles the conversation-owned capability process plane before the
-    /// conversation runtime publishes quiescence. Shared environment-store
-    /// materialization is handled by the counted preparation admission above;
-    /// this method closes only the MCP runtimes retained by this capability
-    /// coordinator.
-    ///
-    /// Every retained runtime receives `close` and is awaited to its
-    /// strongest local settlement, **including after a sibling reports a
-    /// failure**: a failed participant is an error fact, never permission to
-    /// abandon another participant that can still act. Failures are collected
-    /// in deterministic identity order and returned together.
-    ///
-    /// # Errors
-    ///
-    /// Returns one physical-settlement diagnostic per owned MCP stdio unit
-    /// that could not prove its terminality.
     pub(crate) async fn drain_conversation_owned(&self) -> Result<(), Vec<String>> {
         let lifecycle = self.preparation_lifecycle();
         let _settlement = match &lifecycle {
@@ -2238,10 +1995,6 @@ impl CapabilityCoordinator {
         }
     }
 
-    /// Retires the currently published MCP generation owners. This is called
-    /// at runtime drain before lifecycle quiescence is attempted, so the
-    /// current generation's physical-owner admission can settle rather than
-    /// becoming a self-waiting drain dependency.
     pub(crate) fn retire_current_mcp_runtimes(&self) {
         let state = self
             .inner
@@ -2260,8 +2013,6 @@ impl CapabilityCoordinator {
         self.inner.mcp_retirements.settle_ready().await
     }
 
-    /// Installs the runtime-owned seam that fences healthy continuation when
-    /// a retired MCP generation cannot prove physical settlement.
     pub(crate) fn install_mcp_retirement_failure_callback(
         &self,
         callback: &Arc<dyn Fn(String) + Send + Sync>,
@@ -2271,7 +2022,6 @@ impl CapabilityCoordinator {
             .install_failure_callback(callback);
     }
 
-    /// Installs the test-only MCP connect ownership pause.
     #[cfg(all(test, feature = "mcp-fixture"))]
     pub(crate) fn install_connect_ownership_pause(
         &self,
@@ -2356,19 +2106,6 @@ impl CapabilityCoordinator {
             .map(|committed| committed.snapshot)
     }
 
-    /// Publishes a prepared capability candidate for the claiming
-    /// `ConversationRuntime`. The token is created only by
-    /// [`Self::claim_conversation_runtime`] and is not exposed to ordinary
-    /// coordinator callers.
-    ///
-    /// **This path deliberately fires no capability observation.** A
-    /// runtime-owned commit is one half of a larger fact: the runtime
-    /// publishes a new capability generation and a new resource generation
-    /// together, and a consumer that sees the first without the second sees
-    /// a generation that never existed — new tools alongside retired
-    /// project instruction files. The committed pair is returned so the
-    /// runtime can publish the complete generation as one observation.
-    /// Every other commit path still observes itself.
     #[cfg(test)]
     pub(crate) fn commit_runtime(
         &self,
@@ -2378,8 +2115,6 @@ impl CapabilityCoordinator {
         self.commit_with_authority(candidate, Some(publication))
     }
 
-    /// Runtime facts use a try-only lifecycle grant while the native
-    /// coordinator is held. Busy leaves the candidate with its native owner.
     pub(crate) fn try_commit_runtime(
         &self,
         publication: &RuntimeCapabilityPublication,
@@ -2388,11 +2123,6 @@ impl CapabilityCoordinator {
         self.commit_candidate(candidate, Some(publication), true)
     }
 
-    /// Publish a context-only generation's inert Skill catalog and root
-    /// instructions under the same runtime authority and lifecycle grant as
-    /// ordinary publication. Physical owners and `CapabilityRevision` stay fixed.
-    /// Runtime catalog recovery must subsequently use these admitted definitions,
-    /// rather than restoring the catalog from before this context commit.
     pub(crate) fn try_publish_context(
         &self,
         publication: &RuntimeCapabilityPublication,
@@ -2474,12 +2204,6 @@ impl CapabilityCoordinator {
             }
             _ => {}
         }
-        // Hold the shared lifecycle admission guard across the capability
-        // state lock, MCP validation, snapshot swap, and observer callback.
-        // The final revision swap below also takes the lifecycle commit
-        // boundary, so drain and this publication have one exact order at
-        // the authoritative revision point. Standalone coordinators have no
-        // conversation lifecycle and retain their independent semantics.
         let _admission = if !nonblocking && let Some(lifecycle) = &state.conversation_lifecycle {
             Some(
                 lifecycle
@@ -2489,8 +2213,6 @@ impl CapabilityCoordinator {
         } else {
             None
         };
-        // TEST-ONLY commit-boundary hook: the lock is held and the deciding
-        // quiescence observation is next.
         #[cfg(test)]
         if let Some(hook) = self
             .inner
@@ -2502,19 +2224,10 @@ impl CapabilityCoordinator {
             hook.enter();
         }
         let lifecycle = state.conversation_lifecycle.clone();
-        // A runtime-owned commit hands its observation to the runtime,
-        // which publishes it together with the resource generation of the
-        // same reload. See `commit_runtime`.
         let defers_observation = publication.is_some();
         let mut commit = || {
             let mut candidate = candidate.take().expect("prepared capability candidate");
             let candidate_inputs = candidate.resource_inputs.clone();
-            // The lifecycle commit boundary is held around the final
-            // validation and revision swap. If drain won while the
-            // deterministic hook was parked, this operation is refused
-            // before it can mutate the candidate revision. If it acquires
-            // the boundary first, drain follows the complete observer
-            // handoff.
             if candidate.base_revision != state.revision {
                 return Err(CapabilityCommitError::StaleCandidate {
                     prepared_from: candidate.base_revision,
@@ -2524,10 +2237,6 @@ impl CapabilityCoordinator {
             if state.active_attempts > 0 && !defers_observation {
                 return Err(CapabilityCommitError::Busy);
             }
-            // The MCP invalidation guard: final epoch validation and the
-            // snapshot swap are one atomic step against notification epoch
-            // mutation. Lock order: capability state lock -> invalidation
-            // guard.
             let invalidation = self.inner.mcp_invalidation.lock();
             for (server_id, candidate_epoch) in &candidate.mcp_epochs {
                 if invalidation.epoch(server_id) != *candidate_epoch {
@@ -2566,8 +2275,6 @@ impl CapabilityCoordinator {
                 let availability = state.availability.clone();
                 drop(invalidation);
                 if availability_changed && !defers_observation {
-                    // An availability-only change never advances the
-                    // revision, but it is still observed.
                     Self::fire_observer(&self.inner.observer, &snapshot, &availability);
                 }
                 return Ok(CommittedCapability {
@@ -2677,10 +2384,6 @@ impl CapabilityCoordinator {
             .clone()
     }
 
-    /// Installs the candidate's availability outcome into the authoritative
-    /// state, returning whether it changed. Availability mutates only at
-    /// the commit linearization point (a rejected candidate never reaches
-    /// this).
     fn install_availability(
         state: &mut CoordinatorState,
         availability: &CapabilityAvailability,
@@ -2692,10 +2395,6 @@ impl CapabilityCoordinator {
         true
     }
 
-    /// Fires the installed observer with the activated snapshot and the
-    /// authoritative availability, under the same synchronization boundary
-    /// the commit held (lock order: capability state lock -> observer
-    /// lock).
     fn fire_observer(
         observer_slot: &Mutex<Option<Arc<dyn CapabilityObserver>>>,
         snapshot: &Arc<CapabilitySnapshot>,
@@ -2743,9 +2442,6 @@ impl CapabilityCoordinator {
         }
     }
 
-    /// Pins the capability snapshot already paired with an admitted runtime
-    /// resource generation. The runtime admission lock selects the pair;
-    /// this boundary only accounts the attempt lease.
     pub(crate) fn acquire_attempt_lease_for(
         &self,
         snapshot: Arc<CapabilitySnapshot>,
@@ -2785,12 +2481,6 @@ impl CapabilityCoordinator {
             .active_attempts
     }
 
-    /// Replaces the active snapshot in place before a runtime consumes it.
-    /// Test fixtures use this to inject a resolved profile carrying test
-    /// authority (for example a Workflow list) while keeping one shared
-    /// `Arc` between the coordinator and `RuntimeResourceSnapshot` — the
-    /// runtime's ownership check requires them to be pointer-identical.
-    /// Only available under `#[cfg(test)]`; never used by production code.
     #[cfg(test)]
     pub(crate) fn replace_snapshot_for_test(&self, snapshot: Arc<CapabilitySnapshot>) {
         self.inner
@@ -2800,8 +2490,6 @@ impl CapabilityCoordinator {
             .snapshot = snapshot;
     }
 
-    /// Installs the test-only synchronization hook at the commit boundary.
-    /// Only available under `#[cfg(test)]`; never used by production code.
     #[cfg(test)]
     pub(crate) fn install_commit_boundary_hook(&self, hook: Arc<test_sync::CommitBoundaryHook>) {
         *self.inner.commit_hook.lock().expect("commit hook lock") = Some(hook);
@@ -2843,29 +2531,10 @@ impl CapabilityCoordinator {
             .map(PythonToolStore::identity_token)
     }
 
-    /// Installs the observer and captures the active snapshot and the
-    /// authoritative availability state as one atomic coordinator section.
-    ///
-    /// This is the capability half of the Issue #61 adapter bootstrap
-    /// handshake: installation and the snapshot capture share the one
-    /// capability state synchronization boundary (the same section a
-    /// commit holds while firing the observer), so an activation either
-    /// linearizes before the section (its snapshot and availability are
-    /// the returned seed and no observation was fired — the observer did
-    /// not exist yet) or after it (the installed observer fires it into
-    /// the bridge queue). No activation can be lost between the seed and
-    /// the live observation stream and none can be applied twice.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the capability state lock or the observer lock is
-    /// poisoned.
     pub(crate) fn install_observer_and_snapshot(
         &self,
         observer: Arc<dyn CapabilityObserver>,
     ) -> (Arc<CapabilitySnapshot>, CapabilityAvailability) {
-        // Lock order: capability state lock -> observer lock, the same
-        // order `commit` uses when it fires the observer.
         let state = self
             .inner
             .state
@@ -2875,14 +2544,11 @@ impl CapabilityCoordinator {
         (state.snapshot.clone(), state.availability.clone())
     }
 
-    /// The shared MCP invalidation state (test observability). Only
-    /// available under `#[cfg(all(test, feature = "mcp-fixture"))]`; never used by production code.
     #[cfg(all(test, feature = "mcp-fixture"))]
     pub(crate) fn mcp_invalidation(&self) -> Arc<McpInvalidationState> {
         self.inner.mcp_invalidation.clone()
     }
 
-    /// Returns one published MCP runtime for deterministic ownership tests.
     #[cfg(test)]
     pub(crate) fn current_mcp_runtime(
         &self,
@@ -2898,8 +2564,6 @@ impl CapabilityCoordinator {
             .and_then(|generation| generation.connection().published_runtime())
     }
 
-    /// Returns the number of retired generations still tracked by the
-    /// coordinator's close registry.
     #[cfg(all(test, feature = "mcp-fixture"))]
     pub(crate) fn pending_mcp_retirements(&self) -> usize {
         self.inner.mcp_retirements.pending_count()
@@ -3079,24 +2743,33 @@ fn candidate_is_noop(
         && candidate.skills.publication_equivalent(current.skills())
         && candidate.candidate_registry.definitions() == current.tool_registry().definitions()
         && candidate.available_tools.as_ref() == current.available_tools()
-        && candidate.resolved_profile.as_ref().map(|profile| &profile.routes) == current.tool_routes()
-        && candidate.resolved_profile.as_ref().map(|profile| &profile.extensions)
-            == current.resolved_profile().map(|profile| &profile.extensions)
-        && candidate.resolved_profile.as_ref().map(|profile| &profile.tool_selection)
-            == current.resolved_profile().map(|profile| &profile.tool_selection)
-        // The three generic schemas intentionally do not encode each source.
-        // A changed frozen read entitlement must replace their executors even
-        // when the same three model declarations remain byte-identical.
+        && candidate
+            .resolved_profile
+            .as_ref()
+            .map(|profile| &profile.routes)
+            == current.tool_routes()
+        && candidate
+            .resolved_profile
+            .as_ref()
+            .map(|profile| &profile.extensions)
+            == current
+                .resolved_profile()
+                .map(|profile| &profile.extensions)
+        && candidate
+            .resolved_profile
+            .as_ref()
+            .map(|profile| &profile.tool_selection)
+            == current
+                .resolved_profile()
+                .map(|profile| &profile.tool_selection)
         && candidate
             .resolved_profile
             .iter()
             .flat_map(|profile| &profile.resource_sources)
-            .eq(current.resolved_profile().into_iter().flat_map(|profile| &profile.resource_sources))
-        // The effective frozen server bindings are part of the no-op
-        // equivalence (`McpServerBinding` derives deterministic equality).
-        // The snapshot freezes exactly the bindings the candidate would
-        // publish, so a changed executable identity can never be discarded
-        // as a capability no-op merely because the tool definitions match.
+            .eq(current
+                .resolved_profile()
+                .into_iter()
+                .flat_map(|profile| &profile.resource_sources))
         && candidate.effective_mcp_servers == *current.mcp_servers()
 }
 
@@ -3149,9 +2822,6 @@ impl AttemptCapabilityLease {
         })
     }
 
-    /// Clones the explicit physical MCP leases captured for this attempt.
-    /// Detached background dispatch transfers these leases to its own runner
-    /// before the attempt releases its capability lease.
     pub(crate) fn mcp_leases(&self) -> Option<McpRuntimeLeaseSet> {
         self.mcp_leases.try_clone()
     }
@@ -3187,7 +2857,6 @@ impl Drop for AttemptCapabilityLease {
 pub(crate) mod test_sync {
     use std::sync::{Condvar, Mutex};
 
-    /// The two-phase gate of the commit boundary.
     #[derive(Debug, Default)]
     pub(crate) struct CommitBoundaryHook {
         state: Mutex<HookState>,
@@ -3213,7 +2882,6 @@ pub(crate) mod test_sync {
             }
         }
 
-        /// Blocks until the commit boundary was entered.
         pub(crate) fn wait_entered(&self) {
             let mut state = self.state.lock().expect("commit hook lock poisoned");
             while !state.entered {
@@ -3221,7 +2889,6 @@ pub(crate) mod test_sync {
             }
         }
 
-        /// Releases a parked commit boundary.
         pub(crate) fn proceed(&self) {
             let mut state = self.state.lock().expect("commit hook lock poisoned");
             state.proceed = true;
@@ -3254,8 +2921,6 @@ mod tests {
     use crate::tools::executor::ToolRegistry;
     use crate::tools::workspace::Workspace;
 
-    /// A minimal coordinator with one active Skill candidate so commits
-    /// are real semantic changes (an empty candidate is a no-op).
     fn coordinator() -> (tempfile::TempDir, CapabilityCoordinator) {
         coordinator_with(ToolEnvironment::new())
     }
@@ -3288,8 +2953,6 @@ body
             base_tool_registry: Arc::new(ToolRegistry::new()),
             extension_tools: crate::extensions::ExtensionToolPlane::none(),
             agent_activation: crate::capabilities::AgentActivation::default(),
-            // Keep this unit fixture independent of the developer's HOME:
-            // the relocation proof owns both current roots explicitly.
             skill_discovery: crate::skills::SkillDiscoveryConfig::workspace_root(
                 workspace.root().join(".agents/skills"),
             ),
@@ -3369,8 +3032,6 @@ body
         let (_dir, coordinator) = coordinator();
         let id = crate::runtime::identity::McpServerId::new("authority");
         let source = crate::capabilities::ToolSourceId::Mcp(id.clone());
-        // Model completed failed preparation outcomes directly: no connection
-        // or process is needed to exercise the actual authorization commit cut.
         let mut staged = Vec::new();
         for endpoint in ["X", "Y", "X", "X"] {
             let mut candidate = prepare(&coordinator).await;
@@ -3475,9 +3136,6 @@ body
         std::fs::create_dir_all(&root_b).expect("root B");
         std::fs::rename(root_a.join("pdf"), root_b.join("pdf")).expect("relocate Skill");
 
-        // The package content and version identity are unchanged. Only the
-        // published host location moved, so rediscovery must not be treated
-        // as an activation no-op.
         let inner = Arc::get_mut(&mut coordinator.inner).expect("unshared coordinator");
         inner
             .resource_inputs
@@ -3505,11 +3163,6 @@ body
         );
     }
 
-    /// Attempt acquisition wins first: the commit is parked inside its
-    /// critical section (the deciding quiescence observation is next),
-    /// the attempt lease is held, and the released commit must observe
-    /// busy and cannot activate a new revision. The commit-boundary hook
-    /// proves the linearization without any timing assumption.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn attempt_acquisition_wins_commit_observes_busy() {
         let (_dir, coordinator) = coordinator();
@@ -3522,10 +3175,6 @@ body
         let coordinator_for_task = coordinator.clone();
         let commit_task = std::thread::spawn(move || coordinator_for_task.commit(candidate));
         hook.wait_entered();
-        // The commit is parked before the deciding quiescence observation;
-        // the attempt lease is still held (the coordinator lock is
-        // unavailable while the commit parks, so the held lease itself is
-        // the proof).
         hook.proceed();
         let result = commit_task.join().expect("commit task");
         assert_eq!(result, Err(CapabilityCommitError::Busy));
@@ -3537,10 +3186,6 @@ body
         drop(lease);
     }
 
-    /// Commit wins first: the commit is parked inside its critical section
-    /// with no attempt lease active, released, and the next attempt
-    /// acquisition snapshots the new revision. The hook proves the
-    /// ordering.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn commit_wins_next_attempt_observes_the_new_revision() {
         let (_dir, coordinator) = coordinator();
@@ -3551,8 +3196,6 @@ body
         let coordinator_for_task = coordinator.clone();
         let commit_task = std::thread::spawn(move || coordinator_for_task.commit(candidate));
         hook.wait_entered();
-        // No attempt lease is active at the boundary: the commit was never
-        // observed as busy, which is the linearization proof.
         hook.proceed();
         let snapshot = commit_task.join().expect("commit task").expect("commit");
         assert_eq!(
@@ -3652,8 +3295,6 @@ body
         assert!(coordinator.commit(selected).is_ok());
     }
 
-    /// An activation failure during preparation does not publish and leaves
-    /// the last committed revision in place.
     #[tokio::test]
     async fn failed_tool_activation_leaves_the_revision_authoritative() {
         let (_dir, coordinator) = coordinator();
@@ -3684,9 +3325,6 @@ body
         assert_eq!(coordinator.current_snapshot().revision(), first.revision());
     }
 
-    /// A runtime claim closes the ordinary coordinator publication path, but
-    /// leaves standalone commit semantics intact for unclaimed coordinators
-    /// and gives the claiming runtime its private publication operation.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn claimed_coordinator_rejects_direct_commit_without_mutating_authority() {
         let (_dir, coordinator) = coordinator();
@@ -3717,9 +3355,6 @@ body
         assert_eq!(published.snapshot.revision(), CapabilityRevision::new(1));
     }
 
-    /// Runtime drain wins the capability commit boundary: a candidate may be
-    /// prepared while the runtime is running, but the revision swap is
-    /// refused when drain linearizes before the final lifecycle read.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn runtime_drain_wins_capability_commit_boundary() {
         let (_dir, coordinator) = coordinator();
@@ -3750,9 +3385,6 @@ body
         assert!(lifecycle.mark_quiescent());
     }
 
-    /// A second commit while the first is parked at the boundary serializes
-    /// through the same boundary: after the first commit wins, the second
-    /// candidate (prepared from the obsolete base) is stale.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn concurrent_commits_serialize_at_one_boundary() {
         let (_dir, coordinator) = coordinator();
@@ -3764,7 +3396,6 @@ body
         let coordinator_for_task = coordinator.clone();
         let first_task = std::thread::spawn(move || coordinator_for_task.commit(first));
         hook.wait_entered();
-        // The second commit queues on the same mutex; release the first.
         hook.proceed();
         first_task.join().expect("first commit").expect("commit");
         let result = coordinator.commit(second);
@@ -3843,8 +3474,6 @@ body
         })
         .expect("coordinator construction never touches Python storage");
 
-        // Phase 1: initialization fails, the slot stays empty, preparation
-        // itself succeeds with the package's server unavailable.
         assert_eq!(coordinator.python_store_identity_token(), None);
         let candidate = coordinator.prepare_candidate().await.expect("prepare");
         assert!(
@@ -3861,8 +3490,6 @@ body
             "a failed initialization must not poison the lazy slot"
         );
 
-        // A new candidate may carry a different frozen catalog. Discovery
-        // failures do not initialize storage or borrow bytes from the old package.
         std::fs::remove_file(&conflict).unwrap();
         std::fs::remove_file(package_root.join("requirements.txt")).unwrap();
         let mut inputs = coordinator.inner.resource_inputs.lock().unwrap().clone();
@@ -3888,8 +3515,6 @@ body
         assert_eq!(coordinator.python_store_identity_token(), None);
     }
 
-    /// The lease RAII release makes the next commit legal immediately; no
-    /// waiting or sleeping is involved.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn lease_release_enables_the_next_commit_immediately() {
         let (_dir, coordinator) = coordinator();
@@ -3908,7 +3533,7 @@ body
         );
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[allow(clippy::too_many_lines)] // One synchronized publication interleaving.
+    #[allow(clippy::too_many_lines)]
     async fn source_projection_freezes_at_the_real_candidate_commit_boundary() {
         use crate::capabilities::selection::{
             SourceToolResolution, SourceToolSelection, resolve_source,
@@ -4392,8 +4017,6 @@ mod mcp_race_tests {
                     .unwrap()
             }
         });
-        // Both real tools/list handlers must start while the first server
-        // cannot answer. A serial implementation cannot pass this barrier.
         for server in &servers {
             tokio::time::timeout(
                 std::time::Duration::from_secs(30),
@@ -4456,7 +4079,6 @@ mod mcp_race_tests {
             .unwrap();
         }
         assert_eq!(servers[limit].control.catalog_reads(), 0);
-        // Releasing a later source must free a slot while source-00 is held.
         servers[limit - 1].control.release_catalog();
         tokio::time::timeout(
             std::time::Duration::from_secs(30),
@@ -4821,10 +4443,6 @@ mod mcp_race_tests {
         (coordinator, server_id)
     }
 
-    /// A coordinator with `server_ids` self-spawned stdio fixture servers,
-    /// claimed by (and activated with) its own conversation lifecycle so the
-    /// M9c runtime-owned drain path is exercised exactly as the conversation
-    /// runtime composes it.
     fn claimed_coordinator_with_fixtures(
         dir: &tempfile::TempDir,
         server_ids: &[&str],
@@ -4911,15 +4529,6 @@ mod mcp_race_tests {
         (coordinator, lifecycle, ids)
     }
 
-    /// Issue #12 (M9c, Blocker A / 4.2): one owned MCP runtime reporting an
-    /// unproven physical settlement must not release the capability drain
-    /// from a sibling runtime that has not been closed yet.
-    ///
-    /// Happens-before: `alpha` is probed to fail its close and `beta` is
-    /// probed to park inside its close. The test waits for `beta`'s close to
-    /// be *entered* — which can only happen after `alpha`'s close already
-    /// returned its failure — and asserts the drain has not returned. Only
-    /// releasing `beta` lets the drain report the collected failure.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn one_failed_mcp_close_never_abandons_a_sibling_runtime() {
         use crate::tools::mcp::test_sync::CloseProbe;
@@ -4996,8 +4605,6 @@ mod mcp_race_tests {
             let _ = done_tx.send(drain_coordinator.drain_conversation_owned().await);
         });
 
-        // The two close tasks may be entered in either order, but the drain
-        // cannot report until both physical owners have settled.
         tokio::time::timeout(std::time::Duration::from_mins(1), async {
             tokio::join!(alpha.wait_entered(), beta.wait_entered());
         })
@@ -5028,17 +4635,6 @@ mod mcp_race_tests {
         );
     }
 
-    /// Issue #12 (M9c, Blocker B): waiter lifetime is not ownership lifetime.
-    /// Aborting the `prepare_candidate` future after an MCP stdio process has
-    /// been spawned must not remove that physical owner from the
-    /// conversation's quiescence accounting.
-    ///
-    /// Happens-before: the connect owner parks exactly once physical process
-    /// ownership exists and before the handshake. The caller future is then
-    /// aborted and *joined*, so it is provably gone. Drain linearizes and
-    /// cancels preparation, yet the counted admission is still held and
-    /// `mark_quiescent` refuses. Only releasing the parked owner — which then
-    /// drives its process to physical settlement — completes the proof.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn dropped_mcp_preparation_still_owes_physical_settlement() {
         use crate::tools::mcp::test_sync::ConnectOwnershipPause;
@@ -5061,9 +4657,6 @@ mod mcp_race_tests {
             .await
             .expect("physical MCP process ownership is established");
 
-        // The waiter is destroyed. Under the reviewed implementation this
-        // released the whole preparation admission and left a detached
-        // physical owner outside the quiescence proof.
         caller.abort();
         assert!(
             caller
@@ -5079,8 +4672,6 @@ mod mcp_race_tests {
             !lifecycle.mark_quiescent(),
             "the physical MCP owner is still counted after the waiter was dropped"
         );
-        // Release the owner: it observes its ownership cancellation and
-        // drives the spawned process to its physical settlement proof.
         pause.release();
         tokio::time::timeout(
             std::time::Duration::from_mins(1),
@@ -5098,17 +4689,10 @@ mod mcp_race_tests {
         );
     }
 
-    /// The invalidation "notification" hook: the exact mutation the
-    /// `tools/list_changed` notification performs, under the shared guard.
     fn advance_notification(coordinator: &CapabilityCoordinator, server_id: &McpServerId) {
         coordinator.mcp_invalidation().lock().advance(server_id);
     }
 
-    /// Notification wins first: the commit is parked inside its critical
-    /// section (the deciding quiescence observation is next), the
-    /// notification advances the shared epoch, and the released commit must
-    /// observe the stale epoch — the prepared candidate cannot commit and
-    /// the active snapshot is unchanged.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mcp_notification_wins_prepared_candidate_is_stale_and_active_snapshot_unchanged() {
         if serve_if_fixture_mode(FixtureServer::with_list_changed()).await {
@@ -5130,9 +4714,6 @@ mod mcp_race_tests {
         let coordinator_for_task = coordinator.clone();
         let commit_task = std::thread::spawn(move || coordinator_for_task.commit(candidate));
         hook.wait_entered();
-        // The notification wins while the commit is parked before its
-        // deciding observations: the epoch mutation serializes against the
-        // commit's epoch validation through the shared guard.
         advance_notification(&coordinator, &server_id);
         hook.proceed();
         let result = commit_task.join().expect("commit task");
@@ -5153,10 +4734,6 @@ mod mcp_race_tests {
         assert_eq!(coordinator.pending_mcp_retirements(), 0);
     }
 
-    /// Commit wins first: the candidate activates, a later notification
-    /// advances the epoch, the already-committed snapshot is never
-    /// retroactively invalidated (the old candidate is stale), and the next
-    /// refresh — prepared against the new epoch — commits normally.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mcp_commit_wins_later_notification_belongs_to_the_next_refresh() {
         if serve_if_fixture_mode(FixtureServer::with_list_changed()).await {
@@ -5177,15 +4754,11 @@ mod mcp_race_tests {
             .expect("the commit wins with no active lease and a stable epoch");
         assert_eq!(snapshot.revision().get(), 1);
 
-        // A candidate prepared before the notification, while the commit
-        // already won.
         let pre_notification = coordinator
             .prepare_candidate()
             .await
             .expect("prepare before the notification");
 
-        // The notification arrives after the commit: it advances the epoch
-        // and can never touch the committed snapshot.
         advance_notification(&coordinator, &server_id);
         assert!(
             matches!(
@@ -5195,9 +4768,6 @@ mod mcp_race_tests {
             "a candidate prepared before the notification is stale after it"
         );
 
-        // The next refresh observes the advanced epoch — its candidate
-        // carries the post-notification epoch — and commits (an unchanged
-        // rediscovery is the M6 no-op that returns the active snapshot).
         let refresh = coordinator
             .prepare_candidate()
             .await
@@ -5221,9 +4791,6 @@ mod mcp_race_tests {
             .expect("the published generation settles");
     }
 
-    /// A real `tools/list_changed` notification from the fixture server
-    /// advances the shared epoch, and a candidate prepared before it can no
-    /// longer commit.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mcp_real_list_changed_notification_rejects_the_prepared_candidate() {
         struct NoProgress;
@@ -5253,8 +4820,6 @@ mod mcp_race_tests {
         let initial_epoch = runtime.change_epoch();
         assert_eq!(initial_epoch, 0);
 
-        // Drive the fixture's mutate tool: it emits a real
-        // tools/list_changed notification.
         let tools = runtime.list_tools().await.expect("tools/list");
         let definitions = crate::tools::mcp::definitions(
             &server_id,
@@ -5313,7 +4878,6 @@ mod mcp_race_tests {
         .await
         .expect("the real notification must advance the shared epoch");
 
-        // The candidate prepared before the notification is stale.
         assert!(matches!(
             coordinator.commit(candidate),
             Err(CapabilityCommitError::StaleMcpCandidate { .. })
@@ -5322,10 +4886,6 @@ mod mcp_race_tests {
         assert_eq!(coordinator.pending_mcp_retirements(), 0);
     }
 
-    /// The active-attempt lease contract holds with MCP servers configured:
-    /// a commit while the lease is active is Busy, and the in-flight attempt
-    /// keeps using its old registry after a later commit activates a new
-    /// revision.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mcp_active_attempt_lease_keeps_commit_busy_and_pins_the_old_registry() {
         if serve_if_fixture_mode(FixtureServer::with_list_changed()).await {
@@ -5355,8 +4915,6 @@ mod mcp_race_tests {
             .expect("re-prepare after release");
         let new_snapshot = coordinator.commit(candidate).expect("commit");
         assert_eq!(new_snapshot.revision().get(), 1);
-        // The in-flight attempt that held the old lease continues using its
-        // old registry; the commit never mutated it in place.
         assert_ne!(
             Arc::as_ptr(&old_registry),
             Arc::as_ptr(new_snapshot.tool_registry()),
@@ -5376,8 +4934,6 @@ mod mcp_race_tests {
             .expect("the published generation settles");
     }
 
-    /// The invalidation state itself is constructible and its epoch
-    /// mutation is monotonic under the guard.
     #[test]
     fn mcp_invalidation_epochs_are_monotonic_under_the_shared_guard() {
         let state = Arc::new(McpInvalidationState::new());
@@ -5392,9 +4948,6 @@ mod mcp_race_tests {
         assert_eq!(state.epoch(&server), 2);
     }
 
-    /// Mutates the configured stdio binding of the fixture server by adding
-    /// one environment key the fixture ignores: the model-facing `tools/list`
-    /// catalog stays byte-identical while the executable binding differs.
     fn fixture_binding_with_marker(
         coordinator: &CapabilityCoordinator,
         server_id: &McpServerId,
@@ -5434,13 +4987,6 @@ mod mcp_race_tests {
         };
     }
 
-    /// Blocker 2 executable identity: identical model-facing definitions with
-    /// a changed executable binding is a NEW publication, never a no-op.
-    ///
-    /// Proves through the actual coordinator commit path: commit v1, change
-    /// the effective binding while preserving the `tools/list` schema,
-    /// prepare and commit v2, the executable generation advances, and a
-    /// future attempt lease resolves to v2.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_changed_executable_binding_is_a_new_publication_even_with_identical_definitions() {
         if serve_if_fixture_mode(FixtureServer::with_list_changed()).await {
@@ -5463,8 +5009,6 @@ mod mcp_race_tests {
         let v1_snapshot = coordinator.commit(candidate_v1).expect("commit v1");
         assert_eq!(v1_snapshot.revision().get(), 1);
 
-        // The binding changes (a new environment key the fixture ignores);
-        // the tool catalog stays identical.
         fixture_binding_with_marker(&coordinator, &server_id, "v2");
         let candidate_v2 = coordinator.prepare_candidate().await.expect("prepare v2");
         assert_eq!(
@@ -5479,9 +5023,6 @@ mod mcp_race_tests {
             "a changed executable binding is a new publication, never a no-op"
         );
 
-        // The executable generation advanced: the current runtime is a
-        // different physical generation, and a future attempt lease resolves
-        // to it.
         let v2_runtime = coordinator
             .current_mcp_runtime(&server_id)
             .expect("v2 runtime");
@@ -5503,9 +5044,6 @@ mod mcp_race_tests {
         assert_eq!(coordinator.pending_mcp_retirements(), 0);
     }
 
-    /// Blocker 2 no-op boundary: an unchanged executable binding with
-    /// unchanged definitions is a true no-op — the commit never fabricates a
-    /// revision.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unchanged_binding_and_definitions_is_a_true_noop() {
         if serve_if_fixture_mode(FixtureServer::with_list_changed()).await {
@@ -5521,8 +5059,6 @@ mod mcp_race_tests {
         let snapshot = coordinator.commit(first).expect("first commit");
         assert_eq!(snapshot.revision().get(), 1);
 
-        // An identical rediscovery is a commit no-op: same definitions, same
-        // effective bindings.
         let refresh = coordinator
             .prepare_candidate()
             .await
@@ -5537,17 +5073,6 @@ mod mcp_race_tests {
         assert_eq!(coordinator.pending_mcp_retirements(), 0);
     }
 
-    /// Blocker 2 old-lease/new-generation ownership: an execution already
-    /// admitted before the commit keeps its old generation (and can still
-    /// call it) while a future admission resolves to the new generation; the
-    /// old generation retires only after its leases settle.
-    ///
-    /// The lease is a direct MCP generation lease (not an attempt lease): a
-    /// reload commit is refused while an *attempt* lease is active (the
-    /// `Busy` contract), so reloads happen between attempts. The generation
-    /// lease alone pins the old physical generation without blocking the
-    /// commit — exactly the ownership an in-flight execution holds while a
-    /// reload lands.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_old_lease_keeps_serving_its_generation_while_future_leases_resolve_to_the_new_one()
     {
@@ -5575,8 +5100,6 @@ mod mcp_race_tests {
             .find(|entry| matches!(&entry.definition.origin, crate::tools::types::ToolOrigin::Mcp { server_id: id , .. } if id == &server_id))
             .expect("available MCP registration").clone();
 
-        // The old execution is admitted before the source/runtime change:
-        // it holds a direct generation lease on the old physical runtime.
         let old_leases = v1_snapshot
             .acquire_mcp_leases()
             .expect("old generation accepts a lease");
@@ -5585,8 +5108,6 @@ mod mcp_race_tests {
             "the old execution owns the old generation"
         );
 
-        // The source/runtime binding changes and commits while the old lease
-        // is held (no attempt lease is active, so the reload is legal).
         fixture_binding_with_marker(&coordinator, &server_id, "v2");
         let candidate_v2 = coordinator.prepare_candidate().await.expect("prepare v2");
         let v2_snapshot = coordinator.commit(candidate_v2).expect("commit v2");
@@ -5599,16 +5120,12 @@ mod mcp_race_tests {
             .available_tools()
             .registration(&frozen_registration.definition)
             .unwrap();
-        // Pointer comparison here proves retention, not semantic catalog equality:
-        // old immutable availability cannot expose the new materialization.
         assert!(Arc::ptr_eq(&old.executor, &frozen_registration.executor));
         assert!(!Arc::ptr_eq(&old.executor, &new.executor));
         let v2_runtime = coordinator
             .current_mcp_runtime(&server_id)
             .expect("v2 runtime");
 
-        // The old lease is untouched by the commit: it still owns the old
-        // generation and can still call it.
         assert!(
             old_leases.contains_runtime(&v1_runtime),
             "an already-admitted execution keeps its old generation"
@@ -5624,7 +5141,6 @@ mod mcp_race_tests {
             "the retired old generation cannot close while its lease is held"
         );
 
-        // A future admission resolves to the new generation.
         let future_lease = coordinator.acquire_attempt_lease();
         assert_eq!(future_lease.revision().get(), 2);
         assert!(

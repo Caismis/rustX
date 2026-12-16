@@ -145,8 +145,6 @@ mod tests {
         assert!(spec.validate_response(&unanswered).is_err());
     }
 
-    /// Issue #462 C14: a wrong instance (node visit) or a stale subject digest
-    /// is refused; a changed question changes the digest.
     #[test]
     fn review_response_is_bound_to_exact_visit_and_presented_subject() {
         let spec = specification();

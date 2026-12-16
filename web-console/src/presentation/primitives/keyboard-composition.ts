@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** Composition lifetime for local keyboard handlers, including a late closing keydown. */
 
 /**
  * Observe composition until its closing key is released or consumed.

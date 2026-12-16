@@ -1,5 +1,3 @@
-//! Opt-in #659 measurements. Feed the JSON capture to test-support/measure_tool_contracts.py.
-//! Each catalog gets a fresh Session. The timed cases share a no-MCP Session.
 use std::{
     fmt::Write as _,
     fs,
@@ -100,8 +98,6 @@ read = "direct"
 "#,
         )
         .unwrap();
-        // The resource-only All grant admits all three helpers without adding
-        // external declarations. Only targeted demand may wake the other peers.
         let mut mcp = String::new();
         for name in ["resources", "target", "idle"] {
             let resource = name == "resources";
@@ -203,7 +199,6 @@ read = "direct"
                 "sample-data/sample-data/sample-data/sample-data",
             ),
         ];
-        // Rotate the order as canonical history grows.
         for _ in 0..paths.len() {
             cases.extend(paths);
             paths.rotate_left(1);

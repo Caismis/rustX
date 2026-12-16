@@ -1,5 +1,3 @@
-//! Real installed Server/Client with separate socket owners and parked execution lanes.
-
 use super::*;
 use rustx::app_server::command::ExecParams;
 use rustx_execution_protocol::{

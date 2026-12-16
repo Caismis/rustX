@@ -12,7 +12,6 @@ use std::time::Duration;
 
 const LIVENESS: Duration = Duration::from_secs(60);
 
-/// One worker: anything that parks it stops every other task.
 fn one_worker() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -21,7 +20,6 @@ fn one_worker() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// Another task on the same runtime runs to completion.
 fn executor_progresses(runtime: &tokio::runtime::Runtime) {
     let (sender, receiver) = mpsc::channel();
     runtime.spawn(async move { sender.send(()).unwrap() });
@@ -42,8 +40,6 @@ fn writer_busy_schedule_is_sqlites_own_with_the_store_budget() {
     assert_eq!(writer_busy_delay(i32::MAX), None);
 }
 
-/// A store write waiting for another connection's lock leaves the
-/// executor running; releasing the lock then lets the same write commit.
 #[test]
 fn a_busy_store_writer_does_not_park_its_tokio_worker() {
     let root = tempfile::tempdir().unwrap();
@@ -63,7 +59,6 @@ fn a_busy_store_writer_does_not_park_its_tokio_worker() {
                 busy.send(()).unwrap();
             }
         });
-        // No await: the whole write is one synchronous poll, as in the store.
         writer.execute_batch("BEGIN IMMEDIATE; INSERT INTO contended VALUES (1); COMMIT")
     });
     // SQLite itself reports the contention from the writer's handler.
@@ -77,8 +72,6 @@ fn a_busy_store_writer_does_not_park_its_tokio_worker() {
     assert_eq!(committed, 1);
 }
 
-/// Waiting for the connection another store operation holds likewise
-/// leaves the executor running.
 #[test]
 fn a_connection_wait_does_not_park_its_tokio_worker() {
     let owner = Arc::new(ConnectionOwner {
@@ -96,8 +89,6 @@ fn a_connection_wait_does_not_park_its_tokio_worker() {
         lease_generation: AtomicU64::new(0),
         active_interrupt: Mutex::new(None),
     });
-    // Declared first so a failing assertion still releases the lease
-    // before the runtime waits for its worker on unwind.
     let runtime = one_worker();
     let held = owner.lock().unwrap();
     let waiter = owner.clone();
@@ -107,8 +98,6 @@ fn a_connection_wait_does_not_park_its_tokio_worker() {
         waiter.lock().map(|_| ())
     });
     running.recv_timeout(LIVENESS).unwrap();
-    // The waiter's poll continues synchronously into the held connection,
-    // so another task can run only if that wait hands the worker off.
     executor_progresses(&runtime);
     drop(held);
     runtime.block_on(wait).unwrap().unwrap();

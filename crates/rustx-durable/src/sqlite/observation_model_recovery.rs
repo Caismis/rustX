@@ -1,4 +1,3 @@
-//! Indexed Journal joins for the transcript's logical model steps.
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustx_types::events::types::{AttemptFailure, RuntimeEvent, RuntimeEventEnvelope};

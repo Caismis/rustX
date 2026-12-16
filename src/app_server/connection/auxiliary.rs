@@ -1,11 +1,9 @@
-//! Every external auxiliary carrier uses native read/control authority and the
-//! existing physical publication fence, including submission receipts.
 use super::{
     AppServerConnection, Arc, ErrorData, Method, MethodResult, RequestId, RpcError, client_error,
     domain, host_error, manager_error,
 };
 impl AppServerConnection {
-    #[allow(clippy::too_many_lines)] // One exact association/publication owner surrounds all named dispatch branches.
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn auxiliary_request(
         &self,
         id: &RequestId,

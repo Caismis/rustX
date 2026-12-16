@@ -1,6 +1,3 @@
-//! Schema declarations cannot authorize host I/O or disclose resources to a
-//! provider. The registry admits only the resource document its owner supplied.
-
 use std::sync::Arc;
 
 use rustx::model::{
@@ -104,8 +101,6 @@ async fn remote_schema_references_cannot_disclose_host_resources_to_any_provider
     }
     assert_eq!(resource_server.attempt_count(), 0, "no schema HTTP request");
 
-    // A URI is an identity, not permission to read it. The owner can supply
-    // the resource in the declaration, even when its ID names an existing file.
     registry
         .register(
             declaration(&json!({

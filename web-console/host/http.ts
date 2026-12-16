@@ -10,8 +10,6 @@ import { FileObservationHttp } from './file-observation-http.ts';
 /** Workspace authority only. The launcher carrier authenticates before this handler;
  * independently managed deployments supply their own browser authentication. */
 export function workspaceHandler(host?: ProductHostWorkspaces) {
-  // One active document carrier. The token cancels this operation only; it is
-  // neither a tab registry nor native authority, and is forgotten at settlement.
   type FileOperation = { id: string; scope: { authorityId: string; endpoint: string }; abort: AbortController };
   let document: FileOperation | undefined;
   const files = new Map<string, FileOperation>();
@@ -31,8 +29,6 @@ export function workspaceHandler(host?: ProductHostWorkspaces) {
       if (request.method !== 'POST' || request.headers['content-type'] !== 'application/json') throw new Error('Expected JSON POST');
       if (request.headers.origin && new URL(request.headers.origin).host !== request.headers.host) throw new Error('Cross-origin Host request refused');
       const chunks: Buffer[] = []; let size = 0;
-      // HTTP carries the independently bounded Workflow wire representation plus a small
-      // operation envelope. Native RPC uses 64 KiB chunks and keeps its 1 MiB record bound.
       const limit = request.url === '/product-host/workflow' ? 32 * 1024 * 1024 + 65536
         : request.url === '/product-host/configuration-write' ? SETTINGS_CHUNK_BODY : 65536;
       for await (const chunk of request) {
@@ -82,8 +78,6 @@ export function workspaceHandler(host?: ProductHostWorkspaces) {
             const operation = owned.abort;
             const closed = () => { if (!response.writableFinished) operation.abort(); };
             response.on('close', closed);
-            // Header acknowledgement precedes cancellation admission. The browser
-            // keeps this response open until the Host's physical finally settles.
             const boundary = acknowledgeFile(response, 'Document', owned.id);
             try {
               const result = await host.previewDocument(owned.scope, body.request, operation.signal);
@@ -251,7 +245,6 @@ export function workspaceHandler(host?: ProductHostWorkspaces) {
         case 'workflow':
           if (!host.workflowWorkspace || Object.keys(body).some(key => !['scope', 'native', 'id', 'operation'].includes(key))) throw new Error('Workflow authoring is unavailable on this Host');
           {
-            // The native App Server identity the transaction is bound to: required, never inferred.
             const native = string('native');
             if (!native || native.length > 256) throw new Error('Expected native App Server authority');
             if (body.operation?.kind !== 'tool_catalog') {

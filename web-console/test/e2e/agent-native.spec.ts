@@ -94,8 +94,6 @@ test('native interrupt and wait capture one activation; the same Agent resumes w
     await expect(call).toBeVisible();
     await expect(trajectory.locator('[data-kind="context"]').first()).toBeVisible();
     const inspector = trajectory.getByRole('complementary', { name: 'Event details' });
-    // Harness retains the actual delegation Tool and delivered Context, with
-    // activation lifecycle represented by the existing Agent controls.
     expect(agentId).toBeTruthy();
     await call.click();
     await expect(call).toHaveAttribute('aria-selected', 'true');

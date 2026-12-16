@@ -1,18 +1,3 @@
-//! Issue #37: the Runtime Client semantic endpoint owns protocol
-//! negotiation and attachment admission.
-//!
-//! Every test in this file drives the runtime through
-//! [`FramingAdapter`] — a stand-in for the Issue #38 stdio/JSONL
-//! transport that is *structurally* incapable of protocol semantics: it
-//! deserializes a `RuntimeClientRequest`, hands it to the endpoint,
-//! serializes the `RuntimeClientResponse`, and serializes notifications.
-//! It never calls `RuntimeClientHost::attach`, never constructs an
-//! `AttachmentId`, never compares protocol versions, and never inspects
-//! attachment state.
-//!
-//! If any of those semantics leaked out of the endpoint, the adapter below
-//! could not be written at all.
-
 use super::super::support;
 
 use rustx::message::types::MessageBlock;
@@ -26,11 +11,6 @@ use rustx::runtime_client::{
 use support::audit::assert_permission_reminder;
 use support::fake::FakeStep;
 
-/// The complete set of operations a future transport performs.
-///
-/// This is deliberately the whole type: framing in, framing out. There is
-/// no method here that negotiates, admits, allocates identity, or decides
-/// replacement — those live behind [`RuntimeClientEndpoint::handle_request`].
 struct FramingAdapter {
     endpoint: RuntimeClientEndpoint,
 }
@@ -53,14 +33,11 @@ impl FramingAdapter {
         )
     }
 
-    /// One request frame in, one response frame out.
     fn exchange(&self, line: &str) -> serde_json::Value {
         let request: RuntimeClientRequest =
             serde_json::from_str(line).expect("the frame decodes to a Runtime Client request");
         let response = self.endpoint.handle_request(request);
         let encoded = serde_json::to_string(&response).expect("the response encodes");
-        // Round-trip through the wire shape so the test only ever asserts
-        // on what a transport can actually observe.
         let decoded: RuntimeClientResponse =
             serde_json::from_str(&encoded).expect("the response decodes");
         assert_eq!(decoded, response, "the response frame round-trips exactly");
@@ -78,8 +55,6 @@ impl FramingAdapter {
         serde_json::from_str(&encoded).expect("the response frame is JSON")
     }
 
-    /// One notification frame out, or `None` when the stream is not
-    /// deliverable.
     async fn notification(&self) -> Option<serde_json::Value> {
         match self.endpoint.next_event().await {
             EventDelivery::Event(event) => {
@@ -159,7 +134,6 @@ async fn receive_terminal(
     adapter: &FramingAdapter,
     mut expected: u64,
 ) -> (u64, rustx::runtime::identity::AttemptId) {
-    // Whole native records retain their original cursor and publication cut.
     let mut terminal = None;
     while terminal.is_none() {
         let frame = tokio::time::timeout(std::time::Duration::from_mins(2), adapter.notification())
@@ -228,15 +202,6 @@ async fn drain_read_suffix(
     expected
 }
 
-/// A host over one conversation with the given model script.
-///
-/// Construction is the shared Runtime Client fixture, so this file and the
-/// Issue #38 conformance scenarios exercise identically built runtimes.
-///
-/// The host outlives the fixture handle here, so it is taken through the
-/// fixture's own `into_parts` ownership path, which keeps the temporary
-/// workspace alive for the rest of the process. Moving the host field out
-/// instead would drop the workspace directory under a live runtime.
 async fn host(conversation: &str, scripts: Vec<Vec<FakeStep>>) -> RuntimeClientHost {
     support::runtime_client_fixture::RuntimeClientFixture::builder(conversation)
         .scripts(scripts)
@@ -260,16 +225,11 @@ fn one_turn_stop() -> Vec<FakeStep> {
     ]
 }
 
-/// An `initialize` frame is by itself sufficient to establish the active
-/// attachment: the semantic endpoint performs negotiation, admission, and
-/// identity allocation, and returns the bounded read-only identity receipt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn initialize_alone_establishes_the_attachment() {
     let host = host("conv_bec42b36-775e-75ba-95e2-701564095b4a", Vec::new()).await;
     let adapter = FramingAdapter::new(&host);
 
-    // Before initialize the endpoint is unattached, and it says so with the
-    // correlated typed error rather than by any transport-side check.
     let response = adapter.exchange(r#"{"method":"checkpoint_get","id":1}"#);
     assert_eq!(response["id"], 1);
     assert_eq!(response["error"]["type"], "not_attached");
@@ -279,8 +239,6 @@ async fn initialize_alone_establishes_the_attachment() {
     assert_eq!(response["id"], 2, "the response correlates the request id");
     assert!(response.get("error").is_none());
     assert_eq!(response["result"]["type"], "initialized");
-    // The runtime allocated the attachment identity; the transport neither
-    // supplied nor derived it.
     let attachment_id = response["result"]["attachment_id"]
         .as_str()
         .expect("the runtime returns the attachment identity")
@@ -300,8 +258,6 @@ async fn initialize_alone_establishes_the_attachment() {
     );
     assert!(response["result"]["capabilities"].is_array());
 
-    // The attachment is live: an ordinary request now succeeds, and no
-    // out-of-band attach ever happened.
     let response = adapter.exchange(r#"{"method":"checkpoint_get","id":3}"#);
     assert!(response.get("error").is_none());
     assert_eq!(response["result"]["type"], "checkpoint");
@@ -318,8 +274,6 @@ async fn initialize_alone_establishes_the_attachment() {
     );
 }
 
-/// An unsupported protocol version fails with the correlated typed error
-/// and admits nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unsupported_protocol_version_is_a_correlated_typed_error() {
     let host = host("conv_20c5c7c8-943c-72b3-9455-17a812aef199", Vec::new()).await;
@@ -346,7 +300,6 @@ async fn unsupported_protocol_version_is_a_correlated_typed_error() {
         assert_eq!(adapter.endpoint.attachment_id(), None);
     }
 
-    // A future version the runtime does not speak is rejected explicitly.
     let future = RUNTIME_CLIENT_PROTOCOL_VERSION + 1;
     let response = adapter.exchange(
         &serde_json::json!({
@@ -368,13 +321,10 @@ async fn unsupported_protocol_version_is_a_correlated_typed_error() {
         "a rejected negotiation admits nothing"
     );
 
-    // The runtime is still attachable at the supported version.
     let response = adapter.initialize(9);
     assert_eq!(response["result"]["type"], "initialized");
 }
 
-/// A second attachment is rejected deterministically and never evicts the
-/// first — whether it arrives on the same connection or a second one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_initialize_is_rejected_without_eviction() {
     let host = host("conv_ffcc0cfe-1c74-7297-8bc1-77dcbb60c993", Vec::new()).await;
@@ -387,19 +337,14 @@ async fn a_second_initialize_is_rejected_without_eviction() {
         .expect("attachment identity")
         .to_owned();
 
-    // A second connection receives an independent writable identity.
     let response = second.initialize(1);
     assert!(response.get("error").is_none());
     assert_ne!(response["result"]["attachment_id"], first_id);
     assert!(second.endpoint.attachment_id().is_some());
 
-    // Re-initializing the same connection is invalid, and equally
-    // non-destructive.
     let response = first.initialize(2);
     assert_eq!(response["error"]["type"], "invalid_request");
 
-    // The first attachment was never evicted: it still serves requests
-    // under its original identity.
     let response = first.exchange(r#"{"method":"checkpoint_get","id":3}"#);
     assert!(response.get("error").is_none());
     assert_eq!(
@@ -411,8 +356,6 @@ async fn a_second_initialize_is_rejected_without_eviction() {
         first_id
     );
 
-    // Detach releases only the first identity. The independently initialized
-    // second connection remains writable and cannot initialize twice.
     let response = first.exchange(r#"{"method":"detach","id":4}"#);
     assert_eq!(response["result"]["type"], "detached");
     assert_eq!(first.endpoint.attachment_id(), None);
@@ -421,9 +364,6 @@ async fn a_second_initialize_is_rejected_without_eviction() {
     assert!(second.endpoint.attachment_id().is_some());
 }
 
-/// A complete client session driven exclusively by frames: nothing in this
-/// test reaches for a semantic host operation, which is the property Issue
-/// #38 depends on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_full_session_needs_no_out_of_band_semantic_operation() {
     let host = host(
@@ -528,8 +468,6 @@ async fn a_full_session_needs_no_out_of_band_semantic_operation() {
     );
 }
 
-/// Dropping the endpoint releases the attachment (RAII), so a transport
-/// that loses its connection needs no explicit teardown semantics either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dropping_the_endpoint_releases_the_attachment() {
     let host = host("conv_1c8d2cd1-ed58-70cb-a610-ed7d8d4744b8", Vec::new()).await;
@@ -545,9 +483,6 @@ async fn dropping_the_endpoint_releases_the_attachment() {
     );
 }
 
-/// Shutdown remains distinct from detach across the framing boundary: it
-/// completes only after runtime quiescence, stops further inbound admission,
-/// and never mutates canonical history.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_is_not_detach_and_reaches_quiescence() {
     let host = host("conv_8347b205-5919-7d09-84a7-c99c982d1162", Vec::new()).await;
@@ -572,8 +507,6 @@ async fn shutdown_is_not_detach_and_reaches_quiescence() {
         .await;
     assert_eq!(response["error"]["type"], "runtime_shutdown");
 
-    // Still attached (shutdown is not detach), and canonical history is
-    // untouched by this idle shutdown.
     let response = adapter.exchange(r#"{"method":"checkpoint_get","id":4}"#);
     assert!(response.get("error").is_none());
     assert_eq!(

@@ -101,7 +101,6 @@ describe('native candidate analysis presentation', () => {
     const right = { type: 'object', properties: { right: { type: 'string' } }, required: ['right'], additionalProperties: false };
     const input = { type: 'object', properties: { a: left, b: right, open: { type: 'object' } }, required: ['a', 'b', 'open'], additionalProperties: false };
     const ref = { type: 'reference' as const, path: ['args', 'a'] };
-    // A Tool no catalog describes: its arguments are edited as a raw value.
     const tool: NodeDefinition = { type: 'tool', selector: { origin: 'builtin', name: 'unlisted' }, result: { type: 'text' }, arguments: { type: 'object', fields: { values: { type: 'array', items: [ref, ref] } } } };
     act(() => editor.send({ type: 'EDIT', apply: document => ({ ...document, block: { ...document.block, input, nodes: { ...document.block.nodes, pick: tool } } }) }));
     select('Tool node pick');
@@ -147,12 +146,9 @@ describe('native candidate analysis presentation', () => {
   it('hides self, later and sibling scope violations while preserving a pending upstream selection', async () => {
     const native = controlledAnalysis();
     const editor = await open(native.analyze);
-    // {x} in the USER message inserts a variable token whose picker opens.
     const user = within(inspector().getByRole('region', { name: 'USER' }));
     fireEvent.click(user.getByRole('button', { name: 'Insert variable' }));
     await act(async () => { await Promise.resolve(); });
-    // These are native scope facts; the picker must not infer legality from
-    // the unknown schemas or soften unavailable into pending.
     const references: WorkflowCandidateAnalysis['references'] = ['model', 'later', 'branch_only'].map(node => ({
       producer: { block: [], node }, path: [node], schema: null, availability: 'unavailable', compatibility: 'unknown', diagnostic: 'not in the entry scope',
     }));
@@ -161,13 +157,10 @@ describe('native candidate analysis presentation', () => {
     for (const node of ['model', 'later', 'branch_only']) {
       expect(screen.queryByRole('button', { name: new RegExp(`^${node} ·`) })).toBeNull();
     }
-    // A token still being picked is not yet part of the message.
     expect(editor.getSnapshot().context.document!.block.nodes.model).toMatchObject({ messages: [{ role: 'system' }, { role: 'user', content: [{ type: 'literal', value: 'Go.' }] }] });
-    // The variable token's picker floats over the page, outside the inspector.
     const pending = screen.getByRole('button', { name: /^upstream ·/ }) as HTMLButtonElement;
     expect(pending.disabled).toBe(false);
     fireEvent.click(pending);
-    // The prompt editor commits its update after the click's task.
     await act(async () => { await Promise.resolve(); });
     expect(editor.getSnapshot().context.document!.block.nodes.model).toMatchObject({ messages: [{ role: 'system' }, { role: 'user', content: [{ type: 'literal', value: 'Go.' }, { type: 'reference', path: ['upstream'] }] }] });
     expect(user.getByRole('button', { name: 'Choose a variable' }).getAttribute('aria-expanded')).toBe('false');
@@ -222,7 +215,6 @@ describe('Model native editing document', () => {
     act(() => actor.send({ type: 'UNDO' }));
     expect(inspector().queryByLabelText('Output JSON Schema')).toBeNull();
     act(() => actor.send({ type: 'REDO' }));
-    // As Dify: the schema is configured in a dialog from structured_output.
     fireEvent.click(inspector().getByRole('button', { name: 'Configure' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Structured output Schema' }));
     fireEvent.click(dialog.getByRole('tab', { name: 'JSON Schema' }));
@@ -264,7 +256,6 @@ describe('Model native editing document', () => {
     await act(async () => fireEvent.click(trigger));
     expect(await screen.findByText('No Agent profiles in this scope')).toBeTruthy();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
-    // As Dify's Agent: the final reply is `text` until structured output is on.
     const outputs = within(inspector().getByRole('region', { name: 'Output variables' }));
     expect(outputs.getByText('text')).toBeTruthy();
     expect(outputs.queryByRole('button', { name: 'Configure' })).toBeNull();
@@ -285,7 +276,6 @@ describe('Model native editing document', () => {
     await act(async () => fireEvent.click(routes.getByRole('switch', { name: 'Output routes' })));
     const triage = () => actor.getSnapshot().context.document!.block.nodes.model;
     expect(triage()).toMatchObject({ routes: [{ id: 'route_1', description: '' }, { id: 'route_2', description: '' }] });
-    // The old `next` connection had no route to move to, so it went.
     expect(actor.getSnapshot().context.document!.block.edges!.filter(edge => edge.from === 'model')).toEqual([]);
     const card = document.querySelector<HTMLElement>('.react-flow__node[aria-label="Agent node model"]')!;
     expect(within(card).getByText('route_1')).toBeTruthy();
@@ -326,7 +316,6 @@ describe('Model native editing document', () => {
     await act(async () => fireEvent.click(within(offset).getByRole('radio', { name: 'Constant' })));
     expect((read() as Extract<NodeDefinition, { type: 'tool' }>).arguments).toEqual({ type: 'object', fields: { mode: { type: 'literal', value: 'lines' } } });
     fireEvent.change(inputs.getByRole('textbox', { name: 'offset' }), { target: { value: '' } });
-    // Output variables fold away as Dify's do.
     const outputs = within(inspector().getByRole('region', { name: 'Output variables' }));
     expect(outputs.queryByText('text')).toBeNull();
     await act(async () => fireEvent.click(outputs.getByRole('button', { name: 'Output variables' })));
@@ -520,8 +509,6 @@ it.each(['title', 'action', 'route'] as const)('applies focused %s drafts on Ctr
   const document = (writes[0] as { document: WorkflowFileDocument }).document;
   expect(document.block.nodes.model).toMatchObject(kind === 'route' ? { routes: [{ id: 'replacement' }, {}] }
     : { actions: [kind === 'title' ? { title: 'replacement' } : { id: 'replacement' }, {}] });
-  // A pending transport write keeps history frozen; undo the same applied
-  // transaction in a fresh editor before asking it to save.
   cleanup();
   const history = await open(undefined, node);
   const field = () => inspector().getAllByRole('textbox', { name: label })[0] as HTMLInputElement;

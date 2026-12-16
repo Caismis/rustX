@@ -40,9 +40,6 @@ const SEARCH_PAGE_SIZE = 64;
 export function keyboardOwned(target: EventTarget | null): boolean {
   return !!(target as Element | null)?.closest?.('input, textarea, select, [contenteditable="true"], .cm-editor, [role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]');
 }
-/** Where a chosen kind lands: free, after a free port, into an edge, at the
- * entry, or ahead of a node. `room` moves later nodes right to make space,
- * as Dify does when inserting between two close nodes. */
 interface Addition {
   at: Point; position: Point; path: BlockPath; insertion?: boolean; room?: { ids: string[]; dx: number };
   from?: { node: string; port: ControlPort }; edge?: { index: number; value: Block['edges'] extends (infer T)[] | undefined ? T : never }; before?: string;
@@ -83,8 +80,6 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
   useEffect(() => () => session.current.cancel(), []);
   const scope = selection && 'path' in selection ? selection.path ?? path : path;
   const selectedId = selection?.kind === 'node' ? viewId(scope, 'node', selection.id) : selection?.kind === 'start' ? viewId(scope, 'start') : selection?.kind === 'note' ? viewId(scope, 'note', selection.id) : undefined;
-  // A located hidden child expands exactly its ancestors; it does not create a
-  // second focused graph or discard the current panel's unapplied text.
   useEffect(() => {
     setSelected(current => selectedId && current.has(selectedId) ? current : new Set(selectedId ? [selectedId] : []));
   }, [selectedId]);
@@ -98,8 +93,6 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
     return {
       ...node,
       data: overlay ? { ...node.data, runOverlay: overlay } : node.data,
-      // As Dify: ordinary cards size to their content. Only containers
-      // and notes have an explicit, user-resizable height.
       height: node.data.container || node.data.view === 'note' ? node.height : undefined,
       selected: selected.has(node.id) || node.id === selectedId,
       draggable: effectiveEditable && node.draggable !== false,
@@ -182,12 +175,10 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
   }, []);
   const positionBelow = useCallback((path: BlockPath): Point => ({ x: 360, y: Math.max(80,
     ...scene.nodes.filter(node => sameBlockPath(node.data.path, path)).map(node => node.position.y + (node.height ?? 128) + 72)) }), [scene]);
-  /** Nodes of `path` at or right of `to` move right when a new node at `x` would crowd it. */
   const room = useCallback((path: BlockPath, x: number, to: string): Addition['room'] => {
     const target = byId.get(viewId(path, 'node', to)), dx = target ? x + NODE_WIDTH + GAP - target.position.x : 0;
     return target && dx > 0 ? { dx, ids: scene.nodes.filter(node => node.data.view === 'node' && sameBlockPath(node.data.path, path) && node.position.x >= target.position.x - 1).map(node => node.data.local) } : undefined;
   }, [byId, scene]);
-  /** The first spot at or below `position` that no card of `path` covers. */
   const vacant = useCallback((path: BlockPath, position: Point): Point => {
     let y = position.y, cover: SceneNode | undefined;
     while ((cover = scene.nodes.find(node => sameBlockPath(node.data.path, path) && position.x < node.position.x + (node.width ?? NODE_WIDTH) && position.x + NODE_WIDTH > node.position.x
@@ -270,8 +261,6 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
     setSelected(new Set()); onSelect(undefined);
   };
   const copy = (id: string) => { try { const text = fragmentFor(id); void writeClipboard(text).then(ok => setMessage(tx(ok ? 'workflows:canvas.copied' : 'workflows:notice.copy-failed'))); } catch (error) { report(error); } };
-  /** As Dify's Change Node: the node becomes the chosen kind or Tool in
-   * place, titled and described as a new one. */
   const change = (id: string, choice: NodeChoice) => {
     const node = byId.get(id);
     setMenu(undefined);
@@ -282,7 +271,6 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
       return setNodePresentation(made.document, path, local, { title: made.title, description: made.description });
     });
   };
-  // As Dify's note: written in place, with its own toolbar for these.
   const noteActions = {
     editable, copy, duplicate, remove,
     change(id: string, change: Partial<Pick<WorkflowNote, 'text' | 'theme'>>) {
@@ -300,8 +288,6 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
       let next = chosen.edge ? insertNode(document, chosen.path, chosen.edge.index, kind, id)
         : chosen.before ? addBefore(document, chosen.path, kind, id, chosen.before) : addNode(document, chosen.path, kind, id, chosen.from && { from: chosen.from.node, port: chosen.from.port });
       if (deepNodeCount(next.block) > 256) throw new CommandRejected('limit_exceeded');
-      // As Dify: a new node is titled by its kind or Tool, numbered after the
-      // first of those in its block, and starts with their description.
       const made = chosenNode(tx, next, chosen.path, id, choice); next = made.document;
       for (const moved of chosen.room?.ids ?? []) {
         const position = byId.get(viewId(chosen.path, 'node', moved))?.position;
@@ -340,10 +326,7 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
   useEffect(() => { if (epoch.current !== organizeEpoch) { epoch.current = organizeEpoch; void organize(); } }, [organizeEpoch, organize]);
 
   const locateId = focusedId ?? selectedId;
-  // A readonly status banner can resize the frame. Only its first measurement
-  // admits initial navigation; later selection/focus actions own camera moves.
   const locateFrame = readOnly ? frameSize !== '' : frameSize;
-  // Pan only the selected or keyboard-focused card into usable view; preserve the author's zoom.
   useEffect(() => {
     if (!locateId || !initialized) return;
     const frame = requestAnimationFrame(() => {
@@ -475,7 +458,6 @@ import { Input as TextInput } from '@/presentation/primitives/Input';
 function Tool({ label, active, disabled, onClick, children }: { label: string; active?: boolean; disabled?: boolean; onClick: () => void; children: ReactNode }) {
   return <button type="button" className={clsx(editorCss.tool, active && editorCss.toolActive)} aria-pressed={active} aria-label={label} title={label} disabled={disabled} onClick={onClick}>{children}</button>;
 }
-/** As Dify's zoom control: out, the zoom level and its menu, in. */
 function Zoom({ minimap, toggleMinimap }: { minimap: boolean; toggleMinimap: () => void }) {
   const tx = useTranslation(), flow = useReactFlow(), { zoom } = useViewport();
   return <div className={editorCss.zoom} role="group" aria-label={tx('workflows:canvas.zoom')}>

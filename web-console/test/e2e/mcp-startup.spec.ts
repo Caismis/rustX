@@ -38,7 +38,6 @@ test('first Send acknowledges creation during Session-owned MCP discovery and se
     await startupWait(() => gate.reached, cancellation.signal);
     expect(gate.counts).toMatchObject({ sessions: 1, initializations: 1, lists: 1 });
     expect(wire.requests.find(row => row.method === 'thread/start')?.params.submission).toBe(true);
-    // Naming this test Session prevents a separate Title model request.
     const native = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     try {
       const { loaded, loading } = (await native.client.call('server/diagnostics', {}, 'diagnostics')).snapshot;
@@ -174,8 +173,6 @@ for (const destination of ['existing', 'new'] as const) test(destination === 'ex
   try {
     const coldGate = await mcpHttpStartupGate(fixture.workspaceA, cancellation.signal);
     gates.push(coldGate);
-    // Workspace B's discovery can finish while Workspace A's cold resumes
-    // still share a held catalog acquisition.
     const submissionGate = destination === 'new' ? await mcpHttpStartupGate(fixture.workspaceB, cancellation.signal) : coldGate;
     if (submissionGate !== coldGate) gates.push(submissionGate);
     if (destination === 'existing') appendFileSync(join(fixture.workspaceA, 'rustx.toml'), '\n[mcp_startup_policy]\nwait_timeout_seconds = 1\n');
@@ -196,8 +193,6 @@ for (const destination of ['existing', 'new'] as const) test(destination === 'ex
     await routeWorkspaceHost(page, fixture);
     await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
-    // Each Session sends its own resume. The cold preparations share one
-    // tools/list request for this Workspace's catalog.
     const resumes = () => wire.requests.filter(row => row.method === 'thread/resume').map(row => row.params.threadId);
     const threadIds = sessions.map(session => session.active_conversation_id);
     await startupWait(() => coldGate.reached, cancellation.signal);
@@ -213,8 +208,6 @@ for (const destination of ['existing', 'new'] as const) test(destination === 'ex
     expect((await fixture.control('requests')).requests).toHaveLength(0);
     if (destination === 'new') {
       await chooseWorkspace(page, 'Workspace B');
-      // Name the durable Session before its create acknowledgement continues;
-      // this test owns only the primary provider request, not Title work.
       wire.holdNext('thread/start');
     }
     await page.getByRole('textbox', { name: 'Message', exact: true }).fill('mcp startup under saturated attachments');
@@ -259,8 +252,6 @@ for (const destination of ['existing', 'new'] as const) test(destination === 'ex
       expect(requestsAtRefusal).toEqual([]);
       await testInfo.attach('provider-requests-at-timeout', { body: JSON.stringify(requestsAtRefusal), contentType: 'application/json' });
     }
-    // The submitted target's deadline cancels its wait while the other
-    // Sessions still depend on the pending catalog acquisition.
     expect(coldGate.counts).toMatchObject({ sessions: 1, lists: 1, completedLists: 0 });
     expect(coldGate.events.map(event => event.kind)).toEqual(['D', 'I', 'L']);
     if (destination === 'existing') {
@@ -327,8 +318,6 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
     mkdirSync(userAgents, { recursive: true });
     writeFileSync(join(userAgents, 'mcp.toml'), `[mcp_servers.startup]\nurl = "${gate.url}"\n`);
     writeFileSync(join(fixture.workspaceA, 'rustx.toml'), '[agent.tools]\nmode = "direct"\nnative = {}\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = ["startup_echo"]\n');
-    // The User hook requires a live catalog on both incarnations. This test's
-    // turn makes no Tool calls, so the hook only contributes preparation demand.
     appendFileSync(fixture.settings, '\n[app_server]\nidle_grace_seconds = 0.001\n\n[[hooks]]\nid = "observe-echo"\nphase = "post_tool_use"\ndeadline_seconds = 1\nhandler = { type = "mcp_tool", server = "startup", tool = "startup_echo", arguments = {} }\n');
     const activeNative = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     native = activeNative;
@@ -381,8 +370,6 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
     const nextTarget = wire.responses.filter(row => row.method === 'thread/resume')[1]!.result.target;
     expect(nextTarget.conversation_id).toBe(firstTarget.conversation_id);
     expect(nextTarget.runtime_incarnation).not.toBe(firstTarget.runtime_incarnation);
-    // Attachment IDs are local to one runtime host and may repeat after
-    // eviction; the complete target and incarnation establish authority.
     expect(nextTarget).not.toEqual(firstTarget);
     expect(gate.counts).toMatchObject({ lists: 2, completedLists: 2 });
     await fixture.release('startup-request');

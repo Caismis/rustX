@@ -1,4 +1,3 @@
-//! Issue #467 source lifetime across real registry/control/inspection IPC.
 use super::*;
 use crate::runtime_client::agent_observation::{AgentObservation, ObservationSource};
 use crate::runtime_client::{RuntimeClientRequest, RuntimeClientResult};
@@ -21,8 +20,6 @@ async fn observe(
     }
 }
 
-/// Install the same production control loop for a fresh physical activation.
-/// The process owns real kill/reap resources; only its executable is a stand-in.
 fn stage_resume(
     plane: &ParentPlane,
     child: &ChildFixture,
@@ -157,9 +154,6 @@ async fn t18_live_durable_only_and_reactivation_preserve_source_and_execution_id
     parent.runtime.shutdown().await.unwrap();
 }
 
-/// The physical inspection read starts while the child is live. A real Registry
-/// settlement before the socket closes authorizes a source transition; the same
-/// closed socket while execution remains active must stay unavailable.
 async fn closing_inspection_case(settle: bool, following: bool, trace_detail: bool) {
     let directory = inspection_tempdir().unwrap();
     let (parent, host) = parent_runtime_host_plane(
@@ -311,7 +305,6 @@ async fn closing_inspection_case(settle: bool, following: bool, trace_detail: bo
                     .await
                     .unwrap();
             }
-            // This is a physical IPC failure, not a fabricated Runtime Client error.
             drop(stream);
         };
         tokio::time::timeout(LIVENESS, async { tokio::join!(read, close) })
@@ -683,8 +676,6 @@ async fn t20_real_unix_listener_bounds_and_reaps_its_physical_workset() {
     );
     assert_eq!(*workset.borrow(), 8);
 
-    // Repeated turnover proves finished JoinSet entries are reaped while the
-    // listener continues, rather than accumulating until server shutdown.
     for index in 0..32 {
         drop(clients.pop().unwrap());
         while *workset.borrow_and_update() != 7 {
@@ -791,8 +782,6 @@ async fn t08_t11_t12_child_pending_body_uses_its_own_unix_source_and_exact_root_
     {
         published.await;
     }
-    // Finish the reliable header drain, then hold unrelated disposable Activity
-    // at the existing native preparation gate throughout this read-only proof.
     assert_ne!(
         host.inner
             .checkpoint()
@@ -938,7 +927,7 @@ async fn t18_stopping_real_unix_source_is_unavailable_without_a_false_execution_
     Box::pin(nested_pending_fixture(true)).await;
 }
 
-#[allow(clippy::too_many_lines)] // One real three-Runtime fixture holds the same source through its seal boundary.
+#[allow(clippy::too_many_lines)]
 async fn nested_pending_fixture(stop_at_seal: bool) {
     use base64::Engine as _;
     let root_dir = inspection_tempdir().unwrap();
@@ -959,9 +948,6 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
             answer_script("nested result"),
         ],
         SubagentId::for_conversation(root.runtime.conversation_id(), 1),
-        // The middle plane is served by `serve_child_delegation` below: it
-        // must declare a child role for `child_control` (Issue #606), while
-        // keeping its own registry as the leaf's parent.
         crate::runtime::conversation_runtime::ConversationRole::SubagentChild,
     )
     .await;
@@ -1047,9 +1033,6 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
     {
         published.await;
     }
-    // Drain the reliable header before freezing unrelated disposable Activity.
-    // The preparation gate waits for any in-flight native drain to finish;
-    // both real inspection peers stay live while reads prove no publication.
     assert_ne!(
         root_host
             .inner
@@ -1080,8 +1063,6 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
         0,
         "parked observation worker cannot accumulate reliable lifecycle handles"
     );
-    // The real Registry version watch can publish one independent disposable
-    // Activity after the final owner callback retires the previous slot.
     assert!(
         root_host.inner.queued_observation_records() <= 1,
         "the one active Root Child has at most one disposable Activity slot"
@@ -1178,8 +1159,6 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
             .unwrap();
         assert_eq!(stopping.state, SubagentState::Stopping);
         assert!(!stopping.is_settled());
-        // The disposable inspection carrier closes independently while the
-        // real control driver remains gated at its native Stopping boundary.
         let mut closing_inspection = middle_inspection.take().unwrap();
         closing_inspection.shutdown().await.unwrap();
         let read = root_host
@@ -1191,9 +1170,6 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
             .registry
             .snapshot(&root_child.accepted.subagent_id)
             .unwrap();
-        // Cancel through the Leaf's existing action owner while the Middle's
-        // physical seal is still gated. Granting that seal first lets Middle
-        // shutdown retire the Leaf interaction before this cleanup command.
         let cancellation = async {
             let (attachment, _) = leaf
                 .host
@@ -1201,8 +1177,6 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
             attachment.cancel_interaction(&header.interaction).await
         }
         .await;
-        // Release even if cancellation or an assertion fails, so fixture cleanup
-        // never leaves a blocked physical driver holding the process alive.
         seal.release();
         assert_eq!(after_read.state, stopping.state);
         assert!(
@@ -1315,7 +1289,6 @@ async fn t20_real_unix_shutdown_joins_admitted_physical_source_worker() {
             "a cancelled shutdown waiter does not release actual source work"
         );
     }
-    // A cancelled waiter retains the listener's original JoinHandle in place.
     let mut shutdown = Box::pin(inspection.shutdown());
     assert!(futures_util::poll!(shutdown.as_mut()).is_pending());
     assert_eq!(*workset.borrow(), 1);
@@ -1370,10 +1343,6 @@ async fn assert_child_source_failure_and_repair(
             self.0.inner.unpark_projection_worker();
         }
     }
-    // Parking prevents publication but does not join a read already in flight.
-    // Settle the model's initial observations before choosing the baseline and
-    // corrupting its Source, or an old successful read can repair the injected
-    // failure when the worker is unparked below.
     tokio::time::timeout(LIVENESS, child.host.projection_settled())
         .await
         .expect("Child projection settled before Source fault");
@@ -1558,8 +1527,6 @@ async fn t20_real_unix_shutdown_retires_the_exact_pending_observe_before_its_dea
         .write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes())
         .await
         .unwrap();
-    // Native subscription state establishes admission of this actual socket's
-    // empty wait. The guard does not create the interleaving or retry a read.
     tokio::time::timeout(LIVENESS, async {
         while child
             .host
@@ -1647,8 +1614,6 @@ async fn frozen_child_message_continuation_survives_live_admission_and_binds_reg
     let wired = launch_wired_child(&parent.plane, &child, "inspect the frozen instruction").await;
     await_model_parks(&child.model, 1).await;
     let agent = &wired.accepted.child_agent_id;
-    // No live inspection server: frozen pages and immutable canonical bytes
-    // belong to the Registry-bound Child store even during live execution.
     let original = host
         .inner
         .agent_transcript_window(agent, &ConversationWindowAt::Latest, 32)

@@ -9,15 +9,12 @@ pub use rustx_types::goal::{
 };
 pub use rustx_types::goal_lifecycle::*;
 
-/// Fresh, ordinary Human input is the only source of this request authority.
-/// Creation consumes one use without ending the Human request for updates.
 pub(crate) struct GoalHumanGrant {
     pub message_id: crate::runtime::identity::MessageId,
     pub attempt_id: crate::runtime::identity::AttemptId,
     pub created: bool,
 }
 
-/// Foreground-only authority borrowed from the owning `AgentExecution`.
 #[derive(Clone)]
 pub(crate) struct GoalToolContext<'a> {
     pub domain: GoalDomain,
@@ -26,7 +23,6 @@ pub(crate) struct GoalToolContext<'a> {
     pub mailbox: crate::runtime::inbound::ConversationInboundMailbox,
 }
 
-/// The compact model and programmatic value contains no internal origin evidence.
 pub(crate) fn goal_value(current: Option<&GoalSnapshot>) -> serde_json::Value {
     let Some(goal) = current else {
         return serde_json::json!({"goal": null});
@@ -48,8 +44,6 @@ pub(crate) fn goal_value(current: Option<&GoalSnapshot>) -> serde_json::Value {
     value
 }
 
-/// Leaf observer called under the domain publication mutex; never acquires
-/// coordinator locks.
 pub(crate) trait GoalObserver: Send + Sync {
     fn changed(&self, receipt: Option<&Arc<crate::durable::GoalObservationReceipt>>);
 }
@@ -64,8 +58,6 @@ pub struct GoalDomain {
     inner: Arc<GoalDomainInner>,
 }
 
-/// Reads current Goal task data once at a new logical-step boundary.
-/// Restricted Goal read capability; it cannot authorize or mutate execution.
 pub(crate) struct GoalContextReader(GoalDomain);
 
 impl GoalContextReader {
@@ -130,14 +122,6 @@ impl crate::context::ContextContributor for GoalContextContributor {
 
 struct GoalDomainInner {
     store: Arc<dyn ConversationStore>,
-    /// Orders each durable Goal commit with the authoritative observation it
-    /// publishes, so a projection can never fold a newer Goal revision before
-    /// an older one, and a read-then-CAS interrupt pause cannot interleave
-    /// with another domain commit.
-    ///
-    /// This is publication/commit ordering only. It holds no value, is never
-    /// observed, and never decides whether continuation is authorized — that
-    /// answer lives exclusively in the durable `GoalSnapshot`.
     publication: Mutex<()>,
     observer: std::sync::OnceLock<Arc<dyn GoalObserver>>,
     #[cfg(test)]
@@ -207,10 +191,6 @@ impl GoalDomain {
         self.inner.store.goal_observation_view()
     }
 
-    /// Whether durable Goal state still authorizes future autonomous work.
-    ///
-    /// # Errors
-    /// Returns a durable read failure.
     pub(crate) fn authorizes_continuation(&self) -> Result<bool, ConversationStoreError> {
         Ok(self
             .inner
@@ -219,8 +199,6 @@ impl GoalDomain {
             .is_some_and(|goal| goal.can_continue()))
     }
 
-    /// Disable pursuit at configuration publication. No Goal, or an already
-    /// disarmed Goal, requires no transaction or observation.
     pub(crate) fn disarm(&self) -> Result<(), ConversationStoreError> {
         let _publication = self
             .inner
@@ -239,9 +217,6 @@ impl GoalDomain {
         Ok(())
     }
 
-    /// Installed at the inactive `ConversationRuntime` bootstrap cut. Model
-    /// tools and controls are lifecycle-gated, so no production write can
-    /// intervene between the bootstrap read and observer installation.
     pub(crate) fn install_observer(&self, observer: Arc<dyn GoalObserver>) {
         assert!(
             self.inner.observer.set(observer).is_ok(),
@@ -274,12 +249,6 @@ impl GoalDomain {
         self.commit(write)
     }
 
-    /// Pauses only the exact durable authority that admitted the interrupted
-    /// attempt. A later revision (including pause/resume or replacement) wins
-    /// unchanged. The comparison and CAS share the publication lock with model
-    /// writes, so no model mutation can slip between them.
-    ///
-    /// Returns a storage error on failed persistence, never a fabricated pause.
     pub(crate) fn pause_if_current(
         &self,
         expected: &GoalRef,
@@ -306,8 +275,6 @@ impl GoalDomain {
         }
     }
 
-    /// The one durable commit + authoritative observation, under the held
-    /// publication boundary.
     fn commit(&self, write: GoalWrite) -> Result<GoalResult, ConversationStoreError> {
         let (result, receipt) = self.inner.store.write_goal(write)?;
         if receipt.is_some()
@@ -322,13 +289,6 @@ impl GoalDomain {
         self.inner.observer.get().is_some()
     }
 
-    /// The Goal-round durable frontier: Goal CAS/accounting and ordinary
-    /// durable Pending Inbound acceptance commit in one transaction.
-    ///
-    /// Eligibility requires an active, armed Goal with remaining budget.
-    /// Runtime coordination conditions (idle boundary, owned background and
-    /// Subagent work, human priority, lifecycle) are proven by the caller
-    /// before this frontier is reached.
     pub(crate) fn reserve_and_accept(
         &self,
         draft: impl FnOnce(GoalRef) -> InboundDraft,
@@ -358,7 +318,6 @@ impl GoalDomain {
     }
 }
 
-/// Synchronous coordinator participant, with no queue or task of its own.
 pub(crate) struct GoalRoundDriver;
 
 impl GoalRoundDriver {
@@ -439,7 +398,6 @@ mod tests {
         }
     }
 
-    /// CAS covers the phase, pursuit authorization and remaining budget.
     #[test]
     fn goal_transitions_change_revision_only_for_real_effects() {
         let (store, domain) = fixture();
@@ -519,7 +477,6 @@ mod tests {
                 phase == GoalPhase::Active
             );
             assert_eq!(goal.blocked_reason.is_some(), phase == GoalPhase::Blocked);
-            // A stale GoalRef can never overwrite the newer transition.
             let rejected = domain
                 .write(GoalWrite::Mutate {
                     expected: stale.clone(),
@@ -535,9 +492,6 @@ mod tests {
         assert_ne!(create(&domain).reference.id, goal.reference.id);
     }
 
-    /// Issue #351: no phase but `Active` — and no exhausted budget — can
-    /// cross the Goal-round frontier. Zero autonomous rounds are admitted and
-    /// no journal fact is written.
     #[test]
     fn goal351_paused_blocked_complete_and_exhausted_admit_zero_rounds() {
         for mutation in [
@@ -566,9 +520,6 @@ mod tests {
             assert_eq!(store.load_goal().unwrap(), Some(stopped));
             assert_eq!(store.read_events(None, 64).unwrap().events, facts);
         }
-        // Budget exhaustion: Active, but nothing left to authorize. The
-        // frontier refuses without a durable write, so repeated eligible idle
-        // boundaries cannot busy-loop.
         let (store, domain) = fixture();
         let goal = domain
             .write(GoalWrite::Create {
@@ -715,9 +666,6 @@ mod tests {
         assert_eq!(store.load_goal().unwrap(), Some(goal));
     }
 
-    /// Issue #351: an explicit interrupt's durable half. `pause_if_current`
-    /// reads and compare-and-sets inside one publication boundary, pauses
-    /// only an Active Goal, and never fabricates a transition.
     #[test]
     fn goal351_interrupt_pause_commits_active_to_paused_and_nothing_else() {
         let (store, domain) = fixture();
@@ -736,7 +684,6 @@ mod tests {
         assert_eq!(paused.phase, GoalPhase::Paused);
         assert_eq!(paused.reference.revision, goal.reference.revision + 1);
         assert_eq!(store.load_goal().unwrap(), Some(paused.clone()));
-        // Already Paused and Blocked are left exactly as they are.
         assert_eq!(domain.pause_if_current(&paused.reference).unwrap(), None);
         assert_eq!(store.load_goal().unwrap(), Some(paused.clone()));
         let resumed = domain
@@ -790,8 +737,6 @@ mod tests {
         );
         assert_eq!(store.load_goal().unwrap(), Some(goal.clone()));
         assert_eq!(store.read_events(None, 64).unwrap().events, before);
-        // The rolled-back mutation left durable phase untouched, so the Goal
-        // is still exactly as authorized to continue as it was.
         assert!(domain.authorizes_continuation().unwrap());
         assert_eq!(
             domain.view().unwrap(),
@@ -806,8 +751,6 @@ mod tests {
         );
     }
 
-    /// A fresh domain inherits durable pursuit authorization. Accepted rounds
-    /// are never refunded or replayed.
     #[test]
     fn goal351_atomic_round_frontier_survives_a_fresh_domain_owner() {
         let (store, domain) = fixture();
@@ -843,13 +786,9 @@ mod tests {
             recovered.authorizes_continuation().unwrap(),
             "durable Active still authorizes continuation after recovery"
         );
-        // The committed round's inbound is still pending, so the frontier
-        // refuses a second round: the accepted work is recovered through
-        // ordinary durable inbound, never replayed by a Goal mechanism.
         assert!(recovered.reserve_and_accept(draft).unwrap().is_none());
         assert_eq!(store.load_pending().unwrap().len(), 1);
         assert_eq!(store.load_goal().unwrap(), Some(committed.clone()));
-        // Pausing the recovered Goal ends authorization with no refund.
         recovered
             .pause_if_current(&committed.reference)
             .unwrap()
@@ -1103,7 +1042,6 @@ mod tests {
             GoalMutation::Resume,
             GoalMutation::Complete,
         ] {
-            // The registered command surface stays stable across transitions.
             goal = domain
                 .write(GoalWrite::Mutate {
                     expected: goal.reference,
@@ -1203,9 +1141,6 @@ mod tests {
         );
     }
 
-    /// Issue #351: durable Goal state is the only recovery authority. Even
-    /// with the Event Journal deleted, reopening the file reconstructs exactly
-    /// the same Active Goal, still authorized to continue.
     #[test]
     fn goal351_file_reopen_uses_durable_state_even_without_the_journal() {
         let dir = tempfile::tempdir().unwrap();
@@ -1225,8 +1160,6 @@ mod tests {
                     }
                 }
             )));
-            // The bounded audit vocabulary carries state writes and committed
-            // round admissions only. There is no activation fact to record.
             assert!(
                 !serde_json::to_string(&facts)
                     .unwrap()

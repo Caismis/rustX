@@ -11,8 +11,6 @@ type Close = (code: number, reason: string) => void;
 const target: AttachmentTarget = { session_id: 'A', conversation_id: 'conversation-A', runtime_incarnation: '1', attachment_id: 'attachment-A' };
 const nativeCheckpoint = { type: 'checkpoint', checkpoint: checkpoint(snapshot()) };
 
-/** Only the physical callback boundary is fake. It has no queue or admission
- * algorithm: every forward and every Native response is driven by the test. */
 class FakeRoute {
   readonly nativeFrames: Frame[] = [];
   readonly browserFrames: Frame[] = [];
@@ -62,7 +60,6 @@ const browserBatch = (route: FakeRoute, count = 6) => {
 function observeThread(route: FakeRoute) {
   route.browser('native-metadata', 'session/read', { session_id: 'A' });
   route.reply('native-metadata', { type: 'session', session: { id: 'A', active_conversation_id: target.conversation_id } });
-  // Setup has settled; occupancy assertions below observe only the test work.
   route.nativeFrames.length = 0; route.browserFrames.length = 0;
 }
 

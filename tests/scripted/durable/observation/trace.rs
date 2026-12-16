@@ -1,5 +1,3 @@
-//! Bounded observation regressions: trace.
-
 mod auxiliary;
 
 use crate::durable::model::snapshot::RequestSnapshot;
@@ -23,7 +21,6 @@ use rustx_types::runtime::identity::{
 };
 use rustx_types::tools::types::ToolCall;
 
-// Original J/C/request bodies are an independent oracle, never default read input.
 fn trace_batch_append(store: &SqliteConversationStore, first: usize, count: usize) -> Vec<u64> {
     let mut sequences = Vec::new();
     for index in first..first + count {
@@ -702,8 +699,6 @@ fn t08_t10_t14_t19_published_trace_raw_fields_bind_after_original_retention() {
             .canonical_fields_ready
             .unwrap()
     );
-    // Removing the entire original representation cannot turn the retained
-    // Raw source selector back into a reserialized canonical fallback.
     store
         .lock()
         .unwrap()
@@ -719,8 +714,6 @@ fn t08_t10_t14_t19_published_trace_raw_fields_bind_after_original_retention() {
     assert_eq!(store.load_canonical().unwrap(), vec![message]);
 }
 pub(super) fn trace_large_request(store: &SqliteConversationStore) -> (RequestSnapshot, u64, u64) {
-    // RequestStart requires each Original model input record <=1 MiB.
-    // Keep it hundreds of KiB, independently larger than every display header.
     store
         .initialize(&[user_message(
             "trace-original-input",
@@ -1338,8 +1331,6 @@ fn t08_t12_t19_pending_adoption_expires_full_cut_but_preserves_indexed_original_
         limit: 1,
     };
     let before = reader.read_presentation_events(&original_query).unwrap();
-    // Force the real writer commit between the two reader calls. Neither
-    // handle holds a read transaction across the native adoption boundary.
     let adopted = writer
         .adopt_pending_batch(accepted.sequence, Some(owner.clone()))
         .unwrap();

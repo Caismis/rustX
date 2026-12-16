@@ -1,4 +1,3 @@
-//! Bounded immutable request inspection over native commit-owned field indexes.
 use crate::durable::ConversationStore;
 use crate::observation::cut::{CheckpointPageItem, CheckpointReadCut};
 use crate::runtime_client::checkpoint::{CheckpointPage, CheckpointValueChunk};
@@ -84,7 +83,6 @@ pub(crate) fn selection(domain: &str) -> Option<(u64, Vec<String>)> {
         .collect();
     Some((sequence, path))
 }
-/// Resolve the preceding request without changing either store's read authority.
 fn preceding_source(
     store: &dyn ConversationStore,
     sequence: u64,
@@ -554,7 +552,6 @@ pub(crate) fn read(
     })
 }
 
-/// A retained-history cut is created by the existing durable source owner.
 pub(crate) fn history_cut(
     store: &dyn ConversationStore,
 ) -> Result<CheckpointReadCut, RuntimeClientError> {

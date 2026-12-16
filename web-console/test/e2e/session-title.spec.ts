@@ -7,8 +7,6 @@ import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, openEmptySession, selectedSessionId } from './shell-actions';
 
 for (const width of [1440, 390]) test(`native automatic Title, explicit invocation and manual precedence (${width})`, async ({ page }, info) => {
-  // Independent strict scripts make concurrent primary/Title request ordering
-  // observable without weakening either provider's assertions.
   const primary = await startDogfood('web_session_title_primary');
   const auxiliary = await startDogfood('web_session_title_auxiliary');
   const errors: string[] = [];

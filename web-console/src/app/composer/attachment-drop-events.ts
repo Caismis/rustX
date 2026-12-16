@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-/** Document drag-and-drop listeners owned by one mounted attachment view. */
 import { transferInputs, type IntakeInput } from '../../client/uploads'
 
 /**
@@ -25,8 +24,6 @@ export function installDocumentDropEvents(
     const target = event.target instanceof Element ? event.target.closest('[data-file-drop-owner]') : null
     if (target) return target === element
     const focused = document.activeElement?.closest('[data-file-drop-owner]') ?? null
-    // A targeted or focused pane wins. Otherwise the first visible listener
-    // claims the document drop by preventing its default, exactly once.
     return !visible(focused) || focused === element
   }
   const fileTransfer = (event: globalThis.DragEvent): DataTransfer | null => {

@@ -398,8 +398,6 @@ it('older child transcript retains its original observation proof through native
   expect(ui.queryByText('current child page')).toBeNull();
   const fresh = await server.waitFor('agent/observe', 2);
   await act(async () => { server.socket.success(fresh, childConversation(page('fresh child page', '20'))); });
-  // The committed row at cursor 10 is durable history the reattached head
-  // window already moved past; it stays retained beside the fresh row.
   expect(ui.getByText('fresh child page')).toBeTruthy(); expect(ui.getByText('current child page')).toBeTruthy();
   expect(server.requests.filter(row => row.request.method === 'agent/transcript' && row.request.params.target.attachment_id === originalTarget.attachment_id)).toHaveLength(1);
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(2);
@@ -425,8 +423,6 @@ it.each(['wait-release', 'interrupt-switch', 'message-release'] as const)('%s ca
     : kind === 'interrupt-switch' ? { type: 'agent_interruption_accepted', agent_id: agent.agent_id, activation_id: 'obsolete' }
     : { type: 'agent_wait', agent_id: agent.agent_id, activation_id: 'obsolete', outcome: 'succeeded' }); });
   expect(ui.queryByText('succeeded')).toBeNull(); expect(ui.queryByRole('alert')).toBeNull();
-  // Native accepted input consumes its exact editor revision even though
-  // the old observation has lost permission to publish Agent state.
   if (kind === 'message-release') expect((ui.getByRole('textbox') as HTMLTextAreaElement).value).toBe('');
   expect(server.requests.filter(r => r.request.method === 'session/checkpoint')).toHaveLength(1);
   expect(server.requests.filter(r => r.request.method === method)).toHaveLength(1);

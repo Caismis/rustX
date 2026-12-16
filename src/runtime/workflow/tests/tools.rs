@@ -1,4 +1,3 @@
-//! WF-02 boundary tests. Gates identify the interleaving; no sleeps establish order.
 #![cfg(unix)]
 use crate::durable::JournalStore;
 #[path = "tool_composition.rs"]
@@ -56,12 +55,12 @@ impl ToolExecutor for Probe {
                     ..ToolProgress::default()
                 });
                 let count = self.starts.fetch_add(1, Ordering::SeqCst) + 1;
-                self.started.send_replace(count); // proves the first physical poll happened
+                self.started.send_replace(count);
                 if let Some(release) = &self.release {
                     tokio::select! {
                         biased;
                         () = cancellation.cancelled() => {
-                            self.cancelled.send_replace(true); // proves native cancellation was observed
+                            self.cancelled.send_replace(true);
                             if let Some(settled) = &self.settled { settled.notified().await; }
                             return terminal(ToolExecutionStatus::Cancelled { reason: cancellation.reason(), phase: ToolCancellationPhase::DuringExecution });
                         },
@@ -170,7 +169,7 @@ fn context_with_environment(
         plane.conversation_id.clone(),
         plane.dir.path().join("workspace"),
         CapabilityRevision::new(1),
-        Arc::new(ToolRegistry::new()), // deliberately inactive in the parent's model surface
+        Arc::new(ToolRegistry::new()),
         Arc::new(crate::capabilities::AvailableToolCatalog::new(
             ToolRegistry::from_registrations([registration])
                 .unwrap()
@@ -438,7 +437,7 @@ async fn cancellation_before_node_admission_starts_zero_executors() {
     let probe = Probe::new(ToolExecutionStatus::Success);
     let context = context(&plane, probe.clone(), full_access_lifecycle());
     let (trigger, cancellation) = workflow_cancellation();
-    trigger.cancel(); // cancellation is observable before execute_block's node frontier
+    trigger.cancel();
     assert!(
         runtime
             .run_test_foreground(
@@ -479,7 +478,7 @@ async fn cancellation_during_execution_drains_native_settlement_before_node_term
     });
     started.wait_for(|value| *value == 1).await.unwrap();
     trigger.cancel();
-    cancelled.wait_for(|value| *value).await.unwrap(); // executor is now parked in physical cleanup
+    cancelled.wait_for(|value| *value).await.unwrap();
     assert!(!task.is_finished());
     assert!(
         !plane
@@ -507,8 +506,6 @@ async fn native_observation_store_failure_has_no_permission_or_outcome_authority
     let runtime = workflow_runtime(&plane);
     let probe = Probe::new(ToolExecutionStatus::Success);
     let context = context(&plane, probe.clone(), full_access_lifecycle());
-    // Fail every observation, including Prepared, Started, Progress and Completed.
-    // The store's real append boundary consumes these injected failures.
     plane.store.arm_fail_event_times(100);
     let (_, cancellation) = workflow_cancellation();
     let (result, _) = run_outer(runtime, program(), context, cancellation).await;
@@ -669,11 +666,11 @@ async fn outer_total_deadline_survives_new_leaf_at_capacity_one_and_drains_settl
     let mut cancelled = probe.cancelled.subscribe();
     let (_, cancellation) = workflow_cancellation();
     let task = tokio::spawn(run_outer(runtime, program, context, cancellation));
-    started.wait_for(|n| *n == 1).await.unwrap(); // outer and first leaf armed at t=0
+    started.wait_for(|n| *n == 1).await.unwrap();
     clock.advance(60);
     release.notify_one();
-    started.wait_for(|n| *n == 2).await.unwrap(); // first sequential leaf released its exclusive gate
-    clock.advance(40); // outer t=100; second leaf only 40ms into its own 1000ms policy
+    started.wait_for(|n| *n == 2).await.unwrap();
+    clock.advance(40);
     cancelled.wait_for(|value| *value).await.unwrap();
     assert!(
         !task.is_finished(),
@@ -797,7 +794,7 @@ async fn agent_tool_branch_return_uses_committed_typed_binding() {
             )
             .await
     });
-    child.expect_delegate().await; // exact Agent admission; Tool has not started
+    child.expect_delegate().await;
     assert_eq!(probe.starts.load(Ordering::SeqCst), 0);
     child
         .send_result(
@@ -890,7 +887,7 @@ async fn ordinary_approval_denial_starts_zero_and_allow_executes_exact_prepared_
                 program(),
                 ToolCallId::new("outer"),
                 context,
-                json!({"passed":true}), // approval must see normalized false, not this caller input
+                json!({"passed":true}),
                 cancellation,
             )
             .await;
@@ -1021,7 +1018,6 @@ fn authority_rejects_changed_identity_and_unadmitted_selection() {
 #[path = "admission.rs"]
 mod admission;
 
-/// Fails its first `failures` calls, then passes; records each invocation.
 struct Flaky {
     failures: AtomicUsize,
     ids: std::sync::Mutex<Vec<ToolInvocationId>>,
@@ -1061,8 +1057,6 @@ impl ToolExecutor for Flaky {
     }
 }
 
-/// One Tool node with `failure` handling whose value, or on a fail branch
-/// its error, is the Workflow's output.
 fn failing_program(failure: &Value) -> Arc<WorkflowProgram> {
     let passed = schema(json!({"passed":{"type":"boolean"}}), &["passed"]);
     let fail_branch = failure["on_error"]["type"] == "fail_branch";
@@ -1120,8 +1114,6 @@ async fn run_flaky(
     (value, ids)
 }
 
-/// As Dify's tool node: a failed call is made again as its own invocation,
-/// then a call that still failed stops the run, defaults, or takes `fail`.
 #[tokio::test]
 async fn a_failed_tool_is_retried_as_new_invocations_then_handled() {
     let retry = json!({"retry":{"max_retries":2,"interval_seconds":0.1}});
@@ -1242,8 +1234,6 @@ fn workflow_bash_advertises_foreground_arguments() {
     assert!(!bash.description.contains("run_in_background"));
 }
 
-/// As Dify's tool outputs: a node's result is fixed by its Tool. A Workflow
-/// object contract is structured; anything else is the Tool's `{text}`.
 #[test]
 fn tool_results_are_declared_by_the_tool() {
     let choices = crate::runtime::workflow::selectable_builtin_tools();
@@ -1264,8 +1254,6 @@ fn tool_results_are_declared_by_the_tool() {
         schema["required"],
         json!(["exit_code", "stdout", "stderr", "combined"])
     );
-    // A schema outside the Workflow vocabulary (as FastMCP's wrapped
-    // results), or a non-object one, is not a node contract.
     for open in [
         json!({"type":"object","properties":{"result":{"type":"string"}},"required":["result"],"x-fastmcp-wrap-result":true}),
         json!({"type":"string"}),
@@ -1298,9 +1286,6 @@ fn tool_results_are_declared_by_the_tool() {
     );
 }
 
-/// A `NativeExecutionContext` whose native services run on an arbitrary
-/// `ConversationToolRuntime` — used to bind a real admitted Execution
-/// Client scope into the Workflow invocation path.
 fn scoped_context(
     plane: &WorkflowTestPlane,
     registrations: Vec<crate::tools::executor::ValidatedToolRegistration>,
@@ -1320,7 +1305,7 @@ fn scoped_context(
         plane.conversation_id.clone(),
         plane.dir.path().join("workspace"),
         CapabilityRevision::new(1),
-        Arc::new(ToolRegistry::new()), // deliberately inactive in the parent's model surface
+        Arc::new(ToolRegistry::new()),
         Arc::new(crate::capabilities::AvailableToolCatalog::new(
             registrations,
         )),
@@ -1370,8 +1355,6 @@ fn scoped_context(
     crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)
 }
 
-/// One trivial Workflow that calls the native `write` tool once, through
-/// the same Tool node protocol a production program would.
 fn write_program() -> Arc<WorkflowProgram> {
     Arc::new(
         compile_test(
@@ -1394,10 +1377,6 @@ fn write_program() -> Arc<WorkflowProgram> {
     )
 }
 
-/// One Workflow test plane whose `ConversationToolRuntime` dispatches
-/// through a real admitted Execution Client bound to its workspace: the
-/// full native registry is admitted to the Workflow, and the returned
-/// fixture keeps the child alive for the test.
 fn bound_plane(
     plane: &WorkflowTestPlane,
     lifecycle: crate::agent::AttemptLifecycle,
@@ -1443,12 +1422,6 @@ fn bound_plane(
     )
 }
 
-/// The Workflow-native write contract: the `write` tool node binds its
-/// ticketed preparation on the Session's admitted Client before the
-/// permission view, authorization decides, and the commit or abort lands
-/// exactly once — all through the real child process. One workspace and
-/// one fixture serve both verdicts: a `FullAccess` run publishes, a Plan
-/// run's denial aborts the preparation and leaves the target absent.
 #[tokio::test]
 async fn workflow_write_prepares_authorizes_and_commits_through_the_client() {
     let plane = workflow_test_plane(1);
@@ -1471,8 +1444,6 @@ async fn workflow_write_prepares_authorizes_and_commits_through_the_client() {
         "from workflow\n"
     );
 
-    // The same program under Plan is denied before the commit: the
-    // ticketed preparation is aborted explicitly and nothing is written.
     let plane = workflow_test_plane(1);
     let workspace = plane.dir.path().join("workspace");
     let (context, _execution) = bound_plane(

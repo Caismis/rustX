@@ -1,5 +1,3 @@
-//! Browser acceptance setup only: allocate real immutable bytes through the
-//! Artifact owner. Never linked into the product or exposed as a Host API.
 use rustx::runtime::identity::ConversationId;
 use rustx::tools::artifacts::ArtifactStore;
 

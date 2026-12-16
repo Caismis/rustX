@@ -119,25 +119,14 @@ pub struct ManagedPythonPermissionsDocument {
 /// One validated package with an owned, file-backed source snapshot.
 #[derive(Debug, Clone)]
 pub struct PythonToolPackage {
-    /// The package name: its folder name, validated identifier-safe.
     name: String,
-    /// The workspace folder the snapshot was read from (diagnostics only;
-    /// the server never runs from this live root).
     root: PathBuf,
-    /// Every package file, sorted by package-relative path.
-    ///
-    /// Excludes [`PERMISSIONS_FILE`]: that document is resource metadata
-    /// captured onto this package, not frozen server source.
     files: Vec<PathBuf>,
     source: PackageSource,
     source_digest: String,
     pub(crate) watch_directories: Option<Vec<PathBuf>>,
-    /// The normalized dependency lines of `requirements.txt` (comments and
-    /// blank lines removed), in file order.
     requirements: Vec<String>,
-    /// Source-default three-mode permission object from [`PERMISSIONS_FILE`].
     permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
-    /// Exact-tool permission exceptions from [`PERMISSIONS_FILE`].
     tool_permissions: BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
 }
 
@@ -212,8 +201,6 @@ impl ClientSource {
             transport::{PAGE_REQUEST_TIMEOUT, recoverable_lane_loss},
         };
         use std::time::{Duration, Instant};
-        // Each subprocess retains its own legacy hard limit. The waiter
-        // additionally caps the full probe + lock + sync sequence.
         let cutoff = Instant::now() + Duration::from_mins(22);
         loop {
             if cancellation.is_cancelled() || Instant::now() >= cutoff {
@@ -251,8 +238,6 @@ impl ClientSource {
     }
 }
 
-/// One anonymous backing file, with bounded in-memory file coordinates. Its last
-/// Arc closes the descriptor; the kernel owns cleanup even after cancellation.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 struct PythonSource {
@@ -417,8 +402,6 @@ impl PythonToolPackage {
                     Ok(Err(error)) => error.to_string(),
                     Err(error) => error.to_string(),
                 };
-                // Serialize cleanup with verification so a retry cannot reuse a
-                // rejected snapshot or race a delayed release of its key.
                 owner
                     .endpoint
                     .clone()
@@ -497,8 +480,6 @@ pub fn python_server_id(folder_name: &str) -> McpServerId {
 
 #[cfg(test)]
 thread_local! {
-    // The package parser is synchronous. This owner-local hook counts entry,
-    // including failures before reading bytes; it makes no cross-task claims.
     pub(crate) static PACKAGE_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -534,8 +515,6 @@ pub(crate) fn discover_package(
         other => other,
     })?;
     let mut files = collect_files(root, cancellation)?;
-    // Membership is already complete. Reject malformed winning candidates
-    // before creating capture storage or reading any supporting asset bytes.
     if !files.iter().any(|path| path == Path::new(SERVER_FILE)) {
         return Err(invalid(format!(
             "the package has no {SERVER_FILE} (the managed FastMCP server)"
@@ -549,9 +528,6 @@ pub(crate) fn discover_package(
             "the package has no {REQUIREMENTS_FILE} (required, even when empty)"
         )));
     }
-    // Resource permissions are package metadata, not frozen server source:
-    // parse them off the winning folder, then exclude the document from the
-    // code/dependency fingerprint and prepared env cache.
     let (permissions, tool_permissions) = take_permissions_document(&mut files, root, &invalid)?;
     let (source, source_digest, requirements) =
         capture_package_source(root, &files, cancellation, requirements_error)?;
@@ -568,7 +544,6 @@ pub(crate) fn discover_package(
     })
 }
 
-/// Parses optional [`PERMISSIONS_FILE`] and removes it from the frozen source set.
 #[cfg(any(test, feature = "test-support"))]
 fn take_permissions_document(
     files: &mut Vec<PathBuf>,
@@ -588,8 +563,6 @@ fn take_permissions_document(
     parse_permissions_document(root, invalid)
 }
 
-/// Captures package source bytes into an anonymous backing file and parses
-/// `requirements.txt` declarations from the same stream.
 #[cfg(any(test, feature = "test-support"))]
 fn capture_package_source(
     root: &Path,
@@ -642,8 +615,6 @@ fn capture_package_source(
         file: source_file,
         entries,
     };
-    // Only declarations require text parsing. Binary supporting assets are copied
-    // and hashed as bytes and are never held in the parsed package representation.
     let requirements = requirements
         .finish(&source.file)
         .map_err(requirements_error)?;
@@ -664,7 +635,6 @@ impl PartialEq for PythonToolPackage {
 }
 impl Eq for PythonToolPackage {}
 
-/// Reads and validates optional [`PERMISSIONS_FILE`] from the package root.
 fn parse_permissions_document(
     root: &Path,
     invalid: &impl Fn(String) -> PythonToolError,
@@ -704,7 +674,6 @@ fn parse_permissions_bytes(
     Ok((document.permissions, tool_permissions))
 }
 
-/// Enumerate metadata through anchored directory handles, without opening links.
 #[cfg(any(test, feature = "test-support"))]
 fn collect_files(
     root: &Path,
@@ -761,13 +730,6 @@ fn collect_files(
 
 pub(crate) use rustx_types::tools::python::validate_identifier;
 
-/// Parses the normalized requirement lines of one `requirements.txt`.
-///
-/// This is deliberately conservative: the only dependency semantics rustX
-/// must own is the `fastmcp` conflict check — the managed `FastMCP` build is
-/// rustX-pinned, so a package may never declare it. Everything else is
-/// validated only far enough to become a `pyproject.toml` dependency entry;
-/// real dependency semantics (resolution, markers, indexes) belong to uv.
 #[cfg(any(test, feature = "test-support"))]
 fn parse_requirement(line: &str, number: usize) -> Result<String, String> {
     if line.starts_with('-') {
@@ -831,16 +793,6 @@ fn contains_environment_variable_reference(line: &str) -> bool {
     })
 }
 
-/// Converts parser-owned failure metadata into a short rustX-owned reason.
-///
-/// `pep-508` owns acceptance and grammar. Its `Simple` errors expose only a
-/// byte span and whether parsing found a token, not grammar-production labels;
-/// rustX selects the furthest `span().start`, breaking a same-position tie in
-/// favor of a found token. This makes Chumsky's error-vector order irrelevant
-/// while emitting only the parser-supported distinction between an unexpected
-/// end and another syntax error. Never format the parser error: its display
-/// form includes the authored token and span, which can disclose URL
-/// credentials.
 #[cfg(any(test, feature = "test-support"))]
 const MAX_REQUIREMENTS_DIAGNOSTIC_BYTE_OFFSET: usize = 16 * 1024 * 1024;
 #[cfg(any(test, feature = "test-support"))]
@@ -871,7 +823,6 @@ fn safe_pep508_diagnostic(errors: &[chumsky::error::Simple<'_, char>]) -> String
     reason
 }
 
-/// The deterministic content digest of the package source bytes alone.
 #[cfg(any(test, feature = "test-support"))]
 fn source_digest(
     root: &Path,

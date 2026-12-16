@@ -12,7 +12,7 @@ export class StopSequence {
   /** Capture disarms synchronously. Only an unconsumed editor event accepts it. */
   prepare(): (scope: StopScope, cancel: () => void) => void {
     const first = this.first;
-    this.reset(); // Release before foreground arbitration and native dispatch.
+    this.reset();
     const revision = this.revision;
     let accepted = false;
     return (scope, cancel) => {

@@ -1,4 +1,3 @@
-/** Admit the complete XLSX directory before allocating any expanded member. */
 import { inflateSync, type Unzipped } from 'fflate'
 import { buf as crc32 } from 'crc-32'
 import { FILE_PREVIEW_LIMITS } from '../../../../../shared/file-preview.ts'
@@ -90,8 +89,6 @@ export function readXlsxZip(bytes: Uint8Array<ArrayBuffer>): Unzipped {
   const result: Unzipped = Object.create(null)
   for (const entry of entries) {
     const payload = bytes.subarray(entry.start, entry.end)
-    // fflate's supplied output never grows. The extra byte distinguishes overflow
-    // from an exact result; allocating only size would silently accept truncation.
     const data = entry.method === 0 ? payload : inflateSync(payload, { out: new Uint8Array(entry.size + 1) })
     if (data.length !== entry.size || (crc32(data) >>> 0) !== entry.crc) return reject()
     result[entry.name] = data

@@ -98,14 +98,10 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
       await page.evaluate(() => localStorage.setItem('rustx-locale-v1', 'en'));
       const beforeRestore = wire.responses.length;
       await page.reload(); await connectRemote(page, fixture.endpoint, fixture.token);
-      // Changing language opens Settings, which intentionally retires pending
-      // Session preparation. Wait for this restored attachment's subscription.
       await expect.poll(() => wire.responses.slice(beforeRestore).some(row => row.method === 'session/subscribe')).toBe(true);
       await expect(page.getByText('The conversation continued after all stops.', { exact: true })).toBeVisible();
       await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled();
       await localize();
-      // Reload starts from the native bounded latest page. Older stopped
-      // output is recovered through the ordinary history gesture.
       const earlier = page.getByRole('button', { name: zh ? '加载更早' : 'Load earlier', exact: true });
       await expect.poll(async () => await controls.count() === 6 || await earlier.isVisible()).toBe(true);
       if (await earlier.isVisible()) {

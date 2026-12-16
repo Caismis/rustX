@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** CSV and TSV parsing preserves every field as literal text. */
 import Papa from 'papaparse'
 import type { Sheet } from '@fortune-sheet/core'
 import { ExcelPreviewError } from './error.ts'

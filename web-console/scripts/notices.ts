@@ -1,4 +1,3 @@
-/** Reproduce notices for the entire pinned production install closure (a superset of bundled code). */
 import { readFileSync, readdirSync, realpathSync, existsSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
@@ -59,7 +58,6 @@ function visit(file: string) {
   }
   if (!files.length) throw new Error(`Missing license text: ${key}`);
   // License wording is preserved. Normalize line endings here and trailing
-  // horizontal whitespace in the final artifact for repository whitespace checks.
   packages.set(key, files.map(name => readFileSync(join(dirname(file), name), 'utf8').replace(/\r\n/g, '\n')).join('\n'));
   for (const name of Object.keys(pkg.dependencies ?? {})) visit(locate(dirname(file), name));
 }

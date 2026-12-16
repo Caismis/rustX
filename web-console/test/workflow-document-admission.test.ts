@@ -75,7 +75,7 @@ it.each((['user', 'workspace'] as const).flatMap(scope => (['save', 'latest quer
   } else if (mode === 'authority') {
     completion = port.write('flow', source.revision, { operation: 'replace', document }).then(() => { throw new Error('Obsolete queued write dispatched'); }, error => error);
     authorityRevision++;
-    if (scope === 'user') live = 0; // Native connection retirement closes its connection-owned scratch.
+    if (scope === 'user') live = 0;
     current = { ...current, port: { ...port } };
   } else completion = pending[pending.length - 1];
   release.resolve();

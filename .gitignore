@@ -6,26 +6,21 @@
 !.env.example
 .DS_Store
 
-# Local runtime state
 /.rustx
 /examples/local-runtime/.rustx
 /runtime-data
 /workspace
 
-# TUI client
 /tui/node_modules
 /protocol/app-server/node_modules
 
-# Provider emulator (uv manages the environment; the lockfile is committed)
 /test-support/fake-provider/.venv
 /test-support/fake-provider/.pytest_cache
 __pycache__/
 *.pyc
 
-# Development launcher
 /dev/node_modules
 
-# Local decision and audit trails
 decisions.tsv
 .audit/
 artifacts/verify-rustx/

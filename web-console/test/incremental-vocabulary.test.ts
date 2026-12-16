@@ -60,7 +60,7 @@ it('every Session event variant has an explicit transition or documented domain 
   const beforeAudit = state;
   apply({ type: 'interaction_audit_requested', transcript_cursor: '8', audit: { ...audit, subject: { type: 'approval', invocation_id: { caller: 'agent', call_id: 'c' }, tool_id: 'bash', tool_name: 'bash', arguments_digest: 'd', reason: 'approval' } } });
   apply({ type: 'interaction_audit_settled', transcript_cursor: '9', audit: { ...audit, settlement: { type: 'approved' } } });
-  expect(state).toBe(beforeAudit); // Durable decorated entries arrive in read_domains_updated.
+  expect(state).toBe(beforeAudit);
   apply({ type: 'context_compaction_operation_updated', context: { compaction_in_progress: false, compaction_count: 0, compaction_operations: [{ status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: null, waiting_attempt_id: null, phase: 'ready', accepted_fragments: 1, diagnostic: null }, live: true }] } }); expect(state.context?.compaction_operations?.[0].status.phase).toBe('ready');
   apply({ type: 'context_compaction_started', context: { compaction_in_progress: true, compaction_count: 0, compaction_progress: { operation_id: 'overflow', mode: 'overflow', accepted_fragments: 0, source_manifest: null, generation: null } } }); expect(state.context?.compaction_in_progress).toBe(true); expect(state.context?.compaction_progress?.mode).toBe('overflow');
   apply({ type: 'context_compaction_progressed', context: { compaction_in_progress: true, compaction_count: 1, compaction_progress: { operation_id: 'overflow', mode: 'overflow', accepted_fragments: 1, source_manifest: null, generation: null } } }); expect(state.context?.compaction_count).toBe(1); expect(state.context?.compaction_progress?.mode).toBe('overflow');

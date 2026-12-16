@@ -87,7 +87,6 @@ fn interaction_audit(
     }
 }
 
-/// A deterministic session model view for projection unit tests.
 fn model_view() -> crate::model::session::SessionModelView {
     crate::scripted_suites::support::model::scripted_session_model(std::sync::Arc::new(
         crate::scripted_suites::support::model::NullAdapter,
@@ -133,8 +132,6 @@ fn checkpoint_model_status_tracks_body_eviction_under_shared_capture_budget() {
     assert!(inline.snapshot.model.is_some());
     assert!(!inline.snapshot.model_status.unwrap().body_deferred);
 
-    // Each status and the model fit individually. Together the retained
-    // conversation heads exhaust the checkpoint's shared inline allowance.
     projection.snapshot.statuses = (0..8)
         .map(|turn| AgentStatusView {
             attempt_id: attempt(),
@@ -465,7 +462,6 @@ fn loop_facts_remain_journal_observations_without_client_execution_or_history() 
     );
 }
 
-/// Opens the representative publication stream on a projection.
 fn apply_publication_open(projection: &mut RuntimeClientProjection) {
     projection.apply(ConversationObservation::PublicationOpened {
         attempt_id: attempt(),
@@ -473,7 +469,6 @@ fn apply_publication_open(projection: &mut RuntimeClientProjection) {
     });
 }
 
-/// Releases one already-committed publication frame into a projection.
 fn apply_frame(
     projection: &mut RuntimeClientProjection,
     sequence: u64,
@@ -562,7 +557,7 @@ fn auxiliary_journal_fact_advances_only_its_audit_domain() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Exercise actual Store receipts and the complete live projection path.
+#[allow(clippy::too_many_lines)]
 fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interleave() {
     use crate::durable::observation::NativeObservationTransition;
     use crate::durable::{ConversationStore, SqliteConversationStore};
@@ -853,11 +848,6 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
     }
 }
 
-/// One composed status observation for the placement suites.
-///
-/// `post_tool_batch_anchor` is the placement fact the Agent Loop froze at
-/// the tool batch commit; it is supplied by the caller exactly as the
-/// loop supplies it, never derived from projection state.
 fn status_observation(
     status_message_id: &str,
     turn: u32,
@@ -877,8 +867,6 @@ fn status_observation(
     }
 }
 
-/// One `FreshInbound`-only composition: placed by the exact inbound
-/// message identity, which needs no transcript position.
 fn fresh_inbound_status(
     status_message_id: &str,
     turn: u32,
@@ -897,8 +885,6 @@ fn fresh_inbound_status(
     )
 }
 
-/// One `PostToolBatch`-only composition, carrying the durable position
-/// its settled tool batch froze.
 fn post_tool_batch_status(
     status_message_id: &str,
     turn: u32,
@@ -915,15 +901,12 @@ fn post_tool_batch_status(
     )
 }
 
-/// The transcript-position placement one composition publishes, if any.
 fn published_anchor(view: &AgentStatusView) -> Option<RuntimeClientTranscriptCursor> {
     view.opportunities
         .post_tool_batch
         .and_then(|batch| batch.transcript_anchor)
 }
 
-/// Commits one visible canonical message at a durable transcript
-/// position.
 fn commit_at(projection: &mut RuntimeClientProjection, id: &str, cursor: u64) {
     projection.apply(ConversationObservation::Committed {
         attempt_id: Some(attempt()),
@@ -940,10 +923,6 @@ fn commit_at(projection: &mut RuntimeClientProjection, id: &str, cursor: u64) {
     });
 }
 
-/// A `FreshInbound` composition is placed by the exact inbound message
-/// identity its opportunity carries, and publishes no transcript
-/// position: a message identity is the stronger fact, and nothing later
-/// can move it.
 #[test]
 fn fresh_inbound_status_is_placed_by_message_identity() {
     let mut projection = projection();
@@ -975,7 +954,6 @@ fn fresh_inbound_status_is_placed_by_message_identity() {
         "a FreshInbound composition needs no transcript position"
     );
 
-    // A later commit changes nothing about an already-composed status.
     commit_at(&mut projection, "user-2", 9);
     let (snapshot, _) = projection.snapshot().expect("snapshot");
     assert_eq!(
@@ -989,15 +967,6 @@ fn fresh_inbound_status_is_placed_by_message_identity() {
     );
 }
 
-/// A `PostToolBatch` composition publishes exactly the placement the
-/// Agent Loop froze at its tool batch commit — **not** whatever durable
-/// position the conversation happens to have reached when the projection
-/// folds the observation.
-///
-/// This is the invariant that a fold-time frontier violated. Inbound
-/// acceptance is an independent durable boundary and may legally commit
-/// between the composition and its observation; the interleaving below is
-/// exactly that case, folded in the order it can really occur.
 #[test]
 fn post_tool_batch_status_keeps_the_anchor_its_batch_froze() {
     let mut projection = projection();
@@ -1010,8 +979,6 @@ fn post_tool_batch_status_keeps_the_anchor_its_batch_froze() {
     commit_at(&mut projection, "user-1", 3);
     commit_at(&mut projection, "tool-result", 5);
 
-    // Unrelated durable transcript activity lands before the status
-    // observation reaches the projection.
     commit_at(&mut projection, "unrelated-inbound", 6);
 
     projection.apply(ConversationObservation::Status(
@@ -1030,8 +997,6 @@ fn post_tool_batch_status_keeps_the_anchor_its_batch_froze() {
     );
 }
 
-/// A new attempt is not a retraction: an earlier composition stays in the
-/// window, at its own placement, and a later one is added beside it.
 #[test]
 fn a_later_attempt_neither_removes_nor_relocates_an_earlier_status() {
     let mut projection = projection();
@@ -1079,9 +1044,6 @@ fn a_later_attempt_neither_removes_nor_relocates_an_earlier_status() {
     );
 }
 
-/// Identity is the composed status message: observing one composition
-/// twice describes one historical fact, evicts nothing, and the window
-/// stays bounded.
 #[test]
 fn the_agent_status_window_is_identity_keyed_and_bounded() {
     let mut projection = projection();
@@ -1124,13 +1086,6 @@ fn the_agent_status_window_is_identity_keyed_and_bounded() {
     );
 }
 
-/// A continuously subscribed client that folds status-window
-/// transitions exactly as the TUI reducer does.
-///
-/// It is deliberately dumb: it removes the identity the runtime says its
-/// own admission evicted, then appends by identity. It does not know
-/// `AGENT_STATUS_WINDOW`, does not count entries, and makes no retention
-/// decision of its own.
 struct LiveStatusClient {
     subscriber: u64,
     statuses: Vec<AgentStatusView>,
@@ -1149,7 +1104,6 @@ impl LiveStatusClient {
         }
     }
 
-    /// Drains everything published so far and folds it.
     fn drain(&mut self, projection: &mut RuntimeClientProjection) {
         loop {
             match projection.poll_subscriber(self.subscriber) {
@@ -1185,19 +1139,6 @@ impl LiveStatusClient {
     }
 }
 
-/// **The bounded-window convergence invariant.**
-///
-/// Folding every live event through cursor `C` and replacing state from
-/// the authoritative snapshot at cursor `C` must reconstruct the same
-/// semantic presentation state — past the retention bound as well as
-/// below it.
-///
-/// The client here is deliberately dumb: it applies the eviction each
-/// event carries and appends by identity. It does not know
-/// `AGENT_STATUS_WINDOW`, does not count, and makes no retention
-/// decision, which is the entire point — with two retention owners this
-/// fold and the snapshot would diverge from the 65th distinct
-/// composition onwards.
 #[test]
 fn the_status_window_converges_between_live_fold_and_snapshot_repair() {
     let mut projection = projection();
@@ -1257,12 +1198,6 @@ fn the_status_window_converges_between_live_fold_and_snapshot_repair() {
     }
 }
 
-/// Replay combined with eviction: re-observing a composition the window
-/// already holds must not displace another one.
-///
-/// This is the failure a client-side retention rule invites — a second
-/// "append then trim" would drop the oldest entry on every replay, while
-/// the runtime's own window would not move at all.
 #[test]
 fn replaying_a_composition_evicts_nothing_from_a_full_window() {
     let mut projection = projection();
@@ -1281,7 +1216,6 @@ fn replaying_a_composition_evicts_nothing_from_a_full_window() {
     let (before, _) = projection.snapshot().expect("snapshot");
     let evictions_before = live.evictions.len();
 
-    // Replay the newest composition and one that is still retained.
     for observation in [
         observations.last().expect("newest").clone(),
         observations[AGENT_STATUS_WINDOW].clone(),
@@ -1305,41 +1239,9 @@ fn replaying_a_composition_evicts_nothing_from_a_full_window() {
     );
 }
 
-// -----------------------------------------------------------------------
-// The PostToolBatch anchor race.
-//
-// The Agent Loop's status linearization is:
-//
-// ```text
-// canonical ToolResult batch commits          <- placement determined here
-//   -> pending PostToolBatch opportunity
-//   -> next primary-step preparation
-//   -> Agent Status composed
-//   -> durable model-turn-start commit
-//   -> observe_status                          <- placement observed here
-// ```
-//
-// Inbound acceptance is an independent durable boundary and may commit
-// anywhere in that window. The test below parks the loop at
-// `observe_status`, durably adopts an unrelated inbound message while it
-// is parked, folds that commit into the Runtime Client projection, and
-// only then releases the status. Anything that derived placement at the
-// fold would produce the inbound's cursor; the frozen fact does not.
-// -----------------------------------------------------------------------
-
-/// An observer that folds every execution fact into a Runtime Client
-/// projection, but parks the first `PostToolBatch` status observation
-/// before it reaches the projection.
-///
-/// The park is a real rendezvous: `observe_status` is a synchronous
-/// Agent Loop callback, so blocking in it blocks the loop itself. The
-/// controlling task therefore provably runs *between* the composition and
-/// its publication — not merely at some convenient moment.
 struct StatusParkObserver {
     projection: Arc<Mutex<RuntimeClientProjection>>,
-    /// Every observed canonical commit with a durable position.
     commits: Mutex<Vec<(MessageId, crate::durable::TranscriptCursor)>>,
-    /// Set when the loop is parked inside `observe_status`.
     parked: tokio::sync::watch::Sender<bool>,
     release: Mutex<std::sync::mpsc::Receiver<()>>,
     released: Mutex<bool>,
@@ -1375,8 +1277,6 @@ impl StatusParkObserver {
             .apply(observation);
     }
 
-    /// The durable position of the last committed tool message: the
-    /// canonical `ToolResult` batch's own transcript frontier.
     fn tool_batch_cursor(&self) -> crate::durable::TranscriptCursor {
         *self
             .commits
@@ -1433,8 +1333,6 @@ impl AgentExecutionObserver for StatusParkObserver {
             && !*self.released.lock().expect("release flag lock");
         if park {
             self.parked.send_replace(true);
-            // Blocks the Agent Loop here, before the Runtime Client can
-            // fold anything about this composition.
             let _ = self.release.lock().expect("release lock").recv();
             *self.released.lock().expect("release flag lock") = true;
         }
@@ -1490,8 +1388,6 @@ async fn drive_anchor_race(
         .expect("the status park stays open");
     let batch_cursor = observer.tool_batch_cursor();
 
-    // An independent durable boundary: a new inbound message is adopted,
-    // and the durable transcript advances past the batch.
     mailbox
         .enqueue(UserMessageBlock {
             id: MessageId::new("unrelated-inbound"),
@@ -1624,8 +1520,6 @@ fn anchor_race_model() -> Arc<FakeModel> {
     ]))
 }
 
-/// A context runtime with a real Agent Status engine and no compaction
-/// pressure, so the only status decision under test is placement.
 fn anchor_race_context_runtime() -> ContextRuntime {
     ContextRuntime::with_scripted_summarizer(
         ContextEngine::new(
@@ -1643,8 +1537,6 @@ fn anchor_race_context_runtime() -> ContextRuntime {
     )
 }
 
-/// The attempt request of the anchor race: a pure continuation, so the
-/// only status opportunity this attempt can produce is `PostToolBatch`.
 fn anchor_race_request(
     conversation_id: ConversationId,
     model: Arc<FakeModel>,
@@ -1865,7 +1757,6 @@ fn collect(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CompactionOrderFact {
-    /// The typed checkpoint and local completion fact committed atomically.
     RuntimeCompactionCompleted,
     ClientContextCompacted,
     ClientAttemptSettled,
@@ -2127,12 +2018,6 @@ async fn run_compaction_order_case(
     (result, observer, facts)
 }
 
-/// A successful committed compaction has one ordered fact path: the
-/// immutable checkpoint activation/receipt, the actual local completion event, the
-/// Runtime Client event, and terminal settlement.
-///
-/// The ordering is the client-visible invariant: no `ContextCompacted`
-/// may imply success before immutable content and the durable Projection Head exist.
 #[tokio::test]
 async fn committed_compaction_order_is_canonical_and_terminal_last() {
     let (result, observer, facts) = run_compaction_order_case(false).await;
@@ -2175,9 +2060,6 @@ async fn committed_compaction_order_is_canonical_and_terminal_last() {
     );
 }
 
-/// A failed compaction publishes its live start/failure lifecycle and
-/// terminal settlement, but never commits a canonical summary and never
-/// emits canonical or client completion.
 #[tokio::test]
 async fn failed_compaction_has_no_summary_commit_or_client_event() {
     let (result, observer, facts) = run_compaction_order_case(true).await;
@@ -2218,9 +2100,6 @@ async fn failed_compaction_has_no_summary_commit_or_client_event() {
     assert!(snapshot.context.latest_compaction.is_none());
 }
 
-/// Canonical completion events advance the external context view exactly
-/// once per committed generation and preserve token-measurement
-/// provenance.
 #[test]
 fn committed_compactions_are_visible_without_exposing_summary_content() {
     let mut projection = projection();
@@ -2712,8 +2591,6 @@ fn read_failure_requires_successful_source_read_at_the_current_dependency_revisi
     assert!(projection.install_read_domains(&next, Ok(domains), true));
     assert!(projection.read_failure.is_none());
     assert!(projection.read_domain_cut().is_none());
-    // An older in-flight read for the same fence cannot poison a cut which
-    // another successful owner has already established.
     assert!(!projection.install_read_domains(
         &next,
         Err(crate::durable::ConversationStoreError::InvalidReference(
@@ -2771,13 +2648,7 @@ fn frame(sequence: u64, payload: PublicationPayload) -> PublicationFrame {
     }
 }
 
-/// The representative attempt sequence: streaming publication, a tool
-/// call, execution, and terminal settlement.
-///
-/// Streaming assembly arrives as durably committed publication frames
-/// (Issue #108); only the surrounding execution facts are Event Journal
-/// observations.
-#[allow(clippy::too_many_lines)] // Representative event history for projection conformance.
+#[allow(clippy::too_many_lines)]
 fn representative_sequence() -> Vec<ConversationObservation> {
     let mut observations = vec![
         event_observation(RuntimeEvent::AttemptStarted {
@@ -2883,9 +2754,6 @@ fn representative_sequence() -> Vec<ConversationObservation> {
     observations
 }
 
-/// The projection is deterministic: applying the same representative
-/// sequence twice produces identical event sequences and identical
-/// snapshots.
 #[test]
 fn representative_sequence_projects_deterministically() {
     let mut first = projection();
@@ -2906,8 +2774,6 @@ fn representative_sequence_projects_deterministically() {
     assert_eq!(first_cursor, second_cursor);
 }
 
-/// Request payloads stay internal; invalidation and compaction lifecycle and
-/// committed completion are projected as runtime-owned lifecycle facts.
 #[test]
 fn request_payloads_stay_internal_and_trace_is_owned_by_journal_batch() {
     let mut projection = projection();
@@ -3267,9 +3133,6 @@ fn manual_compaction_projects_without_fabricating_an_attempt_identity() {
     ));
 }
 
-/// Turn and usage observations publish the exact values folded into the
-/// attempt view, so incremental subscribers stay synchronized with a
-/// snapshot without polling.
 #[test]
 fn turn_and_usage_events_agree_with_the_attempt_view() {
     let mut projection = projection();
@@ -3352,8 +3215,6 @@ fn shutdown_folds_into_the_snapshot_and_publishes_the_runtime_fact() {
     assert_eq!(cursor, RuntimeClientCursor::new(1));
 }
 
-/// Exactly one terminal settlement exists per attempt, and the
-/// terminal client event carries the platform outcome.
 #[test]
 fn terminal_settlement_is_unique() {
     let mut projection = projection();
@@ -3399,8 +3260,6 @@ fn terminal_settlement_is_unique() {
     ));
 }
 
-/// Provider-specific failure fields never leak: the projected failure
-/// drops the provider error code.
 #[test]
 fn provider_specific_fields_do_not_leak() {
     let mut projection = projection();
@@ -3450,8 +3309,6 @@ fn provider_specific_fields_do_not_leak() {
     assert!(text.contains("5000"));
 }
 
-/// Streamed message state folds correctly into the in-flight repair
-/// view, and committing the message clears the in-flight state.
 #[test]
 fn streamed_message_state_folds_correctly() {
     let mut projection = projection();
@@ -3476,13 +3333,10 @@ fn streamed_message_state_folds_correctly() {
             text: "hello ".to_owned(),
         }]
     );
-    // Resume after C delivers exactly the remaining delta, never a
-    // duplicate of the accumulated text.
     apply_frame(&mut projection, 1, text_frame("world"));
     let resumed = collect(&mut projection, cursor);
     assert_eq!(resumed.len(), 1, "exactly one delta is published after C");
     assert!(resumed[0].event.facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::BlockContentAdvanced { kind, inline_delta:Some(delta), .. } if kind == "text" && delta == "world")));
-    // The canonical commit clears the in-flight repair state.
     let committed = MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
         id: MessageId::new("msg-1"),
@@ -3506,10 +3360,6 @@ fn streamed_message_state_folds_correctly() {
     );
 }
 
-/// A durable commit cursor travels with the live observation even when
-/// observations arrive in the opposite order. The Runtime Client event
-/// cursor records that delivery order only; it is deliberately not the
-/// transcript order input.
 #[test]
 fn live_committed_observations_carry_durable_cursors_across_reordering() {
     let mut projection = projection();
@@ -3552,8 +3402,6 @@ fn live_committed_observations_carry_durable_cursors_across_reordering() {
     );
 }
 
-/// Foreground tool state keeps canonical logical identities even when
-/// physical completion order is reversed.
 #[test]
 fn foreground_tool_identity_survives_reversed_completion() {
     let mut projection = projection();
@@ -3601,7 +3449,6 @@ fn foreground_tool_identity_survives_reversed_completion() {
             tool_id: ToolId::new("tool-beta"),
         },
     );
-    // B settles first physically.
     apply_event(
         &mut projection,
         RuntimeEvent::ToolExecutionCompleted {
@@ -3636,8 +3483,6 @@ fn foreground_tool_identity_survives_reversed_completion() {
     ));
 }
 
-/// The Runtime Client projection carries the canonical cancellation phase
-/// verbatim and preserves it through its wire round trip.
 #[test]
 fn issue136_foreground_cancellation_phase_round_trips_through_projection() {
     let mut projection = projection();
@@ -3733,9 +3578,6 @@ fn issue136_foreground_cancellation_phase_round_trips_through_projection() {
     assert_eq!(decoded, snapshot);
 }
 
-/// The Runtime Client projection carries the canonical `OutcomeUnknown`
-/// result verbatim — bounded `detail` included — and preserves it through
-/// its wire round trip, never flattening it into a known `failed`.
 #[test]
 fn issue202_outcome_unknown_flows_through_projection_unchanged() {
     let mut projection = projection();
@@ -3829,7 +3671,6 @@ fn issue202_outcome_unknown_flows_through_projection_unchanged() {
     assert_eq!(decoded, snapshot);
 }
 
-/// Canonical result commitment does not create an execution terminal fact.
 #[test]
 fn issue136_before_start_commit_preserves_execution_distinction() {
     use crate::durable::{ConversationStore, SqliteConversationStore};
@@ -3924,9 +3765,6 @@ fn issue136_before_start_commit_preserves_execution_distinction() {
     assert_eq!(foreground[0].committed_result.as_ref(), Some(&result));
 }
 
-/// A live `DuringExecution` settlement already closes the slot; its later
-/// canonical `ToolMessage` commit is history only and emits no duplicate
-/// foreground settlement.
 #[test]
 fn issue136_live_settlement_is_not_duplicated_by_tool_message_commit() {
     let mut projection = projection();
@@ -3995,8 +3833,6 @@ fn issue136_live_settlement_is_not_duplicated_by_tool_message_commit() {
     ));
 }
 
-/// A resume after a serviceable cursor replays exactly the retained
-/// gap, in order, without duplicates or gaps.
 #[test]
 fn resume_after_a_serviceable_cursor_has_no_gap() {
     let mut projection = projection();
@@ -4028,9 +3864,6 @@ fn resume_after_a_serviceable_cursor_has_no_gap() {
     );
 }
 
-/// An expired cursor (evicted from the bounded ring) and a cursor
-/// ahead of the stream both fail explicitly with `resync_required`;
-/// a fresh snapshot still repairs all state.
 #[test]
 fn unserviceable_cursors_fail_with_resync_required() {
     let mut projection = RuntimeClientProjection::new(
@@ -4071,7 +3904,6 @@ fn unserviceable_cursors_fail_with_resync_required() {
         error,
         crate::runtime_client::types::RuntimeClientError::ResyncRequired { .. }
     ));
-    // A fresh snapshot repairs every externally visible fact.
     let (snapshot, cursor) = projection.snapshot().expect("snapshot");
     assert_eq!(cursor, RuntimeClientCursor::new(21));
     let in_flight = snapshot
@@ -4085,11 +3917,6 @@ fn unserviceable_cursors_fail_with_resync_required() {
     ));
 }
 
-/// A stalled subscriber introduces no second backlog: the bounded
-/// replay ring is the only retained storage, its size never exceeds the
-/// retention limit no matter how far behind the consumer is, and the
-/// consumer is told explicitly that it fell behind rather than being
-/// handed a silently non-contiguous stream.
 #[test]
 fn a_stalled_subscriber_is_bounded_and_never_silently_skips() {
     let limit = 4;
@@ -4112,7 +3939,6 @@ fn a_stalled_subscriber_is_bounded_and_never_silently_skips() {
         .subscribe(RuntimeClientCursor::new(1))
         .expect("the current cursor is serviceable");
 
-    // The subscriber never polls while 200 events are published.
     for index in 0..200u64 {
         apply_frame(&mut projection, index, text_frame(&index.to_string()));
         assert!(
@@ -4145,8 +3971,6 @@ fn a_stalled_subscriber_is_bounded_and_never_silently_skips() {
         "the lag verdict is stable and never partially advances the cursor"
     );
 
-    // A consumer that keeps up observes strictly contiguous cursors,
-    // one event per poll, and then parks.
     let (live, _notify) = projection
         .subscribe(projection.cursor())
         .expect("the current cursor is serviceable");
@@ -4161,14 +3985,10 @@ fn a_stalled_subscriber_is_bounded_and_never_silently_skips() {
     }
     assert_eq!(projection.poll_subscriber(live), SubscriberPoll::Pending);
 
-    // Removal is observable, never an indefinite park.
     projection.remove_subscriber(live);
     assert_eq!(projection.poll_subscriber(live), SubscriberPoll::Closed);
 }
 
-/// Cursor overflow fails explicitly and never wraps: publishing stops,
-/// subscriptions fail with a typed error, and reads no longer hand back
-/// a read model that silently stopped folding transitions.
 #[test]
 fn cursor_overflow_fails_explicitly() {
     let mut projection = projection();
@@ -4191,9 +4011,6 @@ fn cursor_overflow_fails_explicitly() {
         projection.subscribe(RuntimeClientCursor::new(0)),
         Err(crate::runtime_client::types::RuntimeClientError::ProjectionExhausted)
     ));
-    // Reads fail explicitly too: after exhaustion the projection can no
-    // longer fold authoritative transitions, and returning the stale
-    // read model would hide exactly that.
     assert!(matches!(
         projection.snapshot(),
         Err(crate::runtime_client::types::RuntimeClientError::ProjectionExhausted)
@@ -4204,9 +4021,6 @@ fn cursor_overflow_fails_explicitly() {
     ));
 }
 
-/// Mailbox observations fold into the inbound diagnostics view:
-/// enqueues appear as pending in inbound-sequence order and a finite
-/// drain clears them and records the watermark.
 #[test]
 fn inbound_diagnostics_fold_from_mailbox_observations() {
     let mailbox = ConversationInboundMailbox::new(ConversationId::new(
@@ -4234,7 +4048,6 @@ fn inbound_diagnostics_fold_from_mailbox_observations() {
         .expect("select")
         .expect("batch");
     let _ = (first, second);
-    // The authoritative items fold through the enqueue observations.
     for entry in drained.items() {
         projection.apply(ConversationObservation::InboundEnqueued(entry.clone()));
     }
@@ -4247,8 +4060,6 @@ fn inbound_diagnostics_fold_from_mailbox_observations() {
     );
     assert_eq!(snapshot.inbound.pending[1].sequence.get(), 2);
 
-    // The finite drain of the same batch clears the pending view and
-    // records the watermark.
     projection.apply(ConversationObservation::InboundDrained(drained));
     let (snapshot, _) = projection.snapshot().expect("snapshot");
     assert_eq!(
@@ -4260,9 +4071,6 @@ fn inbound_diagnostics_fold_from_mailbox_observations() {
     assert_eq!(last_drain.count, 2);
 }
 
-/// Native interactions are live Runtime Client projection facts: a
-/// pending event adds exactly one deterministic snapshot entry, and its
-/// terminal event removes that entry without touching canonical messages.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn interaction_pending_and_settled_fold_into_snapshot_and_events() {
@@ -4379,17 +4187,12 @@ fn interaction_pending_and_settled_fold_into_snapshot_and_events() {
             && event_outcome == &outcome
     ));
 
-    // The projection never turns a live prompt into a historical audit;
-    // only the durable requested/settled audit observations do that.
     assert_eq!(
         projection.snapshot().expect("snapshot").0.messages,
         [] as [crate::message::types::MessageBlock; 0]
     );
 }
 
-/// The root projection is a set of independently addressed routed
-/// interactions. Primary and child prompts can coexist, and removing or
-/// settling one pair never selects or changes another pair.
 #[test]
 fn routed_interactions_keep_multiple_sources_and_removals_independent() {
     let mut projection = projection();
@@ -4494,8 +4297,6 @@ fn routed_interactions_keep_multiple_sources_and_removals_independent() {
     );
 }
 
-/// The snapshot and its cursor linearize: the returned cursor is the
-/// cursor of the returned snapshot.
 #[test]
 fn snapshot_and_cursor_are_linearized() {
     let mut projection = projection();
@@ -4516,8 +4317,6 @@ fn snapshot_and_cursor_are_linearized() {
     assert!(snapshot.attempt.is_some());
 }
 
-/// Background registry observations fold into the background section
-/// preserving newest-first allocation order and terminal retention.
 #[test]
 fn background_observations_fold_in_allocation_order() {
     use crate::tools::background::{BackgroundExecutionSnapshot, BackgroundLifecycle};
@@ -4578,11 +4377,6 @@ fn background_observations_fold_in_allocation_order() {
     );
 }
 
-/// Issue #202: the projection carries the honest background terminal
-/// lifecycle vocabulary verbatim. `OutcomeUnknown` and `TimedOut` are
-/// first-class terminal states and are never collapsed into `Failed`,
-/// in neither the folded view nor the published event, on or off the
-/// wire.
 #[test]
 fn issue202_background_terminal_states_project_verbatim() {
     use crate::tools::background::{BackgroundExecutionSnapshot, BackgroundLifecycle};
@@ -4627,13 +4421,11 @@ fn issue202_background_terminal_states_project_verbatim() {
         },
     ));
 
-    // The folded view keeps the typed terminal states verbatim.
     let (snapshot, _) = projection.snapshot().expect("snapshot");
     assert_eq!(snapshot.jobs.len(), 2);
     assert_eq!(snapshot.jobs[1].state, BackgroundLifecycle::OutcomeUnknown);
     assert_eq!(snapshot.jobs[0].state, BackgroundLifecycle::TimedOut);
 
-    // The published events carry the same verbatim states.
     let events = collect(&mut projection, RuntimeClientCursor::new(0));
     let [unknown_event, timed_out_event] = events.as_slice() else {
         panic!("two JobUpdated events: {events:?}");
@@ -4654,18 +4446,12 @@ fn issue202_background_terminal_states_project_verbatim() {
     assert_eq!(unknown_view.state, BackgroundLifecycle::OutcomeUnknown);
     assert_eq!(timed_out_view.state, BackgroundLifecycle::TimedOut);
 
-    // On the wire the states serialize as their typed snake_case names,
-    // never "failed".
     let unknown_json = serde_json::to_value(unknown_view).expect("execution JSON");
     assert_eq!(unknown_json["state"], "outcome_unknown");
     let timed_out_json = serde_json::to_value(timed_out_view).expect("execution JSON");
     assert_eq!(timed_out_json["state"], "timed_out");
 }
 
-/// Issue #178: a subagent registry snapshot folds into the whole-view
-/// `AgentUpdated` event carrying the live activity projection and
-/// the redacted execution profile, and the snapshot repair path serves
-/// the same enriched view.
 #[test]
 fn subagent_observations_fold_the_activity_projection_into_the_view() {
     use crate::runtime::subagent::{
@@ -4695,7 +4481,6 @@ fn subagent_observations_fold_the_activity_projection_into_the_view() {
         agent_activation_snapshot(observation.clone()),
         crate::runtime::subagent::AgentState::Active,
     ));
-    // The disposable lane enriches the current owner with newer activity.
     let newer = SubagentObservation {
         revision: 3,
         ..observation.clone()
@@ -4704,7 +4489,6 @@ fn subagent_observations_fold_the_activity_projection_into_the_view() {
         agent_activation_snapshot(newer.clone()),
     ));
 
-    // Both events carry the enriched whole view; the latest wins.
     let events = collect(&mut projection, RuntimeClientCursor::new(0));
     let [_, event] = events.as_slice() else {
         panic!("two AgentUpdated events: {events:?}");
@@ -4730,7 +4514,6 @@ fn subagent_observations_fold_the_activity_projection_into_the_view() {
             .with_timezone(&chrono::Utc)
     );
 
-    // The snapshot repair path re-reads the same enriched view.
     let (repaired, _) = projection.snapshot().expect("snapshot");
     assert_eq!(repaired.agents.len(), 1);
     assert_eq!(repaired.agents[0].observation, newer);
@@ -4775,8 +4558,6 @@ fn owner_observation(
     }
 }
 
-/// Folding exactly one owner observation is the publication cut. No client
-/// lifecycle inference or second owner observation can repair this result.
 #[test]
 fn owner_transition_projects_starting_and_terminal_unproven_at_one_cut() {
     use crate::runtime::subagent::{AgentState, SubagentPublication, SubagentState};
@@ -4804,7 +4585,6 @@ fn owner_transition_projects_starting_and_terminal_unproven_at_one_cut() {
         assert!(
             events[0].event.facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::AgentUpdated { agent, .. } if **agent == fresh))
         );
-        // Disposable activation data can never replace owner lifecycle.
         activation.observation.revision += 1;
         projection.apply(ConversationObservation::SubagentActivity(activation));
         assert_eq!(
@@ -5230,9 +5010,6 @@ fn t06_t14_oversized_transition_is_one_foldable_checkpoint_and_converges() {
         receipt: receipt.clone(),
     });
     let mut draft = projection.finish_publication().unwrap();
-    // Inject the actual original C value only into its encoded candidate.
-    // Normal producers already defer this body; the source cut, finite
-    // state and reserved cursor still come from that exact native commit.
     draft.events = vec![RuntimeClientEvent::MessageCommitted {
         evicted_message_id: None,
         attempt_id: None,
@@ -5401,7 +5178,6 @@ fn worker_read_candidate_keeps_native_cut_without_capturing_checkpoint() {
     assert!(projection.install_read_domains(&candidate, Ok(read), false));
     assert!(!published.trace_head.prepared());
     assert!(projection.read_domain_candidate().is_none());
-    // The explicit snapshot test API still captures its own published view.
     let snapshot = projection.snapshot_candidate().unwrap();
     assert!(published.trace_head.prepared());
     assert_eq!(snapshot.cursor, published.cursor);
@@ -5456,8 +5232,6 @@ fn t14_t20_initial_cut_metadata_is_charged_to_the_replay_byte_budget() {
     let (mut projection, _store) = initialized_source_projection();
     let initial = projection.checkpoint_candidate().unwrap().read_cut;
     for cursor in 1..=1_000 {
-        // Stress real schema-aware record weights at the existing replay
-        // boundary; no source or execution state is changed by this probe.
         let mut seed = projection.capture_working_seed();
         seed.cursor = RuntimeClientCursor::new(cursor);
         seed.read_cut.revision = cursor;
@@ -5640,8 +5414,6 @@ fn native_running_tool_fixture() -> (
     publish_source_fact(&mut projection, |projection| {
         projection.apply_native_batch(committed.observation.native_batch().unwrap());
     });
-    // The display baseline is the actual canonical assembled occurrence;
-    // execution state below comes exclusively from its native Started J.
     projection.snapshot.attempt.as_mut().unwrap().foreground =
         projection.snapshot.message_descriptors[0]
             .tool_calls
@@ -6207,8 +5979,6 @@ fn canonical_tool_result_capture_case() -> serde_json::Value {
     )
 }
 
-/// App-encoded native checkpoints isolate canonical publication from the
-/// asynchronous transcript read domain; no client fold produces the oracle.
 #[test]
 fn t14_native_canonical_boundary_independent_checkpoint_capture() {
     let (mut projection, store) = initialized_source_projection();
@@ -6612,7 +6382,6 @@ fn t19_raw_assembled_arguments_and_observed_live_frontier_are_exact() {
     projection.validate_live_content_ref(&reference).unwrap();
     let mut forged = reference.clone();
     forged.readable_end += 1;
-    // Scope validation does not grant bytes beyond the original native frontier.
     projection.validate_live_content_ref(&forged).unwrap();
     assert_raw_publication_range(&store, &reference, &forged, &raw);
     projection.apply(ConversationObservation::Publication {
@@ -6633,8 +6402,6 @@ fn t19_raw_assembled_arguments_and_observed_live_frontier_are_exact() {
     assert_eq!(arguments_json, &raw);
 }
 
-/// T14/T20: Status carries its own native presentation, without examining
-/// unrelated immutable Job body metadata held by the native registry snapshot.
 #[test]
 fn t14_t20_status_background_never_clones_or_serializes_hidden_job_body() {
     let result = std::sync::Arc::new(crate::scripted_suites::support::fake::success_result(

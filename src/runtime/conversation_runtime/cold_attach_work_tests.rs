@@ -1,10 +1,3 @@
-//! Reopening a completed conversation must not read its retained history.
-//!
-//! Each fixture appends completed turns through the production append path,
-//! closes the store, and then measures every SQL statement a cold reopen
-//! executes: a fresh store, runtime construction with startup recovery and
-//! subagent registry restoration, and the Runtime Client bootstrap cut. The work must not change with history.
-
 use super::test_support::*;
 use super::*;
 use crate::durable::{CanonicalStore, SqliteConversationStore};
@@ -21,23 +14,17 @@ async fn cold_attach(id: &ConversationId, path: &std::path::Path) -> ColdAttach 
     let statements = {
         let _oracle = crate::runtime::recovery::suspend_frontier_oracle();
         store.begin_query_work();
-        // A conversation-owned subagent registry restores its durable
-        // Agent records during construction, as in the App Server.
         let (runtime, _, _registry) =
             headless_runtime_over_store_with_subagents(&dir, id.as_str(), store.clone(), None)
                 .await;
         runtime
             .install_client_observation_bridge(Arc::new(PendingObservations::new()))
             .unwrap();
-        // Activation starts idle admission passes. With no asynchronous work,
-        // neither the explicit pass nor the admission worker may hydrate history.
         runtime.activate();
         runtime.inner.install_ready_async_when_idle().await;
         tokio::task::yield_now().await;
         assert!(runtime.inner.lifecycle.is_running());
         let statements = store.finish_query_work();
-        // Attach left the active working set in the durable store; its
-        // first consumer hydrates exactly the durable Surface head.
         assert!(matches!(
             runtime.inner.state.lock().unwrap().foreground.slot,
             super::foreground::ForegroundSlot::Idle(super::foreground::IdleConversation::Durable)
@@ -49,8 +36,6 @@ async fn cold_attach(id: &ConversationId, path: &std::path::Path) -> ColdAttach 
         drop(runtime);
         statements
     };
-    // The test oracle recomputes the whole Journal fold and checks the
-    // persisted frontier against it on the same history.
     crate::runtime::recovery::RecoveryEvidence::reconstruct(store.as_ref()).unwrap();
     ColdAttach {
         rows: statements.values().map(|work| work.1).sum(),

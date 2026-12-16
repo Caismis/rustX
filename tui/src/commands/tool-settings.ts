@@ -49,7 +49,6 @@ function configured(resources: ToolChoices | null | undefined, name?: string) {
   return name === undefined ? resources?.main : own(resources?.agents, name);
 }
 
-/** Copy selection data once. No permission or binding is part of this operation. */
 function selectionDraft(tools: Selection, words: string[], resources?: ToolChoices | null): Selection {
   const [action, key, value, ...rest] = words;
   switch (action) {

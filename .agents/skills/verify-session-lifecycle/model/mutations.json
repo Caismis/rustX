@@ -1,0 +1,8 @@
+[
+  ["CatalogVisibility", "!.phase = result, !.listed = TRUE", "!.phase = result, !.listed = (result = \"live\")"],
+  ["FrozenExport", "!.exported = s.cut", "!.exported = s.revision"],
+  ["ConfirmedRemoval", "Cleanup ==\n    /\\ s.phase = \"confirmed\"", "Cleanup ==\n    /\\ s.pending"],
+  ["WorkRetained", "!.phase = \"retry\"", "!.phase = \"retry\", !.pending = FALSE"],
+  ["RecoveryCompletes", "SF_s(Cleanup)", "WF_s(Cleanup)"],
+  ["lean:frozen_work", "Cleanup size left (done + 1) true", "Cleanup size left (done + 2) true"]
+]

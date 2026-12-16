@@ -46,8 +46,6 @@ impl Index {
         self.failed.store(true, Ordering::Release);
     }
 
-    // Acquire before the live registry, never from inside it. Control can
-    // always signal a live operation, even while a disk write is stalled.
     pub(super) fn lock(&self) -> Access<'_> {
         Access {
             index: self,
@@ -105,8 +103,6 @@ impl Access<'_> {
         )
     }
 
-    // A NULL terminal reserves storage before START. An abandoned preparation
-    // with no physical effect may reuse that reservation. Never erase a fact.
     pub(super) fn reserve_process(&self, id: OperationId) -> Result<(), ()> {
         self.write(
             "INSERT OR IGNORE INTO process VALUES (?,?)",

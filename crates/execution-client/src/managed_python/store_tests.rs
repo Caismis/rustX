@@ -1,5 +1,3 @@
-//! Deterministic races against the Client Store's production owner and filesystem.
-
 use super::*;
 use rustx_process_supervisor::process_runner::{CapturedProcessResult, RunnerTestControl};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -228,9 +226,6 @@ async fn independent_stores_reuse_the_exclusive_winner_and_refuse_corruption() {
     );
 }
 
-/// Overlapping callers coalesce onto one elected build owner (before any
-/// `read_prepared_state` check runs), and a subsequent caller after publication
-/// reuses the published state without starting a second physical build.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn overlapping_and_post_publish_callers_run_one_physical_build() {
     let mut fixture = StoreFixture::new();

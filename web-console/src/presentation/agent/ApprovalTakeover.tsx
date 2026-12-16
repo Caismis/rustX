@@ -1,7 +1,5 @@
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-// DeepSeek Harness ApprovalFlow presentation. Pending.answer/answered state and
-// Remote-waterfall ownership removed; authoritative rustX binding supplies status.
 import type { ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 export function ApprovalTakeover({ title, description, detail, status, disabled, allowDisabled, onAllow, onDeny }: {

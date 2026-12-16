@@ -1,16 +1,7 @@
-//! Model catalog publication on one authority: discovery and admission agree,
-//! unavailable selections survive reloads, selections race publication and
-//! recovery keeps explicit policy explicit.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
-/// Issue #459: one published catalog is the authority for a Session's
-/// discovery and selection admission, through the App Server routing
-/// (`SessionRuntimeManager::set_model`) and the Runtime Client alike. Edits,
-/// removals and default moves of unselected Profiles publish without
-/// preparing or rebuilding anything; a failed or overtaken publication never
-/// replaces the last good authority.
-#[allow(clippy::too_many_lines)] // one complete publication contract
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_authority() {
     use crate::local_runtime::configuration::settings::SourceTarget;
@@ -86,7 +77,6 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
                 .collect();
             (model.default_profile.map(|id| id.to_string()), profiles)
         };
-        // Discovery through the Runtime Client equals the App Server's read.
         let discovered = || {
             let catalog =
                 super::super::protocol::read_native_catalog_result(client.model_catalog().unwrap());
@@ -128,7 +118,6 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
             );
             let (invocation, capability, preparations) = &*publication_baseline.borrow();
             assert_eq!(discovered(), expected);
-            // Publication alone never re-resolves, prepares or rebuilds.
             assert_eq!(&runtime.model_snapshot(), invocation);
             assert!(Arc::ptr_eq(
                 capability,
@@ -156,10 +145,6 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
             );
         };
 
-        // Keep Lowest pinned on "balanced" for catalog-only edits below. An
-        // order whose first Profile matches the current Lowest target publishes
-        // without preparation; later mutations reuse this helper so unselected
-        // Profile edits stay invocation-inert under #543.
         let with_stable_lowest = |default: &str, profiles: &[Authored]| {
             let mut mutation = model(default, profiles);
             let ConfigMutation::Model {
@@ -236,7 +221,6 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
             );
         }
 
-        // An edited unselected Profile is published.
         let fast_edited: Authored = ("fast", Some(32), json!({"temperature": 1.5, "top_p": 0.9}));
         write(
             &fixture,
@@ -253,7 +237,6 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
             &[("balanced", None), ("creative", None), ("fast", Some(32))],
         ));
 
-        // A removed unselected Profile is no longer selectable by its Session owner.
         write(
             &fixture,
             0,
@@ -275,10 +258,6 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
         assert_eq!(observed_model, view);
         assert_eq!(runtime.model_view(), view);
 
-        // A moved default leaves the pinned primary alone, but Lowest still
-        // follows default_profile when no order overrides it — keep order so
-        // catalog publication stays inert, then prove an order that moves
-        // Lowest prepares the new auxiliary.
         write(
             &fixture,
             0,
@@ -312,7 +291,6 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
                     .map(ToString::to_string),
                 Some("fast".into())
             );
-            // Refresh the publication baseline after Lowest-driven adoption.
             *publication_baseline.borrow_mut() = (
                 runtime.model_snapshot(),
                 runtime.runtime_resources().capability().clone(),
@@ -320,7 +298,6 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
             );
         }
 
-        // A failed publication keeps the last good authority.
         let revision = runtime.runtime_resources().revision();
         let path = fixture
             .manager
@@ -377,8 +354,6 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
         applied(settled(&fixture, 0).await);
         assert_eq!(runtime.runtime_resources().revision(), revision);
 
-        // An overtaken publication never becomes visible: only the newer
-        // generation publishes, exactly once.
         probe.before_catalog_publication.arm();
         let deep: Authored = ("deep", None, json!({"temperature": 0.1}));
         write(
@@ -403,8 +378,6 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
         ));
         assert_eq!(runtime.runtime_resources().revision(), revision.next());
 
-        // Selection admission resolves the edited Profile from the published
-        // catalog, never a retained older registry.
         let model = fixture
             .manager
             .set_model(&id, pinned("fast"))
@@ -425,12 +398,6 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
     .await;
 }
 
-/// Issue #459: an unavailable selection is a Session fact, not a load
-/// failure. After residency loss the Session composes from its retained
-/// binding — the published catalog — as unavailable, with nothing resolved
-/// for the removed selection; after losing the retained binding too (as
-/// across a restart) the persisted selection binds the same way. Both refuse
-/// work and both recover through `session/setModel`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_unavailable_selection_survives_reload_and_cold_binding() {
     use crate::model::catalog::ModelRef;
@@ -480,7 +447,6 @@ async fn issue459_unavailable_selection_survives_reload_and_cold_binding() {
             let view = runtime.model_view();
             assert_eq!(view.configured, b);
             assert!(view.unavailable.as_deref().unwrap().contains("local/b"));
-            // Nothing is resolved for, or substituted into, a removed selection.
             assert!(view.effective.is_none() && view.auxiliary.is_none());
             assert!(
                 runtime
@@ -495,9 +461,7 @@ async fn issue459_unavailable_selection_survives_reload_and_cold_binding() {
             ));
             runtime
         };
-        // Residency loss: composition from the retained, published binding.
         reload().await;
-        // Restart-equivalent: no retained binding, only persisted settings.
         fixture.manager.unload(&conversation).await.unwrap();
         fixture
             .manager
@@ -525,11 +489,6 @@ async fn issue459_unavailable_selection_survives_reload_and_cold_binding() {
     .await;
 }
 
-/// Issue #459: a selected Profile whose parameters change (and stays valid)
-/// is prepared and staged; the live invocation is not replaced while the
-/// admitted Attempt keeps its frozen parameters, and a selection committed
-/// after preparation supersedes the staged candidate so a commit can never
-/// overwrite it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_changed_selected_profile_is_staged_and_never_overwrites_selection() {
     use serde_json::json;
@@ -577,7 +536,6 @@ async fn issue459_changed_selected_profile_is_staged_and_never_overwrites_select
             .unwrap()
             .model;
 
-        // The selected Profile's parameters change; it stays valid.
         write(
             &fixture,
             0,
@@ -614,8 +572,6 @@ async fn issue459_changed_selected_profile_is_staged_and_never_overwrites_select
             serde_json::from_str(&fixture.provider.request_bodies()[0]).unwrap();
         assert_eq!(body["temperature"], json!(0.5));
 
-        // Settlement committed the staged invocation for future work; a
-        // later explicit selection then stands, and no commit overwrites it.
         applied(&fixture, 0).await;
         assert_eq!(
             runtime.model_view().effective.unwrap().request_params["temperature"],
@@ -639,12 +595,6 @@ async fn issue459_changed_selected_profile_is_staged_and_never_overwrites_select
     .await;
 }
 
-/// Issue #459: a selection change racing a catalog publication linearizes on
-/// one authority. While a publication that removes `fast` is parked before
-/// its fence, `session/setModel` admits `fast` against the catalog still
-/// published and overtakes the parked generation; the recaptured generation
-/// then publishes once, after the selection, and reports it unavailable —
-/// never replaced. Discovery and admission agree on that one catalog.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_selection_racing_catalog_publication_linearizes_on_one_authority() {
     use serde_json::json;
@@ -691,7 +641,6 @@ async fn issue459_selection_racing_catalog_publication_linearizes_on_one_authori
         )
         .await;
         probe.before_catalog_publication.entered().await;
-        // Linearizes first, against the catalog that is still published.
         let selected = fixture
             .manager
             .set_model(&id, issue459_pinned(Some("fast")))
@@ -720,8 +669,6 @@ async fn issue459_selection_racing_catalog_publication_linearizes_on_one_authori
             "{application:?}"
         );
 
-        // Published exactly once, after the selection, which it reports
-        // unavailable while keeping it configured.
         assert_eq!(runtime.runtime_resources().revision(), revision.next());
         let view = runtime.model_view();
         assert_eq!(view.configured, issue459_pinned(Some("fast")));
@@ -766,12 +713,6 @@ async fn issue459_selection_racing_catalog_publication_linearizes_on_one_authori
     .await;
 }
 
-/// Issue #459: recovery keeps the explicit Summary policy the Session's own
-/// choice. A removed primary Profile is replaced while the valid explicit
-/// Summary is kept; a removed Summary Model makes the selection unavailable
-/// on its own; switching only the primary while keeping that invalid Summary
-/// is refused explicitly. An opted-in primary picker may recover only the
-/// unchanged removed reference. A complete valid configuration also succeeds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_recovery_keeps_the_explicit_summary_policy_explicit() {
     use crate::model::catalog::ModelRef;
@@ -811,7 +752,6 @@ async fn issue459_recovery_keeps_the_explicit_summary_policy_explicit() {
             .unwrap();
         settled(&fixture, 0).await;
 
-        // The primary Profile is removed; the explicit Summary stays valid.
         write(
             &fixture,
             0,
@@ -822,7 +762,6 @@ async fn issue459_recovery_keeps_the_explicit_summary_policy_explicit() {
         let view = runtime.model_view();
         assert!(view.unavailable.as_deref().unwrap().contains("fast"));
         assert_eq!(view.configured.auxiliary, summary_on("local/b"));
-        // Replacing the primary keeps the explicit Summary, as both clients send it.
         let view = fixture
             .manager
             .set_model(&id, with_summary(Some("deep"), summary_on("local/b")))
@@ -839,7 +778,6 @@ async fn issue459_recovery_keeps_the_explicit_summary_policy_explicit() {
         );
         settled(&fixture, 0).await;
 
-        // The explicit Summary's Model is removed; the primary stays valid.
         write(
             &fixture,
             0,
@@ -860,7 +798,6 @@ async fn issue459_recovery_keeps_the_explicit_summary_policy_explicit() {
             runtime.submit_inbound(issue459_text("refused")).await,
             Err(InboundAdmissionError::ModelUnavailable { .. })
         ));
-        // Switching only the primary keeps the invalid Summary and is refused.
         let Err(ModelSelectionError::Model(
             crate::runtime::conversation_runtime::ModelUpdateError::InvalidConfiguration(
                 diagnostic,
@@ -874,7 +811,6 @@ async fn issue459_recovery_keeps_the_explicit_summary_policy_explicit() {
         };
         assert!(diagnostic.contains("local/b"), "{diagnostic}");
         assert_eq!(runtime.model_view(), view);
-        // Opting in never masks a newly requested invalid policy.
         let mut changed = with_summary(None, summary_on("local/b"));
         let AuxiliaryModelPolicy::Explicit { request_params, .. } = &mut changed.auxiliary else {
             unreachable!()
@@ -902,7 +838,6 @@ async fn issue459_recovery_keeps_the_explicit_summary_policy_explicit() {
             AuxiliaryModelPolicy::default()
         );
         settled(&fixture, 0).await;
-        // A complete valid configuration corrects both.
         let view = fixture
             .manager
             .set_model(&id, with_summary(None, summary_on("local/a")))
@@ -920,15 +855,7 @@ async fn issue459_recovery_keeps_the_explicit_summary_policy_explicit() {
     .await;
 }
 
-/// Issue #459: catalog publication metadata says what was published and what
-/// was not. One User source update edits an unselected Model and the process
-/// shutdown deadline, which needs a restart. The catalog publishes as the
-/// whole Provider unit — its values, provenance and component revision —
-/// while the adopted-source baseline (`source_revisions`), the other units'
-/// revisions and the unapplied process field stay as they were. Reconciling
-/// the same sources again publishes nothing; adopting a real context change
-/// then moves the baseline and the units it composes forward.
-#[allow(clippy::too_many_lines)] // one metadata contract across three generations
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_catalog_publication_metadata_names_what_was_published() {
     use crate::local_runtime::configuration::settings::SourceTarget;
@@ -1002,7 +929,6 @@ async fn issue459_catalog_publication_metadata_names_what_was_published() {
             );
         }
 
-        // Discovery reflects the catalog; the invocation and capabilities do not move.
         let entry = runtime
             .model_catalog()
             .models
@@ -1015,8 +941,6 @@ async fn issue459_catalog_publication_metadata_names_what_was_published() {
         assert!(Arc::ptr_eq(before.capability(), after.capability()));
         assert_eq!(after.revision(), before.revision().next());
         let new = after.configuration().unwrap().clone();
-        // The Provider unit is published with its own component revision; the
-        // adopted-source baseline and every other unit keep theirs.
         assert_eq!(
             new.authored.component_revisions[&ApplyUnit::Provider],
             published_revision
@@ -1041,7 +965,6 @@ async fn issue459_catalog_publication_metadata_names_what_was_published() {
             new.authored.effective.models.as_ref().unwrap()["local/b"].max_output_tokens,
             1024
         );
-        // The restart-bound process field is neither in the generation nor live.
         assert_eq!(
             new.authored.effective.app_server,
             old.authored.effective.app_server
@@ -1050,15 +973,12 @@ async fn issue459_catalog_publication_metadata_names_what_was_published() {
             fixture.manager.process_policy().shutdown_deadline_seconds,
             process.shutdown_deadline_seconds
         );
-        // The retained binding carries the same facts, so a reload composes
-        // exactly this generation's metadata.
         let binding = retained();
         assert_eq!(
             binding.component_revisions,
             new.authored.component_revisions
         );
         assert_eq!(binding.source_revisions, old.authored.source_revisions);
-        // The wire projection keeps the adopted-source baseline.
         let view = crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
             &runtime,
         )
@@ -1069,7 +989,6 @@ async fn issue459_catalog_publication_metadata_names_what_was_published() {
             1024
         );
 
-        // The same sources again publish nothing.
         fixture
             .manager
             .reconcile_configuration(&workspace)
@@ -1079,7 +998,6 @@ async fn issue459_catalog_publication_metadata_names_what_was_published() {
         assert_eq!(again.desired, application.desired);
         assert!(Arc::ptr_eq(&after, &runtime.runtime_resources()));
 
-        // Committing a real context change moves the baseline forward.
         write_guidance(&fixture, "issue459 adopted".into()).await;
         let committed = applied(&fixture, 0).await;
         let adopted = runtime.runtime_resources().configuration().unwrap().clone();
@@ -1089,8 +1007,6 @@ async fn issue459_catalog_publication_metadata_names_what_was_published() {
             old.authored.source_revisions
         );
         assert_eq!(adopted.authored.source_revisions, binding.source_revisions);
-        // A context commit composes the Instructions and Provider units at
-        // its revision; units it did not compose keep theirs.
         let revision = committed.desired.input_revision.unwrap();
         for unit in [ApplyUnit::Instructions, ApplyUnit::Provider] {
             assert_eq!(
@@ -1113,8 +1029,6 @@ async fn issue459_catalog_publication_metadata_names_what_was_published() {
             adopted.authored.effective.models.as_ref().unwrap()["local/b"].max_output_tokens,
             1024
         );
-        // The commit re-resolves through its own registry; the invocation's
-        // value is unchanged.
         assert_eq!(runtime.model_snapshot().view(), invocation.view());
         fixture.close().await;
     }))

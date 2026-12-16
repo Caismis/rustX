@@ -181,8 +181,6 @@ function resolveNode(value: ExpressValue, state: Resolution, scope: Scope, depth
     return { kind: 'Unsupported', children, props: { name: call.name }, bindings, scope };
   }
   const kind = call.name as SupportedKind;
-  // Playground's Button(label, onClick) and the chat's child/variant/action
-  // form share the same rendered action slot.
   const first = kind === 'Button' ? unwrapVariable(call.args[0], state, depth) : undefined;
   const second = kind === 'Button' ? unwrapVariable(call.args[1], state, depth) : undefined;
   const actionSecond = kind === 'Button' && isButtonTextArg(first) && isExpressNode(second, 'call');
@@ -217,7 +215,6 @@ function resolveNode(value: ExpressValue, state: Resolution, scope: Scope, depth
       props[key] = state.resolve(arg, scope);
       if (key === 'value') {
         let binding = arg;
-        // Value resolution above already bounds variable alias chains.
         while (isExpressNode(binding, 'variable')) binding = symbolOf(binding, state);
         if (isExpressNode(binding, 'path')) bindings[key] = bindingPath(binding.path, scope);
       }
@@ -236,7 +233,6 @@ function resolveNode(value: ExpressValue, state: Resolution, scope: Scope, depth
   if (kind === 'StockTicker') budget.remaining -= size(props.series) + size(props.stats);
   if (kind === 'CandlestickChart') budget.remaining -= size(props.data) * 3;
   if (kind === 'AreaChart' || playgroundChart) {
-    // Series share a category axis. Bound both dimensions before pivoting rows.
     const records = Array.isArray(props.data) ? props.data : [];
     const series = new Set(records.map(row => row && typeof row === 'object' ? row.series : undefined));
     const categories = new Set(records.map(row => row && typeof row === 'object' ? row.x : undefined));

@@ -1,5 +1,3 @@
-//! Frozen byte representations for messages larger than the inline read budget.
-//! The document head holds the byte length. Revision n+1 owns page n.
 use super::{
     ArtifactId, CONTENT_READ_MAX_BYTES, CanonicalContentComponent, Connection, ConversationId,
     ConversationStoreError, Engine, FixedStatements, MessageBlock, OptionalExtension, Rep, Value,
@@ -145,8 +143,6 @@ pub(super) enum CanonicalField {
     Indexed(Option<Value>),
 }
 
-/// A missing metadata head means the message is inline. For indexed messages
-/// the requested field can itself be absent (for example text on an image).
 pub(super) fn canonical(
     connection: &Connection,
     position: u64,
@@ -158,7 +154,6 @@ pub(super) fn canonical(
     let Some(metadata) = lookup(connection, &marker)? else {
         return Ok(CanonicalField::Inline);
     };
-    // Validate the canonical owner without decoding the entire message for each range.
     let valid = connection
         .query_row_cached(
             "SELECT message_object FROM ledger_entries WHERE message_ordinal=?1",

@@ -23,8 +23,6 @@ export const PluginArtworkTerminal = ({ size = 36, className }: { size?: number;
   </svg>
 )
 
-/** Terminal glyph for sidebar tab titles. */
-
 
 /**
  * Render the tab title's terminal prompt in the surrounding text color.

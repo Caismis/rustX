@@ -1,5 +1,3 @@
-//! Actual per-attempt workspace changes. Private snapshots and file captures live
-//! with the runtime, never enter model input, and never mutate the user's index.
 mod capture;
 mod command;
 mod comparison;
@@ -37,7 +35,6 @@ struct Recorded {
     _capture_directory: Option<Arc<tempfile::TempDir>>,
 }
 
-/// One runtime's immutable completed records. Dropping it releases all snapshots.
 #[derive(Default)]
 pub(crate) struct ChangesStore {
     records: Mutex<BTreeMap<String, Arc<Recorded>>>,
@@ -127,7 +124,6 @@ struct Baseline {
 }
 type BaselineTask = tokio_util::task::AbortOnDropHandle<Result<Option<Baseline>, String>>;
 
-/// Attempt-bound file capture authority, shared only with foreground file tools.
 pub(crate) struct ChangeRecording {
     attempt: String,
     cancellation: ProcessSignal,
@@ -145,8 +141,6 @@ pub(crate) struct ChangeRecording {
 }
 
 impl ChangeRecording {
-    /// Start the baseline concurrently with model inference. Tools await it
-    /// before dispatch, so no operation can race ahead of its baseline.
     pub(crate) fn start(
         attempt: String,
         cwd: PathBuf,
@@ -220,13 +214,10 @@ impl ChangeRecording {
         }
     }
 
-    /// Resolved, guarded mutation target, captured once before its first edit.
     pub(crate) fn capture(&self, path: &Path) {
         let Ok(relative) = path.strip_prefix(&self.cwd) else {
             return;
         };
-        // Serialize initialization with captures so concurrent tools allocate at most
-        // one private directory, and only when a file actually needs capture.
         let mut captures = self.captures.lock().expect("workspace captures");
         if self.directory.get().is_none() {
             match create_snapshot_directory(&std::env::temp_dir()) {
@@ -281,9 +272,6 @@ impl ChangeRecording {
         }
     }
 
-    /// The conversation runtime owns this optional observation before terminal
-    /// publication. Cancellation abandons the card immediately; command drivers
-    /// keep ownership of their children and scratch files until physical reaping.
     #[cfg(test)]
     pub(crate) async fn finish(&self) {
         if self.cancellation.is_cancelled() {
@@ -291,8 +279,6 @@ impl ChangeRecording {
             return;
         }
         if !self.used.load(Ordering::Relaxed) {
-            // DSH samples at turn start, including while the model is waiting.
-            // Settle that work before a later turn reuses the session index.
             self.ready().await;
             return;
         }
@@ -314,7 +300,7 @@ impl ChangeRecording {
         }
     }
 
-    #[allow(clippy::too_many_lines)] // Assemble one internally consistent summary and its comparison sources.
+    #[allow(clippy::too_many_lines)]
     async fn record(&self) -> Result<(), String> {
         if self.failed.load(Ordering::Relaxed) {
             return Err("workspace capture unavailable".into());
@@ -334,7 +320,6 @@ impl ChangeRecording {
             let changes = resolve_git_changes(&repo, &before, &after, &mut captures).await?;
             for (_, change) in changes {
                 let path = repo.root.join(&change.path);
-                // Snapshot rows win over file-tool copies, as in DSH.
                 captures.remove(&path);
                 if !path.starts_with(&self.cwd) {
                     continue;
@@ -400,8 +385,6 @@ impl ChangeRecording {
             _capture_directory: self.capture_directory.get().cloned(),
         };
         self.root.verify().map_err(|error| error.to_string())?;
-        // Cancellation and publication share a grant boundary. A detached
-        // blocking file comparison can never publish after cancellation wins.
         let _ = self.cancellation.with_active(|| {
             self.store
                 .records

@@ -27,9 +27,6 @@ use crate::runtime_client::endpoint::RuntimeClientEndpoint;
 use crate::runtime_client::host::RuntimeClientHost;
 use crate::runtime_client::transport::stdio::serve_stdio_jsonl_with_io;
 
-/// Test-only bind fault injection used by the real child-process regression.
-/// It is an environment seam because the child is a separately spawned rustX
-/// process; ordinary production launches never set it.
 pub(crate) const TEST_FAIL_BIND_ENV: &str = "RUSTX_TEST_LIVE_INSPECTION_BIND_FAILURE";
 
 /// The disposable process-local lease for one running child conversation.
@@ -43,7 +40,6 @@ pub(crate) struct LiveConversationInspectionLease {
 }
 
 impl LiveConversationInspectionLease {
-    /// Acquires the child-owned liveness lease at the identity-derived path.
     pub(crate) fn acquire(
         root: &Path,
         session_id: &crate::runtime::identity::SessionId,
@@ -80,11 +76,6 @@ impl LiveConversationInspectionLease {
     }
 }
 
-/// Reports whether the identity-derived liveness lease is currently held.
-/// Only the deletion regressions read the lease; production readers retired
-/// with the standalone inspector process.
-/// `Ok(None)` means that no marker exists; `Ok(Some(false))` means that a
-/// stale marker was found but its lock is no longer held.
 #[cfg(test)]
 pub(crate) fn probe_liveness(path: &Path) -> std::io::Result<Option<bool>> {
     let file = match OpenOptions::new().read(true).open(path) {
@@ -111,7 +102,6 @@ pub(crate) fn probe_liveness(path: &Path) -> std::io::Result<Option<bool>> {
     }
 }
 
-/// The live read-only Runtime Client endpoint of one child process.
 pub(crate) struct LiveConversationInspectionServer {
     path: PathBuf,
     /// Shutdown's linearization point: cancelling it stops the accept loop and

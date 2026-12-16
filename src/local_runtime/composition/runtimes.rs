@@ -1,6 +1,3 @@
-//! The final, already-active runtime handles over the shared core: the
-//! interactive Runtime Client runtime and the headless runtime.
-
 use super::super::configuration::AdmittedSessionConfig;
 use super::LocalConversationCore;
 use super::LocalRuntimeDependencies;
@@ -85,12 +82,6 @@ impl LocalConversationRuntime {
             .into_interactive()
     }
 
-    /// Performs the one shared Inactive -> Running lifecycle transition.
-    ///
-    /// The client host-binding decision is frozen by the time this runs,
-    /// the admission worker starts, and semantic execution may begin. This
-    /// is infallible by construction, which is what lets a caller place its
-    /// own durable commit immediately before it.
     pub(crate) fn activate(&self) {
         self.core.runtime.activate();
     }
@@ -101,7 +92,6 @@ impl LocalConversationRuntime {
         &self.core.runtime
     }
 
-    /// The resource preparation this Session composition was built with.
     pub(crate) fn resource_loader(
         &self,
     ) -> Option<&std::sync::Arc<super::resources::LocalRuntimeResourceLoader>> {

@@ -3,8 +3,6 @@ import { laterRepairSequence, olderRepairSequence, retainSourceRepair, sourceRep
 import type { ConfigRepairReceipt, SourceTarget } from '../../../protocol/app-server/v96';
 import type { ConnectionRequest, SourceRepairObservation } from './contracts';
 
-/** Retained per-source observations are records ordered least recently
- * observed first; the retention rule itself is the protocol's. */
 function retainRepair<V>(sources: Readonly<Record<string, V>>, key: string, value: V): [Record<string, V>, V | undefined] {
   const { retained, forgotten } = retainSourceRepair(Object.entries(sources), key, value);
   return [Object.fromEntries(retained), forgotten];
@@ -111,7 +109,6 @@ export class SourceRepairObserver {
         (await this.port.request({ method: 'configuration/sourceValueRead', params: { target, reference, offset, max_bytes: 65_536 } }, 'source_value_chunk', undefined, current)).chunk, current);
       if (!current()) return;
       const sequence = projection.repair_sequence;
-      // The User is never forgotten, so nothing it held can be newer.
       this.observe({ authorityId, target: { kind: 'user' }, receipt: projection.user_repair ?? undefined, sequence }, '0');
       if (read) this.observe({ authorityId, target, receipt: projection.workspace_repair ?? undefined, sequence }, read.forgotten);
     } finally {

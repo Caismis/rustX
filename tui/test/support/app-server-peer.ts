@@ -1,26 +1,5 @@
 import {threadFor} from '../../../protocol/app-server/testing.ts';
 import {sessionView} from './fixtures.ts';
-/**
- * Scripted App Server peers for the deterministic client suites.
- *
- * Two doubles, at two different boundaries:
- *
- * ```text
- * FakeTransport        an AppServerTransport, with no bytes at all
- *                      -> proves client semantics: correlation, routing,
- *                         fencing, settlement, no-replay
- *
- * ScriptedAppServer    real JSONL over real pipes
- *                      -> proves the stdio transport: framing, EOF, stderr
- * ```
- *
- * A test drives either one by writing exact protocol messages, so ordering is
- * decided by the script rather than by timing. Nothing here sleeps, and no
- * test in this package proves an ordering with a timer.
- *
- * Neither double is a runtime. Neither holds conversation state, and neither
- * decides any semantics: they answer exactly what a test tells them to answer.
- */
 
 import { PassThrough } from "node:stream";
 
@@ -45,7 +24,6 @@ import type {
   UserInputBlock,
 } from "../../src/protocol/app-server.ts";
 
-// A null fixture block models an upload whose allocation was discarded.
 type EditorBlocks = (UserInputBlock | null)[];
 
 type SubscribedSeed=Omit<Extract<MethodResult,{type:'subscribed'}>,'target'|'registration_id'> & Partial<Pick<Extract<MethodResult,{type:'subscribed'}>,'target'|'registration_id'>>;
@@ -60,10 +38,8 @@ function receipt(id:AppServerRequestId,result:MethodResult|SubscribedSeed,log:Re
  registrations.set(JSON.stringify(request.params.target),registration_id);
  return {...result,target:result.target??request.params.target,registration_id};
 }
-/** One request the client wrote, already decoded. */
 export type ObservedRequest = Request;
 
-/** The shared "what did the client ask for" bookkeeping of both doubles. */
 class RequestLog {
   readonly #requests: ObservedRequest[] = [];
   readonly #waiters: Array<() => void> = [];
@@ -72,12 +48,10 @@ class RequestLog {
     return this.#requests;
   }
 
-  /** Every request for one method, in write order. */
   matching(method: string): readonly ObservedRequest[] {
     return this.#requests.filter((request) => request.method === method);
   }
 
-  /** How many times the client asked for one method. */
   count(method: string): number {
     return this.matching(method).length;
   }
@@ -89,12 +63,6 @@ class RequestLog {
     }
   }
 
-  /**
-   * Resolves once at least `count` requests have been written.
-   *
-   * This is a data barrier, not a delay: the promise settles on the write
-   * itself, so a test never guesses how long a write takes.
-   */
   async awaitRequests(count: number): Promise<readonly ObservedRequest[]> {
     while (this.#requests.length < count) {
       await new Promise<void>((resolve) => this.#waiters.push(resolve));
@@ -102,7 +70,6 @@ class RequestLog {
     return this.#requests;
   }
 
-  /** Resolves once the client has issued `count` requests for one method. */
   async awaitMethod(
     method: string,
     count = 1,
@@ -114,12 +81,6 @@ class RequestLog {
   }
 }
 
-/**
- * An `AppServerTransport` with no bytes.
- *
- * Everything below the typed client is removed, so a test that exercises
- * correlation, routing or settlement cannot accidentally be testing framing.
- */
 export class FakeTransport extends BaseTransport {
   readonly log = new RequestLog();
   readonly answered = new Set<AppServerRequestId>();
@@ -135,8 +96,6 @@ export class FakeTransport extends BaseTransport {
   }
   scriptedReply?: (request:ObservedRequest)=>MethodResult|undefined;
   readonly #threadSnapshots = new Map<string, import('../../../protocol/app-server/v96.ts').Thread>();
-  /** Explicit server snapshot for lifecycle-only fixtures; status tests leave
-   * this unstaged so they can control every response and notification. */
   stageThread(thread: import('../../../protocol/app-server/v96.ts').Thread): void { this.#threadSnapshots.set(thread.id, thread); }
   #editors=new Map<string,EditorBlocks>();
   editor(session:{id:string,active_node:string},content:EditorBlocks|null|undefined) {
@@ -149,12 +108,10 @@ export class FakeTransport extends BaseTransport {
     return "fake";
   }
 
-  /** How many requests for one method the client has written. */
   transportCount(method: string): number {
     return this.log.count(method);
   }
 
-  /** Whether the transport released its resources. */
   get disposed(): boolean {
     return this.#disposed;
   }
@@ -187,12 +144,10 @@ export class FakeTransport extends BaseTransport {
     this.#disposed = true;
   }
 
-  /** Delivers one protocol message to the client. */
   override deliver(record: unknown): void {
     super.deliver(record);
   }
 
-  /** Answers one request with a typed result. */
   respond(id: AppServerRequestId, result: MethodResult|SubscribedSeed): void {
     this.answered.add(id);
     const record={jsonrpc:"2.0",id,result:receipt(id,result,this.log)};
@@ -203,13 +158,11 @@ export class FakeTransport extends BaseTransport {
     if(record.result.type==='subscribed')for(const header of this.#pendingInteractions)this.publishInteraction(record.result.target.conversation_id,header);
   }
 
-  /** Answers one request with a typed protocol failure. */
   respondError(id: AppServerRequestId, error: RpcError): void {
     this.answered.add(id);
     this.deliver({ jsonrpc: "2.0", id, error });
   }
 
-  /** Publishes one routed observation. */
   emit(
     target: AttachmentTarget,
     cursor: RuntimeClientCursor,
@@ -222,12 +175,10 @@ export class FakeTransport extends BaseTransport {
     }
   }
 
-  /** Publishes one routed notification of any method. */
   notify(notificationMessage: Notification): void {
     this.deliver(notificationMessage);
   }
 
-  /** Ends the transport as a terminal failure of the given kind. */
   fail(reason: TransportCloseReason, message = "scripted transport failure"): void {
     this.terminate(new TransportClosedError(reason, message));
   }
@@ -250,7 +201,6 @@ export function paramsOf<M extends MethodName>(
   return request.params as MethodParams<M>;
 }
 
-/** Builds one well-formed notification envelope. */
 export function notification<M extends Notification["method"]>(
   method: M,
   params: M extends 'session/event' ? Omit<Extract<Notification,{method:'session/event'}>['params'],'registration_id'> & {registration_id?:string} : M extends 'session/resyncRequired' ? Omit<Extract<Notification,{method:'session/resyncRequired'}>['params'],'registration_id'|'reason'|'checkpoint_required'> & {registration_id?:string,reason?:Extract<Notification,{method:'session/resyncRequired'}>['params']['reason'],checkpoint_required?:boolean} : Extract<Notification,{method:M}>['params'],
@@ -262,16 +212,8 @@ export function notification<M extends Notification["method"]>(
   return { jsonrpc: "2.0", method, params } as Notification;
 }
 
-/**
- * A scripted App Server speaking real JSONL over real pipes.
- *
- * This is the double for the *transport* boundary: framing, record splitting,
- * EOF and stderr separation are all genuinely exercised.
- */
 export class ScriptedAppServer {
-  /** Bytes the App Server would write; the client reads this. */
   readonly serverOutput = new PassThrough();
-  /** Bytes the client writes; the peer reads this. */
   readonly clientOutput = new PassThrough();
   readonly log = new RequestLog();
   #pendingBytes = "";
@@ -303,17 +245,14 @@ export class ScriptedAppServer {
     return this.log.awaitMethod(method, count);
   }
 
-  /** Writes one correlated success response. */
   respond(id: AppServerRequestId, result: MethodResult|SubscribedSeed): void {
     this.writeRecord({ jsonrpc: "2.0", id, result:receipt(id,result,this.log) });
   }
 
-  /** Writes one correlated typed protocol error. */
   respondError(id: AppServerRequestId, error: RpcError): void {
     this.writeRecord({ jsonrpc: "2.0", id, error });
   }
 
-  /** Writes one routed observation. */
   emit(
     target: AttachmentTarget,
     cursor: RuntimeClientCursor,
@@ -322,32 +261,21 @@ export class ScriptedAppServer {
     this.writeRecord(notification("session/event", { target, cursor, event }));
   }
 
-  /** Writes one already-shaped protocol record. */
   writeRecord(record: unknown): void {
     this.serverOutput.write(encodeRecord(record));
   }
 
-  /** Writes exact bytes, for framing-level tests. */
   writeRaw(bytes: string | Buffer): void {
     this.serverOutput.write(
       typeof bytes === "string" ? Buffer.from(bytes, "utf8") : bytes,
     );
   }
 
-  /** Ends the server output stream: transport EOF. */
   endOutput(): void {
     this.serverOutput.end();
   }
 }
 
-/**
- * Waits until a condition holds, bounded by an outer liveness deadline.
- *
- * The condition is re-checked as soon as the event loop can run it, so this
- * returns the moment the awaited fact is observable — it is never a fixed
- * sleep. The deadline exists only so a genuine hang fails the test instead of
- * stalling it.
- */
 export async function until(
   condition: () => boolean,
   what = "condition",
@@ -364,7 +292,6 @@ export async function until(
   }
 }
 
-/** Yields once, so a microtask-scheduled continuation can run. */
 export function tick(): Promise<void> {
   return new Promise<void>((resolve) => setImmediate(resolve));
 }
@@ -383,7 +310,6 @@ export async function followAttachment(transport:FakeTransport, target:Attachmen
  transport.respond(configuration.id,{type:'session_configuration',projection:(null)});
 }
 
-/** One explicit native metadata reply before an exact Thread resume. */
 export async function resolveThreadMetadata(transport: FakeTransport, view: import('../../src/protocol/app-server.ts').SessionView) {
   const request = await Promise.race([transport.nextPending('session/read'),transport.nextPending('session/node')]);
   if (request.method === 'session/read') transport.respond(request.id,{type:'session',session:view});

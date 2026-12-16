@@ -66,7 +66,6 @@ pub struct SubagentInvocationOverride {
         deserialize_with = "crate::extensions::present_and_not_null",
         skip_serializing_if = "Option::is_none"
     )]
-    // Absent or a complete value; never `null`. See the module contract.
     #[schemars(with = "ToolSelectionDocument")]
     pub tools: Option<ToolSelectionDocument>,
     /// The complete replacement Skill selection, when this dimension is
@@ -76,7 +75,6 @@ pub struct SubagentInvocationOverride {
         deserialize_with = "crate::extensions::present_and_not_null",
         skip_serializing_if = "Option::is_none"
     )]
-    // Absent or a complete value; never `null`. See the module contract.
     #[schemars(with = "Vec<String>")]
     pub skills: Option<Vec<String>>,
     /// Time preferences replace the named Profile's context as a unit.
@@ -85,7 +83,6 @@ pub struct SubagentInvocationOverride {
         deserialize_with = "crate::extensions::present_and_not_null",
         skip_serializing_if = "Option::is_none"
     )]
-    // Absent or a complete value; never `null`. See the module contract.
     #[serde(rename = "context")]
     #[schemars(with = "AgentContextDocument")]
     pub extensions: Option<AgentContextDocument>,
@@ -204,7 +201,6 @@ impl SubagentInvocationOverride {
     }
 }
 
-/// Canonically orders and deduplicates a Skill selection.
 fn canonical_skills(mut skills: Vec<String>) -> Vec<String> {
     skills.sort();
     skills.dedup();
@@ -356,7 +352,6 @@ mod tests {
         ));
     }
 
-    /// The whole contract of the missing/present distinction, on one role.
     #[test]
     fn sub258_a_missing_dimension_inherits_and_a_present_dimension_replaces() {
         let role = role();
@@ -410,8 +405,6 @@ mod tests {
         );
     }
 
-    /// An explicit `null` is a different spelling from an absent key and must
-    /// never be folded into "missing".
     #[test]
     fn sub258_explicit_null_dimensions_are_rejected() {
         for value in [
@@ -450,8 +443,6 @@ mod tests {
             .unwrap()
             .validate_spelling();
         assert!(delivery.is_ok(), "child deliveries have native ownership");
-        // Issue #462 A15: no override can individually author any of the
-        // Root-only Agent controls; they are never child capabilities.
         for control in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
             let recursive = parse(serde_json::json!({"tools": {"native": {(control):"direct"}}}))
                 .expect("parses")
@@ -484,9 +475,6 @@ mod tests {
         ));
     }
 
-    /// Order and repetition are normalized exactly as a definition
-    /// normalizes them, so an override restating the defaults in another
-    /// order is the same effective selection.
     #[test]
     fn sub258_override_selections_are_canonically_normalized() {
         let role = role();
@@ -509,8 +497,6 @@ mod tests {
         );
     }
 
-    /// A restatement of the definition's own dimensions resolves to exactly
-    /// the definition's own values.
     #[test]
     fn sub258_an_override_restating_the_defaults_is_equivalent_to_none() {
         let role = role();

@@ -1,4 +1,3 @@
-//! UI transport detach while the real Client's data and control lanes are busy.
 use super::*;
 use crate::app_server::transport::websocket;
 use crate::local_runtime::session_runtime_manager::{
@@ -76,8 +75,6 @@ async fn forward_hello(client: &mut UnixStream, server: &mut UnixStream) {
     send(server, &hello).await.unwrap();
     let reply = receive::<serde_json::Value>(server).await.unwrap();
     if let Err(error) = send(client, &reply).await {
-        // A rejected reconnect can lose its peer after the Client finishes
-        // teardown. The server still has to produce a typed terminal reply.
         assert!(
             matches!(
                 error.kind(),
@@ -362,7 +359,7 @@ async fn forward_execution_lane(
     ((peer, server), admit)
 }
 
-#[allow(clippy::too_many_lines)] // Keep the barrier ordering together in the scenario.
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn detach_during_data_and_control_backpressure() {
     let fixture = Fixture::with_session_count(None, 1).await;
     grant(&fixture);
@@ -559,7 +556,6 @@ pub(crate) async fn lost_control_is_unconfirmed_in_host_drain() {
     });
     let (eof, closed) = oneshot::channel();
     let data = tokio::spawn(async move {
-        // No client data messages are expected until the Host cuts the pair.
         let length = data_server.read(&mut [0]).await.unwrap();
         assert_eq!(length, 0);
         eof.send(()).unwrap();
@@ -575,9 +571,6 @@ pub(crate) async fn lost_control_is_unconfirmed_in_host_drain() {
     bounded(closed).await.unwrap();
     assert!(endpoint.control().is_none());
     assert_eq!(fixture.host.file_observers().available_permits(), 32);
-    // This test withholds recovery. An elapsed drain budget must report the
-    // missing receipt while the old instance is still alive, and close
-    // cleanup admission without an artificial cut_pair().
     let cutoff = Instant::now();
     fixture.host.begin_drain_by(cutoff);
     let failures = bounded(rustx::local_runtime::session_runtime_manager::SessionRuntimeManager::settle_execution_bindings(vec![machine.clone()], cutoff)).await;
@@ -703,8 +696,6 @@ pub(crate) async fn drain_rejects_split_lane_recovery_across_cutoff() {
     bounded(control).await.unwrap();
     bounded(data).await.unwrap();
 
-    // Data recovery lane arrives BEFORE the Host cutoff, while the Client's
-    // control recovery lane is held at a barrier until AFTER the cutoff.
     let ((mut data_peer_2, mut data_server_2), data_admit) =
         forward_execution_lane(&listener, &machine).await;
     assert!(matches!(
@@ -753,7 +744,6 @@ pub(crate) async fn drain_rejects_split_lane_recovery_across_cutoff() {
         bounded(ctrl_admit).await.unwrap().unwrap(),
         EndpointAdmission::Rejected(rustx_execution_protocol::Reject::Revoked)
     ));
-    // Ensure no post-cutoff Revoke request is sent on the rejected control lane.
     assert_eq!(ctrl_server_2.read(&mut [0]).await.unwrap(), 0);
     drop((ctrl_peer_2, ctrl_server_2));
     let _ = data_2.await;
@@ -841,8 +831,6 @@ pub(crate) async fn refused_register_does_not_allocate_a_cancellation_tombstone(
     ));
     connection.close();
     assert_eq!(bounded(fixture.host.drain()).await, [] as [String; 0]);
-    // The Client gets a genuine protocol Close from the Server on the
-    // data route. Wait for it without interrupting physical cleanup.
     assert!(bounded(child.wait()).await.unwrap().success());
     data.abort();
     control.abort();
@@ -879,7 +867,6 @@ pub(crate) async fn delete_revoke_does_not_pin_residency_or_forget_failure() {
         );
         received.send(()).unwrap();
         hold.await.unwrap();
-        // Lose the receipt before the catalog can commit deletion.
     });
     let control = tokio::spawn(async move {
         let _ = tokio::io::copy_bidirectional(&mut client_control, &mut server_control).await;
@@ -1012,7 +999,7 @@ pub(crate) async fn an_offline_deleted_session_accepts_only_its_original_cleanup
     bounded(control).await.unwrap();
 }
 
-#[allow(clippy::too_many_lines)] // Keep the capture and Revoke barriers in one scenario.
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn queued_capture_discard_hands_off_to_binding_revocation() {
     use rustx_execution_protocol::process::{
         OperationId, ProcessProgram, ProcessSpec, ProcessStdin,
@@ -1175,7 +1162,7 @@ pub(crate) enum ForegroundBashExecution {
     PrivateStage,
 }
 
-#[allow(clippy::too_many_lines)] // Keep the native invocation and its physical cleanup trace together.
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_release(
     execution: ForegroundBashExecution,
     unavailable: UnavailableBashCapture,
@@ -1218,7 +1205,6 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
     if query_busy {
         endpoint.expire_bash_capture_query_for_test();
     }
-    // The Client still uses its scratch root while shutting down.
     let client_scratch = scratch.path().to_path_buf();
     let (file_retained, retained_file) = oneshot::channel();
     let (discard_received, discarded) = oneshot::channel();
@@ -1275,7 +1261,6 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
                 ) => {
                     assert_eq!(Some(&*key), operation.as_ref());
                     assert_eq!(capture.output, BashCaptureState::Complete);
-                    // The Client's own regression injects the append/rollback fault.
                     capture.output = BashCaptureState::Unavailable;
                     capture.text_seal = None;
                     capture.total = None;
@@ -1397,15 +1382,12 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
         .await;
         let path = bounded(retained_file).await.unwrap();
         if query_busy {
-            // While the stage could still be promoted, readable output survives.
             assert_eq!(std::fs::read(path).unwrap(), vec![b' '; 65_536]);
         } else {
-            // The driver already received a successful discard before handoff.
             assert!(!path.exists());
         }
         let result = stage.release_finished(result);
         if !query_busy {
-            // The shared owner rejects another request before queuing admission.
             assert!(capture_owner.discard().is_none());
         }
         assert_eq!(registry.listing(false, 16).matched, 0);
@@ -1514,7 +1496,6 @@ fn assert_bash_capture_quota_recovered(
                 .unwrap(),
             ProcessReply::Registered { key: key.clone() },
         );
-        // Cancellation retires the registration and leaves its capture charged.
         assert_eq!(
             control.cancel_process(&key).unwrap(),
             ProcessCancelDisposition::CancelledBeforeStart
@@ -1617,8 +1598,6 @@ pub(crate) async fn client_sigkill_keeps_other_sessions_and_history_available() 
         Some(nix::libc::SIGKILL)
     );
 
-    // The shared machine is gone. Both the sibling Session and the cold
-    // Session remain readable while the original command is in doubt.
     let sibling = &fixture.sessions[1].id;
     let MethodResult::Session { session } = call(
         &connection,
@@ -1746,8 +1725,6 @@ pub(crate) async fn lost_input_acceptance_reports_unknown_and_retires_the_bindin
     });
     let connection = Arc::new(AppServerConnection::new(fixture.host.clone()));
     initialize(&connection).await;
-    // Cat echoes on an independent socket while the Server's data lane
-    // is blocked waiting for InputAccepted.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let script = format!("exec > /dev/tcp/127.0.0.1/{port}; exec /bin/cat");
@@ -2204,7 +2181,7 @@ pub(crate) async fn cancelled_preparation_hands_off_to_binding_revocation() {
     assert!(!endpoint.workspace().join("unpublished").exists());
 }
 
-#[allow(clippy::too_many_lines)] // Order both physical receipts around the actual watcher decision.
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn unknown_mutation_cancel_hands_off_to_binding_revocation() {
     use rustx_execution_protocol::CancelDisposition;
     use std::path::Path;
@@ -2402,8 +2379,6 @@ enum SettlementExchange {
 fn with_unproven_process_snapshot(
     (mut client_data, mut server_data): (UnixStream, UnixStream),
 ) -> tokio::task::JoinHandle<Vec<SettlementExchange>> {
-    // The Client tests inject the supervisor wait failure itself. This proxy
-    // injects the resulting typed snapshot at the Server's real wire boundary.
     tokio::spawn(async move {
         let mut selected = None;
         let mut trace = Vec::new();
@@ -2528,8 +2503,6 @@ pub(crate) async fn child_process_registration_is_denied_before_physical_dispatc
     );
     bounded(cleanup.after_child_reaped()).await.unwrap();
 
-    // Only the parent's probe may reach the Client. Neither registration nor
-    // cancellation may have left an operation or a tombstone on this binding.
     let query = ProcessRequest::Query { key: key.clone() };
     let observed = bounded(tokio::task::spawn_blocking({
         let query = query.clone();
@@ -2568,7 +2541,7 @@ impl WithheldDelegatedReply {
     }
 }
 
-#[allow(clippy::too_many_lines)] // The same physical Client stays parked across receipt loss and child cleanup.
+#[allow(clippy::too_many_lines)]
 async fn withhold_delegated_reply(fault: WithheldDelegatedReply) {
     let fixture = Fixture::with_session_count(None, 1).await;
     let ProxiedClient {
@@ -2605,7 +2578,6 @@ async fn withhold_delegated_reply(fault: WithheldDelegatedReply) {
                     send(&mut server_data, &reply).await.unwrap();
                 }
                 drop(server_data);
-                // Hold the Client-facing lane across the relay's conclusion.
                 hold_data.await.unwrap();
                 drop(client_data);
                 return;
@@ -2635,8 +2607,6 @@ async fn withhold_delegated_reply(fault: WithheldDelegatedReply) {
                 }
                 continue;
             }
-            // Isolate the Server-side loss. Echo idle polls on the Client
-            // side so its independent deadline cannot stand in for the gate.
             assert!(poll.receipt.is_none());
             server_open = false;
             let idle = ControlTurn {
@@ -2784,8 +2754,6 @@ pub(crate) async fn unknown_command_settlement_preserves_the_binding_and_output(
         matches!(result, MethodResult::CommandExec { result } if result.status == ExecStatus::Completed && result.exit_code == Some(0))
     );
     connection.close();
-    // Only the wire snapshot was fault-injected. The real Client can prove
-    // binding-wide settlement and returns an authentic Revoke receipt.
     assert_eq!(bounded(fixture.host.drain()).await, [] as [String; 0]);
     let trace = bounded(data).await.unwrap();
     assert_eq!(trace.last(), Some(&SettlementExchange::ReleaseOutput));
@@ -2793,7 +2761,6 @@ pub(crate) async fn unknown_command_settlement_preserves_the_binding_and_output(
     bounded(control).await.unwrap();
 }
 
-/// The one compact Client log, `rx-<16 hex>/e-<16 hex>.output`, in `scratch`.
 fn client_log(scratch: &Path) -> Option<std::path::PathBuf> {
     std::fs::read_dir(scratch)
         .unwrap()

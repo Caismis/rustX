@@ -17,7 +17,6 @@ const assistant = (id: string, process: TurnProcessView, content: AssistantConte
   ({ cursor: id, turn_process: process, item: { type: 'message', message: { role: 'assistant', id, content } } });
 const result = (id: string, process: TurnProcessView): RuntimeClientTranscriptEntry =>
   ({ cursor: id, turn_process: process, item: { type: 'message', message: { role: 'tool', id, occurrence: { assistant_message_id: 'opening', block_index: 2 }, tool_call_id: 'read-1', tool_id: 'tool-read', result: { status: { type: 'success' }, duration_ms: "1", content: [] } } } });
-// Interaction audits carry their Attempt, not process membership.
 const audit = (): RuntimeClientTranscriptEntry => ({ cursor: 'audit', item: { type: 'interaction_requested', event_id: 'approval-event', timestamp: '2026-10-06T00:00:00Z', attempt_id: 'a', turn_id: 't', interaction_id: 'approval',
   subject: { type: 'approval', invocation_id: { caller: 'agent', call_id: 'bash-1' }, tool_id: 'tool-bash', tool_name: 'bash', arguments_digest: 'digest', reason: 'Developer approval required' } } });
 function turn(process = owner()) {
@@ -37,13 +36,11 @@ it('a settled Attempt groups reasoning, calls and bodied records between replies
   expect(opening[1]).toEqual({ kind: 'reply', blocks: [1] });
   const process = opening[2].kind === 'group' ? opening[2].group : undefined;
   expect(process?.members.map(member => [member.entry?.cursor, member.blocks])).toEqual([['opening', [2, 3]], ['audit', undefined], ['asking', [0, 1, 2]], ['final', [0]]]);
-  // Distinct calls rank categories; ties keep first appearance.
   expect(process?.counts).toEqual([{ kind: 'read', count: 2 }, { kind: 'commands', count: 1 }, { kind: 'questions', count: 1 }]);
   expect(pieces.has('read-result')).toBe(false);
   expect(pieces.get('audit')).toEqual([]);
   expect(pieces.get('asking')).toEqual([]);
   expect(pieces.get('final')).toEqual([{ kind: 'reply', blocks: [1] }]);
-  // All modes share the same grouping for live and settled Attempts.
   expect(stepGroups(turn(owner('running')), () => true).size).toBe(pieces.size);
 });
 
@@ -141,8 +138,6 @@ it.each([false, true])('preserves Code Mode disclosure when a previous page repa
   if (collapsed) fireEvent.click(header());
   expect(header().getAttribute('aria-expanded')).toBe(String(!collapsed));
   const before = header();
-  // A later projection can omit the control observation. A manual collapse must
-  // also survive when the failure remains present and could otherwise reopen it.
   ui.rerender(draw(earlier, collapsed ? failed : entry));
   expect(before.isConnected).toBe(false);
   expect(header().getAttribute('aria-expanded')).toBe(String(!collapsed));
@@ -301,7 +296,6 @@ it('the expanded settled turn shows Harness group titles that open their members
   expect(process.getAttribute('aria-expanded')).toBe('true');
   expect(screen.getByText('Tool details unavailable: ask_user_question').closest('[hidden]')).toBeNull();
   expect(screen.getByText('Approval · bash').closest('[hidden]')).toBeNull();
-  // Canonical order survives grouping: opening reply, its process, then the final reply.
   const text = document.body.textContent!;
   expect(text.indexOf('Let me look first.')).toBeLessThan(text.indexOf('Tool details unavailable: read'));
   expect(text.indexOf('Tool details unavailable: ask_user_question')).toBeLessThan(text.indexOf('Flying it is.'));

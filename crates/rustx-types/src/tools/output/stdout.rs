@@ -73,8 +73,6 @@ impl StdoutFormat {
         };
         let mut value = json!({"exit_code":preview["exit_code"], "stdout":stdout,
             "stderr":preview["stderr"], "combined":preview["combined"]});
-        // Control characters can expand sixfold in JSON. Even a small ref must
-        // remain usable when the independently bounded previews expand too far.
         if matches!(content, StdoutContent::Artifact(_))
             && !rustx_bounded_file::json_fits(&value, limit)
         {

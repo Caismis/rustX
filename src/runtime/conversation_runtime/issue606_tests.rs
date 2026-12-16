@@ -1,7 +1,3 @@
-//! Issue #606 architecture-contract tests: `ForegroundSlot` exclusivity and
-//! poisoning, `ManualTail` reclamation fencing, extracted-owner boundaries
-//! (`ExternalAuxiliary` / `ScheduledExecutor` / `ChildControl` / host task),
-//! three-role isolation, and atomic admission sections.
 use super::foreground::{
     CurrentManualCompaction, CurrentScheduled, ForegroundSlot, IdleConversation, ManualTailState,
 };
@@ -52,9 +48,6 @@ fn child_store(
 
 #[test]
 fn manual_tail_pending_and_joining_are_both_unreaped() {
-    // ManualTail Pending + Joining: an unexited or claimed-but-incomplete
-    // compaction task still fences every dependent admission and
-    // publication; only `None` releases the physical fence.
     assert!(!ManualTailState::None.is_unreaped());
     let completion = Arc::new(compaction::ManualCompactionCompletion::default());
     assert!(ManualTailState::Joining(completion).is_unreaped());
@@ -62,15 +55,11 @@ fn manual_tail_pending_and_joining_are_both_unreaped() {
 
 #[test]
 fn a_lent_slot_poisons_and_blocks_every_future_owner() {
-    // Attempt/ManualCompaction panic contract: the slot that never returned
-    // its conversation becomes `Poisoned` — terminal, non-idle, and refusing
-    // every subsequent admission so drain can never hang on it.
     let mut slot = manual_compaction_slot();
     assert!(slot.poison());
     assert!(slot.is_poisoned());
     assert!(slot.is_foreground_active());
     assert!(!slot.is_idle());
-    // Poisoned is absorbing: a second poison and every start refuse.
     assert!(!slot.poison());
     assert!(
         slot.lend_for_manual_compaction(CurrentManualCompaction {
@@ -92,7 +81,6 @@ fn scheduled_and_idle_slots_are_never_poisonable() {
 
 #[test]
 fn only_the_exact_scheduled_owner_releases_the_slot() {
-    // A settlement from a different owner cannot retire this run's slot.
     let mut slot = scheduled_slot();
     assert!(!slot.finish_scheduled("scheduled:foreign"));
     assert!(!slot.is_idle());
@@ -102,9 +90,6 @@ fn only_the_exact_scheduled_owner_releases_the_slot() {
 
 #[test]
 fn scheduled_slot_blocks_catalog_publication_until_settled() {
-    // Scheduled Publication Matrix: a running Scheduled owner fences the
-    // Runtime MCP Catalog (no historical exemption); once it settles the
-    // fence lifts. Pure ExecutionPolicy commits never consult this gate.
     let mut slot = scheduled_slot();
     assert!(slot.blocks_runtime_publication());
     assert!(slot.finish_scheduled("scheduled:test"));
@@ -145,16 +130,12 @@ async fn manual_tail_fences_admission_then_the_worker_reaps_and_admits() {
         fixture.runtime.inner.lock_state().foreground.manual_tail,
         ManualTailState::Pending(_)
     ));
-    // Pending tail: a second compaction is fenced even though the first
-    // task's durable work is not yet reported.
     assert!(matches!(
         fixture.runtime.admit_compaction(None, None),
         Err(compaction::ManualCompactionError::Busy)
     ));
     gate.wait_entered_async().await;
     gate.release();
-    // The admitted maintenance task records its outcome and the reaper
-    // releases the physical tail.
     let _ = handle.wait().await;
     // The tail record stays Pending until a reaper claims it — but its
     // worker is finished, so the admission worker's next pass reaps it and
@@ -215,9 +196,6 @@ async fn concurrent_reapers_claim_one_join_handle() {
         ),
         "the first reaper published Joining while holding the JoinHandle"
     );
-    // A second reaper — drain — sees Joining and parks on the shared
-    // completion. The WaitJoined barrier PROVES it is parked there before
-    // the first reaper's join is allowed to finish.
     let drain = tokio::spawn({
         let runtime = runtime.clone();
         async move { runtime.shutdown().await }
@@ -230,14 +208,8 @@ async fn concurrent_reapers_claim_one_join_handle() {
         ),
         "the second reaper observed Joining and parks in WaitJoined"
     );
-    // Release the parked second reaper's gate and the first reaper's join
-    // in one go: `joined` publication is now the only frontier between
-    // them — exactly the shared-completion handoff under test.
     waitjoined_gate.release();
     joining_gate.release();
-    // `handle.wait()` requires `completed && joined` — it returns only
-    // because the one claimed join finished, which is the shared
-    // completion the second reaper waited on.
     let _ = handle.wait().await;
     drain.await.expect("drain task").expect("shutdown");
     assert!(
@@ -274,9 +246,6 @@ async fn host_task_installation_is_inactive_only_and_install_once() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn host_task_holds_only_a_weak_runtime_while_idle() {
-    // The optional host task must not pin the runtime or its store: while the
-    // task is idle, dropping the last semantic runtime handle drops the
-    // runtime even though the task is still parked.
     let dir = tempfile::tempdir().expect("temp dir");
     let (runtime, _model) =
         test_support::headless_runtime(&dir, vec![test_support::one_turn_script()], None, None)
@@ -302,10 +271,6 @@ async fn host_task_holds_only_a_weak_runtime_while_idle() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unsettled_host_task_blocks_the_drain_quiescent_boundary() {
-    // Title Publication Tail: auxiliary work may have ended, but while the
-    // host task (session title publication) is unsettled the drain must not
-    // mark Quiescent. Order: executor drain -> host task -> no admissions ->
-    // quiescent.
     let dir = tempfile::tempdir().expect("temp dir");
     let (runtime, _model) =
         test_support::headless_runtime(&dir, vec![test_support::one_turn_script()], None, None)
@@ -326,8 +291,6 @@ async fn an_unsettled_host_task_blocks_the_drain_quiescent_boundary() {
         async move { runtime.shutdown_outcome().await }
     });
     entered_rx.recv().expect("host task is parked");
-    // The drain commits `Running -> Draining` eagerly and cannot complete
-    // while the host task remains unsettled.
     assert!(matches!(
         runtime.inner.lifecycle.state(),
         ConversationLifecycleState::Draining | ConversationLifecycleState::Running
@@ -342,7 +305,6 @@ async fn child_config(
     conversation_id: &str,
     role: ConversationRole,
 ) -> RuntimeConversationConfig {
-    // `conversation_id` must be a canonical `conv_<uuidv7>` tail fragment.
     let id = ConversationId::new(format!("conv_{conversation_id}").as_str());
     let store = child_store(dir, &id);
     let (_registry, mut config, _) = test_support::subagent_runtime_config_with_registry(
@@ -355,7 +317,6 @@ async fn child_config(
     )
     .await;
     config.role = role;
-    // A child runtime never adopts its parent's subagent registry.
     config.subagents = None;
     config
 }
@@ -366,15 +327,11 @@ async fn three_role_isolation_is_declared_not_inferred() {
     let (runtime, _model) =
         test_support::headless_runtime(&dir, vec![test_support::one_turn_script()], None, None)
             .await;
-    // Root: no child control handle and no ChildControlState.
     assert!(!runtime.inner.role.is_child());
     assert!(runtime.child_control().is_none());
     assert!(runtime.inner.lock_state().child.is_none());
-    // An Inactive runtime drains directly: shutdown is the Running path.
     drop(runtime);
 
-    // SubagentChild: the control handle exists before activation and the
-    // child state is installed.
     let config = child_config(
         &dir,
         "7a2b9c4d-1234-7000-8000-000000000001",
@@ -385,9 +342,6 @@ async fn three_role_isolation_is_declared_not_inferred() {
     let control = child.child_control().expect("child control");
     assert!(child.inner.lock_state().child.is_some());
     assert!(!child.is_activated());
-    // Inactive Child Cancellation: physical-only rollback evidence —
-    // PreparationRollback drains without semantic activation, so the
-    // lifecycle lands on Quiescent without ever passing through Running.
     control
         .settle_child_physical_lifetime(false)
         .await
@@ -400,8 +354,6 @@ async fn three_role_isolation_is_declared_not_inferred() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn workflow_agent_run_has_no_guidance_or_seal() {
-    // WorkflowAgentRun gets output/permits/settlement/rollback but never
-    // Parent Guidance or Terminal Seal access: the role gate refuses.
     let dir = tempfile::tempdir().expect("temp dir");
     let config = child_config(
         &dir,
@@ -419,8 +371,6 @@ async fn workflow_agent_run_has_no_guidance_or_seal() {
     .await;
     let runtime = ConversationRuntime::new(config).expect("workflow child");
     let control = runtime.child_control().expect("workflow child control");
-    // seal_probe_calls() == 0: the seal probe is never consulted for a
-    // workflow-owned child (mirrors the existing native conformance proof).
     assert_eq!(control.seal_probe_calls(), 0);
     drop(runtime);
 }
@@ -453,10 +403,6 @@ async fn workflow_agent_run_cannot_submit_parent_guidance() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn auxiliary_admission_freezes_snapshot_and_owns_capacity_atomically() {
-    // Auxiliary Admission Race: snapshot, reservation and lifecycle
-    // admission are taken inside the one coordinator critical section, so
-    // the bundle is internally consistent and capacity is owned from the
-    // moment the call is admitted.
     let fixture = test_support::headless_fixture().await;
     let cancellation = crate::runtime::cancellation::CancellationSignal::default();
     let admitted = fixture
@@ -481,9 +427,6 @@ async fn auxiliary_admission_freezes_snapshot_and_owns_capacity_atomically() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn auxiliary_admission_blocks_inside_the_shared_coordinator_section() {
-    // The coordinator mutex IS the critical section: while the test holds
-    // it, admission cannot acquire it; once released, admission proceeds.
-    // The channel handshake proves the interleave without sleeps.
     let fixture = test_support::headless_fixture().await;
     let guard = fixture.runtime.inner.lock_state();
     let (blocked_tx, blocked_rx) = std::sync::mpsc::channel();
@@ -505,21 +448,10 @@ async fn auxiliary_admission_blocks_inside_the_shared_coordinator_section() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn attempt_task_panic_publishes_a_failed_settlement_for_terminal_waiters() {
-    // Issue #606 (P1): a real unwind inside the attempt task used to leave
-    // every `attempt_settlement` waiter — the SubagentChild /
-    // WorkflowAgentRun terminal wait — hung forever. Here the model stream
-    // panics for real: the unwind crosses `run_attempt` back into the
-    // spawned task, where the armed `AttemptTaskPoisonGuard` drops, poisons
-    // the slot and publishes the recognizable `RuntimeFailed` settlement
-    // both child-role terminal drivers consume. It fabricates no Attempt
-    // terminal and overwrites no committed history.
     let dir = tempfile::tempdir().expect("temp dir");
     let (release_tx, release_rx) = test_support::model_release();
     let script = vec![
         test_support::FakeStep::Emit(crate::model::event::ModelEvent::Started),
-        // The panic is fenced behind this release: the unwind cannot begin
-        // before the test observes the live Attempt owner, so no legal
-        // interleaving can complete the whole lifecycle unseen.
         test_support::FakeStep::ParkUntilReleased(release_rx),
         test_support::FakeStep::Panic,
     ];
@@ -529,8 +461,6 @@ async fn attempt_task_panic_publishes_a_failed_settlement_for_terminal_waiters()
         .submit_inbound(test_support::text_content("panic the attempt"))
         .await
         .expect("inbound accepted");
-    // The model reaching the park proves the attempt task is live and holds
-    // the slot: the stream only parks inside the running invocation.
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let mut parks = model.parks();
         while *parks.borrow_and_update() < 1 {
@@ -549,9 +479,6 @@ async fn attempt_task_panic_publishes_a_failed_settlement_for_terminal_waiters()
             .expect("the parked attempt owns the slot")
     };
     release_tx.send_replace(true);
-    // The unwind — not test code — invokes the guard's poison handoff:
-    // `RuntimeFailed` is published for every terminal waiter, and the slot
-    // converges to `Poisoned` instead of staying a live `Attempt` forever.
     let settlement = tokio::time::timeout(
         std::time::Duration::from_secs(30),
         runtime.attempt_settlement(0),
@@ -585,16 +512,8 @@ async fn attempt_task_panic_publishes_a_failed_settlement_for_terminal_waiters()
 
 #[tokio::test(flavor = "multi_thread")]
 async fn in_lock_panic_recovers_to_failed_admission_and_still_drains() {
-    // Issue #606 (P2): a panic *while holding* the coordinator guard must
-    // not wedge every later caller on a poisoned mutex. The controlled
-    // recovery boundary in `lock_state` converges business admission to
-    // the absorbing failed state while physical drain — a second reaper
-    // pass and shutdown — still terminates.
     let fixture = test_support::headless_fixture().await;
     let runtime = fixture.runtime.clone();
-    // Fault injection: panic while holding the coordinator guard, exactly
-    // like a panic inside a critical-section mutation (e.g. `append_event`
-    // in `finish_manual_compaction`).
     let inner = runtime.inner.clone();
     std::thread::spawn(move || {
         let _guard = inner.state.lock().expect("pre-poison lock");
@@ -602,10 +521,6 @@ async fn in_lock_panic_recovers_to_failed_admission_and_still_drains() {
     })
     .join()
     .expect_err("the injected panic poisoned the coordinator lock");
-    // Business admission converges to failed — every gate consults the
-    // committed `DurabilityFailed` fact instead of hanging on the lock.
-    // `submit_inbound` is synchronous on the coordinator lock: the
-    // recovered guard answers immediately instead of panicking or hanging.
     let rejected = runtime
         .submit_inbound(test_support::text_content("post-poison inbound"))
         .await;
@@ -613,18 +528,12 @@ async fn in_lock_panic_recovers_to_failed_admission_and_still_drains() {
         rejected.is_err(),
         "a poisoned coordinator admits no new business work"
     );
-    // Physical drain — the manual-tail reaper and shutdown — still
-    // terminates: it reads the mid-transition facts and exits.
     let _ = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let _ = runtime.admit_compaction(None, None);
         runtime.shutdown().await
     })
     .await
     .expect("reaper and shutdown terminate after lock poisoning");
-    // The converged failure state is consistent for every reader: the
-    // poison mark was cleared after the `DurabilityFailed` fact committed,
-    // so a non-blocking `try_lock` reader (`try_activity`) observes the
-    // failed health instead of spinning on `None` forever (Issue #606).
     let activity = runtime.activity();
     assert!(
         activity.is_some_and(|activity| activity.system_error),
@@ -634,12 +543,6 @@ async fn in_lock_panic_recovers_to_failed_admission_and_still_drains() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn lock_panic_during_a_live_attempt_preserves_cancellation_and_settlement_ownership() {
-    // Issue #606 (P1): the generic lock-recovery path must close business
-    // admission WITHOUT destroying the live foreground owner. The attempt
-    // parked on a cancellation-only model barrier keeps its owner record —
-    // drain's cancellation reaches the model, the task exits on its own
-    // settlement path, and admission is released. The test never releases
-    // the model manually: shutdown's cancellation is the only frontier.
     let dir = tempfile::tempdir().expect("temp dir");
     let script = vec![
         test_support::FakeStep::Emit(crate::model::event::ModelEvent::Started),
@@ -653,16 +556,11 @@ async fn lock_panic_during_a_live_attempt_preserves_cancellation_and_settlement_
         ))
         .await
         .expect("inbound accepted");
-    // The real model request is parked on the cancellation-only barrier:
-    // only the preserved owner's cancellation can move it.
     model
         .parks()
         .wait_for(|parks| *parks >= 1)
         .await
         .expect("the attempt parks on the cancel barrier");
-    // Fault injection: a panic inside another coordinator critical
-    // section (e.g. `apply_execution_policy`'s compose closure) poisons
-    // the mutex while the Attempt still owns the slot.
     let inner = runtime.inner.clone();
     std::thread::spawn(move || {
         let _guard = inner.state.lock().expect("pre-poison lock");
@@ -670,7 +568,6 @@ async fn lock_panic_during_a_live_attempt_preserves_cancellation_and_settlement_
     })
     .join()
     .expect_err("the injected panic poisoned the coordinator lock");
-    // Business admission converges to failed.
     let rejected = runtime
         .submit_inbound(test_support::text_content("post-poison inbound"))
         .await;
@@ -678,21 +575,14 @@ async fn lock_panic_during_a_live_attempt_preserves_cancellation_and_settlement_
         rejected.is_err(),
         "a poisoned coordinator admits no new business work"
     );
-    // The live attempt owner survived recovery: its slot is still lent
-    // (not Poisoned), so cancellation and settlement remain reachable.
     assert!(
         !runtime.inner.lock_state().foreground.slot.is_poisoned(),
         "recovery preserves the live foreground owner"
     );
-    // Shutdown's drain cancellation is the only thing that can release
-    // the parked model — the test never touches the release frontier.
     let settlement = runtime.attempt_settlement(0);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(30), runtime.shutdown())
         .await
         .expect("drain cancellation reaches the parked attempt");
-    // The task exited through its own settlement path with the real
-    // cancelled outcome — no fabricated terminal, no `RuntimeFailed`
-    // receipt pre-empted by a destroyed owner.
     let settlement = settlement.await;
     assert!(
         matches!(
@@ -704,15 +594,6 @@ async fn lock_panic_during_a_live_attempt_preserves_cancellation_and_settlement_
     );
 }
 
-/// Issue #606 (P1 evidence, headless): an admitted scheduled task itself
-/// owns the runtime — a strong `RuntimeInner` reference — until execution,
-/// the physical proof, the durable settlement and the exact slot/admission
-/// release are all done. This fixture has NO session manager and no
-/// runtime catalog observer, so dropping the only `ConversationRuntime`
-/// handle truly leaves the admitted task's strong reference as the last
-/// owner: releasing the post-Claim barrier must still reach a durable
-/// Completed settlement. Under the previous `Weak`-only executor the same
-/// sequence could not settle — the Weak died with the last external
 #[allow(clippy::too_many_lines, clippy::items_after_statements)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_admitted_scheduled_task_owns_the_runtime_until_settlement() {
@@ -732,8 +613,6 @@ async fn the_admitted_scheduled_task_owns_the_runtime_until_settlement() {
         runtime.inner.scheduled_executor.admit_next(),
         "the admitted start is reserved"
     );
-    // Parked after the Claim, graph finished, before the first settlement
-    // probe — the exact window the review named.
     tokio::task::spawn_blocking(move || gate.wait_entered())
         .await
         .unwrap();
@@ -743,10 +622,6 @@ async fn the_admitted_scheduled_task_owns_the_runtime_until_settlement() {
         "{:?}",
         claim.head.state
     );
-    // The ONLY external holder of this runtime is `runtime` itself: the
-    // admission worker keeps Weak<RuntimeInner>, and there is no session
-    // manager or catalog observer in this fixture. Dropping it leaves the
-    // admitted task's own strong reference as the last owner.
     let weak = Arc::downgrade(&runtime.inner);
     drop(runtime);
     assert!(
@@ -769,8 +644,6 @@ async fn the_admitted_scheduled_task_owns_the_runtime_until_settlement() {
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        // Settlement is published: the task's last act is releasing its own
-        // strong owner, so the runtime is finally dropped.
         while weak.upgrade().is_some() {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
@@ -822,13 +695,10 @@ async fn manual_compaction_worker_panic_settles_through_the_join_error_path() {
         .await
         .expect("drain terminates")
         .expect("drain task joins");
-    // The contract under test is that the drain TERMINATES: the poisoned
-    // slot committed a `DurabilityFailed` fact, which `shutdown` reports.
     assert!(
         shutdown.is_err(),
         "shutdown surfaces the durability failure instead of hanging"
     );
-    // Activity uses try-locks. Observe the absorbing failure after drain releases its locks.
     let activity = runtime.activity();
     assert!(
         activity.is_some_and(|activity| activity.system_error),
@@ -850,9 +720,6 @@ async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
         ConfigurationChangeReason, DesiredApplication, StagedConfiguration, StagedOutcome,
     };
     let joining_gate = Arc::new(probe::Gate::default());
-    // Scoped release: if an assertion fails while the reaper is parked, the
-    // guard drops during unwind and releases the barrier instead of
-    // deadlocking the runtime shutdown behind the panic report.
     let _joining_guard = joining_gate.arm_scoped();
     let coordinator_probe = probe::CoordinatorProbe {
         manual_tail_joining_gate: Some(joining_gate.clone()),
@@ -869,9 +736,6 @@ async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
     )
     .await;
     let runtime = fixture.runtime.clone();
-    // A real catalog observation and a real staged configuration candidate
-    // wait behind the fence: both must be consumed after the join, not
-    // before it.
     seed_manual_compaction_history(&runtime);
     let handle = runtime
         .admit_compaction(None, None)
@@ -894,20 +758,11 @@ async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
         ),
         "the reaper published Joining while holding the JoinHandle"
     );
-    // Idle probe: no inbound is queued yet, so the unreaped tail is the
-    // only refuser (its retained lifecycle admission closes the epoch).
-    // `claim_idle` is not separable here: every admission — compaction
-    // included — advances the activity epoch, so any pre-captured epoch is
-    // stale for a reason unrelated to the tail.
     assert!(
         runtime.idle_epoch().is_err(),
         "idle epoch is fenced while the unreaped tail retains its admission"
     );
 
-    // Scheduled: a valid binding with an Accepted start is pending and the
-    // mailbox is still empty — so the human-input-priority refusal cannot
-    // mask a missing tail check, and the unreaped tail is the only refuser
-    // of the atomic reservation.
     assert!(
         !runtime.inner.mailbox.has_pending().unwrap_or(true),
         "the mailbox is empty: human-input priority cannot refuse this reservation"
@@ -916,11 +771,6 @@ async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
         runtime.inner.reserve_scheduled_start(|_| true).is_none(),
         "scheduled reservation is fenced by the unreaped tail"
     );
-    // Attempt — proven with no catalog observation and no staged candidate
-    // in flight, so neither publication nor commit back-pressure can mask a
-    // missing tail check in the admission path itself. The observations are
-    // cumulative facts, not a momentary slot read: the admission counter
-    // never moves and the inbound is never consumed.
     let admitted_before = runtime.inner.lock_state().foreground.admitted_attempts;
     runtime
         .submit_inbound(test_support::text_content("held behind Joining"))
@@ -936,9 +786,6 @@ async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
         runtime.inner.mailbox.has_pending().unwrap_or(false),
         "the queued inbound is never consumed behind the unreaped tail"
     );
-    // Every remaining leg's work item is prepared only now — with the
-    // barrier already holding — so nothing could have been consumed before
-    // the fence existed, and the tail is each item's only refuser.
     runtime.install_runtime_catalog_preparer(Arc::new(|_candidate, _resources| {
         Err("test: catalog candidate intentionally unprepared".to_owned())
     }));
@@ -963,14 +810,11 @@ async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
             Box::pin(async {})
         }),
     });
-    // ManualCompaction: refused Busy, not deferred.
     let rejected = runtime.admit_compaction(None, None);
     assert!(
         matches!(rejected, Err(ManualCompactionError::Busy)),
         "a second compaction is fenced by the unreaped tail"
     );
-    // Catalog publication: a real observation waits. Driven through the
-    // locked entry point under `Joining`, it is not consumed.
     {
         let mut state = runtime.inner.lock_state();
         runtime.inner.publish_runtime_catalogs_locked(&mut state);
@@ -979,8 +823,6 @@ async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
             "the catalog observation is fenced by the unreaped tail"
         );
     }
-    // Staged configuration: a real candidate waits. Driven through the
-    // locked entry point under `Joining`, it neither commits nor settles.
     {
         let mut state = runtime.inner.lock_state();
         runtime.inner.commit_staged_configuration_locked(&mut state);
@@ -1007,8 +849,6 @@ async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
             .is_unreaped(),
         "the reaped tail is gone after joined publishes"
     );
-    // Scheduled: the same pending start is claimed by the real admission
-    // worker — the durable row leaving `Accepted` is the unfenced proof.
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let view = fixture
@@ -1029,8 +869,6 @@ async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
     })
     .await
     .expect("the real admission worker claims the fenced scheduled start after the join");
-    // Catalog + staged configuration: the same observation and candidate
-    // are consumed by the consumer's repeated-pass pattern.
     for _ in 0..10 {
         {
             let mut state = runtime.inner.lock_state();
@@ -1062,7 +900,6 @@ async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
         ),
         "the deferred candidate settles Committed after the join"
     );
-    // Attempt: the same queued inbound is admitted and settles.
     let settlement = tokio::time::timeout(
         std::time::Duration::from_secs(30),
         runtime.attempt_settlement(0),
@@ -1079,8 +916,6 @@ async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
         admitted_before + 1,
         "the same fenced inbound produces exactly one admitted attempt after the join"
     );
-    // Idle probe: with the mailbox empty and no active owner, the same
-    // probe that errored under `Joining` now succeeds.
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             if runtime.idle_epoch().is_ok() {
@@ -1091,7 +926,6 @@ async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
     })
     .await
     .expect("the idle epoch opens once the tail is reaped and the attempt settled");
-    // ManualCompaction: admitted again.
     let second = runtime.admit_compaction(None, None);
     assert!(
         !matches!(second, Err(ManualCompactionError::Busy)),
@@ -1143,11 +977,6 @@ impl crate::tools::executor::ToolExecutor for ResponseLossTool {
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_runner_reconciles_awaiting_native_proof_until_the_proof_arrives() {
-    // Issue #606: the real runner must RECEIVE `AwaitingNativeProof` from
-    // its own settlement, retain the exact slot owner, the capability
-    // lease and the durable Claim through the reconciliation wait, never
-    // replay the graph, and — once the physical proof arrives — settle,
-    // release and drop the lease entirely by itself.
     use crate::runtime::workflow::scheduled::lifecycle::{
         ClaimedScheduledWorkflow, ScheduledWorkflowOutcome, ScheduledWorkflowState,
     };
@@ -1170,7 +999,6 @@ async fn the_runner_reconciles_awaiting_native_proof_until_the_proof_arrives() {
         runtime.inner.scheduled_executor.admit_next(),
         "the admitted start is reserved"
     );
-    // The graph physically dispatches the Tool node.
     let mut started = tool.started.subscribe();
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         started
@@ -1180,21 +1008,13 @@ async fn the_runner_reconciles_awaiting_native_proof_until_the_proof_arrives() {
     })
     .await
     .expect("the graph physically starts the Tool node");
-    // The remote response is lost: the execution ends `OutcomeUnknown`, the
-    // effect can never carry a positive physical proof, and the graph
-    // finishes with that uncertainty.
     drop(response_tx);
-    // The runner itself processes the real `AwaitingNativeProof` settlement
-    // result and enters the reconciliation loop — the probe parks it inside
-    // that branch, after the blocked diagnostic is durably written.
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
         gate.wait_entered_async(),
     )
     .await
     .expect("the runner received AwaitingNativeProof and entered reconciliation");
-    // Retention through the reconciliation wait: exact owner, slot,
-    // capability lease, durable Claim — and the graph ran exactly once.
     let owner_probe = runtime
         .inner
         .probe_scheduled_owner(&fixture.start.id)
@@ -1239,8 +1059,6 @@ async fn the_runner_reconciles_awaiting_native_proof_until_the_proof_arrives() {
         !page.effects[0].physical_settlement_proven,
         "the lost response keeps the effect unproven"
     );
-    // The physical completion proof finally arrives through the effect
-    // ownership seam — the runner's own retry must observe it.
     let claim = ClaimedScheduledWorkflow { start: view };
     fixture
         .store
@@ -1253,9 +1071,6 @@ async fn the_runner_reconciles_awaiting_native_proof_until_the_proof_arrives() {
         .unwrap();
     gate.release();
     owner_probe.settlement_wake.notify_one();
-    // The runner — never the test — completes the durable settlement. The
-    // outcome is honestly `OutcomeUnknown`: ownership was uncertain, so no
-    // success can be claimed even though the graph returned.
     let outcome = scheduled_settled(fixture.store.as_ref(), &fixture.start.id).await;
     assert!(
         matches!(outcome, ScheduledWorkflowOutcome::OutcomeUnknown { .. }),
@@ -1288,8 +1103,6 @@ async fn the_runner_reconciles_awaiting_native_proof_until_the_proof_arrives() {
         .expect("shutdown timeout")
         .expect("fixture shutdown");
 }
-
-// ---- Issue #606 acceptance-matrix: scheduled-workflow shared fixture ----
 
 struct ScheduledFixture {
     _dir: tempfile::TempDir,
@@ -1522,10 +1335,6 @@ async fn scheduled_settled(
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_scheduled_owner_defers_catalog_and_staged_config_but_not_policy() {
-    // Scheduled Publication Matrix (Issue #606): a running Scheduled owner
-    // fences the runtime MCP catalog observation and the staged
-    // configuration commit; a pure ExecutionPolicy commit never consults
-    // that gate. Both deferred consumers publish after settlement.
     use crate::runtime::configuration_commit::{
         ConfigurationChangeReason, DesiredApplication, StagedConfiguration, StagedOutcome,
     };
@@ -1550,7 +1359,6 @@ async fn a_scheduled_owner_defers_catalog_and_staged_config_but_not_policy() {
             .blocks_runtime_publication(),
         "the parked Scheduled owner holds the publication fence"
     );
-    // Pure ExecutionPolicy commits immediately under the coordinator lock.
     let outcome = runtime.apply_execution_policy(|configuration| {
         let mut config = (*configuration.config).clone();
         config.approval_mode = ApprovalMode::Plan;
@@ -1568,7 +1376,6 @@ async fn a_scheduled_owner_defers_catalog_and_staged_config_but_not_policy() {
         ApprovalMode::Plan,
         "the policy commit is visible even while Scheduled holds the slot"
     );
-    // A staged context candidate stays staged while the owner holds.
     let (settled_tx, settled_rx) = tokio::sync::oneshot::channel();
     let desired_current = Arc::new(std::sync::atomic::AtomicU64::new(1));
     let prepared = runtime
@@ -1631,10 +1438,6 @@ async fn a_scheduled_owner_defers_catalog_and_staged_config_but_not_policy() {
     })
     .await
     .expect("the runner releases the slot owner after settlement");
-    // With the fence provably lifted, drive the consumer the way the
-    // runtime does: repeat the publish pass until the observed cut is
-    // covered (a `Busy` capability commit is a transient seam, not a
-    // terminal state).
     for _ in 0..10 {
         {
             let mut state = runtime.inner.lock_state();
@@ -1664,11 +1467,6 @@ async fn a_scheduled_owner_defers_catalog_and_staged_config_but_not_policy() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn the_title_publication_tail_blocks_the_drain_after_the_call_settles() {
-    // Title Publication Tail (Issue #606): the REAL title path — durable
-    // human source → admitted auxiliary Call → Call settles — then parks
-    // at the separate catalog visibility transaction. A drain reaches its
-    // wait boundary behind that parked tail and only finishes after the
-    // publication commits.
     let (_catalog_dir, catalog, _config) = crate::local_runtime::session::tests::open_catalog();
     let session_id = catalog.persisted_session_ids()[0].clone();
     let conversation = catalog
@@ -1723,16 +1521,11 @@ async fn the_title_publication_tail_blocks_the_drain_after_the_call_settles() {
         .submit_inbound(test_support::text_content("hello"))
         .await
         .expect("inbound queued");
-    // The real path reached the post-Call / pre-publication seam.
     gate.wait_entered_async().await;
     assert!(
         *model.streams_exited().borrow() >= 2,
         "the attempt stream and the title Call stream both exited"
     );
-    // The drain commits Draining eagerly; it must then wait on the parked
-    // publication tail. The exact proof point is the host-task wait
-    // boundary: auxiliary drain complete, the supervisor parked immediately
-    // before awaiting the title owner — with the tail still open.
     let drain = tokio::spawn({
         let runtime = runtime.clone();
         async move { runtime.shutdown().await }
@@ -1757,8 +1550,6 @@ async fn the_title_publication_tail_blocks_the_drain_after_the_call_settles() {
             .is_none(),
         "the title catalog publication is still fenced at this point"
     );
-    // Let the supervisor consume the boundary and enter the host-task await;
-    // the tail still holds it — the drain cannot finish.
     drain_gate.release();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         for _ in 0..20 {
@@ -1787,10 +1578,6 @@ async fn the_title_publication_tail_blocks_the_drain_after_the_call_settles() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_mutated_generation_between_prep_and_claim_refuses_the_stale_claim() {
-    // Prep→Claim staleness (Issue #606): the frozen generation captured at
-    // reservation time is re-validated inside the Claim critical section.
-    // A real policy commit that replaces resources and approval between
-    // the two must make the old Claim never commit and never start a graph.
     use crate::runtime::conversation_runtime::scheduled::{ScheduledClaim, ScheduledSnapshot};
     use crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowState;
     let fixture = scheduled_fixture().await;
@@ -1804,8 +1591,6 @@ async fn a_mutated_generation_between_prep_and_claim_refuses_the_stale_claim() {
         model: reservation.model.clone(),
         approval: reservation.approval,
     };
-    // The mutation lands through the real commit path between reservation
-    // and Claim: a new resources generation plus a different approval mode.
     runtime
         .apply_execution_policy(|configuration| {
             let mut config = (*configuration.config).clone();
@@ -1853,16 +1638,6 @@ async fn a_mutated_generation_between_prep_and_claim_refuses_the_stale_claim() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_runner_owns_settlement_after_the_graph_finishes() {
-    // Real-runner settlement ownership (Issue #606): the admitted
-    // `ScheduledExecutor` task — never test code — runs the graph, keeps the
-    // exact slot owner, the capability lease and the Claim through the
-    // settlement boundary, and only then releases them. The runner is
-    // parked at the real settlement-entry barrier (after
-    // `mark_scheduled_graph_finished`, before the settlement loop), where
-    // the test proves retention; after the barrier the runner itself
-    // commits the durable settlement, releases the slot through
-    // `finish_scheduled` and drops the lease — no `finish_scheduled` call
-    // in this test.
     use crate::runtime::workflow::scheduled::lifecycle::{
         ScheduledWorkflowOutcome, ScheduledWorkflowState,
     };
@@ -1878,8 +1653,6 @@ async fn the_runner_owns_settlement_after_the_graph_finishes() {
         runtime.inner.scheduled_executor.admit_next(),
         "the admitted start is reserved"
     );
-    // The runner reached the settlement-entry barrier: the graph physically
-    // finished, the settlement loop has not started.
     gate.wait_entered_async().await;
     let (owner_probe, ownerless) = runtime
         .inner
@@ -1914,9 +1687,6 @@ async fn the_runner_owns_settlement_after_the_graph_finishes() {
         "the durable row stays Claimed — no ownerless retirement, no replay: {:?}",
         view.head.state
     );
-    // Release the barrier: the runner itself commits the durable settlement,
-    // releases the slot and drops the lease. `finish_scheduled` is never
-    // called from this test.
     gate.release();
     let outcome = scheduled_settled(fixture.store.as_ref(), &fixture.start.id).await;
     assert!(
@@ -1940,8 +1710,6 @@ async fn the_runner_owns_settlement_after_the_graph_finishes() {
     })
     .await
     .expect("the runner releases the slot owner and the capability lease after settlement");
-    // With the owner gone, the reconciliation seam runs the ownerless
-    // submission — the exact post-release frontier.
     let (owner_probe, ownerless) = runtime
         .inner
         .reconcile_scheduled(&fixture.start.id, || 7_u8);

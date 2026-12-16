@@ -34,7 +34,6 @@ export function CommandMenu({ rows, active, select, highlight, fileDescription }
     const element = root.current, selected = element?.querySelector<HTMLElement>('[aria-selected="true"]');
     if (!element || !selected) return;
     const viewport = element.getBoundingClientRect(), row = selected.getBoundingClientRect();
-    // Scroll only the menu, never its containing conversation or page.
     if (row.top < viewport.top) element.scrollTop -= viewport.top - row.top;
     else if (row.bottom > viewport.bottom) element.scrollTop += row.bottom - viewport.bottom;
   }, [active, rows]);

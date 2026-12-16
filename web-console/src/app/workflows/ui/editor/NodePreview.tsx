@@ -55,7 +55,6 @@ function rows(tx: Translate, node: PreviewNode): Row[] {
     case 'assigner': return node.items.length ? node.items.slice(0, 3).map(item => ({ label: item.variable.join('.'), value: tx(`workflows:assigner.op-${item.operation}`) }))
       : [{ label: tx('workflows:assigner.variables'), value: tx('workflows:assigner.unset') }];
     case 'loop_end': return [];
-    // As Dify's End card: each chosen variable, without its name.
     case 'return': return node.outputs.filter(output => output.value_selector.length)
       .map(output => ({ label: '', value: output.value_selector.join('.'), reference: output.value_selector }));
   }

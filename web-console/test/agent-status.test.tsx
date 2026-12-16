@@ -13,8 +13,6 @@ import { Server, snapshot, checkpoint, readingWindow } from './fixture';
 let server: Server;
 afterEach(() => { cleanup(); server?.client.disconnect(); localStorage.clear(); });
 
-/** One composed Agent Status. `sections` is the runtime's closed typed vocabulary;
- * `rendered` is the exact model-facing text and is never a presentation source. */
 const status = (id: string, opportunities: AgentStatusView['opportunities'], sections: RuntimeClientStatusSection[] = [{ type: 'temporal', current_time: '2026-09-14T10:42:00Z', timezone: 'UTC' }]): AgentStatusView =>
   ({ attempt_id: 'attempt-A', turn: 1, status_message_id: id, opportunities, sections, rendered: `<status id="${id}">rendered prose ${id}</status>` });
 const fresh = (target: string): AgentStatusView['opportunities'] => ({ fresh_inbound: { target_message_id: target } });
@@ -27,19 +25,13 @@ const user = (id: string, cursor: string, text = `Ask ${id}`): RuntimeClientTran
 const assistant = (id: string, cursor: string, text = `Answer ${id}`): RuntimeClientTranscriptEntry =>
   ({ cursor, item: { type: 'message', message: { role: 'assistant', id, content: [{ type: 'text', text }, { type: 'tool_call', id: `call-${id}`, tool_id: 'bash', name: 'bash', arguments: {} }] } },
     tool_calls: [{committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:id},block_index:1},assembly_complete:true, message_id: id, block_index: 1, call_id: `call-${id}`, tool_id: 'bash', name: 'bash', state: { type: 'settled', arguments: "{}", result: { status: { type: 'success' }, duration_ms: "1", content: [{ type: 'text', text: 'native tool output' }] } } }] });
-/** A canonical ToolResult entry. Its standalone body is suppressed by ordinary Web
- * rendering — the native call projection already draws the result beside the call —
- * yet it keeps its authoritative transcript position. */
 const toolResult = (id: string, cursor: string, assistantId: string): RuntimeClientTranscriptEntry =>
   ({ cursor, item: { type: 'message', message: { role: 'tool', id, occurrence: { assistant_message_id: assistantId, block_index: 1 }, tool_call_id: `call-${assistantId}`, tool_id: 'bash', result: { status: { type: 'success' }, duration_ms: "1", content: [{ type: 'text', text: 'native tool output' }] } } } });
 
-/** The conversation used by every placement case: one inbound turn, one Assistant
- * response with a native call, and the settled ToolResult batch that followed it. */
 const CONVERSATION = () => [user('u1', '1'), assistant('a1', '2'), toolResult('t1', '3', 'a1')];
 const withTranscript = (entries: RuntimeClientTranscriptEntry[], statuses: AgentStatusView[], base = snapshot()): RuntimeClientSnapshot =>
   ({ ...base, transcript: { entries }, statuses });
 
-/** Every rendered annotation, in DOM order, as [composition identity, anchor row]. */
 const annotations = (container: HTMLElement) => [...container.querySelectorAll('[data-agent-status]')].map(node =>
   [node.getAttribute('data-agent-status'), node.closest('[data-chat-anchor-key]')?.getAttribute('data-chat-anchor-key')]);
 const anchorKeys = (container: HTMLElement) => [...container.querySelectorAll('[data-chat-anchor-key]')].map(node => node.getAttribute('data-chat-anchor-key'));
@@ -48,7 +40,6 @@ describe('single-anchor Agent Status placement', () => {
   it('R01: a FreshInbound composition renders once under its exact inbound message', () => {
     const ui = render(<AgentTranscript snapshot={withTranscript(CONVERSATION(), [status('s1', fresh('u1'))])} />);
     expect(annotations(ui.container)).toEqual([['s1', 'message:u1']]);
-    // Not on the Assistant response, the Tool entry, or anywhere else.
     expect(ui.container.querySelectorAll('[data-agent-status="s1"]')).toHaveLength(1);
     expect(within(ui.container.querySelector('[data-chat-anchor-key="message:a1"]') as HTMLElement).queryByRole('note')).toBeNull();
   });
@@ -56,7 +47,6 @@ describe('single-anchor Agent Status placement', () => {
   it('R02: a PostToolBatch composition renders once after its exact transcript cursor, including a suppressed Tool body', () => {
     const ui = render(<AgentTranscript snapshot={withTranscript(CONVERSATION(), [status('s2', batch('3'))])} />);
     expect(annotations(ui.container)).toEqual([['s2', 'message:t1']]);
-    // The annotation-only slot follows the Assistant row and draws no second Tool body.
     expect(anchorKeys(ui.container)).toEqual(['message:u1', 'message:a1', 'message:t1']);
     const slot = ui.container.querySelector('[data-chat-anchor-key="message:t1"]') as HTMLElement;
     expect(within(slot).getByRole('note', { name: 'Agent Status' })).toBeTruthy();
@@ -83,7 +73,6 @@ describe('single-anchor Agent Status placement', () => {
     const page = [assistant('a1', '2'), toolResult('t1', '3', 'a1')];
     const ui = render(<AgentTranscript snapshot={withTranscript(page, [both])} />);
     expect(annotations(ui.container)).toEqual([]);
-    // Loading the selected anchor reveals it there, and only there.
     ui.rerender(<AgentTranscript snapshot={withTranscript([user('u0', '0'), ...page], [both])} />);
     expect(annotations(ui.container)).toEqual([['s3', 'message:u0']]);
   });
@@ -99,9 +88,6 @@ describe('single-anchor Agent Status placement', () => {
   });
 
   it('R06: compositions resolving to one transcript position keep runtime composition order and render once each', () => {
-    // The inbound entry owns both a message identity and a cursor, so message- and
-    // position-anchored compositions can resolve to the same row; they interleave by
-    // composition order, never by anchor kind, timestamp or array identity.
     const statuses = [status('first', batch('1')), status('second', fresh('u1')), status('third', batch('1'))];
     const ui = render(<AgentTranscript snapshot={withTranscript(CONVERSATION(), statuses)} />);
     expect(annotations(ui.container)).toEqual([['first', 'message:u1'], ['second', 'message:u1'], ['third', 'message:u1']]);
@@ -132,7 +118,6 @@ describe('single-anchor Agent Status placement', () => {
   it('is a subordinate annotation, not a conversation speaker or a response with actions', () => {
     const ui = render(<AgentTranscript snapshot={withTranscript(CONVERSATION(), [status('s1', fresh('u1'))])} />);
     expect(ui.container.querySelectorAll('[aria-label="Your message"]')).toHaveLength(1);
-    // The one native Assistant message has separate response and process segments.
     expect(ui.container.querySelectorAll('[data-chat-anchor-key="message:a1"]')).toHaveLength(1);
     expect(ui.container.querySelectorAll('[aria-label="Assistant response"]')).toHaveLength(2);
     const note = screen.getByRole('note', { name: 'Agent Status' });
@@ -163,10 +148,8 @@ describe('Agent Status has one representation, and current Todo is never read fr
     expect(isRuntimeStatusContext(environment)).toBe(false);
     const base = withTranscript(CONVERSATION(), [status('s1', fresh('u1'), [todoSection('Todo A')])]);
     const ui = render(<AgentTranscript snapshot={{ ...base, messages: [agentStatusMessage, environment] }} />);
-    // Ordinary Context is a hidden row too: neither appears as current context.
     expect(screen.queryByText('Current context')).toBeNull();
     expect(ui.container.textContent).not.toContain('Environment context');
-    // Exactly one representation of the composition: the anchored annotation.
     expect(annotations(ui.container)).toEqual([['s1', 'message:u1']]);
     expect(ui.container.textContent).not.toContain('Todo A is in progress');
   });
@@ -213,7 +196,6 @@ describe('cold attach, live folding and resync converge on one placement', () =>
   it('R05: repeated events and snapshot replacement never duplicate a composition', async () => {
     await mount(full());
     const before = annotations(transcript());
-    // The same authoritative window observed again through the real event/refresh path.
     await act(() => server.update('A', full()));
     await act(() => server.update('A', { ...full(), statuses: [...statuses, statuses[0]] }));
     expect(annotations(transcript())).toEqual(before);

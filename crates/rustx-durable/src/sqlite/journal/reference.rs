@@ -119,9 +119,6 @@ pub fn validate_approval_subject_against_canonical(
                     "approval attempt differs from native invocation owner".into(),
                 ));
             }
-            // The interaction-request transaction is the exact preparation audit
-            // boundary. Native execution events are observations, not authority.
-            // The coordinator supplies this immutable subject only after preflight.
             return validate_native_approval_uniqueness(transaction, invocation_id);
         }
         rustx_types::tools::types::ToolInvocationId::Programmatic {
@@ -154,16 +151,11 @@ pub fn validate_approval_subject_against_canonical(
             return validate_native_approval_uniqueness(transaction, invocation_id);
         }
     };
-    // 1. The generation that is asking must be the generation that proposed
-    //    the call. This is the check that makes "turn 2 approved turn 1's
-    //    ToolCall" — a permanently false audit fact — unrepresentable.
     let Some(owner) = canonical_generation_owner(transaction, call_id, attempt_id, turn_id)? else {
         return Err(ConversationStoreError::InvalidReference(format!(
             "interaction {interaction_id} approves tool call {call_id}, which attempt {attempt_id} turn {turn_id} never canonically proposed"
         )));
     };
-    // 2. That owner must still be canonical: an Assistant message that left
-    //    the active Surface is no longer a call the conversation is making.
     if !active_owner(transaction, &owner)? {
         return Err(ConversationStoreError::InvalidReference(format!(
             "interaction {interaction_id} approves tool call {call_id}, whose canonical owner {owner} is no longer on the active Surface"
@@ -182,7 +174,6 @@ pub fn validate_approval_subject_against_canonical(
             "the canonical owner {owner} of tool call {call_id} does not contain that call"
         )));
     };
-    // 3. And the frozen identity and arguments must match the subject exactly.
     if call.tool_id != *tool_id {
         return Err(ConversationStoreError::InvalidReference(format!(
             "interaction {interaction_id} names tool id {tool_id} for call {call_id}, but the canonical ToolCall froze {}",
@@ -364,7 +355,7 @@ fn validate_report_delivery(
 /// - exactly a success carries the runtime-authored terminal notice, whose
 ///   identity, correlation, provenance, and exact canonical text are
 ///   recomputed from durable facts.
-#[allow(clippy::too_many_lines)] // one semantically closed validation boundary
+#[allow(clippy::too_many_lines)]
 pub fn validate_subagent_terminal_publication(
     transaction: &Transaction<'_>,
     notice: Option<&InboundDraft>,
@@ -488,8 +479,6 @@ pub fn validate_subagent_terminal_publication(
     }
 }
 
-/// Detached Agent ownership has no attempt envelope. A programmatic leaf
-/// still names the exact Assistant block and the attempt that committed it.
 fn validate_agent_invocation(
     transaction: &Transaction<'_>,
     envelope: &RuntimeEventEnvelope,
@@ -602,7 +591,7 @@ pub fn validate_agent_admission_reference(
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)] // Closed validation of every durable event family.
+#[allow(clippy::too_many_lines)]
 pub fn validate_event_reference_with_requests(
     requests: &mut configuration::Validation<'_, '_>,
     envelope: &RuntimeEventEnvelope,
@@ -673,10 +662,6 @@ pub fn validate_event_reference_with_requests(
             let message = load_message_tx(transaction, message_id)?;
             crate::contribution::validate_contribution_message(contribution, &message)?;
         }
-        // A retry schedule is correlated by the failed request identity, not
-        // by event position. It is valid only after that exact actual request
-        // started and durably failed, and its ordinal must be the next shared
-        // actual-request generation of the same logical turn.
         RuntimeEvent::ModelRetryScheduled {
             failed_request_id,
             retry_number,
@@ -726,9 +711,6 @@ pub fn validate_event_reference_with_requests(
                 )));
             }
         }
-        // Provider terminal ownership is checked on the closed owner branch.
-        // Agent terminals retain every existing Snapshot/P rule; auxiliary
-        // terminals require a Call prerequisite and exactly one settlement.
         RuntimeEvent::ModelRequestCompleted {
             owner, request_id, ..
         }
@@ -764,7 +746,6 @@ pub fn validate_event_reference_with_requests(
                 auxiliary::validate_request_terminal_event_tx(transaction, envelope)?;
             }
         },
-        // Execution facts must name a ToolCall in the canonical Assistant.
         RuntimeEvent::ToolCallRequested {
             tool_call_id,
             tool_id,
@@ -815,8 +796,6 @@ pub fn validate_event_reference_with_requests(
             tool_id,
             ..
         } => {
-            // Only Agent invocations claim that an Assistant proposed this tool.
-            // A programmatic leaf's parent proposed the enclosing script.
             if let Some(call_id) = invocation_id.canonical_call_id() {
                 validate_tool_dependency(transaction, call_id, envelope, Some(tool_id), true)?;
             }
@@ -854,12 +833,6 @@ pub fn validate_event_reference_with_requests(
                 )));
             }
             validate_agent_invocation(transaction, envelope, origin)?;
-            // The durable identity of an ownership fact is canonical: the
-            // EventId must be the deterministic `subagent-committed-event:{id}`
-            // derived from the very SubagentId embedded in the payload. A
-            // mismatched pair is malformed and must never enter durable
-            // authority; the authority rejects it rather than silently
-            // rewriting or accepting it.
             let canonical = crate::subagent_facts::subagent_ownership_event_id(subagent_id);
             if envelope.event_id != canonical {
                 return Err(ConversationStoreError::InvalidReference(format!(
@@ -873,10 +846,6 @@ pub fn validate_event_reference_with_requests(
                 )));
             }
         }
-        // The interaction audit plane (Issue #109). Both facts carry the
-        // canonical event identity of their interaction, so the durable
-        // authority resolves the pair through the unique `event_id` index in
-        // bounded time instead of scanning the Journal.
         RuntimeEvent::InteractionRequested {
             interaction_id,
             subject,
@@ -889,10 +858,6 @@ pub fn validate_event_reference_with_requests(
                     envelope.event_id
                 )));
             }
-            // Bounded payloads are a durable invariant, not a coordinator
-            // convention: an interaction fact constructed or deserialized
-            // outside the live coordinator is refused here by the very same
-            // contract the coordinator validates against.
             validate_interaction_subject(subject).map_err(|message| {
                 ConversationStoreError::InvalidReference(format!(
                     "interaction {interaction_id} requested an unbounded subject: {message}"
@@ -952,9 +917,6 @@ pub fn validate_event_reference_with_requests(
                     envelope.event_id
                 )));
             }
-            // A settlement is meaningless without the request it settles: a
-            // settled-without-requested fact would assert that a decision was
-            // made about a prompt that never durably existed.
             let requested_id =
                 rustx_types::runtime::interaction::interaction_requested_event_id(interaction_id);
             let requested = find_event_by_id(transaction, &requested_id)?.ok_or_else(|| {
@@ -987,15 +949,6 @@ pub fn validate_event_reference_with_requests(
                     true,
                 )?;
             }
-            // Both facts of one interaction belong to the exact same
-            // conversation + attempt + turn envelope. The conversation is
-            // already guaranteed by `persist_event_tx`, which refuses a
-            // foreign conversation outright; the attempt and the turn are
-            // pinned here. Checking only the attempt would durably admit a
-            // settlement committed under a later turn of the same attempt,
-            // which the contract of a pinned audit pair forbids — and the
-            // durable authority must not rely on the coordinator happening to
-            // rebuild the same turn.
             if requested.attempt_id != envelope.attempt_id || requested.turn_id != envelope.turn_id
             {
                 return Err(ConversationStoreError::InvalidReference(format!(
@@ -1100,8 +1053,6 @@ pub fn validate_event_reference_with_requests(
             let publication = load_user_notification_tx(transaction, message_id, "subagent")?;
             validate_report_delivery(*state, delivery.as_ref(), &publication.content)?;
             let provenance_ok = match state {
-                // A successful child answer is authored by the child agent;
-                // every other terminal is a runtime-authored notice.
                 rustx_types::events::types::SubagentTerminalState::Succeeded => {
                     publication.source
                         == UserSource::Agent {
@@ -1121,10 +1072,6 @@ pub fn validate_event_reference_with_requests(
                     "subagent terminal fact references an ineligible publication {message_id}"
                 )));
             }
-            // A successful publication commits with its runtime-authored
-            // terminal notice (Issue #192): the exact canonical notice of
-            // this subagent and this named agent must already be durable in
-            // the same transaction.
             if *state == rustx_types::events::types::SubagentTerminalState::Succeeded {
                 let notice = load_user_notification_tx(
                     transaction,
@@ -1281,7 +1228,7 @@ pub fn validate_event_reference_with_requests(
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)] // Closed validation of every durable event family.
+#[allow(clippy::too_many_lines)]
 pub fn validate_event_reference(
     transaction: &Transaction<'_>,
     envelope: &RuntimeEventEnvelope,

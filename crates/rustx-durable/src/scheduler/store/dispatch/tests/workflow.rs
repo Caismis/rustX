@@ -279,7 +279,6 @@ fn finish_once(
     store
         .scheduled_workflow_effect_owner(&owner, &node, ScheduledEffectOwner::Review)
         .unwrap();
-    // A late duplicate admission must not reset a running start or issue another owner.
     let retry = store
         .admit_scheduled_target(&receipt.binding, claim, clock)
         .unwrap();
@@ -345,7 +344,6 @@ fn lose_ack_and_recover(
     drop(store);
     drop(root);
 
-    // Neither the caller's response nor an acknowledgement is available to recovery.
     let root = SchedulerStore::open(path).unwrap();
     let store = open_target();
     let clock = Minute(minute + 4);

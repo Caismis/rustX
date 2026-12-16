@@ -45,7 +45,6 @@ import type { AppServerHost } from "../../app-server/host.ts";
 
 const MAX_ROWS = 2;
 
-/** One source's current native observation, and what of it is presented. */
 interface SourceState {
   target: SourceTarget;
   /** The native ledger sequence of the newest observation applied. */
@@ -102,7 +101,6 @@ export class SourceRepairStatus implements Component {
         await host.readSourceRepairs(target);
         userRead = true;
       } catch {
-        // Not a withdrawal; `/settings repairs` reads again explicitly.
       }
       return true;
     };
@@ -165,12 +163,10 @@ export class SourceRepairStatus implements Component {
     if (notice === undefined) return [];
     const color = notice.level === "error" ? role.error : notice.level === "warning" ? role.warning : role.meta;
     const rows = wrapTextWithAnsi(color(notice.text), Math.max(1, width));
-    // Bounded: the details are one /settings repairs away.
     if (rows.length > MAX_ROWS) rows.splice(MAX_ROWS - 1, rows.length, truncateToWidth(rows.slice(MAX_ROWS - 1).join(" "), Math.max(1, width), "…"));
     return rows;
   }
 
   invalidate(): void {
-    // Rendering derives directly from the unacknowledged receipts.
   }
 }

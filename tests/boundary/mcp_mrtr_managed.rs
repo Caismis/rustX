@@ -64,8 +64,6 @@ use crate::tools::types::{
 };
 use crate::tools::workspace::Workspace;
 
-/// The modern SEP-2322 guard tool, written against the `FastMCP` 4.0.3 API that
-/// the rustX-pinned managed build actually provides.
 const GUARD_SERVER: &str = r#"from pathlib import Path
 
 import mcp_types
@@ -147,8 +145,6 @@ impl InteractionObserver for PendingSink {
     }
 }
 
-/// A real managed `FastMCP` 4 tool completes a multi-round-trip call through
-/// the generic MCP path and one runtime-owned Interaction.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn a_real_managed_fastmcp_tool_completes_through_one_runtime_interaction() {
@@ -194,8 +190,6 @@ async fn a_real_managed_fastmcp_tool_completes_through_one_runtime_interaction()
     )
     .await
     .expect("the managed FastMCP child connects");
-    // The negotiated revision of this connection, not the installed package
-    // version, is what makes SEP-2322 applicable at all.
     assert_eq!(
         runtime.protocol_version().as_str(),
         rmcp::model::ProtocolVersion::V_2026_07_28.as_str(),
@@ -268,7 +262,6 @@ async fn a_real_managed_fastmcp_tool_completes_through_one_runtime_interaction()
     )
     .completion;
     tokio::pin!(call);
-    // Exactly one runtime Interaction, answered deterministically.
     let request = tokio::select! {
         result = &mut call => panic!("the call settled before asking: {result:?}"),
         request = pending.recv() => request.expect("one pending interaction"),
@@ -285,7 +278,6 @@ async fn a_real_managed_fastmcp_tool_completes_through_one_runtime_interaction()
     else {
         panic!("the managed MRTR round publishes a Questionnaire");
     };
-    // The human is told which MCP server is asking, from canonical facts.
     assert_eq!(requester.tool_name, "confirm_release");
     assert_eq!(
         requester.origin,
@@ -295,7 +287,6 @@ async fn a_real_managed_fastmcp_tool_completes_through_one_runtime_interaction()
             plugin: None,
         }
     );
-    // One form, two typed questions: a bounded enum and a free-form string.
     assert_eq!(questionnaire.questions.len(), 2);
     assert!(
         questionnaire.questions[0]
@@ -341,9 +332,6 @@ async fn a_real_managed_fastmcp_tool_completes_through_one_runtime_interaction()
         }),
         "the string schema's own bounds are preserved, not discarded"
     );
-    // An answer that violates the server's own declared bound is refused by
-    // the runtime while the interaction stays pending — it is an interaction
-    // validation problem, never a terminal failure of the tool call.
     assert!(
         coordinator
             .respond_async(
@@ -407,11 +395,7 @@ async fn a_real_managed_fastmcp_tool_completes_through_one_runtime_interaction()
         })
         .collect::<Vec<_>>()
         .join("\n");
-    // The final result proves all three halves at once: the business argument
-    // survived unchanged, FastMCP unsealed exactly the `requestState` rustX
-    // echoed, and the human answer reached the tool body.
     assert_eq!(text, "api|component=api|beta|octocat");
-    // Exactly two physical tools/call rounds reached the real child.
     let log = std::fs::read_to_string(workspace_root.join("mrtr-rounds.log"))
         .expect("the guard tool recorded its rounds");
     assert_eq!(
@@ -419,7 +403,6 @@ async fn a_real_managed_fastmcp_tool_completes_through_one_runtime_interaction()
         2,
         "one input_required round and one final round"
     );
-    // Exactly one interaction, requested and settled once.
     assert_eq!(coordinator.pending_count(), 0);
     assert_eq!(
         audit.events().len(),

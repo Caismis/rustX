@@ -1,5 +1,3 @@
-//! Deterministic permission evaluation for one frozen prepared invocation.
-
 use super::bash::BashReadonlyClass;
 use super::matrix::{BuiltinPermissionAction, BuiltinToolKind, builtin_action_for};
 use super::mode::ExecutionPermissionMode;

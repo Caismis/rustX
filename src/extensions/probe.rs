@@ -1,4 +1,3 @@
-//! Test-only compiled domain, selected by the real frozen native composition.
 use crate::context::{
     ContextAssemblyError, ContextContributor, ContextProposal, ContributorInputSnapshot,
     UserMessageProposal,

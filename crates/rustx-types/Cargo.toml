@@ -55,9 +55,6 @@ toml = "0.8"
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 
 [features]
-# Monolith cfg(test) call sites reach the test-only lifecycle helpers
-# (hold_commit_boundary, wait_for_no_active_operations,
-# enter_ownership_commit) through the workspace dependency.
 issue-387-profile = []
 test-fixtures = ["dep:rmcp", "rustx-process-supervisor/test-support"]
 

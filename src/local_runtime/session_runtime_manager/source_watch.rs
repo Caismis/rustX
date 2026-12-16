@@ -73,11 +73,6 @@ use crate::local_runtime::configuration::settings::SourceTarget;
 use crate::local_runtime::resource_directory::SOURCE_ENTRIES;
 use crate::plugins::{MANIFEST_PATH, PLUGIN_COLLECTION, PLUGIN_REFRESH_STATE, PluginBindingKey};
 
-/// Whether `actual` and `fixed`, two spellings of one name in one directory,
-/// are the entry a loader opening `fixed` reaches: the same file (a volume
-/// that folds case), or both gone (a removed source, which a case-folding
-/// volume no longer tells apart; capturing it again is a no-op elsewhere).
-/// One present without the other, or two distinct files, are two entries.
 fn same_entry(actual: &Path, fixed: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     match (
@@ -93,9 +88,6 @@ fn same_entry(actual: &Path, fixed: &Path) -> bool {
     }
 }
 
-/// The fixed name, among `names`, that a loader opening it in `directory`
-/// reaches at `actual`: the same spelling, or another case of it that is
-/// [`same`](same_entry) entry.
 fn loader_name<'a>(
     directory: &Path,
     actual: &std::ffi::OsStr,
@@ -111,10 +103,6 @@ fn loader_name<'a>(
     })
 }
 
-/// The components of `path` beneath `base`, matching each component of
-/// `base` with the path's own by [`same`](same_entry) entry: a base the volume
-/// reports in another case still contains the path, while `base` keeps its
-/// own canonical spelling.
 fn beneath<'p>(
     path: &'p Path,
     base: &Path,
@@ -139,7 +127,6 @@ fn beneath<'p>(
     Some(components)
 }
 
-/// The same collections used by native discovery, including absent roots.
 fn skill_collections<'a>(
     user: &UserSourceRoots,
     workspaces: &'a [PathBuf],
@@ -158,8 +145,6 @@ fn skill_collections<'a>(
     }))
 }
 
-/// Match collection structure and definition files. Nothing inside a Skill
-/// package is an input except its marker and local ignore files.
 fn skill_entry(root: &Path, rest: &Path, same: &impl Fn(&Path, &Path) -> bool) -> Option<PathBuf> {
     use crate::skills::discovery::{IGNORE_FILES, hidden};
     use crate::skills::package::SKILL_MARKDOWN_FILE;
@@ -176,8 +161,6 @@ fn skill_entry(root: &Path, rest: &Path, same: &impl Fn(&Path, &Path) -> bool) -
             ) {
                 return Some(directory.join(fixed));
             }
-            // Every direct entry participates in collection admission budgets,
-            // even when hidden and excluded from the discovered skill list.
             return (!directory.join(SKILL_MARKDOWN_FILE).is_file()).then(|| directory.join(name));
         }
         if hidden(name) || directory.join(SKILL_MARKDOWN_FILE).is_file() {
@@ -205,14 +188,6 @@ fn skill_collection_entry(
         })
 }
 
-/// Every source target whose loaders read `path`, each with `path` as that
-/// owner opens it. Each owner — the User and each known Workspace, through a
-/// resource root or a document — is matched [`beneath`] its own canonical
-/// base and through the fixed names its loaders open against the reported
-/// path itself, then respelled under that base, so one owner's spelling
-/// never changes what another sees. A path several owners read, such as a
-/// User Skill inside a known Workspace, belongs to each of them: registering a
-/// directory as a Workspace never ends another source's consumers.
 fn owners(
     path: &Path,
     user: &UserSourceRoots,
@@ -348,10 +323,6 @@ fn plugin_entry(collection: &Path, rest: &Path, same: &impl Fn(&Path, &Path) -> 
     })
 }
 
-/// The Workspaces whose retained capture read an input file at or beneath
-/// `path`, matched by the same identity rule, each with the file as it reads
-/// it: the file itself, or a directory holding it that was replaced, removed
-/// or created.
 fn input_owners<'a>(
     path: &'a Path,
     inputs: &'a [(PathBuf, PathBuf)],
@@ -370,9 +341,6 @@ fn input_owners<'a>(
         })
 }
 
-/// The source targets a notification at `path` invalidates: its owners, and
-/// the Workspaces whose capture read it as an input. The watches at or below
-/// it, as reported and as each owner opens it, are registered again.
 fn notified(
     path: &Path,
     sources: &KnownSources,
@@ -380,8 +348,6 @@ fn notified(
     active: &mut BTreeMap<PathBuf, RecursiveMode>,
 ) -> Vec<SourceTarget> {
     invalidate(active, path);
-    // Inputs are spelled under canonical directories; a watch registered
-    // under another spelling of the same directory reports that spelling.
     let canonical = path
         .parent()
         .zip(path.file_name())
@@ -450,8 +416,6 @@ fn resolution(base: &Path, file: &Path) -> Vec<PathBuf> {
             let Some(target) = std::fs::read_link(&entry).ok().filter(|_| links <= 40) else {
                 break;
             };
-            // An absolute target is walked again from its root, so every
-            // link it passes through is an entry of its own.
             if target.is_absolute() {
                 let Ok(canonical) = std::fs::canonicalize(root(&target)) else {
                     break;
@@ -464,14 +428,12 @@ fn resolution(base: &Path, file: &Path) -> Vec<PathBuf> {
         } else if metadata.is_dir() {
             directory = entry;
         } else if !pending.is_empty() {
-            // Opening a path beneath a non-directory fails here.
             break;
         }
     }
     entries
 }
 
-/// The root `path` is absolute against: its prefix and root directory.
 fn root(path: &Path) -> PathBuf {
     use std::path::Component;
     path.components()
@@ -479,8 +441,6 @@ fn root(path: &Path) -> PathBuf {
         .collect()
 }
 
-/// Each reader's input files as the [`resolution`] entries a loader opening
-/// them traverses.
 #[cfg(test)]
 fn resolved(inputs: Vec<(PathBuf, PathBuf)>) -> Vec<(PathBuf, PathBuf)> {
     let mut entries: Vec<_> = inputs
@@ -496,16 +456,12 @@ fn resolved(inputs: Vec<(PathBuf, PathBuf)>) -> Vec<(PathBuf, PathBuf)> {
     entries
 }
 
-/// The sources one pass of the watch observes.
 pub(super) struct KnownSources {
     pub(super) user: UserSourceRoots,
     pub(super) workspaces: Vec<PathBuf>,
-    /// Each known Workspace with a file its retained capture read.
     pub(super) inputs: Vec<(PathBuf, PathBuf)>,
 }
 
-/// The watches of one existing resource root: the root itself, for its
-/// direct entries, recursive non-Skill sources and non-recursive Skill entries.
 fn resource_watches(root: &Path, watches: &mut BTreeMap<PathBuf, RecursiveMode>) {
     watches.insert(root.to_path_buf(), RecursiveMode::NonRecursive);
     for name in SOURCE_ENTRIES {
@@ -516,34 +472,22 @@ fn resource_watches(root: &Path, watches: &mut BTreeMap<PathBuf, RecursiveMode>)
     }
 }
 
-/// The fixed components of the User resource root beneath the home
-/// directory.
 const USER_RESOURCES: [&str; 2] = ["rustx", ".agents"];
 
-/// The fixed User source locations of one process.
 #[derive(Debug, Clone)]
 pub(super) struct UserSourceRoots {
     pub(super) document: PathBuf,
     pub(super) resources: PathBuf,
 }
 
-/// The most distinct paths the watch holds between passes. Beyond it the
-/// paths give way to one rescan, which captures every known source again:
-/// like a platform queue overflow, the intake stays bounded and no change is
-/// lost.
 pub(super) const PENDING_PATHS: usize = 1024;
 
-/// Notifications no pass has taken yet. The platform callback merges into
-/// them and a pass takes them all at once, so a stream of notifications
-/// costs bounded memory and each pass a bounded batch.
 #[derive(Debug, Default)]
 pub(super) struct Pending {
     notified: std::sync::Mutex<Notified>,
     wake: tokio::sync::Notify,
 }
 
-/// One pass's notifications: the distinct paths that may have changed, or a
-/// rescan when notifications may have been lost.
 #[derive(Debug, Default)]
 struct Notified {
     paths: std::collections::BTreeSet<PathBuf>,
@@ -551,8 +495,6 @@ struct Notified {
 }
 
 impl Pending {
-    /// Merge one platform notification. A rescan carries no path and makes
-    /// every path redundant.
     pub(super) fn forward(&self, result: notify::Result<notify::Event>) {
         let Ok(event) = result else {
             return;
@@ -573,8 +515,6 @@ impl Pending {
         self.wake.notify_one();
     }
 
-    /// Take everything merged so far, or nothing when no notification is
-    /// pending.
     fn take(&self) -> Option<Notified> {
         let notified =
             std::mem::take(&mut *self.notified.lock().expect("source watch notifications"));
@@ -588,16 +528,10 @@ impl Pending {
     }
 }
 
-/// A notification at `path` may mean that directory was removed or replaced
-/// in place, which silently ends the platform watches at or below it: those
-/// are registered again on the next pass.
 fn invalidate(active: &mut BTreeMap<PathBuf, RecursiveMode>, path: &Path) {
     active.retain(|watched, _| !watched.starts_with(path));
 }
 
-/// The exact watch set for these sources: existing directories only. An
-/// input file outside them is watched through its directory, which also
-/// reports the file replaced in place.
 #[derive(Default, PartialEq, Eq)]
 struct WatchPlan {
     watches: BTreeMap<PathBuf, RecursiveMode>,
@@ -616,8 +550,6 @@ impl WatchPlan {
         use crate::skills::discovery::IGNORE_FILES;
         use crate::skills::package::SKILL_MARKDOWN_FILE;
 
-        // The scanner has evaluated ignore rules for these parents. Match
-        // their direct events without stopping at an ignored ancestor marker.
         let scanned =
             path.parent()
                 .zip(path.file_name())
@@ -729,9 +661,6 @@ fn watch_plan(sources: &KnownSources) -> WatchPlan {
         });
     }
     extend_plugin_watches(watches, &mut plan.plugin_inputs, user, workspaces);
-    // One physical directory takes one watch: the platform shares a single
-    // registration between its spellings, so removing one would end the
-    // others. A fixed watch keeps its own spelling.
     let identity = |path: &Path| {
         use std::os::unix::fs::MetadataExt;
         std::fs::metadata(path)
@@ -740,8 +669,6 @@ fn watch_plan(sources: &KnownSources) -> WatchPlan {
     };
     let mut identities: std::collections::BTreeSet<_> =
         watches.keys().filter_map(|path| identity(path)).collect();
-    // An input whose directory is gone is watched through its nearest
-    // existing ancestor, which reports the directory coming back.
     for directory in inputs
         .iter()
         .filter_map(|(_, file)| file.ancestors().skip(1).find(|path| path.is_dir()))
@@ -809,9 +736,6 @@ fn extend_plugin_watches(
     }
 }
 
-/// Register the watches for `sources` until the set no longer changes, so a
-/// directory created while its parent's watch was being registered is
-/// watched too before anything beneath it is read.
 fn settle(
     watcher: &mut dyn Watcher,
     active: &mut BTreeMap<PathBuf, RecursiveMode>,
@@ -828,8 +752,6 @@ fn settle(
     }
 }
 
-/// Converge the registered watches on `desired`; only a watch that
-/// registered is active.
 fn rearm(
     watcher: &mut dyn Watcher,
     active: &mut BTreeMap<PathBuf, RecursiveMode>,
@@ -886,8 +808,6 @@ impl SessionRuntimeManager {
         self.observe_source_change(target).await;
     }
 
-    /// Deliver `event` as the platform watcher of the running source watch
-    /// would. Returns `false` while no source watch has started.
     #[cfg(test)]
     pub(crate) fn notify_source_watch(&self, event: notify::Event) -> bool {
         let Some(pending) = self
@@ -904,9 +824,7 @@ impl SessionRuntimeManager {
         true
     }
 
-    /// The platform watcher that merges notifications into `pending`, or,
-    /// where a test turned platform watches off, one that registers nothing.
-    #[cfg_attr(not(test), allow(clippy::unused_self))] // the switch is a test hook
+    #[cfg_attr(not(test), allow(clippy::unused_self))]
     fn platform_watcher(
         &self,
         pending: std::sync::Arc<Pending>,
@@ -932,9 +850,6 @@ impl SessionRuntimeManager {
         })
     }
 
-    /// Capture again each Workspace with an input `known` did not hold, now
-    /// that every input is watched, and remember the inputs. Returns whether
-    /// anything was captured.
     async fn capture_new_inputs(
         &self,
         known: &mut Vec<(PathBuf, PathBuf)>,
@@ -1004,22 +919,13 @@ impl SessionRuntimeManager {
         let mut watcher = self.platform_watcher(pending.clone())?;
         let mut changes = self.configuration_changes();
         let mut active = BTreeMap::<PathBuf, RecursiveMode>::new();
-        // Nothing is watched before the first pass, so every input the first
-        // pass finds is new: an edit after the capture that read it and
-        // before its watch is captured again like any other.
         let mut known: Vec<(PathBuf, PathBuf)> = Vec::new();
         loop {
             let owner = self.clone();
-            // A source capture may hold the application owner while reading
-            // large files; keep both that wait and path resolution off the reactor.
             let sources = tokio::task::spawn_blocking(move || owner.known_sources())
                 .await
                 .map_err(|error| error.to_string())?;
             let plan = settle(watcher.as_mut(), &mut active, &sources);
-            // An input that just appeared — a newly selected instruction
-            // file, a link's new target — may have changed between the
-            // capture that found it and its watch: capture its readers again
-            // now that it is watched. Unchanged sources stay no-ops.
             if self.capture_new_inputs(&mut known, &sources).await {
                 continue;
             }
@@ -1042,8 +948,6 @@ impl SessionRuntimeManager {
             let Some(Notified { paths, rescan }) = batch else {
                 continue;
             };
-            // Coalesce the batch into one capture per owning target, in a
-            // stable order: User composes first.
             #[cfg(test)]
             let aliased = self
                 .registry
@@ -1132,7 +1036,6 @@ mod tests {
             ),
         ] {
             let hooks = root.join("hooks");
-            // Notifications carry the same pathname for create and remove.
             assert_eq!(
                 route(&hooks, &user, std::slice::from_ref(&workspace)),
                 vec![target.clone()]
@@ -1185,8 +1088,6 @@ mod tests {
         );
     }
 
-    /// The targets that read `path` as reported, where no other spelling is
-    /// the same entry.
     fn route(path: &Path, user: &UserSourceRoots, workspaces: &[PathBuf]) -> Vec<SourceTarget> {
         owners(path, user, workspaces, &|_: &Path, _: &Path| false)
             .into_iter()
@@ -1232,12 +1133,10 @@ mod tests {
             route(Path::new("/work/a/.agents/mcp.toml"), &user, &workspaces),
             workspace("/work/a")
         );
-        // A nested Workspace's document is not its parent's source.
         assert_eq!(
             route(Path::new("/work/a/nested/rustx.toml"), &user, &workspaces),
             workspace("/work/a/nested")
         );
-        // Session uploads and other `.agents` entries are not sources.
         assert_eq!(
             route(
                 Path::new("/work/a/.agents/uploads/s/b/note.md"),
@@ -1254,7 +1153,6 @@ mod tests {
             route(&home.join("rustx/.agents"), &user, &workspaces),
             vec![SourceTarget::User]
         );
-        // Alternate guidance names are outside both source roots.
         for name in ["AGENTS.override.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"] {
             assert_eq!(
                 route(&Path::new("/work/a").join(name), &user, &workspaces),
@@ -1277,7 +1175,6 @@ mod tests {
             ),
             Vec::<SourceTarget>::new()
         );
-        // Ordinary project files never reach configuration.
         assert_eq!(
             route(Path::new("/work/a/src/main.rs"), &user, &workspaces),
             Vec::<SourceTarget>::new()
@@ -1292,11 +1189,6 @@ mod tests {
         );
     }
 
-    /// A case-folding volume reports a source in the case it was created
-    /// in; the loaders open the fixed names and read it, so the watcher
-    /// routes and invalidates it under those names — the resource root
-    /// included, in a Workspace of any name, for removals too. Where the
-    /// spellings are distinct entries, the variant is not a source.
     #[test]
     fn a_case_variant_routes_only_as_the_entry_the_loaders_open() {
         let home = Path::new("/home/u");
@@ -1333,9 +1225,6 @@ mod tests {
                 "/2026/.agents/tools/t.toml",
                 "/2026",
             ),
-            // A Workspace inside another's `.agents` owns its own document:
-            // the outer root, which has no `project` source, never ends the
-            // search.
             (
                 "/w/.agents/project/RustX.toml",
                 "/w/.agents/project/rustx.toml",
@@ -1381,7 +1270,6 @@ mod tests {
             );
             assert!(spelled(actual, &distinct).is_empty(), "{actual}");
         }
-        // Uploads stay unrouted in any case.
         assert_eq!(
             spelled("/w/.Agents/Uploads/s/AGENTS.md", &aliases),
             [] as [(
@@ -1389,7 +1277,6 @@ mod tests {
                 std::path::PathBuf
             ); 0]
         );
-        // On a case-insensitive volume, route the alias to the loader spelling.
         assert_eq!(
             spelled("/w/AGENTS.MD", &aliases),
             [(
@@ -1401,8 +1288,6 @@ mod tests {
         );
     }
 
-    /// A replaced case-variant directory re-registers the watches beneath the
-    /// loaders' spelling.
     #[test]
     fn a_case_variant_notification_reregisters_the_loaders_watches() {
         let user = roots(Path::new("/home/u"));
@@ -1426,10 +1311,6 @@ mod tests {
         assert_eq!(active.keys().collect::<Vec<_>>(), [Path::new("/w")]);
     }
 
-    /// An owner keeps its own canonical spelling: matching another source's
-    /// fixed names — the User root, an outer Workspace's `.agents` — never
-    /// rewrites the path a Workspace whose canonical path keeps `RustX` or
-    /// `.Agents` is matched with.
     #[test]
     fn an_owner_keeps_its_canonical_spelling() {
         let home = Path::new("/home/u");
@@ -1480,10 +1361,6 @@ mod tests {
         }
     }
 
-    /// A source belongs to every owner whose loaders read it: a known
-    /// Workspace inside the User root, or inside another Workspace's
-    /// `.agents`, never takes a User Agent or Skill, or that Workspace's
-    /// guidance, from the owner that reads it, whatever the spelling.
     #[test]
     fn a_source_belongs_to_every_owner_that_reads_it() {
         let user = roots(Path::new("/home/u"));
@@ -1584,10 +1461,6 @@ mod tests {
         );
     }
 
-    /// A file a Workspace's capture read outside its fixed sources — a
-    /// selected instruction file — is watched through its directory, unless a
-    /// fixed watch already covers it, and routes to every Workspace that read
-    /// it; a sibling no capture read routes nowhere.
     #[test]
     fn a_captured_input_file_is_watched_and_routed_to_its_readers() {
         let temporary = tempfile::tempdir().unwrap();
@@ -1638,9 +1511,6 @@ mod tests {
         );
     }
 
-    /// A directory holding a captured input that is replaced, removed or
-    /// created routes to the input's readers; an input whose directory is
-    /// gone is watched through its nearest existing ancestor.
     #[test]
     fn a_captured_input_directory_lifecycle_stays_observed() {
         let root = tempfile::tempdir().unwrap();
@@ -1686,8 +1556,6 @@ mod tests {
         );
     }
 
-    /// A watcher that creates a directory beneath the first one it watches,
-    /// as a recreation racing the registration would.
     struct Racing {
         create: Option<PathBuf>,
         watched: Vec<PathBuf>,
@@ -1712,8 +1580,6 @@ mod tests {
         }
     }
 
-    /// A directory created while its parent's watch is registered is watched
-    /// before anything beneath it is read.
     #[test]
     fn the_watch_set_settles_on_directories_created_while_registering() {
         let root = tempfile::tempdir().unwrap();
@@ -1734,8 +1600,6 @@ mod tests {
         assert!(watcher.watched.contains(&workspace.join("docs/policies")));
     }
 
-    /// A linked input's target is an input too: its directory is watched and
-    /// an edit of the target routes to the link's readers.
     #[test]
     fn a_linked_input_is_observed_through_its_target() {
         let root = tempfile::tempdir().unwrap();
@@ -1767,10 +1631,6 @@ mod tests {
         );
     }
 
-    /// Every link on the way to an input is an entry of its own, and a
-    /// target that is gone stays one: re-pointing an intermediate link, or
-    /// restoring the target, is reported by a watched directory and routes to
-    /// the reader.
     #[test]
     fn a_link_chain_is_observed_link_by_link() {
         let root = tempfile::tempdir().unwrap();
@@ -1815,8 +1675,6 @@ mod tests {
         );
     }
 
-    /// Pending notifications stay bounded: duplicates merge, and past the
-    /// bound the paths give way to one rescan that a pass takes at once.
     #[test]
     fn pending_notifications_are_bounded_and_saturate_into_one_rescan() {
         let pending = Pending::default();
@@ -1873,9 +1731,6 @@ mod tests {
         );
     }
 
-    /// An absolute directory link that passes through another link keeps
-    /// that intermediate link an entry: re-pointing only it routes to the
-    /// reader.
     #[test]
     fn an_absolute_link_through_an_intermediate_link_observes_that_link() {
         let root = tempfile::tempdir().unwrap();
@@ -1942,9 +1797,6 @@ mod tests {
         );
     }
 
-    /// A directory reached through a link takes one watch, under its
-    /// canonical path: when the link stops being an input, the platform
-    /// watch the remaining input needs still reports its edits.
     #[test]
     fn a_directory_reached_through_a_link_keeps_its_one_watch() {
         let root = tempfile::tempdir().unwrap();
@@ -2136,7 +1988,6 @@ mod tests {
             watches.get(&workspace.join(".agents/workflows")),
             Some(&RecursiveMode::Recursive)
         );
-        // Uploads are never watched, however many batches they hold.
         assert!(!watches.contains_key(&workspace.join(".agents/uploads")));
         assert!(
             watches
@@ -2182,7 +2033,7 @@ mod case_insensitive_tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // The case aliases share one real volume and owner inventory.
+    #[allow(clippy::too_many_lines)]
     fn a_case_variant_the_loaders_read_routes_to_its_workspace() {
         let volume = crate::local_runtime::case_insensitive_volume::CaseInsensitiveVolume::new();
         let entry = volume.path().join("entry");
@@ -2216,7 +2067,6 @@ mod case_insensitive_tests {
                 )]
             );
         }
-        // The loader opens the User collection in its fixed case.
         let skill = home.join("RustX/.agents/skills/guide/SKILL.md");
         std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
         std::fs::write(&skill, b"user").unwrap();

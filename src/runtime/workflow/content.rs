@@ -1,5 +1,3 @@
-//! Explicit Workflow content values. Only a declared schema or a `read_content`
-//! literal interprets the native tagged representation. Ordinary JSON is inert.
 use super::{Value, WorkflowContentRef, WorkflowExecutionContext, WorkflowRunError};
 use crate::runtime::cancellation::ExecutionCancellation;
 use crate::tools::artifacts::{ArtifactReadHandle, ArtifactStore, seal};
@@ -43,7 +41,6 @@ fn invalid() -> WorkflowRunError {
 }
 
 pub(super) fn parse(value: &Value) -> Result<WorkflowContentRef, WorkflowRunError> {
-    // Reject oversized inline data before deserializing an owned text copy.
     if !rustx_bounded_file::json_fits(value, super::MAX_VALUE_BYTES) {
         return Err(invalid());
     }
@@ -69,7 +66,6 @@ pub(super) fn parse(value: &Value) -> Result<WorkflowContentRef, WorkflowRunErro
     Ok(content)
 }
 
-/// Follow schema properties and array items only, never arbitrary JSON keys.
 pub(super) fn visit(
     schema: &Value,
     value: &Value,
@@ -95,9 +91,6 @@ pub(super) fn visit(
 
 type VerifiedDigests = BTreeMap<(String, [u8; 32]), String>;
 
-/// The native seal hashes a chunk manifest, whereas `StdoutRef` hashes raw bytes.
-/// Remember only that correspondence. Every open still checks the current
-/// conversation owner, and every range authenticates its own chunks.
 #[derive(Clone, Default)]
 pub(super) struct ContentAccess {
     digests: Arc<Mutex<VerifiedDigests>>,
@@ -159,8 +152,6 @@ impl ContentAccess {
         if format!("{:x}", hash.finalize()) != reference.sha256 {
             return Err(invalid());
         }
-        // stream_verified consumes its handle. Bind the range reader to the
-        // same authenticated manifest before serving any bytes.
         let reader = open_owned()?;
         if *reader.seal.digest() != seal {
             return Err(invalid());

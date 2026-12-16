@@ -316,13 +316,6 @@ function describeOutcome(
   }
 }
 
-/**
- * The one runtime-published sentence explaining a runtime failure.
- *
- * Every variant of the closed vocabulary carries exactly one prose field, and
- * they are not all called `message`. Reading the right one keeps the client
- * from silently drawing an empty detail line for the variants that are not.
- */
 function runtimeErrorDetail(error: RuntimeError): string {
   if ("message" in error) return error.message;
   if ("reason" in error) return error.reason;
@@ -359,19 +352,6 @@ export function renderEntryBlocks(
   }
 }
 
-/**
- * The Agent Status annotations anchored to one transcript entry.
- *
- * Placement comes entirely from the runtime facts each composition carries —
- * the inbound message it was composed for, or the durable transcript position
- * it followed. This function looks up those identities; it never scans for a
- * nearby tool result, compares timestamps, or reads the entry's index.
- *
- * A composition sits in exactly one of the two indexes, so visiting every
- * entry draws every placed composition exactly once. One whose anchor names
- * an entry outside the loaded transcript is not drawn at all until that page
- * is loaded, which is the same rule every other durable item follows.
- */
 function renderStatusAnnotations(
   entry: TranscriptEntry,
   context: TranscriptContext,
@@ -400,15 +380,11 @@ function statusBlock(
 ): TranscriptBlock {
   return {
     kind: "text",
-    // The composition's own identity. Two annotations can never collide, and
-    // a re-render of the same fact keeps the same key.
     key: `agent-status:${statusIdentity(status)}`,
     text: renderAgentStatusAnnotation(status, form),
-    // Deliberately no band: the user band belongs to what the human said.
   };
 }
 
-/** Renders durable interaction evidence as historical, non-actionable text. */
 function renderInteractionRequested(
   entry: TranscriptInteractionRequested,
 ): TranscriptBlock[] {
@@ -437,7 +413,6 @@ function renderInteractionRequested(
   return [{ kind: "text", key: entry.key, text: lines.join("\n") }];
 }
 
-/** Renders every settled interaction value without making it actionable. */
 function renderInteractionSettled(
   entry: TranscriptInteractionSettled,
 ): TranscriptBlock[] {
@@ -462,11 +437,6 @@ function renderInteractionSettled(
   return [{ kind: "text", key: entry.key, text: lines.join("\n") }];
 }
 
-/**
- * One committed Session configuration change as a Codex-style info notice:
- * a dim bullet naming what changed, then bounded Tool and Skill names. The
- * full change stays in Trace and `/session settings`.
- */
 function renderConfigurationApplied(entry: TranscriptConfigurationApplied): TranscriptBlock[] {
   const { change } = entry;
   const names = (list: BoundedNames) => list.total > list.names.length
@@ -500,10 +470,6 @@ function settlementLabel(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Committed history
-// ---------------------------------------------------------------------------
-
 function renderCommitted(
   entry: TranscriptCommitted,
   context: TranscriptContext,
@@ -526,8 +492,6 @@ function renderCommitted(
         .join("\n");
       const blocks: TranscriptBlock[] = [];
       if (labels.length > 0) {
-        // Provenance stays outside the band: it is what the runtime says
-        // about the turn, not part of what the turn said.
         blocks.push({
           kind: "text",
           key: `${entry.key}:provenance`,
@@ -567,8 +531,6 @@ function renderCommitted(
       message.content.forEach((block, index) => {
         const key = `${entry.key}:${index}`;
         if (block.type === "reasoning") {
-          // Consecutive reasoning blocks are grouped visually. Grouping never
-          // reorders and never merges across a non-reasoning block.
           reasoningRun.push(
             block.text ?? role.meta("(the provider exposed no reasoning text)"),
           );
@@ -600,15 +562,6 @@ function renderCommitted(
     }
 
     case "tool": {
-      // Three cases, all decided by the correlation's fold invariant:
-      //
-      //   folded          the call's card already shows this result
-      //   split           the call's card is above; this is its continuation
-      //   no anchor       the assistant message was never committed, so this
-      //                   result is the only place the call is visible
-      //
-      // Rendering a folded result again is the duplication Issue #79 removes;
-      // folding an unfoldable one would move it across canonical content.
       const callId = message.tool_call_id;
       if (isFoldedToolResult(context.correlation, callId)) {
         return [];
@@ -623,10 +576,6 @@ function renderCommitted(
       return [];
   }
 }
-
-// ---------------------------------------------------------------------------
-// The streaming assistant message
-// ---------------------------------------------------------------------------
 
 function renderStreaming(
   entry: StreamingMessage,
@@ -656,8 +605,6 @@ function renderStreaming(
     flushReasoning();
     switch (block.kind) {
       case "text":
-        // Streaming and committed assistant text render identically, so the
-        // screen does not reflow when the message commits.
         blocks.push({ kind: "markdown", key, markdown: block.text });
         break;
       case "refusal":
@@ -675,10 +622,6 @@ function renderStreaming(
   flushReasoning();
   return blocks;
 }
-
-// ---------------------------------------------------------------------------
-// Semantic block components
-// ---------------------------------------------------------------------------
 
 /**
  * Reasoning, shown or summarized.
@@ -717,12 +660,6 @@ function refusalBlock(key: string, text: string): TranscriptBlock {
   };
 }
 
-/**
- * How a call's own `tool_call` anchor is drawn.
- *
- * `call` when a committed result exists that may not fold into it: the result
- * follows below, at its canonical position, as this card's continuation.
- */
 function anchorPart(context: TranscriptContext, callId: string): ToolCardPart {
   return isSplitToolCall(context.correlation, callId) ? "call" : "full";
 }
@@ -736,8 +673,6 @@ function toolBlock(
 ): TranscriptBlock {
   const tool = native ? nativeToolPresentation(native) : context.correlation.byCallId.get(callId);
   if (tool === undefined) {
-    // Unreachable through the correlation, which seeds itself from these very
-    // blocks. Kept total rather than throwing inside a render.
     return { kind: "text", key, text: role.meta(`◇ tool call ${callId}`) };
   }
   const loaded = tool.occurrence && context.codeModePages?.get(codeModeDomain(tool.occurrence));
@@ -754,17 +689,10 @@ function toolBlock(
       },
       part,
     ),
-    // A single neutral surface for call, full card, and continuation. Native
-    // lifecycle controls only the card's bounded foreground glyph/status.
     background: "tool",
   };
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/** Prefixes every line with a coloured bar, keeping the body verbatim. */
 function bar(body: string, colour: (text: string) => string): string[] {
   const lines = body.split("\n");
   return lines.map((line) => `${colour("▌")} ${line}`);
@@ -777,7 +705,6 @@ function sourceLabel(source: unknown): string {
   return String(source);
 }
 
-/** The historical, non-actionable description of one declared answer shape. */
 function answerShape(answer: AnswerSpecification): string {
   switch (answer.type) {
     case "text":

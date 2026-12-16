@@ -17,8 +17,6 @@ pub fn read(
     let (headers, mut row_proofs) =
         super::observation::transcript_validated(&validated, limit, response_owner)?;
     let mut transcript = crate::observation::transcript::transcript_header_view(headers);
-    // Keep the original validation/error order: transcript/cut, response, occupancy,
-    // trace total, projection head. All subsequent reads retain this snapshot.
     response::validate_decoration_cut(&transcript, through)?;
     #[cfg(any(test, feature = "test-hooks"))]
     after_transcript();

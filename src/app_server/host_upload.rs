@@ -16,7 +16,6 @@ use crate::runtime::identity::{AttemptId, ConversationId, ToolCallId};
 pub const TYPE_TAG_INPUT_TEXT: u16 = 0x0001;
 /// Maximum number of item descriptors per page.
 pub const MAX_DESCRIPTORS: usize = 1024;
-/// Item window for the Hosted result preview.
 pub(crate) const PREVIEW_ITEMS: usize = 1024;
 /// At most this many raw bytes in one chunk.
 pub const MAX_CHUNK_BYTES: usize = 64 * 1024;
@@ -768,7 +767,6 @@ impl HostUploadVerifier {
         Ok(())
     }
 
-    // Each header precedes its own body, even when no chunk will follow.
     fn start_item(&mut self) {
         while let Some(&length) = self.page.front() {
             self.digest.update(TYPE_TAG_INPUT_TEXT.to_le_bytes());
@@ -883,7 +881,6 @@ impl HostUploadVerifier {
         if self.index != self.count || self.received != self.total {
             return Err(HostUploadRefusal::Incomplete);
         }
-        // Finish on a copy: a digest mismatch must leave the verifier unchanged.
         let mut finished = self.digest.clone();
         finished.update(total.to_le_bytes());
         let computed: [u8; 32] = finished.finalize().into();
@@ -1011,8 +1008,6 @@ mod tests {
         }
     }
 
-    /// Independently computed by the canonical layout over the named example:
-    /// items `"héllo"`, `""`, `" wörld"`, all type tag `0x0001`.
     const NAMED_DIGEST: &str = "b27b2e4baeffa699b1e15bfb05e987ab37e6a07f77c8b0c28cef9c58c45854f8";
 
     fn item(length: u64) -> HostUploadItem {
@@ -1096,7 +1091,6 @@ mod tests {
         let mut verifier = with_page(&named_items());
         feed_named(&mut verifier);
         let digest = verifier.end(true, 3, 13, &sha(b"")).unwrap_err();
-        // The wrong digest is refused; the independent one is accepted.
         assert_eq!(digest, HostUploadRefusal::DigestMismatch);
         let expected = decode_hex(NAMED_DIGEST);
         let mut verifier = with_page(&named_items());
@@ -1110,7 +1104,6 @@ mod tests {
 
     #[test]
     fn headers_are_interleaved_per_item_not_concatenated_before_data() {
-        // A layout that concatenated all headers before all data would differ.
         let items: [(u16, &[u8]); 2] = [(1, b"ab"), (1, b"cd")];
         let interleaved = canonical_digest(&items);
         let mut wrong = Sha256::new();
@@ -1152,14 +1145,12 @@ mod tests {
 
     #[test]
     fn utf8_split_within_an_item_is_accepted_and_an_invalid_scalar_is_refused() {
-        // A lone continuation byte is invalid as soon as it arrives.
         let items = vec![item(3)];
         let mut verifier = with_page(&items);
         assert_eq!(
             verifier.chunk(0, 1, 0, &[0xA9, b'x', b'y'], &sha(&[0xA9, b'x', b'y'])),
             Err(HostUploadRefusal::InvalidUtf8)
         );
-        // An incomplete scalar may be carried across chunks inside the item.
         let mut split = with_page(&[item(3)]);
         assert_eq!(
             split
@@ -1171,8 +1162,6 @@ mod tests {
             split.chunk(0, 2, 2, &[0xA9], &sha(&[0xA9])).unwrap(),
             ChunkAck::Accepted
         );
-        // An item that completes while a scalar is still incomplete is refused,
-        // and the refusal advances nothing.
         let mut ends = with_page(&[item(2)]);
         assert_eq!(
             ends.chunk(0, 1, 0, &[b'a', 0xC3], &sha(&[b'a', 0xC3])),
@@ -1250,7 +1239,6 @@ mod tests {
             verifier.chunk(0, 1, 0, b"abc", &sha(b"abc")),
             Err(HostUploadRefusal::Conflict)
         );
-        // Nothing above advanced the stream: the first valid chunk still lands.
         verifier.chunk(0, 1, 0, b"ab", &sha(b"ab")).unwrap();
     }
 
@@ -1439,7 +1427,6 @@ mod slot_tests {
             );
             assert_eq!(slot.abort(&wrong), Err(HostUploadRefusal::Foreign));
         }
-        // The right identity still starts at sequence 1: nothing advanced.
         slot.chunk(&good, 0, 1, 0, b"ab", &sha(b"ab")).unwrap();
     }
 

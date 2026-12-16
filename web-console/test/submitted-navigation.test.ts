@@ -36,7 +36,6 @@ it.each(['attachment', 'Settings', 'same Session', 'Workflows', 'discarded failu
   const work = firstSubmissions(f.server.client).submit(String(binding), { workspaceId: 'workspace-a', text: 'One retained initialization', files: [] }, port);
   const create = await f.server.waitFor('thread/start', 1);
   expect(create.params).toMatchObject({ submission: true });
-  // Creation acknowledges before the held native attachment completes.
   f.server.reply(create);
   const attach = await f.server.waitFor('thread/resume', 1);
   expect(navigation.actor.getSnapshot().context.route).toEqual({ kind: 'session-draft', sessionId: session.id });

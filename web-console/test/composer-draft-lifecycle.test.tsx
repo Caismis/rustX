@@ -69,7 +69,6 @@ it('a late native reply after terminal uncertain First Submission Discard cannot
   server.held.add('inbound/queue'); await act(async () => fireEvent.keyDown(f.editor(), { key: 'Enter' }));
   const sent = await server.waitFor('inbound/queue', 1);
   expect(firstSubmissions(server.client).draft('0')?.phase).toBe('admitting');
-  // A settled uncertain response permits Discard; the in-flight phase did not.
   expect(f.ui.queryByRole('button', { name: /Discard/i })).toBeNull();
   await act(async () => server.socket.deliver({ jsonrpc: '2.0', id: sent.id, error: { code: -32000, message: 'Committed durability unknown', data: { kind: 'committed_durability_uncertain' } } }));
   expect(firstSubmissions(server.client).draft('0')?.phase).toBe('uncertain');
@@ -97,7 +96,6 @@ it('reselecting the already committed Session and unrelated publication preserve
   await act(async () => server.update('A', { ...server.snapshots.get('A')!, pending_interactions: [] }));
   expect(f.editor().value).toBe(f.text); expect([f.editor().selectionStart, f.editor().selectionEnd, f.editor().selectionDirection]).toEqual([7, 12, 'backward']);
   expect(f.intake.snapshot()).toBe(selected); expect(card.getAttribute('data-editor-incarnation')).toBe(incarnation); expect(card.getAttribute('data-editor-revision')).toBe(revision);
-  // The fixture's explicit resync publication legitimately requests a snapshot.
   expect(mutations(before).filter(row => row.request.method !== 'session/checkpoint')).toEqual([]); expect(server.client.target('A')).toBe(f.target);
 });
 it.each(['reattach', 'switch'] as const)('known C1 acceptance after explicit lifecycle %s records the fact under exact canonical identity', async kind => {

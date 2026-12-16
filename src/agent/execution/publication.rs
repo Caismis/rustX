@@ -1,7 +1,3 @@
-//! Publication and canonical acceptance of model output: the open release
-//! stream of the in-flight request, the compound canonical commits that
-//! settle it, and Event Journal emission.
-
 use super::terminal::{CanonicalCommitError, TerminalCommitState};
 use super::{AgentExecution, DurableFailureKind};
 use crate::durable::TranscriptCursor;
@@ -16,28 +12,15 @@ use crate::runtime::identity::{EventId, MessageId, PublicationStreamId, TurnId};
 use crate::runtime::types::RuntimeError;
 use chrono::Utc;
 
-/// The open publication stream of one in-flight model request.
-///
-/// The stream owns the release plane of exactly one provider request: the
-/// bounded coalescer that decides when a frame exists, and the durable facts
-/// of whether U has committed. It is deliberately not the assembler: the
-/// assembler builds the canonical message, this builds what rustX committed
-/// for release.
 pub(super) struct OpenPublication {
     pub(super) persist_deadline: Option<u64>,
-    /// The frozen identity, pinned to the exact request generation.
     pub(super) start: PublicationStreamStart,
-    /// The bounded coalescer of this stream.
     pub(super) coalescer: PublicationCoalescer,
-    /// Whether the publication terminal transaction (U) committed.
     terminal_committed: bool,
     pub(super) provider_completion: Option<RuntimeEventEnvelope>,
 }
 
 impl AgentExecution<'_> {
-    /// Accepts ordinary output atomically with its pending provider completion,
-    /// final frames and optional no-tool inbox boundary. Workflow-owned output
-    /// retains its already prepared provider/publication facts across that owner.
     pub(super) fn commit_assistant_message(
         &mut self,
         message_id: &MessageId,
@@ -84,7 +67,6 @@ impl AgentExecution<'_> {
                 self.event_envelope(event),
             )
             .map_err(CanonicalCommitError::Durable)?;
-        // The committed Assistant now owns the output.
         self.publication = None;
         self.install_observed_canonical(prepared, &receipt);
         self.record_persisted_event(persisted);
@@ -107,21 +89,6 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Commits one complete `ToolResult` batch atomically.
-    ///
-    /// The whole batch prepares (validates) first, then appends to the
-    /// durable Message Ledger in **one** transaction, and only then installs
-    /// each member in memory. A durable failure of any member appends and
-    /// installs none of them, so a partial tool-result group can never become
-    /// canonical — the prior review's tool-batch atomicity requirement.
-    ///
-    /// Returns the durable transcript position the batch settled at: the
-    /// highest cursor the atomic append allocated, or `None` when the batch
-    /// committed no visible transcript item. That position is the batch's
-    /// own, read from its receipts under the commit that allocated them, and
-    /// it is the placement fact of any `PostToolBatch` status opportunity
-    /// this batch establishes — produced here rather than sampled later from
-    /// a moving frontier.
     pub(super) fn commit_tool_result_batch(
         &mut self,
         blocks: Vec<MessageBlock>,
@@ -172,14 +139,6 @@ impl AgentExecution<'_> {
         Ok(batch_anchor)
     }
 
-    /// Starts the in-memory publication owner for one model request.
-    ///
-    /// The stream is pinned to the exact request generation that started it:
-    /// attempt, turn, request, and provisional message identity are frozen
-    /// here, so a resource, Skill, or Tool configuration edit that lands
-    /// during streaming can never re-associate this stream with a newer
-    /// generation. The first durable frame or settlement admits this exact
-    /// generation in its own transaction; opening alone writes nothing.
     pub(super) fn open_publication(&mut self, message_id: &MessageId) {
         let Some(request_id) = self.last_request_id.clone() else {
             self.record_publication_failure(
@@ -212,11 +171,6 @@ impl AgentExecution<'_> {
         });
     }
 
-    /// The publication payload of one non-terminal model event, when the
-    /// event carries user-facing semantic output.
-    ///
-    /// Usage and provider continuation state are request bookkeeping, not
-    /// released output, so they produce no publication frame.
     fn publication_payload(event: ModelEvent) -> Option<PublicationPayload> {
         match event {
             ModelEvent::TextDelta { block_index, text } => Some(PublicationPayload::TextSuffix {
@@ -258,8 +212,6 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Buffers one non-terminal model event into the publication coalescer
-    /// and performs the bounded flush the policy requires.
     pub(super) fn publish_model_event(&mut self, event: ModelEvent) {
         let Some(payload) = Self::publication_payload(event) else {
             return;
@@ -276,7 +228,6 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Release live frames from memory and checkpoint the held prefix when due.
     pub(super) fn flush_publication(&mut self) {
         const PERSIST_WITHIN_MILLIS: u64 = 1_000;
         let Some(publication) = self.publication.as_mut() else {
@@ -319,13 +270,6 @@ impl AgentExecution<'_> {
         self.release_publication(&frames, &receipts);
     }
 
-    /// Prepares Workflow or rejected output: commits pending P, then U, and
-    /// releases its final buffered payload. Ordinary accepted output uses
-    /// the atomic model settlement and publishes its canonical receipt.
-    ///
-    /// The native U transition requires durable P. When no
-    /// visible payload remains, a terminal-only frame still commits and no
-    /// visible text is delayed.
     pub(super) fn commit_publication_terminal(&mut self) -> Result<(), RuntimeError> {
         if let Some(completion) = self
             .publication
@@ -366,7 +310,6 @@ impl AgentExecution<'_> {
         Ok(())
     }
 
-    /// Releases indexed frames and their readable receipts to live observers.
     fn release_publication(
         &self,
         frames: &[PublicationFrame],
@@ -385,7 +328,6 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Moves buffered output into the live document without publishing it or committing separately.
     pub(super) fn hold_interrupted_output(&mut self) {
         if let Some(publication) = self.publication.as_mut() {
             let frames = publication.coalescer.take_frames();
@@ -403,7 +345,6 @@ impl AgentExecution<'_> {
         self.settle_interrupted_output(None)
     }
 
-    /// Converts the live prefix after a generation ends without acceptance.
     pub(super) fn settle_interrupted_output(
         &mut self,
         failure: Option<RuntimeEventEnvelope>,
@@ -443,8 +384,6 @@ impl AgentExecution<'_> {
         if let Some(event) = failed_request {
             self.record_persisted_event(event);
         }
-        // Publish the canonical replacement before retiring its provisional stream.
-        // Readers may observe the callbacks independently.
         let committed = aborted.map(|aborted| {
             let prepared = self
                 .conversation
@@ -462,10 +401,6 @@ impl AgentExecution<'_> {
         Ok(())
     }
 
-    /// Records a publication-plane durability failure exactly once.
-    ///
-    /// A publication failure is a durable-authority failure like any other:
-    /// the attempt must not report a healthy durability state afterwards.
     fn record_publication_failure(&mut self, message: &str) {
         if self.durable_failure.is_none() {
             self.durable_failure_kind = Some(DurableFailureKind::Publication);
@@ -488,10 +423,6 @@ impl AgentExecution<'_> {
     }
 
     pub(super) fn event_envelope(&self, event: RuntimeEvent) -> RuntimeEventEnvelope {
-        // Attempt lifecycle facts are attempt-level facts, not events in the
-        // model turn that just completed. Keeping their turn identity empty
-        // lets the durable Journal enforce turn terminality without treating
-        // the enclosing attempt lifecycle as a contradictory turn fact.
         let turn_id = if matches!(
             &event,
             RuntimeEvent::AttemptStarted { .. }
@@ -544,15 +475,6 @@ impl AgentExecution<'_> {
         self.emit_envelope(self.event_envelope(event));
     }
 
-    /// Persists and observes one runtime fact while outstanding `&self` tool
-    /// futures may already be borrowed (parallel authorize-and-start).
-    ///
-    /// On journal failure this returns the message and does not record
-    /// [`Self::durable_failure`]: the caller must surface
-    /// [`CanonicalCommitError`] so the attempt terminal records durability.
-    /// The envelope is built here, so permission events do not carry projection
-    /// observation facts; callers that already have those facts use
-    /// [`Self::emit_envelope`].
     pub(super) fn emit_shared(&self, event: RuntimeEvent) -> Result<(), String> {
         self.append_shared(self.event_envelope(event))
             .map_err(|error| {

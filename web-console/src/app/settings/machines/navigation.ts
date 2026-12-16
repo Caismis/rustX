@@ -223,15 +223,9 @@ export const settingsNavigationMachine = setup({
     ownerResolved: ({ event }) => (event as unknown as { output: OwnerResolution }).output.kind === 'resolved',
     ownerUnregistered: ({ event }) => (event as unknown as { output: OwnerResolution }).output.kind === 'unregistered',
     ownerFailed: ({ event }) => (event as unknown as { output: OwnerResolution }).output.kind === 'failed',
-    /** Only sections authorized by the exact owner may be selected. */
     pageAdmitted: ({ context, event }) => event.type === 'SELECT' && admitsPage(context.target, event.page),
-    /** A detail can be focused only on the open page that owns it, and only if
-     * the target authorizes it there. Leaving a detail is always legal. */
     focusAdmitted: ({ context, event }) => event.type === 'FOCUS'
       && (event.focus === undefined || admitsFocus(context.target, context.page, event.focus)),
-    /** The presented details are exactly those the landed inspection asked
-     * for: the same receipt of the same source, still displayed at Advanced →
-     * Auto Repair. A stale presentation, or a newer receipt, matches nothing. */
     inspectionPresented: ({ context, event }) => event.type === 'INSPECTED' && context.inspection !== undefined
       && context.page === 'advanced' && context.focus.advanced?.kind === 'auto_repair'
       && event.receiptId === context.inspection.receiptId && sameSource(event.source, context.inspection.source),
@@ -246,8 +240,6 @@ export const settingsNavigationMachine = setup({
       // The landing page is derived from the pages that owner authorizes, so a
       // constrained Workspace surface never lands on a page it does not have.
       page: ({ context, event }) => settingsLanding(event.type === 'OPEN' ? event.target : context.target),
-      // A different owner's details are not this owner's. Focus never migrates
-      // across targets, exactly as a draft never does.
       focus: () => ({}),
       error: () => '',
     }),
@@ -259,8 +251,6 @@ export const settingsNavigationMachine = setup({
       targetReady: () => true,
       target: () => userSettingsTarget,
       page: () => 'advanced' as const,
-      // The global client's other page focus survives; a Workspace's does not
-      // migrate into the global surface.
       focus: ({ context }) => ({
         ...(settingsTargetKey(context.target) === settingsTargetKey(userSettingsTarget) ? context.focus : {}),
         advanced: connectionFocus,
@@ -320,8 +310,6 @@ export const settingsNavigationMachine = setup({
       focus: ({ context, event }) => (event as unknown as { output: OwnerResolution }).output.kind === 'resolved' && context.landing === 'auto_repair'
         ? { advanced: autoRepairFocus } : {},
       landing: () => undefined,
-      // The inspection lands with its owner; it completes only once the
-      // owner's details are presented.
       inspection: ({ context }) => context.landing === 'auto_repair' ? context.pendingInspection : undefined,
       pendingInspection: () => undefined,
       error: () => '',
@@ -340,7 +328,6 @@ export const settingsNavigationMachine = setup({
   initial: 'idle',
   states: {
     idle: {},
-    /** Preparation only. Leaving this state cancels the lookup. */
     resolvingOwner: {
       invoke: {
         src: 'resolveOwner',
@@ -354,15 +341,11 @@ export const settingsNavigationMachine = setup({
           { guard: 'ownerResolved', target: 'idle', actions: 'openResolvedOwner' },
           { guard: 'ownerUnregistered', target: 'idle', actions: ['reportOwnerLookup', 'discardInspection'] },
           { guard: 'ownerFailed', target: 'idle', actions: ['reportOwnerLookup', 'discardInspection'] },
-          // A retired authority commits nothing and reports nothing.
           { target: 'idle', actions: 'discardInspection' },
         ],
       },
     },
   },
-  // Every navigation decision other than the inspection itself discards a
-  // pending or landed View details inspection: it was not, and can no longer
-  // become, the presentation that inspection asked for.
   on: {
     OPEN: { target: '.idle', reenter: true, actions: ['discardInspection', 'openTarget'] },
     'OPEN.CONNECTION': { target: '.idle', reenter: true, actions: ['discardInspection', 'openConnection'] },
@@ -374,9 +357,6 @@ export const settingsNavigationMachine = setup({
     SELECT: { guard: 'pageAdmitted', target: '.idle', reenter: true, actions: ['discardInspection', 'select'] },
     FOCUS: { guard: 'focusAdmitted', target: '.idle', reenter: true, actions: ['discardInspection', 'focus'] },
     SUSPEND: { target: '.idle', reenter: true, actions: ['discardInspection', 'clearError', assign({ targetReady: true })] },
-    // Authority replacement retires the lookup without reinterpreting the
-    // presentation decision the user already made; an inspection of the old
-    // authority's receipt cannot complete under the new one.
     RETIRE: { target: '.idle', reenter: true, actions: ['discardInspection', 'clearError', assign({ lastWorkspaceId: undefined })] },
     DISMISS: { actions: 'clearError' },
     INSPECTED: { guard: 'inspectionPresented', actions: ['completeInspection', 'discardInspection'] },

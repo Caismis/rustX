@@ -52,7 +52,7 @@ pub fn subagent_ownership_event_id(subagent_id: &SubagentId) -> EventId {
 ///
 /// Both are committed here, at the ownership boundary, from the frozen
 /// specification. Neither is ever reconstructed from current resources.
-#[allow(clippy::too_many_arguments)] // one durable fact, one construction boundary
+#[allow(clippy::too_many_arguments)]
 pub fn ownership_event(
     parent_agent_id: &AgentId,
     conversation_id: &ConversationId,
@@ -323,7 +323,7 @@ pub fn terminal_settlement(
 /// Builds the durable Workflow Agent value fact. The value is execution
 /// evidence for the immutable `WorkflowRun` snapshot; it is not canonical
 /// parent conversation content and never instructs recovery to replay a run.
-#[allow(clippy::too_many_arguments)] // one typed Workflow terminal fact
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn workflow_output_event(
     conversation_id: &ConversationId,
@@ -358,7 +358,7 @@ pub fn workflow_output_event(
 /// through the narrow `accept_subagent_terminal` transition — the one
 /// durable authority for every normal `SubagentTerminalPublished` fact
 /// (Issue #192).
-#[allow(clippy::too_many_arguments)] // One terminal publication carries exact identity, content and physical proof.
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn terminal_publication(
     conversation_id: &ConversationId,
@@ -414,9 +414,6 @@ pub fn terminal_publication(
     (draft, event)
 }
 
-/// The provenance of one terminal publication: a successful answer is
-/// authored by the child agent; every other terminal is the runtime
-/// speaking about the child.
 fn content_source(state: SubagentTerminalState, child_agent_id: &AgentId) -> UserSource {
     match state {
         SubagentTerminalState::Succeeded => UserSource::Agent {

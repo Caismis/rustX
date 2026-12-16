@@ -1,5 +1,3 @@
-//! Data and control ownership for Session contexts on one Client.
-
 use std::collections::HashMap;
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
@@ -232,7 +230,6 @@ pub(super) struct Machine {
     pub(super) config_watches: Arc<watch::ConfigWatcher>,
     contexts: HashMap<ContextId, Context>,
     active_generations: HashMap<SessionId, Generation>,
-    /// A machine-wide high-water mark rejects retired IDs without tombstones.
     latest_generation: Option<Generation>,
     admission: MachineAdmission,
     write_budget: mutation::WriteBudget,
@@ -311,8 +308,6 @@ impl Machine {
             return Err(ReadError::UnknownContext);
         }
         if self.active_generations.contains_key(&id.session) {
-            // A failed close can be retried with the same ID. Its generation
-            // retains ownership until cleanup actually settles.
             return Err(ReadError::Conflict);
         }
         let admission = self
@@ -324,8 +319,6 @@ impl Machine {
             expected,
             self.write_budget.clone(),
         )?;
-        // Admit under the same lock the control worker uses to snapshot the
-        // revoke set. Either the worker sees this context or it never opens.
         let mut controls = self.controls.0.lock().expect("execution contexts");
         if arbitration.is_revoked() {
             return Err(ReadError::Unavailable);
@@ -437,7 +430,6 @@ impl Machine {
                             }
                         }
                         result => {
-                            // Unwind private staging before abandoning a broken lane.
                             transport_error = Some(
                                 result
                                     .err()
@@ -548,15 +540,12 @@ fn remove_upload_batch(
         Ok(root) => root,
         Err(error) => return filesystem_error(error),
     };
-    // The normalized absolute path has already been validated.
     let mut names = workspace.path.iter().skip(1).peekable();
     while let Some(name) = names.next() {
         match root.child(name) {
             Ok(child) => root = child,
             Err(error) => {
                 if names.peek().is_none() {
-                    // A no-follow directory open cannot distinguish an absent
-                    // workspace from a replacement file or symlink.
                     match replaced_upload_workspace(&root, name, workspace.identity) {
                         Ok(Some(true)) => return ClientReply::UploadCleanupWorkspaceReplaced,
                         Ok(Some(false)) => return filesystem_error(error),

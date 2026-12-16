@@ -204,7 +204,6 @@ pub fn measure_png(bytes: &[u8]) -> Result<ImageMeasurement, String> {
             bytes: MAX_DECODER_INTERNAL,
         },
     );
-    // Reject dimensions from IHDR before the decoder builds row/frame buffers.
     let header = decoder
         .read_header_info()
         .map_err(|_| "invalid or truncated PNG header")?;

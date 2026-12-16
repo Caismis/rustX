@@ -257,9 +257,6 @@ pub fn prepared_status(
                     .map(Into::into),
                 target_metadata_ref: source.and_then(|source| source.target_metadata_ref.clone()),
             });
-    // The placement fact of a `PostToolBatch` composition is carried by the
-    // observation, frozen by the Agent Loop at the tool batch's own commit.
-    // It is copied, never derived.
     let post_tool_batch = opportunities
         .post_tool_batch
         .map(|_| PostToolBatchOpportunityView {

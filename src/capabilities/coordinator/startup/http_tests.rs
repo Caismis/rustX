@@ -1,4 +1,3 @@
-//! Submission deadlines exercised through actual MCP negotiation and pagination.
 use super::*;
 use crate::capabilities::{CapabilitySourceState, ToolSourceId, selection::SourcePolicyDocument};
 use crate::runtime::identity::McpServerId;
@@ -246,7 +245,6 @@ async fn terminal_deadline(phase: HeldPhase) {
     assert!(futures_util::FutureExt::now_or_never(&mut preparing).is_none());
     tokio::time::pause();
     let budget = if phase == HeldPhase::SecondPage {
-        // Real pagination has already begun long before the first submission.
         tokio::time::advance(Duration::from_secs(60)).await;
         assert!(futures_util::FutureExt::now_or_never(&mut preparing).is_none());
         Duration::from_secs(15)
@@ -322,7 +320,6 @@ async fn assert_terminal_catalogs(
             .borrow(),
         1
     );
-    // Releasing the obsolete response cannot resurrect its retired initializer.
     held.peer.release.send_replace(true);
     assert_eq!(candidate.mcp_runtimes.len(), 1);
     candidate.retire_uncommitted().await;
@@ -499,8 +496,6 @@ async fn submission_deadline_bounds_eight_sources_including_unstarted_queue() {
             .prepare_startup_candidate(discovery, worker_deadline, &CancellationSignal::new())
             .await
     });
-    // Identity ordering and the four-slot limit put exactly the first four
-    // sources in live negotiation; the other four have not acquired ownership.
     for (_, fixture) in fixtures.iter().take(4) {
         fixture
             .peer
@@ -555,7 +550,6 @@ fn assert_timed_out_batch(
             usize::from(index < 4)
         );
         assert_eq!(fixture.peer.lists.load(Ordering::SeqCst), 0);
-        // A response from the timed-out owner cannot turn it into Ready.
         fixture.peer.release.send_replace(true);
     }
     assert_eq!(coordinator.inner.mcp_preparations.load(Ordering::SeqCst), 4);
@@ -706,7 +700,7 @@ async fn repeated_http_catalog_cursor_refuses_declarations_without_more_requests
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // Scoped fixture compares two physical admissions and their close.
+#[allow(clippy::too_many_lines)]
 async fn rotation_with_identical_http_declarations_keeps_old_lease_and_fences_new_admissions() {
     use crate::tools::executor::{ProgressReporter, ToolExecutionContext, ToolRegistration};
     use crate::tools::types::{

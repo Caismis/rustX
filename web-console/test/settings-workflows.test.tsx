@@ -18,10 +18,6 @@ import {
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
 afterEach(cleanup);
 
-// #392 product workflows. Every ordering below is established by an explicit
-// deferred promise or by the fixture's synchronous native store; nothing waits
-// on a timer.
-
 type Subject = ReturnType<typeof cfg3Client>;
 type Write = Extract<Request1, { method: 'configuration/sourceWrite' }>;
 const writes = (s: Subject) => s.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite').map(([op]) => op as Write);
@@ -53,8 +49,6 @@ async function workspace(s: Subject, page?: string) {
   if (page) await openSettingsPage(page);
 }
 
-// ── S2-02 Provider → Provider detail → Model detail ─────────────────────────
-
 it('S2-02 an edit reached through Provider → Model drill-down replaces the complete typed Model', async () => {
   const s = cfg3Client();
   s.source.user.authored!.models = { main: fullModel() };
@@ -66,8 +60,6 @@ it('S2-02 an edit reached through Provider → Model drill-down replaces the com
   fireEvent.change(screen.getByLabelText('Context window'), { target: { value: '256000' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save Model main' }));
   await waitFor(() => expect(writes(s)).toHaveLength(1));
-  // The one field the user changed, and every other typed field unchanged —
-  // Model Profiles and compatibility included.
   expect(writes(s)[0].params.mutation).toEqual({ kind: 'config', mutation: { unit: 'model', id: 'main', authored: { ...fullModel(), context_window: '256000' } } });
 });
 
@@ -104,8 +96,6 @@ it('S2-02 deleting a Model removes exactly that authored unit after confirmation
   expect(writes(s)[0].params.mutation).toEqual({ kind: 'config', mutation: { unit: 'model', id: 'main', authored: null } });
 });
 
-// ── S2-03 Default model and one primary editor per setting ──────────────────
-
 it('S2-03 saving the default model writes the root_model source unit and sends no Session mutation', async () => {
   const s = cfg3Client();
   s.source.user.authored!.models = { main: fullModel() };
@@ -118,8 +108,6 @@ it('S2-03 saving the default model writes the root_model source unit and sends n
   await waitFor(() => expect(writes(s)).toHaveLength(1));
   expect(writes(s)[0].params).toMatchObject({ target: { kind: 'user' }, mutation: { kind: 'config', mutation: { unit: 'root_model', authored: { model: 'main' } } } });
   await waitForSettingsSave();
-  // Only source reads and the one source write: no Session model selection,
-  // adoption or effective-configuration request is ever issued.
   expect(methods(s).slice(before).every(method => method === 'configuration/sourceWrite' || method === 'configuration/sourcesRead')).toBe(true);
   expect(methods(s).some(method => method.startsWith('session/'))).toBe(false);
 });
@@ -143,24 +131,17 @@ it('S2-03 each setting has exactly one primary editor across the six pages', asy
   expect(seen.get('Context')).toBe('Agent');
 });
 
-// ── S2-04 Agent guidance and Tool permissions follow tasks ──────────────────
-
 it('S2-04 Agent holds guidance; Tools & Permissions holds what the Agent may do', async () => {
   const s = cfg3Client();
   await user(s, 'Agent');
   expect(forms()).toEqual(['Global instructions', 'Project guidance', 'Context']);
   await openSettingsPage('Tools & Permissions');
   expect(forms()).toEqual(['Tool mode', 'Built-in tools', 'Approval mode']);
-  // Issue #544 removed per-tool execution-policy authoring; mode is the
-  // Tools & Permissions surface, not a nested Advanced disclosure.
   expect(screen.queryByRole('button', { name: 'Advanced Tool policies' })).toBeNull();
-  // The old native-unit tabs do not exist as navigation.
   for (const obsolete of ['Tool Policies', 'Skill access', 'Agents & Workflows', 'Plugins', 'Default model']) {
     expect(screen.queryByRole('tab', { name: obsolete })).toBeNull();
   }
 });
-
-// ── S2-05 Extensions keep native facts distinct ─────────────────────────────
 
 function inventory(): CapabilityInspection {
   return {
@@ -197,17 +178,13 @@ it('S2-05 resource details show actual errors without healthy inspection metadat
   };
   expect(await facts('search')).toContain('Edit MCP server');
   expect(await facts('search')).not.toContain('Valid definition');
-  // Invalid, unprepared and unselected are three facts, not one "broken" state.
   expect(await facts('broken')).toEqual(expect.arrayContaining(['Edit MCP server', 'missing command']));
-  // `search` is defined in the same document, and the diagnostic is not its.
   expect(await facts('search')).not.toContain('missing command');
   expect(await facts('docs')).toEqual(expect.arrayContaining(['docs']));
   expect(await facts('analysis')).toEqual(expect.arrayContaining(['analysis', 'This resource is unavailable. Check its configuration and dependencies.']));
-  // Disabled MCP entries only read status or release an existing settings connection.
   expect(methods(s).every(method => ['configuration/sourcesRead','skills/list','skills/read'].includes(method))).toBe(true);
 });
 
-/** Two MCP identities authored in one `mcp.toml`, one valid and one not. */
 function siblingInventory(): CapabilityInspection {
   const mcp = '/home/user/rustx/.agents/mcp.toml';
   return {
@@ -216,8 +193,6 @@ function siblingInventory(): CapabilityInspection {
       { family: 'mcp', name: 'broken', valid: false, location: { scope: 'user', path: mcp } },
     ],
     resource_diagnostics: [
-      // `broken`'s own diagnostic. Its file is the document `search` is also
-      // defined in, and its field names `search` — neither is an attribution.
       { subject: { kind: 'resource', family: 'mcp', name: 'broken' }, file: mcp, field: 'search', reason: 'broken: missing command' },
       // A failure of the document as a whole, which no identity owns.
       { subject: { kind: 'collection', family: 'mcp' }, file: mcp, field: 'mcp_servers', reason: 'MCP document cannot be parsed' },
@@ -234,10 +209,8 @@ it('S2-05 a resource diagnostic stays on the identity native attributes it to, n
   const row = (name: string) => within(screen.getByRole('listitem', { name }));
   expect(row('broken').getByText('broken: missing command')).toBeTruthy();
   expect(row('search').queryByText('broken: missing command')).toBeNull();
-  // Collection diagnostics are omitted; the actual server error stays on its identity.
   expect(screen.queryByRole('region', { name: 'Source diagnostics' })).toBeNull();
   expect(screen.queryByText(/MCP document cannot be parsed/)).toBeNull();
-  // The detail of each identity agrees with its row.
   await openResourceRow('search');
   expect(screen.getByRole('heading', { name: 'search' })).toBeTruthy();
   expect(screen.queryByText(/missing command|MCP document cannot be parsed/)).toBeNull();
@@ -248,8 +221,6 @@ it('S2-05 a resource diagnostic stays on the identity native attributes it to, n
   expect(screen.queryByText(/MCP document cannot be parsed/)).toBeNull();
 });
 
-/** Every native preparation and admission status, next to one identity of each
- * observed family native published no observation for. */
 function observationInventory(): CapabilityInspection {
   const at = (path: string) => ({ scope: 'user' as const, path: `/home/user/rustx/.agents/${path}` });
   return {
@@ -284,12 +255,10 @@ it('S2-05 an identity native published no preparation or admission for is unobse
     return values;
   };
   const negative = ['Not prepared', 'Preparation unavailable', 'Not admitted', 'Prepared', 'Admitted'];
-  // Native's own statuses, exactly.
   expect(await facts('ready-mcp')).not.toContain('Prepared');
   expect(await facts('idle-mcp')).not.toContain('Not prepared');
   expect(await facts('down-mcp')).not.toContain('Preparation unavailable');
   expect(await facts('analysis')).not.toContain('Prepared');
-  // No observation: unknown, and no status native did not publish.
   for (const [name, label] of [['unseen-mcp', 'Preparation not observed'], ['unseen-python', 'Preparation not observed']]) {
     const observed = await facts(name);
     expect(observed).not.toContain(label);
@@ -322,8 +291,6 @@ it('S2-05 collection and Skill discovery diagnostics stay out of resource pages'
   expect(screen.queryByRole('button', { name: /Skill discovery diagnostics/ })).toBeNull();
 });
 
-// ── S2-06 Definition and selection stay independent mutations ───────────────
-
 async function mcpDetail(s: Subject) {
   s.source.user_mcp!.authored = { search: { definition: { type: 'stdio', command: 'search-server', args: [] }, retained_env: [], retained_headers: [] } };
   s.source.prospective_resources = inventory();
@@ -345,9 +312,6 @@ it('S2-06 an uncertain definition save never submits the root selection on its b
   await waitFor(() => expect(writes(s)).toHaveLength(1));
   await act(async () => { held.reject(new OutcomeUncertain()); await held.promise.catch(() => {}); });
   await screen.findByText(/The save result is unknown/);
-  // The selection is an independent unit of the same page save: it commits as
-  // its own write — never folded into the definition's mutation — and the
-  // uncertain definition is neither replayed nor reported as an aggregate.
   await waitFor(() => expect(writes(s)).toHaveLength(2));
   expect(writes(s)[0].params.mutation).toEqual({ kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: { exposure: 'direct', selection: 'all' } } });
   expect(writes(s).filter(op => op.params.mutation.kind === 'mcp')).toHaveLength(1);
@@ -364,15 +328,10 @@ it('S2-06 a rejected definition and a saved selection are reported as two outcom
   await waitFor(() => expect(writes(s)).toHaveLength(2));
   await screen.findByText(/native rejected the MCP definition/);
   await waitFor(() => expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false));
-  // The rejected definition keeps its draft; the selection's success is not
-  // the definition's — it committed as its own independent unit anyway.
   expect((screen.getByLabelText('Command') as HTMLInputElement).value).toBe('search-server-2');
-  // The selection's own write already committed during mcpDetail(); the
-  // rejected definition keeps its draft and can still be submitted on its own.
   expect(screen.queryByText(/MCP search saved/)).toBeNull();
   expect(writes(s).map(op => op.params.mutation.kind)).toEqual(['config', 'mcp']);
   expect(writes(s)[0].params.mutation).toEqual({ kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: { exposure: 'direct', selection: 'all' } } });
-  // The page still reports dirty and the definition can still be submitted.
   expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(3));
@@ -395,9 +354,6 @@ it('saves server permissions opened directly from the catalog', async () => {
 it('S2-06 connection and permission edits land in a single definition write', async () => {
   const s = cfg3Client();
   await mcpDetail(s);
-  // The permissions pane edits the same McpWrite transaction as the
-  // connection editor: Command + permission edits are one draft and one
-  // document write.
   selectMcpDetailTab('Permissions');
   await chooseOption('Automatic', 'Allow', within(screen.getByRole('form', { name: 'Permissions' })));
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -423,10 +379,8 @@ it('S2-06 a conflicted write keeps the draft; Adopt latest abandons it without a
   await waitFor(() => expect(writes(s)).toHaveLength(2));
   await screen.findByText(/was not saved because it changed elsewhere/);
   expect((screen.getByLabelText('Command') as HTMLInputElement).value).toBe('search-server-2');
-  // The footer offers the two honest gestures for the conflicted unit only.
   const alert = (await screen.findAllByRole('alert')).find(el => el.textContent?.includes('A setting was not saved because the source changed'))!;
   fireEvent.click(within(alert).getByRole('button', { name: 'Adopt latest' }));
-  // Adopt the authoritative revision: the intent is abandoned, no new write.
   await waitFor(() => expect((screen.getByLabelText('Command') as HTMLInputElement).value).toBe('search-server'));
   expect(writes(s)).toHaveLength(2);
 });
@@ -441,16 +395,11 @@ it('S2-06 Retry save resubmits a conflicted intent with a fresh CAS base', async
   await waitFor(() => expect(writes(s)).toHaveLength(2));
   const alert = (await screen.findAllByRole('alert')).find(el => el.textContent?.includes('A setting was not saved because the source changed'))!;
   fireEvent.click(within(alert).getByRole('button', { name: 'Retry save with latest settings' }));
-  // The intent is kept and rebased on the reviewed revision: exactly one
-  // resubmission carrying a real CAS — and it stays kept, not adopted, when
-  // the conflict persists.
   await waitFor(() => expect(writes(s)).toHaveLength(3));
   expect(writes(s)[2].params.mutation.kind).toBe('mcp');
   expect(writes(s)[2].params.expected_revision).toBe('mcp-1');
   expect((screen.getByLabelText('Command') as HTMLInputElement).value).toBe('search-server-2');
 });
-
-// ── S2-07 Workspace constrained surface ─────────────────────────────────────
 
 it('S2-07 Workspace Settings offers only Workspace overrides, with inheritance removal instead of deletion', async () => {
   const s = cfg3Client();
@@ -460,7 +409,6 @@ it('S2-07 Workspace Settings offers only Workspace overrides, with inheritance r
     .filter(tab => tab.closest('[aria-label="Settings pages"]')).map(tab => tab.textContent).sort())
     .toEqual(['Advanced', 'Agent', 'Extensions', 'Models', 'Tools & Permissions']);
   await openResourceRow('transport');
-  // The Workspace override is removed to inherit again; it is never "deleted".
   expect(screen.queryByRole('button', { name: 'Remove Provider transport' })).toBeNull();
   await providerAction('Use global default');
   const restore = await screen.findByRole('dialog', { name: 'Use the global default for Provider transport?' });
@@ -468,23 +416,14 @@ it('S2-07 Workspace Settings offers only Workspace overrides, with inheritance r
   fireEvent.click(within(restore).getByRole('button', { name: 'Use global default Provider transport' }));
   await waitFor(() => expect(writes(s)).toHaveLength(1));
   expect(writes(s)[0].params).toMatchObject({ target: { kind: 'workspace', directory: '/workspace/A' }, mutation: { kind: 'config', mutation: { unit: 'restore_provider', id: 'transport' } } });
-  // User-only process policy and the client-owned Connection are not here.
   await openSettingsPage('Advanced');
   expect(screen.queryByRole('form', { name: 'App Server policy' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Connection' })).toBeNull();
   expect(methods(s).some(method => method.startsWith('session/'))).toBe(false);
 });
 
-// ── S2-07 Viewing an inherited resource is not Workspace authoring ──────────
-
-/** A literal the User MCP definition holds. Native never projects it; this
- * fixture puts it on the wire anyway, so the browser's own refusal to copy an
- * inherited secret is what the assertions below observe. */
 const INHERITED_SECRET = 'inherited-user-literal-value';
 
-/** A Workspace that inherits one User MCP definition and one User named Agent,
- * over a native store that commits each Workspace definition mutation exactly
- * as native projects it. */
 function inheritingWorkspace() {
   const s = cfg3Client(async (op, source) => {
     if (op.method !== 'configuration/sourceWrite' || op.params.target.kind !== 'workspace') return;
@@ -524,7 +463,6 @@ const disabled = (element: HTMLElement) => element.matches(':disabled');
 async function openWorkspaceDefinition(name: string, module: 'mcp' | 'subagents') {
   const listHeading = module === 'mcp' ? 'MCP servers' : 'Subagents';
   if (!screen.queryByRole('heading', { name: listHeading })) {
-    // An open detail goes back through its breadcrumb first.
     fireEvent.click(screen.getByRole('button', { name: module === 'mcp' ? 'MCP servers' : 'Subagents' }));
   }
   await screen.findByRole('heading', { name: listHeading });
@@ -547,26 +485,20 @@ it('S2-07 an inherited MCP definition is inspected read-only; only Override begi
   await workspace(s, 'Extensions');
   await openResourceModule('mcp');
   await openWorkspaceDefinition('search', 'mcp');
-  // Inspecting: the inherited safe facts are shown, nothing is writable, no
-  // Workspace draft exists and nothing is written.
   expect(definitionState('Edit MCP server')).toBe('inherited');
   expect(within(definition('Edit MCP server')).getByText('Using global settings.')).toBeTruthy();
   expect(field('Command').value).toBe('search-server');
   expect(disabled(field('Command'))).toBe(true);
   expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.queryByRole('button', { name: /Use global default MCP search|Remove MCP search/ })).toBeNull();
-  // Even an input that reaches the field anyway authors nothing.
   fireEvent.change(field('Command'), { target: { value: 'sneaked-edit' } });
   await waitFor(() => expect(field('Command').value).toBe('search-server'));
   expect(retained(s)).not.toContain('search-server');
   expect(retained(s)).not.toContain('sneaked-edit');
-  // The withheld literal is named, never shown or retained.
   expect(within(definition('Edit MCP server')).getByText(/Re-enter these credentials.*LITERAL_TOKEN/)).toBeTruthy();
   expect(document.body.innerHTML).not.toContain(INHERITED_SECRET);
   expect(writes(s)).toHaveLength(0);
 
-  // The explicit transition: a Workspace draft seeded from the inherited
-  // definition, still unwritten, carrying no inherited secret.
   fireEvent.click(screen.getByRole('button', { name: 'Override' }));
   expect(definitionState('Edit MCP server')).toBe('overriding');
   expect(disabled(field('Command'))).toBe(false);
@@ -575,21 +507,16 @@ it('S2-07 an inherited MCP definition is inspected read-only; only Override begi
   expect(retained(s)).not.toContain('LITERAL_TOKEN');
   expect(writes(s)).toHaveLength(0);
 
-  // Edit, try to leave the page: the guard asks, and keeping editing keeps
-  // the transaction-owned draft.
   fireEvent.change(field('Command'), { target: { value: 'search-workspace' } });
   fireEvent.click(screen.getByRole('button', { name: 'MCP servers' }));
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Keep editing' }));
   expect(field('Command').value).toBe('search-workspace');
   expect(retained(s)).toContain('search-workspace');
   expect(definitionState('Edit MCP server')).toBe('overriding');
-  // Root policy saves independently of the Workspace definition draft.
   selectMcpDetailTab('Permissions');
   await chooseOption('Root Agent exposure for search', 'Direct');
   selectMcpDetailTab('Connection');
 
-  // One page Save commits every staged unit on the detail: the Workspace
-  // definition and the independent root selection are two separate writes.
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(2));
   expect(writes(s)[0].params.mutation).toEqual({ kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: { exposure: 'direct', selection: 'all' } } });
@@ -604,8 +531,6 @@ it('S2-07 an inherited MCP definition is inspected read-only; only Override begi
   await openWorkspaceDefinition('search', 'mcp');
   expect(definitionState('Edit MCP server')).toBe('authored');
 
-  // Removing the Workspace override is inheritance, not deletion: exactly one
-  // Workspace removal, and the User definition is inspected again.
   expect(screen.getByRole('button', { name: 'Use global default MCP search' }).closest('[data-removal]')!.getAttribute('data-removal')).toBe('override-removal');
   await confirmAction('Use global default MCP search');
   await waitFor(() => expect(writes(s)).toHaveLength(3));
@@ -670,7 +595,6 @@ it('S2-07 an inherited named Agent is inspected read-only; Override, Save and Us
   });
   await reopenReviewer('workspace');
   expect(definitionState('Agent reviewer')).toBe('authored');
-  // The root delegation allowlist is a separate unit that nothing wrote.
   expect(writes(s).some(op => op.params.mutation.kind === 'config')).toBe(false);
 
   await openWorkspaceDefinition('reviewer', 'subagents');
@@ -689,7 +613,6 @@ it('S2-07 a new Workspace resource and a Workspace-only definition are worded as
   await openResourceModule('mcp');
   fireEvent.click(screen.getByRole('button', { name: '＋ New MCP server' }));
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'fresh' } });
-  // Creation is its own explicit gesture: writable at once, no override action.
   expect(definitionState('New MCP server')).toBe('new');
   expect(disabled(field('Command'))).toBe(false);
   expect(screen.queryByRole('button', { name: /^Override MCP fresh/ })).toBeNull();
@@ -698,23 +621,15 @@ it('S2-07 a new Workspace resource and a Workspace-only definition are worded as
   const guard = screen.queryByRole('dialog');
   if (guard) fireEvent.click(within(guard).getByRole('button', { name: 'Discard and leave' }));
   await openResourceRow('local');
-  // A Workspace definition that shadows nothing is removed, not "inherited again".
   expect(definitionState('Edit MCP server')).toBe('authored');
   expect(screen.queryByRole('button', { name: 'Use global default' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Remove MCP local' }).closest('[data-removal]')!.getAttribute('data-removal')).toBe('authored-removal');
 });
 
-// ── S2-07 A definition that does not parse is still authored ────────────────
-
 const USER_REVIEWER = '/home/user/rustx/.agents/agents/reviewer.toml';
 const WORKSPACE_REVIEWER = '/workspace/.agents/agents/reviewer.toml';
 const INVALID_AGENT = 'invalid named Agent definition';
 
-/** Named-Agent files in both scopes over a native store that projects them
- * exactly as native does: a file that does not parse keeps its path and its
- * real revision and carries a diagnostic instead of an authored value. The
- * resource inventory is resolved from the files the way native resolves them —
- * the Workspace file wins, parsed or not, and shadows the same-name User file. */
 function agentFiles(files: { user?: 'valid' | 'malformed'; workspace?: 'valid' | 'malformed' }) {
   type Scope = 'user' | 'workspace';
   const path = (scope: Scope) => scope === 'user' ? USER_REVIEWER : WORKSPACE_REVIEWER;
@@ -759,23 +674,18 @@ const enabled = (name: string) => !(screen.getByRole('button', { name }) as HTML
 it('S2-07 a User named-Agent file that does not parse is an existing invalid User definition, replaced on its real revision', async () => {
   const s = agentFiles({ user: 'malformed' });
   await openReviewer(s, 'user');
-  // Present in the source, without a parsed value: authored, never new.
   expect(definitionState('Agent reviewer')).toBe('authored');
   expect(authoredValue('Agent reviewer')).toBe('unparsed');
   expect(screen.queryByText(/New User definition/)).toBeNull();
   expect(within(definition('Agent reviewer')).getByText(/This configuration could not be read/)).toBeTruthy();
   expect(screen.getAllByText(INVALID_AGENT).length).toBeGreaterThan(0);
-  // Its removal is the real removal of the User file, available at once.
   expect(screen.getByRole('button', { name: 'Remove Agent reviewer' }).closest('[data-removal]')!.getAttribute('data-removal')).toBe('authored-removal');
-  // Opening it authored nothing.
   expect(field('Description').value).toBe('');
   expect(disabled(field('Description'))).toBe(false);
   expect(enabled('Save')).toBe(false);
   expect(retained(s)).not.toContain('agent-user-bad');
   expect(writes(s)).toHaveLength(0);
 
-  // Replacement is an ordinary unit edit, pinned on the malformed file's own
-  // revision, never on the absent-identity token.
   fireEvent.change(field('Description'), { target: { value: 'Repaired reviewer' } });
   expect(retained(s)).toContain('"base":"agent-user-bad"');
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -784,7 +694,6 @@ it('S2-07 a User named-Agent file that does not parse is an existing invalid Use
     target: { kind: 'user' }, expected_revision: 'agent-user-bad',
     mutation: { kind: 'agent', name: 'reviewer', authored: { description: 'Repaired reviewer' } },
   });
-  // The authoritative reread settles the same unit with the parsed value.
   await reopenReviewer();
   expect(authoredValue('Agent reviewer')).toBe('parsed');
   expect(definitionState('Agent reviewer')).toBe('authored');
@@ -801,7 +710,6 @@ it('S2-07 removing a malformed User named Agent deletes exactly that file throug
     target: { kind: 'user' }, expected_revision: 'agent-user-bad',
     mutation: { kind: 'agent', name: 'reviewer', authored: null },
   });
-  // After the authoritative reread the identity is absent in this source.
   await waitFor(() => expect(screen.queryByRole('form', { name: 'Agent reviewer' })).toBeNull());
   expect(screen.queryByRole('listitem', { name: 'reviewer' })).toBeNull();
   expect(s.source.agents).toEqual([]);
@@ -813,28 +721,21 @@ it('S2-07 removing a malformed User named Agent deletes exactly that file throug
 it('S2-07 a malformed Workspace named Agent is the Workspace definition shadowing the User one, replaced on its own revision', async () => {
   const s = agentFiles({ user: 'valid', workspace: 'malformed' });
   await openReviewer(s, 'workspace');
-  // The Workspace file is authored and invalid, and it shadows the User file.
   expect(definitionState('Agent reviewer')).toBe('authored');
   expect(authoredValue('Agent reviewer')).toBe('unparsed');
   expect(within(definition('Agent reviewer')).getByText(/This configuration could not be read/)).toBeTruthy();
   expect(screen.getAllByText(INVALID_AGENT).length).toBeGreaterThan(0);
   expect(screen.queryByText(/Inherited from User/)).toBeNull();
-  // Nothing is locked behind an Override transition, and nothing is seeded
-  // from the User definition: the Workspace one already exists.
   expect(screen.queryByRole('button', { name: /^Override Agent reviewer/ })).toBeNull();
   expect(disabled(field('Description'))).toBe(false);
   expect(field('Description').value).toBe('');
   expect(retained(s)).not.toContain('User reviewer');
   expect(writes(s)).toHaveLength(0);
-  // Removing it restores the User definition, so it is worded as inheritance.
   expect(screen.queryByRole('button', { name: 'Remove Agent reviewer' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Use global default Agent reviewer' }).closest('[data-removal]')!.getAttribute('data-removal')).toBe('override-removal');
 
-  // The replacement draft is the transaction actor's: it survives leaving the
-  // detail and the page, and navigation writes nothing.
   fireEvent.change(field('Description'), { target: { value: 'Workspace reviewer' } });
   expect(retained(s)).toContain('"base":"agent-workspace-bad"');
-  // Leaving the dirty page asks; staying keeps the transaction-held draft.
   fireEvent.click(within(screen.getByRole('navigation', { name: 'Subagent navigation' })).getByRole('button', { name: 'Subagents' }));
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Keep editing' }));
   expect(field('Description').value).toBe('Workspace reviewer');
@@ -862,8 +763,6 @@ it('S2-07 using the global default in place of a malformed Workspace named Agent
     target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'agent-workspace-bad',
     mutation: { kind: 'agent', name: 'reviewer', authored: null },
   });
-  // The authoritative reread shows the User definition in effect again,
-  // inspected read-only, with no Workspace draft created by the transition.
   await reopenReviewer('workspace');
   expect(definitionState('Agent reviewer')).toBe('inherited');
   expect(screen.getByText('Using global settings.')).toBeTruthy();
@@ -892,8 +791,6 @@ it('S2-07 a malformed Workspace-only named Agent is authored by the Workspace an
   expect(s.source.agents).toEqual([]);
 });
 
-// ── S2-08 No fictitious authoring ───────────────────────────────────────────
-
 it('S2-08 Skills offer read-only instructions and no definition mutation',async()=>{
   const s=cfg3Client();s.source.prospective_resources=inventory();
   await user(s);await openResourceModule('skills');await openResourceRow('docs');
@@ -917,8 +814,6 @@ it('S2-08 Workflows are no longer listed in Settings',async()=>{
   expect(screen.queryByText('nightly')).toBeNull();expect(writes(s)).toHaveLength(0);
 });
 
-// ── S2-09 Drafts survive navigation, revisions and native errors ────────────
-
 it('S2-09 an incomplete Provider draft survives navigation and needs review after an external edit', async () => {
   let reject = false;
   const s = cfg3Client(async op => { if (op.method === 'configuration/sourceWrite' && reject) throw new Error('native rejected the Provider'); });
@@ -926,20 +821,14 @@ it('S2-09 an incomplete Provider draft survives navigation and needs review afte
   await openResourceRow('transport');
   const endpoint = () => screen.getByLabelText('Base URL') as HTMLInputElement;
   fireEvent.change(endpoint(), { target: { value: 'incomplete' } });
-  // The draft lives in the actor-owned transaction, not in the form library.
   expect(retained(s)).toContain('incomplete');
-  // Leaving the detail asks; staying keeps the draft. A detached draft can
-  // never ride another detail's Save — leaving resolves the intent first.
   fireEvent.click(screen.getByRole('button', { name: 'Model Settings' }));
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Keep editing' }));
   expect(endpoint().value).toBe('incomplete');
-  // Leaving the page entirely asks; staying keeps the draft.
   fireEvent.click(screen.getByRole('tab', { name: 'Extensions' }));
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Keep editing' }));
   expect(screen.getByRole('heading', { name: 'transport' })).toBeTruthy();
   expect(endpoint().value).toBe('incomplete');
-  // An external revision change: the draft and its original CAS base survive,
-  // and replacing against the newer revision is an explicit review gesture.
   s.source.user.revision = 'user-external';
   fireEvent.click(screen.getByRole('button', { name: 'Reload configuration' }));
   const review = await screen.findByRole('button', { name: 'Review latest provider' });
@@ -956,8 +845,6 @@ it('S2-09 an incomplete Provider draft survives navigation and needs review afte
 });
 
 it('S2-09 a Provider save waits for the committed Model reread and uses its revision', async () => {
-  // Native applies each write and acknowledges it at a new revision; the read
-  // after a commit is held until the test releases it.
   let revision = 1;
   let reread: ReturnType<typeof deferred<void>> | undefined;
   const s = cfg3Client(async (op, source) => {
@@ -986,8 +873,6 @@ it('S2-09 a Provider save waits for the committed Model reread and uses its revi
   expect(writes(s)[0].params.expected_revision).toBe('user-1');
   expect(writes(s)[0].params.mutation).toEqual({ kind: 'config', mutation: { unit: 'model', id: 'main', authored: { ...fullModel(), id: 'wire-new' } } });
   await waitFor(() => expect(save('Model main').getAttribute('aria-busy')).toBe('true'));
-  // The post-commit read is outstanding: the presentation still holds the
-  // pre-commit Model, and it is no base for a new draft of the same unit.
   expect(wire().value).toBe('wire');
   expect(wire().closest('fieldset')!.disabled).toBe(true);
   expect(contextWindow().closest('fieldset')!.disabled).toBe(true);
@@ -996,13 +881,11 @@ it('S2-09 a Provider save waits for the committed Model reread and uses its revi
   expect(retained(s)).not.toContain('256000');
   expect(save('Model main').disabled).toBe(true);
   expect(writes(s)).toHaveLength(1);
-  // Another unit stays editable in the same window, but cannot submit.
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));
   fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'https://draft.invalid' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   expect(retained(s)).toContain('https://draft.invalid');
   expect(writes(s)).toHaveLength(1);
-  // The authoritative observation of the committed Model releases both.
   await act(async () => reread!.resolve());
   await waitFor(() => expect(writes(s)).toHaveLength(2));
   expect(writes(s)[1].params).toMatchObject({ expected_revision: 'user-2', mutation: {
@@ -1014,8 +897,6 @@ it('S2-09 a Provider save waits for the committed Model reread and uses its revi
   fireEvent.click(screen.getByRole('button', { name: 'Edit Model main' }));
   await waitFor(() => expect(wire().value).toBe('wire-new'));
   expect(contextWindow().closest('fieldset')!.disabled).toBe(false);
-  // The next edit is a fresh draft of the observed Model, fenced on its
-  // revision, and the complete replacement keeps what D1 committed.
   fireEvent.change(contextWindow(), { target: { value: '256000' } });
   fireEvent.click(save('Model main'));
   await waitFor(() => expect(writes(s)).toHaveLength(3));
@@ -1030,8 +911,6 @@ it('S2-09 a Provider save waits for the committed Model reread and uses its revi
   expect(screen.queryByRole('button', { name: 'Review latest provider' })).toBeNull();
   expect(screen.queryByText('Provider transport saved.')).toBeNull();
 });
-
-// ── S2-10 Deletion confirmation ─────────────────────────────────────────────
 
 it('S2-10 cancelling a deletion writes nothing and returns focus; confirming performs exactly one removal', async () => {
   const s = cfg3Client();
@@ -1051,8 +930,6 @@ it('S2-10 cancelling a deletion writes nothing and returns focus; confirming per
   expect(writes(s)[0].params.mutation).toEqual({ kind: 'config', mutation: { unit: 'provider', id: 'transport', authored: null } });
 });
 
-// ── S2-11 Diagnostics stay on Advanced ──────────────────────────────────────
-
 it('S2-11 source revisions, process budgets and raw projections are absent from all settings pages', async () => {
   const s = cfg3Client();
   await user(s);
@@ -1062,9 +939,7 @@ it('S2-11 source revisions, process budgets and raw projections are absent from 
     expect(text(), page).not.toContain('/bound/rustx.toml');
     expect(text(), page).not.toMatch(/Revision: user-1/);
     expect(screen.queryByLabelText('Source and application projection'), page).toBeNull();
-    // Protocol vocabulary is not needed for ordinary tasks.
     expect(text(), page).not.toMatch(/\b(root_model|native_tools|source_tools|expected_revision|sourceWrite)\b/);
-    // The per-unit CAS base is a collapsed disclosure, never page content.
     for (const disclosure of screen.queryAllByRole('button', { name: 'Configuration details' })) {
       expect(disclosure.getAttribute('aria-expanded')).toBe('false');
     }
@@ -1076,8 +951,6 @@ it('S2-11 source revisions, process budgets and raw projections are absent from 
   expect(screen.queryByRole('button', { name: 'Configuration details' })).toBeNull();
 });
 
-// ── S2-12 Bounded architecture ──────────────────────────────────────────────
-
 const root = join(__dirname, '..');
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap(name => {
@@ -1085,7 +958,6 @@ function sources(dir: string): string[] {
     return statSync(path).isDirectory() ? sources(path) : /\.(ts|tsx)$/.test(name) ? [path] : [];
   });
 }
-// Source files do not change during this suite. Read once, especially on bind mounts.
 const sourceImports = sources(join(root, 'src')).map(path => ({ path, text: readFileSync(path, 'utf8') }));
 const importers = (module: string) => sourceImports
   .filter(source => new RegExp(`from ['"]${module}['"]`).test(source.text))
@@ -1096,7 +968,6 @@ it('S2-12 no global state framework, router, second design system or form devtoo
   const names = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies });
   const forbidden = /^(zustand|redux|@reduxjs\/.*|mobx.*|@tanstack\/react-query|@tanstack\/.*devtools.*|@radix-ui\/.*|radix-ui|cmdk|react-router.*|@tanstack\/react-router|@mui\/.*|antd|valibot|@react-spectrum\/.*|@adobe\/react-spectrum)$/;
   expect(names.filter(name => forbidden.test(name))).toEqual([]);
-  // The inline Playground owns its catalog validators.
   for (const module of ['zod']) {
     expect(importers(module).filter(path => !path.startsWith('src/presentation/markdown/vendor/playground/'))).toEqual([]);
   }
@@ -1113,10 +984,8 @@ it('S2-12 React Aria is removed and Base UI / TanStack Form stay bounded to thei
     'src/presentation/primitives/DialogSurface.tsx',
   ]);
   expect(importers('@tanstack/react-form')).toEqual(['src/app/settings/forms/bridge.tsx']);
-  // One Settings page root; transient operation dialogs have separate owners.
   const pageRoots = sourceImports.filter(source => source.text.includes('data-settings-page'));
   expect(pageRoots.map(source => relative(root, source.path))).toEqual(['src/presentation/settings/SettingsRoot.tsx']);
-  // Settings keeps no browser storage and no URL state.
   for (const source of sourceImports.filter(candidate => candidate.path.includes('src/app/settings'))) {
     expect(source.text, relative(root, source.path)).not.toMatch(/localStorage|sessionStorage|history\.pushState|location\.hash|console\.log/);
   }
@@ -1128,8 +997,6 @@ it('S2-12 no compatibility alias for a removed route survives', () => {
 });
 
 it('every scoped coss primitive in src/components/ui is reachable from product code', () => {
-  // A primitive nothing uses ships dead weight; primitives the product needs
-  // are reachable through imports from non-UI product files.
   const uiDir = join(root, 'src/components/ui');
   const uiFiles = readdirSync(uiDir).filter(name => name.endsWith('.tsx')).map(name => `src/components/ui/${name}`);
   const resolveImport = (fromPath: string, specifier: string): string | undefined => {
@@ -1160,9 +1027,6 @@ it('every scoped coss primitive in src/components/ui is reachable from product c
 });
 
 it('CSS module keys orphaned by the refactor stay deleted', () => {
-  // Keys already orphaned before the refactor are pinned as legacy; every key
-  // outside that set must still be referenced by product code, so newly
-  // orphaned keys fail here instead of accumulating again.
   const legacyDeadKeys: Record<string, string[]> = {
     'src/presentation/settings/settingsContentCss.ts': ['context', 'contextTitle', 'lifecycle'],
     'src/presentation/settings/settingsWorkflowCss.ts': ['list', 'row', 'rowTop', 'rowName', 'rowFacts', 'empty', 'selectTrigger', 'popover', 'option', 'menuItem', 'detail', 'detailHead', 'breadcrumb', 'toolbar', 'switchTrack'],

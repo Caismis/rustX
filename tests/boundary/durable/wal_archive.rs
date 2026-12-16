@@ -97,7 +97,6 @@ fn wal_archive_excludes_ordered_writes_across_conversations() {
     let _probe = capture_probe::observe(move |id| {
         if *id == first {
             start.send(()).unwrap();
-            // The file-level barrier blocks writers to either conversation.
             wait_blocked.recv().unwrap();
         }
     });
@@ -215,7 +214,6 @@ fn wal_fork_installs_frozen_uncheckpointed_source_and_survives_source_removal() 
         )
         .unwrap();
     drop((store, other, reader, cut));
-    // Deliberately remove the retired fixture allocation after its owners end.
     std::fs::remove_dir_all(database.parent().unwrap()).unwrap();
     let destination =
         SqliteConversationStore::open_existing(prepared.conversation_id, &prepared.database_path)

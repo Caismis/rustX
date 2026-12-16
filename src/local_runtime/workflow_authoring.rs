@@ -45,12 +45,8 @@ pub use model_choices::{WorkflowModelChoices, WorkflowModelChoicesQuery};
 pub const MAX_LISTED_DESCRIPTION_BYTES: usize = 512;
 /// The UTF-8 byte bound of a diagnostic's authored path.
 pub const MAX_DIAGNOSTIC_PATH_BYTES: usize = 512;
-/// The serialized byte budget for one Workflow library preview.
 const MAX_LISTED_ENTRY_BYTES: usize = 7 * 1024;
-/// The largest integer magnitude a browser JSON number preserves exactly.
 const MAX_EXACT_BROWSER_INTEGER: u64 = (1 << 53) - 1;
-/// The magnitude from which a browser prints an integral binary64 in
-/// exponent form, which still reads back as a native float.
 const MIN_EXPONENT_FORM: f64 = 1e21;
 
 /// One bounded native diagnostic of a Workflow file or candidate.
@@ -110,9 +106,6 @@ impl WorkflowDiagnostic {
     }
 }
 
-/// An authored path within `MAX_DIAGNOSTIC_PATH_BYTES`. A longer one (an
-/// oversized invalid identity, say) keeps its longest whole-component
-/// prefix, so it still locates the owning block; `$` when none fits.
 fn bounded_path(path: &str) -> String {
     if path.len() <= MAX_DIAGNOSTIC_PATH_BYTES {
         return path.into();
@@ -227,13 +220,9 @@ pub struct WorkflowSource<D = Box<WorkflowFileDocument>> {
     pub vocabulary: WorkflowVocabulary,
 }
 
-/// The fixed native locations of one source scope.
 struct Scope {
-    /// The authorization boundary of resource reads.
     boundary: PathBuf,
-    /// The directory owning the scope's Workflow files.
     directory: PathBuf,
-    /// The base of scope-relative presentation paths.
     base: PathBuf,
 }
 
@@ -265,7 +254,6 @@ impl Scope {
     }
 }
 
-/// The canonical file of one Workflow identity in one source scope.
 pub(super) fn file_path(
     manager: &UserConfigManager,
     target: &SourceTarget,
@@ -292,21 +280,6 @@ fn bounded(text: &str, limit: usize) -> String {
     text[..end].to_owned()
 }
 
-/// The number contract of Workflow authoring across the browser boundary.
-///
-/// Workflow documents cross the App Server as JSON, and the browser reads
-/// every JSON number as one binary64 and writes it back as the shortest
-/// decimal of that binary64. A native number is editable exactly when that
-/// round trip returns the same native number:
-///
-/// - an integer survives within ±(2^53 − 1);
-/// - a float survives unless it is integral below 1e21 (or −0.0): the
-///   browser would write `1.0` back as the integer `1`, which native types
-///   differently.
-///
-/// The first other number makes a file read-only in the editor, and a
-/// candidate carrying one is rejected, so a browser can neither receive a
-/// number it would change nor commit one it already changed.
 pub(super) fn unrepresentable_number(
     definition: &WorkflowFileDocument,
 ) -> Option<WorkflowDiagnostic> {
@@ -381,7 +354,6 @@ fn read_diagnostic(error: &crate::runtime_client::types::RuntimeClientError) -> 
     }
 }
 
-/// Parse a present file into an editable document, or explain why not.
 fn parse(
     id: &WorkflowId,
     path: &Path,
@@ -413,8 +385,6 @@ fn parse(
     (Some(definition), diagnostic, program.ok())
 }
 
-/// The bounded facts of one listed file, derived from exactly the bytes its
-/// revision names; `None` when it was removed after enumeration.
 fn summarize(
     scope: &Scope,
     directory: &SourceDirectory,
@@ -507,11 +477,6 @@ fn fill_summary(
     fit_listing_share(summary)
 }
 
-/// Keep one entry within its fixed listing share. Only an entry authored
-/// to the extreme is reduced, from the least to the most locating fact: the
-/// compiler detail, then the diagnostic path, then the descriptions. Its
-/// identity, revision and diagnostic category always remain, so an invalid
-/// file stays discoverable and never displaces another entry.
 fn fit_listing_share(mut summary: WorkflowFileSummary) -> WorkflowFileSummary {
     let fits = |summary: &WorkflowFileSummary| {
         serde_json::to_vec(summary).is_ok_and(|json| json.len() <= MAX_LISTED_ENTRY_BYTES)
@@ -594,8 +559,6 @@ impl UserConfigManager {
         if paths.is_empty() {
             return Ok(library);
         }
-        // Reads are relative to the directory handle the listing admitted;
-        // a redirected directory or symlinked file is never followed.
         let directory = match SourceDirectory::observe(&scope.directory) {
             Ok(Some(directory)) => {
                 directory.with_byte_limit(crate::workflow_file::MAX_WORKFLOW_FILE_BYTES as u64)
@@ -806,8 +769,6 @@ impl UserConfigManager {
         })
     }
 
-    /// Valid named Agent profiles visible to a file of `target` (User files:
-    /// User profiles; Workspace files: User and Workspace profiles).
     fn workflow_vocabulary(
         &self,
         target: &SourceTarget,
@@ -830,8 +791,6 @@ impl UserConfigManager {
         let profiles = if let Some(metadata) = &metadata {
             metadata.agents().names().into_iter().cloned().collect()
         } else {
-            // Keep the editor usable even if unrelated configuration is broken.
-            // Never read a bound Workspace through Server-local paths.
             let user = self.resource_root(&SourceTarget::User).join("agents");
             let workspace = target.workspace().filter(|_| endpoint.is_none());
             super::agent_resources::load_authorized(workspace, &user)
@@ -866,7 +825,6 @@ impl UserConfigManager {
     }
 }
 
-/// Presentation errors have their own diagnostic category, never executable types.
 fn presentation_diagnostic(
     error: &crate::workflow_file::WorkflowPresentationDiagnostic,
 ) -> WorkflowDiagnostic {

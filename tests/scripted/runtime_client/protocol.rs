@@ -1,11 +1,3 @@
-//! Issue #37/#130/#136: Runtime Client wire-contract tests.
-//!
-//! These tests exercise the protocol boundary exclusively through the
-//! public Runtime Client surface: deterministic serialization of every
-//! envelope, request-id correlation, notification structure, version
-//! negotiation, and attachment lifecycle. No host-side race is asserted
-//! here (the in-crate host tests own the synchronization proofs).
-
 use super::super::support;
 
 use rustx::runtime::identity::{AttemptId, ConversationId, InteractionId};
@@ -27,9 +19,6 @@ fn request_id(value: u64) -> rustx::runtime_client::RequestId {
     rustx::runtime_client::RequestId::new(value)
 }
 
-/// A host over an empty conversation: no adapter is ever invoked.
-///
-/// Construction is the shared Runtime Client fixture.
 async fn host() -> RuntimeClientHost {
     support::runtime_client_fixture::RuntimeClientFixture::builder(
         "conv_ab537f72-9ee5-7ccf-989d-90fbe352ca87",
@@ -40,9 +29,6 @@ async fn host() -> RuntimeClientHost {
     .1
 }
 
-/// Every envelope kind serializes deterministically and round-trips
-/// exactly: requests carry their method tag, responses echo request ids,
-/// and events carry cursor + typed payload without a request id.
 #[test]
 fn protocol_envelopes_round_trip_deterministically() {
     let request = RuntimeClientRequest::SubmitInbound {
@@ -89,8 +75,6 @@ fn protocol_envelopes_round_trip_deterministically() {
         "notifications never fabricate request ids"
     );
     assert_eq!(value["cursor"], 9);
-    // The start notification is self-contained: the frozen attempt model
-    // travels with it, so an incremental client never infers it.
     assert_eq!(
         value["event"]["model"]["primary"]["model"],
         "fixture/model-a"
@@ -99,8 +83,6 @@ fn protocol_envelopes_round_trip_deterministically() {
     assert_eq!(decoded, event);
 }
 
-/// Every typed protocol error serializes with its stable category and
-/// round-trips exactly.
 #[test]
 fn protocol_errors_round_trip_with_stable_categories() {
     let cases = [
@@ -168,9 +150,6 @@ fn questionnaire() -> QuestionnaireSpecification {
 #[test]
 fn v3_questionnaire_pending_response_decline_and_settlement_round_trip() {
     let questionnaire = questionnaire();
-    // An MCP-served tool asked, so the projection must carry the canonical
-    // server identity rather than a display string the client would have to
-    // infer.
     let requester = InteractionRequester {
         tool_id: crate::runtime::identity::ToolId::new("mcp:github:create_issue"),
         tool_name: "create_issue".to_owned(),
@@ -285,7 +264,6 @@ fn v3_questionnaire_pending_response_decline_and_settlement_round_trip() {
         pending_json["event"]["interaction"]["conversation_id"],
         serde_json::json!(request.conversation_id)
     );
-    // A finite header links the original request; it never reconstructs its deferred body.
     let original_json = serde_json::to_value(&request).expect("canonical native request JSON");
     assert_eq!(
         original_json["kind"]["questionnaire"],
@@ -303,8 +281,6 @@ fn v3_questionnaire_pending_response_decline_and_settlement_round_trip() {
             .expect("canonical request round trip"),
         request
     );
-    // The two dimensions stay independent: the routed source says where the
-    // interaction came from, the requester says who asked.
     assert_eq!(
         pending_json["event"]["interaction"]["source"]["type"],
         "primary"
@@ -344,8 +320,6 @@ fn v3_questionnaire_pending_response_decline_and_settlement_round_trip() {
     );
 }
 
-/// The snapshot and its sections round-trip exactly; no internal executor
-/// or path data exists on the wire.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn snapshot_dto_round_trips() {
     let host = host().await;
@@ -389,8 +363,6 @@ async fn snapshot_dto_round_trips() {
     let _ = attachment;
 }
 
-/// Attachment request handling correlates ids, negotiates the version,
-/// and scopes request ids per attachment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn attachment_request_correlation_and_version_negotiation() {
     let host = host().await;
@@ -413,7 +385,6 @@ async fn attachment_request_correlation_and_version_negotiation() {
     assert_eq!(agent_id.as_str(), "agent-a");
     assert_ne!(attachment_id.as_str(), "");
 
-    // Multiple pipelined requests correlate by id.
     let responses: Vec<RuntimeClientResponse> = (1..=3)
         .map(|id| {
             attachment.handle_request(RuntimeClientRequest::CheckpointGet { id: request_id(id) })
@@ -424,8 +395,6 @@ async fn attachment_request_correlation_and_version_negotiation() {
         assert!(response.error.is_none());
     }
 
-    // Every previous generation, including v55 with its retired Session
-    // catalog requests, is rejected.
     for requested in 0..rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION {
         assert!(matches!(host.attach(requested),
             Err(RuntimeClientError::UnsupportedProtocolVersion { supported: RUNTIME_CLIENT_PROTOCOL_VERSION, requested: rejected })
@@ -439,7 +408,6 @@ async fn attachment_request_correlation_and_version_negotiation() {
             requested,
         }) if requested == RUNTIME_CLIENT_PROTOCOL_VERSION + 1
     ));
-    // The initialize method cannot re-initialize an admitted attachment.
     let reinit = attachment.handle_request(RuntimeClientRequest::Initialize {
         id: request_id(9),
         protocol_version: rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION,
@@ -450,15 +418,12 @@ async fn attachment_request_correlation_and_version_negotiation() {
     ));
 }
 
-/// Detach is a pure attachment operation: it never cancels anything and
-/// the runtime keeps serving new attachments afterwards.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn detach_releases_the_attachment_exactly() {
     let host = host().await;
     let (first, _) = host
         .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
-    // Idempotent double detach.
     first.detach();
     first.detach();
     let (second, _) = host
@@ -644,11 +609,9 @@ fn a_javascript_number_answer_crosses_the_real_jsonl_boundary_intact() {
     let fixture = "tests/fixtures/runtime-client/questionnaire-number-response-v24.jsonl";
     let record = std::fs::read(fixture).expect("read fixture");
 
-    // One JSONL record: LF-terminated, with no interior LF to split it.
     assert_eq!(record.last(), Some(&b'\n'), "{fixture}: LF-terminated");
     let payload = &record[..record.len() - 1];
     assert!(!payload.contains(&b'\n'), "{fixture}: exactly one record");
-    // The value crosses as text, so `JSON.stringify` had no number to reformat.
     let bytes = std::str::from_utf8(payload).expect("UTF-8");
     assert!(bytes.contains(r#""value":"43e0000000000000""#), "{bytes}");
     assert!(!bytes.contains("9223372036854776000"), "{bytes}");
@@ -675,16 +638,11 @@ fn a_javascript_number_answer_crosses_the_real_jsonl_boundary_intact() {
         panic!("number")
     };
 
-    // decode(encode(FiniteNumber(2^63))) == FiniteNumber(2^63), across the
-    // language boundary and through the real transport framing.
     let two_pow_63 = FiniteNumber::try_new(9_223_372_036_854_775_808.0).expect("finite");
     assert_eq!(number.value, two_pow_63);
     assert_eq!(number.value.get().to_bits(), two_pow_63.get().to_bits());
     assert_eq!(number.value.to_string(), "9223372036854775808");
 
-    // And the runtime's own authority accepts it against the bounds it
-    // published: a question pinned to `2^63` is answerable, not merely
-    // well-formed.
     let InteractionKind::Questionnaire { questionnaire, .. } = &request.kind else {
         panic!("Questionnaire")
     };

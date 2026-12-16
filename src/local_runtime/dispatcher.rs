@@ -95,53 +95,30 @@ type InteractionAdmissionWaiter = (
     tokio::sync::oneshot::Sender<Result<InteractionPublicationPermit, InteractionAdmissionError>>,
 );
 
-/// One control event the child's semantic driver must act on.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ChildControlEvent {
     AdmissionReopened,
-    /// The registry closed message admission for this activation.
     SealGranted,
-    /// The delegated task arrived (exactly once, after `Ready`).
     Delegate(DelegationFrame),
-    /// The parent requested cancellation. A semantic reason is present for a
-    /// committed child cancellation; `None` is reserved for pre-Ready
-    /// preparation cancellation, which has no child attempt to settle.
     Cancel {
-        /// The first-winner semantic cancellation cause, when available.
         reason: Option<CancellationReason>,
     },
-    /// A root Runtime Client response addressed to this child's coordinator.
     InteractionRespond {
-        /// Transport-only response correlation identity.
         response_id: u64,
-        /// The full routed semantic address.
         interaction: crate::runtime::interaction::InteractionRef,
-        /// The typed response to validate at the child coordinator.
         response: crate::runtime::interaction::InteractionControl,
     },
-    /// An early root Runtime Client human-provider availability hint.
-    /// Publication admission uses a separate authoritative handshake.
     InteractionProviderAvailable {
-        /// Whether a root control attachment was present when this hint was
-        /// sent.
         available: bool,
     },
-    /// One parent-authored in-flight guidance envelope arrived (Issue
-    /// #193). The semantic driver answers it through the child
-    /// conversation's own durable acceptance authority; the dispatcher only
-    /// carries it, in the reliable channel's arrival order.
     Guidance {
-        /// Transport-only acceptance correlation identity.
         guidance_id: u64,
-        /// The bounded parent-authored guidance text.
         message: String,
         attachments: Vec<crate::message::content::UploadedFileRef>,
     },
-    /// The parent violated the bounded control protocol.
     ProtocolViolation(String),
 }
 
-/// The clonable handle every child-side owner uses to reach the parent.
 #[derive(Clone)]
 pub(crate) struct ChildControlHandle {
     inner: Arc<DispatcherInner>,
@@ -157,26 +134,15 @@ impl std::fmt::Debug for ChildControlHandle {
 }
 
 struct DispatcherInner {
-    /// The reliable lane: bounded, ordered, never silently dropped.
     outbound: tokio::sync::mpsc::Sender<ReliableFrame>,
-    /// The disposable lane (Issue #178): the latest unpublished activity
-    /// projection. A publication overwrites in place; the writer may skip
-    /// intermediate values.
     activity: tokio::sync::watch::Sender<ActivityFrame>,
     pending: Mutex<HashMap<ProcessUnitId, tokio::sync::oneshot::Sender<Result<(), AnchorError>>>>,
-    /// Publication-admission replies awaiting the exact child-side route
-    /// call. This is transport correlation only; the originating coordinator
-    /// still owns the interaction and consumes the resulting permit.
     interaction_admissions: Mutex<HashMap<u64, InteractionAdmissionWaiter>>,
     next_interaction_admission_id: std::sync::atomic::AtomicU64,
     input_cancel: crate::runtime::cancellation::CancellationSignal,
     parent_lost: tokio::sync::watch::Sender<bool>,
 }
 
-/// One frame in the reliable outbound queue. Most control traffic only needs
-/// the established bounded-queue guarantee; routed interaction events also
-/// request a completion acknowledgement from the sole writer so their owner
-/// cannot wake before the control write either succeeds or fails.
 struct ReliableFrame {
     frame: ChildFrame,
     completion: Option<tokio::sync::oneshot::Sender<Result<(), AnchorError>>>,
@@ -192,12 +158,6 @@ impl ReliableFrame {
 }
 
 impl ChildControlHandle {
-    /// Sends one **reliable** frame to the parent.
-    ///
-    /// The reliable lane is ordered and non-lossy: the send awaits bounded
-    /// queue capacity and the frame is never silently dropped while the
-    /// parent control plane is alive. This is the lane of every lifecycle,
-    /// settlement, and containment ownership frame.
     pub(crate) async fn send_reliable(&self, frame: ChildFrame) -> Result<(), AnchorError> {
         self.inner
             .outbound
@@ -209,10 +169,6 @@ impl ChildControlHandle {
             })
     }
 
-    /// Sends one routed interaction event and waits for the reliable writer
-    /// to complete the control write. Queue acceptance alone is insufficient
-    /// for interaction settlement: the originating waiter must not wake as a
-    /// healthy execution if the peer has already rejected the frame.
     pub(crate) async fn send_reliable_confirmed(
         &self,
         frame: ChildFrame,
@@ -238,9 +194,6 @@ impl ChildControlHandle {
         })
     }
 
-    /// Requests root publication admission for one exact routed interaction.
-    /// The response is correlated by both a transport request id and the
-    /// echoed `InteractionRef`; a stale or mismatched response is rejected.
     pub(crate) fn admit_interaction_publication(
         &self,
         interaction: InteractionRef,
@@ -299,9 +252,6 @@ impl ChildControlHandle {
         })
     }
 
-    /// Attempts to enqueue one reliable frame without waiting. `Full` is
-    /// reported to the caller so a publication can fail closed; no semantic
-    /// frame is ever coalesced or silently discarded.
     #[cfg(test)]
     pub(crate) fn try_send_reliable(&self, frame: ChildFrame) -> Result<(), AnchorError> {
         self.inner
@@ -333,7 +283,6 @@ impl ChildControlHandle {
         &self.inner.input_cancel
     }
 
-    /// Whether the parent control channel has already reached EOF.
     pub(crate) fn parent_lost(&self) -> bool {
         *self.inner.parent_lost.borrow()
     }
@@ -353,8 +302,6 @@ impl ChildControlHandle {
                 return;
             }
         }
-        // The sender is gone, which can only happen once the dispatcher is
-        // finished; treat that as parent loss too.
     }
 }
 
@@ -397,11 +344,6 @@ impl NestedAnchorAuthority for DispatcherInner {
                 .send(frame)
                 .await
                 .map_err(|_| AnchorError::ParentLost)?;
-            // The offer is outstanding until the parent answers or the
-            // parent-liveness authority fails it. There is deliberately no
-            // local timeout: a nested unit that cannot be anchored must
-            // never start, and a live parent that is slow is not a reason
-            // to start one.
             ack_rx.await.unwrap_or(Err(AnchorError::ParentLost))
         })
     }
@@ -465,18 +407,9 @@ impl WriterGate {
     }
 }
 
-/// The started dispatcher: the handle every owner shares, the semantic
-/// control-event stream the driver consumes, and the three owned tasks.
 pub(crate) struct ChildControlDispatcher {
     handle: ChildControlHandle,
     events: tokio::sync::mpsc::Receiver<ChildControlEvent>,
-    /// Closes the outbound queue at drain.
-    ///
-    /// The writer cannot simply end when every sender drops: the nested
-    /// anchor authority installed process-wide holds one, and so does every
-    /// live supervised unit's lease. Drain therefore closes the queue
-    /// explicitly, which lets the writer flush what is already queued and
-    /// then finish.
     close: Arc<tokio::sync::Notify>,
     reader: tokio::task::JoinHandle<()>,
     writer: tokio::task::JoinHandle<()>,
@@ -484,9 +417,6 @@ pub(crate) struct ChildControlDispatcher {
 }
 
 impl ChildControlDispatcher {
-    /// Takes sole ownership of the raw control transport and the disposable
-    /// observation transport, and starts the one reader task, the one
-    /// reliable writer task, and the one observation writer task.
     pub(crate) fn start(
         control: tokio::net::UnixStream,
         observation: tokio::net::UnixStream,
@@ -514,7 +444,7 @@ impl ChildControlDispatcher {
         Self::start_impl(control, observation, writer_gate, observation_gate)
     }
 
-    #[allow(clippy::too_many_lines)] // one owner initializes both reliable/disposable lanes
+    #[allow(clippy::too_many_lines)]
     fn start_impl(
         control: tokio::net::UnixStream,
         observation: tokio::net::UnixStream,
@@ -677,26 +607,17 @@ impl ChildControlDispatcher {
         }
     }
 
-    /// The clonable handle shared by every child-side owner.
     pub(crate) fn handle(&self) -> ChildControlHandle {
         self.handle.clone()
     }
-    /// The nested anchor authority backed by this dispatcher.
     pub(crate) fn anchor_authority(&self) -> Arc<dyn NestedAnchorAuthority> {
         Arc::clone(&self.handle.inner) as Arc<dyn NestedAnchorAuthority>
     }
 
-    /// The next semantic control event, or `None` once the parent control
-    /// channel is finished.
     pub(crate) async fn next_event(&mut self) -> Option<ChildControlEvent> {
         self.events.recv().await
     }
 
-    /// Drains the transport: closes the outbound queue, joins the reliable
-    /// writer (which flushes what is already queued and then drops the
-    /// control write half, so the parent observes the child's drain), stops
-    /// the observation writer (a still-pending activity is dropped, which
-    /// is exactly the disposable contract), and stops the reader.
     pub(crate) async fn shutdown(self) {
         let Self {
             handle,
@@ -717,13 +638,6 @@ impl ChildControlDispatcher {
     }
 }
 
-/// The one reliable writer task: the sole writer of the control channel's
-/// write half.
-///
-/// Queued reliable frames drain in order, and once the reliable queue is
-/// closed and drained (`recv()` reports `None`) the writer ends. This task
-/// never touches the observation channel, so nothing it does can be delayed
-/// by observation traffic — and vice versa.
 async fn run_writer(
     mut write_half: tokio::io::WriteHalf<tokio::net::UnixStream>,
     mut outbound_rx: tokio::sync::mpsc::Receiver<ReliableFrame>,
@@ -733,9 +647,6 @@ async fn run_writer(
 ) {
     let mut closing = false;
     loop {
-        // The test gate parks the writer BEFORE it receives, so the
-        // bounded queue provably stays full while the gate is
-        // closed. Level-triggered: once open this never waits.
         #[cfg(test)]
         if let Some(gate) = &writer_gate {
             gate.wait_open().await;
@@ -768,8 +679,6 @@ async fn run_writer(
                 None => break,
             },
             () = close.notified(), if !closing => {
-                // Refuse new frames and drain what is already
-                // queued; `recv()` then reports the closed queue.
                 closing = true;
                 outbound_rx.close();
             }
@@ -777,49 +686,24 @@ async fn run_writer(
     }
 }
 
-/// The one observation writer task: the sole writer of the disposable
-/// observation channel (Issue #178).
-///
-/// The loop waits for a published activity, then writes the newest
-/// projection to the observation transport. A stalled transport parks this
-/// task alone — the reliable writer owns a different stream — and a failed
-/// transport ends only this task: publications keep overwriting the slot,
-/// and no lifecycle, settlement, or ownership path is affected.
 async fn run_observation_writer(
     mut stream: tokio::net::UnixStream,
     activity_rx: tokio::sync::watch::Receiver<ActivityFrame>,
     #[cfg(test)] observation_gate: Option<WriterGate>,
 ) {
-    // The receiver is the channel's original, so it has already seen the
-    // initial placeholder value: `changed()` fires only for values
-    // published after the channel was created. Deliberately do NOT
-    // `borrow_and_update()` here — that would additionally swallow every
-    // value published before this task is first scheduled, which is not
-    // the disposable contract (the latest published value must reach the
-    // wire regardless of writer scheduling).
     let mut activity_rx = activity_rx;
     loop {
         match activity_rx.changed().await {
             Ok(()) => {
-                // The test gate parks the writer with a publication in
-                // hand: the deterministic model of an observation
-                // transport that accepted nothing more. While parked,
-                // newer publications keep overwriting the slot, and the
-                // write below still carries only the newest value.
                 #[cfg(test)]
                 if let Some(gate) = &observation_gate {
                     gate.wait_open().await;
                 }
                 let frame = activity_rx.borrow_and_update().clone();
                 if write_activity_frame(&mut stream, &frame).await.is_err() {
-                    // The observation transport is gone. That is
-                    // diagnostics-only: never parent loss, never
-                    // lifecycle evidence — this task simply ends.
                     return;
                 }
             }
-            // Every activity sender is gone (the dispatcher is being
-            // torn down): the observation writer's work is over.
             Err(_) => return,
         }
     }

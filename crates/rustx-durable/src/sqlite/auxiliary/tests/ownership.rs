@@ -1869,7 +1869,6 @@ fn business_sources_may_follow_the_frozen_input_cut() {
             .unwrap();
         assert_eq!(read, committed.call);
 
-        // The same later message is still invalid as selected historical input.
         start.call_id = AuxiliaryCallId::generate();
         start.selected_message_ids.push(MessageId::new("trigger"));
         assert_known_not_committed(store.commit_auxiliary_call_start(&start, timestamp()));

@@ -375,7 +375,6 @@ export class RustxTuiApp {
       replacement.inheritInputUncertainty(oldHost);
       let focus = focused;
       let observedDeletion: SessionDeleteResult | undefined;
-      // A historical deletion target is independent of the currently focused Session.
       if (deletionTarget !== undefined) {
         const observed = await replacement.previewSessionDeletion(deletionTarget);
         observedDeletion = observed;
@@ -389,15 +388,8 @@ export class RustxTuiApp {
         return;
       }
       if (replacement.client.closed !== undefined) throw replacement.client.closed;
-      // A negotiated replacement can receive a fresh submission intent while
-      // its known Session is still preparing. Retire the old presentation
-      // before entering the ordinary editable connecting owner; never keep the
-      // closed Host installed behind an MCP-dependent attachment wait.
       this.#host = replacement;
       this.#dispatcher.setHost(replacement);
-      // Reconnection keeps the same logical draft. Its cached Session entry
-      // and editor retain edits, paste provenance and submission clearing while
-      // attachment is pending; unbinding presentation must not replace text.
       this.#bindSession(undefined, this.#draft);
       this.#watchConnection();
       this.#watchSourceRepairs();
@@ -407,8 +399,6 @@ export class RustxTuiApp {
         await this.#focusSession(focus.sessionId, focus.nodeId, undefined, undefined, this.#presentationLease(), false, focus);
         if (this.#quitting || this.#finished || this.#host !== replacement) return;
         if (replacement.client.closed !== undefined) throw replacement.client.closed;
-        // Attachment failure already retained input and reported its exact
-        // outcome. Transport readiness alone cannot announce recovered focus.
         if (this.#session === undefined) { this.#reconnectChild = undefined; return; }
       }
       const session = this.#session;
@@ -416,9 +406,6 @@ export class RustxTuiApp {
       this.#reconnectChild = undefined;
       if (session !== undefined) this.#renderState(session.state);
       else if (this.#started) await this.#selectors.openResumeSelector();
-      // Rebinding creates a new connection-local workflow. Transfer only the
-      // authoritative committed value, retaining its original Session identity.
-      // Use the fresh selector context; a failed list read supplies no rows.
       if (observedDeletion?.status === "committed_cleanup_pending" || observedDeletion?.status === "committed_durability_uncertain") {
         this.#deletion.observeCommitted(observedDeletion,
           this.#resumePresentation?.reconciliationContext() ?? { query: "", ids: [], index: 0, loaded: 0 });
@@ -482,9 +469,6 @@ export class RustxTuiApp {
     this.#editor.disableSubmit = this.#host.client.closed !== undefined;
     if (session === undefined) return;
     this.#removeSnapshotListener = session.onSnapshot(() => {
-      // A resync is an authoritative replacement within this attachment. It
-      // invalidates local inspection, picker, and transient ownership, while
-      // the subsequent state publication still renders the new projection.
       if (this.#session !== session || this.#finished) return;
       const child = this.#childInspection?.reader.selected;
       this.#invalidatePresentation({
@@ -505,9 +489,6 @@ export class RustxTuiApp {
     let configurationNotice:string|undefined;
     let observationNotice:string|undefined;
     this.#removeStateListener = session.onState((state) => {
-      // Runtime state rendering follows attachment identity, not the
-      // presentation epoch: the state published immediately after a snapshot
-      // replacement is the authoritative state we must render.
       if (this.#session !== session || this.#finished) return;
       const count = state.statistics?.model_requests;
       if (count != null && count !== requestCount) {
@@ -523,8 +504,6 @@ export class RustxTuiApp {
       if(notice!==configurationNotice){configurationNotice=notice;if(notice)this.#showTransient(session.configurationObservationError?'error':'info',notice);}
     });
     this.#removeClosedListener = session.onClosed(() => {
-      // The server retired this attachment's residency. That is a statement
-      // about observability, not a runtime outcome, and it is reported as one.
       if (this.#session !== session || this.#finished) return;
       if (this.#deletion.state.kind === "pending" && this.#deletion.state.sessionId === session.sessionId) {
         this.#editor.disableSubmit = true;
@@ -597,18 +576,11 @@ export class RustxTuiApp {
     const previousDraft = this.#draft;
     this.#captureDraft();
     const host = this.#host;
-    // Selection owns subsequent edits before durable metadata can resolve its
-    // node. Unbinding saves the old complete draft under its actual target and
-    // removes its submission authority while this target is not yet attached.
     const pendingKey = `pending:${sessionId}`;
     const targetConversation = previous?.target.conversation_id;
-    // Prepared transport state is not proof that this pending draft transferred.
-    // Keep its responsibility until attach confirms the exact Conversation.
     const targetDraft = previous !== undefined ? previousDraft : (changingNode ? undefined : this.#drafts.get(pendingKey)) ?? new ComposerDraft();
     this.#bindSession(undefined, targetDraft);
     lease = this.#presentationLease();
-    // Only never-bound input uses this key. Previously bound drafts remain
-    // under their exact Conversation key, including after a refused reconnect.
     if (targetConversation === undefined) this.#drafts.set(pendingKey, targetDraft);
     const connection: PendingSessionConnection = { sessionId };
     this.#connecting = connection;
@@ -626,13 +598,9 @@ export class RustxTuiApp {
       }).catch(() => {});
     };
     this.#editor.disableSubmit = true;
-    // A resident focus can keep the current frame until durable selection
-    // confirms which node to show. Its editor has already lost send authority.
     if (!existing?.controlReady || changingNode) this.#renderConnecting();
     let installed: AppServerSession | undefined;
     try {
-      // Resolve cold navigation through durable metadata before any native
-      // preparation wait. Attach and first Send must name the same exact node.
       const selection = nodeId === undefined ? await host.readSession(sessionId) : undefined;
       const selectedNode = nodeId ?? selection!.active_node;
       const selectedThread = selection?.active_conversation_id ?? (previous?.nodeId === selectedNode ? previous.target.conversation_id : undefined);
@@ -653,12 +621,7 @@ export class RustxTuiApp {
         throw new Error('The attached Conversation changed. Original input remains in its previous Conversation draft; select the current target explicitly.');
       }
       connection.prepared = next;
-      // Keep cached P separate from the selected draft's queued Q / newer R
-      // until every asynchronous repair and intent fence has settled. A refusal
-      // or withdrawal therefore restores Q onto R before the one final join.
       if (!resident || !next.controlReady) await next.resync();
-      // The first Send can arm native preparation while attach is pending.
-      // Its acknowledgement also fences forwarding the captured input blocks.
       while (connection.intent) {
         const intent = connection.intent;
         await intent;
@@ -746,9 +709,6 @@ export class RustxTuiApp {
   run(): Promise<number> {
     return new Promise<number>((resolve) => {
       this.#resolveExit = resolve;
-      // The connection can become terminal before run() installs its waiter.
-      // #finish records that result, so startup never returns a promise that
-      // can no longer be resolved.
       if (this.#finished) {
         this.#resolveExit = undefined;
         resolve(this.#exitCode);
@@ -773,13 +733,9 @@ export class RustxTuiApp {
         void this.#selectors.openResumeSelector(page);
       }
       this.#tui.addInputListener((data) => {
-        // Paste packets are content, even when delivered in multiple fragments.
-        // Pi owns their decoding; no global shortcut may inspect their payload.
         if (this.#inputPaste.content(data)) {
           return undefined;
         }
-        // Any user input acknowledges the one current transient feedback item.
-        // A later command or lifecycle result may replace it explicitly.
         this.#acknowledgeTransient();
         if (this.#host.client.closed !== undefined && this.#reconnect !== undefined) {
           if (matchesKey(data, "ctrl+r")) void this.#recoverConnection();
@@ -814,16 +770,12 @@ export class RustxTuiApp {
         }
         if (this.#overlay === undefined && matchesKey(data, "ctrl+r")) {
           const history = new PromptHistory(this.#promptHistory, text => {
-            // Accept is an intentional replacement, so uploaded receipts are retired.
             this.#draft.clear(); this.#refreshDraftLabel();
             this.#editor.setText(text); this.#closeOverlay();
           }, () => this.#closeOverlay());
           this.#showPopup(history, { width: "85%", heightPercent: 60 });
           return { consume: true };
         }
-        // The subagent list is an explicit presentation focus. Ctrl+Up/Down
-        // enters that focus so ordinary editor Enter remains ordinary message
-        // submission until the user has selected a row.
         if (this.#overlay === undefined && !this.#switching) {
           if (matchesKey(data, "ctrl+up")) {
             this.#moveSubagentSelection(-1);
@@ -842,9 +794,6 @@ export class RustxTuiApp {
             return { consume: true };
           }
         }
-        // Ctrl+L is presentation-only input. `/model` remains the canonical
-        // semantic command, and its complete CommandOutcome comes back
-        // through the one app-level interpreter below.
         if (matchesKey(data, "pageUp")) {
           if (this.#overlay !== undefined) {
             return undefined;
@@ -878,9 +827,6 @@ export class RustxTuiApp {
             });
           return { consume: true };
         }
-        // Ctrl+G reopens the human-input surface after an approval Esc
-        // dismissed it. Presentation-only: it settles nothing and never
-        // targets a read-only inspection.
         if (matchesKey(data, "ctrl+g")) {
           if (this.#humanInput.reopen()) {
             const state = this.#session?.state;
@@ -890,14 +836,11 @@ export class RustxTuiApp {
           }
           return { consume: true };
         }
-        // Ctrl+C is a cancellation *intent*, routed through the protocol like
-        // any other; it never kills the runtime behind the runtime's back.
         if (matchesKey(data, "ctrl+c")) {
           void this.#onInterrupt();
           return { consume: true };
         }
         if (matchesKey(data, "escape")) {
-          // Focused popup components own cancellation and nested presentation state.
           if (this.#overlay !== undefined && this.#humanInput.overlay === undefined) return undefined;
           const state = this.#session?.state;
           const attempt = state?.attempt;
@@ -910,8 +853,6 @@ export class RustxTuiApp {
           void this.#onEscape();
           return acted ? { consume: true } : undefined;
         }
-        // Ctrl+O and Ctrl+T are presentation only. They change what is drawn
-        // and send nothing to the runtime.
         if (matchesKey(data, "ctrl+o")) {
           this.#applyPreference({ type: "expand", target: "latest" });
           return { consume: true };
@@ -943,8 +884,6 @@ export class RustxTuiApp {
       const connection = this.#connecting;
       const host = this.#host;
       connection.queued = { content, queue };
-      // Transfer the complete ordered draft once, including confirmed receipts.
-      // Later edits belong to the now-empty draft, not this queued submission.
       this.#draft.clear();
       const intent = host.submissionIntent(connection.sessionId, nodeId).catch(error => {
         if (connection.intent !== intent || this.#connecting !== connection || this.#host !== host || this.#finished) return;
@@ -987,7 +926,6 @@ export class RustxTuiApp {
       let content: UserInputBlock[];
       try { content = structuredClone(this.#draft.submission(text)); }
       catch (error) { this.#editor.setText(text); this.#showTransient("error", compactDiagnostic(error)); return; }
-      // Transfer this draft once. New typing cannot be cleared by a late result.
       this.#editor.setText(""); this.#draft.clear(); this.#refreshDraftLabel();
       await this.#submitInput(session, content, queue);
       return;
@@ -1042,8 +980,6 @@ export class RustxTuiApp {
     const session = lease.session;
     if (session === undefined) return;
     if (this.#uploading) throw new Error("An upload is already awaiting confirmation.");
-    // Reserve the presentation position before any filesystem/transport await.
-    // Newly typed text remains after the selected attachment, even during I/O.
     const draft = this.#draft;
     const prefix = draft.submission(this.#editor.getExpandedText());
     this.#uploading = true;
@@ -1053,7 +989,6 @@ export class RustxTuiApp {
     this.#refreshDraftLabel();
     this.#showTransient("info", "Uploading selected bytes; submission waits for native confirmation…");
     try {
-      // Explicit user selection is the only intentional client file read.
       const file = await open(path, "r");
       let bytes: Buffer;
       try {
@@ -1062,8 +997,6 @@ export class RustxTuiApp {
         bytes = await file.readFile();
       } finally { await file.close(); }
       const receipts = await session.upload(basename(path), bytes);
-      // A resync cannot invalidate a confirmed Session receipt. Navigation
-      // retains this draft under its original Session/conversation identity.
       draft.blocks = [...prefix, ...receipts];
       if (draft === this.#draft) {
         this.#refreshDraftLabel();
@@ -1235,12 +1168,7 @@ export class RustxTuiApp {
 
   async #onEscape(): Promise<void> {
     this.#acknowledgeTransient();
-    // A stale interaction cannot consume the gesture as an interaction response.
-    // Cancellation still selects its owner through the live native attachment.
     if (this.#humanInput.overlay !== undefined && this.#session?.observationPhase === 'following') {
-      // Escape behavior is defined per interaction kind by the surface
-      // itself: a questionnaire gets its explicit typed decline; an approval
-      // is dismissed without any answer. The app never answers here.
       this.#humanInput.overlay.escape();
       return;
     }
@@ -1422,8 +1350,6 @@ export class RustxTuiApp {
   }
 
   #closeOverlay(replacing = false): void {
-    // A bounded byte read may finish after another view opens or closes. It
-    // retains no right to repaint that successor, even on the same attachment.
     this.#contentViewEpoch += 1;
     if (this.#childInspection) {
       this.#childInspection.reader.dispose();
@@ -1534,7 +1460,6 @@ export class RustxTuiApp {
       } else if (cached.kind !== 'unread' && cached.cut === cut) {
         if (cached.view) views.set(domain, cached.view);
       } else if (cached.kind !== 'loading' && session.controlReady) {
-        // A read already in flight yields to the latest cut when it returns.
         void this.#readCodeModePages(session, domain, { cut, depth: cached.depth });
       }
     }
@@ -1552,7 +1477,6 @@ export class RustxTuiApp {
     let loaded: CodeModeObservation | undefined;
     try {
       do {
-        // Offset zero carries the control failure before the ordered children.
         const offset = view ? view.children.length + 1 : 0;
         const limit = Math.min(CODE_MODE_PAGE_SIZE, depth - (view?.children.length ?? 0)) + (offset === 0 ? 1 : 0);
         const page = await session.observationPage(domain, offset, cut, owns, limit);
@@ -1628,11 +1552,6 @@ export class RustxTuiApp {
         interactions,
       ), this.#compactionHeads.keys());
     }
-    // "latest" is the most recently correlated *tool call*, which is the one a
-    // user pressing ctrl+o is looking at. Correlation order follows the
-    // transcript, never screen position. It deliberately stays scoped to one
-    // domain: "the latest" across three unrelated identity domains would name
-    // whichever entity a tie-break rule picked, not the one on screen.
     const latest: ToolCallId | undefined = calls[calls.length - 1];
     return latest === undefined
       ? this.#preferences
@@ -1657,8 +1576,6 @@ export class RustxTuiApp {
 
   /** Invalidates attachment-local presentation work at one central boundary. */
   #invalidatePresentation({ preserveCodeModeDepth = false, keepRequestInput = false } = {}): void {
-    // Submitted approval requests retain their tokens until completion. The
-    // old lease becomes stale; it neither blocks nor clears a new owner's work.
     this.#presentationEpoch += 1;
     if (preserveCodeModeDepth) {
       for (const [domain, { depth }] of this.#codeModePages) this.#codeModePages.set(domain, { kind: 'unread', depth });
@@ -1687,8 +1604,6 @@ export class RustxTuiApp {
       this.#tui.requestRender(true);
       await nextTick();
     } else {
-      // There is no Pi-owned terminal frame before run() starts. Preserve the
-      // diagnostic for startup failures on stderr, then settle the app.
       process.stderr.write(`${message}\n`);
     }
     this.#finish(code);
@@ -1711,9 +1626,6 @@ export class RustxTuiApp {
 
   #resetLocalSurfaces(keepRequestInput: boolean): void {
     if (!keepRequestInput) this.#closeOverlay(true);
-    // An authoritative replacement re-derives presentation focus from the
-    // new projection: no stale overlay or dismissed marker may submit
-    // against, or hide, an interaction the runtime owns now.
     this.#humanInput.reset();
     this.#transient.clear();
     if (this.#started) {
@@ -1754,9 +1666,6 @@ export class RustxTuiApp {
     }
     for (const head of this.#session?.projectionHistory ?? []) this.#compactionHeads.set(compactionKey(head), head);
     const activeHead = state.context.projection_head;
-    // A history record carries the summary recomputed from the compaction
-    // record; the active snapshot head carries only the short display preview.
-    // The record wins whenever both are present.
     if (activeHead && !this.#compactionHeads.has(compactionKey(activeHead))) this.#compactionHeads.set(compactionKey(activeHead), activeHead);
     while (this.#compactionHeads.size > 32) this.#compactionHeads.delete(this.#compactionHeads.keys().next().value!);
     if (!hasSubagentSelection(state.agents, this.#selectedAgentId)) {
@@ -1798,8 +1707,6 @@ export class RustxTuiApp {
     const target = this.#session?.target;
     return {
       connection: this.#host.describe(),
-      // Ownership is established by who spawned the process, never inferred
-      // from the endpoint, the Session, or the transport.
       ownership:
         this.#host.ownership === "owned_child"
           ? "this client owns the App Server process and ends it on exit"

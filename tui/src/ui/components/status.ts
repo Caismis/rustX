@@ -133,10 +133,6 @@ export function workingStatus(state: PresentationState): string | undefined {
   return "Working…";
 }
 
-// ---------------------------------------------------------------------------
-// Footer
-// ---------------------------------------------------------------------------
-
 /**
  * The model identities, each shown exactly when it is a distinct fact.
  *
@@ -159,9 +155,6 @@ function modelSegments(state: PresentationState): Segment[] {
   const configured = session.configured.model;
   const attempt = state.attempt && ['admitted','running'].includes(state.attempt.phase.type) ? state.attempt.model?.primary.model : undefined;
   if (session.unavailable != null || session.effective == null) {
-    // The published catalog no longer admits the selection: nothing new runs
-    // until one it admits is chosen, so the footer says so and names no
-    // fallback. A running attempt keeps the model it froze.
     const segments: Segment[] = [];
     if (attempt !== undefined) {
       segments.push({ text: role.accent(`attempt ${attempt}`), compact: role.accent(attempt), priority: 0, model: true });
@@ -213,7 +206,6 @@ export interface ConversationContext {
   parentConversationId?: string;
 }
 
-/** How many footer lines a wide terminal may use. */
 const MAX_FOOTER_LINES = 2;
 
 /**
@@ -274,7 +266,6 @@ export function footerSegments(
   const models = modelSegments(state);
   const segments = models.slice(0, 1);
   if(threadStatus)segments.push({text:role.meta(threadStatus),priority:0});
-  // No cached selection: snapshots/events are the only approval authority.
   if (state.effectiveApprovalMode != null) {
     const mode = approvalLabel(state.effectiveApprovalMode).toUpperCase();
     segments.push({ text: (state.effectiveApprovalMode === "full_access" ? role.warning : role.meta)(`approval ${mode}`), priority: 0, compact: role.meta(mode) });
@@ -326,13 +317,6 @@ export function configurationSegment(application?: ConfigurationApplication): Se
   return undefined;
 }
 
-/**
- * Packs segments into at most {@link MAX_FOOTER_LINES} lines of `width`.
- *
- * Narrow terminals degrade by dropping the least important segments, in
- * priority order, until the rest fit. They never produce one unbounded line
- * and never silently rewrite a fact to make it shorter.
- */
 function layout(segments: Segment[], width: number): string[] {
   const separator = " · ";
   let kept = segments;
@@ -347,9 +331,6 @@ function layout(segments: Segment[], width: number): string[] {
       .sort((left, right) => right.segment.priority - left.segment.priority);
     const victim = droppable[0];
     if (victim === undefined) {
-      // First use complete compact labels, then explicitly defer model detail
-      // if the terminal cannot physically hold every essential identity. Never
-      // turn a long model reference into a plausible shorter reference.
       const compact = kept.map((segment) => ({ ...segment, text: segment.compact ?? segment.text }));
       const compactLines = pack(compact, width, separator);
       if (compactLines.length <= MAX_FOOTER_LINES && compactLines.every((line) => plainWidth(line) <= width)) return compactLines;
@@ -384,7 +365,6 @@ function pack(segments: Segment[], width: number, separator: string): string[] {
   return lines.length === 0 ? [""] : lines;
 }
 
-/** Token counts, shortened but never rounded into a different number class. */
 /** Whether the compact welcome block still has a real turn to introduce. */
 export function startupVisible(state: PresentationState): boolean {
   return state.transcript.length === 0;
@@ -442,7 +422,6 @@ export function renderStartup(
   const lines = model == null
     ? [
         role.strong("rustX"),
-        // No effective model is invented for a selection the catalog dropped.
         `${role.meta("model")} ${role.warning(`${state.sessionModel.configured.model} unavailable`)} ${role.meta("· /model to choose one the catalog publishes")}`,
       ]
     : [

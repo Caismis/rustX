@@ -1,23 +1,9 @@
-//! Construction, recovery bootstrap, activation, and observation-bridge
-//! installation of the one conversation runtime coordinator.
-
 use super::*;
 
-/// The failure of a bounded local observation subscription.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RuntimeObservationSubscriptionError {
-    /// No Runtime Client host (or other primary consumer) installed the
-    /// observation bridge yet.
-    BridgeNotInstalled {
-        /// The conversation whose observation stream was requested.
-        conversation_id: ConversationId,
-    },
-    /// The runtime crossed its activation cut before the subscription was
-    /// admitted, so adding it would create a gap in the live stream.
-    RuntimeAlreadyActivated {
-        /// The conversation whose observation stream was requested.
-        conversation_id: ConversationId,
-    },
+    BridgeNotInstalled { conversation_id: ConversationId },
+    RuntimeAlreadyActivated { conversation_id: ConversationId },
 }
 
 impl core::fmt::Display for RuntimeObservationSubscriptionError {
@@ -36,6 +22,36 @@ impl core::fmt::Display for RuntimeObservationSubscriptionError {
 }
 
 impl std::error::Error for RuntimeObservationSubscriptionError {}
+
+#[derive(Debug)]
+pub(crate) enum ClientBootstrapError {
+    AlreadyBound,
+    Bridge(RuntimeBootstrapError),
+}
+
+#[must_use]
+pub(crate) struct PendingClientClaim<'a>(Option<&'a AtomicBool>);
+
+impl<'a> PendingClientClaim<'a> {
+    pub(crate) fn acquire(bound: &'a AtomicBool) -> Option<Self> {
+        bound
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()?;
+        Some(Self(Some(bound)))
+    }
+
+    fn commit(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for PendingClientClaim<'_> {
+    fn drop(&mut self) {
+        if let Some(bound) = self.0 {
+            bound.store(false, Ordering::Release);
+        }
+    }
+}
 
 /// The one runtime observation-bridge failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,20 +101,6 @@ impl core::fmt::Display for RuntimeBootstrapError {
 
 impl std::error::Error for RuntimeBootstrapError {}
 
-/// The semantic facts a Runtime Client adapter seeds from at construction:
-/// the runtime-owned bootstrap snapshot captured by
-/// [`ConversationRuntime::install_observation_bridge`] at the global cut
-/// `R`.
-///
-/// Every field is a runtime-owned semantic source type or runtime-owned
-/// immutable view; the Runtime Client layer owns the translation into its
-/// snapshot read model.
-///
-/// There is deliberately no live attempt / Agent Status / compaction owner
-/// field: this allocation binds its Runtime Client host while inactive and
-/// has admitted none of them. The client separately reads committed historical
-/// compaction metadata at `observation_cut`; later transitions arrive through
-/// the live observation stream.
 #[derive(Debug, Clone)]
 pub(crate) struct RuntimeBootstrapSnapshot {
     pub observation_cut: Option<crate::durable::observation::ObservationReadCut>,
@@ -171,43 +173,13 @@ pub(crate) struct RuntimeBootstrapSnapshot {
 }
 
 impl RuntimeInner {
-    /// Installs the observation bridge and captures the bootstrap seed at
-    /// one global cut `R`.
-    ///
-    /// The whole handshake runs under the one coordinator lock, which is
-    /// also what rejects an already-activated runtime atomically against
-    /// [`ConversationRuntime::activate`]. See the module documentation
-    /// ("The bootstrap cut") for the coherence proof; in short, the
-    /// coordinator facts are frozen by the held lock, and every subsystem
-    /// semantic commit is lifecycle-gated: the background registry refuses
-    /// `commit_dispatch` while its mailbox is bound inactive, the mailbox
-    /// refuses inbound while inactive, and the capability coordinator
-    /// refuses a runtime-owned `commit` before activation — with the
-    /// capability snapshot itself captured at `R`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RuntimeBootstrapError::RuntimeAlreadyActivated`] when the
-    /// runtime was already activated and
-    /// [`RuntimeBootstrapError::BridgeAlreadyInstalled`] when an
-    /// observation bridge already exists, or [`RuntimeBootstrapError::Durable`]
-    /// when the native durable bootstrap cannot be read coherently.
-    #[allow(clippy::too_many_lines)] // One inactive-runtime bootstrap synchronization boundary.
-    pub(super) fn install_observation_bridge(
+    #[allow(clippy::too_many_lines)]
+    fn install_observation_bridge(
         self: &Arc<Self>,
         queue: Arc<PendingObservations>,
         client_projection: bool,
     ) -> Result<RuntimeBootstrapSnapshot, RuntimeBootstrapError> {
-        // The one coordinator lock is held across every phase below: it is
-        // the freeze that makes the combined seed one real global state.
         let state = self.lock_state();
-        // Binding a Runtime Client host is a pre-activation composition
-        // decision. Rejecting here, under the lock `activate` also takes
-        // for its lifecycle transition, is what makes the host-binding
-        // decision race atomically against activation: a bootstrap that
-        // acquires the lock first sees `Inactive` and completes before
-        // activation, one that acquires it after sees `Running` and is
-        // refused.
         if self.lifecycle.is_activated() {
             return Err(RuntimeBootstrapError::RuntimeAlreadyActivated {
                 conversation_id: self.conversation_id.clone(),
@@ -218,8 +190,6 @@ impl RuntimeInner {
                 conversation_id: self.conversation_id.clone(),
             });
         }
-        // Display indexes are derived read layouts. Their failure fences the
-        // observation seed without rejecting the native runtime's activation.
         let mut source_failure = None;
         let observation_cut = match self.store.observation_read_cut() {
             Ok(cut) => Some(cut),
@@ -274,29 +244,15 @@ impl RuntimeInner {
                 .map_err(|error| RuntimeBootstrapError::Durable(error.to_string()))?;
             (messages, transcript)
         };
-        // ---- T0: the coordinator-owned facts ----
-        //
-        // An inactive runtime never moved its conversation state into an
-        // attempt. Bootstrap only hydrates the current Surface working set;
-        // the append-only Ledger remains a paged durable read authority.
-        // The observation bridge is installed only before activation, so its
-        // shutdown projection seed is necessarily false.
         let shutting_down = false;
         let model = state
             .config
             .model
             .read_source()
             .at_binding_revision(state.config.binding_revision);
-        // The resource generation is part of the same freeze as every other
-        // seeded fact: a client attaching before the first configuration application still sees
-        // exactly which project instruction files the runtime loaded.
         let resources = Arc::clone(&state.config.resources);
         let approval_mode = state.config.effective_approval_mode;
         let observer: Arc<RuntimeObserver> = Arc::new(RuntimeObserver::new(self));
-        // Interaction pending state is an ephemeral runtime observation, but
-        // it still participates in the same bootstrap cut as every other
-        // live projection fact. Installing the observer here means all later
-        // pending/settled transitions enter the one observation queue.
         let pending_primary = self.interaction.observation_head();
         let mut pending_interactions: Vec<_> = pending_primary
             .head
@@ -314,10 +270,6 @@ impl RuntimeInner {
         let child_pending_interactions = child_pending
             .as_ref()
             .map_or_else(Vec::new, |proof| proof.head.clone());
-        // The list is not a live subsystem with an observer of its own: it
-        // is a derivation of canonical tool results, and it moves only when
-        // one of those commits. Reading the committed list inside the same
-        // freeze keeps the seed and the live stream on one cut.
         let todos = if client_projection {
             self.tool_runtime.todos().map(|_| {
                 observation_cut
@@ -384,8 +336,6 @@ impl RuntimeInner {
             0
         };
         self.interaction.install_observer(observer.clone());
-        // ---- T1: the mailbox (frozen: an inactive conversation refuses
-        //          inbound) ----
         let inbound_pending = if client_projection {
             let page = observation_cut.as_ref().and_then(|cut| {
                 match self.store.pending_header_page(
@@ -429,22 +379,15 @@ impl RuntimeInner {
         if let Some(domain) = self.tool_runtime.goal() {
             domain.install_observer(observer.clone());
         }
-        // ---- T2: the background registry (frozen: the registry refuses
-        //          commits while its mailbox is bound inactive) ----
         let (background, background_cut) = self
             .tool_runtime
             .background()
             .install_observer_and_snapshots(observer.clone());
-        // ---- T2b: the subagent registry (frozen by the same inactive
-        //           mailbox binding) ----
         let (agents, agents_cut) = self.subagents.as_ref().map_or_default(|subagents| {
             subagents.install_observer_and_agent_snapshots(observer.clone())
         });
         pending_interactions.extend(child_pending_interactions);
         pending_interactions.sort_by_key(|header| header.source_offset);
-        // No fallible subsystem has been mutated after the pending read. The
-        // pre-check above and the coordinator lock make this set infallible;
-        // keep the explicit branch as a defensive invariant assertion.
         if self
             .pending
             .set(Arc::new(ObservationFanout::new(queue)))
@@ -454,7 +397,6 @@ impl RuntimeInner {
                 conversation_id: self.conversation_id.clone(),
             });
         }
-        // ---- R: the capability coordinator, the cut itself ----
         let (capabilities, capability_availability) =
             self.capability.install_observer_and_snapshot(observer);
         drop(state);
@@ -507,6 +449,21 @@ impl RuntimeInner {
             });
         };
         Ok(fanout.session_metadata())
+    }
+}
+
+struct PendingRuntimeClaims<'a> {
+    tools: &'a ConversationToolRuntime,
+    capability: &'a CapabilityCoordinator,
+    committed: bool,
+}
+
+impl Drop for PendingRuntimeClaims<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.capability.release_conversation_runtime_claim();
+            self.tools.release_conversation_runtime_claim();
+        }
     }
 }
 
@@ -573,8 +530,6 @@ impl ConversationRuntime {
         Self::new_with_monotonic_clock(config, None, ModelSelectionOwner::Conversation)
     }
 
-    /// Durable local roots delegate every selection mutation to their Session
-    /// owner. This ownership is immutable and shared by all runtime/client clones.
     pub(crate) fn new_session_owned(
         config: RuntimeConversationConfig,
     ) -> Result<Self, ConversationRuntimeError> {
@@ -604,16 +559,8 @@ impl ConversationRuntime {
         injected_monotonic_clock: Option<Arc<dyn MonotonicClock>>,
         model_selection_owner: ModelSelectionOwner,
     ) -> Result<Self, ConversationRuntimeError> {
-        // The one conversation authority at this boundary: every identity
-        // this runtime publishes or derives comes from the tool runtime it
-        // coordinates, so runtime and tool runtime cannot disagree.
         let conversation_id = config.tool_runtime.conversation_id().clone();
 
-        // ---- Fallible validation: nothing below is observable yet. ----
-        // Validate generic runtime execution policy before store
-        // initialization, ownership claims, or any other observable work.
-        // Admission can therefore rely on this invariant and keep its
-        // per-attempt wiring infallible.
         if !config.model_timeout_policy.is_positive() {
             return Err(ConversationRuntimeError::InvalidModelTimeoutPolicy);
         }
@@ -621,8 +568,6 @@ impl ConversationRuntime {
             return Err(ConversationRuntimeError::InvalidToolDeadlinePolicy);
         }
         let snapshot = config.capability.current_snapshot();
-        // The coordinator is a separate authoritative identity, so it is
-        // still validated explicitly against the runtime's identity.
         if snapshot.conversation_id() != &conversation_id
             || snapshot.workspace_root() != config.tool_runtime.workspace().root()
         {
@@ -637,10 +582,6 @@ impl ConversationRuntime {
                 runtime_conversation: conversation_id,
             });
         }
-        // The one native Agent Extension composition invariant (Issue #259).
-        //
-        // Domain state is Conversation-owned. Configuration selects Plugin
-        // capabilities; selected Tools must have real backing owners.
         let composition = config.tool_runtime.extensions();
         let materialized = crate::extensions::NativeAgentExtensions::from_materialized(
             config.context.status_engine.as_ref(),
@@ -675,13 +616,6 @@ impl ConversationRuntime {
                     && !active_plane.invalid_goal,
             });
         }
-        // A headless `WorkflowAgentRun` runtime never owns a subagent
-        // registry: delegation is a conversation authority, so a registry
-        // on that role is a misconfiguration, rejected here before any
-        // claim exactly as `docs/invariants.md` declares (Issue #606).
-        // `SubagentChild` legitimately keeps its registry — a middle
-        // runtime is simultaneously a child of its parent and the parent
-        // of deeper children (nested delegation).
         if matches!(config.role, ConversationRole::WorkflowAgentRun { .. })
             && let Some(subagents) = &config.subagents
         {
@@ -690,15 +624,6 @@ impl ConversationRuntime {
                 runtime_conversation: conversation_id,
             });
         }
-        // The subagent registry is a conversation-owned logical plane: the
-        // runtime must not adopt a registry that belongs to another
-        // conversation/agent domain or another canonical mailbox. The typed
-        // ownership domain is validated here, before any claim, so a
-        // rejected construction consumes nothing (Issue #60 hardening).
-        // Pristine authority is deliberately **not** decided here: a
-        // standalone child ownership commit can still be in flight, so the
-        // authoritative pristine check runs after the mailbox ownership
-        // transfer below (the one total-order point).
         if let Some(subagents) = &config.subagents {
             let registry_conversation = subagents.conversation_id().clone();
             if registry_conversation != conversation_id
@@ -711,17 +636,8 @@ impl ConversationRuntime {
                 });
             }
         }
-        // The initial session model must be able to run under the session
-        // context policy. Validating here (and again in `model_set`) is what
-        // makes the per-attempt context runtime construction infallible at
-        // admission, where there is no caller left to report to.
         validate_model_context(&config.model)
             .map_err(|error| ConversationRuntimeError::Context(error.message))?;
-        // The durable store is composed once by the tool runtime's
-        // `ConversationStoreBinding`. The runtime receives the full handle
-        // from that binding, while the mailbox/background plane receives
-        // only the derived narrow capability. An independently selected
-        // mailbox and store therefore have no production construction path.
         let store = config.tool_runtime.durable_store();
         store
             .initialize(&config.initial_messages)
@@ -729,32 +645,10 @@ impl ConversationRuntime {
         let clock = config
             .clock
             .unwrap_or_else(|| Arc::new(SystemClock) as Arc<dyn RuntimeClock>);
-        // Activation spawns the admission worker, and a runtime with no
-        // worker would silently never admit anything. The execution
-        // runtime is required — and captured — here, still in the fallible
-        // section and before any claim, so `activate` spawns the worker
-        // unconditionally and the impossible composition is rejected as
-        // early as it can be seen.
         let Ok(executor) = tokio::runtime::Handle::try_current() else {
             return Err(ConversationRuntimeError::NoExecutionRuntime);
         };
 
-        // ---- Ownership commit: the one tool-runtime ownership transfer. ----
-        //
-        // The conversation runtime composes the one shared activation
-        // lifecycle and claims the tool runtime through one
-        // ownership-transfer contract (Issue #61): the transfer runs under
-        // the background registry synchronization boundary, requires a
-        // pristine background plane (no prepared dispatch, no committed
-        // record), claims the one-time coordinator binding, and binds the
-        // canonical mailbox runtime-owned with this fresh `Inactive`
-        // lifecycle at the same linearization point. A standalone
-        // background commit therefore either wins first (this construction
-        // fails typed with `ToolRuntimeNotQuiescent`, and the claim is
-        // never consumed) or this transfer wins first (a later commit
-        // observes the runtime-owned inactive mailbox and is refused with
-        // `BackgroundDispatchError::ConversationInactive`). An inactive
-        // runtime can never inherit detached background work.
         let lifecycle = config
             .capability
             .preparation_lifecycle()
@@ -771,116 +665,58 @@ impl ConversationRuntime {
                 return Err(ConversationRuntimeError::ToolRuntimeNotQuiescent { conversation_id });
             }
         }
-        // The capability coordinator is a separate identity: it claims the
-        // same shared lifecycle under its own state lock, so its commit
-        // gate observes exactly the activation decision the mailbox and
-        // the background registry observe.
         let Some(capability_publication) = config.capability.claim_conversation_runtime(&lifecycle)
         else {
-            // Transactional construction: the tool-runtime ownership
-            // transfer is rolled back to its exact previous standalone
-            // state — mailbox unbound, coordinator claim released — so a
-            // rejected construction leaves no trace.
             config.tool_runtime.release_conversation_runtime_claim();
             return Err(ConversationRuntimeError::RuntimeAlreadyBound { conversation_id });
         };
 
-        // ---- Final subagent ownership arbitration (Issue #60) ----
-        //
-        // The tool-runtime/mailbox ownership claim above bound the canonical
-        // mailbox to this runtime's `Inactive` lifecycle. A standalone
-        // `SubagentRegistry::commit` can therefore no longer enter: its
-        // mailbox `begin_running_admission`/`with_running_commit` observes
-        // the runtime-owned `Inactive` lifecycle and is refused. This is
-        // the deterministic total-order point against any standalone child
-        // ownership commit that won the race before the bind. That commit
-        // installs an exact ownership_committing claim before its off-lock
-        // durable write. This pristine check observes that claim or the
-        // published record atomically; it never waits on SQLite or silently
-        // adopts a child started outside this runtime's ownership transfer.
+        let mut claims = PendingRuntimeClaims {
+            tools: &config.tool_runtime,
+            capability: &config.capability,
+            committed: false,
+        };
+
+        // Binding the inactive mailbox fences new standalone commits. A child
+        // that won before the bind must still prevent ownership transfer.
         if let Some(subagents) = &config.subagents
             && !subagents.is_pristine()
         {
-            // Transactional construction: roll back every claim acquired so
-            // far — the capability claim and the tool-runtime claim (which
-            // also unbinds the mailbox) — so the failed construction leaves
-            // no runtime/mailbox/capability residue and a later correct
-            // construction with a fresh plane remains possible.
-            config.capability.release_conversation_runtime_claim();
-            config.tool_runtime.release_conversation_runtime_claim();
             return Err(ConversationRuntimeError::SubagentRegistryNotPristine { conversation_id });
         }
 
-        // ---- Startup recovery (Issue #12, M9a) ----
-        //
-        // Recovery runs **after** the ownership transfer and **before** the
-        // runtime object exists. Both halves of that placement are
-        // load-bearing:
-        //
-        // - *after* the claim, because reconciliation commits new durable
-        //   facts. A construction that loses the ownership race must leave no
-        //   trace, so it must never have reconciled anything; and the claim's
-        //   local plane is pristine. A child Activation can additionally have
-        //   live Jobs in its Server. Only that authenticated owner can exempt
-        //   exact executions from crash reconciliation.
-        // - *before* the runtime exists, because activation and admission
-        //   must not race an unfinished reconciliation. There is no
-        //   coordinator lock yet, so no `SQLite` work here can ever be
-        //   performed under the admission mutex.
-        //
-        // The conversation runtime is the recovery-policy owner and runs the
-        // complete pipeline:
-        //
-        //     reconstruct -> classify -> reconcile -> recovered state
-        //
-        // The store contributes durable evidence and semantic transactions
-        // only; it never decides whether an ambiguous request is replayable.
-        //
-        // A recovery failure rolls the ownership transfer back to its exact
-        // previous standalone state and returns typed, so no runtime exists
-        // that could admit work as though recovery had completed.
+        // Only the winning owner may reconcile durable state, before admission.
         let supervised = config
             .tool_runtime
             .background()
             .child_job_client()
             .map_or(&[][..], |client| client.supervised());
-        let recovery = match crate::runtime::recovery::recover_owned(
+        let recovery = crate::runtime::recovery::recover_owned(
             store.as_ref(),
             clock.as_ref(),
             supervised,
             config.role.is_root().then_some(&config.agent_id),
-        ) {
-            Ok(recovery) => recovery,
-            Err(error) => {
-                config.capability.release_conversation_runtime_claim();
-                config.tool_runtime.release_conversation_runtime_claim();
-                return Err(match error {
-                    crate::runtime::recovery::RecoveryError::Durable(detail) => {
-                        ConversationRuntimeError::Storage(detail)
-                    }
-                    crate::runtime::recovery::RecoveryError::Unrecoverable(reason) => {
-                        ConversationRuntimeError::RecoveryRequired { reason }
-                    }
-                });
+        )
+        .map_err(|error| match error {
+            crate::runtime::recovery::RecoveryError::Durable(detail) => {
+                ConversationRuntimeError::Storage(detail)
             }
-        };
-        if let Err(error) = super::compaction_observation::reconcile_compaction_restart(
-            store.as_ref(),
-            clock.as_ref(),
-        ) {
-            config.capability.release_conversation_runtime_claim();
-            config.tool_runtime.release_conversation_runtime_claim();
-            return Err(ConversationRuntimeError::Storage(format!(
-                "independent compaction restart reconciliation failed: {error}"
-            )));
-        }
-        // The hot read model is hydrated from the reconciled durable head on first use.
+            crate::runtime::recovery::RecoveryError::Unrecoverable(reason) => {
+                ConversationRuntimeError::RecoveryRequired { reason }
+            }
+        })?;
+        super::compaction_observation::reconcile_compaction_restart(store.as_ref(), clock.as_ref())
+            .map_err(|error| {
+                ConversationRuntimeError::Storage(format!(
+                    "independent compaction restart reconciliation failed: {error}"
+                ))
+            })?;
 
         let (
             last_permission_reminder_mode,
             permission_task_message,
             recovered_permission_task_message,
-        ) = match recovery
+        ) = recovery
             .latest_primary_request()
             .map(|request_id| {
                 let permission = store.load_request_permission_state(request_id)?;
@@ -933,26 +769,14 @@ impl ConversationRuntime {
                             "recovered permission task has no Human or delegated provenance".into(),
                         ));
                     }
-                    // Recover only the candidate for the unanswered turn. A
-                    // Human can replace the established task, while Agent
-                    // input supplies only an initial task. Neither becomes
-                    // committed authority until a primary request starts.
                     if task.is_none() || message.source == crate::message::UserSource::Human {
                         candidate = Some(id.clone());
                     }
                 }
                 Ok((mode, task, candidate))
-            }) {
-            Ok(evidence) => evidence,
-            Err(error) => {
-                config.capability.release_conversation_runtime_claim();
-                config.tool_runtime.release_conversation_runtime_claim();
-                return Err(ConversationRuntimeError::Storage(error.to_string()));
-            }
-        };
+            })
+            .map_err(|error| ConversationRuntimeError::Storage(error.to_string()))?;
 
-        // Opening a disabled profile must revoke pursuit before any new admission
-        // or client attachment. Reopening enabled never implicitly restores it.
         if config.role.is_root()
             && config
                 .resources
@@ -961,21 +785,10 @@ impl ConversationRuntime {
             && let Some(domain) = config.tool_runtime.goal()
             && let Err(error) = domain.disarm()
         {
-            config.capability.release_conversation_runtime_claim();
-            config.tool_runtime.release_conversation_runtime_claim();
             return Err(ConversationRuntimeError::Storage(error.to_string()));
         }
 
-        // ---- Infallible wiring: from here construction always succeeds. ----
         let mailbox = config.tool_runtime.mailbox();
-        // The conversation is inert until `activate`: the ownership
-        // transfer already bound its mailbox with the Inactive lifecycle,
-        // so nothing can be admitted and nothing can be observed while the
-        // optional Runtime Client host binds.
-        //
-        // The subagent ordinal is the same kind of durable identity domain
-        // (Issue #60): reseed above every ordinal already in durable
-        // authority before any start can race this.
         if let Some(subagents) = &config.subagents {
             subagents.restore_sequence_watermark(recovery.highest_subagent_ordinal());
         }
@@ -995,21 +808,11 @@ impl ConversationRuntime {
             _ => None,
         };
         let next_attempt_seq = recovery.next_attempt_ordinal();
-        // The coordinator receives the narrow interaction audit capability
-        // only (Issue #109): it may commit the requested/settled facts of its
-        // own interactions and reach no other durable domain.
         let interaction = Arc::new(InteractionCoordinator::new(
             conversation_id.clone(),
             lifecycle.clone(),
             crate::durable::interaction_audit_capability(store.clone()),
         ));
-        // The shared durability frontier: one gate carries the
-        // `DurabilityFailed` fact to the conversation-owned registries so
-        // their new durable ownership commits linearize against it (Issue
-        // #60). It is created here and installed on the registries below,
-        // after the ownership transfer and the pristine arbitration, while
-        // the runtime is still inactive — no ownership commit can race the
-        // installation.
         let durability_gate = Arc::new(DurabilityGate::new());
         let monotonic_clock = injected_monotonic_clock
             .unwrap_or_else(|| Arc::new(SystemMonotonicClock::new()) as Arc<dyn MonotonicClock>);
@@ -1041,16 +844,6 @@ impl ConversationRuntime {
                 next_attempt_seq,
                 recovered_continuation,
                 recovered_permission_task_message,
-                // Durability health after a successful recovery is an
-                // explicit transition, not a silent reset (Issue #12,
-                // M9a): recovery either established a coherent durable
-                // state — in which case the runtime starts a fresh
-                // admission cycle — or it failed, in which case
-                // construction already returned and no runtime exists to
-                // be healthy. A previous process's crash never poisons a
-                // runtime whose classification and reconciliation
-                // succeeded. The absorbing DurabilityFailed fact itself
-                // lives only in the DurabilityGate.
                 admission_durability_cycle: AdmissionDurabilityCycle {
                     budget: AdmissionRetryBudget::default(),
                     pending_retry: None,
@@ -1139,10 +932,10 @@ impl ConversationRuntime {
             conversation_id,
             agent_id: config.agent_id,
             context: config.context,
-            tool_runtime: config.tool_runtime,
+            tool_runtime: config.tool_runtime.clone(),
             mailbox,
             store,
-            capability: config.capability,
+            capability: config.capability.clone(),
             capability_publication,
             subagents: config.subagents,
             role: config.role,
@@ -1173,15 +966,8 @@ impl ConversationRuntime {
             #[cfg(test)]
             test_pre_tool_policy: Mutex::new(None),
         });
-        // The extracted owners reach coordinator state only through the
-        // runtime's narrow interfaces (Issue #606): bind the weak runtime
-        // handle now that `RuntimeInner` exists — it never pins the runtime.
         inner.scheduled_executor.bind_runtime(&inner);
         inner.external_auxiliary.bind_runtime(&inner);
-        // Recovery has already durably terminalized every orphaned child.
-        // Restore only durable Agent and activation records; no child
-        // process, policy, or frozen resource is reconstructed from current
-        // configuration.
         if let Some(subagents) = &inner.subagents {
             subagents
                 .restore_agents(inner.store.as_ref())
@@ -1215,13 +1001,6 @@ impl ConversationRuntime {
                         .map(|name| name.to_string())
                 });
         }
-        // The runtime is the durability-health owner of its background
-        // plane (Issue #63): install the narrow failure seam the
-        // background settlement owner reports an exhausted
-        // terminal-publication budget through. No background execution can
-        // exist before activation — the registry refused every commit
-        // while the mailbox was bound inactive — so the installation can
-        // never race a settlement.
         durability_gate.install_failure_publisher(Arc::new({
             let weak = Arc::downgrade(&inner);
             move |failure| {
@@ -1241,18 +1020,10 @@ impl ConversationRuntime {
             .tool_runtime
             .background()
             .install_failure_sink(background_sink.clone());
-        // The runtime durability frontier is shared with both
-        // conversation-owned durable ownership planes: a new subagent or
-        // background ownership commit must linearize against the runtime's
-        // `DurabilityFailed` commit on the one gate.
         inner
             .tool_runtime
             .background()
             .install_durability_gate(durability_gate.clone());
-        // The conversation runtime is also the durability-health owner of
-        // its subagent plane. The registry calls this seam only after its
-        // bounded terminal-publication retry budget is exhausted, and never
-        // while its own registry mutex is held.
         if let Some(subagents) = &inner.subagents {
             subagents.install_job_supervision(inner.lifecycle.clone(), background_sink);
             subagents.install_failure_sink(Arc::new(SubagentFailureSink {
@@ -1260,11 +1031,6 @@ impl ConversationRuntime {
             }));
             subagents.install_durability_gate(durability_gate.clone());
         }
-        // A retired MCP generation whose close reports PhysicalSettlement
-        // has not been reclaimed. The registry retains the evidence; this
-        // runtime-owned callback closes healthy admission immediately while
-        // preserving the newly published logical resource generation for
-        // final drain reporting.
         let mcp_failure_callback: Arc<dyn Fn(String) + Send + Sync> = Arc::new({
             let weak = Arc::downgrade(&inner);
             move |detail| {
@@ -1276,11 +1042,10 @@ impl ConversationRuntime {
         inner
             .capability
             .install_mcp_retirement_failure_callback(&mcp_failure_callback);
+        claims.committed = true;
         Ok(Self { inner })
     }
 
-    // Model input must end at a closed batch. Hydrate that prefix, then install
-    // just the admitted Assistant in memory for the original tool handover.
     pub(super) fn open_tool_turn(
         store: &dyn ConversationStore,
         assistant: &crate::runtime::identity::MessageId,
@@ -1308,12 +1073,6 @@ impl ConversationRuntime {
         Ok(conversation)
     }
 
-    /// Hydrates the bounded hot conversation read model from the durable
-    /// Surface head, after startup recovery has reconciled it.
-    ///
-    /// Only the current active working set is materialized: retired Ledger
-    /// facts and historical Surface revisions stay in the durable store and
-    /// are read on demand.
     pub(super) fn recovered_conversation(
         store: &dyn ConversationStore,
     ) -> Result<ConversationState, ConversationRuntimeError> {
@@ -1328,25 +1087,6 @@ impl ConversationRuntime {
         .map_err(ConversationRuntimeError::InvalidInitialConversation)
     }
 
-    /// Installs the observation bridge shared with the Runtime Client
-    /// adapter (or a headless observer) and captures the semantic
-    /// bootstrap snapshot, as one linearizable handoff.
-    ///
-    /// See the module documentation ("Adapter bootstrap linearization")
-    /// for the cut contract: every authority contributes its seed under
-    /// its own lock in the same section that installs its observation
-    /// seam, and the queue is installed under the same section that
-    /// captures the coordinator-owned facts, so a transition can never be
-    /// lost between a seed and the live observation stream and can never
-    /// be applied twice.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RuntimeBootstrapError::BridgeAlreadyInstalled`] when an
-    /// observation bridge was already installed (a previous headless
-    /// consumer). The one-time Runtime Client binding claim guarantees
-    /// this cannot happen for a production adapter, and a failed host
-    /// construction releases that claim again.
     #[cfg(test)]
     pub(crate) fn install_observation_bridge(
         &self,
@@ -1366,13 +1106,27 @@ impl ConversationRuntime {
             .install_publication_projection(projection);
     }
 
-    /// Runtime Client composition additionally stages durable publication receipts.
-    /// Native/headless consumers retain ordinary semantic observation delivery.
     pub(crate) fn install_client_observation_bridge(
         &self,
         queue: Arc<PendingObservations>,
-    ) -> Result<RuntimeBootstrapSnapshot, RuntimeBootstrapError> {
-        self.inner.install_observation_bridge(queue, true)
+    ) -> Result<RuntimeBootstrapSnapshot, ClientBootstrapError> {
+        let tools = self
+            .inner
+            .tool_runtime
+            .claim_runtime_client()
+            .ok_or(ClientBootstrapError::AlreadyBound)?;
+        let capability = self
+            .inner
+            .capability
+            .claim_runtime_client()
+            .ok_or(ClientBootstrapError::AlreadyBound)?;
+        let seed = self
+            .inner
+            .install_observation_bridge(queue, true)
+            .map_err(ClientBootstrapError::Bridge)?;
+        tools.commit();
+        capability.commit();
+        Ok(seed)
     }
 
     /// Reads the native maximum Human activity and first User boundary slot
@@ -1386,45 +1140,9 @@ impl ConversationRuntime {
         self.inner.session_observation_metadata()
     }
 
-    /// Test-only: the observation bridge installed through
-    /// [`ConversationRuntime::install_observation_bridge`], when one is.
-    ///
-    /// Boundary tests park/unpark the parent's projection input through
-    /// this handle to own the fold schedule deterministically.
     #[cfg(test)]
     pub(crate) fn installed_observation_bridge(&self) -> Option<Arc<PendingObservations>> {
         self.inner.pending.get().map(|fanout| fanout.primary())
-    }
-
-    /// Claims the one-time Runtime Client binding of the tool runtime and of
-    /// the capability coordinator.
-    ///
-    /// The Runtime Client protocol binds one runtime identity to at most one
-    /// adapter for that identity's lifetime, so cloning a runtime never
-    /// yields a second bindable identity and dropping the bound adapter
-    /// never makes it bindable again. Reconnect replaces the attachment,
-    /// not the adapter.
-    pub(crate) fn claim_client_binding(&self) -> bool {
-        if !self.inner.tool_runtime.claim_runtime_client() {
-            return false;
-        }
-        if !self.inner.capability.claim_runtime_client() {
-            self.inner.tool_runtime.release_runtime_client_claim();
-            return false;
-        }
-        true
-    }
-
-    /// Releases a Runtime Client binding claimed by a host construction
-    /// that then failed.
-    ///
-    /// This exists only so a rejected `RuntimeClientHost::new` (whose
-    /// observation bridge install failed after the claim) leaves no trace;
-    /// it is never called on host drop, and a successfully constructed
-    /// host never releases its binding.
-    pub(crate) fn release_client_binding(&self) {
-        self.inner.tool_runtime.release_runtime_client_claim();
-        self.inner.capability.release_runtime_client_claim();
     }
 
     pub(crate) fn retain_execution_lease(
@@ -1436,7 +1154,6 @@ impl ConversationRuntime {
         *retained = Some(lease);
     }
 
-    /// Bind the loading owner's cancellation before the native activation cut.
     pub(crate) fn install_initialization_cancellation(
         &self,
         cancellation: crate::runtime::cancellation::CancellationSignal,
@@ -1488,13 +1205,6 @@ impl ConversationRuntime {
     /// Panics only if the test-only coordinator probe lock is poisoned,
     /// which would mean a previous test hook panicked while holding it.
     pub fn activate(&self) {
-        // Test-only activation gate: parked before the coordinator lock and
-        // before the lifecycle transition, so while the park holds the
-        // conversation is provably still Inactive and every competing
-        // runtime-owned commit or host bind can still proceed. The gate
-        // parks only when armed and disarms after one park. The gate handle
-        // is extracted before the park so the probe mutex is not held while
-        // parked.
         #[cfg(test)]
         let activation_gate = self
             .inner
@@ -1508,20 +1218,10 @@ impl ConversationRuntime {
             gate.enter();
         }
         {
-            // The lock serializes the lifecycle transition against the
-            // host-binding handshake; the CAS is the transition itself.
             let state = self.inner.lock_state();
             if state.health.mcp_settlement_failure.is_some() {
-                // An authoritative physical-settlement failure may have been
-                // replayed while the runtime was inactive. The callback has
-                // either already moved the lifecycle to Draining or is
-                // ordered immediately before this check; in neither case may
-                // activation open healthy admission.
                 return;
             }
-            // The initialization owner and this exact native lifecycle CAS
-            // share one short grant. Durable recovery/admission happens only
-            // after releasing it, so cancellation never waits behind SQL.
             let activate = || {
                 if !self.inner.lifecycle.activate() {
                     return false;
@@ -1555,9 +1255,6 @@ impl ConversationRuntime {
                 }
             });
         }
-        // Any inbound published before activation (there can be none: the
-        // mailbox refused it) and any inbound racing this activation is
-        // admitted here rather than depending on a wake permit.
         if !self.inner.scheduled_executor.admit_next() {
             self.inner.admit_next_attempt();
         }

@@ -81,8 +81,6 @@ fn run() -> io::Result<()> {
         Err(error) => finished(1, Frontier::default(), Err(error)),
     };
     let frame = encode_worker(&terminal)?;
-    // The host has a separate supervisor shutdown path. A large successful
-    // overlay must be allowed to drain, even on a slow pipe.
     output.write(frame, None)
 }
 
@@ -156,7 +154,6 @@ fn evaluate_body<'js>(ctx: &Ctx<'js>, bridge: &Bridge<'js>, code: &str) -> Resul
     let constructor: Constructor = ctx
         .eval("Object.getPrototypeOf(async function(){}).constructor")
         .map_err(|error| js_error(FailureKind::Worker, error))?;
-    // A closing brace in the source cannot change the surrounding program.
     let body: Function = constructor
         .construct((format!("\"use strict\";\n{code}"),))
         .map_err(|error| js_error(FailureKind::Syntax, error))?;

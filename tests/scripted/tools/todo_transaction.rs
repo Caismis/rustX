@@ -1,16 +1,3 @@
-//! The conversation task list settles exactly where its results become
-//! canonical (Issue #127).
-//!
-//! The list has no persistence of its own: the snapshot each settled `todo_write`
-//! result publishes *is* the durable record. That equivalence only holds if
-//! the in-memory list can never run ahead of the Ledger, so a `todo_write` call
-//! writes staged state and the Agent Loop installs it at the one atomic
-//! `ToolResult` batch commit.
-//!
-//! These tests pin both sides of that point through the real Agent Loop:
-//! a batch that commits moves the list to exactly what history now says, and
-//! a batch that never becomes canonical leaves the list exactly as it was.
-
 use super::super::{common, support};
 use rustx::durable::{CanonicalStore, ProjectionStore};
 
@@ -34,7 +21,6 @@ fn replace(id: &'static str, content: &'static str) -> support::fake::ScriptedCa
     }
 }
 
-/// One assistant turn carrying `calls`, then a plain text turn.
 fn turn(calls: &[support::fake::ScriptedCall]) -> Vec<Vec<support::fake::FakeStep>> {
     let mut first = vec![support::fake::FakeStep::Emit(ModelEvent::Started)];
     for (index, call) in calls.iter().enumerate() {
@@ -126,7 +112,6 @@ async fn run(
     audit
 }
 
-/// The snapshot the canonical history of `audit` last published, if any.
 fn canonical_list(audit: &common::DurableExecutionAudit) -> Option<TodoSnapshot> {
     audit
         .messages()
@@ -136,8 +121,6 @@ fn canonical_list(audit: &common::DurableExecutionAudit) -> Option<TodoSnapshot>
         .map(|published| published.expect("the runtime publishes a usable list"))
 }
 
-/// A committed batch moves the list to exactly what canonical history says,
-/// and leaves nothing staged behind it.
 #[tokio::test]
 async fn a_committed_batch_settles_the_list_on_its_own_published_snapshot() {
     let fixture = common::native_fixture();
@@ -161,7 +144,6 @@ async fn a_committed_batch_settles_the_list_on_its_own_published_snapshot() {
     );
 }
 
-/// The final canonical replacement wins regardless of executor completion order.
 #[tokio::test]
 async fn concurrent_siblings_settle_in_canonical_order() {
     let fixture = common::native_fixture();
@@ -240,10 +222,6 @@ async fn a_batch_that_never_becomes_canonical_leaves_the_list_untouched() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The client projection of the same fact
-// ---------------------------------------------------------------------------
-
 fn assistant(id: &str, text: &str) -> MessageBlock {
     MessageBlock::Assistant(rustx::message::types::AssistantMessageBlock {
         aborted: false,
@@ -256,15 +234,6 @@ fn assistant(id: &str, text: &str) -> MessageBlock {
     })
 }
 
-/// A client attaches to the list the *runtime* derived, not to whatever its
-/// own bounded transcript page happens to contain.
-///
-/// The bootstrap page is the newest 64 transcript items. A conversation that
-/// committed a page or more of messages since its last `todo_write` result would
-/// hand a transcript-scanning client no list at all, while the runtime —
-/// which rebuilt the list from the whole Ledger — still had one. The panel
-/// would vanish and `/todos` would report no tasks, purely because of how far
-/// back the result now sits.
 #[tokio::test]
 async fn a_fresh_attach_carries_the_list_even_when_the_result_is_off_the_page() {
     let list = TodoSnapshot::new(vec![rustx::tools::todo::TodoTask {
@@ -324,8 +293,6 @@ async fn a_fresh_attach_carries_the_list_even_when_the_result_is_off_the_page() 
     );
 }
 
-/// A conversation that never called `todo_write` attaches to the empty list — a
-/// fact, not an absence.
 #[tokio::test]
 async fn a_conversation_without_a_list_attaches_to_the_empty_one() {
     let fixture = support::runtime_client_fixture::RuntimeClientFixture::builder(
@@ -342,7 +309,6 @@ async fn a_conversation_without_a_list_attaches_to_the_empty_one() {
     assert_eq!(snapshot.todos, Some(TodoSnapshot::empty()));
 }
 
-/// While the client is live, the list follows the committed result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_projection_follows_a_committed_todo_result() {
     let fixture = support::runtime_client_fixture::RuntimeClientFixture::builder(
@@ -411,18 +377,6 @@ async fn the_projection_follows_a_committed_todo_result() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The stage belongs to one batch
-// ---------------------------------------------------------------------------
-
-/// A stage no canonical result published cannot ride out on a later batch —
-/// and cannot be read, extended, or inherited by one either.
-///
-/// A caller holding the public tool registry can run `todo_write` outside the Agent
-/// Loop — this fixture is one — and that call stages a list nobody is going
-/// to commit. The batch that runs beside it must install nothing: promoting
-/// the stranded stage would leave the process holding tasks that no committed
-/// result ever published, and the next restart would lose them again.
 #[tokio::test]
 async fn a_stage_no_result_published_is_never_promoted_by_a_later_batch() {
     let mut plane = support::todo::TodoPlane::open();
@@ -470,22 +424,11 @@ async fn a_stage_no_result_published_is_never_promoted_by_a_later_batch() {
          beside it neither inherited it nor promoted it"
     );
 
-    // And when the batch that owns it ends without committing, the stage
-    // goes with it.
     plane.abandon();
     assert!(!plane.has_staged());
     assert_eq!(plane.committed(), TodoSnapshot::empty());
 }
 
-/// Two batches cannot hold the list at once, and the one that cannot have it
-/// writes nothing.
-///
-/// This is the overlapping-batch case stated end to end: something outside
-/// the Agent Loop is already holding the list when a batch runs. The batch's
-/// `todo_write` call settles as an ordinary rejected result, its canonical history
-/// carries no list, and the authority never moves — instead of the batch
-/// mutating a list it has no right to publish, or publishing a snapshot that
-/// silently absorbed somebody else's staged tasks.
 #[tokio::test]
 async fn a_batch_that_cannot_hold_the_list_publishes_none() {
     let plane = support::todo::TodoPlane::open();
@@ -532,17 +475,6 @@ async fn a_batch_that_cannot_hold_the_list_publishes_none() {
     );
 }
 
-/// A compaction retires the `todo_write` result from the Surface, and the list
-/// survives it.
-///
-/// This is the third of the three survivals Issue #127 asks for — restart,
-/// resume, compaction — and it is the one that is a property of two
-/// subsystems rather than one. The Ledger is append-only and compaction is a
-/// *Surface* rewrite: it appends a summary and replaces an active span, so
-/// the committed `todo_write` result stops being model-visible while staying
-/// exactly where it was. Because the list is rebuilt from `load_canonical`
-/// rather than from the Surface, that is enough — but "enough" here is a
-/// conclusion drawn from two modules, so it is pinned end to end instead.
 #[tokio::test]
 async fn a_committed_list_survives_the_compaction_that_retires_its_result() {
     let fixture = common::native_fixture();
@@ -597,8 +529,6 @@ async fn a_committed_list_survives_the_compaction_that_retires_its_result() {
         "the result the list came from is no longer model-visible"
     );
 
-    // The process that opens this conversation next sees only the compacted
-    // Surface, and still opens on the list the conversation committed.
     let dir = tempfile::tempdir().expect("temporary workspace");
     let workspace = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
@@ -624,9 +554,6 @@ async fn a_committed_list_survives_the_compaction_that_retires_its_result() {
     );
 }
 
-/// Every list this conversation commits is one a restart can read back.
-///
-/// An invalid replacement must leave the last successful list recoverable.
 #[tokio::test]
 async fn every_committed_list_survives_the_restart_that_reads_it_back() {
     let fixture = common::native_fixture();
@@ -677,8 +604,6 @@ async fn every_committed_list_survives_the_restart_that_reads_it_back() {
         .validate()
         .expect("the committed list is one a rebuild accepts");
 
-    // The restart: a brand-new tool runtime over exactly this conversation's
-    // canonical history must open on exactly this list.
     let dir = tempfile::tempdir().expect("temporary conversation");
     let workspace = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");

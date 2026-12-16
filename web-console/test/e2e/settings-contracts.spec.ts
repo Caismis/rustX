@@ -54,7 +54,6 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
       const title = owner === 'Root' ? 'Default model' : 'Agent optional';
       const form = surface.getByRole('form', { name: title, exact: true });
       const save = async () => {
-        // 'Default model' saves through the Models page footer.
         if (owner === 'Root') await savePage(surface);
         else {
           await surface.getByRole('button', { name: 'Save', exact: true }).click();
@@ -85,9 +84,7 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
       expect(preserved).not.toMatch(/^(description|instructions)\s*=/m);
       for (const fact of ['summary-b', 'deep', '0.2']) expect(preserved).toContain(fact);
       expect(preserved).toContain('2048');
-      // Native writes keep provider-native parameters as JSON strings.
       expect(preserved).toMatch(/request_params = '\{"temperature":0\.2\}'/);
-      // Acknowledge then reread: clean forms follow the native source, not old drafts.
       const reopen = async () => {
         await surface.getByRole('button', { name: 'optional', exact: true }).click();
         await form.getByRole('tab', { name: 'Advanced', exact: true }).click();

@@ -72,9 +72,6 @@ def parse_result(content):
         return None
 
 
-# ---------------------------------------------------------------------------
-# Scripted model
-# ---------------------------------------------------------------------------
 
 class Actor:
     """One conversation's script: turns of steps, advanced only by its own results.
@@ -180,9 +177,6 @@ def keep(key, field, then):
     return action
 
 
-# ---------------------------------------------------------------------------
-# Scenarios
-# ---------------------------------------------------------------------------
 
 def agents_scenario():
     """(1) spawn -> list -> wait -> message (resume) -> wait."""
@@ -209,7 +203,6 @@ def jobs_scenario():
     parent = Actor('parent', [('jobs-1', [
         call('bash', {'command': JOB_COMMAND, 'description': 'Start fixture job', 'run_in_background': True}),
         call('job_list', {}),
-        # Copy the listed id, not the receipt: jobs[].id must be a valid job_id.
         keep('job', lambda r: r['jobs'][0]['id'],
              call('job_output', lambda model, _: {'job_id': model.values['job'], 'wait': True, 'timeout_seconds': 1})),
         call('job_kill', lambda model, _: {'job_id': model.values['job'], 'reason': 'No longer needed'}),
@@ -261,7 +254,6 @@ def compaction_scenario():
                 'prompt': '[[actor:worker-b]] Summarize the Workflow toggles.'})),
             keep('b', lambda r: r['agent_id'],
                  call('wait_agent', lambda model, _: {'agent_id': model.values['b'], 'timeout_seconds': 30})),
-            # Held until worker-a has started its job and parked its next request.
             call('interrupt_agent', lambda model, _: {'agent_id': model.values['a']}, 'a-parked'),
             keep('job', lambda r: r['background_job_ids'][0],
                  say('Paused the watcher.', then=lambda model, _: model.release('a-hold'))),
@@ -287,7 +279,6 @@ def compaction_scenario():
     return ScriptedModel([parent, worker_a, worker_b], gates=['a-parked', 'a-hold'], summary=compaction_summary)
 
 
-# Each scenario: scripted model factory and the driver plan of user turns and manual compactions.
 SCENARIOS = {
     'agents': (agents_scenario, [
         ('turn', '[[actor:parent]] [[turn:agents-1]] Review the settings write path with one explore child.')]),
@@ -303,9 +294,6 @@ SCENARIOS = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Product driver
-# ---------------------------------------------------------------------------
 
 def config(base):
     return f'''approval_mode = "full_access"
@@ -395,7 +383,6 @@ async def quiesce(run, client, thread, settled_turns):
         if idle and len(run.requests) == count and not any(
                 state != 'settled' for state in run.step_states[:count] if state != 'failed'):
             return
-        # Drain additional parent attempts (inbox wakes) so the queue stays bounded.
         while not client.settled[thread].empty():
             settled_turns.append(client.settled[thread].get_nowait())
 

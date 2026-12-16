@@ -27,7 +27,6 @@ describe('ExpressVisualization Table', () => {
     expect(getByRole('cell', { name: '-2' })).toBeTruthy();
     const missing = container.querySelector('[data-missing]');
     expect(missing?.textContent).toBe('—');
-    // Explicit columns win: a key absent from `columns` never renders.
     expect(getByRole('columnheader', { name: 'note' })).toBeTruthy();
   });
 
@@ -59,7 +58,6 @@ describe('ExpressVisualization LineChart', () => {
     const legend = container.querySelector('ul');
     expect(legend?.textContent).toContain('units');
     expect(container.querySelector('figcaption')?.textContent).toBe('销量趋势');
-    // Data crosses zero, so the baseline is drawn.
     expect(parts(container, 'zero')).toHaveLength(1);
   });
 
@@ -95,7 +93,6 @@ describe('ExpressVisualization LineChart', () => {
       ]} x="t" y={['a', 'b']} />,
     );
     const xs = [...parts(container, 'point')].map(circle => Number(circle.getAttribute('cx')));
-    // Sorted by x: the 2→10 gap dwarfs the 1→2 gap only on a linear scale.
     expect(xs[2] - xs[1]).toBeGreaterThan((xs[1] - xs[0]) * 3);
     const legend = container.querySelector('ul');
     expect(legend?.textContent).toContain('a');
@@ -112,7 +109,6 @@ describe('ExpressVisualization BarChart', () => {
     const bars = parts(container, 'bar');
     expect(bars).toHaveLength(3);
     const zeroY = Number(parts(container, 'zero')[0].getAttribute('y1'));
-    // Negative bar hangs below the baseline; positive bars rise above it.
     expect(Number(bars[0].getAttribute('y'))).toBe(zeroY);
     expect(Number(bars[1].getAttribute('y'))).toBeLessThan(zeroY);
     expect(Number(bars[2].getAttribute('y'))).toBeLessThan(zeroY);
@@ -127,7 +123,6 @@ describe('ExpressVisualization BarChart', () => {
       ]} x="m" y={['p', 'q']} />,
     );
     const bars = parts(container, 'bar');
-    // q is missing for row b: 2 + 1 = 3 bars; zero-height p/a still paints.
     expect(bars).toHaveLength(3);
     const zeroBar = bars[0];
     expect(Number(zeroBar.getAttribute('height'))).toBeGreaterThan(0);

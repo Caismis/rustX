@@ -1,5 +1,3 @@
-//! Recovery of the per-file writer after a write group fails.
-
 use crate::inbox::InboxStore;
 use crate::sqlite::SqliteConversationStore;
 use crate::sqlite::test_support::draft;
@@ -12,8 +10,6 @@ fn transient_busy_timeout_does_not_poison_the_session_writer() {
     let store = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
     store.accept_inbound(draft("first")).unwrap();
 
-    // Another process's writer holds the Session file's write lock past the
-    // 5 s busy budget (a slow group commit, compaction, or bulk copy).
     let blocker = rusqlite::Connection::open(&path).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
     let start = std::time::Instant::now();
@@ -53,7 +49,6 @@ fn rejected_sql_commit_rolls_back_and_the_writer_serves_the_next_group() {
     let error = rejected.expect_err("SQLite rejected the group commit");
     assert!(error.to_string().contains("constraint"), "{error}");
 
-    // The failed batch must leave its sequence free for the next commit.
     assert_eq!(
         store.accept_inbound(draft("next")).unwrap().sequence.get(),
         2

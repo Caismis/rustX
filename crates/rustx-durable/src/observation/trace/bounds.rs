@@ -42,10 +42,6 @@ pub const TRACE_PAGE_BYTES: usize = 128 * 1024;
 pub const TRACE_DETAIL_BYTES: usize = 512 * 1024;
 /// Longest native identity retained; a longer one is omitted, never shortened.
 pub const TRACE_IDENTITY_BYTES: usize = 512;
-// A certified extension identity is bounded by its own contract, strictly
-// below the Trace identity bound, so exact extension provenance always fits
-// a summary row whole. Trace reuses that proof instead of adding a second
-// bound that could truncate one identity into a different one.
 const _: () = assert!(
     rustx_types::runtime::identity::CertifiedExtensionIdentity::MAX_BYTES < TRACE_IDENTITY_BYTES
 );
@@ -110,8 +106,6 @@ impl TracePreview {
     /// Collapses whitespace and bounds the result to one preview line.
     #[must_use]
     pub fn of(text: &str) -> Self {
-        // Bound the scanned source first: collapsing a megabyte of text to
-        // produce 512 bytes would make preview cost grow with content size.
         let source = TraceText::bounded(text, TRACE_PREVIEW_BYTES * 8);
         let collapsed = source.text.split_whitespace().collect::<Vec<_>>().join(" ");
         let bounded = TraceText::bounded(&collapsed, TRACE_PREVIEW_BYTES);
@@ -191,10 +185,6 @@ impl TraceJson {
     }
 }
 
-/// The marker substituted for a subtree beyond the depth or node budget.
-///
-/// A distinctive string keeps elision visible in the reader rather than
-/// silently presenting a shortened object as the recorded one.
 const ELIDED: &str = "[trace: elided]";
 
 fn bound_value(
@@ -240,8 +230,6 @@ fn bound_value(
                     *truncated = true;
                     break;
                 }
-                // Never shorten keys: two long names could collapse into
-                // one and silently change the recorded structure.
                 *budget -= 1;
                 if key.len() > TRACE_JSON_STRING_BYTES {
                     *truncated = true;
@@ -355,7 +343,6 @@ mod tests {
         }
     }
 
-    /// Text is cut on a character boundary, never inside a code point.
     #[test]
     fn bounded_text_cuts_on_character_boundaries() {
         let text = "é".repeat(10);
@@ -364,7 +351,6 @@ mod tests {
         assert_eq!(bounded.text, "éé");
     }
 
-    /// Complete text is not marked truncated.
     #[test]
     fn complete_text_is_not_marked_truncated() {
         let bounded = TraceText::bounded("short", 64);
@@ -372,7 +358,6 @@ mod tests {
         assert_eq!(bounded.text, "short");
     }
 
-    /// A preview collapses whitespace into one line.
     #[test]
     fn preview_collapses_whitespace() {
         let preview = TracePreview::of("first\n\n  second\tthird ");
@@ -380,7 +365,6 @@ mod tests {
         assert!(!preview.truncated);
     }
 
-    /// An oversized preview source is reported as truncated.
     #[test]
     fn preview_reports_truncation() {
         let preview = TracePreview::of(&"x".repeat(4096));
@@ -388,7 +372,6 @@ mod tests {
         assert!(preview.text.len() <= super::TRACE_PREVIEW_BYTES);
     }
 
-    /// Nesting past the depth bound becomes a visible elision marker.
     #[test]
     fn json_depth_is_bounded_visibly() {
         let mut value = serde_json::json!("leaf");
@@ -404,7 +387,6 @@ mod tests {
         );
     }
 
-    /// A wide value is bounded by node count, not only by depth.
     #[test]
     fn json_node_count_is_bounded() {
         let value = serde_json::Value::Array(
@@ -434,7 +416,6 @@ mod tests {
         assert_eq!(bounded.value, serde_json::json!({"kept": 2}));
     }
 
-    /// A single enormous string leaf is bounded on its own.
     #[test]
     fn json_string_leaves_are_bounded() {
         let value = serde_json::json!({ "code": "a".repeat(TRACE_JSON_STRING_BYTES * 2) });
@@ -444,7 +425,6 @@ mod tests {
         assert!(code.len() <= TRACE_JSON_STRING_BYTES);
     }
 
-    /// A small structured value crosses intact and unmarked.
     #[test]
     fn small_json_is_complete() {
         let value = serde_json::json!({ "path": "src/main.rs", "limit": 20 });
@@ -453,7 +433,6 @@ mod tests {
         assert_eq!(bounded.value, value);
     }
 
-    /// Identity admission is a length decision, never a rewriting one.
     #[test]
     fn oversized_identities_are_rejected_not_shortened() {
         assert!(identity_fits("call-1"));

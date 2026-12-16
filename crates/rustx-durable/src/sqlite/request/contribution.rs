@@ -120,9 +120,6 @@ pub fn validate_contribution_start(
     Ok(())
 }
 
-/// A retry can extend only the emission-free native reminder lane. Previously
-/// accepted refreshes authenticate against the preceding immutable request;
-/// a new refresh additionally requires a newly activated checkpoint.
 fn verify_native_reminder_retry_tx(
     transaction: &Transaction<'_>,
     snapshot: &RequestSnapshot,
@@ -236,8 +233,6 @@ pub fn verify_frozen_contributions_tx(
                 "frozen contribution is absent from exact typed request".to_owned(),
             ));
         }
-        // The original snapshot is immutable even if a newer head for this
-        // producer/key exists. A retry verifies its own logical-step receipt.
         let mut origin = snapshot.identity.clone();
         origin.retry_number = 0;
         let (original, started, _) = read_request_snapshot_tx(transaction, &origin.request_id())?

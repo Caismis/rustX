@@ -1,10 +1,5 @@
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-// Adapted from DeepSeek Harness ui-chat ChatGroupSeat ProcessGroupHeader and
-// step-process processTitle: a settled process group's activity title with its
-// hover/expanded chevron, over a capped body whose scrollable ends fade.
-// Native composition supplies live titles and whether a presentation mode
-// exposes the body directly; manual disclosure state remains with its owner.
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { IconAgentPresetOutline16, IconApiOutline14, IconBrowseOutline16, IconChevronDownOutline14, IconChevronUpOutline14, IconCodeOutline16, IconEditOutline16, IconGlobeOutline14, IconPlanOutline14, IconQuestionOutline14, IconSearchOutline16, IconSparkle16, IconThinkOutline14 } from '../primitives/icons';
@@ -69,7 +64,6 @@ function useStableLiveTitle(desired: LiveTitleState, active: boolean): LiveTitle
   return active ? displayed : desired;
 }
 
-/** A closed group's title from its top three categories, without counts. */
 function useProcessTitle(counts: StepCounts) {
  const tx = useTranslation();
  const labels = counts.slice(0, 3).map(({ kind }) => tx(`agent:step-process.done.${kind}`));
@@ -108,8 +102,6 @@ export function StepGroup({ id, counts, open, onToggle, onReveal, hidden = false
   const focusToggle = () => {
     const toggle = titleRef.current;
     if (toggle === null || toggle.closest('[hidden], [inert]') === null) return toggle;
-    // A folding process also hides this title. Keep focus on the Turn's visible
-    // header instead of reopening the step body.
     const owner = toggle.closest<HTMLElement>('[data-turn-process-owner]')?.dataset.turnProcessOwner;
     if (owner === undefined) return toggle;
     return [...toggle.ownerDocument.querySelectorAll<HTMLElement>('[data-turn-process]')]

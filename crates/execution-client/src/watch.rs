@@ -1,4 +1,3 @@
-//! Session-owned descriptor watchers and bounded change hints.
 pub(crate) mod config;
 mod native;
 
@@ -89,7 +88,6 @@ impl Pending {
                 self.resync = true;
                 continue;
             }
-            // JSON escaping can occupy six bytes per authored byte.
             let charge = spelling.len().saturating_mul(6) + 8;
             if self.paths.contains(relative) {
                 continue;
@@ -318,7 +316,6 @@ impl Watches {
                 Err(mpsc::TryRecvError::Disconnected) => return WatchReply::Unknown { id },
             }
         }
-        // Concurrent control stop also removes the entry only after proof.
         WatchReply::Changed(WatchChange {
             id,
             changed_paths: Vec::new(),
@@ -416,7 +413,6 @@ mod tests {
         watches
             .register(&root, &base, directory, "directory".into(), |_| {})
             .unwrap();
-        // Withhold the stopped observer's cleanup receipt after replacing its path.
         let (finish, pending) = mpsc::channel();
         watches
             .active

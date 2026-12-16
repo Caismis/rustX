@@ -18,8 +18,6 @@ for (const [width, zh] of [[1440, false], [390, true]] as const) {
     let sessionId: string;
     const message = page.getByRole('textbox', { name: zh ? '消息' : 'Message', exact: true });
     const settled = async (previousAttempt?: string) => {
-      // The narrow sidebar is unmounted. Read the exact native attached target,
-      // independently of whether a sidebar Session button is in the DOM.
       const target = await wire.attachedTarget(sessionId);
       let attemptId: string | undefined, response: CompletedResponseView | undefined;
       await expect.poll(() => {
@@ -53,13 +51,10 @@ for (const [width, zh] of [[1440, false], [390, true]] as const) {
         await page.getByRole('button', { name: '主页' }).click();
       }
       await send('Earlier question'); await expect(page.getByText('Earlier answer stays.', { exact: true })).toBeVisible(); const earlier = await settled();
-      // Chat hides the initial system prompt (Harness hidden rows): no late
-      // disclosure can move a later pointer target.
       await expect(page.locator('.chat-reading-surface [data-system-change]')).toHaveCount(0);
       await send('Retry this question'); await expect(page.getByRole('heading', { name: 'Original response' })).toBeVisible(); const original = await settled(earlier.attemptId);
       await expect(page.getByText('Old reply to replace.', { exact: true })).toBeVisible();
       const surface = await page.locator('.chat-reading-surface').elementHandle(), editor = await message.elementHandle();
-      // Settlement and the response action tail have separate publication frontiers.
       const retry = page.locator(`[data-turn-tail=${JSON.stringify(attemptOwnerKey(original.response.origin))}]`)
         .getByRole('button', { name: zh ? '重新生成' : 'Regenerate', exact: true });
       expect(original.response.retry_locator).toBeTruthy();
@@ -93,7 +88,6 @@ for (const [width, zh] of [[1440, false], [390, true]] as const) {
         requestAnimationFrame(sample);
       });
       await page.screenshot({ path: `/tmp/rustx-retry-pending-${width}.png` });
-      // Hold real acknowledgements at every native handoff; no semantic result is fabricated.
       for (const next of ['session/switchNode', 'thread/resume', 'inbound/queue']) {
         wire.holdNext(next); wire.releaseHeld(); await expect.poll(wire.held).toBe(1);
         await expect(page.getByRole('heading', { name: 'Original response' })).toHaveCount(0);

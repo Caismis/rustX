@@ -65,7 +65,6 @@ fn tokenize(text: &str) -> Vec<String> {
 }
 
 fn schema_text(root: &Value, text: &mut String) {
-    // Local $ref chains can be much deeper than the JSON document itself.
     let mut pending = vec![root];
     let mut seen = HashSet::new();
     while let Some(schema) = pending.pop() {

@@ -422,10 +422,6 @@ export function shadowedDefinition(source: SourceSettings | undefined, scope: So
   if (user) return { path: user.source.path, seed: user.source.authored ?? undefined, withheld: [], diagnostic: user.source.diagnostic ?? undefined };
   return inventoried === undefined ? undefined : { path: inventoried, withheld: [] };
 }
-/** A Workspace MCP override seed from the inherited User definition: its
- * non-secret shape and environment *references* only. Literal values are
- * dropped even if a projection ever carried one, and nothing is retained,
- * because retained keys can only name values the Workspace document holds. */
 function mcpOverrideSeed(view: McpView): McpWrite {
   const { env: _env, headers: _headers, ...definition } = view.definition;
   return { definition, retained_env: [], retained_headers: [] };

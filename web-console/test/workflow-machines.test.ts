@@ -16,8 +16,6 @@ import { isDirty, workflowEditorMachine, type FieldCommand } from '../src/app/wo
 import { workflowSurfaceMachine } from '../src/app/workflows/machines/surface';
 import { scopeKey, USER_SCOPE, type WorkflowScope, type WorkflowScopePort } from '../src/app/workflows/port';
 
-/** Every ordering below is established by a deferred promise the test
- * releases itself: no sleeps, timers or scheduling assumptions. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -81,7 +79,6 @@ describe('Workflow editor races', () => {
     expect(check?.generation).toBe(checked);
     expect(generation).toBe(checked + 1);
     expect(sameDocument(script.checks[0].document, editor.getSnapshot().context.document)).toBe(false);
-    // A newer check stops the older one: its late result has no path in.
     editor.send({ type: 'CHECK' });
     editor.send({ type: 'CHECK' });
     script.checks[2].result.resolve({ ...valid, dependencies: { status: 'admitted', context: '/w' } });
@@ -108,7 +105,6 @@ describe('Workflow editor races', () => {
     expect(context.receipt).toMatchObject({ revision: 'sha256:n', confirmed: true });
     expect(context.document?.description).toBe('generation N+1');
     expect(isDirty(context)).toBe(true);
-    // The next save is guarded by the committed revision.
     editor.send({ type: 'SAVE' });
     expect(script.writes[1].expected).toBe('sha256:n');
   });
@@ -143,7 +139,6 @@ describe('Workflow editor races', () => {
     expect(script.reads).toHaveLength(2);
     script.reads[1].result.resolve({ ...source('flow', 'sha256:landed'), document: attempted });
     await flush();
-    // Native names the revision the attempted candidate commits as.
     expect(sameDocument(script.checks[0].document, attempted)).toBe(true);
     script.checks[0].result.resolve({ ...valid, revision: 'sha256:landed' });
     await flush();
@@ -153,7 +148,6 @@ describe('Workflow editor races', () => {
     expect(isDirty(context)).toBe(false);
     expect(script.writes).toHaveLength(1);
 
-    // An uncertain save that did not land is reported, and only then may save again.
     editor.send({ type: 'EDIT', apply: describeAs('second') });
     editor.send({ type: 'SAVE' });
     script.writes[1].result.reject(new RpcFailure({ code: -32000, message: 'unknown', data: { kind: 'outcome_unknown' } }));
@@ -169,8 +163,6 @@ describe('Workflow editor races', () => {
   it('recognizes its own native-normalized commit after a lost acknowledgement and keeps the later generation', async () => {
     const script = scripted();
     const editor = await readyEditor(script);
-    // Generation N omits the timeout; native writes the default explicitly
-    // and every ordinary edge with an explicit null port.
     editor.send({ type: 'EDIT', apply: document => setWorkflow(document, { description: 'generation N', timeout_seconds: undefined }) });
     const attempted = editor.getSnapshot().context.document!;
     expect(attempted.timeout_seconds).toBeUndefined();
@@ -194,7 +186,6 @@ describe('Workflow editor races', () => {
     expect(context.document).toBe(later);
     expect(isDirty(context)).toBe(true);
     expect(script.writes).toHaveLength(1);
-    // The next write is guarded by the committed revision, not the old base.
     editor.send({ type: 'SAVE' });
     expect(script.writes[1].expected).toBe('sha256:n');
   });
@@ -226,7 +217,6 @@ describe('Workflow editor races', () => {
     expect(script.writes).toHaveLength(0);
     expect(editor.getSnapshot().context.notice).toEqual({ kind: 'pending_fields', count: 1 });
     expect(editor.getSnapshot().context.drafts[encodeField(blockField(ROOT, ['input']))].text).toBe('{ "type": ');
-    // Discarding is explicit; then the document is clean and saves again.
     editor.send({ type: 'DISCARD_DRAFTS' });
     expect(isDirty(editor.getSnapshot().context)).toBe(false);
   });
@@ -272,7 +262,6 @@ describe('Workflow editor races', () => {
     const semantic = editor.getSnapshot().context.document!;
     const after = { decision: { x: 240, y: 80 } };
     editor.send({ type: 'EDIT', apply: document => setPositions(document, ROOT, after) });
-    // A completed drag is a full-file edit and advances the generation.
     const generation = editor.getSnapshot().context.generation;
     editor.send({ type: 'UNDO' });
     let context = editor.getSnapshot().context;
@@ -362,7 +351,6 @@ describe('field drafts in the editor machine', () => {
     editor.send({ type: 'DRAFT', address: ready, text: '"first"' });
     const first = draft(editor).version;
     editor.send({ type: 'DRAFT', address: ready, text: '"second"' });
-    // A request for the older version applies nothing and clears nothing.
     editor.send({ type: 'APPLY_DRAFT', field, version: first, command: json });
     expect(draft(editor).text).toBe('"second"');
     expect(status(editor)).toMatchObject({ arguments: { fields: { status: { value: 'ready' } } } });
@@ -390,18 +378,15 @@ describe('field drafts in the editor machine', () => {
     const editor = await readyEditor(script);
     editor.send({ type: 'EDIT', apply: document => setField(document, ready, 'edited') });
     editor.send({ type: 'DRAFT', address: ready, text: '"mine"' });
-    // An unrelated change leaves the draft alone.
     editor.send({ type: 'EDIT', apply: describeAs('unrelated') });
     expect(draft(editor).conflict).toBeUndefined();
     editor.send({ type: 'UNDO' });
     editor.send({ type: 'UNDO' });
     expect(draft(editor)).toMatchObject({ text: '"mine"', conflict: 'changed' });
-    // Neither a stale application nor Save reapplies it.
     editor.send({ type: 'APPLY_DRAFT', field, version: draft(editor).version, command: json });
     expect(status(editor)).toMatchObject({ arguments: { fields: { status: { value: 'ready' } } } });
     editor.send({ type: 'SAVE' });
     expect(script.writes).toHaveLength(0);
-    // Redo back to the value it began on does not silently clear the mark.
     editor.send({ type: 'REDO' });
     expect(draft(editor).conflict).toBe('changed');
     editor.send({ type: 'KEEP_DRAFT', field });
@@ -413,14 +398,11 @@ describe('field drafts in the editor machine', () => {
 
   it('never attaches a draft to another field after deletion, a kind change or an unidentified array resize', async () => {
     const editor = await readyEditor();
-    /** The one draft holding `text`, wherever it is kept, and its key. */
     const holding = (text: string) => {
       const found = Object.entries(editor.getSnapshot().context.drafts).filter(([, value]) => value.text === text);
       expect(found).toHaveLength(1);
       return { key: found[0][0], draft: found[0][1] };
     };
-    // Deletion, then a new node under the same id: the text stays the old
-    // field's, detached from any address a field shows.
     editor.send({ type: 'DRAFT', address: ready, text: '"kept"' });
     editor.send({ type: 'EDIT', apply: document => deleteNodes(document, ROOT, ['ready']) });
     expect(holding('"kept"').draft).toMatchObject({ conflict: 'missing', address: ready });
@@ -435,7 +417,6 @@ describe('field drafts in the editor machine', () => {
     expect(editor.getSnapshot().context.drafts).toEqual({});
     expect(editor.getSnapshot().context.notice).toBeUndefined();
 
-    // A value-kind change removes the literal the text was typed into.
     const revise = nodeField(ROOT, 'revise', ['arguments', 'fields', { key: 'status' }]);
     editor.send({ type: 'DRAFT', address: within(revise, ['value']), text: '"later"' });
     editor.send({ type: 'EDIT', apply: document => setField(document, revise, { type: 'object', fields: {} }) });
@@ -443,8 +424,6 @@ describe('field drafts in the editor machine', () => {
     expect(holding('"later"').draft.conflict).toBe('missing');
     expect(editor.getSnapshot().context.drafts[encodeField(within(revise, ['value']))]).toBeUndefined();
 
-    // An array resize the editor cannot attribute (no array edit) leaves
-    // item identity unknown: the text is kept, detached.
     const predicates = nodeField(ROOT, 'decision', ['cases', 0, 'condition', 'predicates']);
     const first = within(predicates, [0, 'value', 'path'], 'append');
     editor.send({ type: 'DRAFT', address: first, text: 'acceptable' });
@@ -481,7 +460,6 @@ describe('Workflow surface and library', () => {
       return script.port;
     };
     const actor = createActor(workflowSurfaceMachine, { input: { ports } }).start();
-    // Nothing is listed until the library is shown.
     expect([...scripts.values()].every(script => script.lists.length === 0)).toBe(true);
     actor.getSnapshot().context.library.send({ type: 'ACTIVATE' });
     const script = (key: string) => [...scripts].filter(([name]) => name.startsWith(`${key}#`)).map(([, value]) => value);
@@ -527,7 +505,6 @@ describe('Workflow surface and library', () => {
     port.reads[0].result.resolve(source('global_flow'));
     await flush();
     let left = 0;
-    // Clean: leaving the route keeps the same editor and target for return.
     actor.send({ type: 'LEAVE', proceed: () => { left++; } });
     expect(left).toBe(1);
     expect(actor.getSnapshot().context.editor).toBe(editor);

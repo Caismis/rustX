@@ -1,6 +1,4 @@
-//! Runtime control through an attachment: headless interactions and exact
-//! pending-inbound mutations, settled once and never cancelling the attempt.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -190,7 +188,6 @@ async fn headless_interactions_broadcast_survive_disconnect_and_select_one_respo
                 assert_eq!(third_request,request);
                 assert_eq!(coordinator.pending_count(),1);
                 assert_eq!(super::status::read(&third,&initial.conversation_id).await.status,waiting);
-                // A disconnected subscriber never settles shared native work.
                 connection.close(); assert_eq!(coordinator.pending_count(),1);
                 let response = if tool == "read" { InteractionResponse::Approval {decision:ApprovalDecision::Allow} }
                     else { InteractionResponse::Questionnaire {response:QuestionnaireResponse::Declined} };
@@ -450,7 +447,6 @@ async fn direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound
             })]
         };
 
-        // Direct turn/steer on an idle conversation fails with SteerUnavailable and admits nothing.
         assert_eq!(
             rejected(
                 &connection,
@@ -464,8 +460,6 @@ async fn direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound
             .await,
             ErrorData::SteerUnavailable,
         );
-        // Cancellation interrupts the provider wait. Park native settlement
-        // before it clears the cancelled Turn so we can test the closing state.
         let runtime = f.load(0).await.unwrap().unwrap().inspect_runtime().unwrap();
         let closing = Arc::new(Gate::default());
         let settled = Arc::new(Gate::default());
@@ -492,8 +486,6 @@ async fn direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound
         };
         f.gates[0].wait_entered().await;
 
-        // The rejected inputId is reusable. Queue it while the first Turn is
-        // active so the row remains pending for the strict steer assertions.
         let MethodResult::InboundAccepted {
             inbound_sequence, ..
         } = call(
@@ -514,7 +506,6 @@ async fn direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound
             revision: 0,
         };
 
-        // Strict queue-row inbound/steer keeps returning InvalidState for stale/non-steerable attempts.
         assert_eq!(
             rejected(
                 &connection,
@@ -579,7 +570,6 @@ async fn direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound
             ErrorData::InvalidState,
         );
 
-        // Leave no queued work that could start the successor on its own.
         assert!(matches!(
             call(
                 &connection,
@@ -594,8 +584,6 @@ async fn direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound
                 outcome: PendingMutationOutcome::Applied { .. },
             }
         ));
-        // Once the coordinator clears the cancelled Turn, the same exact steer
-        // still refuses admission, and turn/start can start a successor.
         closing.release();
         settled.wait_entered_async().await;
         assert_eq!(

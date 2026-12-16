@@ -1,8 +1,5 @@
 //! Shared allocation-capped JSON encoding for bounded native values.
 
-// Workspace-internal crates: error and panic conditions are documented in
-// prose rather than `# Errors`/`# Panics` sections, and blanket must_use on
-// internal APIs adds noise without callers.
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
@@ -63,7 +60,6 @@ pub fn encode_capped_bytes<T: Serialize + ?Sized>(
 /// (`1.50`, `15e-1`, `1.5`) is irrelevant.
 #[must_use]
 pub fn exact_json_number(literal: &str) -> bool {
-    // What rustX holds and emits for this literal.
     let Ok(number) = serde_json::from_str::<serde_json::Number>(literal) else {
         return false;
     };
@@ -84,9 +80,14 @@ pub fn decimal_round_trips(literal: &str, binary: f64) -> bool {
             .is_some_and(|value| Some(value) == decimal_value(&format!("{binary:e}")))
 }
 
-/// The exact value of a decimal literal as `(negative, significant digits,
-/// exponent)`, with zero normalized to one value.
-fn decimal_value(literal: &str) -> Option<(bool, String, i64)> {
+#[derive(PartialEq, Eq)]
+struct Decimal {
+    negative: bool,
+    digits: String,
+    exponent: i64,
+}
+
+fn decimal_value(literal: &str) -> Option<Decimal> {
     let (negative, unsigned) = literal
         .strip_prefix('-')
         .map_or((false, literal), |rest| (true, rest));
@@ -99,12 +100,20 @@ fn decimal_value(literal: &str) -> Option<(bool, String, i64)> {
     let leading = digits.trim_start_matches('0');
     let significant = leading.trim_end_matches('0');
     if significant.is_empty() {
-        return Some((false, String::new(), 0));
+        return Some(Decimal {
+            negative: false,
+            digits: String::new(),
+            exponent: 0,
+        });
     }
     let exponent = exponent
         .checked_sub(i64::try_from(fraction.len()).ok()?)?
         .checked_add(i64::try_from(leading.len() - significant.len()).ok()?)?;
-    Some((negative, significant.to_owned(), exponent))
+    Some(Decimal {
+        negative,
+        digits: significant.to_owned(),
+        exponent,
+    })
 }
 
 #[cfg(test)]

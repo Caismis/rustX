@@ -27,8 +27,6 @@ export default function JsonCodeView({ labelId, descriptionId, value, onChange, 
   useLayoutEffect(() => {
     const view = editor.current;
     if (!view) return;
-    // Owner resets must replace an unparsed buffer immediately. The React
-    // wrapper normally defers external values while its typing latch is open.
     if (view.state.doc.toString() !== value) view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: value }, annotations: ExternalChange.of(true),
     });

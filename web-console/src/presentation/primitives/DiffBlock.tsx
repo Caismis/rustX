@@ -49,7 +49,6 @@ interface DiffRow {
  text: string
 }
 
-/** Local exhaustiveness helper — this package does not depend on `dsh-llm`. */
 /* v8 ignore next 3 -- closed-union backstop; only reached if a row kind is forged */
 function assertNever(value: never): never {
  throw new Error(`unreachable diff row kind: ${String(value)}`)
@@ -64,7 +63,6 @@ const ROW_CLASS: Record<DiffRow['kind'], string | undefined> = {
  gap: 'text-muted-foreground',
 }
 
-/** Bound synchronous edit-graph search; one replacement consumes two edits. */
 const MAX_DIFF_EDIT_LENGTH = 256
 
 /** Derive exact local patches or a whole-fragment replacement when search exceeds the limit. */
@@ -196,8 +194,6 @@ export function DiffBlock({ diffs, labels, maxLines = DEFAULT_DIFF_MAX_LINES, cl
 
  const hidden = rows.length - maxLines
  const capped = hidden > 0 && !expanded
- // Same split arithmetic as TerminalBlock and the TUI transcript's collapsed
- // card, so a body's head and tail slices agree across the front ends.
  const headLines = Math.ceil(maxLines / 2)
  const tailLines = maxLines - headLines
  const head = capped ? rows.slice(0, headLines) : rows

@@ -1,6 +1,3 @@
-//! Incremental requirements syntax over the already-owned anonymous capture.
-//! Only effective declaration spans are read back and retained. Comments and
-//! leading/trailing whitespace, even on newline-free lines, need constant state.
 use super::{PythonToolError, io_error};
 use std::fs::File;
 use std::os::unix::fs::FileExt;

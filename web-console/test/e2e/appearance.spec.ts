@@ -20,7 +20,6 @@ for (const locale of ['en', 'zh'] as const) test(`Harness appearance cards follo
   await expect(system).toHaveAttribute('aria-pressed', 'true');
   const dark = row.getByRole('button', { name: label('Dark', '深色'), exact: true });
   await dark.focus(); await page.keyboard.press('Space');
-  // Appearance commits on choice; the segment and theme follow immediately.
   await expect(dark).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('body')).toHaveAttribute('data-ds-dark-theme', '');
   await page.emulateMedia({ colorScheme: 'dark' }); await page.emulateMedia({ colorScheme: 'light' });

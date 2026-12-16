@@ -57,7 +57,6 @@ impl ServerFixture {
         std::fs::create_dir_all(&workspace).unwrap();
         let config = root.path().join("rustx.toml");
         std::fs::write(&config,toml::to_string_pretty(&serde_json::json!({
-                // Host broadcast conformance is not a permission test.
                 "approval_mode": "full_access",
                 "agent":{"model":{"model":"emulator/chat-model"},"tools":{"native": {}}},
                 "providers":{"emulator":{"protocol":"openai_chat_completions","base_url":provider.openai_base_url(),"api_key":"$HOST_TEST_KEY"}},
@@ -243,9 +242,6 @@ async fn stream_large_result(
             if sequence == 6
                 && let Some(blocked) = backpressure.take()
             {
-                // The first over-preview fragment and the next three fill
-                // the writer's four slots. The fifth leaves storage
-                // unavailable while the Host receive loop still progresses.
                 blocked.check_health_and_release().await;
                 assert_eq!(saved_files(scratch), [] as [std::path::PathBuf; 0]);
             }
@@ -258,8 +254,6 @@ async fn stream_large_result(
                     observer.wait_for_files(scratch, &[loser, staged]).await;
                 } else if refuse_save && !storage_conflict {
                     observer.wait_for_files(scratch, &[staged]).await;
-                    // Advance the actual private file outside its writer so the
-                    // Client's next contiguous append detects a storage error.
                     let [file] = saved_files(scratch).try_into().unwrap();
                     std::fs::OpenOptions::new()
                         .write(true)
@@ -524,8 +518,6 @@ async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit
             assert_eq!(working.status,rustx::app_server::thread_status::ThreadStatus::Active{active_flags:vec![]},"Host callbacks are ordinary active execution without human waits");
             let ServerRequestMethod::ToolCall(tool)=&call.call else {panic!("tool callback")};
             assert_eq!(tool.thread_id,thread.id); assert_eq!(tool.turn_id,turn_id); assert_eq!(tool.namespace.as_deref(),Some("business")); assert_eq!(tool.tool,"lookup"); assert_eq!(tool.arguments,serde_json::json!({"key":"invoice"}));
-            // Both application handlers have observed/executed the call before
-            // either answer is selected. Generic clients deliberately ignore it.
             let effects = root.path().join("application-effects");
             for (handler, request) in [("first", &call), ("second", &copy)] {
                 use std::io::Write as _;

@@ -61,8 +61,6 @@ export function deriveSessionProductState(tx: Translate, state: Pick<ClientView,
     detail: tx('common:copy.use-matching-web-and-server-versions-review-connection-settings-before-connecting-again') };
   if (recovery?.action === 'refresh') return { status: 'unavailable', label: tx('common:session-product.observation-unavailable'), severity: 'warning', recovery,
     detail: tx('common:session-product.observation-unavailable-detail') };
-  // A deliberate lineage handoff can briefly release its attachment while the
-  // physical connection stays healthy. This is progress, not recovery.
   if (transition && state.connection === 'connected' && !view?.error) return {
     status: 'connecting', severity: 'quiet',
     label: transition === 'fork' ? tx('common:session-product.forking')

@@ -1,20 +1,7 @@
-//! Agent definitions in catalog publications: inherited agents, frozen
-//! admitted children, Agent changes committed with their capability closure,
-//! and the agent control group of one admitted generation.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
-/// Issue #459: desired Named Agent membership is not an adopted invocation.
-/// One valid source generation removes the selected `local/a`, adds `local/c`
-/// as the new default and admits `reviewer`, an Agent that names no model.
-/// With Capability preparation held, the catalog is already published: both
-/// native surfaces discover `local/c`, `local/a` is reported unavailable, and
-/// the committed closure — no `reviewer`, no `subagent` or `review` Tool — is
-/// the same snapshot. Released, the Capability closure commits automatically
-/// while `local/a` stays explicitly unavailable; `session/setModel(local/c)`
-/// reopens admission, and the next Attempt and the Workflow child it drives
-/// run `local/c` with `reviewer`.
-#[allow(clippy::too_many_lines)] // one ordered acceptance sequence
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
     use super::super::protocol::{attach, call, initialize};
@@ -35,12 +22,10 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let host = fixture.manager.configuration_host(&id).unwrap();
-        // Read-only beside the App Server's writer attachment.
         let (client, _) = host
             .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
             .unwrap();
         let model = |id: &str| SessionModelConfig::of(ModelRef::parse(id).unwrap());
-        // The fresh Session already selects `local/a`.
         assert_eq!(runtime.model_view().configured, model("local/a"));
         let retained = || {
             fixture
@@ -73,7 +58,6 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
         .await;
         probe.before_configuration_prepare.entered().await;
 
-        // Capability preparation is held; the catalog is already published.
         let application = fixture.manager.configuration_application(&id).unwrap();
         let published_revision = application.desired.input_revision.clone().unwrap();
         assert_eq!(
@@ -107,12 +91,10 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
             .await,
         );
         assert_eq!(served, catalog);
-        // `local/a` stays configured, reported unavailable, nothing substituted.
         let view = runtime.model_view();
         assert_eq!(view.configured, model("local/a"));
         assert!(view.unavailable.as_deref().unwrap().contains("local/a"));
         assert_eq!(view.effective, selected.effective);
-        // The adopted closure is untouched: `reviewer` is not admitted.
         let published = runtime.runtime_resources();
         assert!(Arc::ptr_eq(before.capability(), published.capability()));
         let new = published.configuration().unwrap().clone();
@@ -150,9 +132,6 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
             Err(InboundAdmissionError::ModelUnavailable { .. })
         ));
 
-        // The Capability change prepares over the published binding and the
-        // idle Session commits it at once: no client confirms it, and the
-        // unavailable selection stays explicit rather than substituted.
         probe.before_configuration_prepare.release();
         let application = applied(&fixture, 0).await;
         assert_eq!(
@@ -182,7 +161,6 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
             [] as [std::string::String; 0]
         );
 
-        // Explicit recovery through `session/setModel` reopens admission.
         assert!(matches!(
             call(
                 &connection,
@@ -217,8 +195,6 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
         assert_eq!(runtime.model_view(), *view);
         assert_eq!(retained().session_model(), &model("local/c"));
 
-        // The next Attempts run `local/c` with the committed `reviewer`, and
-        // the Workflow child they drive inherits `local/c` at admission.
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         runtime.submit_inbound(issue459_text("on c")).await.unwrap();
         fixture.gates[0].wait_entered().await;
@@ -270,7 +246,6 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
     .await;
 }
 
-/// The request bodies sent from `from` on, parsed.
 fn issue459_bodies_from(fixture: &Fixture, from: usize) -> Vec<serde_json::Value> {
     fixture.provider.request_bodies()[from..]
         .iter()
@@ -278,7 +253,6 @@ fn issue459_bodies_from(fixture: &Fixture, from: usize) -> Vec<serde_json::Value
         .collect()
 }
 
-/// The one Workflow child request among `bodies`.
 fn issue459_child(bodies: &[serde_json::Value]) -> &serde_json::Value {
     let children: Vec<_> = bodies
         .iter()
@@ -292,26 +266,14 @@ fn issue459_child(bodies: &[serde_json::Value]) -> &serde_json::Value {
     children[0]
 }
 
-/// Issue #459 with an adopted Named Agent that names its own model.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Issue459AgentEdit {
-    /// `reviewer`'s instructions change; it still names `local/b`.
     Definition,
-    /// `reviewer` now names the new `local/c` instead of `local/b`.
     Selection,
-    /// The catalog entry `local/b` that `reviewer` names gains parameters.
     CatalogEntry,
 }
 
-/// Root runs the Workflow `review`, whose Agent `reviewer` names `local/b`.
-/// One generation removes the Session's `local/a`, adds `local/c` and makes
-/// `edit`. A changed definition or selection is the Capability unit's and a
-/// changed catalog entry changes the committed invocation itself; either way
-/// the idle Session commits the complete closure automatically, while the
-/// removed Session selection stays explicitly unavailable. The explicit
-/// selection of `local/c` reopens admission, and the next child runs exactly
-/// the committed definition and invocation.
-#[allow(clippy::too_many_lines)] // one ordered sequence per edit
+#[allow(clippy::too_many_lines)]
 async fn issue459_explicit_agent_edit(edit: Issue459AgentEdit) {
     use crate::model::catalog::ModelRef;
     use crate::model::session::SessionModelConfig;
@@ -409,18 +371,7 @@ async fn issue459_explicit_agent_edit(edit: Issue459AgentEdit) {
     fixture.close().await;
 }
 
-/// Issue #459: an Attempt and the child it admitted stay frozen across a
-/// mixed publication. Root runs the Workflow `review`, whose `reviewer`
-/// inherits the Attempt's `local/a`; the child is parked at its first
-/// provider response (Root's own requests carry `request-B` and pass). One
-/// generation then removes `local/a`, adds `local/c`, admits `reviewer` by
-/// name and rewrites its instructions. The catalog publishes, but the parked
-/// child finishes with `local/a` and the instructions it froze, and Root's
-/// continuation keeps `local/a` and its Tools: no `subagent` leaks in. The
-/// publication changes only future work: the closure commits after the
-/// Attempt settles, new work is refused until `local/c` is selected, and the
-/// next child then inherits `local/c` and the committed definition.
-#[allow(clippy::too_many_lines)] // one ordered acceptance sequence
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_admitted_child_stays_frozen_across_mixed_agent_publication() {
     use crate::model::catalog::ModelRef;
@@ -447,7 +398,6 @@ async fn issue459_admitted_child_stays_frozen_across_mixed_agent_publication() {
             .submit_inbound(issue459_text("request-B frozen"))
             .await
             .unwrap();
-        // The child is admitted and parked at its first provider response.
         fixture.gates[0].wait_entered().await;
 
         issue459_write_reviewer(&fixture, "issue459 reviewer v2", None);
@@ -498,8 +448,6 @@ async fn issue459_admitted_child_stays_frozen_across_mixed_agent_publication() {
             assert!(!tools.contains(&"subagent".to_owned()), "{tools:?}");
         }
 
-        // Settlement committed the staged closure; new work still waits for
-        // an explicit correction of the removed selection.
         applied(&fixture, 0).await;
         assert!(matches!(
             runtime
@@ -530,7 +478,6 @@ async fn issue459_admitted_child_stays_frozen_across_mixed_agent_publication() {
             (&child["temperature"], &child["seed"]),
             (&json!(0.25), &json!(7))
         );
-        // The Workflow uses the new definition. Direct additions wait for a new context.
         assert!(child.to_string().contains("issue459 reviewer v2"));
         assert!(
             bodies
@@ -542,7 +489,6 @@ async fn issue459_admitted_child_stays_frozen_across_mixed_agent_publication() {
     .await;
 }
 
-/// Issue #459: a committed Agent's changed definition commits with its unit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_agent_definition_change_commits_with_its_capability_closure() {
     Box::pin(bounded(issue459_explicit_agent_edit(
@@ -551,8 +497,6 @@ async fn issue459_agent_definition_change_commits_with_its_capability_closure() 
     .await;
 }
 
-/// Issue #459: a committed Agent's changed explicit model selection commits
-/// with its unit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_agent_selection_change_commits_with_its_capability_closure() {
     Box::pin(bounded(issue459_explicit_agent_edit(
@@ -561,8 +505,6 @@ async fn issue459_agent_selection_change_commits_with_its_capability_closure() {
     .await;
 }
 
-/// Issue #459: a catalog that changes what a committed Agent's own selection
-/// resolves to commits with the complete closure.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_catalog_changing_an_agent_invocation_commits_its_closure() {
     Box::pin(bounded(issue459_explicit_agent_edit(
@@ -571,8 +513,6 @@ async fn issue459_catalog_changing_an_agent_invocation_commits_its_closure() {
     .await;
 }
 
-/// The Agent control names and the `subagent` routing description of every
-/// provider request body after `from`.
 fn issue462_offered_controls(fixture: &Fixture, from: usize) -> Vec<(Vec<String>, String)> {
     fixture.provider.request_bodies()[from..]
         .iter()
@@ -608,14 +548,7 @@ async fn issue462_admit(fixture: &Fixture, agents: &[&str]) -> ConfigurationAppl
     settled(fixture, 0).await
 }
 
-/// Issue #462 A01/A02/A08/A09/A10/A14: the five Agent controls reach the
-/// provider's `tools[]` exactly when the Root admits at least one valid named
-/// Agent, as one group of one admitted generation. Discovered but unselected
-/// definitions compose nothing; `0 -> 5 -> 0` and a nonempty-to-nonempty
-/// change publish matching names and routing atomically; an admitted Attempt
-/// keeps its original group and routing across a publication; an invalid
-/// selection publishes nothing and leaves the previous generation effective.
-#[allow(clippy::too_many_lines)] // one ordered publication sequence
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue462_agent_control_group_follows_one_admitted_generation() {
     use crate::local_runtime::configuration::settings::SourceTarget;
@@ -631,7 +564,6 @@ async fn issue462_agent_control_group_follows_one_admitted_generation() {
             )
             .unwrap();
         }
-        // The launch generation admits `reviewer` only.
         let user = fixture
             .manager
             .source_settings(&SourceTarget::User)
@@ -656,8 +588,6 @@ async fn issue462_agent_control_group_follows_one_admitted_generation() {
             sorted == expected
         };
 
-        // The first Attempt (the only one this fixture drives through a Tool
-        // call) is held while a nonempty-to-nonempty publication lands.
         runtime
             .submit_inbound(input("request-B held"))
             .await
@@ -716,7 +646,6 @@ async fn issue462_agent_control_group_follows_one_admitted_generation() {
             assert!(!routing.contains("reviewer"), "{routing}");
         }
 
-        // An invalid selection fails preparation and publishes nothing.
         let tools = runtime
             .runtime_resources()
             .capability()
@@ -741,8 +670,6 @@ async fn issue462_agent_control_group_follows_one_admitted_generation() {
             assert!(routing.contains("- explorer: Explore code"), "{routing}");
         }
 
-        // 5 -> 0: no admission composes none of the group, although both
-        // definitions are still discovered.
         issue462_admit(&fixture, &[]).await;
         applied(&fixture, 0).await;
         let from = fixture.provider.request_bodies().len();

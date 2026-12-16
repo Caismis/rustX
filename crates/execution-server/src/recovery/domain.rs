@@ -1,6 +1,3 @@
-//! Independent execution-domain settlement from a trusted physical owner.
-//! The durable scope is the exact Admission, including its original incarnation.
-
 use super::{MAX_MARKER_BYTES, marker_name};
 use constant_time_eq::constant_time_eq_32;
 use nix::fcntl::{AtFlags, OFlag, openat};

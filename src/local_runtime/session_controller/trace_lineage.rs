@@ -1,9 +1,3 @@
-//! Composed immutable lineage Trace reads. A fork freezes its parent identity,
-//! canonical prefix and journal frontier. Replaying those edges from the exact
-//! selected node authorizes every page, detail and source without retaining a
-//! chain of open stores. Catalog publication ordinals are unique across Sessions
-//! and strictly decrease towards the root, so deletion cannot renumber a cursor.
-
 use super::{SessionController, SessionError, SessionId, SessionNodeId, SessionReadAccess};
 use crate::durable::observation::ObservationReadCut;
 use crate::durable::store::LineageRequest;
@@ -18,9 +12,6 @@ use std::sync::Arc;
 
 const LINKS_PER_PAGE: usize = 256;
 
-// The high word is the immutable source ordinal, the low word the local
-// journal position. Zero in the low word continues *after* an exhausted node.
-// Native cursors have no high word. Decimal strings stay exact on the wire.
 fn composed(ordinal: u64, sequence: u64) -> TraceCursor {
     TraceCursor(format!(
         "trace:{}",
@@ -53,7 +44,6 @@ struct Ancestor {
 struct Link {
     ordinal: u64,
     conversation: ConversationId,
-    // Only a terminal (new or cloned) node needs a store read for its seed.
     retained: Option<u64>,
     earlier: Option<Ancestor>,
 }
@@ -142,9 +132,6 @@ fn history_cut(native: &ObservationReadCut) -> CheckpointReadCut {
     }
 }
 
-/// Present a committed prefix cut to a client. The retained data frontiers
-/// are historical; only the mutable-body epoch belongs to the native head and
-/// is refreshed whenever the cut is validated for a read.
 fn presented_prefix(native: &ObservationReadCut) -> ObservationReadCut {
     let mut cut = native.clone();
     cut.read.mutation_revision = 0;
@@ -164,8 +151,6 @@ fn invalid_cursor() -> SessionError {
 }
 
 impl SessionController {
-    // Each edge is immutable. A missing separately owned source ends the walk,
-    // and no other node can ever answer for its publication ordinal.
     async fn trace_link(
         &self,
         id: &SessionId,
@@ -298,15 +283,12 @@ impl SessionController {
             let selected = self.selected_link(id, node).await?;
             self.preceding_request(selected.earlier).await
         };
-        // Lineage evidence only enriches presentation; it never gates execution.
         request.await.unwrap_or_else(|error| {
             tracing::warn!(session = %id, node = %node, %error, "Lineage request unavailable");
             None
         })
     }
 
-    // Seeking replays only catalog metadata. No allocations or databases for
-    // skipped nodes survive the step; the same proof routes details and fields.
     async fn find_ancestor(
         &self,
         mut earlier: Option<Ancestor>,
@@ -383,8 +365,6 @@ impl SessionController {
         if let Some(mut page) = page
             && !page.records.is_empty()
         {
-            // Keep native IDs for live detail ownership but order the selected
-            // suffix after every ancestor in the composed history.
             for record in &mut page.records {
                 record.position = composed(
                     selected.ordinal,
@@ -494,7 +474,6 @@ impl SessionController {
         }
     }
 
-    /// A composed identity is valid only on the selected immutable fork chain.
     pub(crate) async fn read_lineage_trace_detail(
         &self,
         id: &SessionId,
@@ -546,10 +525,6 @@ impl SessionController {
         .await?;
         let page = match page {
             Ok(mut page) => {
-                // Present the selected node's conversation as the read owner;
-                // the nested `source_cut` keeps the physical owning
-                // conversation and immutable bounded data, while the mutable
-                // epoch stays presentation-only.
                 page.read_cut.conversation_id = self_conversation.clone();
                 page.read_cut.source_cut = page.read_cut.source_cut.as_ref().map(presented_prefix);
                 Ok(page)
@@ -559,12 +534,6 @@ impl SessionController {
         Ok(Some((self_conversation, page)))
     }
 
-    /// Resolve a historical read cut whose `source_cut` names a different
-    /// conversation inside this Session's lineage to its owning segment.
-    /// Returns the segment's `(session, node, physical prefix cut)`; `None`
-    /// means the cut is not the exact committed prefix of a selected ancestor.
-    /// # Errors
-    /// Unknown identities and storage failures are explicit.
     pub(crate) async fn lineage_trace_source(
         &self,
         id: &SessionId,

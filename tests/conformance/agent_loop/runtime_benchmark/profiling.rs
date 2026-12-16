@@ -1,6 +1,3 @@
-//! Explicit diagnostic boundaries; the preloaded profiler owns its control socket.
-//! Ordinary runs do not connect or change allocator behavior. Flush/dump and
-//! handshake costs belong to diagnostics only, never headline timings.
 use std::io::{Read, Write};
 
 pub(super) fn boundary(phase: &str) {

@@ -12,8 +12,6 @@ const ready = (page: Page) => expect(page.locator('[data-geometry-format]:visibl
 const pose = (page: Page) => page.evaluate(() => (window as any).geometryContract.snapshot().find((tab: any) => tab.name === 'cube.glb').state);
 const reads = (page: Page) => page.evaluate(() => (window as any).geometryContract.reads.filter((read: any) => !read.probe).length);
 const painted = (page: Page) => page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-// Pixel/resource/idle assertions require the final picture. Latency clocks keep
-// their original first-model and input endpoints and do not use this helper.
 const refined = async (page: Page) => { await expect.poll(() => page.locator('[data-geometry-format]:visible canvas').evaluateAll(canvases => canvases.length > 0 && canvases.every(canvas => canvas.getAttribute('data-geometry-quality') === 'complete'))).toBe(true); await painted(page); };
 
 function assemblyGlb(nodes: object[] = [{ name: 'Assembly', translation: [100,200,300], scale: [2,3,4], children: [1,2] }, { name: 'A', mesh: 0 }, { name: 'B', mesh: 0, translation: [20,0,0] }]) {
@@ -174,8 +172,6 @@ test('single Pan toggle preserves real drag semantics, pressed styles and geomet
   const computedStyle = (button: Locator) => button.evaluate(element => { const style = getComputedStyle(element); return { backgroundColor: style.backgroundColor, color: style.color, boxShadow: style.boxShadow }; });
   const pressedStyle = await computedStyle(pan);
   expect(pressedStyle.backgroundColor).not.toBe(inactiveStyle.backgroundColor);
-  // Isolate is a Button primitive whose 140ms color/background transition can
-  // still be settling at this point; poll until it converges on the rail style.
   for (const button of [outlines, isolate]) await expect.poll(() => computedStyle(button)).toEqual(pressedStyle);
   await expect(page.getByRole('button', { name: /Exit isolation|Restore isolation/ })).toHaveCount(0);
   await isolate.click(); await expect(isolate).toHaveAttribute('aria-pressed', 'false');
@@ -446,7 +442,6 @@ test('tracked pointers clear on cancellation and capture loss, including a drag 
   await page.getByRole('button', { name: 'Close parts', exact: true }).click();
   const selected = (await pose(page)).selected, box = (await canvas.boundingBox())!;
   const x = box.x + box.width / 2, y = box.y + box.height / 2;
-  // Scope the empty-space click to the canvas, outside the focused cube and rail.
   await canvas.click({ position: { x: box.width * .11, y: box.height * .18 } });
   await expect.poll(async () => (await pose(page)).selected).toBeUndefined();
   await page.mouse.click(x, y); await expect.poll(async () => (await pose(page)).selected).toBe(selected);
@@ -469,7 +464,6 @@ test('tracked pointers clear on cancellation and capture loss, including a drag 
       if (loss === 'capture') element.releasePointerCapture(pointerId);
       else element.dispatchEvent(new PointerEvent('pointercancel', { pointerId, pointerType: 'mouse', bubbles: true }));
     }, loss);
-    // Pointer capture changes are delivered with the next real pointer event.
     await page.mouse.move(x + 29, y + 18);
     const stopped = (await pose(page)).camera;
     await page.mouse.move(x + 66, y + 40, { steps: 4 }); await page.mouse.up({ button: 'middle' });
@@ -570,8 +564,6 @@ for (const projection of ['orthographic', 'perspective'] as const) test(`${proje
     const ndc = new Vector2((x - box.x) / box.width * 2 - 1, 1 - (y - box.y) / box.height * 2);
     const eye = new Vector3().fromArray(before.position);
     const target = new Vector3().fromArray(before.target).sub(eye);
-    // Build the test ray relative to the eye to avoid subtracting large world
-    // coordinates while reconstructing a ray near a submicron feature.
     const camera = fromPose({ ...before, position: [0, 0, 0], target: target.toArray() });
     const raycaster = new Raycaster(); raycaster.setFromCamera(ndc, camera); raycaster.ray.origin.add(eye);
     const plane = new Plane(new Vector3(0, 0, 1), -(before.target[2] + (location === 'surface' ? 5 * scale : 0)));
@@ -602,7 +594,6 @@ for (const projection of ['orthographic', 'perspective'] as const) test(`${proje
 test('pointer zoom preserves an original surface point during simplified motion rendering', async ({ page }, info) => {
   await instrument(page);
   await page.goto(`${origin}/test/fixtures/geometry.html`);
-  // Keep the original above the streamed motion-preview threshold.
   const { triangles } = await page.evaluate(() => (window as any).geometryContract.denseBox(240));
   await page.getByRole('button', { name: 'Preview cube.stl in sidebar', exact: true }).click();
   await ready(page);
@@ -613,8 +604,6 @@ test('pointer zoom preserves an original surface point during simplified motion 
   const canvas = page.locator('[data-geometry-format] canvas'), box = (await canvas.boundingBox())!;
   const camera = () => page.evaluate(() => (window as any).geometryContract.snapshot().find((tab: any) => tab.name === 'cube.stl').state.camera);
   const before = await camera();
-  // The dense unit box is centered, facing +Z. Pick CSS offsets whose
-  // unprojection falls on the interior of its original front face.
   const x = Math.round(box.x + box.width * .56), y = Math.round(box.y + box.height * .45);
   const dx = x - box.x - box.width / 2, dy = box.y + box.height / 2 - y;
   const anchorX = before.target[0] + dx * before.verticalSpan / box.height;
@@ -699,8 +688,6 @@ test('mesh outlines start enabled, can be disabled, restore the option and add n
 });
 
 for (const projection of ['Perspective', 'Orthographic']) for (const scale of [1e-6, 1, 1e6]) test(`${projection} thin occluded outlines remain hidden at model scale ${scale}`, async ({ page }) => {
-  // The source cube spans [0, 10]. Keep its opaque authored material and form
-  // a 2x2x.02 occluder at the origin and a 1x1x.02 box at z=-.04.
   await load(page, 'delivery', assemblyGlb([
     { name: 'Assembly', scale: [scale, scale, scale], children: [1, 2] },
     { name: 'A', mesh: 0, translation: [-1, -1, -.01], scale: [.2, .2, .002] },
@@ -720,7 +707,6 @@ for (const projection of ['Perspective', 'Orthographic']) for (const scale of [1
   expect(both.data).toEqual(occluder.data);
   await page.getByRole('button', { name: 'Model outlines', exact: true }).click(); await settle();
   const shaded = PNG.sync.read(await canvas.screenshot());
-  // Also establish that the visible outline survives the anti-fighting change.
   expect(occluder.data.equals(shaded.data)).toBe(false);
 });
 
@@ -785,8 +771,6 @@ test('curved outline capture contains silhouettes rather than a triangle wirefra
 
 for (const workload of ['planar-outline-envelope', 'cad-96-parts']) test(`two-pane outline resource and interaction capture: ${workload}`, async ({ page }, info) => {
   await instrument(page); await page.goto(`${origin}/test/fixtures/geometry.html`);
-  // 96,800 triangles exercise 96.8% of the optional outline input ceiling,
-  // independently of whether the cooperative planar optimizer completes.
   if (workload === 'planar-outline-envelope') await page.evaluate(() => (window as any).geometryContract.grid(220));
   else await page.evaluate(async () => (window as any).geometryContract.replace('cube.step', [...new Uint8Array(await (await fetch('/test/fixtures/geometry/bracket-array.step')).arrayBuffer())]));
   const name = workload === 'planar-outline-envelope' ? 'cube.stl' : 'cube.step';

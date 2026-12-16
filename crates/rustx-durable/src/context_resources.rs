@@ -146,7 +146,6 @@ pub fn measure(
     if snapshot.context_window_tokens == 0 {
         return Ok(None);
     }
-    // The same serialized forms the request estimate prices; an absent part costs nothing.
     let estimate = |bytes: usize| crate::context_resources::bytes_to_tokens(bytes as u64);
     let system_tokens = if snapshot.effective_system_prompt.is_empty() {
         0

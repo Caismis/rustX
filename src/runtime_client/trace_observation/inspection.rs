@@ -1,4 +1,3 @@
-//! Closed finite inspection dispatch over the caller's original native cut.
 use crate::durable::observation::{TraceFactData, TraceFactHeader};
 use crate::durable::{ConversationStore, ConversationStoreError};
 use crate::observation::cut::{CheckpointPageItem, CheckpointReadCut, CollectionFrontier};

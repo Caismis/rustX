@@ -1,7 +1,4 @@
-//! Artifact and delivered-file reads: native-scoped artifact carriers and the
-//! transport-authorized delivery access, cancellation, capacity and
-//! revocation scenarios the boundary suite drives over real sockets.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -248,7 +245,6 @@ async fn artifact_pages_and_single_use_download_deliver_the_same_large_original(
                 .await
                 .is_ok_and(|r| r.status().is_success())
         );
-        // A Product Host range may cross several native verification chunks.
         let product_host = TrustedFileHost::new(&f).await;
         let request = crate::app_server::product_host::FileRead {
             read: ReadOptions::Bytes {
@@ -279,7 +275,6 @@ async fn artifact_pages_and_single_use_download_deliver_the_same_large_original(
     .await;
 }
 
-// Real transport-authenticated Product Host, never a second ordinary connection.
 pub(super) const FILE_HOST_TOKEN: &str = "host-secret-000000000000000000000000000000000000000";
 
 const FILE_BROWSER_TOKEN: &str = "browser-secret-0000000000000000000000000000000000000";
@@ -546,15 +541,12 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
         assert!(matches!(observation.next().await.unwrap().unwrap(), tokio_tungstenite::tungstenite::Message::Close(_)));
         assert_eq!(f.host.file_reads().available_permits(), crate::tools::session_files::SESSION_FILE_MAX_READS);
         let retired = observers.acquire_many_owned(32).await.unwrap(); drop(retired);
-        // Browser has every valid coordinate and the exact cwd; neither its
-        // shared transport token nor a claimed Product Host name grants bytes.
         let forged = serde_json::json!({"jsonrpc":"2.0", "id":4190, "method":"session/fileRead", "params":{
             "target":target, "locator":{"type":"by_message_id","message_id":tool.id}, "delivery_index":0, "allowed_roots":[f.workspaces[0]], "file":file
         }});
         let Some(Response::Failure(denied)) = browser.handle_json(&forged.to_string()).await else { panic!("ordinary file bypass succeeded") };
         assert_eq!(denied.error.code, -32601);
         assert!(product_host.open(FILE_BROWSER_TOKEN).await.is_err(), "normal transport credential cannot authenticate private file seam");
-        // Older paging carries the same typed fact after activity folds.
         let MethodResult::TranscriptWindow { window } = call(&browser, 4120, Method::Transcript {
             target: target.clone(), at: crate::durable::reading::ConversationWindowAt::Latest, limit: 1,
         }).await else { panic!() };
@@ -594,7 +586,6 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
         }).await else { panic!() };
         assert_eq!(inherited_file, file);
         assert_eq!(base64::engine::general_purpose::STANDARD.decode(data).unwrap(), original);
-        // A same-named unrelated Session cannot resolve invented source coordinates.
         std::fs::write(f.workspaces[1].join(&file.path), b"UNRELATED").unwrap();
         let unrelated = attach_session(&browser, &f.sessions[1]).await;
         assert_eq!(product_host.rejected( crate::app_server::product_host::FileRead {
@@ -671,17 +662,12 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
                 f.host.bind_product_host(None);
                 assert!(product_host.open(FILE_HOST_TOKEN).await.is_err(), "revoked secret admits no later read");
             } else if revoked == "socket" {
-                // This is the exact native fence used when Node aborts after
-                // registration removal or Host replacement, not a clock wait.
                 pending.close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
                     code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal,
                     reason: "".into(),
                 })).await.unwrap();
                 let authority = probe.authority.lock().unwrap().clone().unwrap();
                 authority.cancelled().await;
-                // Observe the exact retirement future being polled Pending
-                // while descriptor read is held. The transport cannot ACK a
-                // clean close and release Node admission before this settles.
                 retirement_waiting.wait_for(|waiting| *waiting).await.unwrap();
                 assert_eq!(*completed.borrow(), None);
                 assert_eq!(f.host.file_reads().available_permits(), crate::tools::session_files::SESSION_FILE_MAX_READS - 1);
@@ -730,8 +716,6 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
     .await;
 }
 
-// Transport-granted delivery access on an ordinary connection. The same native
-// core as the Product Host lane, without its registered-root policy.
 pub(crate) async fn delivery_access_boundary_scenario() {
     use crate::tools::session_files::SessionFileReadFailure as FileFailure;
     use base64::Engine;
@@ -742,7 +726,6 @@ pub(crate) async fn delivery_access_boundary_scenario() {
             0,
             Method::Initialize(InitializeParams {
                 protocol_version: crate::app_server::protocol::APP_SERVER_PROTOCOL_VERSION,
-                // Client names are metadata; a trusted-looking one grants nothing.
                 client: ClientIdentity {
                     name: name.into(),
                     version: "1".into(),
@@ -780,7 +763,6 @@ pub(crate) async fn delivery_access_boundary_scenario() {
         };
         assert!(capabilities.delivery_access);
         let target = attach(&ordinary, &f, 0).await;
-        // A pre-commit or invented delivery coordinate is not a delivery.
         assert_eq!(
             rejected(
                 &ordinary,
@@ -828,7 +810,6 @@ pub(crate) async fn delivery_access_boundary_scenario() {
         let tool = checkpoint_delivery_metadata(&ordinary, &target, &snapshot).await;
         let file = tool.result.deliveries[0].clone();
         let requests = f.provider.request_bodies().len();
-        // Ordinary authenticated clients have the same native file eligibility.
         let returned = call(
             &ordinary,
             4308,
@@ -842,7 +823,6 @@ pub(crate) async fn delivery_access_boundary_scenario() {
         )
         .await;
         assert!(matches!(returned, MethodResult::SessionFileBytes { .. }));
-        // Access never reaches another connection's attachment.
         assert_eq!(
             rejected(
                 &trusted,
@@ -952,8 +932,6 @@ pub(crate) async fn delivery_access_boundary_scenario() {
                 ErrorData::InvalidParams
             );
         }
-        // A fork addresses its own copied message but resolves the original
-        // Conversation and root, never a same-named file in an unrelated root.
         std::fs::write(f.workspaces[1].join(&file.path), b"UNRELATED").unwrap();
         let response_boundary = delivery_response_boundary(&trusted, &own).await;
         let MethodResult::SessionTransition { session: fork, .. } = call(
@@ -1075,7 +1053,6 @@ pub(crate) async fn delivery_access_boundary_scenario() {
             original
         );
         std::fs::write(&path, original).unwrap();
-        // Bounded: the two native permits are shared with the Product Host.
         let permits = f.host.file_reads();
         let held = [
             permits.clone().acquire_owned().await.unwrap(),
@@ -1088,9 +1065,6 @@ pub(crate) async fn delivery_access_boundary_scenario() {
             }
         );
         drop(held);
-        // Revocation after descriptor open but before bytes: closing the
-        // connection cancels its transport authority; the admitted operation
-        // publishes nothing and releases its permit only on settlement.
         let probe = f.host.file_read_probe();
         let mut completed = probe.completed.subscribe();
         probe.completed.send_replace(None);
@@ -1393,8 +1367,6 @@ pub(in super::super) fn seal_delivery_fixture(
 
 pub(in super::super) const DELIVERED: &[u8] = b"# Original\r\n\r\nNative bytes\r\n";
 
-/// Commits one `present` delivery of `f.sessions[0]` through an ordinary
-/// connection, which then closes. Returns the delivering Tool message id.
 pub(in super::super) async fn committed_delivery(
     f: &Fixture,
 ) -> crate::runtime::identity::MessageId {
@@ -1516,13 +1488,6 @@ pub(in super::super) fn failed_with(response: &Response, expected: &ErrorData) {
     assert_eq!(data, expected);
 }
 
-/// Request-scoped cancellation, at every native interleaving.
-///
-/// Each case pins one boundary with a probe, never a sleep: before native
-/// admission, after admission before open, after open before bytes, after
-/// physical settlement before publication, and after publication. Terminal
-/// response, publication, physical settlement and permit restoration are
-/// checked separately.
 pub(crate) async fn delivery_cancellation_scenario() {
     use crate::tools::session_files::SESSION_FILE_MAX_READS;
     bounded(async {
@@ -1548,7 +1513,6 @@ pub(crate) async fn delivery_cancellation_scenario() {
         };
 
         phases.enter("cancellation before native admission");
-        // 1. Accepted before native admission: nothing is admitted at all.
         probe.completed.send_replace(None);
         probe.before_admission.arm();
         let pending = spawn_read(10);
@@ -1560,9 +1524,6 @@ pub(crate) async fn delivery_cancellation_scenario() {
         assert_eq!(*completed.borrow(), None, "never admitted");
         assert_eq!(permits.available_permits(), SESSION_FILE_MAX_READS);
 
-        // 2./3. Accepted after admission (before open; after open, before
-        // bytes): the admitted read keeps its permit until it physically
-        // settles, publishes nothing, and answers exactly once.
         for gate in [probe.before_open.clone(), probe.before_bytes.clone()] {
             phases.enter("physical read gate admission");
             probe.completed.send_replace(None);
@@ -1588,8 +1549,6 @@ pub(crate) async fn delivery_cancellation_scenario() {
             assert_eq!(permits.available_permits(), SESSION_FILE_MAX_READS);
         }
 
-        // 4. Accepted after physical settlement, before the publication
-        // commit: the produced bytes and the native path are not published.
         phases.enter("cancellation before publication");
         for locate in [false, true] {
             probe.completed.send_replace(None);
@@ -1602,16 +1561,12 @@ pub(crate) async fn delivery_cancellation_scenario() {
             failed_with(&reply.commit(), &cancelled);
         }
 
-        // 5. After the publication commit the response stands; a late cancel
-        // is refused rather than misrepresenting it as unpublished.
         phases.enter("late and unknown cancellation");
         let published = trusted.handle_request(read(13)).await;
         assert_eq!(delivered_bytes(&published), DELIVERED);
         assert!(!cancel_delivery(&trusted, 13).await);
         assert!(!cancel_delivery(&trusted, 404).await, "unknown id");
 
-        // 6. Concurrent requests: cancelling one never touches the other,
-        // nor can another ordinary connection name it.
         phases.enter("independent request ownership");
         let other = AppServerConnection::with_connection_lifetime(
             f.host.clone(),
@@ -1641,7 +1596,6 @@ pub(crate) async fn delivery_cancellation_scenario() {
         failed_with(&parked.await.unwrap(), &cancelled);
         assert_eq!(delivered_bytes(&sibling.commit()), DELIVERED);
 
-        // 7. The connection stays healthy: a cancelled id is free again.
         assert_eq!(
             delivered_bytes(&trusted.handle_request(read(10)).await),
             DELIVERED
@@ -1657,9 +1611,6 @@ pub(crate) async fn delivery_cancellation_scenario() {
     .await;
 }
 
-/// Native admission holds each request before lookup/execution. Unknown Agent
-/// identities intentionally test the Observe lane before domain validation;
-/// their later exact refusals neither create a Child nor claim an outcome.
 fn delivery_capacity_parties(target: &AttachmentTarget) -> Vec<Request> {
     let mut parties = Vec::new();
     for id in 0..5 {
@@ -1721,12 +1672,6 @@ fn delivery_capacity_answer(response: Response, parties: &[Request]) -> i64 {
     id
 }
 
-/// Five checkpoints and one physically parked delivery fill the six ordinary
-/// slots. Eight Observe requests and one control request are independently
-/// held at native operation admission; two inert metadata reads wait at the
-/// catalog, making seventeen retained non-Attachment requests. The remaining control
-/// slot admits delivery/cancel as the eighteenth without
-/// releasing a read permit or cancelling any other native operation.
 pub(crate) async fn delivery_cancellation_capacity_scenario() {
     use crate::app_server::transport::stdio;
     use crate::tools::session_files::SESSION_FILE_MAX_READS;
@@ -1765,7 +1710,6 @@ pub(crate) async fn delivery_cancellation_capacity_scenario() {
         let permits = f.host.file_reads();
 
         phases.enter("physical read before-bytes gate");
-        // A delivery read parked after its leaf open, before its bytes.
         let release_bytes = read_probe.before_bytes.arm_scoped();
         input
             .write_all(line(&delivery_request(100, &own, &tool, false)).as_bytes())
@@ -1781,7 +1725,6 @@ pub(crate) async fn delivery_cancellation_capacity_scenario() {
             "the read is admitted and holds its native permit"
         );
         phases.enter("park fourteen native operations");
-        // Fourteen unrelated requests across their declared admission lanes.
         let probe = f.manager.probe(&own.conversation_id);
         probe.before_operation.arm();
         let parties = delivery_capacity_parties(&own);
@@ -1808,9 +1751,6 @@ pub(crate) async fn delivery_cancellation_capacity_scenario() {
         operations.wait_for(|count| *count == before_metadata + 2).await.unwrap();
 
         phases.enter("eighteenth request cancellation response");
-        // Fill only the non-Attachment lanes: six ordinary, eight Observe,
-        // two metadata and two control positions. The independent attachment
-        // lane and full50-position envelope have their own admission tests.
         let cancel = Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::Integer(200),
@@ -1876,7 +1816,6 @@ pub(crate) async fn delivery_cancellation_capacity_scenario() {
         probe.before_operation.parked(0).await;
 
         phases.enter("post-cancellation checkpoint");
-        // Back to baseline, and the same connection still serves requests.
         let after = Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::Integer(300),
@@ -1901,9 +1840,6 @@ pub(crate) async fn delivery_cancellation_capacity_scenario() {
     .await;
 }
 
-/// Revocation that wins before the publication commit suppresses a produced
-/// delivery response with a typed failure for the same id; a response already
-/// committed stands.
 pub(crate) async fn delivery_publication_revocation_scenario() {
     use crate::tools::session_files::SessionFileReadFailure;
     bounded(async {

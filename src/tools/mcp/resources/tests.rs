@@ -1,5 +1,3 @@
-//! Real transport tests count requests and order cancellation using channels.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -282,7 +280,6 @@ async fn resource_http_pages_templates_direct_uris_blobs_and_errors_are_bounded(
         counts + 4,
         peer.fixture.resource_state.lists.load(Ordering::SeqCst)
     );
-    // No local file API is ever given this opaque URI; only this peer can answer it.
     let local_looking = connection
         .resource_request(
             McpResourceOperation::Read {
@@ -1093,8 +1090,6 @@ async fn repeated_redaction_keeps_tool_and_resource_final_diagnostics_bounded() 
     let McpTransportConfig::StreamableHttp { headers, .. } = &mut peer.binding.transport else {
         unreachable!()
     };
-    // This short literal also occurs in the redaction marker. Reprocessing a
-    // safe diagnostic must not grow its final status beyond the original cap.
     headers.insert("X-Short-Value".into(), "e".into());
     let connection = peer.connect_as(&tools, "bounded").await;
     let catalog = connection.discover_catalog().await.unwrap();
@@ -1201,8 +1196,6 @@ fn assert_redacted(result: &ToolExecutionResult, secret: &str) {
 
 #[test]
 fn resource_error_redacts_nested_keys_values_and_diagnostics_before_bounding() {
-    // The credential alone is larger than the metadata budget. Redaction must
-    // happen first so this safe diagnostic remains available to the caller.
     let secret = format!("RESOURCE_CREDENTIAL_{}", "s".repeat(MAX_METADATA_BYTES));
     let source_credentials = credentials(&secret);
     let result = translate_resource_error(
@@ -1236,7 +1229,6 @@ fn resource_error_redacts_nested_keys_values_and_diagnostics_before_bounding() {
     let secret = "SENTINEL_CREDENTIAL_MUST_NEVER_SPLIT";
     let source_credentials = credentials(secret);
     for cutoff in [1024, crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES] {
-        // Cover both whole-result cutoffs and the head/tail diagnostic cutoff.
         for prefix in [cutoff - 12, cutoff / 2 - 48] {
             let result = translate_resource_error(
                 rmcp::ErrorData::invalid_params(
@@ -1430,7 +1422,6 @@ fn later_resource_storage_failure_preserves_completed_refs_and_consumed_identiti
             .exists()
     );
     std::fs::remove_dir(collision).unwrap();
-    // Reopening must retain the consumed failed reservation, not reuse it.
     let reopened = crate::tools::artifacts::ArtifactStore::new(
         tools.conversation_id().clone(),
         tools.artifacts().root(),

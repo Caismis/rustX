@@ -1,4 +1,3 @@
-//! Present pins one Client for the batch and one complete source stamp per file.
 use super::{
     Arc, DataCapacity, EntryKind, ExecutionCancellation, FileStamp, Instant,
     LocalExecutionEndpoint, PAGE_REQUEST_TIMEOUT, Path, SessionExecutionScope,
@@ -66,8 +65,6 @@ impl SessionExecutionScope {
         loop {
             let source = source.clone();
             let store = artifacts.clone();
-            // A fresh bounded exchange for each chunk lets unrelated calls make
-            // progress and keeps transfer size independent of the page timeout.
             let (id, writer, stamp, next) = SessionExecutionScope::dispatch_data_on(
                 endpoint.clone(),
                 cancellation,

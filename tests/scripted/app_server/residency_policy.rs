@@ -191,7 +191,6 @@ async fn operation_wins_idle_and_drain_retains_owned_lease_after_waiter_drop() {
         f.manager.residency(a.conversation_id()),
         ResidencyState::Unloading
     );
-    // B settles even while A and an accepted host request remain pending.
     f.manager.unload(b.conversation_id()).await.unwrap();
     assert_eq!(
         f.manager.residency(b.conversation_id()),
@@ -273,9 +272,6 @@ async fn idle_claim_has_both_attach_and_inbound_winners_at_publication() {
         f.manager.reap_idle();
         let probe = f.manager.probe(a.conversation_id());
         let guard = probe.idle_after_claim.arm_scoped();
-        // An idle probe is not a successful claim: grace, a new epoch or
-        // coordinator contention can conservatively refuse this scan. Start
-        // before grace expires so the no-claim path is exercised explicitly.
         let mut refused = 0;
         let scan = loop {
             let manager = f.manager.clone();
@@ -530,11 +526,6 @@ async fn goal_fixture() -> (
     (f, clock, a, native)
 }
 
-/// Issue #351: residency follows durable Goal semantics, not an activation
-/// bit. A composed Goal that is durably Active with budget remaining owns
-/// future autonomous work, so idle eviction must not race its continuation;
-/// every durable transition out of Active releases that ownership at the
-/// same commit that changes the phase.
 #[tokio::test]
 async fn active_goal_owns_residency_until_a_durable_phase_transition() {
     bounded(async {
@@ -547,9 +538,6 @@ async fn active_goal_owns_residency_until_a_durable_phase_transition() {
             GoalMutation::Complete,
         ] {
             let (f, clock, a, native) = goal_fixture().await;
-            // No await between the control commit and the probe: the real
-            // admission worker has not consumed its wake, so durable Active
-            // state alone is what pins residency here.
             let goal = native
                 .control_goal(GoalControl::Create {
                     objective: "test ownership".into(),
@@ -602,9 +590,6 @@ async fn active_goal_owns_residency_until_a_durable_phase_transition() {
     .await;
 }
 
-/// Issue #351 recovery: a durably Active Goal is restored Active, so the
-/// reopened runtime owns its continuation and cannot be evicted out from
-/// under it. Pausing it — the explicit user act — releases residency.
 #[tokio::test]
 async fn a_reopened_active_goal_owns_residency_until_it_is_paused() {
     bounded(async {
@@ -633,7 +618,6 @@ async fn a_reopened_active_goal_owns_residency_until_it_is_paused() {
         );
         f.manager.unload(a.conversation_id()).await.unwrap();
 
-        // Reopening a Paused Goal owns nothing and may idle-unload.
         let recovered = f.load(0).await.unwrap().unwrap();
         let runtime = recovered.inspect_runtime().unwrap();
         let view = runtime.goal_view().unwrap().unwrap();
@@ -642,9 +626,6 @@ async fn a_reopened_active_goal_owns_residency_until_it_is_paused() {
         while runtime.idle_epoch().is_err() {
             tokio::task::yield_now().await;
         }
-        // Resuming through the ordinary typed control restores durable
-        // authorization, with no second "arm" operation, and residency
-        // ownership returns with it.
         let resumed = runtime
             .control_goal(crate::goal::GoalControl::Mutate {
                 expected: goal.reference,
@@ -686,11 +667,6 @@ async fn a_reopened_active_goal_owns_residency_until_it_is_paused() {
     .await;
 }
 
-/// Issue #351: the resume-vs-idle-claim race has two deterministic winners
-/// and no activation bit on either side. A committed resume advances the
-/// runtime's activity token, so a claim holding the older epoch loses; a
-/// claim that wins first closes admission, so the later resume is refused by
-/// the ordinary lifecycle and the durable phase is unchanged.
 #[tokio::test]
 async fn goal_resume_and_idle_claim_have_both_winner_orders() {
     bounded(async {
@@ -711,8 +687,6 @@ async fn goal_resume_and_idle_claim_have_both_winner_orders() {
                 .unwrap()
                 .current
                 .unwrap();
-            // Drive both native commit orders without yielding to the worker.
-            // The epoch is exactly the token the manager uses at idle claim.
             let epoch = native.idle_epoch().unwrap();
             let resume = GoalControl::Mutate {
                 expected: paused.reference.clone(),
@@ -779,8 +753,6 @@ async fn host_admission_commit_accounts_for_requests_connections_and_attachments
         ));
         assert!(f.host.admit_connection(true).is_none());
         assert!(f.host.finish_drain().is_err());
-        // Accepted requests still settle, but native initialization admission
-        // closes before inventory so none can publish a later incarnation.
         let host = f.host.clone();
         let mut drain = Box::pin(host.drain());
         assert!(futures_util::poll!(&mut drain).is_pending());
@@ -808,11 +780,6 @@ async fn host_admission_commit_accounts_for_requests_connections_and_attachments
     .await;
 }
 
-/// Source convention, not a dependency proof: the residency owner's source
-/// never spells the `crate::app_server` path, recording the documented
-/// direction `AppServerHost` -> `SessionRuntimeManager` (docs/app-server-protocol.md).
-/// Rust cannot restrict imports between modules of one crate, so an aliased
-/// or re-exported path escapes this deliberately limited lexical check.
 #[test]
 fn residency_owner_source_spells_no_app_server_path() {
     let source = include_str!("../../../src/local_runtime/session_runtime_manager.rs");
@@ -833,8 +800,6 @@ async fn host_request_and_runtime_lease_commit_before_drain_as_one_admission() {
         let client = a.client();
         let admission = tokio::task::spawn_blocking(move || {
             host.admit_request(crate::app_server::RequestLane::Ordinary, |owner| {
-                // The actual synchronous callback used by protocol dispatch:
-                // host request counted, runtime operation not admitted yet.
                 gate.enter();
                 client.start_operation(move |_| async move {
                     let _owner = owner;

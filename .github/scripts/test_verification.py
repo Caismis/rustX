@@ -314,7 +314,6 @@ class Planning(unittest.TestCase):
         self.assertFalse(run["rust-platform-core"])
         self.assertFalse(run["rust-platform-boundaries"])
         self.assertFalse(run["desktop-macos"])
-        # Execution-boundary member crates are rust surface too.
         self.assertEqual(v.classify(modified("crates/confined-fs/src/lib.rs"))["surfaces"], ["rust"])
         run = v.plan("pull_request", modified("crates/execution-client/src/main.rs"))["run"]
         self.assertTrue(run["rust-contracts"])
@@ -402,8 +401,6 @@ class Gate(unittest.TestCase):
     def test_a_github_stacked_merge_commit_requires_base_tree_not_mere_ancestry(self):
         planned = v.plan("pull_request", modified("web-console/src/presentation/a.tsx"))
         stacked = {"merge": "m", "parents": ["stack-merge", "abc"], "base": "base"}
-        # Intermediate stack merge with the same tree as the declared base, and
-        # a merge tree that matches the independent base+head integration.
         self.assertEqual(
             v.gate(planned, passing(planned), "abc", "abc", stacked,
                    same_tree=lambda left, right: (left, right) == ("base", "stack-merge"),
@@ -411,7 +408,6 @@ class Gate(unittest.TestCase):
                    tree_of=lambda commit: "merged-tree" if commit == "m" else None),
             [],
         )
-        # An ancestor-related first parent with foreign content must fail.
         self.assertEqual(
             v.gate(planned, passing(planned), "abc", "abc", stacked,
                    same_tree=lambda left, right: False,
@@ -419,7 +415,6 @@ class Gate(unittest.TestCase):
                    tree_of=lambda commit: "merged-tree"),
             ["the tested merge commit m joins ['stack-merge', 'abc'], not base base and head abc"],
         )
-        # Second parent must remain the PR head.
         wrong_head = {"merge": "m", "parents": ["stack-merge", "other"], "base": "base"}
         self.assertEqual(
             v.gate(planned, passing(planned), "abc", "abc", wrong_head,
@@ -428,7 +423,6 @@ class Gate(unittest.TestCase):
                    tree_of=lambda commit: "merged-tree"),
             ["the tested merge commit m joins ['stack-merge', 'other'], not base base and head abc"],
         )
-        # Same first-parent tree is not enough when the merge result differs.
         self.assertEqual(
             v.gate(planned, passing(planned), "abc", "abc", stacked,
                    same_tree=lambda left, right: True,
@@ -448,7 +442,7 @@ class Gate(unittest.TestCase):
 
     def test_full_without_a_selected_lane_fails(self):
         planned = v.plan("push", [])
-        for job in ("rust-contracts",):
+        for job in ("rust-contracts", "formal-verification"):
             for result in ("skipped", "cancelled", "failure", None):
                 with self.subTest(job=job, result=result):
                     results = passing(planned)
@@ -482,6 +476,18 @@ class Workflow(unittest.TestCase):
         for match in re.finditer(r"^  ([a-z0-9-]+):\n((?:    .*\n|\s*\n)*)", body, re.M):
             found[match.group(1)] = match.group(2)
         return found
+
+    def test_formal_changes_require_models_and_witnesses(self):
+        for path in (".agents/skills/verify-settings-reset/model/SettingsReset.tla",
+                     ".agents/skills/verify-agent-loop/model/AgentLoop.lean",
+                     "test-support/verify_lifecycles.py", "web-console/src/app/settings/forms/bridge.tsx"):
+            with self.subTest(path=path):
+                run = v.plan("pull_request", modified(path))["run"]
+                for job in ("formal-verification", "rust-contracts-report", "rust-boundaries-report", "web-client"):
+                    self.assertTrue(run[job], job)
+        jobs = self.jobs()
+        self.assertIn("test-support/verify_lifecycles.py --formal-only", jobs["formal-verification"])
+        self.assertIn("test-support/verify_lifecycles.py --inventories", jobs["rust-boundaries-report"])
 
     def test_every_selected_job_exists_and_is_gated_by_its_own_plan_entry(self):
         jobs = self.jobs()
@@ -548,8 +554,6 @@ class Workflow(unittest.TestCase):
         # fresh-compile runner crash signature documented for rust-boundaries in ci.yml.
         for job in ("rust-contracts", "rust-contracts-post"):
             self.assertIn('CARGO_BUILD_JOBS: "2"', jobs[job])
-        # rust-boundaries is back to -j2: -j4 crashed its runner mid-compile
-        # on three of four fresh first attempts (see ci.yml).
         self.assertIn('CARGO_BUILD_JOBS: "2"', jobs["rust-boundaries"])
         # macOS lanes overlap two codegen workers; one rustX compilation peaks
         # near 3.5 GB RSS, so -j2 stays under the 7 GB runner (see ci.yml).
@@ -566,7 +570,6 @@ class StackedMergeGit(unittest.TestCase):
         return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
 
     def git_commit(self, repo, *args):
-        # CI runners often have no user.identity; merges also create commits.
         return self.git(repo, *self.GIT_IDENTITY, *args)
 
     def commit_tree(self, repo, message):
@@ -587,16 +590,13 @@ class StackedMergeGit(unittest.TestCase):
             (pathlib.Path(repo) / "README.md").write_text("head\n", encoding="utf-8")
             head = self.commit_tree(repo, "head")
 
-            # Tree-equivalent intermediate: empty commit on base (same tree).
             self.git(repo, "checkout", "-b", "stack-equiv", base)
             equiv = self.commit_tree(repo, "stack-equiv-empty")
-            # Merge head into the equivalent intermediate (GitHub stack shape).
             self.git_commit(repo, "merge", "--no-ff", "-m", "tested", head)
             merge = self.git(repo, "rev-parse", "HEAD").stdout.strip()
             parents = self.git(repo, "rev-list", "--parents", "-n", "1", merge).stdout.split()
             tested = {"merge": parents[0], "parents": parents[1:], "base": base}
 
-            # Foreign-content intermediate: ancestor-related but different tree.
             self.git(repo, "checkout", "-b", "stack-foreign", base)
             (pathlib.Path(repo) / "impl.txt").write_text("extra\n", encoding="utf-8")
             foreign = self.commit_tree(repo, "foreign")
@@ -605,8 +605,6 @@ class StackedMergeGit(unittest.TestCase):
             parents_f = self.git(repo, "rev-list", "--parents", "-n", "1", merge_f).stdout.split()
             tested_f = {"merge": parents_f[0], "parents": parents_f[1:], "base": base}
 
-            # Include-then-revert history: tree(F)==tree(base) but merging F with
-            # head does not equal merging the declared base with head.
             self.git(repo, "checkout", "-b", "h1", base)
             (pathlib.Path(repo) / "x").write_text("new\n", encoding="utf-8")
             h1 = self.commit_tree(repo, "h1")

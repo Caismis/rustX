@@ -1,4 +1,3 @@
-//! Native execution remains authoritative across real adapter disconnects.
 use super::app_server_conformance;
 use super::{Fixture, bounded, input};
 use crate::app_server::{
@@ -426,7 +425,7 @@ async fn workflow_tool_catalog_rejects_replaced_source_owner_before_connecting()
 
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One peer counts requests across the authority change.
+#[allow(clippy::too_many_lines)]
 async fn workspace_mcp_management_follows_registration_lifetime() {
     use crate::local_runtime::configuration::settings::SourceTarget;
     use crate::local_runtime::mcp_probe::McpProbeOutcome;
@@ -757,7 +756,7 @@ async fn adapter_disconnect_preserves_active_execution_and_replacement_authority
             .await;
             f.gates[0].wait_entered().await;
             client.close().await;
-            let _ = serving.await.unwrap(); // deterministic attachment settlement, no socket timing assumption
+            let _ = serving.await.unwrap();
             let runtime = f.manager.load(&old.session_id, None).await.unwrap();
             assert!(runtime.inspect_runtime().unwrap().has_current_attempt());
             assert_eq!(runtime.incarnation_id(), old.runtime_incarnation);
@@ -918,8 +917,6 @@ async fn blocked_pipe_overflows_and_drops_writer_while_runtime_progresses() {
             .await
             .unwrap();
         let error = server.await.unwrap().unwrap_err();
-        // Queue retirement cannot retract the first accepted byte. With no
-        // reader, the retained remainder ends at the physical write deadline.
         assert_eq!(error.to_string(), "JSONL write deadline exceeded");
         assert_eq!(connection.attachment_counts(), (0, 0));
         let native = f.manager.load(&target.session_id, None).await.unwrap();
@@ -957,7 +954,6 @@ async fn blocked_websocket_overflows_with_controlled_duplex_capacity() {
         let (mut socket, _) = tokio_tungstenite::client_async(request, client)
             .await
             .unwrap();
-        // Each response is > pipe capacity. Never poll the client reader.
         let record = serde_json::json!({"jsonrpc":"2.0", "id":"x".repeat(254), "method":"unknown"})
             .to_string();
         let direct = AppServerConnection::new(f.host.clone());
@@ -1016,7 +1012,7 @@ async fn blocked_writer_deadline_is_cancellable_without_another_input_record() {
         CancellationToken::new(),
     ));
     input.write_all(b"{\n").await.unwrap();
-    unread.read_u8().await.unwrap(); // writer has entered the deadline-protected I/O
+    unread.read_u8().await.unwrap();
     tokio::time::advance(transport::WRITE_TIMEOUT).await;
     assert!(
         serving
@@ -1396,8 +1392,6 @@ async fn authenticated_websocket_capacity_is_released_after_client_reaping() {
     .await;
 }
 
-// Populate the existing test-only projection input without mutating Session
-// authority. This test concerns transport fairness, not model selection.
 fn replenish_observation(native: &crate::runtime::ConversationRuntime) {
     native.installed_observation_bridge().unwrap().push(
         crate::runtime::observation::ConversationObservation::SessionModelChanged {
@@ -1406,8 +1400,6 @@ fn replenish_observation(native: &crate::runtime::ConversationRuntime) {
     );
 }
 
-// A synchronous writer keeps draining and replenishes one native notification
-// per observed notification. Thus queue overflow cannot mask scheduling starvation.
 struct ReplenishingWriter {
     native: crate::runtime::ConversationRuntime,
     record: Vec<u8>,
@@ -1465,8 +1457,6 @@ async fn ready_control_admission_does_not_wait_for_continuous_notifications() {
         let target = attach(&direct, &f).await;
         let managed = f.manager.load(&target.session_id, None).await.unwrap();
         let native = managed.inspect_runtime().unwrap();
-        // The ready backlog exceeds the fairness bound and is replenished by the
-        // writer. Input is already in the pipe before the shared serve core is polled.
         for _ in 0..64 {
             replenish_observation(&native);
         }
@@ -1500,8 +1490,6 @@ async fn ready_control_admission_does_not_wait_for_continuous_notifications() {
     .await;
 }
 
-/// Slow source ingestion may delay an application notice, but never the
-/// independent events of an already admitted attachment.
 #[tokio::test]
 async fn pending_application_observation_does_not_block_attachment_notifications() {
     bounded(async {
@@ -1543,9 +1531,6 @@ async fn pending_application_observation_does_not_block_attachment_notifications
     .await;
 }
 
-// Delivery access is a separate owner-only credential, additive to the
-// ordinary transport token. It never substitutes for it, a wrong value fails
-// the handshake closed, and native credential removal revokes live grants.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn authenticated_clients_share_ordinary_delivery_api_eligibility() {
     bounded(async {
@@ -1591,21 +1576,13 @@ async fn authenticated_clients_share_ordinary_delivery_api_eligibility() {
     .await;
 }
 
-/// The server's side of a stream with test-controlled acceptance, like a pipe
-/// or socket buffer the peer drains only when the test says so. With no
-/// budget, `poll_write` takes nothing, records what it was offered and
-/// returns `Pending`; a grant wakes the writer. Reads pass through. Either
-/// direction can also be held (see [`Hold`]).
 struct Valve<S> {
     inner: S,
     control: Arc<ValveControl>,
 }
 struct ValveControl {
-    /// Bytes still accepted, and the writer to wake on a grant.
     state: std::sync::Mutex<(usize, Option<std::task::Waker>)>,
-    /// Every refused offer, in order.
     refused: tokio::sync::watch::Sender<Vec<Vec<u8>>>,
-    /// Bytes the inner stream has taken.
     written: std::sync::atomic::AtomicUsize,
     reads: Hold,
     writes: Hold,
@@ -1620,7 +1597,6 @@ impl ValveControl {
             writes: Hold::new(),
         })
     }
-    /// Accepts the next `bytes` bytes, then refuses again.
     fn grant(&self, bytes: usize) {
         let waker = {
             let mut state = self.state.lock().unwrap();
@@ -1631,7 +1607,6 @@ impl ValveControl {
             waker.wake();
         }
     }
-    /// Waits for a refused offer satisfying `matches`, and returns it.
     async fn refused(&self, matches: impl Fn(&[u8]) -> bool) -> Vec<u8> {
         let mut refused = self.refused.subscribe();
         let offers = refused
@@ -1646,8 +1621,6 @@ impl ValveControl {
     fn written(&self) -> usize {
         self.written.load(std::sync::atomic::Ordering::SeqCst)
     }
-    /// Releases both holds when dropped, so a failing assertion unwinds
-    /// instead of leaving a transport poll blocked.
     fn released_on_drop(self: &Arc<Self>) -> impl Drop {
         struct Released(Arc<ValveControl>);
         impl Drop for Released {
@@ -1660,12 +1633,7 @@ impl ValveControl {
     }
 }
 
-/// Which offers an armed [`Hold`] parks.
 type Offers = Box<dyn Fn(&[u8]) -> bool + Send>;
-/// A test-controlled point inside one transport poll. Once armed, the next
-/// poll to reach it with a matching offer blocks its thread right there,
-/// still holding whatever that poll holds (the delivery decision, the shared
-/// stream), until the test releases it. `entered` reports that offer.
 struct Hold {
     armed: std::sync::Mutex<Option<Offers>>,
     released: std::sync::Condvar,
@@ -1700,7 +1668,6 @@ impl Hold {
             armed = self.released.wait(armed).unwrap();
         }
     }
-    /// Waits until a poll is held here, and returns what it was offering.
     async fn entered(&self) -> Vec<u8> {
         self.entered
             .subscribe()
@@ -1761,8 +1728,6 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Valve<S> {
     }
 }
 
-/// A peer can consume a delimiter before the writer returns from its poll.
-/// Closing acceptance joins that poll before sampling its byte accounting.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn valve_zero_budget_barrier_includes_physically_accepted_delimiter() {
     use std::{pin::Pin, task::Poll};
@@ -1884,8 +1849,6 @@ fn frame_payload(frame: &[u8]) -> &[u8] {
     frame.get(header..).unwrap_or_default()
 }
 
-/// A driver whose every received record carrying an id is also kept, in
-/// order, so a test can count terminal responses per id.
 type Received = Arc<std::sync::Mutex<Vec<serde_json::Value>>>;
 fn recording<S>(
     incoming: S,
@@ -1921,23 +1884,6 @@ fn answered_once(received: &Received, id: i64, times: usize) {
     assert_eq!(unique.len(), ids.len(), "no id is answered twice: {ids:?}");
 }
 
-/// The delivery publication linearization point is the transport's acceptance
-/// of the response's first bytes, over a real stdio transport whose write
-/// readiness the test controls.
-///
-/// - queued: the response is produced while the writer is stuck on an
-///   earlier record and never offered; a cancel wins.
-/// - cancel / credential / detach / close: the produced success is dequeued
-///   and offered while the pipe takes nothing; the revocation wins, and the
-///   same id's typed failure is what the pipe finally takes.
-/// - published: the pipe takes one byte of the success, which fixes it; a
-///   later cancel is refused, a later revocation retracts nothing, and the
-///   whole success arrives.
-/// - shutdown: transport shutdown while the success is offered transmits
-///   nothing for it, and the operation ends with its transport.
-///
-/// Every case: one terminal response per id (none after shutdown), unrelated
-/// requests answered, every native read permit returned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn delivery_publication_linearizes_at_the_transports_first_accepted_byte() {
     use super::protocol::delivery::{
@@ -2001,15 +1947,12 @@ async fn delivery_publication_linearizes_at_the_transports_first_accepted_byte()
                     }
                     shutdown.cancel();
                     serving.await.unwrap().unwrap();
-                    // The carrier's end fails the waiter instead of answering it.
                     assert_eq!(
                         request.await,
                         Err(driver::TransportEnded("end of input".into()))
                     );
                 }
                 answered_once(&received, 30, 0);
-                // The transport's end closed the connection; its undecided
-                // operation ended with it.
                 let Response::Failure(closed) = connection
                     .handle_request(Request {
                         jsonrpc: JsonRpcVersion::V2,
@@ -2031,7 +1974,6 @@ async fn delivery_publication_linearizes_at_the_transports_first_accepted_byte()
 
             let (outcome, expected) = match case {
                 "queued" => {
-                    // The writer is stuck offering an earlier record.
                     valve.grant(0);
                     let (earlier, outcome) = tokio::join!(client.request(server_info(29)), async {
                         valve
@@ -2061,8 +2003,6 @@ async fn delivery_publication_linearizes_at_the_transports_first_accepted_byte()
                     valve.grant(0);
                     let (outcome, ()) = tokio::join!(client.request(read()), async {
                         let offer = valve.refused(success_30).await;
-                        // One byte: the writer offers again, decides, and the
-                        // pipe takes one byte. Its next offer is exactly the rest.
                         valve.grant(1);
                         valve.refused(|rest| rest == &offer[1..]).await;
                         assert!(
@@ -2132,23 +2072,6 @@ async fn delivery_publication_linearizes_at_the_transports_first_accepted_byte()
     .await;
 }
 
-/// A cancel or revocation that overlaps a delivery response's hand-off, after
-/// its decision and before the transport's acceptance, waits for that
-/// acceptance and is ordered after it: the success stands, and the
-/// revocation governs every later publication. Real stdio transport; the
-/// pipe's acceptance is held inside `poll_write`, with the decided success in
-/// hand, while the revocation runs on another thread.
-///
-/// - credential: the connection's delivery authority is revoked;
-/// - detach: the exact attachment is detached;
-/// - close: the connection closes while its publication is in progress;
-/// - cancel: `delivery/cancel` for the same id is refused, and a sibling
-///   delivery request is unaffected.
-///
-/// Each case establishes the interleaving rather than timing it: the pipe was
-/// offered the success (so the decision was made) and is held; the
-/// revocation then reports that it found that hand-off in progress and is
-/// waiting, and has not completed; only the release completes both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn delivery_revocation_overlapping_a_hand_off_is_ordered_after_its_acceptance() {
     use super::protocol::delivery::{
@@ -2193,10 +2116,7 @@ async fn delivery_revocation_overlapping_a_hand_off_is_ordered_after_its_accepta
             let (outcome, ()) = tokio::join!(
                 client.request(delivery_request(30, &target, &tool, false)),
                 async {
-                    // Undecided while the pipe takes nothing.
                     valve.refused(success_30).await;
-                    // The next offer decides the success, and its acceptance
-                    // is held inside the pipe.
                     valve.writes.arm();
                     valve.grant(usize::MAX);
                     assert!(
@@ -2262,7 +2182,6 @@ async fn delivery_revocation_overlapping_a_hand_off_is_ordered_after_its_accepta
                 DELIVERED,
                 "accepted before the {case}: the success stands"
             );
-            // The revocation governs every later publication.
             let later = || client.request(delivery_request(34, &target, &tool, false));
             match case {
                 "credential" => failed_with(
@@ -2325,7 +2244,6 @@ async fn websocket_writer_stages_nothing_while_the_reader_holds_the_stream() {
         let direct = app_server_conformance::DirectDriver(&connection);
         initialize(&direct).await;
         let target = attach(&direct, &f).await;
-        // 1. A delivery success, produced and queued for the writer.
         let reply = connection
             .reply(delivery_request(30, &target, &tool, false))
             .await;
@@ -2347,7 +2265,6 @@ async fn websocket_writer_stages_nothing_while_the_reader_holds_the_stream() {
         ));
         let mut peer = WebSocketStream::from_raw_socket(peer, Role::Client, None).await;
         let handle = tokio::runtime::Handle::current();
-        // The reader holds the shared stream inside a socket read.
         valve.reads.arm();
         let reader = tokio::task::spawn_blocking({
             let (socket, handle) = (socket.clone(), handle.clone());
@@ -2359,7 +2276,6 @@ async fn websocket_writer_stages_nothing_while_the_reader_holds_the_stream() {
             }
         });
         valve.reads.entered().await;
-        // 2-3. The writer offers the success and waits for the stream.
         let writer = tokio::task::spawn_blocking({
             let socket = socket.clone();
             move || {
@@ -2376,9 +2292,7 @@ async fn websocket_writer_stages_nothing_while_the_reader_holds_the_stream() {
             _ = &mut writer => panic!("a hand-off finished while the reader held the stream"),
         }
         assert_eq!(valve.written(), 0, "tungstenite has taken nothing");
-        // 4. A revocation completes.
         connection.revoke_delivery_access();
-        // 5-6. The reader releases the stream; the writer resumes.
         valve.reads.release();
         reader.await.unwrap();
         let handed = writer.await.unwrap().unwrap();
@@ -2388,7 +2302,6 @@ async fn websocket_writer_stages_nothing_while_the_reader_holds_the_stream() {
             "decided only after the revocation"
         );
         socket.flush().await.unwrap();
-        // 7. The peer receives the same id's typed failure, never the success.
         let Some(Ok(Message::Text(text))) = peer.next().await else {
             panic!("one frame")
         };
@@ -2412,7 +2325,6 @@ fn rotation_credential(secret: &str) -> websocket::Credential {
     websocket::Credential::new(secret.into()).unwrap()
 }
 
-/// The same, for the Product Host credential.
 fn product_host_token(f: &Fixture, secret: &str) -> Option<CancellationToken> {
     let offered = format!("rustx-product-host.{secret}");
     f.host.authenticate_product_host(&[
@@ -2420,8 +2332,6 @@ fn product_host_token(f: &Fixture, secret: &str) -> Option<CancellationToken> {
         offered.as_str(),
     ])
 }
-/// Waits until `count` revocations found a publication in progress, failing
-/// if any of `revoking` completed first.
 async fn revocations_waiting(
     f: &Fixture,
     count: usize,
@@ -2436,13 +2346,6 @@ async fn revocations_waiting(
     }
 }
 
-/// Product Host credential rotation follows the same transition. A real
-/// Product Host socket, admitted with A, reads a committed delivery; its
-/// success is decided and held inside tungstenite's acceptance. The rotation
-/// to B waits; meanwhile B does not authenticate and A does. After the
-/// release the success stands, A (and every socket token it minted) is
-/// revoked, and only B authenticates. The unrelated delivery-access
-/// credential and an ordinary connection keep their authority.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn product_host_credential_rotation_is_one_transition_ordered_against_publication() {
     use super::protocol::delivery::{DELIVERED, committed_delivery};
@@ -2541,7 +2444,6 @@ async fn product_host_credential_rotation_is_one_transition_ordered_against_publ
         assert_eq!(data.as_ref(), DELIVERED);
         assert!(product_host_token(&f, ROTATION_A).is_none(), "A is revoked");
         assert!(!product_host_token(&f, ROTATION_B).unwrap().is_cancelled());
-        // Unrelated authority is untouched.
         assert!(matches!(
             browser.handle_request(server_info(40)).await,
             Response::Success(_)
@@ -2591,7 +2493,7 @@ async fn t07_oversized_controlled_response_keeps_publication_owner_at_websocket_
                 assert!(cancel_delivery(&connection, 30).await);
             } else {
                 connection.revoke_delivery_access();
-            } // a nonsensitive error keeps its reason
+            }
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let (client, accepted) = tokio::join!(
                 tokio::net::TcpStream::connect(listener.local_addr().unwrap()),
@@ -2636,8 +2538,6 @@ async fn t07_oversized_controlled_response_keeps_publication_owner_at_websocket_
     .await;
 }
 
-/// T16: slot -> native replacement is the same boundary as final writer
-/// acceptance. Pending takes zero bytes; replacement fences its next attempt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t16_pending_receipt_supersession_and_stale_queue_progression() {
     use crate::app_server::registration::Acceptance;
@@ -2674,7 +2574,6 @@ async fn t16_pending_receipt_supersession_and_stale_queue_progression() {
             r1.poll_hand_off::<()>(|_| Poll::Pending),
             Poll::Pending
         ));
-        // No event is consumed while its receipt remains unaccepted.
         let slot = connection.registration_for_test(&target);
         assert!(slot.following().is_none());
         let r2 = transport::Outbound::reply(connection.reply(request(82)).await).unwrap();
@@ -2727,7 +2626,6 @@ async fn t16_pending_receipt_supersession_and_stale_queue_progression() {
             resync.hand_off("resync", |_| Poll::Ready(Ok(()))),
             Acceptance::Accepted(_, ())
         ));
-        // A successor cannot be invalidated by its predecessor's Resync.
         let r3 = transport::Outbound::reply(connection.reply(request(83)).await).unwrap();
         assert!(matches!(
             resync.hand_off("resync", |_| panic!("old resync")),
@@ -2752,7 +2650,7 @@ async fn t16_pending_receipt_supersession_and_stale_queue_progression() {
             Some(registration.event(cursor)),
         ))
         .unwrap();
-        socket.send(stale).await.unwrap(); // discarded final handoff, no Frame
+        socket.send(stale).await.unwrap();
         socket.send(r3).await.unwrap();
         assert!(matches!(
             serde_json::from_str::<Response>(
@@ -2812,7 +2710,7 @@ async fn t16_physical_acceptance_wins_before_replacement_no_lock_cycle() {
             let mut write = std::fs::File::from(write);
             guard.hand_off("{}", |record| {
                 let written = write.write(record.as_bytes()).unwrap();
-                assert!(written > 0); // actual first positive OS pipe write
+                assert!(written > 0);
                 entered.send(()).unwrap();
                 release_rx.recv().unwrap();
                 Poll::Ready(Ok(written))
@@ -2835,8 +2733,6 @@ async fn t16_physical_acceptance_wins_before_replacement_no_lock_cycle() {
         while !*blocked.borrow_and_update() {
             blocked.changed().await.unwrap();
         }
-        // Replacement has reached the real slot and is blocked there; we do
-        // not wait for an interleaving the synchronization boundary forbids.
         release.send(()).unwrap();
         assert!(matches!(
             accepting.await.unwrap(),
@@ -2903,8 +2799,6 @@ impl<W: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for FirstByteGate<W
     }
 }
 
-/// T17: the actual JSONL writer completes its accepted record after native
-/// replacement. A prefix is never complete JSON and cannot be Applied.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t17_partial_os_pipe_record_finishes_after_registration_replacement() {
     bounded(async {
@@ -3003,8 +2897,6 @@ async fn t17_partial_os_pipe_record_finishes_after_registration_replacement() {
     .await;
 }
 
-/// A sustained saturation deadline retires queued records, but the real OS
-/// pipe still owns its accepted prefix and must finish that exact record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t17_t20_stdio_saturation_deadline_finishes_the_physically_accepted_record() {
     use tokio::io::AsyncWriteExt;
@@ -3015,8 +2907,6 @@ async fn t17_t20_stdio_saturation_deadline_finishes_the_physically_accepted_reco
         super::protocol::initialize(&connection).await;
         eprintln!("T17 saturation deadline: initialized");
         let (reader, mut input) = tokio::io::duplex(65_536);
-        // The malformed record produces a bounded native error immediately,
-        // before the initial source notification can become the writer head.
         input.write_all(b"{\n").await.unwrap();
         // Parallel process fixtures must not inherit this pipe and postpone EOF.
         let (read, write) = std::io::pipe().unwrap();
@@ -3040,8 +2930,6 @@ async fn t17_t20_stdio_saturation_deadline_finishes_the_physically_accepted_reco
                     .then(|| (line.trim_end_matches('\n').to_owned(), reader)))
             },
         );
-        // Hold the physical writer by a channel, independently of its normal
-        // deadline, to prove that the queue deadline still joins this record.
         let (closed, close_watch) = tokio::sync::oneshot::channel();
         let serving = tokio::spawn(transport::serve_for_test(
             connection.clone(),
@@ -3143,9 +3031,6 @@ async fn t17_stdio_teardown_retires_unaccepted_record_without_write_readiness() 
                 },
                 stop.clone(),
             ));
-            // Drive the real carrier with its writer open, then parse the
-            // warmup reply and initial source notice before closing the valve.
-            // Neither may become an unrelated blocked queue head.
             input
                 .write_all(
                     format!("{}\n", serde_json::to_string(&server_info(290)).unwrap()).as_bytes(),
@@ -3174,9 +3059,6 @@ async fn t17_stdio_teardown_retires_unaccepted_record_without_write_readiness() 
                     noticed = true;
                 }
             }
-            // The peer can read the preceding delimiter before poll_write
-            // updates its counter. Joining its state lock closes acceptance
-            // and includes that completed write in the baseline.
             valve.grant(0);
             let accepted_before = valve.written();
             assert!(accepted_before > 0);
@@ -3347,8 +3229,6 @@ impl<W: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for PendingWritePro
     }
 }
 
-/// T16: an actual full OS pipe proves Pending accepted zero bytes. Native
-/// replacement wakes and discards the stale head without pipe readiness.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t16_pending_physical_pipe_replacement_advances_without_readiness() {
     Box::pin(bounded(async {
@@ -3427,8 +3307,6 @@ async fn t16_pending_physical_pipe_replacement_advances_without_readiness() {
             },
         )
         .await;
-        // The reader remains untouched. Completion is possible only because
-        // replacement woke the writer and fenced its unaccepted notification.
         writing.await.unwrap();
         let bytes = tokio::task::spawn_blocking(move || {
             use std::io::Read;
@@ -3446,8 +3324,6 @@ async fn t16_pending_physical_pipe_replacement_advances_without_readiness() {
     .await;
 }
 
-/// T17: positive physical acceptance is not client application. Disconnecting
-/// with a partial Event replays that exact native cursor from the local cut.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t17_partial_event_disconnect_replays_from_locally_applied_cursor() {
     bounded(async {
@@ -3527,7 +3403,7 @@ async fn t17_partial_event_disconnect_replays_from_locally_applied_cursor() {
             prefix
         })
         .await
-        .unwrap(); // reader closes physically after the one accepted byte
+        .unwrap();
         assert!(serde_json::from_slice::<Notification>(&prefix).is_err());
         assert_eq!(
             connection.registration_for_test(&target).accepted_cursor(),
@@ -3535,7 +3411,7 @@ async fn t17_partial_event_disconnect_replays_from_locally_applied_cursor() {
         );
         assert_eq!(applied, checkpoint.cursor);
         writing.abort();
-        assert!(writing.await.unwrap_err().is_cancelled()); // no residual pipe write survives
+        assert!(writing.await.unwrap_err().is_cancelled());
         connection.close();
         let runtime = f.manager.load(&target.session_id, None).await.unwrap();
         assert!(runtime.inspect_runtime().unwrap().has_current_attempt());
@@ -3585,7 +3461,7 @@ async fn t17_partial_event_disconnect_replays_from_locally_applied_cursor() {
             panic!("complete native fold transition");
         };
         assert_eq!(metadata.read_cut.revision, cursor.get());
-        applied = cursor; // only the complete parsed contiguous native transition advances it
+        applied = cursor;
         assert_eq!(applied, delivered_cursor);
         f.gates[0].release();
         replacement.close();
@@ -3594,8 +3470,6 @@ async fn t17_partial_event_disconnect_replays_from_locally_applied_cursor() {
     .await;
 }
 
-/// T16/T17: tungstenite owns the Frame even when its immediate stream write
-/// fails. That acceptance commits once; it is not evidence of client application.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t16_t17_websocket_frame_handoff_precedes_physical_write_failure() {
     use tokio::io::AsyncWriteExt;
@@ -3784,8 +3658,6 @@ async fn start_effective_read_secondary(
     target
 }
 
-/// Every target-scoped read must reach its runtime route, including the
-/// continuation methods whose public getter has already returned a descriptor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t11_t15_effective_configuration_ranges_survive_model_commit_on_real_websocket() {
     use crate::local_runtime::configuration::effective_observation::EffectiveFieldName;
@@ -3863,8 +3735,6 @@ async fn t11_t15_effective_configuration_ranges_survive_model_commit_on_real_web
         await_effective_read_execution(&client, &secondary).await;
         assert!(!serving.is_finished(), "field reads keep the carrier alive");
         client.close().await;
-        // Driver::close deliberately aborts its socket pumps; the resulting
-        // reset is fixture teardown, after every correlated progress assertion.
         let _ = serving.await.unwrap();
         f.close().await;
     }))

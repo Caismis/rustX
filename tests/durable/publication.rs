@@ -25,7 +25,7 @@
 //! `tests/scripted/agent/publication.rs`, because it needs the scripted
 //! model adapter.
 
-#![allow(clippy::too_many_lines)] // deterministic store scenarios stay linear
+#![allow(clippy::too_many_lines)]
 
 use chrono::{DateTime, TimeZone, Utc};
 use rustx::context::ContextGeneration;
@@ -54,10 +54,6 @@ use rustx::tools::types::{ToolCall, ToolCallStart};
 use rustx::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 use tempfile::TempDir;
 
-// ---------------------------------------------------------------------------
-// Fixtures
-// ---------------------------------------------------------------------------
-
 const CONVERSATION: &str = "conv_601cccec-75c7-703d-af18-cdf2cb42a8a1";
 
 fn fixed_time() -> DateTime<Utc> {
@@ -66,8 +62,6 @@ fn fixed_time() -> DateTime<Utc> {
         .expect("valid fixed time")
 }
 
-/// A fixed clock: every recovery-generated timestamp is deterministic, so a
-/// repeated restart produces byte-identical facts.
 #[derive(Debug, Clone, Copy)]
 struct FixedClock;
 
@@ -81,7 +75,6 @@ fn conversation_id() -> ConversationId {
     ConversationId::new(CONVERSATION)
 }
 
-/// A retained temp directory plus the durable database path inside it.
 struct Durable {
     _dir: TempDir,
     path: std::path::PathBuf,
@@ -94,8 +87,6 @@ impl Durable {
         Self { _dir: dir, path }
     }
 
-    /// Opens the same durable conversation again. Between two `open` calls the
-    /// previous handle has been dropped, which is the crash boundary.
     fn open(&self) -> SqliteConversationStore {
         SqliteConversationStore::open(conversation_id(), &self.path).expect("open durable store")
     }
@@ -127,8 +118,6 @@ fn agent_owner(turn: &str) -> ModelRequestOwner {
     }
 }
 
-/// Commits the one durable request-start transaction of a turn and returns
-/// the started request identity.
 fn start_request(store: &SqliteConversationStore, turn: &str) -> RequestId {
     let head = store.load_head().expect("head");
     let mut snapshot = RequestSnapshot::new(
@@ -176,7 +165,6 @@ fn envelope(event_id: &str, turn: &str, event: RuntimeEvent) -> RuntimeEventEnve
     }
 }
 
-/// Commits **P** for one exact request.
 fn commit_provider_outcome(store: &SqliteConversationStore, turn: &str, request_id: &RequestId) {
     store
         .append_event(envelope(
@@ -194,8 +182,6 @@ fn commit_provider_outcome(store: &SqliteConversationStore, turn: &str, request_
 }
 
 fn stream_start(request_id: &RequestId, turn: &str, _message_id: &str) -> PublicationStreamStart {
-    // The Request Snapshot owns this mapping now; the old fixture argument is
-    // retained only to keep each scenario visually tied to its turn.
     let message_id = MessageId::new(format!("{}-agent-{turn}", attempt()));
     PublicationStreamStart {
         stream_id: PublicationStreamId::for_request(&attempt(), &message_id),
@@ -430,7 +416,6 @@ fn committed_event(message_id: &MessageId, turn: &str) -> RuntimeEventEnvelope {
     )
 }
 
-/// Runs the real recovery pipeline over a freshly reopened durable store.
 fn recover_reopened(durable: &Durable) -> RecoveryReport {
     let store = durable.open();
     recover(&store, &FixedClock).expect("recovery succeeds")
@@ -450,13 +435,6 @@ fn event_count(store: &SqliteConversationStore) -> usize {
     store.read_events(None, 256).expect("events").events.len()
 }
 
-// ---------------------------------------------------------------------------
-// Proposal staging state machine (Issue #108)
-// ---------------------------------------------------------------------------
-
-/// Two proposals in one canonical Assistant remain independently owned by
-/// their canonical `ToolCall` entries, including their frozen tool IDs, and can
-/// complete the ordinary execution plus atomic `ToolResult` batch path.
 #[test]
 fn canonical_multiple_proposals_execute_and_commit_results() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
@@ -586,13 +564,6 @@ fn canonical_multiple_proposals_execute_and_commit_results() {
     assert_eq!(store.load_canonical().expect("canonical").len(), 3);
 }
 
-// ---------------------------------------------------------------------------
-// P / U / C ordering (regressions 4, 5, 6)
-// ---------------------------------------------------------------------------
-
-/// **Regression 4.** U may never precede P: the durable store rejects a
-/// publication terminal for a request whose provider outcome is not yet
-/// durable, and accepts the identical transaction once P exists.
 #[test]
 fn publication_terminal_requires_a_durable_provider_outcome() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
@@ -621,14 +592,9 @@ fn publication_terminal_requires_a_durable_provider_outcome() {
         .expect("U commits once P is durable");
 }
 
-/// **Regression 5.** The final publication frame and the publication terminal
-/// marker are one transaction, including the terminal-only case: after the
-/// commit the stream is publication-complete *and* carries its final frame,
-/// and there is no intermediate state where one exists without the other.
 #[test]
 fn publication_terminal_frame_and_marker_commit_together() {
     let durable = Durable::new();
-    // Case 1: a terminal transaction that still carries visible payload.
     {
         let store = durable.open();
         store.initialize(&[]).expect("initialize");
@@ -639,18 +605,15 @@ fn publication_terminal_frame_and_marker_commit_together() {
         store
             .commit_publication_terminal(&start, &[text(0, &start, "tail")])
             .expect("U");
-        // A second terminal transaction is rejected: U happens exactly once.
         assert!(matches!(
             store.commit_publication_terminal(&start, &[text(1, &start, "more")]),
             Err(ConversationStoreError::PublicationViolation(_))
         ));
-        // A publication-complete stream accepts no further staging either.
         assert!(matches!(
             store.stage_publication_frames(&start, &[text(1, &start, "late")]),
             Err(ConversationStoreError::PublicationViolation(_))
         ));
     }
-    // The marker survives the crash boundary together with its frame.
     let store = durable.open();
     let unsettled = store
         .load_unsettled_publication_streams()
@@ -661,8 +624,6 @@ fn publication_terminal_frame_and_marker_commit_together() {
         "U is durable after the crash boundary"
     );
 
-    // Case 2: provider completion with no buffered visible payload still
-    // commits a terminal-only frame together with its marker.
     let empty = Durable::new();
     let store = empty.open();
     store.initialize(&[]).expect("initialize");
@@ -679,9 +640,6 @@ fn publication_terminal_frame_and_marker_commit_together() {
     assert!(store.load_unsettled_publication_streams().unwrap()[0].reached_publication_terminal());
 }
 
-/// **Regression 6.** C may never precede U: the durable store rejects
-/// canonical Assistant acceptance of a published stream that has not reached
-/// its publication terminal, and no Ledger row is written by the rejection.
 #[test]
 fn canonical_acceptance_requires_the_publication_terminal() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
@@ -726,13 +684,6 @@ fn canonical_acceptance_requires_the_publication_terminal() {
     assert_eq!(store.load_canonical().expect("canonical").len(), 1);
 }
 
-// ---------------------------------------------------------------------------
-// Settlement exclusivity and staging lifecycle (regressions 7, 14, 15)
-// ---------------------------------------------------------------------------
-
-/// **Regression 14.** The canonical transition clears the stream's
-/// publication staging atomically, and no publication audit is created for a
-/// canonically accepted stream — before or after a restart.
 #[test]
 fn canonical_acceptance_clears_staging() {
     let durable = Durable::new();
@@ -767,8 +718,6 @@ fn canonical_acceptance_clears_staging() {
         );
     }
 
-    // Recovery over the reopened database creates nothing: the Ledger is the
-    // authority and no staging survived.
     let report = recover_reopened(&durable);
     assert!(
         report.publication_classes().is_empty(),
@@ -779,13 +728,6 @@ fn canonical_acceptance_clears_staging() {
     assert_eq!(store.load_canonical().expect("canonical").len(), 1);
 }
 
-// ---------------------------------------------------------------------------
-// Crash-boundary classification (regressions 8, 10, 11, 13, 19)
-// ---------------------------------------------------------------------------
-
-/// A proposal owned by a canonical Assistant may take the normal execution
-/// and `ToolResult` path, including the same policy-result representation used
-/// for denied/cancelled slots.
 #[test]
 fn canonical_proposal_can_execute_and_commit_its_tool_result() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
@@ -875,9 +817,6 @@ fn canonical_proposal_can_execute_and_commit_its_tool_result() {
     assert_eq!(store.load_canonical().expect("canonical").len(), 2);
 }
 
-/// Startup repair of a genuinely canonical Assistant turn is still legal: the
-/// retained composite proposal row resolves the recovery-generated `ToolResult`
-/// to the canonical stream, while an audited proposal would be rejected.
 #[test]
 fn recovery_repairs_a_canonical_proposal_without_audit_aliasing() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
@@ -946,10 +885,6 @@ fn recovery_repairs_a_canonical_proposal_without_audit_aliasing() {
     }));
 }
 
-/// Provider reuse of a `ToolCallId` is legal across publication generations,
-/// but the durable owner is never selected by bare call id. The exact turn
-/// resolves the accepted proposal; an event for the audited generation is
-/// rejected.
 #[test]
 fn reused_tool_call_id_keeps_publication_ownership_exact() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
@@ -1038,9 +973,6 @@ fn reused_tool_call_id_keeps_publication_ownership_exact() {
     );
 }
 
-/// **Regression 19.** A cold reopen classifies an old stream solely from its
-/// frozen request identity and the durable P/U/C evidence. A newer request
-/// generation admitted after the restart neither reclassifies nor absorbs it.
 #[test]
 fn cold_reopen_classifies_the_old_stream_from_its_frozen_request() {
     let durable = Durable::new();
@@ -1057,10 +989,8 @@ fn cold_reopen_classifies_the_old_stream_from_its_frozen_request() {
             .stage_publication_frames(&start, &[text(0, &start, "old generation")])
             .expect("stage");
         commit_provider_outcome(&store, "1", &old_request);
-        // CRASH: P is durable, U never committed.
     }
 
-    // The reopened store sees exactly the frozen historical identities.
     let store = durable.open();
     let unsettled = store
         .load_unsettled_publication_streams()
@@ -1078,8 +1008,6 @@ fn cold_reopen_classifies_the_old_stream_from_its_frozen_request() {
         vec![old_stream]
     );
 
-    // A new request generation admitted after recovery owns a separate stream
-    // and leaves the recovered aborted entry untouched.
     let store = durable.open();
     let new_request = start_request(&store, "2");
     assert_ne!(new_request, old_request);
@@ -1104,14 +1032,6 @@ fn cold_reopen_classifies_the_old_stream_from_its_frozen_request() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Identity and generation pinning (regression 17, durable half)
-// ---------------------------------------------------------------------------
-
-/// **Regression 17 (durable half).** A publication stream is pinned to the
-/// exact request generation that opened it: reopening the same identity under
-/// a different request, turn, or provisional message is rejected, and frames
-/// naming a foreign message identity or an out-of-order sequence are rejected.
 #[test]
 fn a_publication_stream_is_pinned_to_its_opening_generation() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
@@ -1159,10 +1079,6 @@ fn a_publication_stream_is_pinned_to_its_opening_generation() {
         .expect("the next contiguous sequence is accepted");
 }
 
-/// Opening, provider P, and canonical C each re-prove the exact durable
-/// generation. Foreign request/attempt/turn/message tuples fail before their
-/// transition can change Ledger, Surface, Journal, lifecycle, or publication
-/// state.
 #[test]
 fn publication_generation_rejections_are_side_effect_free() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
@@ -1336,14 +1252,6 @@ fn publication_generation_rejections_are_side_effect_free() {
     assert_eq!(store.load_canonical().expect("canonical").len(), 1);
 }
 
-// ---------------------------------------------------------------------------
-// Event Journal write amplification (regression 16)
-// ---------------------------------------------------------------------------
-
-/// **Regression 16.** The Event Journal no longer grows per Assistant text,
-/// reasoning, or tool-argument increment. A stream that releases hundreds of
-/// frames adds exactly the same number of Journal rows as one that releases
-/// none.
 #[test]
 fn the_event_journal_does_not_grow_per_streamed_increment() {
     fn journal_rows(frame_count: u64) -> usize {
@@ -1393,8 +1301,6 @@ fn the_event_journal_does_not_grow_per_streamed_increment() {
     );
 }
 
-/// A provider outcome may be recorded exactly once for one exact request, and
-/// only for a request that actually started.
 #[test]
 fn a_provider_outcome_names_one_started_request_exactly_once() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
@@ -1487,7 +1393,6 @@ fn read_content_bytes(
 fn t08_large_canonical_content_exact_byte_chunks_survive_restart() {
     use rustx::observation::content::{ContentRepresentation as Rep, ContentSource};
     let durable = Durable::new();
-    // Every chunk boundary crosses an actual multibyte character.
     let original = format!("a{}", "水🙂".repeat(600_000));
     let message_id = MessageId::new("large-canonical");
     {
@@ -1540,7 +1445,6 @@ fn t09_t12_t19_committed_live_prefix_fixed_identity_and_frontier() {
             .content_descriptor(&live_content_source(&start, 0), Rep::Utf8Text)
             .unwrap()
             .unwrap();
-        // A refused transaction cannot create readable candidate bytes.
         assert!(
             store
                 .stage_publication_frames(&start, &[text(2, &start, "secret")])
@@ -1553,9 +1457,6 @@ fn t09_t12_t19_committed_live_prefix_fixed_identity_and_frontier() {
                 .unwrap(),
             reference
         );
-        // Fail after the transaction has physically indexed the new bytes.
-        // The publication-frame insert is the deterministic failure boundary;
-        // rollback must remove both the byte tail and its frontier evidence.
         let raw_db = rusqlite::Connection::open(&durable.path).unwrap();
         raw_db.execute_batch("CREATE TRIGGER fail_frame BEFORE INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='delta' BEGIN SELECT RAISE(ABORT,'staging failure'); END;").unwrap();
         assert!(
@@ -1610,7 +1511,6 @@ fn t09_t12_t19_committed_live_prefix_fixed_identity_and_frontier() {
             "forged evidence {mutate}"
         );
     }
-    // Pure reads preserve all execution/publication facts.
     let facts = event_count(&store);
     let streams = store.load_unsettled_publication_streams().unwrap();
     store.content_read(&latest, 1, 1).unwrap();
@@ -1983,14 +1883,10 @@ fn t08_t12_t19_live_tool_metadata_keeps_exact_components_and_frame_frontiers() {
     assert!(store.content_read(&first, 0, 1).is_err());
 }
 
-/// A reopened request retains its allowlisted inspection stream with bounded
-/// response sizes, even when the frozen inputs are large.
 #[test]
 fn t08_t15_t20_request_detail_ranges_are_frozen_allowlisted_and_bounded() {
     let durable = Durable::new();
     let prompt = "λ🙂".repeat(700_000);
-    // Keep the aggregate canonical input above nine MiB, while every
-    // original record satisfies the native model-input admission bound.
     let body = "model context ".repeat(10_000);
     let store = durable.open();
     let messages: Vec<_> = (0..73)
@@ -2141,8 +2037,6 @@ fn t08_t15_request_field_pages_advance_past_large_keys_without_losing_source_byt
     for index in 0..80 {
         schema.insert(format!("field-{index:03}"), serde_json::json!(index));
     }
-    // Reserved-looking keys also use ordinal locators, preventing collision
-    // between a genuine native key and a generated bounded read locator.
     schema.insert("@80".into(), serde_json::json!("reserved-looking-key"));
     schema.insert(huge_key.clone(), serde_json::json!("large-key-value"));
     let mut snapshot = RequestSnapshot::new(
@@ -2285,7 +2179,6 @@ fn t19_staging_receipts_pin_each_committed_frame_without_later_source_reads() {
         read_content_bytes(&store, &receipts[0].content[0]),
         "α".as_bytes()
     );
-    // A refused P transaction cannot return a receipt or grant the proposed suffix.
     assert!(
         store
             .commit_publication_terminal(&start, &[text(2, &start, "secret")])
@@ -2473,7 +2366,6 @@ fn t09_t19_live_metadata_revisions_keep_exact_frame_evidence() {
     );
 }
 
-/// Live publication and the settled message retain the original raw Tool JSON.
 #[test]
 fn t10_t19_live_document_avoids_derived_display_writes_and_preserves_original_raw_json() {
     use rustx::observation::content::{
@@ -2774,8 +2666,6 @@ fn first_publication_frame_failure_rolls_back_admission_and_all_partial_sources(
     let raw = rusqlite::Connection::open(&durable.path).unwrap();
     assert_eq!(publication_row_counts(&durable), [0; 2]);
 
-    // Admission already happened inside this transaction, and frame zero has
-    // written its bytes before frame one's native insertion aborts.
     raw.execute_batch("CREATE TRIGGER reject_second_frame BEFORE INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='delta' AND json_extract(NEW.content,'$[1].sequence')=1 BEGIN SELECT RAISE(ABORT,'second native frame failed'); END").unwrap();
     let frames = [text(0, &start, "prefix"), text(1, &start, "suffix")];
     assert!(store.stage_publication_frames(&start, &frames).is_err());

@@ -51,7 +51,7 @@ function CreatedTask({ tool, source, read }: {
       const raw = binding ? await readContentText(cache, binding.content_ref, current) : JSON.stringify(inline?.value ?? null);
       const receipt = createdReceipt(raw);
       if (receipt && current()) publish(receipt);
-    })().catch(() => { /* A missing canonical result never becomes a creation claim. */ });
+    })().catch(() => {  });
     signal.addEventListener('abort', () => cache.clear(), { once: true });
   }, [identity, read, source.client]);
   const { records } = useTaskCatalog(source.client, !!receipt);

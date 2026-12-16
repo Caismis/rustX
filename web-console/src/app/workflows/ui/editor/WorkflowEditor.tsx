@@ -33,8 +33,6 @@ import { viewKey } from './view-store';
 import { editorCss } from './editorCss';
 import { Textarea } from '@/components/ui/textarea';
 
-/** Problems a native diagnostic marks in the block being edited: its own
- * node or edge, or the node owning the nested block it is in. */
 function problemsIn(located: { location: DiagnosticLocation; severity: 'error' | 'warning' }[]): Problems {
   const nodes = new Map<string, 'error' | 'warning' | 'nested'>(), edges = new Set<string>();
   for (const { location, severity } of located) {
@@ -52,11 +50,9 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
   const snapshot = useSelector(editor, value => value);
   const context = snapshot.context;
   const { target, document, base, block, check, generation, notice } = context;
-  // As Dify's save toast: each save announces itself once, then leaves.
   const [toasted, setToasted] = useState<typeof context.receipt>();
   const [selection, choose] = useState<Selection>();
   const [fieldFocus, setFieldFocus] = useState<{ address?: FieldAddress; field?: string; epoch: number }>();
-  // Another selection ends the current edit session (one undo step each).
   const setSelection = useCallback((next: Selection) => {
     if (next && 'path' in next && next.path) editor.send({ type: 'NAVIGATE', block: next.path });
     setFieldFocus(undefined);
@@ -88,13 +84,7 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
   }, [edit, editor, setSelection]);
   const currentState = useCallback(() => editor.getSnapshot().context, [editor]);
   const navigate = useCallback((next: BlockPath) => setSelection({ kind: 'start', path: next }), [setSelection]);
-  // Save acts on what the author sees: every shown field's valid unapplied
-  // text is applied first; text that cannot be applied refuses. As a Dify
-  // draft, an unfinished workflow saves; the checklist says what is left.
   const save = useCallback(() => { commits.flush(); editor.send({ type: 'SAVE' }); }, [editor, commits]);
-  // Accepted view changes are delivered in order, including several renames
-  // or undo steps in one render batch; no snapshot effect drops an intermediate
-  // identity change or replays an old position restoration on remount.
   const [viewEpoch, setViewEpoch] = useState(0);
   useEffect(() => {
     const renamed = editor.on('view.rename', ({ rename }) => {
@@ -111,13 +101,11 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
     return () => { renamed.unsubscribe(); };
   }, [editor, key, block]);
 
-  // A browser unload may not drop unsaved edits silently.
   useEffect(() => {
     const guard = (event: BeforeUnloadEvent) => { if (editorHolds(editor)) event.preventDefault(); };
     window.addEventListener('beforeunload', guard);
     return () => window.removeEventListener('beforeunload', guard);
   }, [editor]);
-  // A selection that no longer exists in the edited block closes.
   const owner = document ? blockAt(document, block) : undefined;
   useEffect(() => {
     if (selection?.kind === 'node' && document) {
@@ -127,8 +115,6 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
     if (selection?.kind === 'note' && !document?.editor?.notes?.some(note => note.id === selection.id)) choose(undefined);
   }, [document, block, selection]);
 
-  // As Dify's checklist, the native check follows every edit: shortly after
-  // the author pauses, the current document is checked again.
   const unchecked = editable && check?.generation !== generation;
   useEffect(() => {
     if (!unchecked || saving) return;
@@ -148,7 +134,6 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
     setSelection(!item.node ? { kind: 'block', path: item.block } : container && startOf(container) === item.node ? { kind: 'start', path: item.block } : { kind: 'node', id: item.node, path: item.block });
     setFieldFocus(current => ({ field: message.field, epoch: (current?.epoch ?? 0) + 1 }));
   }, [editor, navigate]);
-  /** Expand the owning view and disclosure, then focus its exact draft field. */
   const show = useCallback((address: FieldAddress) => {
     const current = editor.getSnapshot().context.document;
     const container = current && blockAt(current, address.block);
@@ -160,8 +145,6 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
 
   const fileState = !base?.source.present ? tx('workflows:editor.file-state-missing') : dirty ? tx('workflows:editor.file-state-unsaved') : tx('workflows:editor.file-state-saved');
 
-  // Editor shortcuts apply while the editor is shown, wherever focus rests
-  // outside text fields and other dialogs.
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
@@ -183,9 +166,6 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
     <Button variant="outline" size="sm" onClick={() => editor.send({ type: 'RELOAD' })}>{tx('workflows:library.retry')}</Button>
   </div>;
   else if (!base?.source.present) content = <div className={editorCss.state} role="alert"><p>{tx('workflows:editor.missing')}</p></div>;
-  // As Dify's failed DSL import: a file this version cannot read (written by
-  // another version, or edited by hand) says why and where, and nothing in
-  // it changes. A file it reads opens, its problems in the checklist.
   else if (!document || !owner) content = <div className={editorCss.state} role="alert">
     <p>{tx('workflows:editor.not-editable')}</p>
     {base.source.diagnostic && <ul className={editorCss.problems}><li className={editorCss.problem}><code>{base.source.diagnostic.path}</code><span>{base.source.diagnostic.reason}</span>
@@ -283,9 +263,6 @@ function EditorNotices({ notice, uncertain, reconcile, dismiss, discard, drafts,
   </div>;
 }
 
-/** Text kept from a field that no longer exists. No field shows it, so
- * the author reads it here, exactly as typed, and copies what they need
- * before discarding it. Showing or copying it changes nothing. */
 function DetachedText({ draft, discard }: { draft: FieldDraft; discard: () => void }) {
   const tx = useTranslation();
   const [open, setOpen] = useState(false);

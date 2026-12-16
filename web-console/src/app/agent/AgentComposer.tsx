@@ -134,7 +134,6 @@ export function AgentComposer({ placeholder, messageLabel, busyEnterBehavior, mo
     draftKind: parsed.type === 'text' ? 'message' as const : selectedCommand ? 'command' as const : 'unsupported-command' as const,
     blocked: disabled || submitDisabled || submitPending, acknowledging: busy || owner.blocked(editor), uploadsPending: pending, cancellationAvailable, separateStop };
   const primary = composerSubmissionPolicy(facts);
-  // A retained uncertain/unsent draft is blocked, but no longer sending.
   const sending = primary.kind === 'message' && (busy || owner.blocked(editor))
     && (!editor?.submission || editor.submission.outcome === 'pending');
   const preparing = submitPending && primary.kind === 'message' && !sending;
@@ -142,7 +141,6 @@ export function AgentComposer({ placeholder, messageLabel, busyEnterBehavior, mo
   const primaryTitle = preparing ? 'agent:submission.preparing' : sending ? 'agent:submission.sending' : primary.title;
   useEffect(() => { stopSequence.reset(); }, [stopSequence, binding, cancellationScope?.authority, cancellationScope?.identity, active, cancellationAvailable, menu]);
   useEffect(() => {
-    // Window blur only resets; keyboard recognition stays on the focused editor.
     window.addEventListener('blur', stopSequence.reset);
     return () => { window.removeEventListener('blur', stopSequence.reset); stopSequence.reset(); };
   }, [stopSequence]);
@@ -170,9 +168,6 @@ export function AgentComposer({ placeholder, messageLabel, busyEnterBehavior, mo
   const submit = async (gesture: SubmitGesture = 'enter') => {
     if (menu && rows[highlight]) { selectMenu(rows[highlight].id); return; }
     const action = composerSubmissionPolicy(facts, gesture);
-    // Enter submits a draft; it never cancels an empty running Session.
-    // Unresolved uploads are the one disabled send Enter explains, matching
-    // Harness: the button stays disabled, and the key names why it held.
     if (action.disabled || action.kind === 'stop') {
       if (facts.uploadsPending && !facts.blocked && !facts.acknowledging && action.kind !== 'stop') {
         setError(message('agent:submission.resolve-draft-uploads-before-sending'));

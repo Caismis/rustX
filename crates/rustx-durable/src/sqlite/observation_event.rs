@@ -56,8 +56,6 @@ fn paths(selected: Option<&[&str]>) -> Vec<Vec<String>> {
         })
         .collect()
 }
-// Only these closed native variants can use the smaller field family.
-// Other variants retain the complete existing allowlist and root-page path.
 fn selected_paths(
     event: &rustx_types::events::types::RuntimeEvent,
 ) -> Option<&'static [&'static str]> {
@@ -75,8 +73,6 @@ fn selected_paths(
         | Event::AssistantMessageCommitted { .. }
         | Event::ModelRetryScheduled { .. } => Some(&["type"]),
         Event::AttemptCompleted { .. } => Some(&["type", "finish_reason"]),
-        // Owner, identity and usage come from the committing typed fact below;
-        // probing their indexed previews again adds no evidence.
         Event::ModelRequestCompleted { .. } => Some(&["type", "finish_reason", "generation"]),
         Event::ModelRequestFailed { .. } => Some(&["type", "error", "generation"]),
         Event::AttemptFailed { .. } => Some(&["type", "error"]),
@@ -125,8 +121,6 @@ fn insert(
         insert(target, &path[1..], field);
     }
 }
-/// A preview carries semantic discriminants and scalar facts, never a claim
-/// that a deferred opaque body has been completely materialized.
 fn semantic_preview(value: serde_json::Value) -> (serde_json::Value, bool) {
     fn trim(value: serde_json::Value, nodes: &mut usize) -> (serde_json::Value, bool) {
         if *nodes >= 32 {
@@ -228,7 +222,7 @@ fn tool_status(status: &rustx_types::tools::types::ToolExecutionStatus) -> serde
 fn model_error(error: &rustx_types::model::error::ModelError) -> serde_json::Value {
     serde_json::json!({"kind":error.kind,"message":prefix(&error.message),"retry_disposition":error.retry_disposition,"retry_after_ms":error.retry_after_ms.map(|value|value.to_string()),"provider_code":error.provider_code.as_deref().map(prefix),"context_overflow":crate::observation::bounded::structural_value(&error.context_overflow),"malformed_tool_proposal":crate::observation::bounded::structural_value(&error.malformed_tool_proposal),"timeout_phase":error.timeout_phase,"generation":crate::observation::bounded::structural_value(&error.generation)})
 }
-#[allow(clippy::too_many_lines)] // Closed mapping of original terminal and compaction lifecycle evidence.
+#[allow(clippy::too_many_lines)]
 fn terminal_fields(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
@@ -370,7 +364,6 @@ fn mandatory_capture(
     let witness = ObservationEventWitness {
         occupancy,
         trace_total: trace_total(connection, event, pending)?,
-        // The reader includes the committing row's final availability marker.
         source_unavailable: missing,
         transcript_cursor: pending.and_then(|pending| pending.transcript_cursor),
         sequence: event.sequence,
@@ -439,7 +432,6 @@ pub fn index_optional(
             witness: Some(witness),
         });
     }
-    // Keep finite own terminal facts when full field indexing fails.
     let witness = super::optional_display_layout(connection, || {
         mandatory_witness(connection, event, execution)
     })?
@@ -546,8 +538,6 @@ fn index_with_paths(
     Ok((capture.available, capture.witness))
 }
 
-// These closed fields have no deferred children. All remaining identity,
-// usage, timing and terminal semantics already come from the typed owner below.
 fn direct_value(
     event: &RuntimeEventEnvelope,
     selected: Option<&[&str]>,
@@ -586,7 +576,7 @@ pub fn take_capture_work() -> (usize, usize) {
     CAPTURE_WORK.with(|work| work.replace((0, 0)))
 }
 
-#[allow(clippy::too_many_lines)] // One optional source write and its authenticated finite witness.
+#[allow(clippy::too_many_lines)]
 fn capture_with_paths(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
@@ -724,8 +714,6 @@ pub fn witness(
 ) -> Result<Option<ObservationEventWitness>, ConversationStoreError> {
     witness_prepared(connection, sequence, through, None)
 }
-/// Journal playback may race the native receipt that installs referenced
-/// messages. Resolve dependencies from the immutable source rows on this read.
 pub(super) fn journal_witness(
     connection: &Connection,
     sequence: u64,
@@ -819,14 +807,12 @@ pub fn read(
     source_at(connection, sequence, through)?.read(path, offset, max_bytes)
 }
 
-#[allow(clippy::too_many_lines)] // Closed event identity mapping stays exhaustive in one place.
+#[allow(clippy::too_many_lines)]
 fn identity_fields(
     event: &RuntimeEventEnvelope,
     value: &mut serde_json::Value,
 ) -> Result<(), ConversationStoreError> {
     use rustx_types::events::types::RuntimeEvent as Event;
-    // Typed semantic fields are captured from the committing owner, rather
-    // than inferred by deserializing a deliberately incomplete preview.
     let identity = |id: &str| {
         if id.len() <= 256 {
             serde_json::Value::String(id.into())

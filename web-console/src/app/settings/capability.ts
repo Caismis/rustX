@@ -61,24 +61,11 @@ export interface ResourceCapability {
 }
 
 const capabilities: Readonly<Record<ExtensionFamily, ResourceCapability>> = {
-  // A complete MCP server definition is replaced by `SourceMutation::mcp`;
-  // `SourceInspection` carries its preparation status and its Tools.
   mcp: { family: 'mcp', inventory: 'native', authoring: 'mcp', selection: 'source_tools', preparation: true, diagnostics: true },
-  // A named Agent profile is replaced by `SourceMutation::agent`. Its
-  // availability to the root Agent is the independent `agents` allowlist.
   agent: { family: 'agent', inventory: 'native', authoring: 'agent', selection: 'agents', preparation: false, diagnostics: true },
-  // Skill packages are discovered from the native Skill roots. No protocol
-  // operation authors one; `skills` selects which are visible in the prompt.
   skill: { family: 'skill', inventory: 'native', authoring: 'none', selection: 'skills', preparation: false, diagnostics: true },
-  // Workflow programs live in the native resource source. `WorkflowInspection`
-  // carries admission status and diagnostics; the Workflows area, not
-  // Settings, authors the files.
   workflow: { family: 'workflow', inventory: 'native', authoring: 'none', selection: 'workflows', preparation: true, diagnostics: true },
-  // Managed Python sources are prepared natively and selected per source, on
-  // the same `source_tools` terms as MCP. No operation authors a package.
   managed_python: { family: 'managed_python', inventory: 'native', authoring: 'none', selection: 'source_tools', preparation: true, diagnostics: true },
-  // Native extensions are not resource documents: each one *is* a `rustx.toml`
-  // semantic unit, so authoring it and enabling it are the same mutation.
   native: { family: 'native', inventory: 'config', authoring: 'config', selection: 'none', preparation: false, diagnostics: false },
 };
 

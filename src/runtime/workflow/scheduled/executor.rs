@@ -1,8 +1,3 @@
-//! The Scheduled Workflow Executor (Issue #606): scheduled preparation,
-//! `claim_scheduled_start`, execution with deadline and panic containment,
-//! failure-outcome mapping, settlement reconciliation and retry backoff all
-//! live here, off `ConversationRuntime` — whose only responsibility is
-//! exposing the `ForegroundSlot` and composing this executor at construction.
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -46,10 +41,6 @@ fn scheduled_failure_outcome(error: &WorkflowRunError) -> ScheduledWorkflowOutco
     }
 }
 
-/// Construction dependencies of the executor: every field is a shared
-/// handle already owned elsewhere; nothing here pins a runtime. The
-/// runtime handle itself is bound later by [`ScheduledExecutor::bind_runtime`]
-/// because the executor is composed before `RuntimeInner` exists.
 pub(crate) struct ScheduledExecutorParts {
     pub(crate) lifecycle: ConversationLifecycle,
     pub(crate) store: Arc<crate::durable::SqliteConversationStore>,
@@ -67,16 +58,8 @@ pub(crate) struct ScheduledExecutorParts {
     pub(crate) probe: Arc<Mutex<Option<crate::runtime::conversation_runtime::CoordinatorProbe>>>,
 }
 
-/// The scheduled-workflow owner: one instance per conversation, holding
-/// only shared handles plus its own retry backoff bookkeeping.
-/// `ConversationRuntime` keeps no scheduled business logic; the executor in
-/// turn reaches coordinator state only through the runtime's narrow
-/// reservation/Claim/finish interfaces (Issue #606).
 pub(crate) struct ScheduledExecutor {
-    /// The coordinator boundary: bound once after `RuntimeInner` is
-    /// composed, held weakly so the executor never pins the runtime.
     runtime: OnceLock<Weak<RuntimeInner>>,
-    /// Per-start rejection backoff bookkeeping for scheduled admission.
     retries: Mutex<BTreeMap<ScheduledWorkflowStartId, u64>>,
     lifecycle: ConversationLifecycle,
     store: Arc<crate::durable::SqliteConversationStore>,
@@ -116,22 +99,14 @@ impl ScheduledExecutor {
         }
     }
 
-    /// Bind the runtime handle once `RuntimeInner` is composed. The executor
-    /// is constructed before the runtime exists, so the handle arrives
-    /// exactly once — and weakly, so it never pins the runtime.
     pub(crate) fn bind_runtime(&self, inner: &Arc<RuntimeInner>) {
         let _ = self.runtime.set(Arc::downgrade(inner));
     }
 
-    /// The bound runtime, while it still exists.
     fn runtime(&self) -> Option<Arc<RuntimeInner>> {
         self.runtime.get().and_then(Weak::upgrade)
     }
 
-    /// Contract preparation for a scheduled Workflow command: the frozen
-    /// configuration generation comes from the coordinator's snapshot
-    /// interface, and preparation itself runs off the coordinator lock.
-    /// The later Claim critical section re-validates the same generation.
     pub(crate) fn prepare_workflow_command(
         &self,
         binding: &crate::scheduler::ScheduleBinding,
@@ -150,7 +125,6 @@ impl ScheduledExecutor {
             })
     }
 
-    /// Reconciliation never takes terminal publication from a registered owner.
     pub(crate) fn reconcile(
         &self,
         binding: &crate::scheduler::ScheduleBinding,
@@ -180,17 +154,11 @@ impl ScheduledExecutor {
                 self.clock.as_ref(),
             )
         };
-        // The owner probe and the ownerless `WorkflowReconcileOwned`
-        // submission run under ONE coordinator critical section (Issue
-        // #606 review): a queued workflow claiming its start between the
-        // check and the durable write can no longer be retired to
-        // `OutcomeUnknown` while its live owner still holds the slot.
         let (own, submitted) = self.runtime().map_or_else(
             || (None, Some(ownerless(true))),
             |runtime| runtime.reconcile_scheduled(id, || ownerless(true)),
         );
         if let Some(owner) = own {
-            // The graph closing does not transfer its known outcome or Return.
             if owner.graph_finished {
                 self.store.scheduled_workflow_recover_effects(
                     id,
@@ -215,18 +183,12 @@ impl ScheduledExecutor {
         submitted.expect("reconcile_scheduled returns one of owner probe or ownerless result")
     }
 
-    /// Reserve a native foreground execution slot through the
-    /// coordinator's atomic reservation interface, then run the start
-    /// off-lock. The coordinator owns the gates, the generation freeze and
-    /// the exact-owner slot; this executor owns preparation, execution,
-    /// settlement confirmation and retry backoff.
-    #[allow(clippy::too_many_lines)] // One foreground reservation and exact native retirement handoff.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn admit_next(self: &Arc<Self>) -> bool {
         let Some(runtime) = self.runtime() else {
             return false;
         };
         let now = self.monotonic_clock.now_millis();
-        // Prune backoff bookkeeping for starts that left the pending set.
         if let Ok(pending) = self.store.scheduled_workflow_pending(256) {
             self.retries
                 .lock()
@@ -256,12 +218,6 @@ impl ScheduledExecutor {
                 cancellation,
                 admission,
             } = reservation;
-            // The long-lived executor only upgrades a Weak handle for the
-            // admission decision; an ADMITTED task keeps a strong runtime
-            // reference until execution, physical proof, durable settlement,
-            // exact slot release and admission release are all done — a
-            // dropped last external ConversationRuntime handle can no longer
-            // strand a Claimed start (Issue #606 review).
             let result = if recovered_writer {
                 let _lease = executor
                     .capability
@@ -303,12 +259,6 @@ impl ScheduledExecutor {
         true
     }
 
-    /// `claim_scheduled_start` (Issue #606): the one critical section
-    /// still runs on the coordinator — lifecycle and cancellation
-    /// re-check, frozen-generation re-validation, reviewer invocation
-    /// freeze, capability lease, and the durable Claim inside a Lifecycle
-    /// Running Commit. A stale claim is refused for retry backoff, never
-    /// replayed; backoff bookkeeping stays on this executor.
     #[allow(clippy::too_many_arguments)]
     fn claim_scheduled_start(
         &self,
@@ -434,10 +384,6 @@ impl ScheduledExecutor {
             .ok_or("native Workflow registry unavailable")?;
         #[cfg(test)]
         {
-            // Test barrier: preparation finished — frozen inputs, capability
-            // lease and the durable `Claimed` intent are all ready — but the
-            // Claim critical section has not run. A waiter parked here proves
-            // prep happens outside the coordinator lock (Issue #606).
             let prep_gate = self
                 .probe
                 .lock()
@@ -516,8 +462,6 @@ impl ScheduledExecutor {
             self.store.clone(),
             self.tool_runtime.workflows().clone(),
         );
-        // A panicking executor still leaves its required effect rows accountable.
-        // Keep the native slot until the same proof reconciliation can retire it.
         let execute = std::panic::AssertUnwindSafe(workflow.run_scheduled(
             self.store.clone(),
             claim,
@@ -565,9 +509,6 @@ impl ScheduledExecutor {
         }
     }
 
-    /// Settlement reconciliation: `AwaitingNativeProof` or a failed durable
-    /// settlement retains `ForegroundSlot::Scheduled` and its lease, keeps
-    /// reconciling, never releases early, and never replays the graph.
     async fn finish_scheduled_start(
         &self,
         runtime: &Arc<RuntimeInner>,
@@ -576,11 +517,6 @@ impl ScheduledExecutor {
         output: Option<serde_json::Value>,
         recovered_writer: bool,
     ) -> Result<(), String> {
-        // The graph is closed. A missing physical proof keeps this exact owner
-        // and its resource lease accountable; neither cancellation nor elapsed
-        // time permits a second executor or releases deletion/capacity. The
-        // admitted task carries the strong runtime owner, so this probe cannot
-        // lose the coordinator while the run is still accountable.
         let settlement_wake = runtime
             .probe_scheduled_owner(id)
             .ok_or_else(|| "scheduled terminal publication lost its native owner".to_owned())?

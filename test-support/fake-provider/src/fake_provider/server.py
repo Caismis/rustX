@@ -37,8 +37,6 @@ from fake_provider.scenario import (
 
 CONTROL_PREFIX = "/__control"
 
-#: The upper bound on a control-plane barrier wait. It is deadlock
-#: protection, never the ordering mechanism.
 DEFAULT_AWAIT_TIMEOUT_MS = 10_000
 
 
@@ -61,15 +59,9 @@ class ProviderServer:
         if self._server is None:
             return
         self._server.close()
-        # An in-flight response — one suspended at an unreleased gate, for
-        # instance — must not hold shutdown hostage: `wait_closed()` waits for
-        # every handler. Cancelling them leaves their steps unsettled, which
-        # is precisely what the report should then say.
         for task in list(self._connections):
             task.cancel()
         await self._server.wait_closed()
-
-    # -- connection handling ---------------------------------------------
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
@@ -96,8 +88,6 @@ class ProviderServer:
                 await writer.wait_closed()
             except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError):
                 pass
-
-    # -- the provider surface --------------------------------------------
 
     async def _provider(
         self,
@@ -198,8 +188,6 @@ class ProviderServer:
             )
             return
 
-        # Matching is progression, not completion. The step settles only if
-        # the scripted response below reaches its terminal state.
         self.run.match_step(index)
         began = stamp() if measurement else None
         await self._respond(step, expected_codec, request, index, reader, writer)
@@ -256,9 +244,6 @@ class ProviderServer:
             status, extra_headers = 200, {"Content-Type": codec.content_type}
         else:
             assert isinstance(response, RawResponse)
-            # A raw response bypasses the codec entirely: only literal bytes
-            # and the two control items are meaningful, and anything else is
-            # a scenario authoring mistake rather than something to encode.
             emits = []
             for item in response.script:
                 if isinstance(item, Raw):
@@ -278,14 +263,9 @@ class ProviderServer:
                 emits, status, extra_headers, index, writer, disconnected
             )
         finally:
-            # Only a synchronous release belongs here: an `await` in a
-            # `finally` would re-raise if this task were cancelled mid-script,
-            # and a cancelled response must simply leave its step unsettled.
             watcher.cancel()
 
         if terminal is None and disconnected.is_set() and step.allow_disconnect:
-            # The driver abandoned the stream on purpose. That is this step's
-            # intended terminal state, so it settles rather than failing.
             terminal = control.TERMINAL_CLIENT_DISCONNECT
         if terminal is None:
             if disconnected.is_set():
@@ -295,8 +275,6 @@ class ProviderServer:
                     request_index=index,
                 )
                 self.run.fail_step(index)
-            # Otherwise the step simply never reached its terminal state; it
-            # stays `matched`, and the report says so.
             return
         await self.run.settle_step(index, terminal)
 
@@ -319,10 +297,6 @@ class ProviderServer:
         for emit in emits:
             if isinstance(emit, Gate):
                 await self.run.reach_gate(emit.name, index)
-                # The disconnect watcher may have observed EOF while this
-                # response was parked at the gate. Do not let buffered socket
-                # writes turn an already-abandoned unallowed stream into a
-                # successful script.
                 if disconnected.is_set():
                     return None
                 continue
@@ -341,7 +315,7 @@ class ProviderServer:
                 await self.run.observe(
                     control.CHUNK_FLUSHED, request_index=index, bytes=len(emit)
                 )
-            else:  # pragma: no cover - the union is closed
+            else:
                 raise TypeError(f"unsupported emission {emit!r}")
         return control.TERMINAL_SCRIPT_COMPLETE
 
@@ -361,8 +335,6 @@ class ProviderServer:
         if data == b"":
             disconnected.set()
             await self.run.observe(control.CLIENT_DISCONNECTED, request_index=index)
-
-    # -- the control surface ---------------------------------------------
 
     async def _control(self, method: str, target: str, writer: asyncio.StreamWriter) -> None:
         split = urlsplit(target)
@@ -405,9 +377,6 @@ class ProviderServer:
             return
         if method == "POST" and path == "/shutdown":
             await _write_json(writer, 200, self.run.report())
-            # drain() only hands bytes to the transport. Settle this response's
-            # transport before allowing the process entry point to return and
-            # asyncio.run() to cancel all remaining handlers.
             writer.close()
             try:
                 await writer.wait_closed()
@@ -454,10 +423,6 @@ def _one(query: dict[str, list[str]], key: str) -> str | None:
     values = query.get(key)
     return values[0] if values else None
 
-
-# ---------------------------------------------------------------------------
-# Raw HTTP/1.1
-# ---------------------------------------------------------------------------
 
 
 async def _read_head(

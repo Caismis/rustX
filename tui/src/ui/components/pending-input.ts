@@ -45,8 +45,6 @@ export class PendingInputView implements PopupContent {
     if (matchesKey(data, "escape")) { if (this.#editing) this.#editing = false; else this.close(); return; }
     if (this.#busy || this.#done) return;
     if (this.#editing) {
-      // Pi trims its submit callback value and clears the editor first. Capture
-      // the exact expanded draft before dispatch, including trailing newlines.
       const text = this.editor.getExpandedText();
       this.editor.onSubmit = () => { void this.mutate(text); };
       this.editor.handleInput(data);
@@ -75,7 +73,6 @@ export class PendingInputView implements PopupContent {
       this.#notice = "Applied. Reopen to inspect the native queue.";
     } catch (error) { this.#notice = error instanceof Error ? error.message : String(error); }
     this.#editing = false;
-    // No second action against a stale observation, including after unknown outcome.
     this.#done = true;
     this.#busy = false; this.changed();
   }

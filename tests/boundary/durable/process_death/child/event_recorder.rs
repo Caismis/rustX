@@ -1,4 +1,3 @@
-//! Process-death fixture logs original Journal pages, independently of display.
 use super::{ApprovalDecision, ConversationRuntime, InteractionResponse, Log, Seen};
 use crate::scripted_suites::support::native_journal::OriginalJournal;
 use std::sync::Arc;

@@ -30,8 +30,6 @@ PROTOCOL_VERSION = int(re.search(r'APP_SERVER_PROTOCOL_VERSION: u16 = (\d+)',
 
 
 def canonical_messages(connection, thread):
-    # The durable views use connection-local functions to select the conversation
-    # and verify tool results stored by reference in the event journal.
     (row,) = connection.execute('SELECT id FROM conversations WHERE key = ?', (thread,)).fetchone()
     connection.create_function('rustx_conversation_row', 0, lambda: row)
     connection.create_function('rustx_conversation', 0, lambda: thread)
@@ -89,11 +87,7 @@ class Client:
         self.pending = {}
         self.settled = collections.defaultdict(asyncio.Queue)
         self.notifications = collections.Counter()
-        # Match native lanes; the advertised total also includes eight Agent
-        # observation slots. Control intent keeps its two independent credits.
         self.ordinary = asyncio.Semaphore(6)
-        # Concurrent native thread/read calls use the separate two-slot
-        # metadata lane, including while ordinary turn requests are in flight.
         self.metadata = asyncio.Semaphore(2)
         self.control = asyncio.Semaphore(2)
         self.task = asyncio.create_task(self.read())
@@ -322,9 +316,6 @@ shutdown_deadline_seconds = 30
             terminal = await asyncio.wait_for(owners[index].settled[target['conversation_id']].get(), 60)
             assert terminal['outcome']['type'] == expected, terminal
             finished = time.monotonic_ns()
-            # A delivered terminal commits the result before the coordinator
-            # finishes retirement. Observe readiness rather than racing another
-            # turn/start against the closed steering gate of that old attempt.
             checks = 0
             deadline = time.monotonic() + 30
             while True:
@@ -351,16 +342,12 @@ shutdown_deadline_seconds = 30
             assert result['thread']['sessionId'] == session
             threads[session] = result['thread']['id']
             sessions.append(session)
-            # Use normal naming so the finite provider scenario has exactly
-            # one request per turn, without auxiliary title generation.
             await client.call('session/name', {'session_id': session, 'name': f'Capacity {index}'})
         await sample('metadata_only')
         primary_connections = (a.sessions + 31) // 32
         for i in range(1, primary_connections):
             clients.append(await Client.open(endpoint, out / f'controller-{i}.log'))
         for index, session in enumerate(sessions):
-            # Spread active prefixes too, rather than giving one connection
-            # every active Session while the other connections remain idle.
             owner = clients[index % primary_connections]
             owners.append(owner)
             targets.append(await attach(session, observer=False, owner=owner))
@@ -430,8 +417,6 @@ shutdown_deadline_seconds = 30
                 if profiling:
                     process.send_signal(signal.SIGUSR2)
                 for repeat in range(a.rounds):
-                    # Only the first repeat deliberately holds requests to measure
-                    # resident active state. Other repeats run without a gate delay.
                     if repeat:
                         await asyncio.gather(*(control(f'gates/active-{width}-{repeat}-{i}/release', True)
                                                for i in range(width)))
@@ -453,8 +438,6 @@ shutdown_deadline_seconds = 30
                 await sample(f'active_finished_{width}')
                 write(out / f'active-{width}.json', {'before': before, 'after': counter(process.pid),
                                                    'rows': [r for r in latencies if r['width'] == width]})
-            # One controller per Session is the product contract. Move disjoint
-            # idle Sessions to other connections instead of inventing observers.
             for copy in range(3):
                 observer = await Client.open(endpoint, out / f'observer-{copy}.log')
                 clients.append(observer)
@@ -469,7 +452,6 @@ shutdown_deadline_seconds = 30
             await sample('history_browsed')
             task = asyncio.create_task(turn(0))
             await gate('browse')
-            # History reads run while native generation is held, then settle normally.
             await client.call('session/traceHistory', {'session_id': sessions[0], 'node_id': None,
                                                        'before': None, 'limit': 16})
             await control('gates/browse/release', True)
@@ -567,7 +549,6 @@ shutdown_deadline_seconds = 30
             request_bindings.append({'index': request['index'], 'session': index, 'turn': turn})
         assert expected_turns == turn_counts
         write(out / 'request-bindings.json', request_bindings)
-        # Native closed-database checks are independent of observer delivery.
         databases = sorted((out / 'runtime').rglob('sessions/*/store.sqlite'))
         assert len(databases) == a.sessions, len(databases)
         native = []

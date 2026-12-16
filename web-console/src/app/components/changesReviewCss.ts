@@ -1,4 +1,3 @@
-/* Shared comparison layout, review tab header, and numbered diff lines aligned with DeepSeek Harness. */
 export const changesReviewCss = {
   root: '[--diff-empty-fill:color-mix(in_srgb,var(--accent)_50%,transparent)] flex flex-[1_1_auto] flex-col box-border w-full h-full min-w-0 min-h-0 text-foreground',
   header: 'flex flex-none gap-[6px] items-center box-border h-[38px] pr-[6px] pl-[8px] [border-bottom:1px_solid_var(--input)]',

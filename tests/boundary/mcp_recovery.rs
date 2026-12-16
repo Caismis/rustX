@@ -1,31 +1,3 @@
-//! Issue #205 boundary conformance: MCP tool-call liveness, cancellation,
-//! transport loss, reconnection, and last-known-good capability recovery,
-//! proven over real MCP stdio child servers.
-//!
-//! Every scenario here drives the production path end to end: the capability
-//! coordinator connects a real child process, publishes a real capability
-//! generation, and the Agent Loop's generic Issue #204 lifecycle executes
-//! the resulting MCP executor. Nothing is simulated except the clock.
-//!
-//! # How ordering is proven
-//!
-//! - **the generic lifecycle's own arming signal** (`ToolDeadlineArmedSignal`)
-//!   pins the exact monotonic frontier the hard deadline is measured from, so
-//!   the manual clock crosses a value the test asserted rather than a value
-//!   it guessed;
-//! - **the in-band MCP progress notification** the recovery fixture emits for
-//!   every accepted `tools/call` is observed in the parent through the
-//!   ordinary progress seam. Receiving it proves the dispatched request
-//!   reached the server — strictly stronger than the effect frontier rustX
-//!   classifies against — so "the transport died *after* dispatch" is a
-//!   channel receive, never a sleep;
-//! - **the fixture journal**, shared by every generation of one server
-//!   identity, records one line per accepted `tools/call`. Counting those
-//!   lines across a reconnection is what proves an ambiguous invocation was
-//!   received at most once.
-//!
-//! Wall-clock time appears only in outer anti-hang guards.
-
 #![cfg(all(unix, feature = "mcp-fixture"))]
 
 use super::{common, support};
@@ -53,12 +25,6 @@ use rustx::tools::types::ToolExecutionStatus;
 use support::fake::{FakeModel, FakeStep, ScriptedCall, fake_model, tool_call_events};
 use tokio::sync::watch;
 
-// ---------------------------------------------------------------------------
-// Fixture wiring
-// ---------------------------------------------------------------------------
-
-/// The binding of one recovery-fixture server: this test binary re-executed
-/// as exactly `test_name` in recovery-fixture mode.
 fn recovery_binding(
     test_name: &str,
     control: &recovery::RecoveryControl,
@@ -82,9 +48,6 @@ fn recovery_binding(
     }
 }
 
-/// A published capability generation backed by one real recovery-fixture
-/// child, built through the production coordinator path so every executor is
-/// bound to a real reconnectable MCP connection.
 struct McpCapability {
     coordinator: CapabilityCoordinator,
     server_id: McpServerId,
@@ -156,31 +119,15 @@ impl McpCapability {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Agent Loop driver
-// ---------------------------------------------------------------------------
-
-/// One observation on the runtime's own publication path, recorded in the
-/// order the runtime published it.
-///
-/// Both variants are written from the runtime's observer callbacks, which is
-/// a single defined ordering boundary — never from a test task sampling
-/// state — so the position of one relative to the other is a genuine
-/// happens-before rather than an inference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OrderedObservation {
-    /// The generic progress seam forwarded one MCP progress report.
     Progress,
-    /// The canonical terminal `ToolExecutionCompleted` fact was published.
     Completed,
 }
 
-/// The ordered log of those observations for one attempt.
 #[derive(Default)]
 struct OrderedObservations {
     facts: std::sync::Mutex<Vec<OrderedObservation>>,
-    /// Installed only for the progress boundedness regression. Sampled on
-    /// the terminal publication path, before the next model turn can dispatch.
     progress_runtime: Option<Arc<rustx::tools::mcp::McpServerRuntime>>,
     settled_progress_cardinalities: std::sync::Mutex<Vec<usize>>,
 }
@@ -206,13 +153,9 @@ impl OrderedObservations {
     }
 }
 
-/// Observes the durable execution facts a controller needs: the start fact
-/// and every forwarded MCP progress report.
 struct ExecutionSignals {
     started: watch::Sender<bool>,
     progress: watch::Sender<u32>,
-    /// Installed only by a scenario whose contract is about the order of the
-    /// live progress seam relative to the terminal fact.
     ordered: Option<Arc<OrderedObservations>>,
 }
 
@@ -235,14 +178,6 @@ impl AgentExecutionObserver for ExecutionSignals {
         }
     }
 
-    /// The **live** progress seam (Issue #178): the durable
-    /// `ToolExecutionProgress` facts commit only at batch settlement, so this
-    /// is the only observation available while the tool still executes.
-    ///
-    /// The progress fanout refreshes the idle-liveness watchdog *before* it
-    /// calls this observer, so returning from here is a happens-after of the
-    /// corresponding idle refresh. That is what lets a controller advance the
-    /// manual clock without racing an unpublished refresh.
     fn observe_tool_progress(
         &self,
         _attempt_id: &AttemptId,
@@ -283,21 +218,10 @@ impl AgentExecutionObserver for ExecutionSignals {
     }
 }
 
-/// What a controller may observe while the attempt runs.
 struct Controls {
-    /// Resolves once the durable `ToolExecutionStarted` fact was observed.
     started: watch::Receiver<bool>,
-    /// Counts forwarded MCP progress reports. The recovery fixture emits one
-    /// per accepted `tools/call`, so `>= 1` proves the request reached the
-    /// server.
     progress: watch::Receiver<u32>,
-    /// Publishes the absolute monotonic hard deadline of the running call the
-    /// instant the generic lifecycle armed it.
     armed: watch::Receiver<Option<u64>>,
-    /// Signals when the physical-completion branch has provably won the
-    /// lifecycle's winner arbitration for this call, and releases it again.
-    /// Cancellation issued while parked here is provably too late to reclaim
-    /// settlement authority.
     #[cfg(target_os = "linux")]
     physical_won: watch::Receiver<bool>,
     #[cfg(target_os = "linux")]
@@ -321,7 +245,6 @@ impl Controls {
             .expect("the progress observation channel stays open");
     }
 
-    /// Waits until the executor's physical result provably won arbitration.
     #[cfg(target_os = "linux")]
     async fn wait_physical_won(&mut self) {
         self.physical_won
@@ -330,7 +253,6 @@ impl Controls {
             .expect("the physical settlement pause channel stays open");
     }
 
-    /// Crosses the armed hard deadline of the running call.
     async fn cross_hard_deadline(&mut self) -> u64 {
         let deadline = (*self
             .armed
@@ -343,15 +265,6 @@ impl Controls {
     }
 }
 
-/// Runs one attempt that issues the given MCP tool calls — one per model
-/// turn, in order — then a plain text turn, and returns the durable audit.
-///
-/// Sequencing several calls inside **one** attempt is deliberate: every call
-/// must observe the same conversation identity and the same durable
-/// authority, and a second attempt over the same store would reconstruct a
-/// different canonical request. It also matches the real shape of the
-/// contract under test, where a later `ToolCall` of the same conversation is
-/// served by a replacement connection generation.
 async fn run_mcp_calls<C, F>(
     fixture: &common::NativeFixture,
     capability: rustx::capabilities::AttemptCapabilityLease,
@@ -371,8 +284,6 @@ where
     .await
 }
 
-/// Runs one attempt over the given model turns: one entry per turn, each
-/// listing the MCP tools that turn calls, in order.
 async fn run_mcp_turns<C, F>(
     fixture: &common::NativeFixture,
     capability: rustx::capabilities::AttemptCapabilityLease,
@@ -401,9 +312,6 @@ where
             let scripted = ScriptedCall {
                 id: Box::leak(format!("call-{attempt}-{turn_index}-{call_index}").into_boxed_str()),
                 tool_id: Box::leak(tool_id.into_boxed_str()),
-                // Fixture tool names are minted per fixture instance, so
-                // they are owned rather than literal; the scripted call
-                // shape wants `'static`, exactly as for the two ids above.
                 name: Box::leak(String::from(*tool_name).into_boxed_str()),
                 arguments: serde_json::json!({}),
             };
@@ -517,9 +425,6 @@ where
     let result = tokio::time::timeout(Duration::from_mins(2), execution.run())
         .await
         .expect("anti-hang guard: the manual-clock lifecycle always settles");
-    // Fail closed if the controller is still waiting on a frontier the run
-    // never crossed (for example Plan denied before dispatch). Without this
-    // bound the suite can block the Boundary job after the run itself settles.
     tokio::time::timeout(Duration::from_secs(30), driver)
         .await
         .expect("anti-hang guard: the boundary controller always finishes")
@@ -527,13 +432,6 @@ where
     common::durable_agent_result(result, fixture.store.as_ref())
 }
 
-/// Runs one attempt whose single model turn issues `count` calls of the same
-/// MCP tool, in **one** parallel batch.
-///
-/// Sequencing matters here: the Agent Loop groups *adjacent* invocations
-/// whose concurrency policy is `Parallel` into one concurrently executed
-/// batch, so this is how a scenario puts many MCP requests in flight at the
-/// same instant without any timing assumption.
 async fn run_parallel_mcp_calls<C, F>(
     fixture: &common::NativeFixture,
     capability: rustx::capabilities::AttemptCapabilityLease,
@@ -559,9 +457,6 @@ where
     .await
 }
 
-/// Runs one attempt with exactly one MCP tool call, recording the order in
-/// which the runtime published that call's live progress reports and its
-/// terminal fact.
 async fn run_mcp_call_ordered<C, F>(
     fixture: &common::NativeFixture,
     capability: rustx::capabilities::AttemptCapabilityLease,
@@ -587,7 +482,6 @@ where
     .await
 }
 
-/// Runs one attempt with exactly one MCP tool call.
 async fn run_mcp_call<C, F>(
     fixture: &common::NativeFixture,
     capability: rustx::capabilities::AttemptCapabilityLease,
@@ -611,7 +505,6 @@ where
     .await
 }
 
-/// The canonical tool results of an audited attempt, in canonical order.
 fn tool_results(
     audit: &common::DurableExecutionAudit,
 ) -> Vec<rustx::tools::types::ToolExecutionResult> {
@@ -626,7 +519,6 @@ fn tool_results(
         .collect()
 }
 
-/// The single canonical tool result of an audited attempt.
 fn single_tool_result(
     audit: &common::DurableExecutionAudit,
 ) -> rustx::tools::types::ToolExecutionResult {
@@ -640,7 +532,6 @@ fn single_tool_result(
     results.into_iter().next().unwrap()
 }
 
-/// Every per-call execution fact of the audited attempt, in durable order.
 fn execution_facts(audit: &common::DurableExecutionAudit) -> Vec<&RuntimeEvent> {
     audit
         .event_history
@@ -659,13 +550,6 @@ fn execution_facts(audit: &common::DurableExecutionAudit) -> Vec<&RuntimeEvent> 
         .collect()
 }
 
-/// Executes one published MCP tool directly through the executor boundary,
-/// without the Agent Loop.
-///
-/// Used where the scenario is about the executor's own pre-frontier
-/// behaviour and an attempt capability lease would be the wrong instrument
-/// (a lease pins the physical generation open, which is exactly what a drain
-/// scenario must not do).
 async fn direct_mcp_call(
     fixture: &common::NativeFixture,
     snapshot: &Arc<rustx::capabilities::CapabilitySnapshot>,
@@ -712,11 +596,6 @@ async fn direct_mcp_call(
     .await
 }
 
-/// Waits for one journal entry from inside an async controller.
-///
-/// Same rendezvous as [`wait_for_journal_entry`]: the entry is a fact the
-/// server process wrote before acting, and the wall-clock bound is only an
-/// anti-hang guard.
 async fn await_journal_entry(control: &recovery::RecoveryControl, entry: &str) {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
@@ -732,17 +611,10 @@ async fn await_journal_entry(control: &recovery::RecoveryControl, entry: &str) {
     }
 }
 
-/// The journal entry proving the server accepted a `tools/call` for `tool`.
 fn accepted_call_entry(tool: &str) -> String {
     format!("{}{tool}", recovery::JOURNAL_CALL_PREFIX)
 }
 
-/// Waits for one journal entry, with a wall-clock anti-hang guard.
-///
-/// The entry itself is the ordering proof: the fixture writes it only after
-/// the corresponding protocol event actually happened in the server process.
-/// The guard only bounds how long the parent is willing to wait for a fact
-/// that must eventually appear.
 fn wait_for_journal_entry(control: &recovery::RecoveryControl, entry: &str) {
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {
@@ -758,21 +630,6 @@ fn wait_for_journal_entry(control: &recovery::RecoveryControl, entry: &str) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Liveness: the generic hard deadline bounds an MCP call that never answers
-// ---------------------------------------------------------------------------
-
-/// Issue #205 regressions 1, 4 and 6: an MCP `tools/call` that the server
-/// accepts and never answers is bounded by the **generic** Issue #204 hard
-/// deadline, the deadline propagates `notifications/cancelled` to the
-/// server, and — because no correlated remote response ever exists — the
-/// one canonical result is `OutcomeUnknown`, never `TimedOut`.
-///
-/// Synchronization proof: the controller waits for the fixture's in-band
-/// dispatch progress notification (the server provably received the
-/// request), then crosses exactly the armed hard deadline the lifecycle
-/// published. The server's own journal proves the cancellation notification
-/// arrived.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unanswered_mcp_call_is_bounded_by_the_generic_hard_deadline() {
     if recovery::serve_if_recovery_fixture_mode().await {
@@ -800,8 +657,6 @@ async fn an_unanswered_mcp_call_is_bounded_by_the_generic_hard_deadline() {
         },
         move |mut controls| async move {
             controls.wait_started().await;
-            // The dispatch gate: the server journaled the accepted request,
-            // so it provably crossed the effect frontier.
             await_journal_entry(&dispatch_gate, &accepted_call_entry(recovery::TOOL_HANG)).await;
             let deadline = controls.cross_hard_deadline().await;
             assert_eq!(
@@ -869,8 +724,6 @@ async fn an_unanswered_mcp_call_is_bounded_by_the_generic_hard_deadline() {
         Some(RuntimeEvent::ToolExecutionCompleted { .. })
     ));
 
-    // The deadline propagated the strongest cancellation the negotiated
-    // protocol defines: the server observed `notifications/cancelled`.
     wait_for_journal_entry(
         &control,
         &format!("{}1", recovery::JOURNAL_CANCELLED_PREFIX),
@@ -929,13 +782,10 @@ async fn mcp_progress_refreshes_idle_liveness_and_never_extends_the_hard_deadlin
             controls.wait_started().await;
             await_journal_entry(&dispatch_gate, &accepted_call_entry(recovery::TOOL_HANG)).await;
             for pulse in 1..=3_u32 {
-                // 900 < 1000: the current idle window survives this advance.
                 controls.clock.advance(900);
                 control_handle.release_hang_pulse(pulse);
-                // The refreshed window is published before this returns.
                 controls.wait_progress_at_least(pulse).await;
             }
-            // t = 2700, newest idle window 2700..3700, hard deadline 3000.
             controls.clock.advance(900);
         },
     )
@@ -972,10 +822,6 @@ async fn mcp_progress_refreshes_idle_liveness_and_never_extends_the_hard_deadlin
     drop(capability);
 }
 
-// ---------------------------------------------------------------------------
-// Transport loss, reconnection, and the no-replay contract
-// ---------------------------------------------------------------------------
-
 /// Issue #205 regressions 6, 8, 9, 10 and 17: the complete
 /// loss-then-recovery sequence over one published capability generation.
 ///
@@ -1004,8 +850,6 @@ async fn transport_loss_after_dispatch_is_unknown_and_reconnect_never_replays_it
     }
     let fixture = common::native_fixture_without_extensions();
     let control = recovery::RecoveryControl::new(fixture.dir().path());
-    // Only generation 1 dies with the request in flight; generation 2 serves
-    // normally.
     let capability = recovery_capability(
         &fixture.runtime,
         "boundary_suites::mcp_recovery::transport_loss_after_dispatch_is_unknown_and_reconnect_never_replays_it",
@@ -1064,8 +908,6 @@ async fn transport_loss_after_dispatch_is_unknown_and_reconnect_never_replays_it
         "the replacement transport actually served the later call: {rendered}"
     );
 
-    // The published capability generation is untouched by transport loss:
-    // last-known-good capability knowledge is not transport availability.
     assert_eq!(
         capability.definition_names(),
         published,
@@ -1191,16 +1033,6 @@ async fn a_failed_reconnect_is_a_pre_frontier_failure_and_never_replays_the_ambi
     drop(capability);
 }
 
-/// Issue #205 regression 14, direction A: **cancellation wins**
-/// deterministically when no correlated remote response can exist yet.
-///
-/// Synchronization proof: the `hang` tool never answers a dispatched call,
-/// and the controller waits for the fixture's in-band dispatch notification
-/// (the request provably reached the server) before it cancels. There is
-/// therefore no correlated remote response at any point, the executor
-/// propagates
-/// `notifications/cancelled` — which the server journals — and the canonical
-/// result is exactly one `OutcomeUnknown`, never a fabricated `Cancelled`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancellation_without_a_remote_response_is_exactly_one_outcome_unknown() {
     if recovery::serve_if_recovery_fixture_mode().await {
@@ -1229,8 +1061,6 @@ async fn cancellation_without_a_remote_response_is_exactly_one_outcome_unknown()
         move |mut controls| async move {
             controls.wait_started().await;
             await_journal_entry(&dispatch_gate, &accepted_call_entry(recovery::TOOL_HANG)).await;
-            // The `hang` tool never answers, so no correlated remote
-            // response can exist when cancellation is delivered.
             controls.cancellation.cancel();
         },
     )
@@ -1249,14 +1079,6 @@ async fn cancellation_without_a_remote_response_is_exactly_one_outcome_unknown()
         "the diagnostic states exactly what could not be proven: {detail}"
     );
     let facts = execution_facts(&audit);
-    // The lifecycle has two admissible linearizations here, and this test
-    // deliberately constrains neither: the attempt's cancellation may win
-    // the loop's arbitration, or the executor's own operation may observe
-    // the same cancellation first and return its honest unconfirmed result
-    // through the physical completion plane. What must hold in *both* is
-    // that no settlement evidence claims confirmation and that no settlement
-    // control-plane failure occurs — the MCP settlement authority always
-    // returns.
     assert!(
         !facts.iter().any(|fact| matches!(
             fact,
@@ -1275,8 +1097,6 @@ async fn cancellation_without_a_remote_response_is_exactly_one_outcome_unknown()
         1,
         "exactly one canonical terminal settlement"
     );
-    // The strongest cancellation the negotiated protocol defines was
-    // actually propagated to the server.
     wait_for_journal_entry(
         &control,
         &format!("{}1", recovery::JOURNAL_CANCELLED_PREFIX),
@@ -1289,19 +1109,6 @@ async fn cancellation_without_a_remote_response_is_exactly_one_outcome_unknown()
     drop(capability);
 }
 
-/// Issue #205 regressions 14 and 15, direction B: a **correlated remote
-/// response** that won the lifecycle's arbitration stays the terminal
-/// winner, and a cancellation issued afterwards cannot reopen it.
-///
-/// Synchronization proof: the generic lifecycle's physical-settlement pause
-/// parks the execution *after* the physical-completion branch won its biased
-/// `select!` and *before* result normalization. The controller waits for that
-/// park — which can only be reached once the MCP executor already produced
-/// the remote result — then cancels the attempt, then releases the park. The
-/// cancellation is therefore provably post-arbitration, not a timing guess.
-/// The canonical result is the proven remote `Success`, no deadline or
-/// cancellation fact is journaled for the call, and the server accepted the
-/// request exactly once.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_remote_response_that_won_arbitration_survives_a_later_cancellation() {
@@ -1367,19 +1174,6 @@ async fn a_remote_response_that_won_arbitration_survives_a_later_cancellation() 
     drop(capability);
 }
 
-/// Issue #205 regression 18: after capability drain the MCP plane can no
-/// longer publish anything.
-///
-/// The drain closes every transport generation the connection ever
-/// established — the one that died in flight and the replacement that served
-/// the later call — and proves each one settled. After it, nothing in the
-/// MCP plane can act: an executor resolved from the pre-drain published
-/// snapshot settles as an ordinary pre-frontier failure, no reconnection
-/// spawns a server, and the fixture journal gains no further accepted
-/// request. There is no detached reconnect, refresh, or notification task
-/// that could publish a second terminal outcome or a stale capability
-/// generation, because this issue introduces none: reconnection is owned by
-/// the dispatching execution future and closes with the connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn drain_closes_every_connection_generation_and_refuses_reconnection() {
     if recovery::serve_if_recovery_fixture_mode().await {
@@ -1397,8 +1191,6 @@ async fn drain_closes_every_connection_generation_and_refuses_reconnection() {
         },
     )
     .await;
-    // Generation 1 dies in flight and generation 2 is established by the
-    // second call, so drain has two transport generations to account for.
     let audit = run_mcp_calls(
         &fixture,
         capability.coordinator.acquire_attempt_lease(),
@@ -1416,8 +1208,6 @@ async fn drain_closes_every_connection_generation_and_refuses_reconnection() {
     assert!(matches!(results[1].status, ToolExecutionStatus::Success));
     assert_eq!(control.established_generations(), 2);
 
-    // The published capability generation is captured before drain, exactly
-    // as a still-running consumer would hold it.
     let published = capability.coordinator.current_snapshot();
     capability
         .coordinator
@@ -1445,10 +1235,6 @@ async fn drain_closes_every_connection_generation_and_refuses_reconnection() {
     );
     drop(capability);
 }
-
-// ---------------------------------------------------------------------------
-// Last-known-good capability publication
-// ---------------------------------------------------------------------------
 
 const INITIAL_RECOVERY_TOOLS: [&str; 6] = [
     recovery::TOOL_ANNOUNCE,
@@ -1492,8 +1278,6 @@ async fn a_failed_capability_refresh_keeps_the_last_known_good_generation() {
     }
     let fixture = common::native_fixture_without_extensions();
     let control = recovery::RecoveryControl::new(fixture.dir().path());
-    // Generation 2 — the one a refresh would establish — refuses to
-    // handshake, so the refresh cannot produce a validated generation.
     let capability = recovery_capability(
         &fixture.runtime,
         "boundary_suites::mcp_recovery::a_failed_capability_refresh_keeps_the_last_known_good_generation",
@@ -1546,14 +1330,6 @@ async fn a_failed_capability_refresh_keeps_the_last_known_good_generation() {
     drop(capability);
 }
 
-/// Issue #205 regression 12: a complete validated refresh replaces the
-/// previous capability generation atomically.
-///
-/// Generation 2 publishes a catalog with one additional tool. Before the
-/// commit the authoritative snapshot carries exactly the old catalog; after
-/// it, exactly the new one. Snapshots are immutable values, so no observer
-/// can see a mixture: the swap is one store under the capability state lock,
-/// and the previous physical generation retires at that same point.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_successful_refresh_atomically_replaces_the_previous_generation() {
     if recovery::serve_if_recovery_fixture_mode().await {
@@ -1579,8 +1355,6 @@ async fn a_successful_refresh_atomically_replaces_the_previous_generation() {
         .prepare_candidate()
         .await
         .expect("generation 2 publishes a complete catalog");
-    // The candidate exists and is complete, and the authoritative generation
-    // is still exactly G1: preparation never mutates published knowledge.
     assert_eq!(
         capability.definition_names(),
         INITIAL_RECOVERY_TOOLS,
@@ -1600,8 +1374,6 @@ async fn a_successful_refresh_atomically_replaces_the_previous_generation() {
         capability.coordinator.current_snapshot().revision() > before.revision(),
         "a complete refresh publishes a new capability revision"
     );
-    // The pre-refresh snapshot value is unchanged: an already-admitted
-    // attempt keeps executing against exactly the generation it pinned.
     assert_eq!(
         before
             .tool_registry()
@@ -1615,17 +1387,6 @@ async fn a_successful_refresh_atomically_replaces_the_previous_generation() {
     drop(capability);
 }
 
-/// Issue #205 regression 13: candidate capability state under construction
-/// is never observable to Tool admission.
-///
-/// Synchronization proof: the coordinator's connect-ownership pause parks the
-/// refresh **inside** candidate construction, at the exact instant the new
-/// server process exists and its handshake has not started — the widest
-/// window in which a partial candidate could possibly leak. A second
-/// participant then acquires an attempt capability lease and resolves tools
-/// while the candidate is provably parked there. It observes exactly the
-/// complete authoritative generation: never a partial catalog, never an
-/// empty one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tool_admission_never_observes_a_candidate_under_construction() {
     if recovery::serve_if_recovery_fixture_mode().await {
@@ -1651,7 +1412,6 @@ async fn tool_admission_never_observes_a_candidate_under_construction() {
         .install_connect_ownership_pause(pause.clone());
     let refreshing = capability.coordinator.clone();
     let refresh = tokio::spawn(async move { refreshing.prepare_candidate().await });
-    // The candidate is now provably parked mid-construction.
     pause.wait_entered().await;
 
     let lease = capability.coordinator.acquire_attempt_lease();
@@ -1853,20 +1613,15 @@ async fn remote_progress_delivered_just_before_the_response_is_never_discarded()
         .iter()
         .filter(|event| matches!(event, RuntimeEvent::ToolExecutionProgress { .. }))
         .collect();
-    // At most one, never more: the executor forwards what the server sent
-    // and fabricates nothing, and the router never duplicates a notification
-    // between its pre-subscription window and the subscription.
     assert!(
         progress_facts.len() <= 1,
         "the executor forwards the one notification the server sent and invents \
          none: {progress_facts:?}"
     );
     if let Some(RuntimeEvent::ToolExecutionProgress { progress, .. }) = progress_facts.first() {
-        // Whatever was forwarded is the peer's own value, unmodified.
         assert_eq!(progress.completed, Some(1.0));
         assert_eq!(progress.total, Some(4.0));
     }
-    // Terminal-last: the liveness fact precedes the call's terminal fact.
     let facts = execution_facts(&audit);
     assert!(matches!(
         facts.last(),
@@ -1988,8 +1743,6 @@ async fn a_silent_streamable_http_call_settles_inside_the_mcp_settlement_plane()
         },
         move |mut controls| async move {
             controls.wait_started().await;
-            // The POST is accepted and in flight, and the server will emit
-            // no response event of any kind.
             accepted.wait_accepted(1).await;
             controls.cross_hard_deadline().await;
         },
@@ -2089,8 +1842,6 @@ async fn repeated_ambiguous_http_calls_release_progress_on_one_live_generation()
         move |controls| async move {
             for count in 1..=CALLS {
                 accepted.wait_accepted(count).await;
-                // Acceptance is after deadline arming for this call. Each
-                // preceding call settled before the next model turn began.
                 let deadline = controls.armed.borrow().expect("armed before dispatch");
                 assert_eq!(deadline, u64::from(count) * 60_000);
                 controls.clock.advance(60_000);
@@ -2229,11 +1980,6 @@ async fn a_streamable_http_response_that_won_arbitration_survives_a_later_cancel
     server.shutdown().await;
 }
 
-// ---------------------------------------------------------------------------
-// Last-known-good carry-forward requires binding identity
-// ---------------------------------------------------------------------------
-
-/// The reload inputs of one MCP server identity bound to `binding`.
 fn reload_inputs(
     tool_runtime: &rustx::tools::runtime::ConversationToolRuntime,
     server_id: &McpServerId,
@@ -2266,7 +2012,6 @@ fn reload_inputs(
     }
 }
 
-/// The published MCP tool names of one server in a snapshot.
 fn published_mcp_tools(
     snapshot: &Arc<rustx::capabilities::CapabilitySnapshot>,
     server_id: &McpServerId,
@@ -2285,8 +2030,6 @@ fn published_mcp_tools(
         .collect()
 }
 
-/// A selected-source handshake failure preserves the complete published generation.
-/// The server-written refusal journal establishes failure deterministically.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn same_binding_failure_preserves_the_published_generation() {
     if recovery::serve_if_recovery_fixture_mode().await {
@@ -2319,8 +2062,6 @@ async fn same_binding_failure_preserves_the_published_generation() {
         "the snapshot freezes the binding its generation was validated under"
     );
 
-    // The reload path with exactly the same binding: the only difference
-    // from the published state is that the refresh cannot validate.
     let failure = capability
         .coordinator
         .prepare_candidate_with_inputs(reload_inputs(
@@ -2362,8 +2103,6 @@ async fn same_binding_failure_preserves_the_published_generation() {
     drop(capability);
 }
 
-/// A validated empty catalog is still a Ready source with a retained owner.
-/// Failed refresh must not turn it into an adoptable Unavailable generation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failed_refresh_preserves_a_ready_empty_catalog_and_its_owner() {
     if recovery::serve_if_recovery_fixture_mode().await {
@@ -2378,8 +2117,6 @@ async fn failed_refresh_preserves_a_ready_empty_catalog_and_its_owner() {
         ..recovery::RecoveryScript::default()
     };
     let capability = recovery_capability(&fixture.runtime, test_name, &control, &script).await;
-    // Publish the explicit configuration candidate, including its owner,
-    // even though its model-facing directory is the same empty set.
     let candidate = capability
         .coordinator
         .prepare_candidate_with_inputs(reload_inputs(
@@ -2431,8 +2168,6 @@ async fn failed_refresh_preserves_a_ready_empty_catalog_and_its_owner() {
     drop(capability);
 }
 
-/// A failed changed binding cannot publish new metadata over old executors.
-/// The candidate's own journal proves which transport failed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_changed_binding_never_publishes_the_previous_bindings_executors() {
     if recovery::serve_if_recovery_fixture_mode().await {
@@ -2448,9 +2183,6 @@ async fn a_changed_binding_never_publishes_the_previous_bindings_executors() {
     assert_eq!(published.len(), 3, "B1/G1 is the authoritative generation");
     assert_eq!(first.established_generations(), 1);
 
-    // B2: the same executable, a different execution-relevant environment
-    // (its own journal, and a first generation that refuses to handshake),
-    // so the replacement provably cannot validate.
     let second = recovery::RecoveryControl::new(&fixture.dir().path().join("b2"));
     let b2_script = recovery::RecoveryScript {
         refuse_generations: vec![1],
@@ -2490,8 +2222,6 @@ async fn a_changed_binding_never_publishes_the_previous_bindings_executors() {
     drop(capability);
 }
 
-/// Global invocation policy and source executors publish in one generation.
-/// A failed candidate leaves both exactly unchanged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_policy_change_failure_preserves_the_published_generation() {
     if recovery::serve_if_recovery_fixture_mode().await {
@@ -2510,8 +2240,6 @@ async fn a_policy_change_failure_preserves_the_published_generation() {
     assert_eq!(published_mcp_tools(&before, &capability.server_id).len(), 3);
 
     let mut b2 = recovery_binding(test_name, &control, &script);
-    // Resource-permission overrides replaced approval-policy on the binding:
-    // a distinct permission set is still a candidate-changing binding edit.
     b2.permissions = Some(rustx::runtime::permission::ResourcePermissionSet {
         plan: rustx::runtime::permission::ResourcePermissionValue::Ask,
         automatic: rustx::runtime::permission::ResourcePermissionValue::Ask,
@@ -2550,17 +2278,6 @@ async fn a_policy_change_failure_preserves_the_published_generation() {
     drop(capability);
 }
 
-// ---------------------------------------------------------------------------
-// Progress liveness at concurrency above the old router bound
-// ---------------------------------------------------------------------------
-
-/// How many MCP calls the progress-concurrency regression runs at once.
-///
-/// It is deliberately larger than the router's previous global 16-token
-/// cache: at this concurrency that cache was full of live subscriptions, and
-/// the progress notification of a call that had not subscribed yet was
-/// discarded rather than displacing one — erasing the only liveness evidence
-/// that call would ever produce.
 const PROGRESS_CONCURRENCY: usize = 20;
 
 /// Issue #205 review finding 3: at a concurrency above the router's previous
@@ -2602,9 +2319,6 @@ async fn concurrent_mcp_progress_refreshes_every_idle_watchdog_above_the_old_rou
     let fixture = common::native_fixture_without_extensions();
     let server =
         streamable_http::HttpFixture::start(streamable_http::HttpFixtureControl::new()).await;
-    // The batch must actually run in parallel, so the binding's own
-    // concurrency policy — an execution-relevant field of the binding — says
-    // so for every tool of this server.
     let binding = server.binding();
     let capability = http_capability(
         &fixture.runtime,
@@ -2627,24 +2341,13 @@ async fn concurrent_mcp_progress_refreshes_every_idle_watchdog_above_the_old_rou
         },
         move |mut controls| async move {
             controls.wait_started().await;
-            // Every call reached the server and emitted its dispatch
-            // notification there.
             control.wait_accepted(concurrency).await;
-            // Every dispatch notification was forwarded, so every call's
-            // idle window was refreshed at t=0.
             controls.wait_progress_at_least(concurrency).await;
-            // 900 < 1000: every window survives this advance.
             controls.clock.advance(900);
             control.release();
             control.wait_pulsed(concurrency).await;
-            // Every released pulse was forwarded, so every window is now
-            // 900..1900.
             controls.wait_progress_at_least(concurrency * 2).await;
-            // t = 1100: a call whose pulse had been discarded would still
-            // hold the window 0..1000 and would fire an idle deadline here.
             controls.clock.advance(200);
-            // t = 1800: the immutable hard deadline, still inside every
-            // refreshed idle window.
             controls.clock.advance(700);
         },
     )
@@ -2710,55 +2413,6 @@ async fn concurrent_mcp_progress_refreshes_every_idle_watchdog_above_the_old_rou
     server.shutdown().await;
 }
 
-/// Issue #205 review finding, end to end: a correlated remote response never
-/// deletes progress the dispatching `ToolCall` has not claimed yet, and that
-/// progress is still reported **before** the terminal `ToolResult`.
-///
-/// The reachable ordering this pins is the one the executor cannot design
-/// away: rmcp mints a request's progress token *inside* the request, so a
-/// call is unavoidably between its effect frontier and `progress.subscribe`
-/// for a while, and a fast server can emit genuine progress *and* answer
-/// inside that window. The reviewed implementation treated that answer as
-/// proof that no caller remained, deleted the buffered occurrence, and let
-/// the biased response arm report a terminal result with the liveness
-/// evidence silently gone.
-///
-/// # Synchronization proof
-///
-/// Every claimed interleaving is a fact this test waits for; the only wall
-/// clock is the suite's anti-hang guard, and the manual clock never moves.
-///
-/// 1. **the call is admitted and past its effect frontier.**
-///    `ProgressSubscriptionRace` parks it at the exact instant after
-///    `send_cancellable_request` returned `Ok` — where its progress lease
-///    already exists — and before `McpProgressLease::subscribe`;
-/// 2. **no subscription exists.** `wait_parked(1)` resolves only inside that
-///    window;
-/// 3. **the server ran.** `wait_accepted(1)` is the server's own fact, and
-///    [`streamable_http::TOOL_ANNOUNCE`] publishes it *after* its progress
-///    notification is on this request's own ordered stream and *before* it
-///    returns the correlated result;
-/// 4. **the progress reached the router with no subscriber.**
-///    `wait_pre_subscription_progress(1)` resolves only once the router has
-///    recorded a delivery for this request's own token that landed while
-///    that token had no subscriber;
-/// 5. **the correlated response reached the inbound seam.**
-///    `wait_answered(1)` resolves only once `ObservingTransport::receive`
-///    has correlated the response to this request id — the exact instant at
-///    which the reviewed implementation deleted the evidence;
-/// 6. **the caller is still parked, and still owns its evidence.**
-///    `every_parked_request_retains_its_progress()` is a settled fact, not a
-///    sample: a parked call can neither subscribe nor relinquish, so nothing
-///    can change it while the assertion runs. This is the assertion that
-///    fails on the reviewed implementation;
-/// 7. only then is the call released, so it subscribes *after* its response
-///    is already resolved and claims the buffered occurrence.
-///
-/// The ordering claim itself is read from
-/// [`OrderedObservations`], written on the runtime's own publication path —
-/// the live progress seam and the terminal `ToolExecutionCompleted` fact —
-/// so `[Progress, Completed]` is a happens-before, not a vector-position
-/// inference.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_correlated_response_never_deletes_progress_the_caller_has_not_claimed() {
     let fixture = common::native_fixture_without_extensions();
@@ -2789,16 +2443,9 @@ async fn a_correlated_response_never_deletes_progress_the_caller_has_not_claimed
         &ordered,
         move |mut controls| async move {
             controls.wait_started().await;
-            // The call has crossed its effect frontier and holds its progress
-            // lease; it has not subscribed.
             parking.wait_parked(1).await;
-            // The server entered its handler, having already emitted its
-            // progress notification.
             control.wait_accepted(1).await;
-            // That progress reached the router while the token had no
-            // subscriber.
             parking.wait_pre_subscription_progress(1).await;
-            // And the correlated response reached the inbound seam.
             parking.wait_answered(1).await;
             assert_eq!(
                 parking.parked_requests(),
@@ -2811,11 +2458,7 @@ async fn a_correlated_response_never_deletes_progress_the_caller_has_not_claimed
                  dispatching call's progress ownership, so the observed occurrence \
                  is still there to be claimed"
             );
-            // Only now may the call subscribe — after its response is
-            // already resolved.
             parking.release();
-            // The claimed occurrence was forwarded through the generic
-            // progress seam.
             controls.wait_progress_at_least(1).await;
         },
     )
@@ -2893,9 +2536,6 @@ async fn drain_terminates_every_streamable_http_request_the_generation_still_own
     let fixture = common::native_fixture_without_extensions();
     let server =
         streamable_http::HttpFixture::start(streamable_http::HttpFixtureControl::new()).await;
-    // A directly connected runtime: its connection is *fixed*, so this test
-    // owns the runtime and closes it itself — exactly the drain boundary
-    // under test, with no capability generation in the way.
     let runtime = rustx::tools::mcp::McpServerRuntime::connect_fixture(
         &McpServerId::new("http-drain"),
         &server.binding(),
@@ -2959,15 +2599,6 @@ async fn drain_terminates_every_streamable_http_request_the_generation_still_own
     server.shutdown().await;
 }
 
-/// How many concurrent in-flight MCP calls the pre-subscription regression
-/// holds open at once.
-///
-/// It is deliberately far above the router's removed 32-entry
-/// pre-subscription window. Nothing in the architecture bounded how many
-/// admitted requests could sit inside that window simultaneously, which is
-/// precisely why bounding it by capacity was the wrong shape: past 32, a
-/// legitimate live request's only liveness evidence became an eviction
-/// candidate.
 const PRE_SUBSCRIPTION_CONCURRENCY: usize = 64;
 
 /// Issue #205 review finding: genuine remote progress that arrives **before**
@@ -3039,9 +2670,6 @@ async fn progress_that_beats_every_subscription_still_refreshes_every_idle_watch
     let lease = capability.coordinator.acquire_attempt_lease();
     let control = server.control.clone();
     let concurrency = u32::try_from(PRE_SUBSCRIPTION_CONCURRENCY).expect("small concurrency");
-    // Installed before the batch starts, and uninstalled with the guard, so
-    // no other suite in this binary can be parked by it: the race is scoped
-    // to this one tool name.
     let (race, _race_guard) =
         rustx::tools::mcp::test_sync::ProgressSubscriptionRace::install(&server.control.pulse());
     let parking = Arc::clone(&race);
@@ -3057,15 +2685,8 @@ async fn progress_that_beats_every_subscription_still_refreshes_every_idle_watch
         },
         move |mut controls| async move {
             controls.wait_started().await;
-            // Every call is admitted and has crossed its effect frontier,
-            // and none of them has registered a subscription.
             parking.wait_parked(PRE_SUBSCRIPTION_CONCURRENCY).await;
-            // Every server entered its handler, and emitted its dispatch
-            // progress notification before publishing that fact.
             control.wait_accepted(concurrency).await;
-            // The claim under test: for every one of those still-parked
-            // requests, its own progress reached the MCP client while it had
-            // no subscriber.
             parking
                 .wait_pre_subscription_progress(PRE_SUBSCRIPTION_CONCURRENCY)
                 .await;
@@ -3074,24 +2695,13 @@ async fn progress_that_beats_every_subscription_still_refreshes_every_idle_watch
                 PRE_SUBSCRIPTION_CONCURRENCY,
                 "every request is still inside the pre-subscription window"
             );
-            // Only now may the calls subscribe and claim the evidence the
-            // router owned on their behalf.
             parking.release();
-            // Every claimed notification was forwarded, so every call's idle
-            // window was refreshed at t=0.
             controls.wait_progress_at_least(concurrency).await;
-            // 900 < 1000: every window survives this advance.
             controls.clock.advance(900);
             control.release();
             control.wait_pulsed(concurrency).await;
-            // Every released pulse was forwarded, so every window is now
-            // 900..1900.
             controls.wait_progress_at_least(concurrency * 2).await;
-            // t = 1100: a call whose pre-subscription evidence had been
-            // evicted would still hold the window 0..1000 and fire Idle here.
             controls.clock.advance(200);
-            // t = 1800: the immutable hard deadline, still inside every
-            // refreshed idle window.
             controls.clock.advance(700);
         },
     )
@@ -3219,8 +2829,6 @@ async fn successful_streamable_http_requests_leave_no_request_lifecycle_state() 
             runtime.http_request_states()
         );
     }
-    // ...and it is still empty after the last one, with the connection open:
-    // close is not allowed to be the thing that cleans up.
     assert_eq!(
         runtime.outstanding_http_requests(),
         0,
@@ -3230,8 +2838,6 @@ async fn successful_streamable_http_requests_leave_no_request_lifecycle_state() 
     server.shutdown().await;
 }
 
-/// Executes one MCP tool directly through the executor boundary with an
-/// uncancelled context, and returns its canonical result.
 async fn direct_executor_call(
     fixture: &common::NativeFixture,
     executor: &rustx::tools::mcp::McpToolExecutor,
@@ -3316,9 +2922,6 @@ async fn a_streamable_http_request_cancelled_before_dispatch_never_reaches_the_s
     )
     .await;
     let lease = capability.coordinator.acquire_attempt_lease();
-    // Installed after discovery, so only the tool call is parked: the
-    // handshake and `tools/list` are not tool invocations and are never
-    // tracked by this seam at all.
     let echo = server.control.echo();
     let (pause, _pause_guard) = rustx::tools::mcp::test_sync::OutboundDispatchPause::install(&echo);
     let parking = Arc::clone(&pause);
@@ -3333,20 +2936,10 @@ async fn a_streamable_http_request_cancelled_before_dispatch_never_reaches_the_s
         },
         move |mut controls| async move {
             controls.wait_started().await;
-            // The request has an outbound participant that owns it and has
-            // not reached the transport.
             parking.wait_parked(1).await;
-            // The cancellation intent lands inside that window.
             controls.cross_hard_deadline().await;
-            // ...and the MCP settlement plane has *applied* it to this exact
-            // request. Advancing a clock only causes a cancellation; the
-            // participant must find a termination that already happened.
             parking.wait_terminated(1).await;
-            // The parked participant may now run. Settlement cannot complete
-            // until it has consumed the termination, so this release is a
-            // precondition of the attempt finishing at all.
             parking.release();
-            // Its own decision, waited for rather than assumed.
             parking.wait_decided(1).await;
         },
     )
@@ -3362,8 +2955,6 @@ async fn a_streamable_http_request_cancelled_before_dispatch_never_reaches_the_s
         0,
         "no participant of a terminated invocation handed it to the transport"
     );
-    // The call settled inside the MCP settlement plane: no generic
-    // settlement-control failure had to bound it.
     let facts = execution_facts(&audit);
     assert!(
         !facts.iter().any(|fact| matches!(
@@ -3378,9 +2969,6 @@ async fn a_streamable_http_request_cancelled_before_dispatch_never_reaches_the_s
         "a request that crossed its effect frontier settles as OutcomeUnknown: {:?}",
         result.status
     );
-    // The server's own fact: the request was refused before the transport and
-    // never reached it, so no remote side effect happened after the terminal
-    // result.
     assert_eq!(
         server.control.accepted_calls(),
         0,
@@ -3452,9 +3040,6 @@ async fn a_terminal_tool_call_never_dispatches_from_its_stale_outbound_send() {
     let fixture = common::native_fixture_without_extensions();
     let server =
         streamable_http::HttpFixture::start(streamable_http::HttpFixtureControl::new()).await;
-    // A directly connected runtime: this test owns the operation future, so
-    // it can prove settlement is *pending* rather than only observe what it
-    // eventually became.
     let runtime = rustx::tools::mcp::McpServerRuntime::connect_fixture(
         &McpServerId::new("http-stale-send"),
         &server.binding(),
@@ -3495,16 +3080,6 @@ async fn a_terminal_tool_call_never_dispatches_from_its_stale_outbound_send() {
         rustx::tools::executor::ToolExecutor::start(&executor, invocation, context).completion;
     tokio::pin!(completion);
 
-    // (2) rmcp has called `Transport::send` for this request and its
-    // participant is parked before the inner transport.
-    //
-    // The operation future is driven by this task, so this rendezvous is
-    // awaited *while polling it* — and a call that settled early would be
-    // caught here rather than silently satisfy a later assertion. Racing the
-    // two is sound at this point and at (3): settlement there would require a
-    // termination that has not been requested yet, so the competing arm
-    // cannot legitimately become ready at all. At (5) it can, which is why
-    // that step does not race.
     tokio::time::timeout(Duration::from_mins(1), async {
         tokio::select! {
             biased;
@@ -3517,8 +3092,6 @@ async fn a_terminal_tool_call_never_dispatches_from_its_stale_outbound_send() {
     .await
     .expect("anti-hang guard: the outbound participant parks at the seam");
 
-    // (3) The cancellation wins while the participant is parked, and the MCP
-    // settlement plane applies it to this exact request.
     signal.cancel();
     tokio::time::timeout(Duration::from_mins(1), async {
         tokio::select! {
@@ -3532,12 +3105,6 @@ async fn a_terminal_tool_call_never_dispatches_from_its_stale_outbound_send() {
     .await
     .expect("anti-hang guard: the termination is applied to the parked request");
 
-    // (4) The MCP settlement plane has finished everything it can before the
-    // local-ownership proof: the best-effort `notifications/cancelled` was
-    // raced and the response channel arbitrated. This is the discriminating
-    // ordering point — everything before it is real network work whose
-    // duration bounds nothing, and everything after it is one `await` on the
-    // release proof plus building a result.
     tokio::time::timeout(Duration::from_mins(1), async {
         tokio::select! {
             biased;
@@ -3550,12 +3117,6 @@ async fn a_terminal_tool_call_never_dispatches_from_its_stale_outbound_send() {
     .await
     .expect("anti-hang guard: the settlement plane reaches the local-ownership proof");
 
-    // Settlement still cannot complete, because a participant that can still
-    // dispatch has not consumed the termination. Yielding hands the runtime
-    // every task that is ready, so a future still pending afterwards is
-    // pending because nothing released it — not because it has not been
-    // scheduled. An implementation that read the pre-dispatch phase as
-    // "nothing pending" resolves here within a poll or two.
     for _ in 0..256 {
         assert!(
             futures_util::poll!(completion.as_mut()).is_pending(),
@@ -3570,27 +3131,13 @@ async fn a_terminal_tool_call_never_dispatches_from_its_stale_outbound_send() {
         "the participant has not consumed the termination yet"
     );
 
-    // (5) Release it, and wait for its own recorded decision.
-    //
-    // Deliberately *not* raced against the operation future. The refusal
-    // publishes this request's release proof, so once the participant has
-    // decided the settlement may complete at any instant — and a
-    // `select!` polls its arms in sequence, so an arm that was Pending when
-    // it was polled can become ready before the next arm is. Racing them
-    // here would test the scheduler, not the ordering. The ordering proof is
-    // step (4): settlement is provably pending for as long as the
-    // participant has not decided. The operation needs no driving here — the
-    // outbound participant is rmcp's own task — and it is awaited below.
     pause.release();
     tokio::time::timeout(Duration::from_mins(1), pause.wait_decided(1))
         .await
         .expect("anti-hang guard: the released participant reaches its decision");
-    // (6) It refused, rather than dispatching after a terminal settlement.
     assert_eq!(pause.refusals(), 1, "the outbound participant refused");
     assert_eq!(pause.dispatches(), 0, "and dispatched nothing");
 
-    // (7) Exactly one canonical terminal result exists for the cancelled
-    // call, and only now.
     let result = tokio::time::timeout(Duration::from_mins(1), completion)
         .await
         .expect("anti-hang guard: the refusal releases the settlement");
@@ -3603,13 +3150,11 @@ async fn a_terminal_tool_call_never_dispatches_from_its_stale_outbound_send() {
         result.status
     );
 
-    // (8) The server never saw it.
     assert_eq!(
         server.control.accepted_calls(),
         0,
         "a request whose outbound participant refused never reaches the server"
     );
-    // The registry forgets it on its own, with the connection still open.
     tokio::time::timeout(Duration::from_mins(1), async {
         while runtime.outstanding_http_requests() != 0 {
             tokio::task::yield_now().await;
@@ -3618,8 +3163,6 @@ async fn a_terminal_tool_call_never_dispatches_from_its_stale_outbound_send() {
     .await
     .expect("anti-hang guard: the refused request forgets its own lifecycle state");
 
-    // (9) The connection is still alive and only the cancelled request id was
-    // refused: a later independent call over the same generation succeeds.
     let healthy = tokio::time::timeout(
         Duration::from_mins(1),
         direct_executor_call(&fixture, &executor, &echo, 1),
@@ -3697,8 +3240,6 @@ async fn a_replacement_connection_generation_keeps_the_sdk_response_cache_disabl
         "capability preparation listed the first generation's catalog once"
     );
 
-    // Generation 1 dies with the request in flight; the next dispatch
-    // establishes the replacement through the ordinary bounded reconnect.
     let snapshot = capability.coordinator.current_snapshot();
     let ambiguous = direct_mcp_call(&fixture, &snapshot, recovery::TOOL_ECHO).await;
     assert!(

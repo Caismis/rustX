@@ -14,7 +14,6 @@ const head = (s: Server, records: TracePage['records'], next_cursor: string | nu
 
 it('recovers an empty live trace head from the authoritative session/trace read', async () => {
   const s = await create();
-  // The observation checkpoint head is empty while canonical messages exist.
   s.snapshots.set('A', { ...s.snapshots.get('A')!, trace: { records: [], next_cursor: null },
     messages: [{ id: 'user-1', role: 'user', source: 'human', kind: 'message', content: [{ type: 'text', text: 'hello' }] }] });
   s.handlers.set('session/trace', () => ({ type: 'trace', refreshed: 0, page: head(s, [traceRecord(1), traceRecord(2)]) }));

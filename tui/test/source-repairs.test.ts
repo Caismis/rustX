@@ -1,10 +1,5 @@
 import {summaryFor} from '../../protocol/app-server/testing.ts';
 import { boundedSettings } from "./support/fixtures.ts";
-/**
- * Issue #464: native automatic configuration repair as the terminal presents
- * it — Session-independent routing, one notice per receipt identity, and the
- * read-only `/settings … repairs` inspection.
- */
 import assert from "node:assert/strict";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,17 +46,14 @@ function receipt(overrides: Partial<ConfigRepairReceipt> = {}): ConfigRepairRece
   };
 }
 
-/** The User source's observation of `value` at ledger `sequence`. */
 function user(value: ConfigRepairReceipt | undefined, sequence = "1"): SourceRepairObservation {
   return { target: { kind: "user" }, receipt: value, sequence };
 }
 
-/** A Workspace source's observation of `value` at ledger `sequence`. */
 function workspace(value: ConfigRepairReceipt | undefined, target: SourceTarget = WORKSPACE, sequence = "1"): SourceRepairObservation {
   return { target, receipt: value && { ...value, target }, sequence };
 }
 
-/** The receipt ids a status line currently presents, in source order. */
 function presented(status: SourceRepairStatus): string {
   return plain(status.render(400).join(" "));
 }
@@ -117,8 +109,6 @@ it("words repaired, combined, unresolved and uncertain receipts without values",
   const failed = renderRepairInspection([{ target: WORKSPACE, receipt: receipt({ status: "unresolved", after_revision: null, diagnostic: "invalid value" }) }]);
   assert.match(failed, /Status: unresolved — the source is unchanged/);
   assert.match(failed, /Eligible, not applied:/);
-  // Native paths and names hold no control characters; a hostile peer's are
-  // still reduced before they are drawn.
   assert.doesNotMatch(renderRepairInspection([{ target: { kind: "user" }, receipt: receipt({ changes: [{ kind: "removed_field", object_path: "x\u001b[2Jy" }, { kind: "removed_native_tool", position: 0, name: "x\u001b[2Jy", reason: "derived" }] }) }]), /\u001b/);
 });
 
@@ -144,7 +134,6 @@ it("presents each pending receipt once and acknowledges on input", () => {
   assert.equal(status.observe(AUTHORITY, user(receipt())), false, "announced once");
   status.observe(AUTHORITY, workspace(receipt({ id: "w", changed_count: 1 })));
   assert.match(plain(status.render(200).join("\n")), /3 entries in User and 1 entry in Workspace/);
-  // Bounded to two rows whatever the width.
   assert.ok(status.render(24).length <= 2);
   status.acknowledge();
   assert.equal(status.visible, false);
@@ -159,15 +148,12 @@ it("routes a source notice sent before the host existed, with no Session", async
     type: "initialized", authority_id: "fixture-app-server-authority",
     protocol_version: APP_SERVER_PROTOCOL_VERSION, capabilities: SERVER_CAPABILITIES,
   });
-  // The server announces before the composition root builds the host.
   transport.notify(notification("configuration/sourceRepairChanged", { target: { kind: "user" }, receipt: receipt(), sequence: "1" }));
   const client = await connecting;
   const host = new AppServerHost({ client, ownership: "external" });
   assert.deepEqual(host.sourceRepairs(), [user(receipt())]);
   const observed: string[] = [];
   host.onSourceRepair(({ receipt: value }) => observed.push(value?.id ?? "cleared"));
-  // The same receipt at the same sequence is no change; a cleared
-  // observation is.
   transport.notify(notification("configuration/sourceRepairChanged", { target: { kind: "user" }, receipt: receipt(), sequence: "1" }));
   transport.notify(notification("configuration/sourceRepairChanged", { target: WORKSPACE, receipt: receipt({ id: "w", target: WORKSPACE }), sequence: "2" }));
   transport.notify(notification("configuration/sourceRepairChanged", { target: WORKSPACE, receipt: null, sequence: "3" }));
@@ -180,15 +166,12 @@ it("announcements are kept once per negotiated App Server authority and receipt 
   const announced = new SourceRepairAnnouncements();
   assert.equal(announced.announce("authority-a", receipt()), true);
   assert.equal(announced.announce("authority-a", receipt()), false);
-  // An equal id from another authority is its own repair.
   assert.equal(announced.announce("authority-b", receipt()), true);
-  // Bounded: the oldest identity is forgotten beyond the window.
   for (let index = 0; index < SourceRepairAnnouncements.LIMIT; index++) announced.announce("authority-c", receipt({ id: `r${index}` }));
   assert.equal(announced.announce("authority-a", receipt()), true, "forgotten beyond the bound");
   assert.equal(announced.announce("authority-c", receipt({ id: `r${SourceRepairAnnouncements.LIMIT - 1}` })), false);
 });
 
-/** One initialized connection negotiating `authority`, with its host. */
 async function connect(authority: string, early?: ConfigRepairReceipt) {
   const transport = new FakeTransport();
   const connecting = AppServerClient.initialize({ transport });
@@ -212,18 +195,14 @@ it("each connection carries the authority its initialize negotiated", async () =
     status.acknowledge();
     return ids;
   };
-  // A startup notice before the host exists is attributed to its connection.
   const first = await connect("authority-a", receipt());
   assert.equal(first.host.authorityId, "authority-a");
   assert.equal(first.host.client.authorityId, "authority-a");
   assert.deepEqual(announced(first.host), ["receipt-user-1"]);
-  // Reconnecting to the same server process: nothing is announced again.
   const reconnected = await connect("authority-a", receipt());
   assert.deepEqual(announced(reconnected.host), []);
-  // A replacement process at the same endpoint negotiates a new authority.
   const replaced = await connect("authority-b", receipt());
   assert.deepEqual(announced(replaced.host), ["receipt-user-1"]);
-  // A withdrawn receipt is an observation without a receipt, never a notice.
   replaced.transport.notify(notification("configuration/sourceRepairChanged", { target: { kind: "user" }, receipt: null, sequence: "2" }));
   assert.deepEqual(replaced.host.sourceRepairs(), [user(undefined, "2")]);
   assert.deepEqual(announced(replaced.host), []);
@@ -238,7 +217,6 @@ it("OCC-TUI a second occurrence of identical changes is announced after the firs
       .map(({ receipt: value }) => value!.id);
   };
   const first = receipt({ id: "repair-1" });
-  // The same commit of the same original bytes again: only the occurrence differs.
   const second = receipt({ id: "repair-2" });
   const a = await connect("authority-a");
   a.transport.notify(notification("configuration/sourceRepairChanged", { target: { kind: "user" }, receipt: first, sequence: "1" }));
@@ -248,8 +226,6 @@ it("OCC-TUI a second occurrence of identical changes is announced after the firs
   a.transport.notify(notification("configuration/sourceRepairChanged", { target: { kind: "user" }, receipt: second, sequence: "2" }));
   assert.deepEqual(announced(a.host), ["repair-2"]);
   assert.match(presented(status), /Auto-repaired 3 entries in User/);
-  // Observing R2 again — redelivered, read, or after a same-authority
-  // reconnect — never announces it twice, acknowledged or not.
   a.transport.notify(notification("configuration/sourceRepairChanged", { target: { kind: "user" }, receipt: second, sequence: "2" }));
   assert.deepEqual(announced(a.host), []);
   assert.equal(status.observe("authority-a", user(second, "2")), false);
@@ -257,7 +233,6 @@ it("OCC-TUI a second occurrence of identical changes is announced after the firs
   const reconnected = await connect("authority-a", second);
   assert.deepEqual(announced(reconnected.host), []);
   assert.equal(status.visible, false);
-  // A replacement authority's equal id is its own occurrence.
   const replaced = await connect("authority-b", second);
   assert.deepEqual(announced(replaced.host), ["repair-2"]);
 });
@@ -282,24 +257,19 @@ it("source notices never reach an attached Session's conversation", async () => 
   for (const method of ["inbound/queue", "turn/steer"]) assert.equal(h.transport.transportCount(method), 0);
 });
 
-// The repair status line belongs to one App Server authority.
-
 it("a reconnect to the same authority keeps the line and announces nothing twice", () => {
   const status = new SourceRepairStatus();
   status.adopt("authority-a");
   status.observe("authority-a", user(receipt()));
   status.observe("authority-a", workspace(receipt({ id: "w", changed_count: 1 })));
-  // Reconnected: the same authority reports the same receipts again.
   status.adopt("authority-a");
   assert.equal(status.observe("authority-a", user(receipt())), false);
   assert.equal(status.observe("authority-a", workspace(receipt({ id: "w", changed_count: 1 }))), false);
   assert.match(presented(status), /3 entries in User and 1 entry in Workspace/);
-  // A receipt the user already acknowledged stays acknowledged.
   status.acknowledge();
   status.adopt("authority-a");
   assert.equal(status.observe("authority-a", user(receipt())), false);
   assert.equal(status.visible, false);
-  // A new receipt of that authority, at a later sequence, is still announced.
   assert.equal(status.observe("authority-a", user(receipt({ id: "receipt-user-2" }), "2")), true);
 });
 
@@ -309,11 +279,9 @@ it("a replacement authority retires the previous authority's line", () => {
   status.observe("authority-a", user(receipt({ status: "unresolved", after_revision: null, diagnostic: "invalid value" })));
   status.observe("authority-a", workspace(receipt({ id: "w" })));
   assert.equal(status.visible, true);
-  // The replacement process holds no receipt at all: no warning survives.
   status.adopt("authority-b");
   assert.equal(status.visible, false);
   assert.deepEqual(status.render(120), []);
-  // Its receipts are its own, even with an equal id.
   assert.equal(status.observe("authority-b", user(receipt({ status: "unresolved", after_revision: null, diagnostic: "invalid value" }))), true);
   assert.match(presented(status), /User rustx\.toml could not be auto-repaired: invalid value/);
   assert.doesNotMatch(presented(status), /Workspace/);
@@ -330,8 +298,6 @@ it("multiple sources move across authority transitions independently", () => {
   status.observe("authority-b", workspace(receipt({ id: "w2", changed_count: 2 }), other));
   assert.match(presented(status), /1 entry in Workspace and 2 entries in Workspace/);
   assert.doesNotMatch(presented(status), /User/);
-  // Back to the first authority after b: b's line is retired, and a's
-  // receipts were already announced.
   assert.equal(status.adopt("authority-a"), false, "not kept: b came between");
   assert.equal(status.observe("authority-a", user(receipt())), false);
   assert.equal(status.visible, false);
@@ -347,7 +313,6 @@ it("a native withdrawal removes its source before and after a reconnect", () => 
   status.adopt("authority-a");
   assert.equal(status.observe("authority-a", user(undefined, "3")), true);
   assert.equal(status.visible, false);
-  // Withdrawing nothing changes nothing.
   assert.equal(status.observe("authority-a", user(undefined, "4")), false);
 });
 
@@ -356,24 +321,17 @@ it("an observation of any other authority never reaches the current line", () =>
   status.adopt("authority-a");
   status.observe("authority-a", user(receipt()));
   status.adopt("authority-b");
-  // A late notice of the replaced authority: neither a receipt nor a
-  // withdrawal of it changes the replacement's line.
   assert.equal(status.observe("authority-a", workspace(receipt({ id: "late" }))), false);
   status.observe("authority-b", user(receipt({ id: "b" })));
   assert.equal(status.observe("authority-a", user(undefined)), false);
   assert.match(presented(status), /3 entries in User/);
-  // Nothing was announced on a's behalf after its retirement.
   status.adopt("authority-a");
   assert.equal(status.observe("authority-a", workspace(receipt({ id: "late" }))), true);
 });
 
-// Same-authority reconciliation: native observations are ordered by their
-// ledger sequence, and acknowledgement never fences native authority.
-
 it("an announced receipt identity never fences a newer observation", () => {
   const status = new SourceRepairStatus();
   status.adopt(AUTHORITY);
-  // R0 was announced and acknowledged; R1 replaced it and is pending.
   status.observe(AUTHORITY, workspace(receipt({ id: "r0", status: "unresolved", diagnostic: "invalid value" }), WORKSPACE, "2"));
   status.acknowledge();
   status.observe(AUTHORITY, workspace(receipt({ id: "r1", status: "unresolved", diagnostic: "other value" }), WORKSPACE, "4"));
@@ -389,16 +347,13 @@ it("an older observation of a source changes nothing, a newer one always applies
   const status = new SourceRepairStatus();
   status.adopt(AUTHORITY);
   status.observe(AUTHORITY, workspace(receipt({ id: "r2" }), WORKSPACE, "6"));
-  // Older: a read answered after the newer notice, or a late notice.
   assert.equal(status.observe(AUTHORITY, workspace(receipt({ id: "r1" }), WORKSPACE, "5")), false);
   assert.equal(status.observe(AUTHORITY, workspace(undefined, WORKSPACE, "5")), false);
   assert.equal(status.pendingSources().length, 1);
   assert.match(presented(status), /3 entries in Workspace/);
-  // Equal or newer applies; sequences of other sources are independent.
   assert.equal(status.observe(AUTHORITY, user(receipt({ id: "u" }), "1")), true);
   assert.equal(status.observe(AUTHORITY, workspace(undefined, WORKSPACE, "7")), true);
   assert.deepEqual(status.pendingSources(), [{ kind: "user" }]);
-  // Exact decimal sequences beyond the safe integer range still order.
   status.observe(AUTHORITY, user(receipt({ id: "u2" }), "9007199254740993"));
   assert.equal(status.observe(AUTHORITY, user(undefined, "9007199254740992")), false);
 });
@@ -413,12 +368,10 @@ it("BOUND-02/BOUND-03 the line keeps finitely many sources and never evicts the 
   const pending = status.pendingSources();
   assert.equal(pending.length, 65);
   assert.deepEqual(pending[0], { kind: "user" });
-  // The least recently observed Workspaces are gone, with their entries.
   assert.ok(!pending.some(target => target.kind === "workspace" && ["/work/w0", "/work/w5"].includes(target.directory)));
   assert.ok(pending.some(target => target.kind === "workspace" && target.directory === "/work/w69"));
 });
 
-/** A host whose next `configuration/sourcesRead` is answered by the test. */
 async function heldRead(target: SourceTarget) {
   const { transport, host } = await connect(AUTHORITY);
   const status = new SourceRepairStatus();
@@ -431,8 +384,6 @@ async function heldRead(target: SourceTarget) {
 
 it("RACE-01 a newer notice wins over an older read answered after it", async () => {
   const { transport, host, status, reading, read } = await heldRead(WORKSPACE);
-  // The read observed R1 at sequence 5; before its answer arrives, native
-  // moved to R2 at 6 and its notice arrived first.
   transport.notify(repairChanged(WORKSPACE, receipt({ id: "r2", changed_count: 2 }), "6"));
   transport.respond(read.id, { type: "source_settings", projection: projection(WORKSPACE, undefined, receipt({ id: "r1", target: WORKSPACE }), "5") });
   await reading;
@@ -442,8 +393,6 @@ it("RACE-01 a newer notice wins over an older read answered after it", async () 
 
 it("RACE-02 a late notice never resurrects a source a fresher read withdrew", async () => {
   const { transport, host, status, reading, read } = await heldRead(WORKSPACE);
-  // The read observed the withdrawal at sequence 7; a notice of R1 produced
-  // at 5 arrives only afterwards.
   transport.respond(read.id, { type: "source_settings", projection: projection(WORKSPACE, undefined, undefined, "7") });
   await reading;
   transport.notify(repairChanged(WORKSPACE, receipt({ id: "r1", status: "unresolved", diagnostic: "invalid value" }), "5"));
@@ -464,7 +413,6 @@ it("RACE-03 a read and a notice at one native sequence are one observation", asy
   host.onSourceRepair(({ receipt: value }) => observed.push(value?.id ?? "withdrawn"));
   const announced: boolean[] = [];
   const announce = status.observe.bind(status);
-  // The notice and the read both carry R2 at sequence 6, in either order.
   transport.notify(repairChanged(WORKSPACE, receipt({ id: "r2" }), "6"));
   transport.respond(read.id, { type: "source_settings", projection: projection(WORKSPACE, undefined, receipt({ id: "r2", target: WORKSPACE }), "6") });
   await reading;
@@ -482,12 +430,9 @@ it("RACE-04 an identity cycle follows native order, not receipt identity", async
   transport.notify(repairChanged({ kind: "user" }, receipt({ id: "r2", changed_count: 2 }), "2"));
   assert.match(presented(status), /2 entries in User/);
   transport.notify(repairChanged({ kind: "user" }, receipt({ id: "r1" }), "3"));
-  // R1 is current again: R2 is retired, and R1, announced before, is not
-  // announced a second time.
   assert.equal(host.sourceRepairs()[0]?.receipt?.id, "r1");
   assert.equal(host.sourceRepairs()[0]?.sequence, "3");
   assert.equal(status.visible, false);
-  // A stale R2 notice afterwards changes nothing.
   transport.notify(repairChanged({ kind: "user" }, receipt({ id: "r2", changed_count: 2 }), "2"));
   assert.equal(host.sourceRepairs()[0]?.receipt?.id, "r1");
   assert.equal(status.visible, false);
@@ -495,14 +440,11 @@ it("RACE-04 an identity cycle follows native order, not receipt identity", async
 
 it("RACE-05 an empty read of a Workspace the ledger forgot outranks its earlier notice", async () => {
   const { transport, host, status, reading, read } = await heldRead(WORKSPACE);
-  // The ledger forgot W after 64 newer Workspaces: the read finds no entry,
-  // at the ledger frontier, which is later than any change W ever had.
   transport.respond(read.id, { type: "source_settings", projection: projection(WORKSPACE, undefined, undefined, "70") });
   await reading;
   transport.notify(repairChanged(WORKSPACE, receipt({ id: "w", status: "unresolved", diagnostic: "invalid value" }), "5"));
   assert.equal(host.sourceRepairs().find(observation => observation.target.kind === "workspace")?.receipt, undefined);
   assert.equal(status.visible, false);
-  // A genuinely newer observation of W after the read still applies.
   transport.notify(repairChanged(WORKSPACE, receipt({ id: "w2", status: "unresolved", diagnostic: "invalid value" }), "71"));
   assert.equal(status.visible, true);
 });
@@ -510,7 +452,6 @@ it("RACE-05 an empty read of a Workspace the ledger forgot outranks its earlier 
 it("BOUND-01 a connection keeps finitely many source observations, empty ones included", async () => {
   const { transport, host } = await connect(AUTHORITY);
   transport.notify(repairChanged({ kind: "user" }, receipt({ id: "u" }), "1"));
-  // 70 distinct Workspace reads, most of them without any receipt.
   for (let index = 0; index < 70; index++) {
     const target: SourceTarget = { kind: "workspace", directory: `/work/w${index}` };
     const reading = host.readSourceRepairs(target);
@@ -531,8 +472,6 @@ it("BOUND-04 evicting a Workspace retires its warning, and its newer observation
   const first: SourceTarget = { kind: "workspace", directory: "/work/first" };
   status.observe(AUTHORITY, workspace(receipt({ id: "first", status: "unresolved", diagnostic: "first value" }), first, "1"));
   assert.match(presented(status), /first value/);
-  // 65 newer Workspaces without receipts push it out of the line's 65
-  // sources.
   let changed = false;
   for (let index = 0; index < 65; index++) {
     changed = status.observe(AUTHORITY, workspace(undefined, { kind: "workspace", directory: `/work/w${index}` }, String(index + 2))) || changed;
@@ -540,30 +479,21 @@ it("BOUND-04 evicting a Workspace retires its warning, and its newer observation
   assert.equal(changed, true, "the eviction changed the line");
   assert.equal(status.visible, false);
   assert.deepEqual(status.pendingSources(), []);
-  // Re-observed later with a newer receipt, it is a source again.
   assert.equal(status.observe(AUTHORITY, workspace(receipt({ id: "first-2", status: "unresolved", diagnostic: "newer value" }), first, "90")), true);
   assert.match(presented(status), /newer value/);
 });
 
-// Eviction keeps native order (Issue #464): a source a connection forgot is
-// never resurrected by older history, and is recovered by an authoritative
-// read when a notice of it cannot be ordered.
-
-/** Notices withdrawing `count` other Workspaces from `first` on: enough
- * distinct sources to push the least recently observed ones out. */
 function churn(transport: FakeTransport, first: number, count = 64) {
   for (let index = 0; index < count; index++) {
     transport.notify(repairChanged({ kind: "workspace", directory: `/work/churn${first + index}` }, null, String(first + index)));
   }
 }
 
-/** What `host` holds of `target`, if it holds the source at all. */
 function held(host: AppServerHost, target: SourceTarget) {
   return host.sourceRepairs().find(observation => observation.target.kind === target.kind
     && (target.kind === "user" || (observation.target.kind === "workspace" && observation.target.directory === target.directory)));
 }
 
-/** A connection whose observations reach a status line. */
 async function watched() {
   const { transport, host } = await connect(AUTHORITY);
   const status = new SourceRepairStatus();
@@ -572,12 +502,10 @@ async function watched() {
   return { transport, host, status };
 }
 
-/** Lets settled responses and the host's recovery continue. */
 async function settle() {
   for (let turn = 0; turn < 4; turn++) await new Promise(resolve => setImmediate(resolve));
 }
 
-/** Answers `request` as `configuration/sourcesRead` of `target` at `sequence`. */
 function answer(transport: FakeTransport, request: { id: string | number }, target: SourceTarget, value: ConfigRepairReceipt | undefined, sequence: string) {
   transport.respond(request.id, { type: "source_settings", projection: projection(target, undefined, value && { ...value, target }, sequence) });
 }
@@ -588,16 +516,13 @@ it("EVICT-01 a read held across a newer withdrawal and the source's eviction nev
   const { transport, host, status } = await watched();
   const observed: string[] = [];
   host.onSourceRepair(({ target, receipt: value }) => { if (target.kind === "workspace" && target.directory === WORKSPACE.directory) observed.push(value?.id ?? "withdrawn"); });
-  // Read A of W captures R1 at 5; its answer is held.
   const readingA = host.readSourceRepairs(WORKSPACE);
   const [readA] = await transport.log.awaitMethod("configuration/sourcesRead");
-  // Native withdraws R1 at 6, and read B delivers that withdrawal.
   const readingB = host.readSourceRepairs(WORKSPACE);
   const readB = (await transport.log.awaitMethod("configuration/sourcesRead", 2)).at(-1)!;
   answer(transport, readB, WORKSPACE, undefined, "6");
   await readingB;
   assert.equal(held(host, WORKSPACE)?.sequence, "6");
-  // 64 other Workspaces evict W.
   churn(transport, 7);
   assert.equal(held(host, WORKSPACE), undefined, "W was forgotten");
   answer(transport, readA!, WORKSPACE, UNRESOLVED_R1, "5");
@@ -622,7 +547,6 @@ it("EVICT-02 a delayed notice of an evicted source is ambiguous: never applied, 
   transport.notify(repairChanged(WORKSPACE, null, "6"));
   churn(transport, 7);
   assert.equal(held(host, WORKSPACE), undefined);
-  // R1's notice, produced at 5, arrives late.
   transport.notify(repairChanged(WORKSPACE, UNRESOLVED_R1, "5"));
   assert.equal(held(host, WORKSPACE), undefined, "not applied");
   assert.equal(status.visible, false);
@@ -641,13 +565,11 @@ it("EVICT-03 a fresh read re-observes an evicted source: its current receipt or 
   transport.notify(repairChanged(WORKSPACE, UNRESOLVED_R1, "5"));
   transport.notify(repairChanged(WORKSPACE, null, "6"));
   churn(transport, 7);
-  // Current absence: the read is newer than everything forgotten.
   let reading = host.readSourceRepairs(WORKSPACE);
   let read = (await transport.log.awaitMethod("configuration/sourcesRead", 1)).at(-1)!;
   answer(transport, read, WORKSPACE, undefined, "71");
   await reading;
   assert.deepEqual(held(host, WORKSPACE), { target: WORKSPACE, receipt: undefined, sequence: "71" });
-  // Evicted again; then a current receipt R3.
   churn(transport, 72);
   assert.equal(held(host, WORKSPACE), undefined);
   reading = host.readSourceRepairs(WORKSPACE);
@@ -686,12 +608,9 @@ it("EVICT-05 an unfamiliar source older than the frontier is recovered, never di
   churn(transport, 10, 65);
   const fresh: SourceTarget = { kind: "workspace", directory: "/work/never-seen" };
   const legitimate = receipt({ id: "legit", status: "unresolved", diagnostic: "legitimate value" });
-  // A connection newly interested in a source is told its latest receipt at
-  // the sequence it was recorded at, long before the frontier.
   transport.notify(repairChanged(fresh, legitimate, "3"));
   assert.equal(held(host, fresh), undefined);
   const [recovery] = await transport.log.awaitMethod("configuration/sourcesRead");
-  // Noticed again while its recovery read is in flight: read once more after.
   transport.notify(repairChanged(fresh, legitimate, "3"));
   transport.notify(repairChanged(fresh, legitimate, "3"));
   answer(transport, recovery!, fresh, legitimate, "80");
@@ -709,11 +628,9 @@ it("EVICT-06 hundreds of sources keep observations, ordering state and recovery 
   const { transport, host } = await connect(AUTHORITY);
   churn(transport, 1000, 400);
   assert.equal(host.sourceRepairs().length, 64);
-  // 300 ambiguous notices of distinct unfamiliar Workspaces.
   for (let index = 0; index < 300; index++) {
     transport.notify(repairChanged({ kind: "workspace", directory: `/work/late${index}` }, receipt({ id: `late${index}` }), "2"));
   }
-  // One read in flight; at most 64 queued behind it.
   for (let reads = 1; ; reads++) {
     const request = (await transport.log.awaitMethod("configuration/sourcesRead", reads)).at(-1)!;
     assert.equal(transport.log.count("configuration/sourcesRead"), reads, "one at a time");
@@ -723,33 +640,27 @@ it("EVICT-06 hundreds of sources keep observations, ordering state and recovery 
     if (transport.log.count("configuration/sourcesRead") === reads) break;
   }
   assert.ok(transport.log.count("configuration/sourcesRead") <= 1 + 64);
-  // Each recovery read observes the User too, in its own slot.
   assert.equal(host.sourceRepairs().filter(({ target }) => target.kind === "workspace").length, 64);
   assert.equal(host.sourceRepairs().length, 65);
 });
 
 it("EVICT-07 overlapping reads resolved in reverse order after eviction never overwrite the final state", async () => {
   const { transport, host, status } = await watched();
-  // Read A snapshots R1 at 5.
   const readingA = host.readSourceRepairs(WORKSPACE);
   const readA = (await transport.log.awaitMethod("configuration/sourcesRead", 1)).at(-1)!;
-  // Native moves to R2 at 6; its notice arrives, then read B snapshots it.
   const r2 = receipt({ id: "r2", status: "unresolved", diagnostic: "final value" });
   transport.notify(repairChanged(WORKSPACE, r2, "6"));
   const readingB = host.readSourceRepairs(WORKSPACE);
   const readB = (await transport.log.awaitMethod("configuration/sourcesRead", 2)).at(-1)!;
   churn(transport, 7);
   assert.equal(held(host, WORKSPACE), undefined);
-  // Reverse order: B (current at 6, as new as what was forgotten), then A.
   answer(transport, readB, WORKSPACE, r2, "6");
   await readingB;
   answer(transport, readA, WORKSPACE, UNRESOLVED_R1, "5");
   await readingA;
   assert.deepEqual(held(host, WORKSPACE), { target: WORKSPACE, receipt: { ...r2, target: WORKSPACE }, sequence: "6" });
-  // R2 was announced before the eviction and is current again, unannounced.
   assert.deepEqual(status.pendingSources(), []);
   assert.doesNotMatch(presented(status), /obsolete value/);
-  // And with neither B nor any notice in between: forgotten at 6, A is stale.
   churn(transport, 71);
   const readingC = host.readSourceRepairs(WORKSPACE);
   const readC = (await transport.log.awaitMethod("configuration/sourcesRead", 3)).at(-1)!;
@@ -781,7 +692,6 @@ it("BOUND-05 65 Workspaces without the User keep exactly 64, the oldest forgotte
   }
   assert.equal(status.pendingSources().length, 64);
   assert.ok(!status.pendingSources().some(target => target.kind === "workspace" && target.directory === "/work/w0"));
-  // So does the client's buffer of notices before its first subscriber.
   const early = await connectWith((transport) => churn(transport, 1, 65));
   const buffered = new AppServerHost({ client: early.client, ownership: "external" });
   assert.equal(buffered.sourceRepairs().length, 64);
@@ -822,7 +732,6 @@ it("BOUND-09 a source evicted at the exact limit without the User stays fenced a
   const reading = host.readSourceRepairs(WORKSPACE);
   const read = (await transport.log.awaitMethod("configuration/sourcesRead")).at(-1)!;
   transport.notify(repairChanged(WORKSPACE, null, "6"));
-  // W and 63 others are 64: W stays. The 65th Workspace evicts it.
   churn(transport, 7, 63);
   assert.equal(held(host, WORKSPACE)?.sequence, "6");
   churn(transport, 70, 1);
@@ -833,10 +742,6 @@ it("BOUND-09 a source evicted at the exact limit without the User stays fenced a
   assert.equal(held(host, WORKSPACE), undefined);
 });
 
-// Repair notifications before the first subscriber (Issue #464).
-
-/** A connection whose server sends `early` right after `initialize`
- * answers, in the same delivery turn, before anything subscribes. */
 async function connectWith(early: (transport: FakeTransport) => void) {
   const transport = new FakeTransport();
   const connecting = AppServerClient.initialize({ transport });
@@ -853,7 +758,6 @@ function repairChanged(target: SourceTarget, value: ConfigRepairReceipt | null, 
   return notification("configuration/sourceRepairChanged", { target, receipt: value && { ...value, target }, sequence });
 }
 
-/** One unrelated Session notification. */
 function unrelated(index: number) {
   return notification("session/summaryInvalidated", { session_id: `ses_00000000-0000-7000-8000-${String(index).padStart(12, "0")}`, catalog_changed: false });
 }
@@ -865,14 +769,12 @@ it("a repair notice after more than 64 unrelated early notices is never lost", a
   });
   const host = new AppServerHost({ client, ownership: "external" });
   assert.deepEqual(host.sourceRepairs(), [user(receipt())]);
-  // Presented exactly once by receipt identity after the handoff.
   const status = new SourceRepairStatus();
   status.adopt(host.authorityId);
   const announced = host.sourceRepairs().filter(observation => status.observe(host.authorityId, observation));
   assert.equal(announced.length, 1);
   transport.notify(repairChanged({ kind: "user" }, receipt()));
   assert.equal(status.observe(host.authorityId, host.sourceRepairs()[0]!), false);
-  // Recovered from the buffer, never from a read.
   assert.equal(transport.log.requests.length, 1);
 });
 
@@ -892,7 +794,6 @@ it("early notices keep the latest observation of each source, withdrawals includ
       replayed.push(`${message.params.target.kind === "user" ? "user" : message.params.target.directory}=${message.params.receipt?.id ?? "withdrawn"}`);
     }
   });
-  // One per source, the latest, in the order each source last changed.
   assert.deepEqual(replayed, ["/work/other=o1", "user=u2", "/work/project=withdrawn"]);
   assert.equal(transport.log.requests.length, 1);
 });
@@ -907,15 +808,12 @@ it("a notification racing the first subscription is replayed after everything ol
   client.onNotification((message) => {
     if (message.method === "configuration/sourceRepairChanged") seen.push(message.params.receipt?.id ?? "withdrawn");
     else seen.push("unrelated");
-    // While the buffer is replayed, the server delivers a newer observation
-    // of the source still waiting in it.
     if (!raced) {
       raced = true;
       transport.notify(repairChanged({ kind: "user" }, receipt({ id: "u2" })));
     }
   });
   assert.deepEqual(seen, ["unrelated", "u2"], "the older observation is never delivered after the newer");
-  // After the handoff, delivery is direct.
   transport.notify(repairChanged({ kind: "user" }, receipt({ id: "u3" })));
   assert.deepEqual(seen, ["unrelated", "u2", "u3"]);
 });
@@ -929,7 +827,6 @@ it("early repair notices stay bounded to the identities the native ledger retain
   const host = new AppServerHost({ client, ownership: "external" });
   const ids = host.sourceRepairs().map(({ receipt: value }) => value!.id);
   assert.equal(ids.length, 65);
-  // The User is never crowded out; the least recently observed Workspaces go.
   assert.ok(ids.includes("u"));
   assert.ok(!ids.includes("w0") && !ids.includes("w5") && ids.includes("w6") && ids.includes("w69"));
 });
@@ -945,18 +842,13 @@ it("early repair notices never reach a Session or start a Turn", async () => {
   assert.deepEqual(transport.log.requests.map(request => request.method), ["initialize"]);
 });
 
-// `/settings … repairs`: the current Workspace is the focused Session's own.
-
 const SESSION_A = "ses_84097828-fc31-78c8-9292-10df48901a85";
 const SESSION_B = "ses_0198a0b1-0000-7000-8000-00000000000b";
 
-/** A focused Session as far as the dispatcher is concerned. */
 function focused(sessionId: string): AppServerSession {
   return { sessionId } as AppServerSession;
 }
 
-/** Answers the next `session/summary` of `harnessed` with `cwd`, and returns
- * the Session it asked about. */
 async function answerSummary(harnessed: Awaited<ReturnType<typeof harness>>, cwd: string): Promise<string> {
   const read = await nextRequest(harnessed, "session/summary");
   const { session_id } = paramsOf(read, "session/summary");
@@ -967,7 +859,6 @@ async function answerSummary(harnessed: Awaited<ReturnType<typeof harness>>, cwd
   return session_id;
 }
 
-/** Answers the next `configuration/sourcesRead` and returns its target. */
 async function answerRead(harnessed: Awaited<ReturnType<typeof harness>>): Promise<SourceTarget> {
   const read = await nextRequest(harnessed, "configuration/sourcesRead");
   const { target } = paramsOf(read, "configuration/sourcesRead");
@@ -975,7 +866,6 @@ async function answerRead(harnessed: Awaited<ReturnType<typeof harness>>): Promi
   return target;
 }
 
-/** Inspection only: the connection carried reads and nothing else. */
 function assertReadOnly(harnessed: Awaited<ReturnType<typeof harness>>) {
   const methods = new Set(harnessed.transport.log.requests.map(request => request.method));
   for (const method of methods) assert.ok(["initialize", "session/read", "thread/read", "session/node", "thread/resume", "session/checkpoint", "session/subscribe", "session/summary", "session/configuration", "session/settings", "configuration/sourcesRead", "configuration/sourceValueRead"].includes(method), method);
@@ -988,8 +878,6 @@ function body(outcome: Awaited<ReturnType<CommandDispatcher["submit"]>>): string
 
 it("the current Workspace is the focused Session's native cwd, never the launch directory", async () => {
   const h = await harness();
-  // Launched in Workspace A; the focused (resumed) Session belongs to B, a
-  // path the App Server has and this machine does not.
   const launch = realpathSync(mkdtempSync(join(tmpdir(), "rustx-tui-launch-")));
   const dispatcher = new CommandDispatcher({ host: h.host, session: focused(SESSION_A), sessionSettings: { cwd: launch }, diagnostics: NO_DIAGNOSTICS });
   const remote = "/srv/app-server-only/workspace-b";
@@ -1024,19 +912,16 @@ it("switching Sessions switches the current Workspace", async () => {
 it("without a focused Session only an authoritative or named Workspace is inspected", async () => {
   const h = await harness();
   const dispatcher = new CommandDispatcher({ host: h.host, session: undefined, sessionSettings: { cwd: "/launch" }, diagnostics: NO_DIAGNOSTICS });
-  // The User alone, saying why no Workspace is shown.
   const operation = dispatcher.submit("/settings repairs");
   assert.deepEqual(await answerRead(h), { kind: "user" });
   const text = body(await operation);
   assert.ok(text.includes("## User rustx.toml"));
   assert.ok(!text.includes("## Workspace rustx.toml"));
   assert.ok(text.includes("No Session is focused, so there is no current Workspace."));
-  // The implicit Workspace form reports it instead of guessing.
   assert.deepEqual(await dispatcher.submit("/settings workspace repairs"), {
     kind: "transient", level: "error",
     text: 'No Session is focused, so there is no current Workspace. Name one with /settings workspace "<path>" repairs.',
   });
-  // The User form and an explicitly named Workspace need no Session.
   const userOnly = dispatcher.submit("/settings user repairs");
   assert.deepEqual(await answerRead(h), { kind: "user" });
   assert.ok(!body(await userOnly).includes("No Session is focused"));
@@ -1063,8 +948,6 @@ it("an explicitly named Workspace is inspected exactly, whatever is focused", as
 it("an in-flight inspection keeps its Session and never presents a replaced App Server", async () => {
   const h = await harness();
   const dispatcher = new CommandDispatcher({ host: h.host, session: focused(SESSION_A), sessionSettings: { cwd: "/launch" }, diagnostics: NO_DIAGNOSTICS });
-  // Focus moves to B while A's Workspace is being resolved: A's command
-  // still inspects A's Workspace.
   const operation = dispatcher.submit("/settings workspace repairs");
   const summary = await nextRequest(h, "session/summary");
   dispatcher.setSession(focused(SESSION_B));
@@ -1076,8 +959,6 @@ it("an in-flight inspection keeps its Session and never presents a replaced App 
   assert.deepEqual(await answerRead(h), { kind: "workspace", directory: "/srv/a" });
   assert.ok(body(await operation).includes("## Workspace rustx.toml (/srv/a)"));
   assert.equal(h.transport.transportCount("session/summary"), 1);
-  // The App Server is replaced while a command resolves: its result is
-  // fenced, and the replacement is never asked on its behalf.
   dispatcher.setSession(focused(SESSION_A));
   const replaced = dispatcher.submit("/settings repairs");
   const pending = await nextRequest(h, "session/summary");
@@ -1123,7 +1004,6 @@ it("P2-03 a combined notice names its most severe receipt and the command inspec
       const notice = repairNotice(receipts)!;
       assert.equal(notice.level, level[subject.status], label);
       assert.match(notice.text, wording[subject.status], label);
-      // The status line composes the same notice from its observed sources.
       const status = new SourceRepairStatus();
       status.adopt(AUTHORITY);
       for (const observed of userFirst ? [user(userReceipt), workspace(workspaceReceipt)] : [workspace(workspaceReceipt), user(userReceipt)]) status.observe(AUTHORITY, observed);
@@ -1133,7 +1013,6 @@ it("P2-03 a combined notice names its most severe receipt and the command inspec
     const owner = subject.target.kind === "user" ? "User" : "Workspace";
     const notice = repairNotice([userReceipt, workspaceReceipt])!;
     assert.ok(notice.text.startsWith(`Config: ${owner} rustx.toml`), `${label}: ${notice.text}`);
-    // The named command inspects exactly the subject's source, Session or not.
     const command = /Run (\/settings .+ repairs) for details\.$/.exec(notice.text)?.[1];
     assert.equal(command, subject.target.kind === "user" ? "/settings user repairs" : `/settings workspace ${JSON.stringify(WORKSPACE.directory)} repairs`, label);
     const h = await harness();
@@ -1145,8 +1024,6 @@ it("P2-03 a combined notice names its most severe receipt and the command inspec
     assertReadOnly(h);
   }
 });
-
-// P2-05: native ledger sequence alone orders a source's observations.
 
 it("TUI-SEQ-01 a higher sequence of the same receipt advances the source without announcing it again", async () => {
   const { transport, host, status } = await watched();
@@ -1176,12 +1053,10 @@ it("TUI-SEQ-03 an equal-sequence conflict is never applied: the held level stays
   assert.equal(status.visible, true);
   const [recovery] = await transport.log.awaitMethod("configuration/sourcesRead");
   assert.deepEqual(paramsOf(recovery!, "configuration/sourcesRead"), { target: WORKSPACE });
-  // A conflicting read at the same sequence is never applied either.
   answer(transport, recovery!, WORKSPACE, undefined, "20");
   await settle();
   assert.equal(held(host, WORKSPACE), before);
   assert.equal(transport.log.count("configuration/sourcesRead"), 1, "a read never reads again");
-  // Native's next level replaces it.
   transport.notify(repairChanged(WORKSPACE, null, "21"));
   assert.deepEqual(held(host, WORKSPACE), { target: WORKSPACE, receipt: undefined, sequence: "21" });
   assert.equal(status.visible, false);

@@ -1,24 +1,16 @@
-//! Shared App Server semantic expectations for direct and future #36 drivers.
-//!
-//! Include this test-only module with `#[path = ".../support/app_server_conformance.rs"]`.
-//! Supply one fresh connection and two distinct, idle Sessions in Policy mode.
-//! Drivers implement message exchange only; framing, process setup, and transport
-//! failure tests belong to their adapters. No production transport API is added.
-
 use futures_util::future::BoxFuture;
 use rustx::app_server::connection::AppServerConnection;
 use rustx::app_server::protocol::*;
 use rustx::local_runtime::session::SessionId;
 use rustx::runtime::types::ApprovalMode;
 
-/// A driver must support concurrent requests on one connection and preserve IDs.
 pub trait AppServerConformanceDriver: Sync {
     fn request(&self, request: Request) -> BoxFuture<'_, Response>;
     fn next_notification(&self) -> BoxFuture<'_, Notification>;
 }
 
 /// Direct baseline; future stdio/WebSocket drivers exchange the same DTOs.
-#[allow(dead_code)] // Transport-only integration targets use the concrete drivers.
+#[allow(dead_code)]
 pub struct DirectDriver<'a>(pub &'a AppServerConnection);
 
 impl AppServerConformanceDriver for DirectDriver<'_> {
@@ -31,7 +23,6 @@ impl AppServerConformanceDriver for DirectDriver<'_> {
     }
 }
 
-/// Resolve a Session choice before constructing an exact Thread request.
 pub async fn thread_id(
     driver: &impl AppServerConformanceDriver,
     session: SessionId,
@@ -121,8 +112,6 @@ async fn checkpoint_and_subscribe(
     *checkpoint
 }
 
-/// One semantic parity scenario. The caller supplies only an outer liveness guard.
-/// All observations come from bounded native checkpoints/events.
 #[allow(clippy::too_many_lines)]
 pub async fn representative_scenario(
     driver: &impl AppServerConformanceDriver,
@@ -192,7 +181,6 @@ pub async fn representative_scenario(
     assert_eq!(snapshot_a.effective_approval_mode, ApprovalMode::Plan);
     assert_eq!(snapshot_b.effective_approval_mode, ApprovalMode::Plan);
 
-    // Every carrier validates exact parent authority before native child lookup.
     let child_id = rustx::runtime::identity::AgentId::new(a.conversation_id.as_str());
     let response = driver
         .request(Request {

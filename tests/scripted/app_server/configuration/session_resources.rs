@@ -160,7 +160,6 @@ async fn session_resources_publication_survives_reopen() {
         serde_json::to_value(catalog.lineage(&id, None).unwrap().1.session_resources).unwrap(),
         resources
     );
-    // Keep the controller's product lock alive while resolving from disk.
     let _previous = std::mem::replace(&mut *fixture.manager.sessions.catalog.lock().await, catalog);
     let reused = rpc(
         &other,

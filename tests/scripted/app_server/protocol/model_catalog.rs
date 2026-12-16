@@ -1,6 +1,4 @@
-//! Published model profiles reaching attached Sessions: publication without
-//! adoption, removed selections reported until explicit recovery.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
 fn profile_ids(catalog: &ModelCatalogObservation) -> Vec<String> {
@@ -15,12 +13,6 @@ fn profile_ids(catalog: &ModelCatalogObservation) -> Vec<String> {
         .collect()
 }
 
-/// Issue #459: catalog publication and invocation adoption are distinct
-/// contracts. A Profile published while an attached Session's invocation is
-/// unchanged reaches that Session's `session/models` and `session/setModel`
-/// without any preparation, adoption candidate or resource rebuild, and the
-/// Attempt admitted before it keeps its frozen invocation through a Tool
-/// continuation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_published_profile_reaches_attached_session_without_adoption() {
     use crate::local_runtime::configuration::application::UnitApplication;
@@ -76,8 +68,6 @@ async fn issue459_published_profile_reaches_attached_session_without_adoption() 
             model.effective.as_ref().unwrap().request_params["temperature"],
             json!(0.5)
         );
-        // The fixture loads after source authoring; explicitly register its
-        // source application. Model selection alone never ingests source files.
         f.manager
             .reconcile_configuration(
                 &crate::local_runtime::configuration::settings::SourceTarget::Workspace {
@@ -129,7 +119,6 @@ async fn issue459_published_profile_reaches_attached_session_without_adoption() 
             .unwrap()
             .model;
 
-        // `deep` is added; `balanced`, the selected Profile, is untouched.
         let deep = ("deep", json!({"temperature": 0.1, "seed": 42}));
         write_profiles(
             &connection,
@@ -154,9 +143,6 @@ async fn issue459_published_profile_reaches_attached_session_without_adoption() 
                 .all(|unit| *unit == UnitApplication::Applied),
             "{application:?}"
         );
-        // Nothing was prepared or rebuilt: the same resolved invocations and
-        // adapters, the same capability snapshot; only the configuration
-        // generation that carries the catalog advanced.
         assert_eq!(
             probe.configuration_preparations.load(Ordering::SeqCst),
             preparations
@@ -168,8 +154,6 @@ async fn issue459_published_profile_reaches_attached_session_without_adoption() 
             published.capability()
         ));
         assert_eq!(published.revision(), resources.revision().next());
-        // Native discovery: the App Server and the Runtime Client read one
-        // published catalog.
         let catalog = models(107).await;
         assert_eq!(profile_ids(&catalog), ["balanced", "deep", "fast"]);
         let client = read_native_catalog_result(
@@ -192,8 +176,6 @@ async fn issue459_published_profile_reaches_attached_session_without_adoption() 
             admitted
         );
 
-        // Select the newly published Profile while the admitted Attempt is still
-        // physically parked. Only future independent Attempts may use it.
         let MethodResult::ModelSet { .. } = call(
             &connection,
             108,
@@ -236,8 +218,6 @@ async fn issue459_published_profile_reaches_attached_session_without_adoption() 
             admitted
         );
 
-        // The admitted Attempt's Tool continuation still sends its frozen
-        // invocation.
         f.gates[0].release();
         settlement.notified().await;
         let bodies = f.provider.request_bodies();
@@ -262,8 +242,6 @@ async fn issue459_published_profile_reaches_attached_session_without_adoption() 
         )
         .await;
         settlement.notified().await;
-        // The history already holds a Tool result, so the fixture answers
-        // this Attempt in one request.
         let bodies = f.provider.request_bodies();
         assert_eq!(bodies.len(), 3);
         let body: serde_json::Value = serde_json::from_str(&bodies[2]).unwrap();
@@ -276,13 +254,6 @@ async fn issue459_published_profile_reaches_attached_session_without_adoption() 
     .await;
 }
 
-/// Issue #459: a published catalog that removes the Profile an existing
-/// Session pins is published anyway. The Session keeps `fast` configured and
-/// reports it unavailable — no silent `balanced` — its admitted Attempt keeps
-/// the frozen `fast` invocation through a Tool continuation, new work is
-/// refused explicitly, and selecting `deep` through `session/setModel`
-/// recovers without preparation, a resource rebuild, a new Session or a
-/// reconnect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery() {
     use crate::local_runtime::configuration::application::UnitApplication;
@@ -347,7 +318,6 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
         f.gates[0].wait_entered().await;
         let admitted = managed.client().checkpoint().unwrap().snapshot.attempt.unwrap().model;
 
-        // `fast`, the pinned Profile, is removed from a valid catalog.
         write_profiles(&connection, 104, "balanced", &[balanced.clone(), deep.clone()]).await;
         let application = super::super::configuration::settled(&f, 0).await;
         assert!(application.units.values().all(|unit| *unit != UnitApplication::Ready), "{application:?}");
@@ -369,7 +339,6 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
         ));
         assert_eq!(published.revision(), resources.revision().next());
 
-        // Discovery: both native surfaces advertise the published catalog.
         let catalog = read_catalog_result(call(
             &connection,
             106,
@@ -387,8 +356,6 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
             .unwrap());
         assert_eq!(client, catalog);
 
-        // The configured identity is still `fast`, reported unavailable; the
-        // invocation it last resolved is retained, never replaced by a default.
         let model = read_model_result(
             &connection, &target, call(
             &connection,
@@ -408,7 +375,6 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
             admitted
         );
 
-        // The admitted Attempt finishes on its frozen `fast` invocation.
         f.gates[0].release();
         settlement.notified().await;
         let bodies = f.provider.request_bodies();
@@ -418,7 +384,6 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
             assert_eq!((&body["temperature"], &body["top_p"]), (&json!(1.0), &json!(0.5)));
         }
 
-        // New work is refused explicitly and nothing reaches the provider.
         let refused = refusal(
             &connection,
             108,
@@ -449,14 +414,12 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
         ));
         assert_eq!(managed.client().checkpoint().unwrap().snapshot.inbound.pending, [] as [crate::runtime_client::snapshot::InboundItemView; 0]);
         assert_eq!(f.provider.request_bodies().len(), 2);
-        // Re-selecting the removed Profile is refused by the published catalog.
         assert!(matches!(
             refusal(&connection, 110, set("fast")).await,
             ErrorData::ModelUnavailable { .. }
         ));
         assert_eq!(runtime.model_view(), *model);
 
-        // Explicit recovery uses the published catalog without an idle gate.
         let MethodResult::ModelSet { .. } = call(&connection, 111, set("deep")).await else {
             panic!("bounded selection receipt")
         };
@@ -488,7 +451,6 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
             (&json!(0.1), &json!(42))
         );
         assert!(body.get("top_p").is_none());
-        // Recovery rebuilt nothing: the same executable tool registry.
         assert!(std::sync::Arc::ptr_eq(
             resources.capability().tool_registry(),
             runtime.runtime_resources().capability().tool_registry()
@@ -502,13 +464,6 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
     .await;
 }
 
-/// Issue #459: the acceptance sequence. An existing Session uses `local/a`; a
-/// valid published catalog removes it, introduces `local/c` and makes that
-/// the new-Session default. The Session keeps `local/a` configured and
-/// unavailable — nothing switches it — discovers `local/c`, refuses `local/a`
-/// as a new explicit selection, and after `session/setModel` the next Attempt
-/// sends `local/c`'s wire identity and exact Profile parameters, all on the
-/// same runtime incarnation and attachment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_removed_selected_model_is_replaced_explicitly_in_place() {
     use crate::local_runtime::configuration::application::UnitApplication;
@@ -528,7 +483,6 @@ async fn issue459_removed_selected_model_is_replaced_explicitly_in_place() {
             target: target.clone(),
             config: Box::new(model(id)),
         };
-        // Persist the Session's currently resolved `local/a` as explicit intent.
         call(&connection, 100, set("local/a")).await;
         let managed = f.manager.load(&target.session_id, None).await.unwrap();
         let incarnation = managed.incarnation_id();
@@ -539,8 +493,6 @@ async fn issue459_removed_selected_model_is_replaced_explicitly_in_place() {
         let resources = runtime.runtime_resources();
         let selected = runtime.model_view();
 
-        // One valid source generation removes `local/a`, adds `local/c` with
-        // its own wire identity and Profile, and moves the default to it.
         let source = f
             .manager
             .source_settings(&SourceTarget::User)
@@ -595,7 +547,6 @@ async fn issue459_removed_selected_model_is_replaced_explicitly_in_place() {
             published.capability()
         ));
         assert_eq!(published.revision(), resources.revision().next());
-        // The new-Session default travels with the catalog it is valid in.
         assert_eq!(
             crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
                 &runtime
@@ -609,7 +560,6 @@ async fn issue459_removed_selected_model_is_replaced_explicitly_in_place() {
             "local/c"
         );
 
-        // The Session still asks for `local/a`, reported unavailable.
         let view = read_model_result(
             &connection,
             &target,
@@ -626,7 +576,6 @@ async fn issue459_removed_selected_model_is_replaced_explicitly_in_place() {
         assert_eq!(view.configured, model("local/a"));
         assert!(view.unavailable.as_deref().unwrap().contains("local/a"));
         assert_eq!(view.effective, selected.effective);
-        // Discovery advertises the replacement, and only the published catalog.
         let catalog = read_catalog_result(
             call(
                 &connection,
@@ -643,8 +592,6 @@ async fn issue459_removed_selected_model_is_replaced_explicitly_in_place() {
             .map(|entry| entry.model.to_string())
             .collect();
         assert_eq!(references, ["local/b", "local/c"]);
-        // `local/a` is no longer admitted as an explicit selection, and no
-        // turn runs on it.
         assert!(matches!(
             refusal(&connection, 104, set("local/a")).await,
             ErrorData::ModelUnavailable { .. }
@@ -666,7 +613,6 @@ async fn issue459_removed_selected_model_is_replaced_explicitly_in_place() {
         ));
         assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
 
-        // Explicit selection of the replacement, then the next Attempt.
         assert!(matches!(
             call(&connection, 106, set("local/c")).await,
             MethodResult::ModelSet { .. }
@@ -710,7 +656,6 @@ async fn issue459_removed_selected_model_is_replaced_explicitly_in_place() {
             (&body["model"], &body["temperature"], &body["seed"]),
             (&json!("c"), &json!(0.25), &json!(7))
         );
-        // No reload, recomposition or reattachment was involved.
         let managed = f.manager.load(&target.session_id, None).await.unwrap();
         assert_eq!(managed.incarnation_id(), incarnation);
         assert_eq!(probe.compositions.load(Ordering::SeqCst), compositions);

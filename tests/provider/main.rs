@@ -1,16 +1,4 @@
-//! Provider adapter boundary tests.
-//!
-//! Every suite here drives one real provider adapter against the low-level
-//! in-process [`common::FixtureServer`]: request serialization, wire-shape
-//! and protocol translation, stream parsing, continuation, and normalized
-//! provider error mapping. No Agent Loop, no runtime, no external process.
-//!
-//! Composed Agent Loop conformance through a real external provider process
-//! belongs to the `conformance` target instead. Live credentialed smoke
-//! tests live in [`live`] and stay `#[ignore]`d: they are never correctness
-//! authority for deterministic runtime semantics.
-
-#![allow(clippy::too_many_lines)] // deterministic scenario bodies stay linear
+#![allow(clippy::too_many_lines)]
 
 #[path = "../common/mod.rs"]
 mod common;

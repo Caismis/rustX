@@ -45,7 +45,6 @@ pub(crate) fn parse(code: &str) -> Result<ProgramInput, String> {
         return Err("Expected the body of one async JavaScript function".into());
     }
     let options = options(&source, &parsed.program.comments)?;
-    // Oxc defers early errors (e.g. duplicate lexical bindings) to this pass.
     let checked = SemanticBuilder::new_compiler()
         .with_build_nodes(true)
         .build(&parsed.program);
@@ -149,7 +148,6 @@ fn literal(expr: &Expression<'_>, depth: usize) -> Option<Value> {
                 };
                 let name = property.key.literal_name()?;
                 let key = name.as_str()?;
-                // In JS object literals this changes the prototype, not an own data field.
                 if key == "__proto__" {
                     return None;
                 }

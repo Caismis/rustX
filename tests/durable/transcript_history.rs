@@ -1,11 +1,3 @@
-//! Issue #110 (FND-05) — durable transcript history and Runtime Client paging.
-//!
-//! The transcript is a derived read model. These tests deliberately build
-//! durable prefixes through the existing Message Ledger, Pending Inbound,
-//! publication, and Event Journal owners, then read the bounded transcript
-//! page instead of introducing a second history fixture. Every test uses
-//! fixed data and explicit durable boundaries; none depends on sleeping.
-
 #![allow(clippy::too_many_lines)]
 
 use crate::launch_fixture::LaunchFixture;
@@ -259,11 +251,6 @@ fn settled_interaction(interaction_id: &InteractionId) -> RuntimeEventEnvelope {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Requirements 1–4: durable acceptance, compaction history, bootstrap, pages
-// ---------------------------------------------------------------------------
-
-/// Requirement 1: a pending user item becomes transcript-visible at canonical adoption.
 #[test]
 fn requirement_01_adoption_is_the_transcript_visibility_frontier() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
@@ -302,8 +289,6 @@ fn requirement_01_adoption_is_the_transcript_visibility_frontier() {
     );
 }
 
-/// Requirement 2: compaction retires messages from the Surface but does not
-/// delete their durable transcript entries.
 #[test]
 fn requirement_02_projection_compaction_preserves_every_canonical_transcript_entry() {
     let store = SqliteConversationStore::in_memory(conversation_id()).unwrap();
@@ -329,8 +314,6 @@ fn requirement_02_projection_compaction_preserves_every_canonical_transcript_ent
     assert_eq!(store.load_canonical().unwrap(), original);
 }
 
-/// Requirement 3: the no-cursor read is a bounded bootstrap page, not a
-/// complete conversation materialization.
 #[test]
 fn requirement_03_bootstrap_page_is_bounded() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
@@ -348,8 +331,6 @@ fn requirement_03_bootstrap_page_is_bounded() {
     assert!(page.next_cursor.is_some(), "older history needs a cursor");
 }
 
-/// Requirement 4: the exclusive cursor walks older rows in stable order and
-/// appends after the first read cannot create duplicates or gaps.
 #[test]
 fn requirement_04_older_pages_have_stable_order_without_duplicates_or_gaps() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
@@ -382,10 +363,6 @@ fn requirement_04_older_pages_have_stable_order_without_duplicates_or_gaps() {
     let unique = ids.iter().collect::<HashSet<_>>();
     assert_eq!(unique.len(), ids.len());
 }
-
-// ---------------------------------------------------------------------------
-// Requirements 5–6 and 12–14: Runtime Client boundaries and resources
-// ---------------------------------------------------------------------------
 
 const MODELS_TOML: &str = r#"[providers.local]
 protocol = "openai_chat_completions"
@@ -497,8 +474,6 @@ fn initialized_snapshot(
         .0
 }
 
-/// Requirement 5: detaching and reattaching the Runtime Client does not
-/// replace or reset the durable transcript.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn requirement_05_detach_and_reattach_reads_the_same_durable_transcript() {
     let root = tempfile::tempdir().expect("root");
@@ -536,8 +511,6 @@ async fn requirement_05_detach_and_reattach_reads_the_same_durable_transcript() 
         .expect("drain interactive composition");
 }
 
-/// Requirement 6: a headless runtime can commit/read history with zero
-/// clients, and a later interactive composition reads the same durable page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn requirement_06_headless_history_is_available_to_a_later_client() {
     let root = tempfile::tempdir().expect("root");
@@ -596,8 +569,6 @@ async fn requirement_06_headless_history_is_available_to_a_later_client() {
         .expect("drain reopened composition");
 }
 
-/// Requirement 7: Agent Status remains durable model context but is absent
-/// from the normal transcript visibility class.
 #[test]
 fn requirement_07_agent_status_is_excluded_from_normal_transcript() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
@@ -642,8 +613,6 @@ fn requirement_07_agent_status_is_excluded_from_normal_transcript() {
     );
 }
 
-/// Requirement 11: requested and settled interaction facts are historical
-/// transcript entries, while no pending waiter is reconstructed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn requirement_11_interaction_audits_page_without_recovering_a_waiter() {
     let root = tempfile::tempdir().expect("root");
@@ -716,9 +685,6 @@ async fn requirement_11_interaction_audits_page_without_recovering_a_waiter() {
     drop(attachment);
 }
 
-/// The generic Event Journal append is not allowed to create an interaction
-/// transcript fact without returning its durable cursor. The dedicated audit
-/// transition owns both the Journal write and the transcript-order allocation.
 #[test]
 fn interaction_audit_transition_is_the_only_cursor_returning_interaction_path() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
@@ -821,8 +787,6 @@ fn interaction_audit_transition_is_the_only_cursor_returning_interaction_path() 
     );
 }
 
-/// Requirement 12: transcript cursors are independent from the live Runtime
-/// Client event cursor, and paging does not move the event cursor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn requirement_12_transcript_paging_preserves_runtime_client_cursor_invariants() {
     let root = tempfile::tempdir().expect("root");
@@ -844,8 +808,6 @@ async fn requirement_12_transcript_paging_preserves_runtime_client_cursor_invari
         .host()
         .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
-    // Join the producer's startup event before the two pure reads. Paging
-    // must not be credited with a later activation publication.
     let live_before = runtime
         .host()
         .checkpoint()
@@ -877,8 +839,6 @@ async fn requirement_12_transcript_paging_preserves_runtime_client_cursor_invari
     runtime.shutdown().await.expect("drain paging composition");
 }
 
-/// Requirement 14: a cold reopen retains transcript pages while startup
-/// resource discovery observes the new workspace generation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn requirement_14_cold_reopen_keeps_history_and_refreshes_resources() {
     let root = tempfile::tempdir().expect("root");
@@ -926,13 +886,6 @@ async fn requirement_14_cold_reopen_keeps_history_and_refreshes_resources() {
     second.shutdown().await.expect("drain reopened composition");
 }
 
-// ---------------------------------------------------------------------------
-// Requirements 15–16: independent durable owners and value paging
-// ---------------------------------------------------------------------------
-
-/// Requirement 15: an old Request Snapshot retains its System/resource bytes
-/// even after the transcript has advanced and the current resource generation
-/// would be different.
 #[test]
 fn requirement_15_old_request_snapshot_reconstructs_old_system_bytes() {
     let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
@@ -999,8 +952,6 @@ fn requirement_15_old_request_snapshot_reconstructs_old_system_bytes() {
     );
 }
 
-/// Requirement 16: a Read/SKILL.md `ToolResult` remains pageable by value after
-/// the source file and its managed-output locator disappear.
 #[test]
 fn requirement_16_read_tool_result_is_pageable_after_source_disappears() {
     let directory = tempfile::tempdir().expect("workspace");
@@ -1044,9 +995,6 @@ fn requirement_16_read_tool_result_is_pageable_after_source_disappears() {
     assert!(result.result.managed_output.is_some());
 }
 
-/// The explicit cursor type is an exclusive durable position, not an offset
-/// and not an Event Journal sequence. This small store-level assertion keeps
-/// that contract visible beside the numbered paging regressions.
 #[test]
 fn transcript_cursor_is_a_stable_exclusive_position() {
     let cursor = TranscriptCursor::new(42);

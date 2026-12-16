@@ -11,8 +11,6 @@ function deferred<T>() {
 }
 class Failure extends Error { constructor(readonly kind: FailureKind) { super(kind); } }
 interface Call { generation: number; kind: string; node?: string; target?: AttachmentTarget; result: ReturnType<typeof deferred<unknown>> }
-/** The machine is real. Only finite native/Host I/O is scripted; every order is
- * established by a call barrier, explicit ACK or deferred admission. */
 class Harness {
   generation = 1; connected = true; selected = 'A'; resident?: string;
   claims = new Set<AttachmentTarget>(); calls: Call[] = []; sequence = 0;
@@ -151,7 +149,7 @@ it('equivalent Opens share one native claim; conflicting Open cannot change admi
   await expect(h.command('open', 'B')).rejects.toThrow('branch switching');
   expect(h.facts.nodeId).toBe('A'); h.ack(attach); await Promise.all([first, ...repeated]);
   expect(h.calls).toHaveLength(1); expect(h.claims.size).toBe(1);
-  expect(refreshes).toBe(0); // No recovery can invalidate a concurrent open's following proof.
+  expect(refreshes).toBe(0);
   expect(controlCurrent(h.context, h.facts.attachmentObservation)).toBe(true);
 });
 

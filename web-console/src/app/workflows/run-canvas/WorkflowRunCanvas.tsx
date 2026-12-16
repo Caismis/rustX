@@ -284,8 +284,6 @@ export function WorkflowRunCanvas({
   const sessionRef = useRef<WorkflowRunSnapshotSession | null>(null);
   if (!sessionRef.current) sessionRef.current = new WorkflowRunSnapshotSession(organizeFn);
 
-  // Bounded trace node paging when opened from a Trace record whose nodes are not all supplied yet,
-  // or when resolving the exact WorkflowRunId / advancing live cut while the modal remains open.
   const openTraceCutKey = target.traceCut ? checkpointReadCutKey(target.traceCut) : null;
   const hasNewerResolvedTrace = Boolean(
     resolvedTrace && (!openTraceCutKey || checkpointReadCutKey(resolvedTrace.traceCut) !== openTraceCutKey),
@@ -305,7 +303,6 @@ export function WorkflowRunCanvas({
     readerIdentityToken(effectiveTraceReader),
   ]);
   const committedForExactCut = committedTrace?.ownerKey === pageIdentity ? committedTrace : null;
-  // During an in-flight or failed cut advancement on the same open run, keep the last coherent (nodes, cut, reader) triple together.
   const committedForCurrent = committedForExactCut
     ?? (committedTrace?.runIdentityKey === runIdentityKey ? committedTrace : null);
   const [exactVisitLookup, setExactVisitLookup] = useState<
@@ -325,7 +322,6 @@ export function WorkflowRunCanvas({
   const coherentTraceReader = useStaticTargetTrace ? target.traceReader : (committedForCurrent?.reader ?? effectiveTraceReader);
   const traceIncomplete = useStaticTargetTrace ? (target.traceIncomplete ?? false) : (committedForCurrent?.incomplete ?? false);
   const coherentCutKey = coherentTraceCut ? checkpointReadCutKey(coherentTraceCut) : null;
-  // Never carry a pre-opened selectedTraceNode across a cut advancement.
   const targetSelectedTraceNodeAtCut = target.selectedTraceNode
     && (!openTraceCutKey || !coherentCutKey || openTraceCutKey === coherentCutKey)
     ? target.selectedTraceNode
@@ -358,7 +354,6 @@ export function WorkflowRunCanvas({
   const runKey = resolvedRunId ? workflowKey(resolvedRunId) : `root:${effectiveTraceRoot?.id ?? target.workflowId ?? 'workflow'}`;
   const targetIdentity = JSON.stringify([target.conversationId, runKey, openTraceCutKey]);
 
-  // Never fall back to a stale open-time target.run snapshot; live evidence requires a current authoritative owner projection.
   const activeRun = useMemo(() => {
     if (liveRun && (!resolvedRunId || sameWorkflowRunId(liveRun.id, resolvedRunId))) return liveRun;
     if (!resolvedRunId || !liveRuns?.length) return undefined;
@@ -385,7 +380,6 @@ export function WorkflowRunCanvas({
     }
   }, [pageIdentity, committedForExactCut?.loadingMore, committedForExactCut?.nextOffset]);
 
-  // Closing or retiring the owning view releases pending reads and layouts.
   useEffect(() => {
     const session = sessionRef.current ?? new WorkflowRunSnapshotSession(organizeFn);
     sessionRef.current = session;
@@ -396,7 +390,6 @@ export function WorkflowRunCanvas({
     };
   }, []);
 
-  // Re-sync initial selection when caller opens a different concrete visit/run target.
   const targetVisitKey = target.selectedVisit ? visitIdentityKey(target.selectedVisit) : undefined;
   useEffect(() => {
     setSelection(selectionFromVisit(target.selectedVisit));
@@ -411,7 +404,6 @@ export function WorkflowRunCanvas({
     || traceStatus === 'loading',
   );
 
-  // Resolve typed root run identity from finite trace.records.<seq>.detail when opened on a WorkflowStarted-only root.
   useEffect(() => {
     if (!rootIdentityKey || !effectiveTraceRoot || !effectiveTraceCut || !effectiveTraceReader) return;
     let active = true;
@@ -460,7 +452,6 @@ export function WorkflowRunCanvas({
     return () => { active = false; };
   }, [rootIdentityKey, effectiveTraceRoot, effectiveTraceCut, effectiveTraceReader, target.conversationId]);
 
-  // Fenced immutable snapshot fetch (live or history cut); never runs on live status updates or trace paging.
   useEffect(() => {
     let active = true;
     const owned = () => active && ownedIdentity.current === targetIdentity;
@@ -495,7 +486,6 @@ export function WorkflowRunCanvas({
     };
   }, [targetIdentity, target.transport, retryCount, hasResolvedRunId, awaitingRunIdResolution, exactRootIdentity?.error]);
 
-  // Bounded initial/updated trace batch (2 pages = <= 64 nodes) when opened from unexpanded Trace, Chat, or advancing cut.
   useEffect(() => {
     if ((target.traceNodes && !hasNewerResolvedTrace) || !effectiveTraceRoot || !effectiveTraceReader || !effectiveTraceCut) {
       if (!hasNewerResolvedTrace) {
@@ -627,7 +617,6 @@ export function WorkflowRunCanvas({
   const readyDoc = snapshotPhase.phase === 'ready' ? snapshotPhase.document : undefined;
   const readyHeader = snapshotPhase.phase === 'ready' ? snapshotPhase.header : undefined;
 
-  // Upgrade initial selection to Start once immutable snapshot reveals whether an arbitrary Start ID (e.g. `workflow_start`) owns the selected visit.
   useEffect(() => {
     if (!readyDoc || !target.selectedVisit) return;
     const exact = selectionFromVisit(target.selectedVisit, readyDoc);
@@ -636,7 +625,6 @@ export function WorkflowRunCanvas({
     }
   }, [readyDoc, target.selectedVisit]);
 
-  // Scene nodes are computed purely from the immutable document so status updates never relayout or rebuild nodes unnecessarily.
   const sceneNodes = useMemo(() => readyDoc ? projectScene(readyDoc).nodes : undefined, [readyDoc]);
 
   const baseOverlay = useMemo(() => aggregateRunOverlay({
@@ -857,8 +845,6 @@ export function WorkflowRunCanvas({
           ...(liveInst ? { instanceView: liveInst } : {}),
         } satisfies NormalizedVisitRecord;
       }
-      // Preserve the explicitly selected visit identity even while its exact header lookup at this cut is
-      // pending, failed, or unavailable/null so sibling headers, I/O, or child refs are never substituted.
       return {
         key: selectedVisitKey,
         viewId: selectedViewId,

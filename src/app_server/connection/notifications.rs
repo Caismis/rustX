@@ -1,6 +1,3 @@
-//! Notification fan-in for one connection: level-triggered Session metadata,
-//! configuration application and source repair notices, then routed
-//! attachment events. One reader drives it directly, without pump tasks.
 use std::sync::Arc;
 
 use super::{AppServerConnection, Route, release_route};
@@ -8,14 +5,12 @@ use crate::app_server::protocol::{JsonRpcVersion, Method, Notification, Notifica
 use crate::local_runtime::configuration::application::ApplicationRead;
 use crate::runtime_client::host::EventDelivery;
 
-#[allow(clippy::large_enum_variant)] // The existing bounded Projection event stays inline through fan-in.
+#[allow(clippy::large_enum_variant)]
 enum RoutedDelivery {
     Projection(EventDelivery),
     Auxiliary(crate::runtime::auxiliary::observer::AuxiliarySegment),
 }
 
-/// One application read survives cancelled transport select turns. Keeping
-/// its handle here bounds physical lock waiters to one per connection.
 #[derive(Default)]
 pub(super) struct ConfigurationInterest {
     versions: std::collections::BTreeMap<String, u64>,
@@ -27,14 +22,6 @@ pub(super) struct ConfigurationInterest {
     >,
 }
 
-/// Which source repair observations one connection may see.
-///
-/// The User source always; a Workspace source once this connection addressed
-/// it in a request — exactly the sources its own `configuration/sourcesRead`
-/// could read — so no other Workspace identity reaches it. Each admission
-/// delivers the source's current level once, then every later change; the set
-/// is finite and forgets the least recently addressed Workspace first, so
-/// addressing it again is a new admission.
 pub(super) struct RepairInterest {
     delivered: std::collections::BTreeMap<
         crate::local_runtime::configuration::repair::SourceKey,
@@ -43,18 +30,12 @@ pub(super) struct RepairInterest {
     workspaces: std::collections::VecDeque<std::path::PathBuf>,
 }
 
-/// Where one admitted source's observations stand for its connection.
 #[derive(Clone, Copy)]
 enum RepairCursor {
-    /// Admitted; its current level — a receipt or none — is still owed.
     Admitted,
-    /// Delivered through this native ledger sequence, a level that did or did
-    /// not hold a receipt: a delivered receipt the finite ledger later forgets
-    /// is owed its absence, a delivered absence nothing more.
     Delivered { sequence: u64, receipt: bool },
 }
 
-/// Workspace sources one connection observes for repair notices.
 const REPAIR_INTEREST_WORKSPACES: usize = 64;
 
 impl Default for RepairInterest {
@@ -71,8 +52,6 @@ impl Default for RepairInterest {
 }
 
 impl RepairInterest {
-    /// Admit one Workspace source; whether it was newly admitted. Addressing
-    /// an admitted source only makes it the most recently addressed.
     fn observe(&mut self, directory: std::path::PathBuf) -> bool {
         use crate::local_runtime::configuration::repair::SourceKey;
         let admitted =
@@ -169,29 +148,9 @@ impl AppServerConnection {
         }
     }
 
-    /// The next source repair observation this connection has not delivered.
-    /// Level-triggered against the native ledger and per-source cursors.
-    ///
-    /// A newly admitted source delivers its current level — its receipt, or
-    /// none, even when the ledger has forgotten it or never held it — at the
-    /// ledger sequence it was read at; every later change of it follows. The
-    /// level and that sequence are read under one ledger lock, and the cursor
-    /// is set to it while the interest lock is held throughout, so a change
-    /// committed after that read carries a higher sequence and is delivered
-    /// next, and one committed before it is part of the level: nothing is
-    /// lost, stale or delivered twice.
-    ///
-    /// A source this connection keeps observing may still lose its ledger
-    /// entry, which the finite ledger forgets only while recording another
-    /// source and so advancing the sequence. When the level last delivered
-    /// held a receipt, that absence is delivered once, at the sequence it was
-    /// read at, so no client keeps a receipt the ledger forgot; a delivered
-    /// absence is not repeated however the ledger advances. A later entry of
-    /// the source is newer than both and follows.
     pub(crate) fn next_source_repair(&self) -> Option<NotificationMethod> {
         use crate::local_runtime::configuration::repair::{SourceChange, SourceKey};
         use crate::local_runtime::configuration::settings::SourceTarget;
-        // Only initialized connections can receive repair notifications.
         if self.initialized.lock().expect("initialize mutex").is_none() {
             return None;
         }
@@ -230,7 +189,6 @@ impl AppServerConnection {
         None
     }
 
-    /// Whether this connection still observes `target`'s repairs.
     #[cfg(test)]
     pub(crate) fn observes_repairs_of(
         &self,
@@ -243,15 +201,8 @@ impl AppServerConnection {
             .contains_key(&target.into())
     }
 
-    /// The next configuration application this connection has not delivered yet.
-    ///
-    /// Level-triggered against the manager's current applications and this
-    /// connection's per-scope version cursor.
     async fn next_configuration_change(&self) -> Option<NotificationMethod> {
         let mut interest = self.configuration_interest.lock().await;
-        // Source capture holds the application owner while reading authored
-        // bytes. Waiting for that owner must not occupy a transport worker.
-        // Advance the connection cursor only after this cancellable read returns.
         let application = loop {
             if interest.reading.is_none() {
                 let manager = self.host.manager().clone();
@@ -271,9 +222,6 @@ impl AppServerConnection {
             if let Some(application) = result.ok()? {
                 break application;
             }
-            // A cancelled poll can leave a completed empty read behind.
-            // Recheck it against publications predating this reader's watch
-            // subscription before allowing the reader to park again.
             if interest.read_version == *self.host.manager().configuration_changes().borrow() {
                 return None;
             }
@@ -318,9 +266,6 @@ impl AppServerConnection {
         })
     }
 
-    /// The next level-triggered notification owed outside any attachment, in
-    /// priority order: Session metadata, configuration application, then
-    /// configuration source repair.
     async fn next_level_notification(&self) -> Option<NotificationMethod> {
         if let Some(notification) = self
             .next_ownership_invalidation()
@@ -389,7 +334,7 @@ impl AppServerConnection {
         }
     }
 
-    #[allow(clippy::too_many_lines)] // One fair selection across instance and attachment notifications.
+    #[allow(clippy::too_many_lines)]
     pub(crate) async fn next_notification_candidate(
         &self,
     ) -> (
@@ -417,8 +362,6 @@ impl AppServerConnection {
         loop {
             let levels = self.next_level_notification();
             tokio::pin!(levels);
-            // A large source capture can delay an application read. Its
-            // pending notification must not hold up ready attachment events.
             let levels_pending = match futures_util::poll!(&mut levels) {
                 std::task::Poll::Ready(Some(notification)) => {
                     return level_notification(notification);
@@ -453,7 +396,6 @@ impl AppServerConnection {
                 }
                 continue;
             }
-            // A continuously ready Session cannot starve other attachments.
             let start = self
                 .next_route
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -463,9 +405,6 @@ impl AppServerConnection {
                 .into_iter()
                 .map(|route| {
                     Box::pin(async move {
-                        // The exact registration this poll parks on travels with
-                        // its delivery: a `Closed` only ends residency if it is
-                        // still the attachment's current registration.
                         let (registration, subscription) =
                             route.registration.wait_following().await;
                         let delivery = if route.client.validate().is_ok() {
@@ -502,7 +441,7 @@ impl AppServerConnection {
             }
         }
     }
-    #[allow(clippy::too_many_lines)] // One registration-scoped native projection.
+    #[allow(clippy::too_many_lines)]
     fn routed_notification(
         &self,
         route: &Arc<Route>,
@@ -599,10 +538,6 @@ impl AppServerConnection {
                 if observed
                     .is_some_and(|subscription| route.attachment.superseded(&subscription)) =>
             {
-                // A resync replaced this registration while the consumer was
-                // parked on it. The attachment is alive and has a newer
-                // registration; retiring its route here would end the
-                // attachment that asked for the repair.
                 return None;
             }
             RoutedDelivery::Projection(EventDelivery::Closed | EventDelivery::Exhausted) => {

@@ -332,9 +332,6 @@ fn ledger_position_exists(
         .map_err(|e| storage(e.to_string()))
 }
 
-/// Advances the durable identity frontier over one appended identity that
-/// directly follows it. An identity over the bound is never covered, so the
-/// next validation reaches it and rejects the head as before.
 fn advance_identity_frontier(
     transaction: &Transaction<'_>,
     previous: SurfaceRevision,
@@ -452,8 +449,6 @@ pub fn canonical_surface_tool_id(
     let base = checkpoint
         .as_ref()
         .map_or(0, |checkpoint| checkpoint.candidate.base_frontier.0);
-    // A checkpoint's Original order precedes the appended suffix. Only probe
-    // its explicitly selected identities; never materialize the suffix.
     for item in checkpoint.iter().flat_map(|c| c.candidate.items.iter()) {
         if let rustx_types::context::checkpoint::CheckpointMessage::Original(reference) =
             &item?.message
@@ -722,8 +717,6 @@ pub(super) fn append_message_entry<T>(
     Ok((transcript_cursor, inserted))
 }
 
-/// Keep the zero-pending check on the existing root page. Recovery only reads
-/// canonical proposal bodies when there is at least one unresolved call.
 fn record_pending_change(
     transaction: &Transaction<'_>,
     message: &MessageBlock,

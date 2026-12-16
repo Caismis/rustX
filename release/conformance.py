@@ -206,8 +206,6 @@ def stop_terminal(terminal: subprocess.Popen, master: int, timeout: float) -> by
     terminal.terminate()
     deadline = time.monotonic() + timeout
     tail = bytearray()
-    # Keep receiving terminal output until the owner exits. A real terminal
-    # continues consuming display writes while the TUI drains its Server.
     with selectors.DefaultSelector() as selector:
         selector.register(master, selectors.EVENT_READ)
         while True:
@@ -370,7 +368,6 @@ def tui_create(binary: Path, cwd: Path, environment: dict, endpoint: str) -> Non
 def web(binary: Path, cwd: Path, environment: dict, endpoint: str,
         *, browser: bool, fresh: bool = False, resume: bool = False,
         remote_client: Path | None = None) -> None:
-    # Keep the Web owner separate so a failed assertion cannot leave processes behind.
     workspace = cwd / "workspace"
     home = cwd / "home"
     if not resume:
@@ -496,7 +493,6 @@ def web(binary: Path, cwd: Path, environment: dict, endpoint: str,
                 require(run.returncode == 0, "Installed Web browser proof failed")
                 print(f"Installed Web browser proof passed ({mode})", flush=True)
             if not fresh and not remote_client:
-                # A separate native connection leaves the carrier owner running.
                 tui(binary, cwd, environment, bootstrap, workspace)
                 print("Installed TUI rendered the Session catalog and disconnected", flush=True)
                 require(launcher.poll() is None, "TUI disconnect shut down the Web owner")
@@ -504,8 +500,6 @@ def web(binary: Path, cwd: Path, environment: dict, endpoint: str,
             require(launcher.wait(timeout=30) == 143, "Unexpected Web owner shutdown status")
         finally:
             if launcher.poll() is None:
-                # The launcher owns detached Server and carrier groups. Let it
-                # drain them even if a smoke assertion fails before shutdown.
                 launcher.terminate()
                 try:
                     launcher.wait(timeout=30)
@@ -521,8 +515,6 @@ def process_proof(harness: Path, products: Path, mount: bool) -> None:
         require(os.uname().sysname == "Linux", "The separate mount fixture requires Linux")
         environment["RUSTX_MOUNT_VIEW_PROOF"] = "1"
         cases += MOUNT_CASES
-    # The harness reads repository Fake Provider responses and test fixtures.
-    # Its child processes use isolated runtime and Workspace directories.
     tests = [f"app_server::{test}" for test in cases]
     host_cases = HOST_CASES + (LINUX_HOST_CASES if os.uname().sysname == "Linux" else ())
     tests.extend(f"app_server_host::{test}" for test in host_cases)
@@ -559,7 +551,6 @@ def main() -> None:
         cwd.mkdir()
         home = cwd / "home"
         home.mkdir()
-        # Standalone help must run with no helpers, Python, Node, or Cargo on PATH.
         environment = {"HOME": str(home), "PATH": str(cwd), "LANG": "C"}
         server = products / "rustx-server/bin/rustx-server"
         client = products / "rustx-client/bin/rustx-client"

@@ -97,7 +97,6 @@ test('interactive HTML packs local assets and executes inside an opaque sandbox'
   await page.evaluate(()=>localStorage.setItem('rustx-html-interactive-v1','false'));
   await page.reload();await page.locator('[data-preview-toggle]').click();
   await expect(panel.locator('iframe')).toHaveAttribute('sandbox','');
-  // Wait for the sliding dock to settle before cross-frame hit testing.
   await expect(panel.locator('iframe')).toBeInViewport({ratio:1});
   await expect(frame.getByRole('button',{name:'Count 0'})).toBeVisible();
   await panel.locator('iframe').click({trial:true});

@@ -22,8 +22,6 @@ export function reopenPreviewPath(root: WorkspaceRoot, path: string) {
     throw error;
   }
 }
-/** Read directly into the delivery buffer. Explicit positions keep concurrent
- * pages independent, and every started read settles before the owner closes fd. */
 async function readBytes(fd: number, size: number, options: Extract<FileReadOptions, { kind: 'bytes' }>, signal: AbortSignal, max: number) {
   if (!options.range && size > max) throw new Error('too_large');
   const offset = options.range?.offset ?? 0;
@@ -39,8 +37,6 @@ async function readBytes(fd: number, size: number, options: Extract<FileReadOpti
     if (!count) throw new WorkspaceHostError('source_changed', 'source_changed');
     filled += count;
   }
-  // A stat-sized allocation must not hide growth, including an empty file that
-  // grows before its first read. Complete reads retain the max+1 size fence.
   if (filled === data.length && (!options.range || filled < capacity)) {
     signal.throwIfAborted();
     const count = await readInto(new Uint8Array(1), 0, 1, offset + filled);

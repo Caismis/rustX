@@ -1,4 +1,3 @@
-//! Ordinary trusted-client routing to the existing native environment owners.
 use super::AppServerConnection;
 use crate::app_server::protocol::{ErrorData, Method, MethodResult, RpcError};
 use crate::app_server::rpc_error::domain;
@@ -44,14 +43,9 @@ pub(in crate::app_server) fn error(error: std::io::Error) -> RpcError {
         std::io::ErrorKind::AlreadyExists => ErrorData::EnvironmentCapacityOrConflict,
         _ => ErrorData::OperationFailed,
     };
-    // Native OS diagnostics may contain private paths or credential-bearing
-    // authored strings. The public error is closed and never echoes them.
     domain(data)
 }
 impl AppServerConnection {
-    /// Each file query holds the Session context and checks its lifetime on
-    /// both sides of the Client exchange. The blocking worker owns admission
-    /// through a dropped RPC waiter.
     async fn execution_file_query(
         &self,
         session_id: crate::local_runtime::session::SessionId,
@@ -65,9 +59,6 @@ impl AppServerConnection {
             if closed.is_cancelled() {
                 return Err(domain(ErrorData::ConnectionClosed));
             }
-            // Non-creating lookup: no endpoint means no admitted
-            // Client — absence is unavailability, not an error a
-            // fallback could hide.
             let endpoint = manager
                 .execution_endpoint(&session_id)
                 .map_err(|_| domain(ErrorData::ExecutionUnavailable))?;
@@ -95,7 +86,7 @@ impl AppServerConnection {
         .map_err(|_| domain(ErrorData::OutcomeUnknown))?
     }
 
-    #[allow(clippy::too_many_lines)] // One exhaustive arm per native environment operation.
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn environment(
         &self,
         method: Method,
@@ -165,8 +156,6 @@ impl AppServerConnection {
                 max_bytes,
                 expected_revision,
             } => {
-                // Parameter gate before any work is enqueued — the schema
-                // range and this bound are the same physical limit.
                 if !(1..=rustx_execution_protocol::MAX_RAW_CHUNK_BYTES).contains(&max_bytes) {
                     return Err(domain(ErrorData::InvalidParams));
                 }
@@ -240,9 +229,6 @@ impl AppServerConnection {
                 data_base64,
                 expected_revision,
             } => {
-                // The encoded bound gates before any decode: an encoding
-                // that cannot fit inside the decoded cap is refused up
-                // front; the decoded bytes are bounded again after.
                 if data_base64.len() > rustx_execution_protocol::MAX_RAW_CHUNK_BYTES.div_ceil(3) * 4
                 {
                     return Err(domain(ErrorData::InvalidParams));
@@ -384,8 +370,6 @@ impl AppServerConnection {
         use std::io::{Error, ErrorKind};
         let manager = self.host.manager().clone();
         let closed = self.service_events.closed.clone();
-        // Retain App Server admission until the physical receipt or an
-        // uncertain outcome, even if the UI drops its response waiter.
         tokio::task::spawn_blocking(move || {
             let _owner = owner;
             if closed.is_cancelled() {

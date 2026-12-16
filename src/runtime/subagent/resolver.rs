@@ -412,13 +412,11 @@ impl core::fmt::Display for SubagentExecutionProfileDigest {
 }
 
 impl ResolvedSubagentSpec {
-    /// Reconstitute the native semantic profile from the already-admitted
-    /// execution contract. This copies frozen decisions; it resolves nothing.
     pub(crate) fn child_profile(&self) -> crate::runtime::agent_profile::ResolvedAgentProfile {
         crate::runtime::agent_profile::ResolvedAgentProfile {
             description: String::new(),
             instructions: self.instructions.clone(),
-            model: None, // the child's model authority is its FrozenModelSpec
+            model: None,
             execution_deadline: self.execution_deadline,
             tools: self
                 .tools
@@ -474,16 +472,10 @@ impl ResolvedSubagentSpec {
     /// excluded fields.
     #[must_use]
     pub fn profile_digest(&self) -> SubagentExecutionProfileDigest {
-        // Destructured for the same reason the framing helpers are: a new
-        // field of the frozen contract cannot reach a child without a
-        // deliberate decision about whether it identifies the child.
         let Self {
-            generation: _, // Generation provenance is distinct from semantic profile identity.
+            generation: _,
             selection,
             agent,
-            // The one deliberate exclusion, and the whole point of the split:
-            // source-definition provenance is not effective-execution
-            // identity. See `SubagentExecutionProfileDigest`.
             definition_digest: _,
             execution_deadline,
             instructions,
@@ -647,8 +639,6 @@ pub struct SubagentResolution<'a> {
     pub invocation: Option<&'a SubagentInvocationOverride>,
 }
 
-/// Shared frozen child composition, independent of dynamic or static authority.
-/// Capability selection has already resolved; only attempt model binding remains.
 #[derive(Debug, Clone)]
 pub(crate) struct FrozenAgentComposition {
     selection: crate::runtime::agent_profile::FrozenAgentSelection,
@@ -661,12 +651,10 @@ pub(crate) struct FrozenAgentComposition {
 }
 
 impl FrozenAgentComposition {
-    /// The Named Agent definition this froze.
     pub(crate) const fn definition(&self) -> &NamedAgentDefinition {
         &self.definition
     }
 
-    /// Every Tool definition this composition froze.
     pub(crate) fn tool_definitions(&self) -> impl Iterator<Item = &ToolDefinition> {
         self.tools.iter().map(|tool| match tool {
             ResolvedSubagentTool::Builtin { definition, .. }
@@ -674,14 +662,12 @@ impl FrozenAgentComposition {
         })
     }
 
-    /// Every Tool source it runs or reads resources from.
     pub(crate) fn sources(&self) -> impl Iterator<Item = &crate::capabilities::ToolSourceId> {
         self.resource_sources
             .iter()
             .chain(self.materialization.sources.keys())
     }
 
-    /// Every Skill it froze, with its content version.
     pub(crate) fn skills(
         &self,
     ) -> impl Iterator<Item = (&str, &crate::runtime::identity::SkillVersionId)> {
@@ -864,7 +850,6 @@ impl SubagentResolver {
     }
 }
 
-/// Freeze the exact definition chosen by the shared child route projection.
 fn freeze_tool(definition: &ToolDefinition) -> ResolvedSubagentTool {
     match definition.origin.source() {
         Some(source_id) => ResolvedSubagentTool::Source {
@@ -882,19 +867,6 @@ fn freeze_tool(definition: &ToolDefinition) -> ResolvedSubagentTool {
     }
 }
 
-/// Applies the exact Skill allowlist over the generation's admitted Skills.
-///
-/// The parent freezes each selected Skill's definition and execution binding:
-///
-/// - the immutable `SkillId` + `SkillVersionId` binding of the exact package
-///   this generation admitted, independent of runtime resource edits;
-/// - model-visible catalog metadata and effective source/location.
-///
-/// A `SKILL.md` body and its supporting resources are deliberately absent:
-/// rustX progressive disclosure is preserved, so a selected Skill's content
-/// is still loaded through ordinary Skill semantics rather than preloaded
-/// into the child's system prompt. A Skill the generation hides from model
-/// invocation fails closed rather than being silently omitted.
 fn resolve_skills(
     selected_skills: &[String],
     skills: &SkillSnapshot,
@@ -910,9 +882,6 @@ fn resolve_skills(
                 skill: selected.clone(),
             });
         };
-        // Model visibility is a package-level fact of the generation, so it
-        // is read from the package rather than inferred from the metadata
-        // set the generation happened to render.
         let Some(catalog_entry) = skills
             .catalog_entries()
             .iter()
@@ -939,17 +908,6 @@ fn resolve_skills(
     Ok(resolved)
 }
 
-/// Freezes the physical materialization plane the selected capabilities
-/// require — and only what they require.
-///
-/// This is where "selected-only" becomes a **structural** property rather
-/// than a discipline the child has to remember: a child whose frozen
-/// specification names one MCP server has no way to learn about a second
-/// one, because no other binding ever crosses the boundary.
-///
-/// A selection whose source authority has disappeared from the generation
-/// between capability admission and this freeze is refused here, before any
-/// process is staged.
 fn resolve_materialization(
     tools: &[ResolvedSubagentTool],
     resource_sources: &BTreeSet<crate::capabilities::ToolSourceId>,
@@ -963,8 +921,6 @@ fn resolve_materialization(
             ResolvedSubagentTool::Source { source_id, .. } => Some(source_id),
         })
         .chain(resource_sources)
-        // Pending script namespaces have a captured binding before they
-        // have any definitions. Disabled and mode-blocked sources have none.
         .chain(routes.admitted_sources())
         .collect::<BTreeSet<_>>();
     let mut sources = BTreeMap::new();
@@ -982,20 +938,6 @@ fn resolve_materialization(
     Ok(ResolvedSubagentMaterialization { sources })
 }
 
-/// Freezes the child's model **authority**.
-///
-/// An explicit selection resolves through the admitted model authority and
-/// fails closed. No explicit selection inherits the invoking attempt's own
-/// frozen effective configuration — never live mutable session state and
-/// never a composition-time capture.
-///
-/// Either way the result is a completely resolved invocation, not a desired
-/// configuration: the parent decides the provider binding, protocol, context
-/// window, output budget, Model Profile selection, effective request
-/// parameters, effective capabilities, and compat metadata exactly once,
-/// here, against the registry the invoking attempt was admitted with. The
-/// child can then have no opinion about a `rustx.toml` that changed in the
-/// meantime, because it never consults one.
 fn resolve_model(
     definition: &NamedAgentDefinition,
     attempt_model: &SessionModelConfig,
@@ -1013,7 +955,6 @@ fn resolve_model(
     })
 }
 
-/// Reuses the invoking generation's frozen AGENTS.md chain when enabled.
 pub(crate) fn resolve_project_instructions(
     definition: &NamedAgentDefinition,
     resources: &RuntimeResourceSnapshot,
@@ -1025,11 +966,6 @@ pub(crate) fn resolve_project_instructions(
     }
 }
 
-/// The exact inputs of the effective-profile framing.
-///
-/// Passing them as one named value rather than a long argument list keeps the
-/// framing auditable: every field of this struct is in the preimage, and
-/// nothing that is not a field of this struct can be.
 struct ProfileFraming<'a> {
     agent: &'a SubagentName,
     selection: &'a FrozenAgentSelection,
@@ -1046,13 +982,7 @@ struct ProfileFraming<'a> {
     extensions: &'a crate::extensions::NativeAgentExtensions,
 }
 
-/// Computes the deterministic effective-profile digest.
-///
-/// The preimage is the same line-oriented, length-prefixed encoding the
-/// definition digest uses, so no two distinct profiles can frame to one
-/// preimage by concatenation. See [`SubagentExecutionProfileDigest`] for the
-/// complete included/excluded field contract.
-#[allow(clippy::too_many_lines)] // the framing IS the semantic input boundary
+#[allow(clippy::too_many_lines)]
 fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProfileDigest {
     let mut hasher = Sha256::new();
     hasher.update(SUBAGENT_EXECUTION_PROFILE_DIGEST_VERSION.as_bytes());
@@ -1075,31 +1005,16 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
             &format!("millis:{}", deadline.as_millis()),
         ),
     }
-    // The frozen model *decision*, never the provider binding. `configured`
-    // is excluded with it: it is the descriptive record of what was asked
-    // for, and the resolved invocations below are the authority.
     let crate::model::frozen::FrozenModelSpec {
         configured: _,
         primary,
         summary,
     } = framing.model;
     frame_frozen_model_invocation(&mut hasher, "model", primary);
-    // The summary policy is two distinct facts — "summaries follow the
-    // session primary" and "summaries use this separately frozen
-    // invocation" — and the explicit one is framed by the SAME helper as the
-    // primary, so no behavior-affecting summary field can be dropped from
-    // the identity while the equivalent primary field is kept.
     field(&mut hasher, "model_summary", "auxiliary");
     frame_frozen_model_invocation(&mut hasher, "model_summary", &summary.0);
-    // Tool and Skill selections are semantically unordered and arrive
-    // canonically ordered and deduplicated, so the framing preserves that
-    // order without imposing a second one.
     count(&mut hasher, "tools", framing.tools.len());
     for tool in framing.tools {
-        // Each variant is destructured completely: every frozen field of a
-        // resolved Tool is framed, and adding one is a compile error until it
-        // is classified. The child consumes the whole frozen `ToolDefinition`,
-        // so a stable `ToolId` is never accepted as a summary of it.
         match tool {
             ResolvedSubagentTool::Builtin {
                 tool_id,
@@ -1123,14 +1038,6 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
                 field(&mut hasher, "tool.tool_id", tool_id.as_str());
                 field(&mut hasher, "tool.name", name);
                 frame_tool_definition(&mut hasher, "tool.definition", definition);
-                // `identity` is framed in addition to, not instead of, the
-                // definition. It is an independently frozen field that gates
-                // the child's startup: the child recomputes it from its own
-                // `tools/list` and refuses to run unless it matches, so a spec
-                // carrying a different frozen identity for the same definition
-                // is a different — failing — execution profile. It is framed
-                // here as that frozen value, and this digest never performs
-                // the verification itself.
                 field(&mut hasher, "tool.source_identity", identity.as_str());
                 let permissions = framing
                     .materialization
@@ -1154,10 +1061,7 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
     }
     count(&mut hasher, "skills", framing.skills.len());
     for skill in framing.skills {
-        // Destructured for the same reason the Tool framing is: every frozen
-        // field is classified, and adding one is a compile error.
         let ResolvedSubagentSkill {
-            // Effective source is execution binding; shadow diagnostics are inert.
             provenance,
             binding,
             catalog_entry,
@@ -1169,7 +1073,6 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
             description,
             location,
         } = catalog_entry;
-        // Definition strings and actual runtime file binding both cross verbatim.
         field(&mut hasher, "skill.name", name);
         field(&mut hasher, "skill.description", description);
         field(&mut hasher, "skill.location", location);
@@ -1178,8 +1081,6 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
             field(&mut hasher, "skill.plugin", &canonical_json(plugin));
         }
     }
-    // The project instruction chain's order is meaning, so it is framed
-    // exactly as resolved, content included.
     count(
         &mut hasher,
         "project_instruction_files",
@@ -1253,9 +1154,6 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
                 );
             }
 
-            // Resource helpers inherit execution ownership from the source
-            // policy. Physical transport/credentials never enter the semantic
-            // identity; permission is owned by the Issue #544 mode matrix.
             field(
                 &mut hasher,
                 "materialization_source.resource_execution_policy",
@@ -1271,8 +1169,6 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
     SubagentExecutionProfileDigest(format!("sha256:{:x}", hasher.finalize()))
 }
 
-/// A lazy namespace has no frozen definitions yet. Frame the execution and
-/// permission policies that will bind its eligible raw names on first use.
 fn frame_pending_policy(
     hasher: &mut Sha256,
     policy: &SourcePolicyDocument,
@@ -1359,8 +1255,6 @@ fn frame_pending_policy(
 /// metadata the runtime adds is added to the *compiled* model-facing
 /// definition, never to this canonical one.
 fn frame_tool_definition(hasher: &mut Sha256, prefix: &str, definition: &ToolDefinition) {
-    // Destructured so a new field of the frozen definition cannot be added
-    // without deciding whether it belongs in the child's execution identity.
     let ToolDefinition {
         id,
         name,
@@ -1401,9 +1295,6 @@ fn frame_tool_definition(hasher: &mut Sha256, prefix: &str, definition: &ToolDef
                 &key("origin_source"),
                 source.as_deref().unwrap_or(""),
             );
-            // A plugin registration's provenance and raw names are part of
-            // the origin fact. A target lease is deliberately absent: this
-            // is the semantic package identity, not its physical location.
             if let Some(plugin) = plugin {
                 field(hasher, &key("origin_plugin_raw_tool"), &plugin.raw_tool);
                 field(hasher, &key("origin_plugin_raw_server"), &plugin.raw_server);
@@ -1444,29 +1335,11 @@ fn frame_tool_definition(hasher: &mut Sha256, prefix: &str, definition: &ToolDef
     field(hasher, &key("replay_policy"), &format!("{replay_policy:?}"));
 }
 
-/// Frames the complete **non-binding semantics** of one frozen model
-/// invocation under `prefix`.
-///
-/// One helper, used for both the primary invocation and an explicit summary
-/// invocation, is the contract: the two are the same kind of frozen decision,
-/// and framing them by two hand-written field lists is exactly how a summary
-/// model ends up identified by three fields while the primary is identified
-/// by eleven. Adding a semantic field to [`FrozenModelInvocation`] is a
-/// single edit here that reaches both.
-///
-/// Everything [`FrozenModelInvocation`] freezes is framed except
-/// `binding` — the provider id, endpoint, declared credential source, and the
-/// in-process admitted credential. That exclusion is the deliberate
-/// security/identity contract: a digest the runtime projects and durably
-/// commits must not take credential material into its preimage, and must not
-/// change when a key rotates or an endpoint is repointed at the same model.
 fn frame_frozen_model_invocation(
     hasher: &mut Sha256,
     prefix: &str,
     invocation: &crate::model::frozen::FrozenModelInvocation,
 ) {
-    // Destructured so a new semantic field of the frozen invocation cannot be
-    // added without deciding whether it belongs in the identity.
     let crate::model::frozen::FrozenModelInvocation {
         binding: _,
         wire_model: _,
@@ -1496,8 +1369,6 @@ fn frame_frozen_model_invocation(
         &max_output_tokens.to_string(),
     );
     match profile {
-        // An absent profile and a profile named "absent" are different
-        // decisions, so absence is framed with a spelling no id can carry.
         None => field(hasher, &key("profile"), "\u{0}absent"),
         Some(profile) => field(hasher, &key("profile"), profile.as_str()),
     }
@@ -1512,12 +1383,6 @@ fn frame_frozen_model_invocation(
         &key("declared_capabilities"),
         &canonical_json(declared_capabilities),
     );
-    // Framed field by field rather than through `canonical_json`. `ModelCompat`
-    // serializes in its *authoring* shape — a translation field is emitted only
-    // when the catalog spelled it out — so an authored value equal to its own
-    // default and an omitted one serialize differently while behaving
-    // identically. Its `PartialEq` already says which five values are the
-    // semantics; the framing says exactly the same thing.
     let crate::model::catalog::ModelCompat {
         chat_max_tokens_field,
         chat_stream_usage,
@@ -1582,11 +1447,6 @@ fn count(hasher: &mut Sha256, key: &str, value: usize) {
     hasher.update(format!("{key}#{value}\n").as_bytes());
 }
 
-/// The bounded routing catalog rendered into the model-facing `subagent`
-/// Tool description.
-///
-/// Generation is deterministic and bounded: agent names appear in canonical
-/// order and each description is already bounded by definition admission.
 #[must_use]
 pub(crate) fn render_agent_routing(catalog: &AgentCatalog) -> String {
     if catalog.is_empty() {
@@ -1863,10 +1723,6 @@ mod tests {
         );
     }
 
-    /// The frozen materialization plane carries **only** the sources the
-    /// selection actually needs. This is what makes "connect only the
-    /// required MCP servers" structural in the child: no other binding ever
-    /// crosses the boundary, so the child has nothing to widen to.
     #[test]
     fn the_materialization_plane_freezes_only_required_sources() {
         use super::{ResolvedSubagentMaterialization, resolve_materialization};
@@ -1916,7 +1772,6 @@ mod tests {
         );
         assert!(!plane.is_empty());
 
-        // A Builtin-only agent needs no external plane whatsoever.
         let builtin_only = vec![freeze_tool(&tool("read", ToolOrigin::Builtin))];
         assert_eq!(
             resolve_materialization(&builtin_only, &BTreeSet::new(), &routes, &configured)
@@ -2030,8 +1885,6 @@ mod tests {
         assert!(profile.resource_sources.is_empty());
     }
 
-    /// The frozen MCP identity is the deterministic cross-process digest of
-    /// the exact admitted definition, not a restatement of its name.
     #[test]
     fn a_frozen_mcp_selection_carries_its_cross_process_identity() {
         let definition = tool(
@@ -2057,8 +1910,6 @@ mod tests {
 
     #[test]
     fn origin_identity_is_never_collapsed_into_a_bare_name() {
-        // The same bare name exists under two origins; a Builtin selector
-        // must never resolve to the MCP capability and vice versa.
         let catalog = catalog(vec![
             tool("read", ToolOrigin::Builtin),
             tool(
@@ -2173,11 +2024,8 @@ mod tests {
             ["read"]
         );
         assert!(definition.extensions().todo().is_some());
-        // Resolution takes the catalog and the complete child profile. Root
-        // visibility is intentionally not an input or a capability ceiling.
     }
 
-    /// Agent Status and Todo support headless child scope; Goal is root-only.
     #[test]
     fn sub258_every_supported_extension_is_child_scope_supported() {
         for composition in [
@@ -2258,16 +2106,6 @@ mod tests {
         );
     }
 
-    // ---------------------------------------------------------------
-    // Issue #258: the effective execution-profile digest.
-    //
-    // These are spec-level: they build a complete frozen contract and change
-    // exactly one field at a time, which is the only way to prove that a
-    // behavior-affecting field is in the preimage and a non-semantic one is
-    // not. The role-level equivalences (a replaced-away default, an override
-    // restating the defaults, the Tool and Workflow paths agreeing) are
-    // proven against real composed generations in tests/subagent/overrides.rs.
-    // ---------------------------------------------------------------
     use super::{FrozenModelSpec, ResolvedSubagentSkill, ResolvedSubagentSpec, SessionModelConfig};
     use crate::runtime::ProjectContextFile;
     use crate::runtime::identity::{SkillId, SkillVersionId};
@@ -2327,14 +2165,6 @@ mod tests {
         }
     }
 
-    /// The profile digest identifies the **effective execution profile**, so
-    /// source-definition-only provenance must not reach its preimage.
-    ///
-    /// `definition_digest` carries the role's routing description and its
-    /// default tool/Skill/extension selections — things that either never
-    /// execute, or that an override may have replaced entirely. It stays on
-    /// the frozen contract as independent provenance and stays out of the
-    /// effective identity.
     #[test]
     fn sub258_the_profile_digest_is_independent_of_the_source_definition_digest() {
         let spec = frozen_spec();
@@ -2356,10 +2186,8 @@ mod tests {
         );
     }
 
-    /// Every behavior-affecting field of the frozen contract is in the
-    /// preimage. One mutation per profile, all distinct.
     #[test]
-    #[allow(clippy::too_many_lines)] // one field-by-field framing matrix
+    #[allow(clippy::too_many_lines)]
     fn sub258_every_behavior_affecting_frozen_field_changes_the_profile_digest() {
         let base = frozen_spec();
         let mut variants = vec![base.clone()];
@@ -2441,14 +2269,6 @@ mod tests {
         assert_distinct(&variants, "every behavior-affecting frozen field");
     }
 
-    /// An **explicit** summary invocation is framed exactly as completely as
-    /// the primary one.
-    ///
-    /// The v1 framing reduced it to model + protocol + effective output
-    /// budget, so two children whose summarization behaved materially
-    /// differently collided into one identity. The shared
-    /// `frame_frozen_model_invocation` closes that by construction; this
-    /// proves it category by category.
     #[test]
     fn sub258_every_explicit_summary_model_field_changes_the_profile_digest() {
         let base = frozen_spec();
@@ -2504,8 +2324,6 @@ mod tests {
                     crate::model::catalog::ChatStreamUsage::Unsupported;
             }),
         ];
-        // The same mutations on the PRIMARY invocation must also each change
-        // the identity, so the shared helper is proven on both users.
         let primary_mutations: [&dyn Fn(&mut crate::model::frozen::FrozenModelInvocation); 6] = [
             &|invocation| invocation.context_window = 32_000,
             &|invocation| invocation.model_max_output_tokens = 1024,
@@ -2535,14 +2353,6 @@ mod tests {
         assert_distinct(&variants, "every framed frozen model field");
     }
 
-    /// Provider binding and credential material are excluded, and that
-    /// exclusion is a real contract rather than an omission: rotating a
-    /// credential or repointing an endpoint at the same model leaves the
-    /// identity unchanged, on the primary and on an explicit summary alike.
-    ///
-    /// `FrozenModelSpec::configured` is excluded with them: it is the
-    /// descriptive record of what was *asked for*, while the resolved
-    /// invocations are the authority the child executes.
     #[test]
     fn sub258_provider_binding_and_desired_configuration_stay_out_of_the_digest() {
         let base = frozen_spec();
@@ -2592,13 +2402,6 @@ mod tests {
         );
     }
 
-    /// `ModelCompat` serializes in its authoring shape — a translation field
-    /// appears only when the catalog spelled it out — so the framing must not
-    /// go through that serializer.
-    ///
-    /// Two compats that are semantically equal, one of which authored a value
-    /// equal to its own default, must be one effective profile; two that
-    /// differ in any of the five translation decisions must not.
     #[test]
     fn sub258_compat_framing_follows_its_semantics_not_its_authored_shape() {
         let base = frozen_spec();
@@ -2632,7 +2435,6 @@ mod tests {
         );
     }
 
-    /// The framing is versioned, and the version is in the preimage.
     #[test]
     fn sub258_the_profile_framing_is_versioned() {
         assert_eq!(
@@ -2648,12 +2450,6 @@ mod tests {
         );
     }
 
-    // ---------------------------------------------------------------
-    // Issue #258: a stable capability id is not a semantic contract.
-    // ---------------------------------------------------------------
-
-    /// The exact `ToolDefinition` a Builtin variant is frozen with, used as
-    /// the fixed point every mutation below departs from by one field.
     fn frozen_builtin_definition() -> ToolDefinition {
         ToolDefinition {
             output_schema: None,
@@ -2672,8 +2468,6 @@ mod tests {
         }
     }
 
-    /// A frozen contract carrying exactly one Builtin tool, whose outer
-    /// `tool_id` and model-facing `name` are the SAME in every variant.
     fn spec_with_builtin(definition: ToolDefinition) -> ResolvedSubagentSpec {
         let mut spec = frozen_spec();
         spec.tools = vec![ResolvedSubagentTool::Builtin {
@@ -2684,18 +2478,6 @@ mod tests {
         spec
     }
 
-    /// A Builtin `ToolId` is a stable **capability** identity, never a digest
-    /// of the semantics the definition was frozen with.
-    ///
-    /// The child consumes the frozen `ToolDefinition` — it does not look one
-    /// up by id — so the same `tool-read` identity frozen with a different
-    /// approval policy, execution policy, concurrency policy, replay policy,
-    /// description, or input schema is a materially different child execution
-    /// contract. Framing `builtin:{tool_id}:{name}` collapsed all of them into
-    /// one identity; this is the regression that says it cannot again.
-    ///
-    /// Every variant below keeps `tool_id` and `name` byte-identical, so the
-    /// only thing that can separate the digests is the definition itself.
     #[test]
     fn sub258_a_builtin_tool_id_never_summarizes_its_frozen_definition() {
         let base = frozen_builtin_definition();
@@ -2722,15 +2504,10 @@ mod tests {
         backgrounded.execution_policy = ToolExecutionPolicy::BackgroundOnly;
         variants.push(spec_with_builtin(backgrounded));
 
-        // `replay_policy` participates deliberately: it is the frozen
-        // declaration of whether re-execution after an unknown outcome is
-        // permitted, and it must not be silently equated with `Never`.
         let mut replayable = base.clone();
         replayable.replay_policy = ToolReplayPolicy::Idempotent;
         variants.push(spec_with_builtin(replayable));
 
-        // The premise of the whole test: the stable identity really is stable
-        // across every variant, so nothing but the definition can be talking.
         for spec in &variants {
             let ResolvedSubagentTool::Builtin { tool_id, name, .. } =
                 spec.tools.first().expect("one frozen tool")
@@ -2789,8 +2566,6 @@ mod tests {
             "one semantic schema is one effective profile"
         );
 
-        // Array order, by contrast, is semantic in JSON Schema and is never
-        // sorted away.
         let mut ascending = frozen_builtin_definition();
         ascending.input_schema = serde_json::json!({"required": ["a", "b"]}).into();
         let mut descending = frozen_builtin_definition();
@@ -2802,16 +2577,6 @@ mod tests {
         );
     }
 
-    /// An MCP tool frames the same complete definition **and** its frozen
-    /// cross-process identity, and neither substitutes for the other.
-    ///
-    /// `SourceToolIdentity` commits the server-published contract — name,
-    /// description, canonical schema, and execution ownership — but
-    /// deliberately not `replay_policy` or `ToolId`. Relying on it alone would
-    /// therefore reintroduce exactly the collision this issue corrects, on the
-    /// MCP side. The identity stays framed because it is an independently
-    /// frozen field that gates the child's startup: the child recomputes it
-    /// from its own `tools/list` and refuses to run on a mismatch.
     #[test]
     fn sub258_an_mcp_tool_frames_both_its_definition_and_its_frozen_identity() {
         let server = McpServerId::new("github");
@@ -2845,8 +2610,6 @@ mod tests {
             spec
         };
 
-        // A field the cross-process identity does not cover still separates
-        // two effective profiles, because the complete definition is framed.
         let mut replayable = definition.clone();
         replayable.replay_policy = ToolReplayPolicy::Idempotent;
         assert_eq!(
@@ -2860,7 +2623,6 @@ mod tests {
             "a frozen field outside the MCP identity still identifies the profile"
         );
 
-        // A field the cross-process identity does cover moves both.
         let mut backgrounded = definition.clone();
         backgrounded.execution_policy = ToolExecutionPolicy::BackgroundOnly;
         assert_ne!(identity_of(&definition), identity_of(&backgrounded));
@@ -2869,9 +2631,6 @@ mod tests {
             spec_with(backgrounded).profile_digest()
         );
 
-        // And the frozen identity is itself framed: a specification that
-        // crossed the boundary carrying an identity its definition does not
-        // derive is a different — failing — execution profile.
         let mut mismatched = spec_with(definition.clone());
         let ResolvedSubagentTool::Source { identity, .. } =
             mismatched.tools.first_mut().expect("one frozen tool")
@@ -2886,14 +2645,6 @@ mod tests {
         );
     }
 
-    /// The same semantic Builtin definition arriving through the real
-    /// `freeze_tool` path digests identically however it was constructed, and
-    /// the physical materialization plane behind an MCP tool stays out.
-    ///
-    /// The first half proves the framing is tested against the actual frozen
-    /// `ResolvedSubagentTool` rather than only against a hash helper; the
-    /// second half proves the deliberate exclusions did not accidentally
-    /// become inclusions when the tool framing grew.
     #[test]
     fn sub258_the_tool_framing_covers_the_real_frozen_value_and_excludes_the_physical_plane() {
         let definition = frozen_builtin_definition();
@@ -3071,14 +2822,6 @@ mod tests {
         );
     }
 
-    /// A Skill's model-visible **description** is part of the child's
-    /// execution contract, and the physical plane behind it is not.
-    ///
-    /// The same audit that corrected the Builtin Tool framing found the same
-    /// shape here: `version_id` identifies the normalized definition, and the
-    /// child installs the parent's frozen catalog strings and live location.
-    /// The description reaches the child's model exactly as frozen, drives
-    /// progressive disclosure, and must identify the profile.
     #[test]
     fn skill_definition_and_live_location_identify_the_profile() {
         let skill = |description: &str, location: &str| {

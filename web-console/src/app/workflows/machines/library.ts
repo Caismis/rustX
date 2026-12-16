@@ -103,8 +103,6 @@ function listed(observation: LibraryObservation, name: string | undefined): Work
   return name === undefined ? undefined : observation.listing.files.find(file => file.file_name === name);
 }
 
-/** The operation a confirmation submits: its port, source file and
- * expected revision all come from its own observation. */
 function operationOf(confirmation: LibraryConfirmation, event: Extract<LibraryEvent, { type: 'SUBMIT' }>): PendingOperation | undefined {
   const { observation, file } = confirmation;
   const absent = observation.listing.absent_revision;
@@ -119,8 +117,6 @@ function operationOf(confirmation: LibraryConfirmation, event: Extract<LibraryEv
   }
 }
 
-/** The library after an operation settled: a scope chosen meanwhile is
- * selected now. */
 function settled(context: LibraryContext): Partial<LibraryContext> {
   return { pending: undefined, deferredScope: undefined, ...(context.deferredScope ? { scope: context.deferredScope, observation: undefined, confirmation: undefined } : {}) };
 }
@@ -184,8 +180,6 @@ export const workflowLibraryMachine = setup({
     DISMISS: { actions: assign({ operationFailure: undefined }) },
   },
   states: {
-    // A listing always starts from a port created for it, so it reads the
-    // authorities current when it starts, never ones from App startup.
     dormant: { on: {
       PREFER: { actions: assign({ scope: ({ event }) => ({ kind: 'workspace' as const, workspaceId: event.workspaceId }) }) },
       ACTIVATE: 'loading', REFRESH: 'loading',
@@ -200,8 +194,6 @@ export const workflowLibraryMachine = setup({
         onDone: [
           {
             target: 'ready',
-            // A membership acknowledgement may have overtaken this read,
-            // including while its completion was waiting in the mailbox.
             guard: ({ context, event }) => event.output.port === context.reading && event.output.version === context.membership.version(event.output.port),
             actions: assign(({ context, event }) => ({ observation: event.output, switches: context.membership.accept(event.output), reading: undefined })),
           },
@@ -212,8 +204,6 @@ export const workflowLibraryMachine = setup({
       on: {
         REFRESH: { target: 'loading', reenter: true },
         ACTIVATE: { target: 'loading', reenter: true },
-        // A confirmation opened before this read keeps its own target and
-        // may be submitted; no new one starts from a listing being replaced.
         SUBMIT: { guard: 'submittable', target: 'operating', actions: 'submit' },
       },
     },
@@ -229,10 +219,6 @@ export const workflowLibraryMachine = setup({
       },
     },
     operating: {
-      // The dispatched write keeps its receiver: a refresh waits for its
-      // outcome (the listing that follows observes it), and a scope chosen
-      // meanwhile is selected after it. An uncertain write is observed by
-      // that listing, never replayed.
       on: {
         SCOPE: { actions: assign(({ context, event }) => ({ deferredScope: sameScope(context.scope, event.scope) ? undefined : event.scope })) },
       },

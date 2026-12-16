@@ -1,5 +1,3 @@
-//! Typed data exchanges and validation on the admitted execution channel.
-
 use super::*;
 use rustx_execution_protocol::{TreeControl, TreeProgress};
 
@@ -35,13 +33,9 @@ fn valid_installation_name(name: &str) -> bool {
 pub struct LocalConnection {
     pub(super) owner: Option<Arc<ConnectionOwner>>,
     pub(super) delegated_work: Option<delegation::DelegatedWork>,
-    /// The data lane — the only dispatch channel.
     pub(super) channel: RecordChannel,
-    /// The paired control lane's worker, stopped exactly once.
     pub(super) control: Option<ControlWorker>,
     pub(super) usable: bool,
-    /// Whether the orderly transport close was already sent: `close`
-    /// and `Drop` never send it twice.
     pub(super) closed: bool,
     pub(super) capabilities: BTreeSet<Capability>,
     pub(super) paths: Option<MachinePaths>,
@@ -470,10 +464,6 @@ impl LocalConnection {
         &self.connection
     }
 
-    /// The permission gate, linearized under the binding mutex before any
-    /// request byte is written: dispatch proceeds only while this exact
-    /// connection is still the live one. A revocation or detach that wins
-    /// the mutex first denies the exchange — no request is ever sent.
     fn gate(&self) -> io::Result<()> {
         if !self.usable {
             return Err(io::Error::new(
@@ -509,8 +499,6 @@ impl LocalConnection {
     /// connection only disconnects and shuts down.
     pub fn close(&mut self) {
         if self.usable && !self.closed {
-            // Announce intentional shutdown to a Client that otherwise
-            // treats a transport close as a possibly recoverable loss.
             let started = Instant::now();
             let cutoff = started + ORDERLY_CLOSE_BUDGET;
             if self.is_current()
@@ -547,10 +535,6 @@ impl LocalConnection {
         })
     }
 
-    /// Marks the stream unusable, disconnects the binding, and shuts the
-    /// socket down: after a protocol violation, truncation, or unexpected
-    /// reply the peer's response accounting is unknowable, so the
-    /// connection is torn down and never used again.
     pub(super) fn retire(&mut self, error: io::Error) -> io::Error {
         self.usable = false;
         if let Some(control) = self.control.take() {
@@ -580,24 +564,10 @@ impl LocalConnection {
         ));
     }
 
-    /// Sends exactly one typed request and consumes its one typed reply.
-    /// The request is encoded before the gate so an unencodable request
-    /// fails without touching the binding or the wire; any transport
-    /// failure after the gate retires the connection.
     pub(super) fn exchange(&mut self, request: &ClientRequest) -> io::Result<ClientReply> {
         self.exchange_admitted(request, None, || Ok(()), || ())
     }
 
-    /// `exchange` with an optional absolute deadline and the caller's
-    /// acceptance gate. The request is encoded and the binding's live
-    /// check passes before `admit` runs: a refused admission — a
-    /// cancelled caller — returns its error before a single request byte
-    /// is written and never retires the connection. `sent` runs once the
-    /// whole request frame is on the wire, before the reply is read.
-    /// With `deadline`, the write and the read share one channel armed to
-    /// the same absolute `Instant`; a timeout, partial reply, or any
-    /// transport failure after admission retires the connection — the
-    /// reply accounting is then unknowable, so there are no retries.
     pub(super) fn exchange_admitted(
         &mut self,
         request: &ClientRequest,
@@ -978,7 +948,6 @@ impl LocalConnection {
             .exchange_classified(&record, Some(deadline), || Ok(()), || ())
             .map_err(|failure| match failure {
                 ExchangeFailure::Refused(error) => error,
-                // Releasing a known lease is safe to repeat after lane recovery.
                 ExchangeFailure::Unknown(error)
                     if matches!(request, Request::ReleaseLease { .. }) =>
                 {
@@ -1219,7 +1188,7 @@ impl LocalConnection {
     /// Returns the same kinds as [`read_range`](Self::read_range), plus
     /// the `admit` error verbatim and [`io::ErrorKind::TimedOut`] when
     /// the deadline lapses mid-exchange — which retires the connection.
-    #[allow(clippy::too_many_arguments)] // one admitted exchange's full context
+    #[allow(clippy::too_many_arguments)]
     pub fn read_range_admitted(
         &mut self,
         relative_path: &Path,
@@ -1806,9 +1775,6 @@ impl LocalConnection {
         }
     }
 
-    /// Verifies a `Range` reply against the request before trusting it. Any
-    /// deviation means the peer cannot account for its answers honestly, so
-    /// the connection is retired.
     fn validate_range(
         &mut self,
         offset: u64,
@@ -1826,8 +1792,6 @@ impl LocalConnection {
         else {
             return Err(self.retire(violation("unexpected reply to range read")));
         };
-        // The encoding inflates by 4/3: anything longer cannot decode to
-        // a permitted range, so it is refused before decoding.
         if data_base64.len() > bound.div_ceil(3) * 4 {
             return Err(self.retire(violation("range reply exceeds requested bound")));
         }
@@ -1914,8 +1878,6 @@ impl LocalConnection {
         authorize: impl Fn() -> io::Result<()>,
         mut report: impl FnMut(TreeProgress, Option<ReadError>),
     ) -> io::Result<ClientReply> {
-        // Tree operations require the physical data lane. The delegated child
-        // relay has no tree grant and cannot participate in this exchange.
         if self.machine_admission.is_none() {
             return Err(io::ErrorKind::Unsupported.into());
         }
@@ -1963,8 +1925,6 @@ impl LocalConnection {
                 {
                     report(progress, Some(kind));
                     let error = io::Error::other(WriteOutcomeUnknown);
-                    // Cleanup has its own durable retry owner and can resume by
-                    // rechecking the exact registered workspace on this pair.
                     if matches!(request, MachineRequest::RemoveUploadBatch { .. }) {
                         return Err(error);
                     }
@@ -2708,10 +2668,6 @@ impl LocalConnection {
         self.validate_directory(offset, limit, expected_revision, skip_hidden, &reply)
     }
 
-    /// Verifies a `Directory` reply against the request before trusting
-    /// it — names, order, cursor, and every stamp. Any deviation means
-    /// the peer cannot account for its answers honestly, so the
-    /// connection is retired.
     fn validate_directory(
         &mut self,
         offset: u32,
@@ -2741,11 +2697,6 @@ impl LocalConnection {
         let mut previous: Option<&str> = None;
         for entry in entries {
             let name = entry.name.as_str();
-            // One normal component, verbatim: no `/`, never `.` or `..`,
-            // no longer than a native name, never NUL — the one byte no
-            // path API could ever carry. Every other byte — control
-            // characters included — is ordinary literal name data the
-            // Server never joins into a path it opens.
             if name.len() > 255
                 || name.is_empty()
                 || name.contains('/')
@@ -2767,7 +2718,6 @@ impl LocalConnection {
         let Some(cursor) = offset.checked_add(delivered) else {
             return Err(self.retire(violation("directory reply overflows the name space")));
         };
-        // A continuation promises at least one more representable entry.
         match next_offset {
             Some(next) if delivered == limit && *next == cursor && cursor < u32::MAX => {}
             Some(_) => {
@@ -2850,7 +2800,7 @@ impl LocalConnection {
     /// Returns the same kinds as [`read_lines`](Self::read_lines), plus
     /// the `admit` error verbatim and [`io::ErrorKind::TimedOut`] when
     /// the deadline lapses mid-exchange — which retires the connection.
-    #[allow(clippy::too_many_arguments)] // one admitted exchange's full context
+    #[allow(clippy::too_many_arguments)]
     pub fn read_lines_admitted(
         &mut self,
         relative_path: &Path,
@@ -2890,10 +2840,6 @@ impl LocalConnection {
         self.validate_lines(offset, limit, expected_revision, &reply)
     }
 
-    /// Verifies a `Lines` reply against the request and the scanner's
-    /// complete-line contract before trusting it. Any deviation means
-    /// the peer cannot account for its answers honestly, so the
-    /// connection is retired.
     fn validate_lines(
         &mut self,
         offset: u64,
@@ -3000,7 +2946,7 @@ impl LocalConnection {
     /// plus the `admit` error verbatim and [`io::ErrorKind::TimedOut`]
     /// when the deadline lapses mid-exchange — which retires the
     /// connection.
-    #[allow(clippy::too_many_arguments)] // one admitted exchange's full context
+    #[allow(clippy::too_many_arguments)]
     pub fn read_document_admitted(
         &mut self,
         relative_path: &Path,
@@ -3040,10 +2986,6 @@ impl LocalConnection {
         self.validate_document(offset, limit, expected_revision, &reply)
     }
 
-    /// Verifies a `DocumentPage` reply against the request, the source
-    /// and logical bounds, and the shared complete-line contract before
-    /// trusting it. Any deviation means the peer cannot account for its
-    /// answers honestly, so the connection is retired.
     fn validate_document(
         &mut self,
         offset: u64,
@@ -3071,9 +3013,6 @@ impl LocalConnection {
         {
             return Err(self.retire(violation("document reply revision ignores expectation")));
         }
-        // The reply's own bounds are wire policy: a source the Client
-        // could never have decoded and a projection larger than the
-        // decoder's own cap are both untruthful on their face.
         let logical = logical_bytes.get();
         if source.size.get() > MAX_DOCUMENT_SOURCE_BYTES as u64
             || logical > MAX_DOCUMENT_LOGICAL_BYTES
@@ -3169,8 +3108,6 @@ impl LocalConnection {
         self.validate_search(spec, &reply)
     }
 
-    /// A clipped preview can omit arbitrarily many selected matches. It can
-    /// even be empty if the first record itself exceeds the byte budget.
     fn validate_search(
         &mut self,
         spec: &SearchSpec,
@@ -3274,8 +3211,6 @@ impl LocalConnection {
         expected_revision: Option<&str>,
         authorize: impl FnOnce(Option<&FileStamp>) -> io::Result<()>,
     ) -> io::Result<FileStamp> {
-        // One absolute deadline covers prepare, the authorization abort,
-        // and commit — it is armed once and never rearmed between phases.
         let deadline = Instant::now() + PAGE_REQUEST_TIMEOUT;
         let expectation = match expected_revision {
             Some(revision) => WriteExpectation::Revision(revision.to_owned()),
@@ -3290,10 +3225,6 @@ impl LocalConnection {
             &|| (),
         )?;
         if let Err(error) = authorize(prepared.original.as_ref()) {
-            // The gate denied before commit: remove the preparation while
-            // the binding still admits the frame — under the same
-            // absolute deadline — and never commit. The denial is still
-            // what the caller sees.
             if self.gate().is_ok() {
                 let _ = self.abort_prepared(&prepared, Some(deadline), &|| Ok(()), &|| ());
             }
@@ -3406,8 +3337,6 @@ impl LocalConnection {
         self.valid_prepared(reply, expectation, len)
     }
 
-    /// One ticket and one absolute deadline for every chunk. A failed
-    /// transfer can only be aborted, never committed or retried here.
     fn prepare_chunked(
         &mut self,
         relative_path: &Path,
@@ -3505,12 +3434,6 @@ impl LocalConnection {
         Ok(prepared)
     }
 
-    /// Validates one `WritePrepared`/`EditPrepared`-shaped reply into the
-    /// opaque [`PreparedMutation`]: the ticket must be nonzero and the
-    /// reported original must satisfy exactly the expectation that was
-    /// sent — a valid stamp matching the revision for `Revision`, any
-    /// valid stamp or `None` for `Current`, and `None` alone for
-    /// `Absent`.
     fn valid_prepared(
         &mut self,
         reply: ClientReply,
@@ -3665,18 +3588,12 @@ impl LocalConnection {
             &|| (),
         )?;
         let Some(original) = prepared.original.as_ref() else {
-            // `prepare_edit` always validates `original: Some` — this is
-            // unreachable for a healthy peer and must never panic.
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "edit prepare reported no original",
             ));
         };
         if let Err(error) = authorize(original) {
-            // The gate denied before commit: remove the preparation
-            // while the binding still admits the frame — under the same
-            // absolute deadline — and never commit. The denial is still
-            // what the caller sees.
             if self.gate().is_ok() {
                 let _ = self.abort_prepared(&prepared, Some(deadline), &|| Ok(()), &|| ());
             }
@@ -3731,8 +3648,6 @@ impl LocalConnection {
                 "edit requires an existing target and a valid revision",
             ));
         }
-        // Account for JSON escaping and per-entry overhead before cloning
-        // inline arguments. Large lists stream directly from the caller.
         let inline = replacements
             .iter()
             .try_fold(MAX_RAW_CHUNK_BYTES, |remaining, edit| {
@@ -3773,11 +3688,6 @@ impl LocalConnection {
         let violation = |message: &'static str| io::Error::new(io::ErrorKind::InvalidData, message);
         match reply {
             ClientReply::Error { kind } => return Err(read_error(kind)),
-            // A semantic refusal is only plausible when its shape could
-            // come from this request: every index names a replacement we
-            // sent, an ambiguity reports at least two occurrences, an
-            // overlap names two distinct edits, and an empty-edits refusal
-            // can never answer a nonempty request.
             ClientReply::EditRefused { reason } => {
                 if !valid_edit_refusal(&reason, replacements) {
                     return Err(self.retire(violation("edit refusal contradicts the request")));
@@ -3800,9 +3710,6 @@ impl LocalConnection {
         if ticket.get() == 0 {
             return Err(self.retire(violation("edit reply carries a zero ticket")));
         }
-        // An edit always names an existing original: its stamp must be
-        // valid and — for `Revision` — carry exactly the required
-        // revision; for `Current` any valid stamp is the original.
         let revision_holds = match expectation {
             WriteExpectation::Revision(expected) => original.revision == *expected,
             _ => true,
@@ -3831,22 +3738,6 @@ impl LocalConnection {
         })
     }
 
-    /// The commit half of [`write_file`](Self::write_file): the request is
-    /// encoded and gated before its first byte, so a denial there is still
-    /// a clean pre-commit error. Once the first byte is written the publish
-    /// crossing may already have happened — every later failure retires the
-    /// connection and reports [`WriteOutcomeUnknown`], never a denial and
-    /// never a retry. A `Written` receipt is trusted only when its stamp
-    /// is valid *and* its size equals the exact byte count this connection
-    /// submitted: a receipt describing different bytes cannot prove the
-    /// publish, so the outcome stays unknown. `deadline`, when present,
-    /// is the caller's already-armed absolute wire budget — it is never
-    /// rearmed here.
-    ///
-    /// A correctly-ticketed `CommitUnknown` is valid *syntax* but never a
-    /// safe ordinary outcome: the publish may have crossed, the ticket is
-    /// consumed, and the peer's later accounting cannot be trusted — so
-    /// it retires the connection like every other post-commit failure.
     pub(super) fn commit_write(
         &mut self,
         ticket: DecimalU64,
@@ -3867,20 +3758,10 @@ impl LocalConnection {
             Err(ExchangeFailure::Unknown(_)) => return Err(outcome_unknown(self)),
         };
         match reply {
-            // An explicit typed refusal means the Client never crossed:
-            // it propagates as an ordinary pre-commit error.
             ClientReply::Error { kind } => Err(read_error(kind)),
-            // The Client crossed but its later stages failed — the same
-            // unknowable outcome as a lost acknowledgement. The ticket
-            // is consumed and the publish may be durably visible, so the
-            // connection retires rather than stay live on untrusted
-            // accounting.
             ClientReply::CommitUnknown { ticket: echoed } if echoed == ticket => {
                 Err(outcome_unknown(self))
             }
-            // The control lane's cancellation won arbitration before the
-            // publish crossed: the Client proved nothing was written —
-            // a typed clean-cancel outcome, never an unknown one.
             ClientReply::WriteCancelled { ticket: echoed } if echoed == ticket => {
                 Err(io::Error::new(io::ErrorKind::Interrupted, CommitCancelled))
             }
@@ -4024,15 +3905,9 @@ impl std::fmt::Display for RefusedEdit {
 
 impl std::error::Error for RefusedEdit {}
 
-/// Whether one typed [`EditRefusal`] could honestly answer a request
-/// carrying `replacements` edits — every index must name a sent
-/// replacement and the shape must be plausible. A contradiction is a
-/// protocol violation, not a refusal.
 fn valid_edit_refusal(reason: &EditRefusal, replacements: &[TextReplacement]) -> bool {
     let in_range = |index: u32| (index as usize) < replacements.len();
     match *reason {
-        // A pre-checked request is never empty and carries no empty
-        // anchor: either refusal answering one is a contradiction.
         EditRefusal::EmptyEdits => replacements.is_empty(),
         EditRefusal::EmptyAnchor { index } => replacements
             .get(index as usize)
@@ -4048,8 +3923,6 @@ fn valid_edit_refusal(reason: &EditRefusal, replacements: &[TextReplacement]) ->
     }
 }
 
-/// The I/O error kind one [`EditRefusal`] maps onto — the typed reason
-/// in [`RefusedEdit`] is authoritative; the kind only classifies.
 fn edit_refusal_kind(reason: &EditRefusal) -> io::ErrorKind {
     match reason {
         EditRefusal::Missing { .. } => io::ErrorKind::NotFound,
@@ -4096,7 +3969,6 @@ impl ProcessOutcomeUnknown {
 
     fn wrap(error: io::Error) -> io::Error {
         let kind = match error.kind() {
-            // These kinds signal a pre-dispatch refusal to process callers.
             io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => io::ErrorKind::Other,
             kind => kind,
         };
@@ -4154,11 +4026,6 @@ fn valid_revision(revision: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// The shared source-stamp validator every verified reply passes: the
-/// revision is a well-formed stamp and the identity is the confined
-/// `dev:ino` layout — two canonical decimal halves under the u64 pair
-/// bound. Anything else means the peer cannot account for its answers
-/// honestly.
 fn stamp_violation(stamp: &FileStamp) -> Option<&'static str> {
     if !valid_revision(&stamp.revision) {
         return Some("reply carries an invalid revision");
@@ -4175,13 +4042,6 @@ fn stamp_violation(stamp: &FileStamp) -> Option<&'static str> {
     None
 }
 
-/// The shared complete-line page accounting a `Lines` or `DocumentPage`
-/// reply answers to: the page's own numbers must be internally consistent
-/// and must agree with the request's `offset`/`limit` and the source's
-/// `logical_bytes` (the stamped source size for a `Lines` page, the
-/// decoded Markdown length for a `DocumentPage`). Returns the violation
-/// message — never `Ok` data — because an inconsistent reply means the
-/// peer cannot account for its answers honestly.
 fn page_accounting_violation(
     logical_bytes: u64,
     text: &str,
@@ -4205,11 +4065,6 @@ fn page_accounting_violation(
     {
         return Some("lines reply accounting is impossible");
     }
-    // The shown text is the shown elements joined by `\n`: `shown` zero
-    // is a diagnostic-only page that must carry no bytes, and a nonempty
-    // page must reproduce exactly `shown` split elements — every one of
-    // the `total - shown` unshown source delimiters must then fit inside
-    // the logical length too.
     if shown == 0 {
         if !text.is_empty() {
             return Some("lines reply shown count is inconsistent");
@@ -4222,20 +4077,12 @@ fn page_accounting_violation(
         if minimal > logical_bytes {
             return Some("lines reply contradicts the stamped size");
         }
-        // The `line_limit + 1` shape exists only for a page that retained
-        // the trailing empty element — text then ends in a newline and
-        // the page completed or hit its requested bound, never a budget
-        // stop.
         if shown == shown_limit
             && !(text.ends_with('\n') && matches!(end, LineEnd::Complete | LineEnd::RequestedLimit))
         {
             return Some("lines reply shown count is inconsistent");
         }
     }
-    // `end` must agree with the request and the page's own numbers:
-    // `remaining` is the elements the offset can still address, `selected`
-    // what the window asked for — both derived without overflow. A budget
-    // stop must leave the window unconsumed.
     let remaining = total.saturating_sub(offset.saturating_sub(1));
     let selected = limit.unwrap_or(u64::MAX).min(remaining);
     let valid_end = match end {
@@ -4254,8 +4101,6 @@ fn page_accounting_violation(
     if !valid_end {
         return Some("lines reply end reason is inconsistent");
     }
-    // A complete page from the first line is the whole logical source:
-    // its joined text must reproduce the logical length exactly.
     if *end == LineEnd::Complete && offset == 1 && text_bytes != logical_bytes {
         return Some("lines reply contradicts the stamped size");
     }
@@ -4273,7 +4118,6 @@ fn page_accounting_violation(
 pub struct PhysicalError(pub ReadError);
 
 impl PhysicalError {
-    /// The stable static description of the wrapped code.
     fn message(&self) -> &'static str {
         match self.0 {
             ReadError::Invalid => "physical request invalid",
@@ -4307,9 +4151,6 @@ impl std::fmt::Display for PhysicalError {
 
 impl std::error::Error for PhysicalError {}
 
-/// Maps a stable [`ReadError`] wire code onto an I/O error kind. No raw
-/// path or payload crosses here — only the kind, with the code preserved
-/// downcastable inside the error.
 fn read_error(kind: ReadError) -> io::Error {
     let error_kind = match kind {
         ReadError::Denied => io::ErrorKind::PermissionDenied,

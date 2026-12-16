@@ -149,7 +149,7 @@ fn load_snapshot_start(
     Ok((sequence_from_i64(sequence)?, event_json))
 }
 
-#[allow(clippy::too_many_lines)] // One bounded native request read verifies its complete stored identity.
+#[allow(clippy::too_many_lines)]
 pub fn load_request_snapshot_bounded(
     connection: &Connection,
     conversation: &ConversationId,
@@ -227,8 +227,6 @@ pub fn load_request_snapshot_bounded(
     }
     let (sequence, event_json) = load_snapshot_start(connection, request_id, started_sequence)?;
     let (mut snapshot, metadata_bytes) = configuration::full(connection, &json, max_bytes)?;
-    // Replace the normalized two-byte input array with the flat selected input,
-    // charging the fully reconstructed metadata, including shared configuration.
     let input_budget = max_bytes
         .min(configuration::MAX_BYTES)
         .checked_sub(metadata_bytes.saturating_sub(2))
@@ -264,9 +262,6 @@ pub fn load_request_snapshot_bounded(
     Ok(snapshot)
 }
 
-// These expression indexes cover the original native Journal JSON, rather
-// than optional observation headers. Two starts retain duplicate detection;
-// one winner per terminal kind retains earliest native sequence ordering.
 pub const REQUEST_START_PROBE_SQL: &str =
     "SELECT wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json
     FROM entries INDEXED BY entries_journal_request_id_kind_idx
@@ -415,7 +410,6 @@ thread_local! {
     pub static MANIFEST_DIGEST_READ_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
-// Every caller selects a fixed-size text digest or an empty rejection value.
 pub fn read_manifest_digest(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<String> {
     let digest: String = row.get(index)?;
     #[cfg(any(test, feature = "test-hooks"))]
@@ -716,7 +710,6 @@ pub fn encode_snapshot(snapshot: &RequestSnapshot) -> Result<String, Conversatio
             Ok(())
         }
     }
-    // Produce the logical metadata byte count with the selected input omitted.
     let mut metadata = snapshot.clone();
     metadata.input.clear();
     let mut writer = SnapshotBytes(Vec::new());

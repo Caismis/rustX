@@ -1,7 +1,3 @@
-//! Two plugin registrations that publish identical raw server and tool names
-//! must coexist: distinct registration identities, distinct `ToolId`s, and one
-//! raw remote name on every routing and permission seam.
-
 #[path = "mcp_routes.rs"]
 mod mcp_routes;
 
@@ -186,8 +182,6 @@ fn provenance(plugin: &str) -> PluginProvenance {
     }
 }
 
-/// One generated registration whose raw server name is identical for every
-/// plugin.
 fn plugin_binding(plugin: &str, endpoint: &str) -> (McpServerId, McpServerBinding) {
     let id = crate::tools::mcp::plugin_registration(plugin, RAW_SERVER);
     let provenance = provenance(plugin);
@@ -209,7 +203,6 @@ fn plugin_binding(plugin: &str, endpoint: &str) -> (McpServerId, McpServerBindin
     (id, binding)
 }
 
-/// The same physical endpoint registered as an ordinary native server.
 fn native_binding(endpoint: &str) -> McpServerBinding {
     McpServerBinding {
         credentials: crate::credentials::SourceCredentials::default(),
@@ -437,8 +430,6 @@ async fn call(
     );
 }
 
-/// Two plugins declaring the same raw server and tool name keep separate
-/// registration identities, separate `ToolId`s and one shared raw remote name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plug641_p2_same_raw_tools_have_distinct_ids_and_remote_calls() {
     let dir = tempfile::tempdir().unwrap();
@@ -501,9 +492,6 @@ async fn plug641_p2_same_raw_tools_have_distinct_ids_and_remote_calls() {
     candidate.retire_uncommitted().await;
 }
 
-/// A child verifies the raw remote contract against the peer and installs the
-/// parent's frozen exposed name, even when the colliding sibling that produced
-/// that alias is absent from the child.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plug641_p2_child_verifies_remote_contract_and_freezes_parent_alias() {
     let dir = tempfile::tempdir().unwrap();
@@ -524,8 +512,6 @@ async fn plug641_p2_child_verifies_remote_contract_and_freezes_parent_alias() {
         ),
         cad_binding.policy.execution,
     );
-    // The parent allocated this suffixed alias while a colliding sibling was
-    // present; the child is given only `cad` and must still publish it.
     let frozen_alias = "mcp__cad__tools__search__0123456789".to_owned();
     let plan = SelectedCapabilityPlan {
         resource_sources: std::collections::BTreeSet::new(),
@@ -546,8 +532,6 @@ async fn plug641_p2_child_verifies_remote_contract_and_freezes_parent_alias() {
     assert_eq!(registrations[0].definition.name, frozen_alias);
     assert_eq!(registrations[0].definition.source_local_name(), RAW_TOOL);
 
-    // The same selection with a contract the peer does not publish is refused
-    // rather than silently substituted.
     let mut forged = plan.clone();
     forged.source_tools[0].identity = crate::tools::mcp::identity::mcp_tool_identity(
         &cad_id,
@@ -603,8 +587,6 @@ async fn plug641_p2_reserved_raw_name_routes_through_safe_alias() {
         "the model sees the sanitized alias, never the reserved raw name"
     );
 
-    // The same peer registered natively is still refused by the unchanged
-    // native reserved-name rule.
     let native = McpServerId::new("native-tools");
     let (native_coordinator, native_inputs, _) =
         build_coordinator(&dir, &[(native, native_binding(&peer.endpoint))]);

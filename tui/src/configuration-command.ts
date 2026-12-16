@@ -1,4 +1,3 @@
-/** Configuration commands are Rust-owned. Forward their arguments and streams. */
 import { spawn } from "node:child_process";
 
 export function isNativeConfigurationCommand(argument: string | undefined): boolean {
@@ -14,7 +13,6 @@ export function configurationCommand(argv: readonly string[]): { binary: string;
 export async function forwardConfigurationCommand(command: { binary: string; arguments: string[] }): Promise<number> {
   return new Promise((resolve) => {
     const child = spawn(command.binary, command.arguments, { stdio: "inherit" });
-    // Wait for Rust's owned settlement even when the launcher is interrupted.
     const interrupt = () => { child.kill("SIGINT"); };
     const terminate = () => { child.kill("SIGTERM"); };
     const message = (value: unknown) => {

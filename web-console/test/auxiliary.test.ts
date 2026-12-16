@@ -145,8 +145,6 @@ it('read failure stops automatic polling while exact cancellation remains availa
   const server = await connected(), questions = server.client.auxiliary;
   vi.useFakeTimers(); await questions.submit('A', 'Question');
   server.handlers.set('auxiliary/status', () => { throw new Error('source unavailable'); });
-  // An explicit error response models an unavailable source without changing
-  // controller authority; the cancellation lane never awaits that source.
   server.held.add('auxiliary/status');
   const close = questions.observe('A'); await vi.advanceTimersByTimeAsync(0);
   const pending = server.requests.filter(row => row.request.method === 'auxiliary/status').at(-1)!;
@@ -269,8 +267,6 @@ it('a decoded receipt survives connection loss during response pumping and preve
   const submit = questions.submit('A', 'Original question');
   const original = await server.waitFor('auxiliary/btw', 1);
   const correlation = questions.snapshot('A')!.correlation;
-  // Five reads fill the other RPC slots; the sixth is queued. Releasing the
-  // submission slot must pump it before the original Promise continuation.
   const before = server.requests.filter(row => row.request.method === 'session/list').length;
   const reads = Array.from({ length: 6 }, () => server.client.request({ method: 'session/list', params: { offset: 0, limit: 10 } }, 'sessions').catch(() => {}));
   expect(server.requests.filter(row => row.request.method === 'session/list')).toHaveLength(before + 5);

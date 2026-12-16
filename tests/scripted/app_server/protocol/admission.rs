@@ -1,7 +1,4 @@
-//! Request identity, initialization and admission at the direct connection:
-//! strict wire decoding, negotiated identity, reserved request ids and host
-//! request ownership that outlives a dropped protocol waiter.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -87,8 +84,6 @@ async fn a_draining_host_refuses_attach_before_waiting_for_the_session_catalog()
         let drain = tokio::spawn(async move { host.drain().await });
         probe.before_shutdown.entered().await;
 
-        // A catalog publication can hold this mutex while storage is busy.
-        // Refusal needs neither that publication nor runtime settlement.
         let catalog = f.manager.sessions.catalog.lock().await;
         let mut response = Box::pin(rejected(
             &connection,
@@ -110,8 +105,6 @@ async fn a_draining_host_refuses_attach_before_waiting_for_the_session_catalog()
         connection.close();
         connection.close();
         drop(connection);
-        // Repeated close and drop preserve the drain's proven settlement.
-        // Finishing requires no scheduler yield.
         f.host.finish_drain().unwrap();
         f.close().await;
     })
@@ -281,7 +274,6 @@ async fn manual_compaction_correlation_is_bounded_before_admission() {
                     panic!("invalid correlation must fail")
                 };
                 assert_eq!(failure.error.code, -32602);
-                // Equal cursor and full context prove no start or correlation mutation.
                 assert_eq!(
                     serde_json::to_value(read().await).unwrap(),
                     serde_json::to_value(before).unwrap()
@@ -336,7 +328,6 @@ async fn t01_invalid_identity_precedes_method_and_connection_admission() {
             panic!("typed invalid identity")
         };
         assert_eq!((failure.id, failure.error.code), (None, -32600));
-        // Rejected typed Initialize did not alter connection state.
         initialize(&connection).await;
         for call in [
             Method::DeliveryCancel {
@@ -383,7 +374,7 @@ async fn t20_request_identity_remains_owned_through_response_disposition() {
             panic!("overlapping identity must be refused")
         };
         assert_eq!(failure.error.data, Some(ErrorData::DuplicateRequestId));
-        drop(reply); // Unaccepted response abandoned; exact association is released.
+        drop(reply);
         assert!(matches!(
             connection.handle_request(request()).await,
             Response::Success(_)
@@ -409,8 +400,6 @@ async fn metadata_reads_bypass_full_ordinary_and_observation_lanes_without_borro
             id: RequestId::Integer(id),
             call,
         };
-        // Associations exist before polling. Attachment lifetime has its own
-        // existing32-position bound; it cannot consume ordinary/metadata slots.
         let attachments = (0..32)
             .map(|id| {
                 connection.admitted_request_for_test(request(
@@ -480,13 +469,11 @@ async fn metadata_reads_bypass_full_ordinary_and_observation_lanes_without_borro
             }).await,
             ErrorData::RequestCapacity,
         );
-        // Native computation and a pending writer released no metadata owner.
-        // Physical acceptance releases exactly the read's association.
         assert!(matches!(outbound.poll_hand_off::<()>(|_| Poll::Ready(Ok(()))), Poll::Ready(Ok(_))));
         let replacement = connection.reply(request(302, read())).await;
         assert!(matches!(replacement.produced(), Response::Success(_)));
         assert_eq!(rejected(&connection, settings()).await, ErrorData::RequestCapacity);
-        drop(other_metadata); // Abandoned response disposition also releases exactly one.
+        drop(other_metadata);
         assert!(matches!(connection.handle_request(request(303, settings())).await, Response::Success(_)));
         drop((replacement, outbound, controls, observations, ordinary, attachments));
         assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
@@ -549,8 +536,6 @@ async fn session_creation_uses_bounded_metadata_while_cold_attachments_remain_ow
             rejected(&connection, create()).await,
             ErrorData::RequestCapacity
         );
-        // Even complete creation responses retain the two metadata positions
-        // until disposition. Control capacity remains independent.
         let control = connection
             .reply(request(
                 202,
@@ -663,7 +648,6 @@ async fn t20_observation_cancel_after_admission_before_first_poll_never_dispatch
                 after: None,
             },
         });
-        // No future has been polled. Cancellation must already find the owner.
         let cancelled = call(
             &connection,
             42,
@@ -680,7 +664,6 @@ async fn t20_observation_cancel_after_admission_before_first_poll_never_dispatch
             panic!("cancelled observation")
         };
         assert_eq!(failure.error.data, Some(ErrorData::ObservationCancelled));
-        // Dispatching this nonexistent Child would have produced UnknownAgent.
         connection.close();
         f.close().await;
     })
@@ -722,7 +705,6 @@ async fn t20_aborted_response_waiter_retains_native_operation_reservation_until_
             panic!("physical work still owns identity")
         };
         assert_eq!(failure.error.data, Some(ErrorData::DuplicateRequestId));
-        // Native OperationLease release is the physical termination proof.
         probe.before_operation.release();
         operations.wait_for(|count| *count == 0).await.unwrap();
         assert!(matches!(

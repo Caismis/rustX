@@ -1,25 +1,3 @@
-//! Issue #140: Pi-style structured compaction summaries with cumulative
-//! file-operation metadata — the engine-level extraction contract.
-//!
-//! These regressions pin the metadata contract deterministically:
-//!
-//! - the retired canonical span splits into semantic content (the scripted
-//!   summarizer's structured Markdown body) and canonical tool facts (the
-//!   deterministic extractor's typed [`CompactionSummaryMetadata`]);
-//! - extraction reads native Read/Edit/Write tool calls only, deduplicates,
-//!   orders deterministically, and lets modification win over read;
-//! - cumulative metadata follows the selected compaction lineage, never a
-//!   conversation-global accumulator: a previous summary contributes exactly
-//!   when it is inside the selected retired span;
-//! - generated summary prose is never parsed into metadata;
-//! - the committed summary text appends the deterministic metadata-derived
-//!   `<read-files>`/`<modified-files>` sections.
-//!
-//! The tests drive the real `ContextEngine` planning and preparation
-//! directly. The committed pipeline transition over a real durable store —
-//! including the failure-atomicity matrix — is owned by
-//! `compaction_pipeline.rs`.
-
 use rustx::message::content::TextBlock;
 use rustx::message::types::{
     AssistantContentBlock, AssistantMessageBlock, CompactionSummaryMetadata, InboundKind,
@@ -98,8 +76,6 @@ fn tool_result(id: &str, owner: &MessageId, index: usize, call: &ToolCall) -> Me
     })
 }
 
-/// The canonical first-compaction history of the issue contract:
-/// Read A, Read B, Edit B, Write C.
 pub(super) fn file_operation_history() -> Vec<MessageBlock> {
     let reads = assistant(
         "a1",
@@ -141,10 +117,6 @@ pub(super) fn file_operation_history() -> Vec<MessageBlock> {
     messages
 }
 
-/// The first compaction classifies canonical Read/Edit/Write calls,
-/// deduplicates, orders deterministically, and lets modification win over
-/// read. The committed text appends the metadata-derived XML sections after
-/// the model-produced body.
 #[test]
 fn first_compaction_extracts_trusted_file_metadata_and_renders_structured_sections() {
     let metadata =

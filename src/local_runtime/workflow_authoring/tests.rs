@@ -1,4 +1,3 @@
-//! Native Workflow file authoring contracts (Issue #491).
 use super::super::configuration::UserConfigManager;
 use super::super::configuration::settings::{SettingsError, SourceMutation, SourceTarget};
 use super::super::launch::{HostEnvironment, LaunchRequest};
@@ -26,8 +25,6 @@ impl Roots {
         for directory in [&a, &b, &home.join("rustx/.agents/agents")] {
             std::fs::create_dir_all(directory).unwrap();
         }
-        // Credentials are an environment reference that is never resolved:
-        // offline checks must not need them.
         std::fs::write(
             home.join("rustx/rustx.toml"),
             r#"
@@ -104,8 +101,6 @@ model = "a"
     }
 }
 
-/// The configuration manager of a session in `workspace` for `home`, as
-/// another process opens it.
 fn manager_at(home: &Path, workspace: &Path) -> UserConfigManager {
     let request = LaunchRequest {
         workspace: Some(workspace.to_path_buf()),
@@ -510,7 +505,6 @@ fn the_same_identity_is_independently_addressable_in_every_scope() {
     for (target, description) in [(&user, "global"), (&a, "workspace a"), (&b, "workspace b")] {
         roots.create(target, "review", description);
     }
-    // Each listing holds exactly the file its scope physically owns.
     for (target, directory, description, shadows) in [
         (&user, roots.user_directory(), "global", false),
         (&a, roots.a.join(".agents/workflows"), "workspace a", true),
@@ -534,7 +528,6 @@ fn the_same_identity_is_independently_addressable_in_every_scope() {
     let user_bytes = std::fs::read(roots.user_directory().join("review.yaml")).unwrap();
     let b_bytes = std::fs::read(roots.b.join(".agents/workflows/review.yaml")).unwrap();
 
-    // Save, copy and delete in Workspace A touch only Workspace A.
     let source = roots.read(&a, "review");
     let mut document = *source.document.unwrap();
     document.description = "edited in a".into();
@@ -577,7 +570,6 @@ fn the_same_identity_is_independently_addressable_in_every_scope() {
     roots
         .write(&a, "review", &saved, WorkflowEdit::Delete)
         .unwrap();
-    // Deleting the override exposes the Global file; it deletes nothing else.
     assert!(!roots.read(&a, "review").present);
     assert_eq!(effective().path, roots.user_directory().join("review.yaml"));
     assert_eq!(
@@ -604,8 +596,6 @@ fn create_writes_the_native_minimal_program_and_never_overwrites() {
         crate::runtime::workflow::WorkflowNodeDefinition::Start {}
     ));
     WorkflowProgram::compile(id("fresh"), document.definition).unwrap();
-    // An existing target is a conflict for the absent revision, and an
-    // invalid create even with its exact revision.
     assert!(matches!(
         roots.write(
             &target,
@@ -630,8 +620,6 @@ fn create_writes_the_native_minimal_program_and_never_overwrites() {
         ),
         Err(SettingsError::Invalid)
     ));
-    // As a Dify draft, an empty description is still written; the file
-    // then reads as unfinished, its problem named by its native path.
     roots
         .write(
             &target,
@@ -684,8 +672,6 @@ fn each_scope_enables_its_own_files_in_its_own_configuration() {
         enabled(&SourceTarget::User),
         (user.clone(), vec!["daily.yaml".into()])
     );
-    // The Workspace has no configuration yet; enabling creates it, and its
-    // listing names only its own files.
     let (missing, none) = enabled(&a);
     assert_eq!((missing.as_str(), none.len()), ("missing", 0));
     let local = enable(&a, "missing", "local", true).unwrap();
@@ -694,7 +680,6 @@ fn each_scope_enables_its_own_files_in_its_own_configuration() {
         enabled(&workspace(&roots.b)).1,
         [] as [std::string::String; 0]
     );
-    // A stale revision is a conflict; disabling keeps the rest of the file.
     assert!(matches!(
         enable(&SourceTarget::User, "missing", "daily", false),
         Err(SettingsError::Conflict { .. })
@@ -818,7 +803,6 @@ fn malformed_files_are_reported_and_never_replaced_by_empty_programs() {
         "unsupported_number"
     );
 
-    // Reading keeps the bytes and their revision and offers no document.
     let source = roots.read(&target, "broken");
     assert!(source.present);
     assert!(source.document.is_none());
@@ -829,7 +813,6 @@ fn malformed_files_are_reported_and_never_replaced_by_empty_programs() {
     );
     assert!(roots.read(&target, "unsafe").document.is_none());
 
-    // An explicit whole-file replacement against the exact revision repairs it.
     let repaired = definition(AGENT_PROGRAM);
     roots
         .write(
@@ -858,13 +841,11 @@ fn revisions_guard_external_edits_and_competing_editors() {
             document: Box::new(document),
         }
     };
-    // Two editors from the same base: the second cannot overwrite the first.
     let first = roots.write(&target, "flow", &base, edit("first")).unwrap();
     assert!(matches!(
         roots.write(&target, "flow", &base, edit("second")),
         Err(SettingsError::Conflict { expected, actual, .. }) if expected == base && actual == first
     ));
-    // An external modification is observed, never silently overwritten.
     let external = format!("{}\n# external\n", std::fs::read_to_string(&path).unwrap());
     std::fs::write(&path, &external).unwrap();
     assert!(matches!(
@@ -876,7 +857,6 @@ fn revisions_guard_external_edits_and_competing_editors() {
         Err(SettingsError::Conflict { .. })
     ));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
-    // External deletion is a conflict too.
     let current = roots.read(&target, "flow").revision;
     std::fs::remove_file(&path).unwrap();
     assert!(matches!(
@@ -928,7 +908,6 @@ fn copy_guards_its_source_revision_and_destination_absence() {
     let copied = roots.read(&target, "copied");
     assert_eq!(copied.document, roots.read(&target, "origin").document);
     assert_eq!(roots.read(&target, "origin").revision, source);
-    // A copy never crosses scopes: the source is this scope's file.
     assert!(matches!(
         roots.write(
             &workspace(&roots.b),
@@ -941,7 +920,6 @@ fn copy_guards_its_source_revision_and_destination_absence() {
         ),
         Err(SettingsError::Conflict { actual, .. }) if actual == "missing"
     ));
-    // A malformed source is never copied.
     std::fs::write(roots.a.join(".agents/workflows/bad.yaml"), "description: [").unwrap();
     let bad = roots.read(&target, "bad").revision;
     assert!(matches!(
@@ -975,7 +953,6 @@ fn redirected_and_oversized_workflow_files_are_refused_without_outside_writes() 
     };
     let before = outside_bytes();
 
-    // A redirected Workflow directory.
     let a = workspace(&roots.a);
     std::fs::create_dir_all(roots.a.join(".agents")).unwrap();
     std::os::unix::fs::symlink(&outside, roots.a.join(".agents/workflows")).unwrap();
@@ -1005,7 +982,6 @@ fn redirected_and_oversized_workflow_files_are_refused_without_outside_writes() 
             .is_err()
     );
 
-    // A redirected Workflow file.
     let b = workspace(&roots.b);
     let directory = roots.b.join(".agents/workflows");
     std::fs::create_dir_all(&directory).unwrap();
@@ -1023,7 +999,6 @@ fn redirected_and_oversized_workflow_files_are_refused_without_outside_writes() 
     assert!(roots.write(&b, "leak", "missing", replace.clone()).is_err());
     assert_eq!(outside_bytes(), before);
 
-    // An aliased or relative Workspace target is not this Workspace.
     let alias = roots.a.parent().unwrap().join("alias");
     std::os::unix::fs::symlink(&roots.b, &alias).unwrap();
     for target in [workspace(&alias), workspace(Path::new("relative"))] {
@@ -1038,7 +1013,6 @@ fn redirected_and_oversized_workflow_files_are_refused_without_outside_writes() 
         );
     }
 
-    // An oversized file is listed with its bound diagnostic.
     std::fs::remove_file(directory.join("leak.yaml")).unwrap();
     std::fs::write(
         directory.join("huge.yaml"),
@@ -1079,8 +1053,6 @@ fn committed_but_unconfirmed_publication_is_reported_without_replay() {
         matches!(outcome, Err(SettingsError::Committed)),
         "{outcome:?}"
     );
-    // The bytes were published exactly once: a reread shows the commit, and
-    // the stale base can no longer write.
     let reread = roots.read(&target, "flow");
     assert_eq!(*reread.document.unwrap(), document);
     assert_ne!(reread.revision, base);
@@ -1177,7 +1149,6 @@ fn offline_checks_are_side_effect_free_and_keep_structure_and_dependencies_apart
     );
     assert!(report.explanation.is_some());
 
-    // A missing profile is a dependency fact of a structurally valid file.
     let missing = definition(&AGENT_PROGRAM.replace("profile: reviewer", "profile: absent"));
     let report = roots
         .manager
@@ -1195,8 +1166,6 @@ fn offline_checks_are_side_effect_free_and_keep_structure_and_dependencies_apart
     assert_eq!(report.agent_nodes[0].profile.as_str(), "absent");
     assert!(report.agent_nodes[0].inspection.is_none());
 
-    // A Global file has no dependency context unless one is named, and is
-    // never checked in another Workspace's place implicitly.
     let user = roots
         .manager
         .check_workflow(
@@ -1228,7 +1197,6 @@ fn offline_checks_are_side_effect_free_and_keep_structure_and_dependencies_apart
         Err(SettingsError::Invalid)
     ));
 
-    // An invalid structure reports its path and checks no dependencies.
     let mut broken = valid;
     broken.block.edges.clear();
     let report = roots
@@ -1242,12 +1210,9 @@ fn offline_checks_are_side_effect_free_and_keep_structure_and_dependencies_apart
     assert_eq!(report.dependencies, WorkflowDependencies::NotChecked);
     assert!(report.explanation.is_none());
     assert_eq!(report.agent_nodes.len(), 0);
-    // Nothing was written by any check.
     assert!(!roots.a.join(".agents").exists());
 }
 
-/// Every native example survives YAML → definition → wire JSON → definition
-/// → canonical YAML with the same meaning and compiles under its identity.
 #[test]
 fn native_examples_round_trip_semantically_through_canonical_serialization() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/local-runtime");
@@ -1282,9 +1247,6 @@ fn native_examples_round_trip_semantically_through_canonical_serialization() {
     }
 }
 
-/// A program whose single node identity is `width` bytes of an invalid
-/// identity: below the native file bound, structurally invalid, and copied
-/// by the parser into both the diagnostic path and its detail.
 fn oversized_identity(width: usize) -> String {
     let node = "N".repeat(width);
     format!(
@@ -1318,7 +1280,6 @@ fn diagnostics_and_listings_stay_bounded_for_oversized_invalid_identities() {
             .as_ref()
             .is_none_or(|detail| detail.len() <= MAX_WORKFLOW_DIAGNOSTIC_BYTES)
     );
-    // The bounded path still locates the owning block.
     assert!(
         "block.nodes".starts_with(&diagnostic.path) || diagnostic.path.starts_with("block"),
         "{}",
@@ -1357,7 +1318,6 @@ fn diagnostics_and_listings_stay_bounded_for_oversized_invalid_identities() {
 
 #[test]
 fn one_listing_entry_is_reduced_to_its_share_without_losing_its_identity() {
-    // Control characters expand sixfold when escaped as JSON.
     let escaped = |bytes: usize| "\u{1}".repeat(bytes);
     let summary = WorkflowFileSummary {
         file_name: format!("{}.yaml", "x".repeat(200)),
@@ -1389,8 +1349,6 @@ fn one_listing_entry_is_reduced_to_its_share_without_losing_its_identity() {
     assert_eq!(fitted.revision, "sha256:0");
 }
 
-/// `AGENT_PROGRAM` whose input defaults `values` to the given numeric
-/// literals, under a `number` element contract.
 fn returning(literals: &[&str]) -> String {
     let items = literals.join(", ");
     AGENT_PROGRAM.replace(
@@ -1404,8 +1362,6 @@ fn the_browser_number_contract_holds_for_reading_checking_and_replacing() {
     let roots = Roots::new();
     let target = workspace(&roots.a);
     let directory = roots.a.join(".agents/workflows");
-    // A valid native file the browser would change: it prints `1.0` as `1`,
-    // after which the constructed array no longer has one element type.
     let floats = returning(&["1.0", "1.5"]);
     if let Err(error) = crate::local_runtime::workflow_resources::compile_definition(
         &id("floats"),
@@ -1430,16 +1386,12 @@ fn the_browser_number_contract_holds_for_reading_checking_and_replacing() {
         "unsupported_number"
     );
 
-    // What a browser can hold is editable: safe integers and non-integral
-    // floats, and integral floats from 1e21, which it prints in exponent form.
     let editable = returning(&["2.5", "1.5", "-0.25", "1.0e21"]);
     std::fs::write(directory.join("floats.yaml"), &editable).unwrap();
     let source = roots.read(&target, "floats");
     assert!(source.diagnostic.is_none(), "{:?}", source.diagnostic);
     let document = source.document.unwrap();
 
-    // A candidate carrying a number the browser already changed is refused
-    // by check and by replace alike, and the file is untouched.
     for literal in ["9007199254740992", "1.0", "-0.0"] {
         let candidate = definition(&returning(&[literal, "1.5"]));
         let report = roots
@@ -1482,8 +1434,6 @@ fn a_checked_candidate_names_the_revision_its_normalized_commit_takes() {
     let roots = Roots::new();
     let target = workspace(&roots.a);
     let base = roots.create(&target, "review", "seed");
-    // As a browser authors it: an ordinary edge without `port`, and no
-    // `timeout_seconds`. Native writes both normalized.
     let mut candidate: serde_json::Value = serde_json::to_value(definition(AGENT_PROGRAM)).unwrap();
     candidate.as_object_mut().unwrap().remove("timeout_seconds");
     for edge in candidate["block"]["edges"].as_array_mut().unwrap() {
@@ -1519,9 +1469,6 @@ fn a_checked_candidate_names_the_revision_its_normalized_commit_takes() {
     );
 }
 
-/// Seed `directory` with Workflow files written as an external editor would:
-/// `valid` files named `<prefix><n>` holding `content`, and `invalid_names`
-/// files whose names are no Workflow identity at all.
 fn seed(directory: &Path, prefix: &str, valid: usize, invalid_names: usize, content: &[u8]) {
     std::fs::create_dir_all(directory).unwrap();
     for index in 0..valid {
@@ -1541,7 +1488,6 @@ impl Roots {
         self.a.join(".agents/workflows")
     }
 
-    /// Canonical bytes of a valid minimal Workflow, written by native code.
     fn minimal_bytes(&self) -> Vec<u8> {
         self.create(&SourceTarget::User, "template_source", "Template.");
         let path = self.user_directory().join("template_source.yaml");
@@ -1550,7 +1496,6 @@ impl Roots {
         bytes
     }
 
-    /// What discovery composes for `workspace` (none: User only).
     fn discover(&self, workspace: Option<&Path>) -> crate::runtime::workflow::WorkflowCatalog {
         crate::local_runtime::workflow_resources::load(workspace, &self.home.join("rustx/.agents"))
             .unwrap()
@@ -1614,7 +1559,6 @@ fn a_large_scope_still_allows_guarded_replace_and_delete() {
         )
         .unwrap();
     let doomed = roots.read(&SourceTarget::User, "o001").revision;
-    // A delete keeps its revision guard.
     assert!(matches!(
         roots.write(
             &SourceTarget::User,
@@ -1644,9 +1588,6 @@ fn a_large_scope_still_allows_guarded_replace_and_delete() {
     );
 }
 
-/// Run `operation` on its own thread and require it to finish in time: a
-/// writer waiting for a lock it already holds fails the test instead of
-/// hanging the suite.
 fn bounded<T: Send + 'static>(operation: impl FnOnce() -> T + Send + 'static) -> T {
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || done.send(operation()).unwrap());
@@ -1658,7 +1599,6 @@ fn bounded<T: Send + 'static>(operation: impl FnOnce() -> T + Send + 'static) ->
 #[test]
 fn coincident_workspace_and_user_scopes_allow_creation_and_copy() {
     let roots = Roots::new();
-    // A Workspace at `~/rustx`: its Workflow directory is the User one.
     let coincident = roots.home.join("rustx");
     let target = workspace(&coincident);
     let manager = roots.manager.clone();
@@ -1698,7 +1638,6 @@ fn coincident_workspace_and_user_scopes_allow_creation_and_copy() {
         })
     };
     copied.unwrap();
-    // Both are listed and read through either scope at once.
     for scope in [&target, &SourceTarget::User] {
         let library = roots.manager.workflow_library(scope).unwrap();
         assert!(library.diagnostic.is_none());
@@ -1722,7 +1661,6 @@ fn coincident_workspace_and_user_scopes_allow_creation_and_copy() {
     );
 }
 
-/// The names directly in `directory`.
 fn names(directory: &Path) -> std::collections::BTreeSet<String> {
     std::fs::read_dir(directory)
         .unwrap()
@@ -1734,8 +1672,6 @@ fn names(directory: &Path) -> std::collections::BTreeSet<String> {
 fn writer_lock_history_never_counts_toward_discovery_of_a_directory() {
     let roots = Roots::new();
     let directory = roots.user_directory();
-    // Real create/delete cycles leave each document's lock behind, all of
-    // them inside the one lock directory.
     for round in 0..3 {
         let name = format!("cycle_{round}");
         let revision = roots.create(&SourceTarget::User, &name, "Short-lived.");
@@ -1748,7 +1684,6 @@ fn writer_lock_history_never_counts_toward_discovery_of_a_directory() {
         );
     }
     assert_eq!(names(&directory), [".rustx-locks".to_owned()].into());
-    // Representative history: far more locks than discovery reads entries.
     let locks = directory.join(".rustx-locks");
     for index in 0..1100 {
         std::fs::write(locks.join(format!("{index:064x}.lock")), b"").unwrap();
@@ -1780,13 +1715,10 @@ fn writer_lock_history_never_counts_toward_discovery_of_a_directory() {
     assert!(catalog.get(&id("copied_after")).is_some());
 }
 
-/// Use another fixture so the first write here still initializes lock metadata.
 fn external_bytes(_roots: &Roots) -> Vec<u8> {
     Roots::new().minimal_bytes()
 }
 
-/// The reported first-use boundary, prepared outside rustX: `kept.yaml` and
-/// 1023 ordinary files, 1024 entries, and no lock metadata yet.
 fn seed_first_use(directory: &Path, kept: &[u8]) {
     std::fs::create_dir_all(directory).unwrap();
     std::fs::write(directory.join("kept.yaml"), kept).unwrap();
@@ -1797,7 +1729,6 @@ fn seed_first_use(directory: &Path, kept: &[u8]) {
     assert!(!directory.join(".rustx-locks").exists());
 }
 
-/// List, read and discover `kept` in `target`, exactly as seeded.
 fn assert_kept(roots: &Roots, target: &SourceTarget, kept: &[u8]) {
     let library = roots.manager.workflow_library(target).unwrap();
     assert!(library.diagnostic.is_none(), "{:?}", library.diagnostic);
@@ -1894,7 +1825,7 @@ fn a_workspace_addition_never_makes_a_full_global_directory_unreadable() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One source cut proves finite pages, complete traversal and stale refusal.
+#[allow(clippy::too_many_lines)]
 fn model_choices_are_paged_revision_fenced_and_do_not_enlarge_workflow_reads() {
     let roots = Roots::new();
     let target = workspace(&roots.a);
@@ -1908,9 +1839,6 @@ fn model_choices_are_paged_revision_fenced_and_do_not_enlarge_workflow_reads() {
     for index in 0..73 {
         profiles.insert(format!("profile-{index:03}"), serde_json::json!({}));
     }
-    // Both source documents stay below their 1 MiB file bound. Their composed
-    // catalog exceeds a single response through two distinct Model owners.
-    // General catalog identities this long cannot be Workflow selectors.
     profiles.insert("z".repeat(800_000), serde_json::json!({}));
     model["profiles"] = profiles.into();
     model["default_profile"] = "profile-000".into();
@@ -2029,7 +1957,6 @@ fn title_search_unions_qualified_producers_with_original_paths_before_catalog_li
     let done = json!({"type":"return","outputs":[]});
     let private = json!({"nodes": {"workflow_start":{"type":"start"},"inner":model},"edges": [{"from":"workflow_start","to":"inner"}],});
     let mut input = empty.clone();
-    // More nonmatches than the UI's catalog bound must not hide later matches.
     for index in 0..150 {
         input["properties"][format!("a{index:03}")] = json!({"type":"string"});
     }
@@ -2067,7 +1994,6 @@ fn title_search_unions_qualified_producers_with_original_paths_before_catalog_li
             .iter()
             .map(|choice| choice.path.clone())
             .collect::<Vec<_>>(),
-        // A matching producer title qualifies the producer and its fields.
         std::iter::once(vec!["args", "Draft"])
             .chain(["first", "second"].into_iter().flat_map(|node| {
                 [
@@ -2097,8 +2023,6 @@ fn title_search_unions_qualified_producers_with_original_paths_before_catalog_li
     let limited = analyze(limited);
     assert_eq!(limited.analysis.references.len(), 2);
     assert!(limited.analysis.truncated);
-    // As in Dify, a body sees the titled nodes around it; its own node's
-    // title does not match.
     let mut private = query.clone();
     private.consumer.address.block = serde_json::from_value(json!([{"node":"loop"}])).unwrap();
     private.consumer.address.node = "inner".into();

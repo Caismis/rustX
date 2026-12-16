@@ -115,7 +115,6 @@ impl StatisticsFold {
             return;
         }
         if matches!(event, RuntimeEvent::AttemptStarted { .. }) {
-            // An abandoned interval must not bridge a process restart or idle gap.
             if let Some(active) = &self.view.duration.active {
                 self.settle(active.observed_at);
             }

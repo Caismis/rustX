@@ -1,5 +1,3 @@
-//! Disposable observations for a single live runtime instance.
-
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use rustx_types::{

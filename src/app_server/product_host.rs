@@ -1,5 +1,3 @@
-//! Private Product Host file-read seam. Never an ordinary App Server Method.
-//! Transport authentication creates the read authority; JSON cannot create it.
 use super::{
     delivery_access,
     host::AppServerHost,
@@ -20,7 +18,6 @@ pub(crate) const PATH: &str = "/product-host/file-read";
 pub(crate) const SUBPROTOCOL: &str = "rustx.product-host.file-read.v5";
 pub(crate) const OBSERVE_PATH: &str = "/product-host/file-observe";
 pub(crate) const OBSERVE_SUBPROTOCOL: &str = "rustx.product-host.file-observe.v1";
-/// A complete file can be much larger than an ordinary RPC record.
 const FILE_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[cfg(test)]
@@ -78,7 +75,6 @@ impl Default for Pause {
 }
 #[cfg(test)]
 impl Pause {
-    /// The next [`Pause::enter`] parks until [`Pause::release`].
     pub(crate) fn arm(&self) {
         self.entered.send_replace(false);
         self.proceed.send_replace(false);
@@ -314,7 +310,7 @@ where
         biased;
         () = shutdown.cancelled() => None,
         () = authorization.cancelled() => None,
-        _ = socket.next() => None, // close, EOF, error or a second payload revokes this single operation
+        _ = socket.next() => None,
         result = &mut read => Some(result),
     };
     let Some((result, publication)) = result else {
@@ -382,8 +378,6 @@ where
             result.map_err(io::Error::other)??;
         },
     }
-    // A read already retired before cancellation can acknowledge the same clean
-    // close, without turning a known settlement into a transport-loss outcome.
     tokio::time::timeout(super::transport::WRITE_TIMEOUT, socket.close())
         .await
         .map_err(io::Error::other)?
@@ -425,8 +419,6 @@ pub(crate) enum ReadSource {
         artifact_id: crate::runtime::ArtifactId,
     },
 }
-/// The read and, once its route is found, the publication that decides its
-/// response.
 async fn read(
     host: AppServerHost,
     request: FileRead,
@@ -441,7 +433,6 @@ async fn read(
     let Some(route) = host.file_route(&request.target) else {
         return (Err(domain(ErrorData::StaleAttachment)), None);
     };
-    // A socket's one operation: its own table, under the fixed id 0.
     let publication = std::sync::Arc::new(delivery_access::Operations::default())
         .register(
             &RequestId::Integer(0),
@@ -624,8 +615,6 @@ enum PreviewCommand {
     },
 }
 
-/// A bounded idle source owner multiplexes two physical page requests. Each
-/// request still owns the existing descriptor-authorized read/publication fence.
 #[allow(clippy::too_many_lines)]
 async fn serve_preview<S>(
     socket: super::transport::websocket::Socket<S>,
@@ -761,7 +750,6 @@ where
         Ok(())
     }.await;
     host.revocations().revoke(|| authorization.cancel());
-    // Never acknowledge cancellation while a detached descriptor read survives.
     while tasks.join_next().await.is_some() {}
     tokio::time::timeout(super::transport::WRITE_TIMEOUT, socket.close())
         .await

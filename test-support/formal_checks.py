@@ -6,6 +6,9 @@ import re
 import subprocess
 import sys
 
+REQUEST_MODELS = ("RequestInput", "Summary")
+DURABLE_MODELS = ("FinalSettlement", "CodeModeReplay")
+
 ROOT = Path(__file__).resolve().parents[1]
 JAR = Path(os.environ.get("TLC_JAR", "~/.cache/tla/tla2tools.jar")).expanduser().resolve()
 LEAN = os.environ.get("LEAN_BIN", "lean")
@@ -45,18 +48,35 @@ def check_tlc(tmp, name, spec, config, rule=None):
         print(next(line for line in output.splitlines() if re.match(r"^\d+ states generated", line)))
 
 
+def theorem_lines(source):
+    declarations = {}
+    for number, line in enumerate(source.splitlines(), 1):
+        if not re.search(r"\btheorem\b", line) or line.lstrip().startswith("--"):
+            continue
+        match = re.match(r"\s*(?:@\[[^\]]+\]\s*)*(private\s+)?theorem\s+(\w+)(?=\s|:|$)", line)
+        if not match or len(re.findall(r"\btheorem\b", line)) > 1:
+            sys.exit(f"Unsupported theorem declaration on line {number}: {line.strip()}")
+        if not match[1]:
+            if match[2] in declarations:
+                sys.exit(f"Duplicate theorem name on line {number}: {match[2]}")
+            declarations[match[2]] = number
+    return declarations
+
+
 def check_lean(tmp, name, source, theorem=None):
     file = tmp / f"{name}.lean"
     file.write_text(source)
     output = run([LEAN, "-DwarningAsError=true", file.name], tmp, failure=bool(theorem))
-    declarations = {m[1]: source.count("\n", 0, m.start()) + 1
-                    for m in re.finditer(r"^theorem (\w+)", source, re.MULTILINE)}
+    declarations = theorem_lines(source)
     if theorem:
-        errors = re.findall(rf"{name}\.lean:(\d+):\d+: error:", output)
+        errors = re.findall(rf"^{name}\.lean:(\d+):\d+: error: (.*)$", output, re.MULTILINE)
+        proof_errors = ("omega could not prove", "unsolved goals", "type mismatch",
+                        "application type mismatch", "tactic 'rfl' failed", "tactic 'subst' failed")
         start = declarations[theorem]
         end = min((line for line in declarations.values() if line > start), default=len(source.splitlines()) + 1)
         proof_failed = re.search(rf"^'{name}\.{theorem}' depends on axioms: .*sorryAx", output, re.MULTILINE)
-        if not errors or not start <= int(errors[0]) < end or not proof_failed:
+        if (not errors or not start <= int(errors[0][0]) < end
+                or not errors[0][1].startswith(proof_errors) or not proof_failed):
             sys.exit(f"Expected a proof failure in {theorem}\n{output}")
         print(f"Rejected lean:{theorem}")
         return

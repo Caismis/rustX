@@ -1,6 +1,3 @@
-//! Issue #96: current runtime configuration is re-composed on resume while
-//! intentionally Session-local model state survives.
-
 use crate::launch_fixture::LaunchFixture;
 use std::sync::Arc;
 
@@ -195,9 +192,6 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
     );
     product.shutdown().await.unwrap();
     drop(product);
-    // The Session-local model selection is durable Session state, written by
-    // its native owner exactly as App Server `session/setModel` does for a
-    // cold Session.
     let controller =
         rustx::local_runtime::session_controller::SessionController::open(&startup.runtime_root)
             .unwrap();
@@ -286,9 +280,6 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
             .collect::<Vec<_>>(),
         vec!["new-skill"]
     );
-    // Issue #259 regression 1/4: the ordinary selection is empty and stays
-    // empty — and the extension-provided `todo` Tool is still active, because
-    // ordinary Tool selection is not the authority that composes it.
     assert_eq!(
         snapshot.tool_registry().names(),
         vec!["todo_write", "codemode"]
@@ -354,9 +345,6 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
     );
     let tools = capability_tools(&resumed_endpoint, &capability_page, "tools");
     let available_tools = capability_tools(&resumed_endpoint, &capability_page, "available_tools");
-    // The client view agrees with the runtime: the active set is exactly the
-    // extension-provided Tool, and the ordinary available catalog does not
-    // contain it (Issue #259).
     assert_eq!(
         tools
             .iter()
@@ -369,7 +357,6 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
         [] as [rustx::observation::capability_source::RuntimeClientTool; 0]
     );
     assert!(!available_tools.iter().any(|tool| tool.name == "todo_write"));
-    // Accept durable user work before creating an independent Session.
     let submitted = resumed_endpoint
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
             id: RequestId::new(6),
@@ -532,19 +519,6 @@ model = "local/model-a"
     );
 }
 
-// ---------------------------------------------------------------------------
-// Issue #256: the Runtime Client effective-extension projection of a root
-// Agent runtime.
-// ---------------------------------------------------------------------------
-
-/// The frozen effective native Agent Extension composition the Runtime Client
-/// projects for one live root runtime.
-///
-/// This reads the authoritative host snapshot, which is the only external
-/// read model of the projection. It is deliberately *not* derived from
-/// `runtime().native_extensions()` here: the point of these regressions is
-/// that the wire projection agrees with the runtime, so both sides are read
-/// independently and compared.
 fn projected_extensions(
     runtime: &rustx::local_runtime::composition::LocalConversationRuntime,
 ) -> Option<EffectivePlugins> {
@@ -557,10 +531,6 @@ fn projected_extensions(
         .effective_plugins
 }
 
-/// A composition with the given Agent Status contributors and the Todo
-/// extension composed.
-///
-/// Each fixture explicitly enables Todo independently of the builtin selection.
 fn composed(time: bool, timezone: Option<chrono_tz::Tz>, background: bool) -> EffectivePlugins {
     EffectivePlugins {
         goal: None,
@@ -577,7 +547,6 @@ fn composed(time: bool, timezone: Option<chrono_tz::Tz>, background: bool) -> Ef
     }
 }
 
-/// The composition with no native Agent Extension at all.
 fn uncomposed() -> EffectivePlugins {
     EffectivePlugins {
         goal: None,
@@ -586,31 +555,10 @@ fn uncomposed() -> EffectivePlugins {
     }
 }
 
-/// Issue #256 regressions 1, 2 and 3, plus the deliberate disagreement with
-/// `config show --sources`.
-///
-/// A live root runtime projects the exact composition it froze at
-/// `LocalConversationCore::compose`: the Time enablement, the frozen IANA
-/// timezone, and the Background enablement, as authored — not defaults, and
-/// not today's disk. A launch that composes no Agent Status projects
-/// `agent_status = None` unambiguously, which is a different value from a
-/// composed extension with both contributors switched off.
-///
-/// Enablement is never inferred from Agent Status observations: this runtime
-/// has emitted none at all — its composed-status window is provably empty —
-/// and the extension still reports as composed.
-///
-/// Finally, editing the document after launch makes the two configuration
-/// surfaces disagree, and that disagreement is the contract: a fresh
-/// prospective resolution (the authority behind `config show --sources`)
-/// sees the new document while the attached runtime keeps projecting the
-/// composition it is actually running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ext256_a_live_root_projects_its_frozen_effective_extension_composition() {
     let root = tempfile::tempdir().expect("root");
     let config_path = root.path().join("rustx.toml");
-    // Every contributor field is deliberately non-default, so a projection
-    // that quietly substituted built-in defaults could not pass.
     std::fs::write(
         &config_path,
         toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-ext256", "agent": {"model": {"model": "local/model-a"}, "context":{"time":{"enabled":true,"timezone":"Asia/Shanghai"}}, "tools":{"native":{"read":"direct","todo":"direct"}}}})).unwrap(),
@@ -637,29 +585,22 @@ async fn ext256_a_live_root_projects_its_frozen_effective_extension_composition(
         Some(composed(true, Some(chrono_tz::Asia::Shanghai), true)),
         "the projection is the exact frozen composition, contributor by contributor"
     );
-    // One source of truth: the wire projection and the runtime's own frozen
-    // composition are the same value, not two independently maintained ones.
     assert_eq!(
         snapshot.effective_plugins,
         Some(EffectivePlugins::project(
             &live.runtime().native_extensions()
         )),
     );
-    // A root composition is launch-frozen, and the lifetime says so.
 
     assert_eq!(
         snapshot.settings_evidence,
         rustx::runtime_client::settings::SettingsEvidence::LiveSession
     );
-    // Regression 3: no Agent Status observation exists anywhere in this
-    // runtime, and the extension is still reported as composed. Enablement
-    // is a composition fact, not an observation fact.
     assert!(
         snapshot.statuses.is_empty(),
         "no status has been composed for any step yet"
     );
 
-    // The deliberate divergence with the prospective configuration surface.
     std::fs::write(
         &config_path,
         toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-ext256", "agent": {"model": {"model": "local/model-a"}, "tools": {"native": {"read": "direct", "todo":"direct"}}}}))

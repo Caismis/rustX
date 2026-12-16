@@ -4,7 +4,6 @@ import { messageDescriptor } from '../../../protocol/app-server/message-descript
 import { contentRefKey } from '../../../protocol/app-server/content-identity';
 
 export const HISTORY_PAGE_SIZE = 32;
-// Native Turn directory pages have their own count bound.
 export const TURN_PAGE_SIZE = 64;
 /** A gesture retains the exact outline cut; ordinal zero is only a local live anchor. */
 export type TurnSelection = { turn: ObservedTurn; cut?: ConversationReadCut } | number;
@@ -16,7 +15,6 @@ export function turnPageCount(page: ObservedTurnPage): number {
   return Number(total);
 }
 export const HISTORY_PAGE_MAX_BYTES = 8 * 1024 * 1024;
-/** A resident window includes its descriptors, native bindings and recovery state. */
 function exceedsHistoryBudget(page: RuntimeClientTranscriptPage) {
   return (page.entries?.length ?? 0) + (page.deferred_entries?.length ?? 0) > 512
     || JSON.stringify(page).length > HISTORY_PAGE_MAX_BYTES;
@@ -47,10 +45,8 @@ function merge(older: RuntimeClientTranscriptEntry[], newer: RuntimeClientTransc
   const freshMessages = new Set(newer.flatMap(entry => entry.item.type === 'message' ? [entry.item.message.id] : []));
   const entries = new Map(older.filter(entry => entry.item.type !== 'message' || !freshMessages.has(entry.item.message.id)).map(entry => [entry.cursor, entry]));
   for (const entry of newer) entries.set(entry.cursor, entry);
-  // Transcript positions are specified numeric durable order, never opaque IDs.
   return [...entries.values()].sort((a, b) => BigInt(a.cursor) < BigInt(b.cursor) ? -1 : 1);
 }
-/** One native transcript position has exactly one inline or deferred representation. */
 function pageRows(page: RuntimeClientTranscriptPage) {
   return new Map([
     ...(page.deferred_entries ?? []).map(item => [item.offset, messageDescriptor(item.value)?.identity != null
@@ -77,7 +73,6 @@ function mergePages(older: RuntimeClientTranscriptPage, newer: RuntimeClientTran
     ...(drafts.size || chains.size ? { model_recovery: { drafts: [...drafts.values()], chains: [...chains.values()] } } : {}),
     collections: [...collections.values()], content: pageBindings(entries, [older, newer]) };
 }
-/** Preserve exact source references while remapping only local loaded row paths. */
 function pageBindings(entries: RuntimeClientTranscriptEntry[], pages: RuntimeClientTranscriptPage[]): ContentBinding[] {
   const bindings = new Map<string,ContentBinding>();
   for (const page of pages) for (const binding of page.content ?? []) {
@@ -116,10 +111,6 @@ function mergeLiveTranscript(previous: TranscriptCache | undefined, page: Runtim
   const held = pageRows(previous.page);
   const overlap = [...held].some(([cursor, identity]) => fresh.get(cursor) === identity);
   if (!overlap) {
-    // A bounded native head delivers only its newest rows. One atomic
-    // transition may slide that window past every loaded row: all held
-    // positions are then strictly older history to retain, never a rewritten
-    // lineage. Only interleaved or backward moves replace the cache.
     if (held.size && fresh.size) {
       const positions = (rows: Map<number | string, string>) => [...rows.keys()].map(key => BigInt(key));
       const newest = positions(held).reduce((a, b) => a > b ? a : b);
@@ -135,8 +126,6 @@ function mergeLiveTranscript(previous: TranscriptCache | undefined, page: Runtim
     }
     return replaceTranscript(page, previous);
   }
-  // Keep the reader's rows in place. Mutable projections outside this head are
-  // reread by identity in the background, never by discarding loaded history.
   const head = [...fresh.keys()].map(BigInt);
   const gaps = previous.gaps?.length && head.length
     ? fillTranscriptGaps(previous.gaps, head.reduce((a, b) => a < b ? a : b), head.reduce((a, b) => a > b ? a : b) + 1n)
@@ -165,8 +154,6 @@ export interface OlderTranscriptPage { before: string; page: RuntimeClientTransc
 const olderCursor = (cache: TranscriptCache): string | null => cache.older === undefined ? cache.page.next_cursor ?? null : cache.older;
 const gapCursor = (gaps: TranscriptGap[] | undefined): string | null => gaps?.length ? String(gaps[0].before) : null;
 
-/** Entry positions are sparse. Only a disjoint head slide introduces a possible
- * gap, and a native page proves coverage up to its requested exclusive cursor. */
 function fillTranscriptGaps(gaps: TranscriptGap[], from: bigint, before: bigint): TranscriptGap[] {
   return gaps.flatMap(gap => {
     if (before <= gap.after + 1n || from >= gap.before) return [gap];
@@ -202,7 +189,6 @@ export function acceptOlderTranscriptPage(latest: TranscriptCache, fetchedPages:
     }
     if (older !== null && upper >= BigInt(older) && (next === null || BigInt(next) < BigInt(older))) older = next;
     merged = mergePages(page, merged);
-    // Keep native cursors in both directions and discard all side references together.
     if (window && exceedsHistoryBudget(merged)) return installTranscriptWindow(window, latest);
   }
   return { ...latest, gaps, older, loading: false, initialLoading: false, error: undefined,
@@ -220,7 +206,7 @@ export function installTranscriptWindow(window: ConversationWindow, previous?: T
 }
 
 export function extendTranscriptWindow(window: ConversationWindow, previous: TranscriptCache, older: boolean): TranscriptCache {
-  installTranscriptWindow(window); // Validate each native response before merging.
+  installTranscriptWindow(window);
   const existing = { ...previous.page, entries: (previous.page.entries ?? []).filter(entry => BigInt(entry.cursor) <= BigInt(window.cut.transcript)),
     deferred_entries: (previous.page.deferred_entries ?? []).filter(item => BigInt(item.offset) <= BigInt(window.cut.transcript)) };
   const page = { ...mergePages(existing, window.page), next_cursor: older ? window.page.next_cursor : previous.page.next_cursor };

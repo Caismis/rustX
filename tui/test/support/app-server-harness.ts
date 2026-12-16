@@ -2,17 +2,6 @@ import {threadFor} from '../../../protocol/app-server/testing.ts';
 import { fixtures as uploadFixtures } from "../../../protocol/app-server/test-support/fixtures.ts";
 const uploadPolicy = uploadFixtures.find(row => "result" in row && row.result?.type === "initialized")!;
 const nativeUploadPolicy = "result" in uploadPolicy && uploadPolicy.result?.type === "initialized" ? uploadPolicy.result.capabilities.upload_policy : (() => { throw new Error("missing policy") })();
-/**
- * One connected App Server client, host and attached Session, over a scripted
- * transport.
- *
- * The suites that exercise commands, presentation and focus all need the same
- * thing: a live client whose every request a test can inspect and answer by
- * hand. Building it once keeps those suites arguing about semantics instead of
- * about handshake bookkeeping.
- *
- * Nothing here sleeps. Every wait is a data barrier on the request log.
- */
 
 import {
   APP_SERVER_PROTOCOL_VERSION,
@@ -58,11 +47,9 @@ export interface Harness {
   session: AppServerSession;
   dispatcher: CommandDispatcher;
   target: AttachmentTarget;
-  /** Routes notifications into the attached Session, as the host does. */
   stopRouting: () => void;
 }
 
-/** Connects, attaches one Session, and binds a dispatcher to it. */
 export async function harness(
   initial: RuntimeClientSnapshot = defaultSnapshot(),
   sessionId = "ses_84097828-fc31-78c8-9292-10df48901a85",
@@ -91,7 +78,6 @@ export async function harness(
   const attaching = host.attach(sessionId, nodeId);
   await resolveThreadMetadata(transport, sessionView({id:sessionId,active_conversation_id:initial.conversation_id,...(nodeId ? {active_node:nodeId}: {})}));
   const attach = (await transport.log.awaitMethod("thread/resume")).at(-1)!;
-  // Identity admission precedes the independently bounded cut and registration.
   transport.respond(attach.id, {type:'attached', target, configuration_revision:'0', attachment_kind:'writable', observation_source:'live'});
   const read=(await transport.log.awaitMethod('session/checkpoint')).at(-1)!;
   transport.respond(read.id,{type:'checkpoint',checkpoint:checkpoint(initial,runtimeCursor(0))});
@@ -115,7 +101,6 @@ export async function harness(
   return { transport, client, host, session, dispatcher, target, stopRouting };
 }
 
-/** The next request for one method, awaited by count rather than by time. */
 export async function nextRequest(
   harnessed: Pick<Harness, "transport"> & Partial<Pick<Harness,"target">>,
   method: string,

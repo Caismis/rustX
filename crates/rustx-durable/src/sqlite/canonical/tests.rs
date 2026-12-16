@@ -158,7 +158,6 @@ fn canonical_tool_results_validate_exact_ownership_and_roll_back() {
             .append_canonical(&MessageBlock::Tool(duplicate))
             .is_err()
     );
-    // Reusing one result MessageId for a second exact occurrence is also invalid.
     let second = MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
         id: MessageId::new("b"),
@@ -210,7 +209,7 @@ fn transcript_tool_reads_seek_occurrences_and_result_message_indexes() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One retired-history seed and canonical occurrence contract.
+#[allow(clippy::too_many_lines)]
 fn transcript_tool_lineage_seed_keeps_retired_reused_call_occurrences() {
     let call = ToolCall {
         id: ToolCallId::new("call-1"),
@@ -338,7 +337,6 @@ fn agent_transcript_tools_resolve_native_results_across_page_boundaries() {
             crate::observation::tool::ForegroundToolState::Assembled { .. }
         ));
     }
-    // Physical/result publication order differs from canonical call order.
     for (index, call) in calls.iter().enumerate().rev() {
         store
             .append_canonical(&MessageBlock::Tool(ToolMessageBlock {
@@ -394,8 +392,6 @@ fn agent_transcript_tools_resolve_native_results_across_page_boundaries() {
     ));
     let original_results: Vec<_> = tools.iter().map(|tool| tool.result.clone()).collect();
     let projected = crate::observation::transcript::transcript_page_view(older).unwrap();
-    // Canonical result acceptance is positive C evidence. No execution J
-    // fact occurred in this fixture, so it cannot settle the lifecycle.
     for (tool, expected) in projected.entries[0].tool_calls.iter().zip(original_results) {
         assert!(matches!(
             tool.state,
@@ -727,8 +723,6 @@ fn lineage_prefix_cut_retains_the_last_turn_settlement_and_never_moves() {
         cut.read.journal
     );
 
-    // A later turn appends its own messages and facts; the retained cut is a
-    // property of the prefix, not of the native head.
     append_completed_turns(&store, 2, 1, false);
     let after = store.observation_prefix_cut(retained).unwrap();
     assert_eq!(after.read.journal, cut.read.journal);
@@ -856,9 +850,6 @@ fn lineage_prefix_cut_unsettled_prefix_excludes_later_turn_pre_adoption_events()
         .unwrap()
         .adoption
         .unwrap();
-    // The retained turn remains unsettled. A later Attempt starts before its
-    // steering message is adopted, so its first Journal fact precedes the
-    // later Ledger entry's own adoption frontier.
     let _retained_attempt = response_start(&store, "retained");
     let later_attempt = response_start(&store, "later");
     let later_start: u64 = store

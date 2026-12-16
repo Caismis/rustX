@@ -111,9 +111,7 @@ pub struct WorkflowBlockProgram {
     entry: String,
     nodes: BTreeMap<String, WorkflowNodeProgram>,
     outgoing: BTreeMap<String, Vec<WorkflowEdgeProgram>>,
-    /// Distinct lexical producers needed by each consumer, including nested bodies.
     reads: BTreeMap<String, BTreeSet<String>>,
-    /// Values read at body exit by the enclosing Loop or Iteration.
     exports: BTreeSet<String>,
 }
 
@@ -158,7 +156,6 @@ impl WorkflowProgram {
         &self.description
     }
 
-    /// The frozen workflow Tool resource permission object, when authored.
     #[must_use]
     pub(crate) const fn permissions(
         &self,
@@ -190,7 +187,6 @@ impl WorkflowProgram {
         &self.block.nodes
     }
 
-    /// The leaf Tool definitions its direct Tool nodes admitted.
     pub(crate) fn frozen_tools(
         &self,
     ) -> impl Iterator<Item = &crate::tools::types::ToolDefinition> {
@@ -339,8 +335,6 @@ impl WorkflowAgentProgram {
         agent_value_schema(&self.output, &self.routes)
     }
 
-    /// The node value of one settled child: its reply text, or its
-    /// committed value.
     fn value(&self, settled: Value) -> Option<Value> {
         match (self.terminal_schema(), settled) {
             (None, Value::String(text)) => Some(serde_json::json!({"text": text})),
@@ -349,7 +343,6 @@ impl WorkflowAgentProgram {
         }
     }
 
-    /// The route a validated routed value chose.
     pub(super) fn chosen_route(value: &Value) -> WorkflowPort {
         WorkflowPort::case(value[AGENT_ROUTE_FIELD].as_str().unwrap_or_default())
     }
@@ -411,8 +404,6 @@ enum WorkflowOutputState {
     Cancelled(crate::runtime::types::CancellationReason),
 }
 
-/// How one Workflow-owned child `AgentRun` settles: its final reply is the
-/// result, or its committed `workflow_output` value is.
 #[derive(Clone)]
 pub(crate) enum WorkflowChildTerminal {
     Text,
@@ -615,9 +606,6 @@ impl WorkflowRun {
 pub struct WorkflowRuntime {
     read_model: read_model::WorkflowReadModel,
     subagents: crate::runtime::subagent::SubagentRegistry,
-    /// The existing conversation Event Journal. Workflow lifecycle facts are
-    /// best-effort observability here; the journal never becomes the
-    /// `WorkflowRun` state authority.
     event_store: Arc<dyn ConversationStore>,
     next_run: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
@@ -638,12 +626,6 @@ impl fmt::Debug for WorkflowRuntime {
     }
 }
 
-/// Derives a stable, conversation-local identity for a Workflow fact.
-///
-/// Workflow events are best-effort observability evidence rather than
-/// execution authority. The complete event payload includes the run and node
-/// identities, so hashing it prevents distinct facts from colliding while
-/// keeping the event ID bounded.
 fn workflow_event_id(event: &RuntimeEvent) -> EventId {
     let encoded = serde_json::to_vec(event).expect("Workflow runtime events are serializable");
     let digest = Sha256::digest(encoded);
@@ -686,18 +668,7 @@ impl WorkflowRuntime {
             .await
     }
 
-    /// Executes one immutable foreground Workflow program.
-    ///
-    /// The returned value is suitable for the parent Workflow `ToolResult`.
-    /// Intermediate values and child transcripts remain inside this run and
-    /// never enter the parent canonical conversation.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`WorkflowRunError`] when input, child execution, control
-    /// flow, output validation, or cancellation prevents successful
-    /// settlement.
-    #[allow(clippy::too_many_lines)] // One admission and terminal settlement protocol.
+    #[allow(clippy::too_many_lines)]
     pub(crate) async fn run_foreground(
         &self,
         workflow: WorkflowId,
@@ -836,9 +807,6 @@ impl WorkflowRuntime {
             let id = run.run_id.clone();
             let execute = async {
                 run.tools = program.frozen_tools.clone();
-                // The run executes against the invoking Session's execution
-                // binding: there is no run-owned workspace to acquire, borrow
-                // or settle. Every node settles its own native work inline.
                 let execution =
                     match execution::validate_commit(&program.block.input_schema, &input) {
                         Ok(()) => self
@@ -873,9 +841,6 @@ impl WorkflowRuntime {
                 result = &mut execute => result,
             }
         };
-        // Run terminal frontier. The shared block executor has already
-        // validated its result and settled all owned native work. No await
-        // separates this cancellation observation from the unique run commit.
         context.check_workflow_deadline(&cancellation);
         let execution = match execution {
             Ok(_) if cancellation.is_cancelled() => {
@@ -898,7 +863,6 @@ impl WorkflowRuntime {
                         run_id: run.run_id.clone(),
                     },
                 );
-                // The semantic output is the validated output of all active Returns.
                 Ok(value)
             }
             Err(error) => {
@@ -967,24 +931,15 @@ impl WorkflowRuntime {
         }
     }
 
-    /// Appends one bounded best-effort observability fact to the conversation's
-    /// existing Event Journal. A failure is intentionally ignored: ordinary
-    /// Workflow lifecycle/join events never decide control flow or terminal
-    /// state, which remain owned by this `WorkflowRun` and its native child
-    /// registry. The successful child value and native terminal lifecycle fact
-    /// use the separate durable compound transition in `SubagentRegistry`.
     fn emit_observability(&self, _run: &WorkflowRun, event: RuntimeEvent) {
         let envelope = self.build_observability_envelope(event);
         if let Ok(committed) = self.event_store.append_event(envelope) {
-            // Every committed native progress fact releases its preceding
-            // read-model revisions. Waiting for the outer run's terminal fact
-            // would hide in-flight child/check state behind its own execution.
             self.read_model.publish_committed(committed.sequence);
         }
     }
 
-    #[allow(clippy::too_many_arguments)] // the explicit child admission boundary
-    #[allow(clippy::too_many_lines)] // the single native child admission path
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_lines)]
     async fn admit_agent(
         &self,
         run: &WorkflowRun,
@@ -1033,9 +988,6 @@ impl WorkflowRuntime {
         let child_cancellation = cancellation.child_signal();
         let services = &context.native;
         let approval_mode = context.agent.approval_mode();
-        // Node-authored permissions win; otherwise inherit the Named Agent
-        // profile's frozen permissions. Omitting the node field must not erase
-        // an explicit profile Deny/Ask.
         let effective_permissions = admission::effective_agent_entry_resource_permissions(
             agent.resource_permissions,
             context
@@ -1098,9 +1050,6 @@ impl WorkflowRuntime {
                 reason: read_model::WorkflowWait::Capacity,
             }
         });
-        // The finite Workflow-owned AgentRun shares the native staged child
-        // supervision path and the invoking Session binding. Its terminal mode
-        // keeps it out of the ordinary durable Agent resume and mailbox API.
         let prepared = self
             .subagents
             .prepare(&spec, &child_cancellation)
@@ -1200,19 +1149,12 @@ impl WorkflowRuntime {
         let snapshot = tokio::select! {
             biased;
             () = cancellation.cancelled() => {
-                // The child owns a separate attempt. Parent deadline intent is
-                // ParentCancelled there, never a fabricated user request; this
-                // Workflow retains the exact deadline in its typed run outcome.
                 let reason = match cancellation.native_cause() {
                     crate::tools::deadline::ToolCancellationCause::Attempt(reason) => reason,
                     crate::tools::deadline::ToolCancellationCause::Deadline(_) => crate::runtime::types::CancellationReason::ParentCancelled,
                 };
                 let _ = self.subagents.cancel(&subagent_id, reason);
                 let snapshot = (&mut wait).await;
-                // The native child settlement is the cross-process
-                // observation of the workflow_output latch. If that
-                // success committed before cancellation, it remains the
-                // winner even when this waiter observed cancellation first.
                 if let Some(snapshot) = snapshot {
                     return self.settled_agent_value(
                             run, snapshot,
@@ -1262,9 +1204,6 @@ impl WorkflowRuntime {
         }
         match snapshot.state {
             crate::runtime::subagent::SubagentState::Succeeded => {
-                // The committed output value is the live Workflow result
-                // channel owned by the registry (Issue #178): the
-                // observation snapshot deliberately never carries it.
                 let value = self
                     .subagents
                     .take_workflow_agent_output(subagent_id, node_id)
@@ -1272,13 +1211,6 @@ impl WorkflowRuntime {
                         node: node_id.to_string(),
                         detail: "workflow Agent completed without committed output".to_owned(),
                     })?;
-                // This validation is not redundant with
-                // `validate_workflow_candidate` in the registry: the registry
-                // revalidates the untrusted cross-process child wire frame
-                // before its durable commit, while this validates the run's
-                // result against the node's own frozen output authority at
-                // consumption time. The two checks guard different trust
-                // boundaries; both stay.
                 if let Some(schema) = agent.terminal_schema() {
                     let validator = jsonschema::Validator::new(&schema).map_err(|error| {
                         WorkflowRunError::ChildFailed {
@@ -1306,18 +1238,9 @@ impl WorkflowRuntime {
                         detail: error.to_string(),
                     }
                 })?;
-                // The native SubagentRegistry already committed the value
-                // fact atomically with the child's terminal lifecycle fact.
-                // Do not append a second observability event here: the
-                // WorkflowRun consumes that durable handoff but is not a
-                // second Event Journal authority.
                 Ok(value)
             }
             crate::runtime::subagent::SubagentState::Cancelled => {
-                // The registry's first committed cause is immutable. Only
-                // inherited parent cancellation may project the parent's
-                // richer deadline cause; an unrelated later outer cancellation
-                // cannot replace a child's own committed cause.
                 let status = match snapshot.cancel_reason {
                     Some(crate::runtime::types::CancellationReason::SubagentExecutionDeadlineExceeded) => Status::TimedOut,
                     Some(crate::runtime::types::CancellationReason::ParentCancelled)

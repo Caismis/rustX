@@ -3,7 +3,6 @@ use crate::durable::ConversationInboundCapability;
 use crate::durable::JournalStore;
 use crate::runtime::conversation_runtime::test_support::*;
 
-// Exercise the worker's pending-batch admission retry, beginning with a queued item.
 fn queue_pending(runtime: &ConversationRuntime) -> super::super::InboundAdmission {
     runtime
         .accept_sourced_inbound_locked(
@@ -17,9 +16,6 @@ fn queue_pending(runtime: &ConversationRuntime) -> super::super::InboundAdmissio
         .expect("accepted")
 }
 
-/// Issue #63 (Finding 5 / Important 5): a transient select storage
-/// failure follows the bounded retry and completes a fresh admission
-/// cycle; the pending item is admitted exactly once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn transient_select_failure_recovers_and_admits_once() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -41,13 +37,10 @@ async fn transient_select_failure_recovers_and_admits_once() {
         .expect("bridge");
     runtime.activate();
 
-    // One select fault: the first admission fails, the bounded retry
-    // succeeds.
     store.arm_fail_select_times(1);
     let admission = queue_pending(&runtime);
     assert_eq!(admission.inbound_sequence.get(), 1);
 
-    // The transient failure is surfaced exactly once as a DurableFailure.
     let observations = await_observation(pending.as_ref(), |o| {
         matches!(o, ConversationObservation::DurableFailure)
     })
@@ -61,8 +54,6 @@ async fn transient_select_failure_recovers_and_admits_once() {
         "exactly one transient DurableFailure observation"
     );
 
-    // The retry adopts the pending item exactly once and completes the
-    // admission cycle (settlement completes).
     runtime.attempt_settlement(0).await;
     let ledger = runtime.coordinator_ledger().expect("settled");
     assert!(
@@ -78,10 +69,6 @@ async fn transient_select_failure_recovers_and_admits_once() {
     );
 }
 
-/// Issue #63 (Important 5): a persistent select storage failure moves the
-/// runtime into the explicit `DurabilityFailed` state after the bounded
-/// retry; pending work remains intact, no attempt is admitted, and a
-/// later durable mutation fails typed (no false healthy state).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn persistent_select_failure_enters_durability_failed() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -103,8 +90,6 @@ async fn persistent_select_failure_enters_durability_failed() {
         .expect("bridge");
     runtime.activate();
 
-    // Arm two select faults: the first fails and re-kicks exactly once;
-    // the retry fails again → explicit DurabilityFailed, no hot loop.
     store.arm_fail_select_times(2);
     let admission = queue_pending(&runtime);
     assert_eq!(admission.inbound_sequence.get(), 1);
@@ -121,8 +106,6 @@ async fn persistent_select_failure_enters_durability_failed() {
         "the persistent failure is surfaced as an explicit degraded state"
     );
 
-    // Pending remains durably intact, no attempt was admitted, and a
-    // later mutation requiring durability fails typed.
     assert_eq!(
         store.load_pending().expect("load pending").len(),
         1,
@@ -138,12 +121,6 @@ async fn persistent_select_failure_enters_durability_failed() {
     ));
 }
 
-/// Issue #63 (retry domain): two independent first failures of
-/// *different* durable stages never combine into a false
-/// `DurabilityFailed` — the finite admission-cycle budget gives select
-/// and adopt independent allowances, so the adopt failure gets its own
-/// bounded retry after the select retry already succeeded; the item is
-/// then admitted exactly once and the cycle completes normally.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn select_then_adopt_failures_get_independent_bounded_retries() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -165,11 +142,6 @@ async fn select_then_adopt_failures_get_independent_bounded_retries() {
         .expect("bridge");
     runtime.activate();
 
-    // One select fault and one adopt fault: pass 1 consumes the select
-    // retry allowance and re-kicks; pass 2 selects successfully (the
-    // select allowance remains consumed) but fails the adopt, which
-    // consumes adopt's independent allowance; pass 3 adopts successfully
-    // and completes the cycle before admitting the item.
     store.arm_fail_select_times(1);
     store.arm_fail_adopt_times(1);
     let admission = queue_pending(&runtime);
@@ -188,8 +160,6 @@ async fn select_then_adopt_failures_get_independent_bounded_retries() {
         store.load_pending().expect("load pending").is_empty(),
         "no pending item remains after the successful retries"
     );
-    // Every durability observation is published during admission,
-    // strictly before the settlement handoff observed above.
     let observations = pending.drain_fixture_facts();
     let transient = observations
         .iter()
@@ -251,9 +221,6 @@ async fn alternating_select_adopt_failures_exhaust_one_admission_cycle() {
         .expect("subscribe runtime client");
     runtime.activate();
 
-    // Activation's empty admission cycle is complete before this script
-    // is armed. The pending item therefore drives exactly the four
-    // operations named above.
     store.arm_admission_fault_script([
         crate::durable::sqlite::AdmissionFaultOperation::SelectPendingBatch,
         crate::durable::sqlite::AdmissionFaultOperation::AdoptPendingBatch,
@@ -286,9 +253,6 @@ async fn alternating_select_adopt_failures_exhaust_one_admission_cycle() {
         } if operation == "select_pending_batch")
     ));
 
-    // The ordered script was fully consumed, proving the intended
-    // deterministic operation sequence rather than a persistent
-    // same-operation shortcut.
     assert!(
         store
             .admission_fault_script
@@ -327,8 +291,6 @@ async fn alternating_select_adopt_failures_exhaust_one_admission_cycle() {
         runtime.submit_inbound(text_content("late")).await,
         Err(InboundAdmissionError::DurabilityFailed { .. })
     ));
-    // Failure closes semantic admission immediately. Durable presentation
-    // of the already accepted input may finish afterwards, independently.
     let mut cursor = failure.cursor.get();
     loop {
         let event = match subscription.try_next() {
@@ -349,10 +311,6 @@ async fn alternating_select_adopt_failures_exhaust_one_admission_cycle() {
     );
 }
 
-/// Issue #63 (retry domain): a persistent adopt storage failure moves
-/// the runtime into the explicit `DurabilityFailed(adopt_pending_batch)`
-/// state after its own bounded retry; the pending work remains intact,
-/// no attempt is admitted, and a later durable mutation fails typed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn persistent_adopt_failure_enters_durability_failed() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -374,10 +332,6 @@ async fn persistent_adopt_failure_enters_durability_failed() {
         .expect("bridge");
     runtime.activate();
 
-    // Two adopt faults: pass 1 selects successfully but fails the adopt
-    // (the adopt allowance is consumed and a re-kick is armed); the retry
-    // fails the same stage again -> explicit DurabilityFailed, no hot
-    // loop.
     store.arm_fail_adopt_times(2);
     let admission = queue_pending(&runtime);
     assert_eq!(admission.inbound_sequence.get(), 1);
@@ -396,8 +350,6 @@ async fn persistent_adopt_failure_enters_durability_failed() {
         "exactly one transient failure before the second adopt-stage failure"
     );
 
-    // Pending remains durably intact, no attempt was admitted, and a
-    // later durable mutation fails typed.
     assert_eq!(
         store.load_pending().expect("load pending").len(),
         1,
@@ -413,17 +365,6 @@ async fn persistent_adopt_failure_enters_durability_failed() {
     ));
 }
 
-/// Issue #63 (active-attempt durability audit) + Issue #12 (M9b): when
-/// the active attempt hits a durable canonical-write failure, the
-/// attempt settles failed with the typed durable-store failure AND the
-/// coordinator records the durable-authority failure — the runtime
-/// never returns to a false `Healthy` state that admits further work as
-/// though storage were fine.
-///
-/// Under M9b the first canonical write of an attempt is the model-turn
-/// start transaction (request-scoped context + Request Snapshot +
-/// `ModelRequestStarted`); its failure leaves no start fact and no
-/// provider invocation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn active_attempt_durable_failure_degrades_the_runtime() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -445,7 +386,6 @@ async fn active_attempt_durable_failure_degrades_the_runtime() {
         .expect("bridge");
     runtime.activate();
 
-    // The model-turn start transaction of the first turn fails durably.
     store.arm_request_start_fault_script([
         crate::durable::sqlite::RequestStartFaultOperation::BeforeContextAppend,
     ]);
@@ -455,8 +395,6 @@ async fn active_attempt_durable_failure_degrades_the_runtime() {
         .expect("accepted");
     assert_eq!(admission.inbound_sequence.get(), 1);
 
-    // The coordinator enters the explicit DurabilityFailed state for
-    // the active attempt's durable commit failure.
     let observations = await_observation(pending.as_ref(), |o| {
         matches!(o, ConversationObservation::DurabilityFailed { operation, .. }
             if operation == "request_start")
@@ -479,8 +417,6 @@ async fn active_attempt_durable_failure_degrades_the_runtime() {
         "the attempt settled failed with the typed durable-store failure"
     );
 
-    // No false healthy progress: new durable work is refused typed and
-    // no further attempt is admitted.
     assert!(matches!(
         runtime.submit_inbound(text_content("late")).await,
         Err(InboundAdmissionError::DurabilityFailed { .. })
@@ -492,9 +428,6 @@ async fn active_attempt_durable_failure_degrades_the_runtime() {
          invocation escaped the failed start"
     );
 
-    // The durable Ledger contains the adopted inbound but never the
-    // failed start's request-scoped context: memory and durability
-    // stayed consistent (a failed durable commit installed nothing).
     let canonical = store.load_canonical().expect("load canonical");
     assert_eq!(
         canonical.len(),
@@ -507,15 +440,12 @@ async fn active_attempt_durable_failure_degrades_the_runtime() {
     );
 }
 
-/// Ordinary successful output now includes its terminal in the canonical
-/// transaction. Rejecting that terminal rolls back P/U/C together, then
-/// records the truthful runtime failure rather than a fabricated success.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn atomic_terminal_durable_failure_rolls_back_and_degrades() {
     assert_terminal_commit_failure(true).await;
 }
 
-#[allow(clippy::too_many_lines)] // Compare both native transaction owners with the same assertions.
+#[allow(clippy::too_many_lines)]
 async fn assert_terminal_commit_failure(atomic: bool) {
     use crate::model::error::{ModelError, ModelErrorKind};
     use crate::model::event::ModelEvent;
@@ -565,9 +495,6 @@ async fn assert_terminal_commit_failure(atomic: bool) {
         .submit_inbound(text_content("terminal fault"))
         .await
         .expect("accepted");
-    // Wait for any degradation, then assert its owner. A changed operation
-    // must fail immediately instead of silently waiting for an impossible
-    // observation. The timeout is a liveness guard, not synchronization.
     let observations = within_liveness_guard(
         "terminal commit durability failure",
         await_observation(pending.as_ref(), |observation| {
@@ -654,18 +581,11 @@ async fn assert_terminal_commit_failure(atomic: bool) {
     ));
 }
 
-/// A separately committed failed-attempt terminal still owns the Event
-/// Journal failure classification and must never publish a rejected event.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn terminal_event_durable_failure_degrades_without_fabricated_terminal() {
     assert_terminal_commit_failure(false).await;
 }
 
-/// Issue #60: after the subagent registry exhausts its bounded terminal
-/// publication budget, the owning runtime (not the registry) becomes the
-/// explicit durability-health owner. A first transient publication fault
-/// is retried without degrading the runtime; exhaustion retains the
-/// candidate as unresolved and rejects later durable mutations.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
@@ -704,8 +624,6 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
     .await
     .expect("admission gate task");
 
-    // One transient terminal-publication fault is retried successfully;
-    // the owning runtime remains healthy.
     let (staged, mut peer) = stage_runtime_test_child(&dir.path().join("child-one"));
     subagents.push_staged_override(staged);
     let accepted = match subagents
@@ -780,9 +698,6 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
         "one transient publication fault does not degrade the runtime"
     );
 
-    // The initial publication plus both bounded retries now fail. The
-    // worker is still parked, so no unrelated durable acceptance can
-    // consume the scripted storage faults.
     let (staged, mut peer) = stage_runtime_test_child(&dir.path().join("child-two"));
     subagents.push_staged_override(staged);
     let accepted = match subagents
@@ -905,10 +820,6 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
         unresolved.settlement.publication,
         crate::runtime::subagent::SubagentPublication::Abandoned
     );
-    // Issue #178: the successful answer never rides the live read
-    // model, not even while its publication is unresolved; the
-    // candidate remains observable through the PublishingTerminal
-    // lifecycle state itself.
     assert!(unresolved.detail.is_none());
     let pending_items = store
         .select_pending_batch()
@@ -937,14 +848,6 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
     ));
 }
 
-/// DurabilityFailed-first for subagents (Issue #60): once the owning
-/// runtime commits `DurabilityFailed` through the real subagent
-/// terminal-publication exhaustion path, a new subagent start is
-/// refused at the runtime durability frontier — the commit rejects
-/// typed, the staged child is torn down conclusively, no
-/// `SubagentOwnershipCommitted` fact and no Running record exist, no
-/// Delegate is ever sent, and the existing unresolved candidate stays
-/// unchanged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
@@ -983,8 +886,6 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
     .await
     .expect("admission gate task");
 
-    // One owned child exhausts its bounded terminal-publication budget
-    // and degrades the owning runtime through the real sink path.
     let (staged, mut peer) = stage_runtime_test_child(&dir.path().join("owned-child"));
     subagents.push_staged_override(staged);
     let owned = match subagents
@@ -1072,11 +973,6 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
         "the runtime committed DurabilityFailed"
     );
 
-    // A new subagent start after the failure is refused at the runtime
-    // durability frontier: `prepare` still stages privately, `commit`
-    // rejects typed at the gate, and the staged child is rolled back
-    // conclusively (the returned error is the typed rejection, never a
-    // rollback failure).
     let (staged, _rejected_peer) = stage_runtime_test_child(&dir.path().join("rejected-child"));
     subagents.push_staged_override(staged);
     let prepared = subagents
@@ -1120,9 +1016,6 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
         "the typed rejection names the runtime durability failure: {error}"
     );
 
-    // No new durable ownership fact, no new Running record, no
-    // Delegate: exactly the one owned child remains, its unresolved
-    // candidate unchanged.
     let rejected_id = SubagentId::for_conversation(
         &ConversationId::new("conv_95189f41-6174-741a-8c26-0134828bfe76"),
         2,
@@ -1153,9 +1046,6 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
         unresolved.settlement.publication,
         crate::runtime::subagent::SubagentPublication::Abandoned
     );
-    // Issue #178: the successful answer never rides the live read
-    // model; the unresolved candidate is observable through its
-    // PublishingTerminal lifecycle state, unchanged.
     assert!(unresolved.detail.is_none());
 
     admission_gate.release();
@@ -1188,7 +1078,6 @@ async fn an_owned_subagent_survives_a_later_durability_failure() {
         .expect("bridge");
     runtime.activate();
 
-    // Ownership commits first, while the runtime is healthy.
     let (staged, mut peer) = stage_runtime_test_child(&dir.path().join("owned-child"));
     subagents.push_staged_override(staged);
     let accepted = match subagents
@@ -1242,8 +1131,6 @@ async fn an_owned_subagent_survives_a_later_durability_failure() {
 
     assert_pending_mutation_preserves_child(&runtime, &subagents, &accepted.subagent_id);
 
-    // The runtime then commits DurabilityFailed; the already-owned
-    // child is not retroactively reclaimed.
     runtime.force_durability_failure_for_test(
         DurableOperation::EventJournal,
         "synthetic durability failure",
@@ -1264,10 +1151,6 @@ async fn an_owned_subagent_survives_a_later_durability_failure() {
         "ownership survives the later failure"
     );
 
-    // The owned child keeps its settlement authority: cancel reaches
-    // the driver, the process is escalated and reaped, and the durable
-    // terminal publication still succeeds (settlement is not
-    // new-mutation authority).
     let _ = subagents.cancel(&accepted.subagent_id, CancellationReason::UserRequested);
     let settled = subagents
         .wait_until_settled(&accepted.subagent_id)
@@ -1279,13 +1162,6 @@ async fn an_owned_subagent_survives_a_later_durability_failure() {
     );
 }
 
-/// The exact ownership-vs-health race for subagents (Issue #60): the
-/// ownership commit is parked inside its authoritative critical section
-/// (holding the runtime durability frontier across its durable write
-/// and record publication) while the `DurabilityFailed` commit is
-/// invoked concurrently; the failure fact waits on the frontier without blocking the coordinator,
-/// the ownership completes first, and only then does the failure
-/// linearize. The owned child survives with its settlement authority.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn subagent_ownership_racing_a_durability_failure_linearizes_on_the_runtime_frontier() {
@@ -1309,10 +1185,6 @@ async fn subagent_ownership_racing_a_durability_failure_linearizes_on_the_runtim
         .expect("bridge");
     runtime.activate();
 
-    // The ownership commit is parked inside its authoritative critical
-    // section (the CommitBoundaryHook), provably holding the runtime
-    // durability frontier across the durable write and record
-    // publication.
     let hook = Arc::new(crate::runtime::subagent::CommitBoundaryHook::default());
     subagents.install_commit_boundary_hook(hook.clone());
     let (staged, mut peer) = stage_runtime_test_child(&dir.path().join("racing-child"));
@@ -1364,9 +1236,6 @@ async fn subagent_ownership_racing_a_durability_failure_linearizes_on_the_runtim
     .expect("commit-boundary liveness")
     .expect("commit-boundary entered");
 
-    // The DurabilityFailed commit is now invoked concurrently: it takes
-    // the coordinator lock and records its intent behind the frontier held by
-    // the parked ownership commit.
     let (failed_started_tx, failed_started_rx) = std::sync::mpsc::channel();
     let (failed_done_tx, failed_done_rx) = std::sync::mpsc::channel();
     let failing_runtime = runtime.clone();
@@ -1391,8 +1260,6 @@ async fn subagent_ownership_racing_a_durability_failure_linearizes_on_the_runtim
         )
     });
 
-    // Capture both facts while parked, then release before asserting so
-    // a regression reports its failure instead of stranding the worker.
     hook.release();
     assert!(
         failure_registered,
@@ -1420,8 +1287,6 @@ async fn subagent_ownership_racing_a_durability_failure_linearizes_on_the_runtim
     .await;
     failure_thread.join().expect("failure thread joins");
 
-    // The owned child exists with a durable ownership fact and keeps
-    // its settlement authority.
     let snapshot = subagents
         .snapshot(&accepted.subagent_id)
         .expect("owned snapshot");
@@ -1449,7 +1314,6 @@ async fn subagent_ownership_racing_a_durability_failure_linearizes_on_the_runtim
         settled.state,
         crate::runtime::subagent::SubagentState::Cancelled
     );
-    // The wire carried Delegate first, then the in-flight Cancel.
     assert!(matches!(
         crate::runtime::subagent::ipc::read_parent_frame(&mut peer)
             .await
@@ -1466,10 +1330,6 @@ async fn subagent_ownership_racing_a_durability_failure_linearizes_on_the_runtim
     ));
 }
 
-/// DurabilityFailed-first for background (Issue #60): once the owning
-/// runtime commits `DurabilityFailed`, a new background ownership
-/// commit is refused at the runtime durability frontier — the prepared
-/// runner is aborted, no record and no durable fact exist.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_durability_failed_runtime_rejects_new_background_ownership() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -1491,7 +1351,6 @@ async fn a_durability_failed_runtime_rejects_new_background_ownership() {
         .expect("bridge");
     runtime.activate();
 
-    // The runtime commits DurabilityFailed first.
     runtime.force_durability_failure_for_test(
         DurableOperation::EventJournal,
         "synthetic durability failure",
@@ -1504,9 +1363,6 @@ async fn a_durability_failed_runtime_rejects_new_background_ownership() {
     })
     .await;
 
-    // A new background ownership commit is refused at the runtime
-    // frontier: the prepared runner is aborted, no committed record and
-    // no durable ownership fact exist.
     let executor: Arc<dyn crate::tools::executor::ToolExecutor> =
         Arc::new(GatedBackgroundExecutor::new().0);
     let invocation = crate::tools::types::ToolInvocation {
@@ -1564,9 +1420,6 @@ async fn a_durability_failed_runtime_rejects_new_background_ownership() {
     );
 }
 
-/// Ownership-first for background (Issue #60): an execution whose
-/// ownership committed while the runtime was healthy survives a later
-/// `DurabilityFailed` commit and keeps its settlement authority.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_owned_background_execution_survives_a_later_durability_failure() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -1588,7 +1441,6 @@ async fn an_owned_background_execution_survives_a_later_durability_failure() {
         .expect("bridge");
     runtime.activate();
 
-    // Ownership commits first while the runtime is healthy.
     let (executor, mut started, release) = GatedBackgroundExecutor::new();
     let executor: Arc<dyn crate::tools::executor::ToolExecutor> = Arc::new(executor);
     let execution_id = commit_background(&runtime, &executor, "call-owned-bg");
@@ -1600,8 +1452,6 @@ async fn an_owned_background_execution_survives_a_later_durability_failure() {
     .expect("runner start wait exceeded liveness guard")
     .expect("start channel stays open");
 
-    // The runtime then commits DurabilityFailed; the already-owned
-    // execution is not reclaimed.
     runtime.force_durability_failure_for_test(
         DurableOperation::EventJournal,
         "synthetic durability failure",
@@ -1622,9 +1472,6 @@ async fn an_owned_background_execution_survives_a_later_durability_failure() {
         "ownership survives the later failure"
     );
 
-    // Settlement still works: the runner completes and its terminal
-    // publication is durably accepted (settlement is not new-mutation
-    // authority).
     release.send_replace(true);
     runtime
         .tool_runtime()
@@ -1640,13 +1487,6 @@ async fn an_owned_background_execution_survives_a_later_durability_failure() {
     );
 }
 
-/// The exact ownership-vs-health race for background (Issue #60): the
-/// background ownership commit is parked inside its authoritative
-/// critical section (holding the runtime durability frontier) while the
-/// `DurabilityFailed` commit is invoked concurrently; the failure
-/// provably blocks on the frontier, the ownership completes first, and
-/// only then does the failure linearize. The owned execution survives
-/// and settles normally.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn background_ownership_racing_a_durability_failure_linearizes_on_the_runtime_frontier() {
@@ -1675,14 +1515,9 @@ async fn background_ownership_racing_a_durability_failure_linearizes_on_the_runt
         .expect("bridge");
     runtime.activate();
 
-    // The background ownership commit is parked inside its
-    // authoritative critical section (the dispatch CommitBoundaryHook),
-    // provably holding the runtime durability frontier across the
-    // durable write and record publication.
     let background = runtime.tool_runtime().background().clone();
     let hook = Arc::new(crate::tools::background::test_sync::CommitBoundaryHook::default());
     background.install_commit_boundary_hook(hook.clone());
-    // A bounded assertion failure must release the blocked native owner too.
     let _release_commit = ReleaseCommit(hook.clone());
     let (executor, mut started, release) = GatedBackgroundExecutor::new();
     let executor: Arc<dyn crate::tools::executor::ToolExecutor> = Arc::new(executor);
@@ -1716,8 +1551,6 @@ async fn background_ownership_racing_a_durability_failure_linearizes_on_the_runt
             .expect("the background commit entered its ownership boundary");
     }
 
-    // This fixture has neither an MCP result nor a catalog preparer. A native
-    // publication pass must not acquire the unrelated parked background owner.
     let (publication_tx, publication_rx) = std::sync::mpsc::channel();
     let publication_runtime = runtime.clone();
     let publication = std::thread::spawn(move || {
@@ -1734,9 +1567,6 @@ async fn background_ownership_racing_a_durability_failure_linearizes_on_the_runt
         .expect("no catalog work may park the coordinator behind background ownership");
     publication.join().expect("publication probe joins");
 
-    // The DurabilityFailed commit is now invoked concurrently: it takes
-    // the coordinator lock and records its intent behind the frontier held by
-    // the parked ownership commit.
     let (failed_started_tx, failed_started_rx) = std::sync::mpsc::channel();
     let (failed_done_tx, failed_done_rx) = std::sync::mpsc::channel();
     let failing_runtime = runtime.clone();
@@ -1768,8 +1598,6 @@ async fn background_ownership_racing_a_durability_failure_linearizes_on_the_runt
         "the health failure has not linearized while the ownership commit holds the frontier"
     );
 
-    // Release the ownership commit: it completes its durable write and
-    // record publication first, then the failure commit linearizes.
     {
         let hook = hook.clone();
         tokio::task::spawn_blocking(move || hook.proceed())
@@ -1794,9 +1622,6 @@ async fn background_ownership_racing_a_durability_failure_linearizes_on_the_runt
     .await;
     failure_thread.join().expect("failure thread joins");
 
-    // The runner-owned start boundary transitions the durable ownership
-    // record from Starting to Running immediately before executor start.
-    // Wait on that explicit watch rather than sampling a scheduler race.
     tokio::time::timeout(
         std::time::Duration::from_mins(2),
         started.wait_for(|is_started| *is_started),
@@ -1805,8 +1630,6 @@ async fn background_ownership_racing_a_durability_failure_linearizes_on_the_runt
     .expect("runner start wait exceeded liveness guard")
     .expect("start channel stays open");
 
-    // The owned execution exists with a durable ownership fact and
-    // keeps its settlement authority.
     let snapshot = runtime
         .background_status(&execution_id)
         .expect("owned execution");
@@ -1840,12 +1663,6 @@ async fn background_ownership_racing_a_durability_failure_linearizes_on_the_runt
     );
 }
 
-/// Issue #63 (Blocker 2, owning-runtime level): when the background
-/// settlement owner's bounded terminal-publication budget is exhausted,
-/// the owning runtime is placed into the explicit `DurabilityFailed`
-/// state through the narrow failure seam installed at construction —
-/// the unresolved candidate stays retained and observable in the
-/// registry, and the runtime never claims false healthy progress.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn exhausted_background_publication_degrades_the_owning_runtime() {
@@ -1868,8 +1685,6 @@ async fn exhausted_background_publication_degrades_the_owning_runtime() {
         .expect("bridge");
     runtime.activate();
 
-    // Dispatch one background execution through the authoritative
-    // registry of the runtime's tool runtime.
     let (executor, mut started, release) = GatedBackgroundExecutor::new();
     let executor: Arc<dyn crate::tools::executor::ToolExecutor> = Arc::new(executor);
     let invocation = crate::tools::types::ToolInvocation {
@@ -1950,11 +1765,6 @@ async fn exhausted_background_publication_degrades_the_owning_runtime() {
         Err(InboundAdmissionError::DurabilityFailed { .. })
     ));
 
-    // M9c: shutdown does not wait forever for the intentionally retained
-    // PublishingTerminal record. The owner has entered its explicit
-    // durability-failure state, so shutdown returns a typed settlement
-    // failure and the runtime remains Draining rather than claiming
-    // false quiescence.
     let shutdown = runtime.shutdown().await;
     assert!(matches!(
         shutdown,
@@ -1968,14 +1778,6 @@ async fn exhausted_background_publication_degrades_the_owning_runtime() {
     );
 }
 
-/// Every reader of the runtime's durability failure observes the **one
-/// authoritative absorbing fact** (Issue #60 single-source-of-truth):
-/// after the real subagent terminal-publication exhaustion commits
-/// `DurabilityFailed`, the gate's fact, the published observation, the
-/// coordinator's fail-closed rejections (`submit_inbound`, `model_set`),
-/// the subagent and background ownership refusals, and the shutdown
-/// diagnostic all report the same operation and diagnostic. There is no
-/// second failed-state storage anywhere.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn every_reader_of_the_durability_failure_observes_the_single_authoritative_fact() {
@@ -2014,8 +1816,6 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
     .await
     .expect("admission gate task");
 
-    // The real production failure path: one owned child exhausts its
-    // bounded terminal-publication budget.
     let (staged, mut peer) = stage_runtime_test_child(&dir.path().join("owned-child"));
     subagents.push_staged_override(staged);
     let outcome = subagents
@@ -2084,8 +1884,6 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
     })
     .await;
 
-    // The one authoritative fact: stored in the runtime-owned gate, and
-    // only there.
     let failure = runtime
         .inner
         .durability_gate
@@ -2113,7 +1911,6 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
         Some(failure.diagnostic.as_str())
     );
 
-    // The coordinator's fail-closed rejections read the same fact.
     match runtime.submit_inbound(text_content("late")).await {
         Err(InboundAdmissionError::DurabilityFailed { message }) => {
             assert_eq!(message, failure.diagnostic);
@@ -2131,7 +1928,6 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
         other => panic!("model_set must refuse with the authoritative diagnostic: {other:?}"),
     }
 
-    // The detached ownership planes read the same fact.
     let (staged, _rejected_peer) = stage_runtime_test_child(&dir.path().join("rejected-child"));
     subagents.push_staged_override(staged);
     let prepared = subagents
@@ -2209,11 +2005,6 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
     admission_gate.release();
 }
 
-/// The absorbing winner is never replaced (Issue #60 single
-/// source-of-truth): the first committed durability failure stays the
-/// authoritative fact — a second failure with a *different* operation
-/// and diagnostic neither rewrites the stored operation/diagnostic nor
-/// publishes a second `DurabilityFailed` observation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_durability_failure_never_replaces_the_absorbing_first() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -2235,7 +2026,6 @@ async fn a_second_durability_failure_never_replaces_the_absorbing_first() {
         .expect("bridge");
     runtime.activate();
 
-    // Failure A commits first through the single production commit seam.
     runtime.force_durability_failure_for_test(
         DurableOperation::EventJournal,
         "first absorbing failure",
@@ -2266,10 +2056,6 @@ async fn a_second_durability_failure_never_replaces_the_absorbing_first() {
     assert_eq!(failure.operation, DurableOperation::EventJournal);
     assert_eq!(failure.diagnostic, "first absorbing failure");
 
-    // Failure B arrives later through the same seam, with a genuinely
-    // different operation and diagnostic: the guard observes the
-    // absorbing winner and neither rewrites the fact nor publishes a
-    // second observation.
     runtime.force_durability_failure_for_test(
         DurableOperation::SubagentTerminalPublication,
         "second failure must not win",
@@ -2303,30 +2089,12 @@ async fn a_second_durability_failure_never_replaces_the_absorbing_first() {
         Some("first absorbing failure"),
         "the shutdown diagnostic reads the same absorbing fact"
     );
-    // The single authoritative fact is still exactly one: there is no
-    // second storage to disagree.
     assert_eq!(
         runtime.inner.durability_gate.failure().map(|f| f.operation),
         Some(DurableOperation::EventJournal)
     );
 }
 
-/// M9c (Blocker A): a recorded durability failure is an error **fact**,
-/// never permission to stop supervising a sibling owner. One background
-/// execution exhausts its bounded terminal-publication budget while a
-/// provider turn is still parked; drain must keep supervising the live
-/// provider and may return its aggregated settlement failure only after
-/// the Agent Loop has crossed its explicit settlement barrier.
-///
-/// Happens-before: the model-arbitration pause holds the started provider
-/// stream immediately before the next provider/cancellation arbitration.
-/// `drain_supervision` then fires only from inside the drain task, so
-/// observing it proves drain reached supervision *with the durability
-/// failure already recorded* instead of short-circuiting; the
-/// current-attempt slot is still occupied at that instant, and the
-/// shutdown result channel is still empty. Releasing the exact
-/// arbitration barrier lets the already-requested cancellation settle the
-/// attempt, and only then does shutdown return.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn durability_failure_never_abandons_a_live_provider_turn() {
@@ -2385,18 +2153,11 @@ async fn durability_failure_never_abandons_a_live_provider_turn() {
         .submit_inbound(text_content("park the provider"))
         .await
         .expect("accepted");
-    // The provider has emitted Started and the Agent Loop now owns its
-    // open stream, but the next provider/cancellation arbitration is
-    // held behind an exact test barrier. Shutdown can therefore request
-    // cancellation without racing the attempt to settle before drain
-    // begins supervision.
     model_pause_reached
         .wait_for(|is_reached| *is_reached)
         .await
         .expect("model arbitration pause channel stays open");
 
-    // A *different* owner records the durability failure: one background
-    // execution spends its whole bounded terminal-publication budget.
     let (executor, mut started, release_background) = GatedBackgroundExecutor::new();
     let executor: Arc<dyn crate::tools::executor::ToolExecutor> = Arc::new(executor);
     let execution_id = commit_background(&runtime, &executor, "call-degrade");
@@ -2447,9 +2208,6 @@ async fn durability_failure_never_abandons_a_live_provider_turn() {
         ConversationLifecycleState::Draining
     );
 
-    // Release the exact post-Started arbitration. The already-requested
-    // cancellation then wins the next Agent Loop arbitration while the
-    // fake provider stream is still pending, and the attempt settles.
     let _ = model_pause_release.send(());
     let shutdown = done_rx.await.expect("shutdown result channel");
     assert!(
@@ -2487,16 +2245,6 @@ async fn durability_failure_never_abandons_a_live_provider_turn() {
     );
 }
 
-/// M9c (Blocker A / 4.1): one background record's failed terminal
-/// publication must not release the supervisor from a *sibling*
-/// background execution that is still physically running.
-///
-/// Happens-before: the failing record's `DurabilityFailed` observation is
-/// awaited first, so the failure is provably recorded before shutdown
-/// starts. `drain_supervision` then proves drain entered supervision with
-/// that failure already known while the sibling is still active, and the
-/// sibling's own explicit release is the only thing that lets shutdown
-/// return.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn durability_failure_never_abandons_a_sibling_background_execution() {
@@ -2540,7 +2288,6 @@ async fn durability_failure_never_abandons_a_sibling_background_execution() {
         .await
         .expect("start channel stays open");
 
-    // Exactly the failing record's bounded publication budget.
     store.arm_fail_accept_times(2);
     release_failing.send_replace(true);
     await_observation(pending.as_ref(), |observation| {
@@ -2586,8 +2333,6 @@ async fn durability_failure_never_abandons_a_sibling_background_execution() {
         ),
         "the failed record is still reported: {shutdown:?}"
     );
-    // The sibling was supervised to its own terminal boundary and its
-    // terminal publication went through the one Pending Inbound path.
     assert!(
         runtime
             .background_status(&sibling_id)
@@ -2619,29 +2364,6 @@ async fn durability_failure_never_abandons_a_sibling_background_execution() {
     );
 }
 
-/// M9c (settlement linearization): a background terminal-publication
-/// failure is not logically settled until the runner has completed its
-/// **last conversation-facing failure callback**. `publication_abandoned`
-/// is the fact runtime drain consumes as this owner's settlement, so it
-/// must never become observable while the failure sink can still call
-/// back into the conversation — otherwise drain could aggregate the
-/// abandoned evidence and cache a failed shutdown *before* the runner
-/// published its `DurabilityFailed` observation.
-///
-/// This regression races shutdown against the failure sink itself, which
-/// the sibling-background regression deliberately does not: there the
-/// `DurabilityFailed` observation is awaited *before* shutdown starts, so
-/// the callback is already complete.
-///
-/// Happens-before: `background_failure_gate` parks the runner inside
-/// `BackgroundFailureSink::terminal_publication_failed`, before the
-/// coordinator lock and before the durability-health mutation. While it
-/// is parked, the callback has provably started and provably not
-/// returned. `drain_linearization` then proves `Running -> Draining`
-/// committed and `drain_supervision` proves the drain task is committed
-/// to awaiting this exact owner — yet neither shutdown caller may return.
-/// Releasing the gate is the only thing that lets the failure become
-/// observable, then the abandoned fact, then the shutdown failure.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn abandoned_publication_never_precedes_the_last_failure_callback() {
@@ -2685,15 +2407,9 @@ async fn abandoned_publication_never_precedes_the_last_failure_callback() {
         .await
         .expect("start channel stays open");
 
-    // Exactly the bounded publication budget: durable attempt #1 (inside
-    // `finish`) and durable attempt #2 (the one registry-owned retry).
     store.arm_fail_accept_times(2);
     release_executor.send_replace(true);
 
-    // (5)+(6) The runner entered its last conversation-facing callback
-    // and is parked *inside* it. The park is the callback boundary
-    // itself, so from here the callback has provably started and
-    // provably not returned.
     background_failure_gate.wait_entered();
     let before_release = pending.drain_fixture_facts();
     assert!(
@@ -2720,7 +2436,6 @@ async fn abandoned_publication_never_precedes_the_last_failure_callback() {
         "the abandoned settlement fact must not precede the failure callback"
     );
 
-    // (7) Shutdown races the parked failure sink.
     let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
     let shutdown_runtime = runtime.clone();
     tokio::spawn(async move {
@@ -2737,16 +2452,12 @@ async fn abandoned_publication_never_precedes_the_last_failure_callback() {
     )
     .await;
 
-    // A second, concurrent caller must join the same pending drain rather
-    // than start a competing one.
     let (second_tx, mut second_rx) = tokio::sync::oneshot::channel();
     let second_runtime = runtime.clone();
     tokio::spawn(async move {
         let _ = second_tx.send(second_runtime.shutdown().await);
     });
 
-    // (8) Give both callers every scheduling opportunity to finish
-    // wrongly, then prove neither did.
     for _ in 0..64 {
         tokio::task::yield_now().await;
     }
@@ -2796,8 +2507,6 @@ async fn abandoned_publication_never_precedes_the_last_failure_callback() {
         "a live owned callback can never publish Quiescent"
     );
 
-    // (9)+(10) Releasing the callback is the only thing that can order
-    // the failure, then the abandoned fact, then the shutdown failure.
     background_failure_gate.release();
     await_observation(pending.as_ref(), |observation| {
         matches!(observation, ConversationObservation::DurabilityFailed { operation, .. }
@@ -2847,7 +2556,6 @@ async fn abandoned_publication_never_precedes_the_last_failure_callback() {
         "the joined caller observes the same supervised failure: {second:?}"
     );
 
-    // (11) After the cached failure exists, that runner owns nothing.
     let events_after = store.read_events(None, 1024).expect("events").events.len();
     let pending_after = store.load_pending().expect("pending inbound").len();
     let record_after = runtime.background_status(&execution_id).expect("record");
@@ -2860,7 +2568,6 @@ async fn abandoned_publication_never_precedes_the_last_failure_callback() {
             .is_err(),
         "a stale inbound handle is refused after the drain decided"
     );
-    // A stale settlement handle of the same execution is a local no-op.
     background.finish(
         &execution_id,
         &crate::tools::types::ToolExecutionResult {
@@ -2907,8 +2614,6 @@ async fn abandoned_publication_never_precedes_the_last_failure_callback() {
         "no durability-health mutation follows the settled runner"
     );
 
-    // (12) The cached failure is honest: the original supervision had
-    // already completed before `DrainCompletion` was filled.
     let repeated = within_liveness_guard("the cached shutdown failure", runtime.shutdown()).await;
     assert!(
         matches!(

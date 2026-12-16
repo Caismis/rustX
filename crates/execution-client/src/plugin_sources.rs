@@ -15,8 +15,6 @@ pub(super) fn directory_page(
     expected: Option<&str>,
 ) -> io::Result<ClientReply> {
     let path = Path::new(".agents/plugins");
-    // Only an absent collection is an empty first page. Once opened, a
-    // disappearing child or ancestor invalidates the entire observation.
     let changed = |error: io::Error| match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
             io::ErrorKind::AlreadyExists.into()

@@ -1,4 +1,3 @@
-//! Bounded current-product documentation guard; historical Rust comments are out of scope.
 use std::path::{Path, PathBuf};
 
 const OBSOLETE: &[&str] = &[

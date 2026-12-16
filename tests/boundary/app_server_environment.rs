@@ -46,8 +46,6 @@ async fn mcp_catalog_preserves_tool_contracts_and_redacts_resource_credentials()
     if fixture::serve_if_fixture_mode(fixture::FixtureServer::from_env()).await {
         return;
     }
-    // Inject host credentials at process creation, without mutating the
-    // multithreaded test process's global environment.
     if std::env::var("RUSTX_CATALOG_REGRESSION_KEY")
         .ok()
         .as_deref()

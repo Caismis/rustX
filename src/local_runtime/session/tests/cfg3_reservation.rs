@@ -1,16 +1,3 @@
-//! Issue #387 deterministic acceptance regressions for the bounded
-//! Conversation identity reservation contract.
-//!
-//! These tests exercise the real native allocation, preparation and
-//! publication paths. They never fabricate a final catalog state and call it a
-//! regression: fixtures are built through `prepare_session`/`publish_session`,
-//! the same owners production uses. The only synchronization primitives are
-//! barriers and process gates; no test depends on a sleep.
-//!
-//! Requirement mapping (R01-R14) lives in `docs/durable-sessions.md` and the
-//! delivery report. Process-death R05 lives in `runtime::local_storage::tests`
-//! because it must fork the real test binary.
-
 use super::super::creation::conversation_allocation_path;
 use super::*;
 use crate::durable::CanonicalStore;
@@ -36,21 +23,11 @@ fn marker(root: &Path, conversation: &ConversationId) -> PathBuf {
         .join(conversation.as_str())
 }
 
-/// Build `count` real published Sessions. Allocations are created by the real
-/// `prepare_session` owner (real Session directories, Conversation stores and
-/// reservation markers). The published catalog document is written by the
-/// catalog's real `commit` publication owner in one batch: `publish_session`
-/// would serialize the whole growing document once per Session, which is the
-/// O(n^2) cost the benchmark measures, and would dominate this correctness
-/// fixture without changing what is published. Fixture construction is
-/// deliberately outside the measured reservation operation.
 fn seed_published_sessions(catalog: &mut SessionCatalog, count: usize) {
     use super::super::{PersistedSession, SessionNode};
     let mut prepared = Vec::with_capacity(count);
     for _ in 0..count {
         let lineage = catalog.prepare_session(&workspace_state(), &[]).unwrap();
-        // The same destination-completeness check `build_session_document`
-        // performs before it publishes a Session.
         assert!(lineage.database_path.is_file());
         prepared.push(lineage);
     }
@@ -150,8 +127,6 @@ impl SessionsEnumerationProbe {
     }
 }
 
-/// Capacity suite: this test's value comes from its scale, so FAST skips
-/// `::scale::` and FULL runs it (tests/README.md, "Capacity tests").
 mod scale {
     use super::*;
 
@@ -175,7 +150,6 @@ mod scale {
             drop(catalog);
 
             let sessions_root = directory.path().join("sessions");
-            // `sessions/` holds the `catalog.json` plus one directory per Session.
             assert_eq!(
                 std::fs::read_dir(&sessions_root).unwrap().count(),
                 sessions + 1,
@@ -183,14 +157,10 @@ mod scale {
             );
             #[cfg(target_os = "linux")]
             let mut probe = SessionsEnumerationProbe::install(&sessions_root);
-            // Deny directory enumeration while preserving direct known-path access.
             set_directory_mode(&sessions_root, 0o111);
             #[cfg(target_os = "linux")]
             probe.drain();
 
-            // The operation result itself is the proof: exactly one reservation of
-            // this identity succeeds and returns `Ok`. No process-global counter is
-            // read, so unrelated parallel tests cannot affect the assertion.
             let fresh = ConversationId::generate();
             controller.reserve_conversation(&fresh).unwrap();
 
@@ -202,9 +172,6 @@ mod scale {
                     "reservation accessed/enumerated the existing Session tree with {sessions} present"
                 );
             }
-            // Positive control: for an ordinary user the fixture really does deny
-            // directory enumeration; root bypasses mode bits, so the inotify probe
-            // above remains the detection mechanism there.
             if !nix::unistd::geteuid().is_root() {
                 assert!(
                     std::fs::read_dir(&sessions_root).is_err(),
@@ -217,8 +184,6 @@ mod scale {
     }
 }
 
-/// R02: injecting the same identity twice has exactly one winner; the other
-/// rejects without overwriting the first reservation.
 #[test]
 fn r02_duplicate_identity_rejects_without_overwriting() {
     let directory = tempfile::tempdir().unwrap();
@@ -237,9 +202,6 @@ fn r02_duplicate_identity_rejects_without_overwriting() {
     assert_eq!(std::fs::read(&path).unwrap(), retained);
 }
 
-/// R03: concurrent reservations of the same identity have exactly one
-/// exclusive winner at the create-new linearization point. The production
-/// allocation plus allocation-directory creation is exercised on both sides.
 #[test]
 fn r03_concurrent_same_identity_has_one_winner() {
     let directory = tempfile::tempdir().unwrap();
@@ -308,7 +270,6 @@ fn r06_prepared_unpublished_is_inert_across_reopen() {
         reopened.list_page(None, 0, 32).unwrap().sessions,
         [] as [crate::local_runtime::session::SessionSummary; 0]
     );
-    // Existence never claims membership; the consumed identity stays consumed.
     assert!(
         controller
             .reserve_conversation(&prepared.conversation_id)
@@ -316,9 +277,6 @@ fn r06_prepared_unpublished_is_inert_across_reopen() {
     );
 }
 
-/// R09: a reservation marker and a populated allocation directory alone can
-/// never claim ownership or authorize execution. Only a Catalog commit names a
-/// destination.
 #[test]
 fn r09_marker_and_bytes_alone_never_claim_ownership() {
     let directory = tempfile::tempdir().unwrap();
@@ -347,8 +305,6 @@ fn r09_marker_and_bytes_alone_never_claim_ownership() {
     assert!(allocation.join("conversation.sqlite").is_file());
 }
 
-/// R11: fresh supported root initialization and restart preserve consumed
-/// identities and reissue only genuinely fresh ones.
 #[test]
 fn r11_reopen_preserves_consumed_identities() {
     let directory = tempfile::tempdir().unwrap();
@@ -370,9 +326,6 @@ fn r11_reopen_preserves_consumed_identities() {
     );
 }
 
-/// R08: every allocation path — new Session, clone, fork, and branch node —
-/// shares the same reservation contract and leaves a consumed marker. The
-/// fixture is a real published Session with real canonical history.
 #[test]
 fn r08_all_allocation_paths_share_the_reservation_contract() {
     let directory = tempfile::tempdir().unwrap();
@@ -424,9 +377,6 @@ fn r08_all_allocation_paths_share_the_reservation_contract() {
     assert_ne!(forked.session_id, session);
 }
 
-/// R13: listing and searching still open zero conversation stores even after
-/// reservation markers and prepared allocations exist, and a prepared
-/// fork publication carries its seed-derived preview.
 #[test]
 fn r13_list_and_search_open_zero_stores_and_fork_keeps_preview() {
     let directory = tempfile::tempdir().unwrap();
@@ -569,8 +519,6 @@ fn r06_kill_after_preparation_before_publication_leaves_inert_orphan() {
     assert!(controller.reserve_conversation(&conversation).is_err());
 }
 
-/// R07: real process death after publication leaves a published graph naming a
-/// completely prepared, valid Conversation.
 #[test]
 fn r07_kill_after_publication_leaves_complete_valid_conversation() {
     let directory = tempfile::tempdir().unwrap();
@@ -596,9 +544,6 @@ fn r07_kill_after_publication_leaves_complete_valid_conversation() {
     );
 }
 
-/// R06/R12 companion: a deterministic catalog fault before the visibility
-/// rename never reports a visible Session, and the prepared destination stays
-/// inert. The fault is the real catalog write owner's tested seam.
 #[test]
 fn r12_pre_visibility_fault_never_reports_success() {
     let directory = tempfile::tempdir().unwrap();
@@ -622,10 +567,6 @@ fn r12_pre_visibility_fault_never_reports_success() {
     );
 }
 
-/// R12: reservation succeeds, then Conversation initialization fails. No
-/// Session or node becomes visible, success is not reported, the reserved
-/// identity stays consumed, the residue is inert across reopen, and a retry
-/// selects a fresh identity rather than reusing the consumed one.
 #[test]
 fn r12_initialization_failure_after_reservation_is_inert() {
     let directory = tempfile::tempdir().unwrap();
@@ -642,8 +583,6 @@ fn r12_initialization_failure_after_reservation_is_inert() {
         catalog.list_page(None, 0, 32).unwrap().sessions,
         [] as [crate::local_runtime::session::SessionSummary; 0]
     );
-    // `allocate_ids` consumed session=70, node=71, conversation=72; the
-    // marker for 72 is the retained consumption proof.
     let consumed = ConversationId::from_uuid(uuid(72)).unwrap();
     assert_eq!(
         controller
@@ -660,7 +599,6 @@ fn r12_initialization_failure_after_reservation_is_inert() {
         [] as [crate::local_runtime::session::SessionSummary; 0]
     );
     drop(reopened);
-    // Retry resumes from a fresh identity and publishes a complete Session.
     let prepared = catalog.prepare_session(&workspace_state(), &[]).unwrap();
     assert_ne!(prepared.conversation_id, consumed);
     catalog
@@ -669,10 +607,6 @@ fn r12_initialization_failure_after_reservation_is_inert() {
     assert_eq!(catalog.list_page(None, 0, 32).unwrap().sessions.len(), 1);
 }
 
-/// R12: reservation and initialization both succeed, then destination
-/// validation fails at publication. The Session never becomes visible, the
-/// consumed identity stays consumed, the residue is inert, and a retry with a
-/// fresh identity succeeds.
 #[test]
 fn r12_destination_validation_failure_after_initialization_is_inert() {
     let directory = tempfile::tempdir().unwrap();
@@ -680,8 +614,6 @@ fn r12_destination_validation_failure_after_initialization_is_inert() {
     let mut catalog = SessionCatalog::empty(&controller).unwrap();
     let prepared = catalog.prepare_session(&workspace_state(), &[]).unwrap();
     assert!(prepared.database_path.is_file());
-    // The prepared destination is complete at preparation time; make the
-    // publication-time destination validation fail by removing the database.
     std::fs::remove_file(&prepared.database_path).unwrap();
     let error = catalog
         .publish_session(&prepared, SessionNodeOrigin::New)

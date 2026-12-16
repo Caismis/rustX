@@ -16,10 +16,6 @@ it('T14 native Checkpoint(C) + contiguous captured events equals independent Che
     state=foldRuntimeEvent(state,record.params.event);cursor++;
   }
   expect(cursor).toBe(BigInt(capture.expected.result.checkpoint.cursor));
-  // Include native cuts, collection revisions, release frontiers, interactions,
-  // canonical commit descriptors and execution/audit settlement facts.
-  // Undefined optional properties do not exist in the actual JSON record.
-  // Every serialized identity, native cut, revision and settlement stays exact.
   const folded=JSON.parse(JSON.stringify(observationCheckpoint(state,String(cursor))));
   expect(folded).toStrictEqual(capture.expected.result.checkpoint);
 });
@@ -38,8 +34,6 @@ it('T14 native canonical cuts fold before transcript refresh, including delayed 
       state=foldRuntimeEvent(state,record.params.event);cursor++;
     }
     expect(cursor,item.name).toBe(BigInt(item.expected.result.checkpoint.cursor));
-    // Normalize only JavaScript's omitted undefined fields to actual JSON wire
-    // shape; retain every native identity, cut, frontier, C/J fact and revision.
     const folded=JSON.parse(JSON.stringify(observationCheckpoint(state,String(cursor))));
     expect(folded,item.name).toStrictEqual(item.expected.result.checkpoint);
   }

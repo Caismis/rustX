@@ -1,6 +1,3 @@
-//! Issue #468: exercise durable native selection through the public protocol.
-//! Loopback response-header gates establish admission before selection; the
-//! native observation stream establishes settlement before subsequent work.
 use super::super::model_selection::selection;
 use super::*;
 use crate::model::catalog::{ModelProfileId, ModelRef};
@@ -226,7 +223,6 @@ async fn active_profile_selection_is_durable_and_reconnect_preserves_frozen_atte
         assert_eq!(during.model.as_ref().unwrap().configured, low);
         assert_eq!(during.attempt.as_ref().unwrap().model, admitted.model);
 
-        // Invalid whole-state replacements never publish or persist a partial selection.
         let invalid = [
             SessionModelConfig {
                 profile: Some(ModelProfileId::new("missing")),
@@ -279,7 +275,6 @@ async fn active_profile_selection_is_durable_and_reconnect_preserves_frozen_atte
             );
         }
 
-        // A fresh connection has no cached mutation acknowledgement to trust.
         connection.close();
         let recovered = AppServerConnection::new(f.host.clone());
         initialize(&recovered).await;
@@ -315,8 +310,6 @@ async fn active_profile_selection_is_durable_and_reconnect_preserves_frozen_atte
         initialize(&reloaded).await;
         let (target, snapshot) = reattach(&reloaded, &target.session_id).await;
         assert_eq!(snapshot.model.as_ref().unwrap().configured, low);
-        // A new runtime incarnation has no active Attempt; historical requests
-        // retain model and Profile through the existing durable Trace authority.
         assert!(snapshot.attempt.is_none());
         let historical: Vec<_> = snapshot
             .trace
@@ -447,7 +440,6 @@ pub(crate) async fn live_model_child_inheritance_boundary_scenario() {
             assert_eq!(body["temperature"], json!(0.1));
             assert_eq!(body["max_completion_tokens"], json!(333));
         }
-        // The same native mutation remains available with only a child running.
         let changed = SessionModelConfig {
             max_output_tokens: Some(888),
             ..replacement

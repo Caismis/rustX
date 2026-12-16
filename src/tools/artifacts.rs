@@ -1,8 +1,6 @@
 //! Artifact storage lives in the durable crate.
 pub use rustx_durable::artifacts::*;
 
-/// Stream a semantic tool result into the Session. Only a sealed writer can
-/// yield a reference, including when the source is a verified Hosted upload.
 pub(crate) fn result_json(
     store: &ArtifactStore,
     name: &str,

@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** XLSX parsing and FortuneSheet conversion without React or file-service dependencies. */
 import ExcelJS, { type Cell as ExcelCell, type Color, type Font, type BorderStyle } from 'exceljs'
 import { type Cell, type CellStyle, type Sheet, type SheetConfig } from '@fortune-sheet/core'
 import { XMLParser } from 'fast-xml-parser'

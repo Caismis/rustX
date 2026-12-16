@@ -1,4 +1,3 @@
-//! Thin Agent-domain controls. The registry owns activation arbitration.
 use super::input::{decode, default_observation_timeout, positive_timeout};
 use super::registration::{NativeToolRegistration, input_schema};
 use super::support::{cancelled_result, failed_result, success_json};
@@ -61,13 +60,6 @@ struct MessageInput {
     message: String,
 }
 
-/// Resolves the model-supplied Agent address of one control invocation once,
-/// before authorization, so permission review and execution act on the same
-/// durable Agent. A name is bound to one Agent for the Session lifetime.
-///
-/// # Errors
-///
-/// Returns the model-facing diagnostic of an unknown or malformed address.
 pub(crate) fn resolve_agent_target(
     prepared: &crate::tools::executor::PreparedInvocation,
     subagent: Option<&crate::runtime::subagent::NativeExecutionContext>,
@@ -106,8 +98,6 @@ pub(crate) fn resolve_agent_target(
         .map_err(|error| error.to_string())
 }
 
-/// The bound target of an invocation that names one. Execution never
-/// re-resolves the model's address.
 fn bound_target(
     bound: Option<&BoundAgentTarget>,
     address: Option<&str>,
@@ -119,7 +109,6 @@ fn bound_target(
     }
 }
 
-/// The model-facing reference of a durable Agent: its task name.
 fn agent_ref(registry: &SubagentRegistry, id: &AgentId) -> Value {
     registry
         .agent_task_name(id)
@@ -525,8 +514,6 @@ pub(crate) fn list_agents(registry: &SubagentRegistry, arguments: &Value) -> Res
     Ok(json!({ "running": running, "agents": agents }))
 }
 
-/// A failed send retains the delivery classification for the caller. Neither
-/// branch fabricates acceptance or authorizes automatic replay.
 fn message_error(error: &AgentControlError) -> crate::tools::types::ToolExecutionResult {
     let delivery = match error {
         AgentControlError::NotDelivered => Some("not_delivered"),

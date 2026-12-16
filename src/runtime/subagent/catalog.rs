@@ -180,7 +180,7 @@ impl NamedAgentDefinition {
     /// Returns the first bounded validation failure of the definition
     /// itself. Capability, Skill, and model *authority* validation belongs
     /// to catalog admission against a prepared generation, not here.
-    #[allow(clippy::too_many_arguments)] // one definition, one construction boundary
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         name: SubagentName,
         profile: crate::runtime::agent_profile::AgentProfile,
@@ -198,7 +198,6 @@ impl NamedAgentDefinition {
             workflows,
             permissions,
         } = profile;
-        // AgentProfileDocument defaults omitted text to empty; bounds still apply.
         if description.len() > MAX_SUBAGENT_DESCRIPTION_BYTES {
             return Err(NamedAgentDefinitionError::DescriptionOversized {
                 agent: name,
@@ -545,13 +544,7 @@ impl core::fmt::Display for SubagentAdmissionError {
 
 impl std::error::Error for SubagentAdmissionError {}
 
-/// Computes the deterministic digest over the versioned canonical framing.
-///
-/// The preimage is a line-oriented, length-prefixed encoding of exactly the
-/// semantics that change child behavior. Tool and Skill sets are canonicalized
-/// before hashing. Length prefixes keep adjacent variable-length values
-/// unambiguous.
-#[allow(clippy::too_many_arguments)] // the digest framing is the semantic input boundary
+#[allow(clippy::too_many_arguments)]
 fn compute_digest(
     name: &SubagentName,
     description: &str,
@@ -575,9 +568,6 @@ fn compute_digest(
     field(&mut hasher, "description", description);
     field(&mut hasher, "instructions", instructions);
     match model {
-        // The two model semantics are distinct facts, not a present/absent
-        // string: an agent that explicitly names the model the attempt
-        // happens to use is not the same definition as one that inherits.
         None => field(&mut hasher, "model", "\u{0}inherit"),
         Some(model) => field(
             &mut hasher,
@@ -594,9 +584,6 @@ fn compute_digest(
         ),
     }
     field(&mut hasher, "tools", &tool_selection_framing(tools));
-    // The selection polarity is part of the identity: "exactly these" and
-    // "everything eligible except these" are different definitions even when
-    // they name the same identities.
     field(&mut hasher, "skill_selection", skills.polarity());
     count(&mut hasher, "skills", skills.names().len());
     for skill in skills.names() {
@@ -619,9 +606,6 @@ fn compute_digest(
             &serde_json::to_string(&set).expect("permission object serializes"),
         ),
     }
-    // The role's native Agent Extension composition is part of its semantic
-    // identity: two roles that differ only in Agent Status settings are
-    // different definitions and must resolve to different frozen children.
     field(
         &mut hasher,
         "extensions",
@@ -630,8 +614,6 @@ fn compute_digest(
     NamedAgentDefinitionDigest(format!("sha256:{:x}", hasher.finalize()))
 }
 
-/// Maps are ordered. Exact selections retain authored order for display,
-/// but their order does not distinguish definition or execution identities.
 pub(super) fn tool_selection_framing(tools: &ToolSelectionDocument) -> String {
     let mut tools = tools.clone();
     for policy in tools.sources.values_mut() {
@@ -698,9 +680,6 @@ mod tests {
         )
     }
 
-    /// Builds a named definition directly from a selection, bypassing TOML
-    /// authoring entirely, so the invariant is proved where runtime code can
-    /// actually reach it.
     fn definition_with_selection(
         skills: crate::runtime::agent_profile::AgentSkillSelection,
     ) -> Result<NamedAgentDefinition, NamedAgentDefinitionError> {

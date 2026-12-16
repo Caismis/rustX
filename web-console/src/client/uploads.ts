@@ -45,8 +45,6 @@ export class AttachmentIntake {
     const replaced = this.receiptScope !== undefined && receiptScope !== undefined && this.receiptScope !== receiptScope;
     this.receiptScope = receiptScope;
     this.binding = binding; this.revision++;
-    // Local File selections are recoverable. Native receipts/operations never
-    // transfer to a replacement attachment, and nothing is automatically replayed.
     if (replaced) {
       this.publish(this.files.map(file => file.status === 'draft' ? file : { ...file, name: file.file.name, status: 'draft', receipt: undefined, error: undefined, operation: uploadOperationId() }));
       return;
@@ -80,8 +78,6 @@ export class AttachmentIntake {
     this.publish([...this.files, ...added]);
     if (port) {
       const revision = this.revision;
-      // Sequence this finite selection once. Rebinding stops undispatched work;
-      // observation/reconnect never restarts it or repeats an operation.
       void (async () => { for (const file of added) {
         if (revision !== this.revision) break;
         if (file.status === 'queued') await this.upload(file.id, port);
@@ -119,7 +115,6 @@ export class AttachmentIntake {
         if (revision === this.revision) this.update(id, { status: error.state, error: String(error) });
         return;
       }
-      // Unknown port failures require authoritative read-repair.
       try { const outcome = await port.status(operation); if (revision === this.revision) this.apply(id, outcome); }
       catch { if (revision === this.revision) this.update(id, { status: 'uncertain', error: String(error) }); }
     } finally { if (this.actions.get(id) === action) this.actions.delete(id); }

@@ -21,13 +21,10 @@ fn io_failure(error: &std::io::Error) -> RuntimeClientError {
     )
 }
 
-/// Failure-only diagnostics contain neither source paths nor document bytes.
 pub(super) fn report_io_failure(operation: &'static str, error: &std::io::Error) {
     tracing::warn!(operation, kind = ?error.kind(), errno = error.raw_os_error(), "authored source I/O failed");
 }
 
-/// Interrupted `flock` waits have not acquired the lock. Continue the same
-/// operation on the same descriptor; never retry a source transaction here.
 fn lock_file(file: &File, shared: bool) -> std::io::Result<()> {
     loop {
         #[cfg(test)]
@@ -58,13 +55,10 @@ fn lock_file(file: &File, shared: bool) -> std::io::Result<()> {
 const LOCK_DIRECTORY: &str = ".rustx-locks";
 const STAGE_PREFIX: &str = ".rustx-stage-";
 
-/// The writer lock name of the document named `document`, inside its
-/// directory's lock directory.
 pub(super) fn lock_name(document: &OsStr) -> String {
     format!("{:x}.lock", Sha256::digest(document.as_encoded_bytes()))
 }
 
-/// The writer lock path of the document at `document`.
 #[cfg(test)]
 pub(super) fn lock_path_of(document: &Path) -> std::path::PathBuf {
     document.with_file_name(LOCK_DIRECTORY).join(lock_name(
@@ -72,8 +66,6 @@ pub(super) fn lock_path_of(document: &Path) -> std::path::PathBuf {
     ))
 }
 
-/// Exact writer-generated spellings ignored by resource revision discovery.
-/// This is separate from the conservative source-selection reservation.
 pub(super) fn is_writer_artifact(name: &OsStr) -> bool {
     is_lock_directory(name) || name.as_encoded_bytes().starts_with(STAGE_PREFIX.as_bytes())
 }
@@ -156,7 +148,6 @@ fn open_lock(open: impl Fn(OFlag) -> nix::Result<File>) -> std::io::Result<File>
     Ok(file)
 }
 
-/// Open the writer lock `name` in the lock directory `locks`.
 fn open_lock_in(locks: &std::os::fd::OwnedFd, name: &OsStr) -> std::io::Result<File> {
     let lock = lock_name(name);
     open_lock(|flags| {
@@ -176,8 +167,6 @@ pub(super) fn lock_document(target: &Path) -> std::io::Result<File> {
     let name = target
         .file_name()
         .ok_or_else(|| std::io::Error::other("invalid document"))?;
-    // The document's directory is named by pathname, as before; only the
-    // lock directory and the lock in it are never followed.
     let directory = nix::fcntl::open(
         parent(target)?,
         OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
@@ -206,10 +195,6 @@ pub(super) fn read_document(path: &Path) -> Result<Option<Vec<u8>>, RuntimeClien
     )
 }
 
-/// Read the source `document` once through its physically admitted directory
-/// ([`AdmittedSource`]): no component of its pathname, ancestor or leaf, is
-/// followed, a missing directory is an absent source, never created, and a
-/// pathname that no longer names the admitted directory answers nothing.
 pub(super) fn read_source(document: &Path) -> Result<Option<Vec<u8>>, RuntimeClientError> {
     AdmittedSource::admit(document)
         .map_err(|error| io_failure(&error))?
@@ -224,28 +209,15 @@ fn redirected() -> RuntimeClientError {
     failure("authored source directory was replaced or redirected; rustX never follows it")
 }
 
-/// One `rustx.toml` bound to the physical directory it was admitted in
-/// ([`SourceDirectory::open`]: no component followed, nothing created). Every
-/// consumer of a source — Session resolution and its policy, source capture,
-/// automatic repair's observations — reads it through this one admission:
-/// its shared writer lock, its bytes and their reread are all relative to
-/// that one handle, so the pathname is never resolved again to reach the
-/// document, and before a read answers, the pathname must still name that
-/// directory ([`AdmittedSource::reread`]).
 pub(super) struct AdmittedSource {
     path: std::path::PathBuf,
-    /// `None` while the directory is missing: the document is absent.
     directory: Option<SourceDirectory>,
 }
 
-/// Why an [`AdmittedSource::reread`] answers nothing.
 #[derive(Debug)]
 pub(super) enum SourceReread {
-    /// The pathname no longer names the admitted directory.
     Redirected,
-    /// A directory that was missing cannot be admitted now.
     Unadmitted(std::io::Error),
-    /// The document cannot be read through its directory.
     Unreadable(RuntimeClientError),
 }
 
@@ -281,16 +253,12 @@ impl AdmittedSource {
             .map_or(Ok(None), |directory| directory.read(self.name()))
     }
 
-    /// See [`SourceDirectory::share_lock`]; a missing directory has no lock.
     pub(super) fn share_lock(&self) -> std::io::Result<Option<File>> {
         self.directory
             .as_ref()
             .map_or(Ok(None), |directory| directory.share_lock(self.name()))
     }
 
-    /// Whether this document's writer lock exists now. A directory that was
-    /// missing is observed again — a rustX writer creates the directory and
-    /// then the lock in it — and still created by nothing.
     pub(super) fn lock_exists(&self) -> std::io::Result<bool> {
         match &self.directory {
             Some(directory) => directory.lock_exists(self.name()),
@@ -301,20 +269,12 @@ impl AdmittedSource {
         }
     }
 
-    /// Whether the pathname no longer names the admitted directory.
     pub(super) fn redirected(&self) -> bool {
         self.directory
             .as_ref()
             .is_some_and(|directory| !directory.holds())
     }
 
-    /// The document's bytes now, read through the admitted directory, which
-    /// the pathname must still name: one it no longer names is
-    /// [`SourceReread::Redirected`], whatever the read returned, exactly as
-    /// publication refuses it, since the reader would otherwise answer for a
-    /// directory that is no longer the source. A directory that was missing
-    /// is admitted again, under the same rule: if it appeared, its document
-    /// is compared like any other change.
     pub(super) fn reread(&self) -> Result<Option<Vec<u8>>, SourceReread> {
         let readmitted;
         let source = if self.directory.is_some() {
@@ -433,19 +393,14 @@ impl SourceDirectory {
         Self::observe(parent(document)?)
     }
 
-    /// Observe the directory `path` itself: `None` when missing.
     pub(super) fn observe(path: &Path) -> std::io::Result<Option<Self>> {
         Self::walked(path, Walk::Observe)
     }
 
-    /// Open the parent directory of `document` for a write, creating missing
-    /// components. Nothing is synced: publication confirms it.
     pub(super) fn create(document: &Path) -> std::io::Result<Self> {
         Self::create_directory(parent(document)?)
     }
 
-    /// Open the directory `path` itself for a write, creating missing
-    /// components. Nothing is synced: publication confirms it.
     pub(super) fn create_directory(path: &Path) -> std::io::Result<Self> {
         Self::walked(path, Walk::Create)?
             .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
@@ -503,7 +458,6 @@ impl SourceDirectory {
         }
     }
 
-    /// Whether the admitted pathname still names this physical directory.
     pub(super) fn holds(&self) -> bool {
         walk(&self.path, Walk::Observe)
             .ok()
@@ -527,12 +481,6 @@ impl SourceDirectory {
         )
     }
 
-    /// Hold the persistent writer lock of `name` shared, for a reader: rustX
-    /// writers, which hold it exclusively, are excluded while the returned
-    /// file lives. Reading never creates the lock: `None` when it is absent,
-    /// which means no rustX writer has ever locked the document in this
-    /// directory, since lock inodes are never unlinked. The lock name is
-    /// never followed.
     pub(super) fn share_lock(&self, name: &OsStr) -> std::io::Result<Option<File>> {
         let Some(locks) = lock_directory(&self.directory, false)? else {
             return Ok(None);
@@ -558,8 +506,6 @@ impl SourceDirectory {
         Ok(Some(file))
     }
 
-    /// Whether the writer lock of `name` exists in this directory, as any
-    /// entry.
     pub(super) fn lock_exists(&self, name: &OsStr) -> std::io::Result<bool> {
         let Some(locks) = lock_directory(&self.directory, false)? else {
             return Ok(false);
@@ -597,8 +543,6 @@ impl SourceDirectory {
         &self.directory
     }
 
-    /// Write and sync `bytes` to a new private file in this directory. The
-    /// staged file is removed again unless it is published.
     pub(super) fn stage(&self, bytes: &[u8]) -> std::io::Result<Staged<'_>> {
         let name = format!("{STAGE_PREFIX}{}.tmp", uuid::Uuid::now_v7().simple());
         let mut file = self.open_file(
@@ -606,7 +550,6 @@ impl SourceDirectory {
             OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL,
             Mode::S_IRUSR | Mode::S_IWUSR,
         )?;
-        // Created exclusively above, so only this entry is ever removed.
         let staged = Staged {
             directory: self,
             name,
@@ -617,7 +560,6 @@ impl SourceDirectory {
         Ok(staged)
     }
 
-    /// Atomically replace `name` with `staged`, inside this directory.
     pub(super) fn replace(&self, mut staged: Staged<'_>, name: &OsStr) -> std::io::Result<()> {
         nix::fcntl::renameat(&self.directory, staged.name.as_str(), &self.directory, name)?;
         staged.published = true;
@@ -642,8 +584,6 @@ impl SourceDirectory {
         Ok(())
     }
 
-    /// Whether this physical directory is `ancestor` or lies below it,
-    /// following `..` from the handle, never a pathname.
     pub(super) fn within(&self, ancestor: &SourceDirectory) -> std::io::Result<bool> {
         let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
         let mut current = self.identity;
@@ -675,7 +615,6 @@ impl SourceDirectory {
         )?)
     }
 
-    /// Make this directory's entries durable.
     pub(super) fn sync(&self) -> std::io::Result<()> {
         sync(&self.directory, &self.path)
     }
@@ -691,7 +630,6 @@ impl SourceDirectory {
     }
 }
 
-/// A synced candidate beside its document, removed unless published.
 pub(super) struct Staged<'a> {
     directory: &'a SourceDirectory,
     name: String,
@@ -711,15 +649,10 @@ const DIRECTORY_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_NOFOLLOW)
     .union(OFlag::O_CLOEXEC);
 
-/// How a walk treats the components of its path.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Walk {
-    /// Open what exists; create and sync nothing.
     Observe,
-    /// Create what is missing; sync nothing.
     Create,
-    /// Open what exists, and confirm every component's entry by syncing its
-    /// parent before descending, however the component came to exist.
     Confirm,
 }
 
@@ -791,7 +724,6 @@ fn child(
     Ok(Some(next))
 }
 
-/// Make the entries of `directory` (at `path`) durable.
 #[cfg_attr(
     not(test),
     allow(
@@ -825,7 +757,6 @@ fn identity(directory: &std::os::fd::OwnedFd) -> std::io::Result<(u64, u64)> {
     Ok((status.st_dev as u64, status.st_ino as u64))
 }
 
-/// Thread-local syscall fault injection at the real lock acquisition boundary.
 #[cfg(test)]
 pub(super) mod locks {
     use std::cell::RefCell;
@@ -871,7 +802,6 @@ mod lock_tests {
             attempts.borrow_mut().push(flags);
             let opened = nix::fcntl::open(&path, flags, Mode::S_IRUSR | Mode::S_IWUSR);
             if attempts.borrow().len() == 1 {
-                // The concurrent creator commits right after the first lookup.
                 let created = File::create_new(&path).unwrap();
                 winner.set(Some(created.metadata().unwrap().ino()));
             }
@@ -944,20 +874,14 @@ mod lock_tests {
     }
 }
 
-/// Test-only cross-thread hook right before a source entry is opened relative
-/// to its admitted directory: the exact boundary that a replacement of the
-/// entry, or of any component of its pathname, races with.
 #[cfg(test)]
 pub(super) mod reads {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
     type Hook = Box<dyn FnOnce() + Send>;
-    /// Keyed by absolute path; tests use distinct temporary directories.
     static OPENING_HOOKS: Mutex<Vec<(PathBuf, Hook)>> = Mutex::new(Vec::new());
 
-    /// Run `hook` on whichever thread next opens the source entry `path`
-    /// through its admitted directory, right before the `openat`.
     pub(crate) fn before_opening(path: &Path, hook: impl FnOnce() + Send + 'static) {
         OPENING_HOOKS
             .lock()
@@ -979,10 +903,6 @@ pub(super) mod reads {
     }
 }
 
-/// Test-only trace of this thread's durability-relevant directory steps, with
-/// one injectable directory sync failure, a hook right before this thread's
-/// next sync of one directory, and a cross-thread hook right after a
-/// directory's creation.
 #[cfg(test)]
 pub(super) mod durability {
     use std::cell::RefCell;
@@ -990,11 +910,8 @@ pub(super) mod durability {
     use std::sync::Mutex;
 
     type Hook = Box<dyn FnOnce() + Send>;
-    /// Keyed by absolute path; tests use distinct temporary directories.
     static CREATED_HOOKS: Mutex<Vec<(PathBuf, Hook)>> = Mutex::new(Vec::new());
 
-    /// Run `hook` on whichever thread next creates the directory `path`,
-    /// right after its `mkdirat`.
     pub(crate) fn after_creating(path: &Path, hook: impl FnOnce() + Send + 'static) {
         CREATED_HOOKS
             .lock()
@@ -1002,9 +919,6 @@ pub(super) mod durability {
             .push((path.to_path_buf(), Box::new(hook)));
     }
 
-    /// Run `hook` right before this thread next syncs the directory `path`.
-    /// Thread-local, so a shared ancestor such as the temporary directory
-    /// never runs another test's hook.
     pub(crate) fn before_syncing(path: &Path, hook: impl FnOnce() + Send + 'static) {
         TRACE.with_borrow_mut(|trace| trace.syncing = Some((path.to_path_buf(), Box::new(hook))));
     }
@@ -1042,11 +956,8 @@ pub(super) mod durability {
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) enum Step {
-        /// A directory entry was created at this path.
         Created(PathBuf),
-        /// This directory's entries were synced.
         Synced(PathBuf),
-        /// A file entry was published at this path, by link or rename.
         Published(PathBuf),
     }
 
@@ -1062,8 +973,6 @@ pub(super) mod durability {
         static TRACE: RefCell<Trace> = RefCell::default();
     }
 
-    /// Record this thread's steps from now on; the next sync of `fail`, if
-    /// given, fails.
     pub(crate) fn record(fail: Option<&Path>) {
         TRACE.with_borrow_mut(|trace| {
             *trace = Trace {
@@ -1074,7 +983,6 @@ pub(super) mod durability {
         });
     }
 
-    /// Stop recording and return the recorded steps.
     pub(crate) fn take() -> Vec<Step> {
         TRACE.with_borrow_mut(std::mem::take).steps
     }

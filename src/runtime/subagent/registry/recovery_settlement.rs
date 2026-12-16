@@ -1,8 +1,3 @@
-//! The registry remains the settlement owner after a process restart. Every
-//! unresolved entry names one exact activation and child physical namespace.
-//! Fresh native proof can discharge that obligation without reopening its
-//! interrupted logical attempt or changing its terminal publication.
-
 use super::observation::publish_committed_snapshot;
 use super::{PoisonError, SubagentRegistry};
 
@@ -15,8 +10,6 @@ struct RecoveryObligation {
     unreserved: bool,
 }
 
-/// One captured pass owns each obligation until its proof append and snapshot
-/// cut finish. Other passes skip it; neither controls nor readers wait for I/O.
 struct RecoveryPass {
     registry: SubagentRegistry,
     activations: Vec<super::SubagentId>,
@@ -40,8 +33,6 @@ impl Drop for RecoveryPass {
     }
 }
 
-/// Releasing the reconciler's bounded ownership never asserts physical proof.
-/// On panic or cancellation, shutdown can classify the retained obligations.
 struct ReconciliationCompletion(tokio::sync::watch::Sender<bool>);
 
 impl Drop for ReconciliationCompletion {
@@ -51,8 +42,6 @@ impl Drop for ReconciliationCompletion {
 }
 
 impl super::RegistryState {
-    /// Whether any exact activation, reservation or unreserved allocation of
-    /// this Agent still awaits native physical proof.
     pub(super) fn has_recovery_obligation_for(&self, agent_id: &super::AgentId) -> bool {
         let agent = &self.agents[agent_id];
         self.recovery_pending.iter().any(|id| {
@@ -70,8 +59,6 @@ impl super::RegistryState {
 }
 
 impl SubagentRegistry {
-    /// Initialization errors do not decide physical ownership. Preserve a
-    /// consumed allocation in the same reconciliation owner used after reopen.
     pub(super) fn finish_physical_reservation(
         &self,
         conversation: &super::ConversationId,
@@ -99,8 +86,6 @@ impl SubagentRegistry {
         }
     }
 
-    /// Physical consumption precedes logical admission. Transfer the exact
-    /// allocation before the admission owner can release its reservation.
     pub(super) fn retain_unreserved_allocation(
         &self,
         conversation: &super::ConversationId,
@@ -115,9 +100,6 @@ impl SubagentRegistry {
         self.config.mailbox.wake().notify_one();
     }
 
-    /// One bounded runtime owner follows old child drain completion without a
-    /// client retry. The deadline limits supervision, never constitutes proof.
-    /// Unresolved entries remain explicit and are reconsidered on later opens.
     pub(super) fn start_recovery_reconciliation(&self) {
         let Ok(executor) = tokio::runtime::Handle::try_current() else {
             return;
@@ -162,10 +144,6 @@ impl SubagentRegistry {
         self.reconcile_recovered_settlements();
     }
 
-    /// Shared execution does not make another activation's obligation ours.
-    /// Subscribe before inspecting the exact settlement cut, so publication
-    /// between the check and await cannot be lost. Owner completion is only a
-    /// failure boundary when this activation still lacks proof.
     pub(super) async fn wait_recovery_settlement_for(
         &self,
         activation: &super::SubagentId,
@@ -303,15 +281,11 @@ impl SubagentRegistry {
                 super::observation::publish_snapshot(&mut state, &self.state_version, index);
             }
         } else {
-            // There is no logical Agent snapshot to publish, but this exact
-            // physical owner still participates in idle/drain coordination.
             self.state_version.send_modify(|version| *version += 1);
         }
         self.config.mailbox.wake().notify_one();
     }
 
-    /// Run the existing off-lock barrier and select positive acquisition only
-    /// for fixture-named exact obligations. No production proof policy changes.
     #[cfg(test)]
     fn prepare_test_recovery_proof(
         &self,
@@ -332,14 +306,10 @@ impl SubagentRegistry {
             .unwrap_or_else(PoisonError::into_inner)
             .recovery_proof_wait
             .remove(activation);
-        // Test observation of the existing owner's claim, before physical proof.
         self.state_version.send_modify(|version| *version += 1);
         blocking_proof
     }
 
-    /// A bounded reconciliation pass at startup, Goal idle and runtime drain.
-    /// Missing evidence leaves the concrete obligation available for the next
-    /// pass/reopen. No inspection of a PID or workspace state substitutes for it.
     pub(crate) fn reconcile_recovered_settlements(&self) {
         let obligations = self.capture_recovery_obligations();
         let _pass = RecoveryPass {
@@ -414,7 +384,6 @@ impl SubagentRegistry {
             if !current {
                 continue;
             }
-            // The durable receipt releases precisely this complete owner cut.
             if origin.is_some() {
                 let agent = state.agents.get_mut(&agent_id).unwrap();
                 if let Some(reservation) = agent.resuming.take() {
@@ -429,11 +398,7 @@ impl SubagentRegistry {
             state.recovery_pending.remove(&activation);
             state.recovery_inflight.remove(&activation);
             publish_committed_snapshot(&mut state, &self.state_version, index, &committed);
-            // A physical proof creates no new inbound message. Explicitly wake
-            // the existing idle coordinator so an active Goal can re-evaluate.
             self.config.mailbox.wake().notify_one();
-            // Retain the immutable authority as exact recovery evidence until
-            // Session deletion. It grants no execution authority.
         }
     }
 }

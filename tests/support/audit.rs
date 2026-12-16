@@ -103,8 +103,6 @@ pub(crate) fn assistant_texts(audit: &DurableExecutionAudit) -> Vec<String> {
         .collect()
 }
 
-/// Every message the model was ever asked to reason over, across all physical
-/// requests: the reconstruction projection a later turn actually receives.
 pub(crate) fn reconstructed_request_text(model: &super::fake::FakeModel) -> String {
     model
         .requests()
@@ -124,11 +122,6 @@ pub(crate) fn reconstructed_request_text(model: &super::fake::FakeModel) -> Stri
         .collect()
 }
 
-/// The runtime feedback text a request carries as its request-only tail.
-///
-/// Runtime feedback is always the last request message, never part of the
-/// Effective System Prompt, so the prompt and history stay a cacheable
-/// prefix.
 pub(crate) fn runtime_feedback(request: &rustx::model::types::ModelRequest) -> Option<String> {
     let feedback = request
         .messages
@@ -157,7 +150,6 @@ pub(crate) fn runtime_feedback(request: &rustx::model::types::ModelRequest) -> O
     Some(text.clone())
 }
 
-/// One permission reminder is an admitted Runtime User fact in canonical history.
 pub(crate) fn assert_permission_reminder(messages: &[MessageBlock]) -> &UserMessageBlock {
     let reminders = messages
         .iter()
@@ -187,7 +179,6 @@ pub(crate) fn assert_permission_reminder(messages: &[MessageBlock]) -> &UserMess
     reminder
 }
 
-/// The terminal events of an attempt.
 pub(crate) fn terminal_events(events: &[RuntimeEvent]) -> Vec<&RuntimeEvent> {
     events
         .iter()
@@ -204,7 +195,6 @@ pub(crate) fn terminal_events(events: &[RuntimeEvent]) -> Vec<&RuntimeEvent> {
         .collect()
 }
 
-/// Asserts exactly one terminal event and that it is the last event.
 pub(crate) fn assert_single_terminal(events: &[RuntimeEvent]) -> &RuntimeEvent {
     let terminals = terminal_events(events);
     assert_eq!(terminals.len(), 1, "exactly one terminal event");
@@ -227,7 +217,6 @@ pub(crate) fn assert_outcome(result: &DurableExecutionAudit, expected: &AttemptO
     );
 }
 
-/// Asserts the exact recorded trace.
 pub(crate) fn assert_trace(events: &[RuntimeEvent], expected: &[RuntimeEvent]) {
     assert_eq!(
         events,

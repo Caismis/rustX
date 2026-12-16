@@ -1,4 +1,3 @@
-//! Destination ownership for the managed references in an exact lineage cut.
 use super::{
     Arc, BTreeMap, ConversationId, LineageReadCut, LineageSeed, MessageBlock, Path, SessionCatalog,
     SessionError, UserContentBlock,
@@ -132,7 +131,6 @@ impl SessionCatalog {
         source: &LineageReadCut,
         seed: &LineageSeed,
     ) -> Result<Option<ArtifactStore>, SessionError> {
-        // Check one frozen record at a time, without duplicating the entire seed.
         let found = |_: &mut ArtifactId| -> CopyResult { Err("artifact reference".into()) };
         if seed.child_reports().is_empty()
             && !seed
@@ -193,8 +191,6 @@ pub(super) fn materialize(
             ArtifactStore::new(conversation.clone(), root)?.with_lifecycle(Some(access));
         let mut canonical = seed.canonical().to_vec();
         let mut projections = crate::durable::projection::LineageProjections::default();
-        // Index the frozen seed on disk. Preserve lexical allocation order across
-        // canonical and projected references without retaining the ID set in RAM.
         let index = copy_index()?;
         let mut reports = seed.child_reports().clone();
         index_references(&index, seed, &mut canonical)?;
@@ -225,8 +221,6 @@ pub(super) fn materialize(
         for checkpoint in seed.projections().iter() {
             let mut checkpoint = checkpoint?;
             projected_references(std::slice::from_mut(&mut checkpoint), &mut remap)?;
-            // Artifact remapping changes the immutable source bodies. Never
-            // carry an old native coverage proof into the materialized seed.
             checkpoint.candidate.prefix_coverage = None;
             let remap = |reference: &mut crate::model::projected::CanonicalMessageRef| -> Result<(),Box<dyn std::error::Error>> {
                 let message = messages.get(&reference.message_id).ok_or("missing destination-owned Original after artifact copy")?;
@@ -270,8 +264,6 @@ pub(super) fn materialize(
         Ok(
             LineageSeed::replayed(canonical, seed.surface_history().to_vec())?
                 .with_completed_responses(seed.completed_responses().to_vec())?
-                // Message identities were remapped before materialization. Artifact IDs
-                // are content references, so copying them cannot change native ownership.
                 .with_turns(seed.turns().to_vec())?
                 .with_adopted_batches(seed.adopted_batches().to_vec())?
                 .with_projections(projections)?

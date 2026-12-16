@@ -15,7 +15,7 @@
 //! The emulator is mandatory in CI: `RUSTX_REQUIRE_PROVIDER_EMULATOR=1`
 //! turns a missing emulator toolchain into a hard failure instead of a skip.
 
-#![allow(clippy::too_many_lines)] // deterministic scenario bodies stay linear
+#![allow(clippy::too_many_lines)]
 
 #[path = "../common/mod.rs"]
 mod common;

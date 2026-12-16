@@ -84,7 +84,7 @@ impl RequestStore for SqliteConversationStore {
     ) -> Result<Option<MessageId>, ConversationStoreError> {
         reading::attempt_prompt(&*self.lock()?, attempt, through)
     }
-    #[allow(clippy::too_many_lines)] // One atomic admission, rollback and publication of both immutable bindings.
+    #[allow(clippy::too_many_lines)]
     fn commit_model_start_with_admission(
         &self,
         context: &[MessageBlock],
@@ -93,13 +93,6 @@ impl RequestStore for SqliteConversationStore {
         admission: Option<StagedModelAdmission<'_>>,
     ) -> Result<Option<ModelStartCommit>, ConversationStoreError> {
         validate_snapshot_identity(snapshot)?;
-        // The one input validation rule shared by the fresh commit and the
-        // idempotent retry (Issue #12, M9b): the exact ordered
-        // request-scoped context the caller supplies must equal the frozen
-        // `snapshot.request_context_ids` before the store chooses a path or
-        // touches durable state. A fresh commit must never be able to append
-        // context while persisting a snapshot whose `request_context_ids`
-        // disagrees with what it just appended.
         validate_request_context(snapshot, context)?;
         validate_contribution_start(snapshot, context)?;
         let store = self.clone();
@@ -180,10 +173,6 @@ impl RequestStore for SqliteConversationStore {
             if snapshot.identity.retry_number != 0 {
                 verify_frozen_contributions_tx(transaction, &snapshot, &context)?;
             }
-            // The request-scoped canonical context commits first, inside the
-            // same transaction as the snapshot and the start fact: a failure
-            // anywhere below rolls all of it back, so request-scoped context
-            // can never become canonical without its request starting.
             let (mut persisted, input) = store.insert_fresh_start_tx(
                 transaction,
                 &context,
@@ -473,12 +462,6 @@ pub fn verify_committed_start_tx(
             snapshot.request_id
         )));
     }
-    // The durable request-start authority binds the exact ordered
-    // request-scoped context of that request: the retried start must carry
-    // the complete ordered context the original start committed atomically
-    // with it. The frozen `MessageId`s prove exact equality — an empty
-    // retry, a prefix, a reorder, or an extra message all fail here — and
-    // the per-message body check below rejects same-ids/different-body.
     let supplied_ids: Vec<MessageId> = context
         .iter()
         .map(rustx_conversation::message_id_of)
@@ -625,8 +608,6 @@ pub fn validate_request_context(
 }
 
 impl SqliteConversationStore {
-    /// Retries reuse the committed Todo progress and directory, including any
-    /// replacement directory installed by overflow compaction.
     fn advance_logical_step_tx(
         transaction: &Transaction<'_>,
         snapshot: &RequestSnapshot,
@@ -638,8 +619,6 @@ impl SqliteConversationStore {
         let next = read_logical_step_progress_tx(transaction)?
             .checked_add(1)
             .ok_or(ConversationStoreError::SequenceExhausted)?;
-        // Point to the immutable request snapshot. Keeping the catalog digest or
-        // directory on this hot row can spill it onto an overflow page.
         transaction
             .execute_cached(
                 "UPDATE conversations SET record=json_set(record,'$.step_seq',?1,'$.tools',json(?2))
@@ -654,11 +633,7 @@ impl SqliteConversationStore {
             })?;
         Ok(())
     }
-    /// Inserts the fresh model-turn start facts into `transaction`: the
-    /// request-scoped canonical context, the frozen snapshot, the
-    /// `ModelRequestStarted` event, and the sequence binding (Issue #12,
-    /// M9b).
-    #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // Atomic start transition with independently authenticated immutable bindings.
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     fn insert_fresh_start_tx(
         &self,
         transaction: &rusqlite::Transaction<'_>,
@@ -702,10 +677,7 @@ impl SqliteConversationStore {
         )?;
         if !warm {
             projection::validate_request_selection(transaction, &self.conversation_id, snapshot)?;
-        } // Retry belongs to the Attempt's original adoption, independent of the
-        // selected model context, media transformations or later steering.
-        // next_event_sequence is the inclusive committed J frontier in this
-        // same transaction, before the new RequestStarted row is appended.
+        }
         let tail = super::journal::read_tail(transaction, &self.conversation_id)?;
         let through = sequence_from_i64(tail.through)?;
         let retry_message_id =
@@ -713,7 +685,6 @@ impl SqliteConversationStore {
         let input_json = document::encode_input(snapshot)?;
         let configuration = configuration::persist(transaction, snapshot, input_json.len())?;
         let json = &configuration.json;
-        // The document and the matching start position commit together.
         let start_sequence = sequence_from_i64(
             tail.through
                 .checked_add(1)
@@ -815,8 +786,6 @@ impl SqliteConversationStore {
                 }
             }
         }
-        // The intervening document writes can change the Journal only through
-        // a trigger. Keep the tail reserved above on the trigger-free path.
         let trigger_free = self.conn.event_guard.can_prepare(transaction)?;
         let persisted = persist_event_tx_internal(
             &self.conn.event_guard,
@@ -839,22 +808,11 @@ impl SqliteConversationStore {
                 "request start sequence changed during admission".into(),
             ));
         }
-        // Todo progress is a conversation-owned semantic coordinate, not a
-        // Surface append count. Advance it only for the first request of a
-        // logical primary step and do so after this start's request context
-        // and ModelRequestStarted fact have staged. The enclosing transaction
-        // makes the resulting value the exact origin of any Todo emission
-        // committed below; a failed or cancelled start rolls it back.
         Self::advance_logical_step_tx(transaction, snapshot, start_sequence)?;
         #[cfg(any(test, feature = "test-hooks"))]
         if self.consume_request_start_fault(RequestStartFaultOperation::AfterCompletionInsert) {
             return Err(storage("fault injected: after request-start event insert"));
         }
-        // Contribution emissions are semantic observations of the logical
-        // step, not one emission per transport attempt. A transient or
-        // overflow retry may carry the same status metadata in its snapshot
-        // when the canonical status message remains on the frozen Surface,
-        // but only the initial request owns the durable emission facts.
         let contribution_emissions = if snapshot.identity.retry_number == 0 {
             self.insert_contribution_emissions_tx(transaction, snapshot, timestamp)?
         } else {
@@ -868,8 +826,6 @@ impl SqliteConversationStore {
             persisted.event,
             contribution_emissions,
         )?;
-        // The binding was validated after its insertion above. Only a custom SQL
-        // program run by a later write in this transaction could change it.
         if !(trigger_free && self.conn.event_guard.can_prepare(transaction)?) {
             validate_fresh_input_binding(transaction, snapshot, &document, configuration)?;
         }

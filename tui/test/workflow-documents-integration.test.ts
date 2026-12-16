@@ -1,4 +1,3 @@
-/** Complete documents cross a real stdio process while control records stay small. */
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -94,7 +93,6 @@ test('large Workflow scratch admission, failed callbacks and incomplete document
   const candidate = structuredClone(initial);
   if (candidate.block.nodes.code?.type !== 'code') throw new Error('Code fixture');
   candidate.block.nodes.code.code = "def main(): return {'result': 1}";
-  // Distinct wrappers for one connection share all four scratch permits.
   const alternate: WorkflowRequest = (operation, expected) => request(operation, expected);
   mark('eight-checks-and-read');
   const [concurrent, overlappingRead] = await Promise.all([Promise.all(Array.from({ length: 8 }, (_, index) =>

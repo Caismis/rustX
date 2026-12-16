@@ -1,7 +1,3 @@
-//! The attempt terminal: its settlement candidate, the failure terminals of
-//! every durable and runtime authority, state-machine settlement, and the
-//! one terminal Event Journal fact.
-
 use super::{AgentExecution, DurableFailureKind};
 use crate::context::error::ContextError;
 use crate::conversation::ConversationError;
@@ -16,7 +12,6 @@ pub(super) enum TerminalCommitState {
     Blocked,
 }
 
-/// The terminal outcome of the whole attempt.
 pub(super) enum Terminal {
     Completed { finish_reason: ModelFinishReason },
     Cancelled { reason: CancellationReason },
@@ -24,8 +19,6 @@ pub(super) enum Terminal {
 }
 
 impl Terminal {
-    /// Projects the execution state-machine settlement candidate without
-    /// requiring a durable terminal event to exist.
     pub(super) fn outcome(&self) -> AttemptOutcome {
         match self {
             Self::Completed { finish_reason } => AttemptOutcome::Completed {
@@ -39,12 +32,6 @@ impl Terminal {
     }
 }
 
-/// A canonical commit failure in the attempt loop.
-///
-/// The prepare → durable → install canonical-commit seam (Issue #63, Finding
-/// 2) has two fallible phases: the in-memory preparation/validation (a
-/// [`ConversationError`]) and the durable Message Ledger append (an
-/// [`ConversationStoreError`]). The install phase is infallible after both.
 #[derive(Debug)]
 pub(super) enum CanonicalCommitError {
     Conversation(ConversationError),
@@ -69,12 +56,6 @@ impl From<ConversationError> for CanonicalCommitError {
 }
 
 impl AgentExecution<'_> {
-    /// The `AttemptFailed` terminal of a durable-authority failure: the
-    /// durable Message Ledger / Pending Inbound Inbox rejected a required
-    /// durable operation of the active attempt. The failure is recorded on
-    /// the execution so the settled result carries it to the coordinator
-    /// (Issue #63): after an active-attempt durable failure the runtime
-    /// must not return to a false healthy state.
     pub(super) fn durable_failure_terminal(
         &mut self,
         context: &str,
@@ -100,20 +81,12 @@ impl AgentExecution<'_> {
             })
     }
 
-    /// Converts an already-recorded Event Journal failure into the canonical
-    /// commit error used by the tool-batch path. This keeps the active attempt
-    /// from continuing into a semantic write after an event could not be
-    /// persisted.
     pub(super) fn durable_failure_commit_error(&self) -> Option<CanonicalCommitError> {
         self.durable_failure.clone().map(|message| {
             CanonicalCommitError::Durable(crate::durable::ConversationStoreError::Storage(message))
         })
     }
 
-    /// Maps one canonical commit failure to its honest terminal: a durable
-    /// Message Ledger failure is a durable-authority failure (recorded for
-    /// the coordinator), while an in-memory validation failure is a
-    /// contract violation and never touches the durability record.
     pub(super) fn commit_failure_terminal(
         &mut self,
         context: &str,
@@ -138,9 +111,6 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Converts a failed reliable interaction/control boundary into the
-    /// existing failed-attempt supervision outcome. It is intentionally not
-    /// cancellation and does not create a human-visible interaction result.
     pub(super) fn interaction_failure_terminal() -> Terminal {
         Terminal::Failed {
             failure: AttemptFailure::Runtime {
@@ -169,15 +139,12 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// The attempt's cancellation terminal, sampled at an observation
-    /// checkpoint.
     pub(super) fn cancelled_terminal(&self) -> Terminal {
         Terminal::Cancelled {
             reason: self.cancellation.reason(),
         }
     }
 
-    /// The terminal of a deferred batch rejected at the transaction boundary.
     pub(super) fn deferred_rejected(message: String) -> Terminal {
         Terminal::Failed {
             failure: AttemptFailure::Runtime {
@@ -186,8 +153,6 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Settles the execution state machine for the computed terminal
-    /// outcome, immediately before the terminal event is emitted.
     pub(super) fn settle(&mut self, terminal: &Terminal) {
         if let Terminal::Cancelled { reason } = terminal
             && let Some(workflow_output) = self.workflow_output.as_ref()
@@ -239,10 +204,6 @@ impl AgentExecution<'_> {
             self.logical_step.terminal_commit_state,
             TerminalCommitState::Blocked
         ) {
-            // Publication evidence or source selection did not reach the
-            // producer boundary. Leaving the attempt terminal event absent is
-            // deliberate: recovery must finish the same semantic transition
-            // from the durable prefix.
             return None;
         }
         self.terminal_emitted = true;
@@ -271,9 +232,6 @@ impl AgentExecution<'_> {
         match self.store.append_event(envelope) {
             Ok(envelope) => self.record_persisted_event(envelope),
             Err(error) => {
-                // The execution state machine has settled, but the durable
-                // Event Journal has not. The uncommitted candidate must never
-                // enter the persisted-event projection or observer stream.
                 self.durable_failure_kind = Some(DurableFailureKind::EventJournal);
                 self.durable_failure = Some(format!(
                     "terminal event could not be persisted before publication: {error}"

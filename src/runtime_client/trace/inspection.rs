@@ -1,4 +1,3 @@
-//! Finite inspection heads. Original bodies remain behind their advertised readers.
 use crate::durable::ConversationStoreError;
 use crate::durable::observation::{TraceFactData, TraceFactHeader, TraceFactQuery, TraceFactScope};
 use crate::observation::content::CanonicalContentLocator;
@@ -277,8 +276,6 @@ impl super::TraceProjection<'_> {
         }
     }
 
-    /// Read one exact committed activation's finite immutable display header.
-    /// Ready/status facts cannot manufacture this relation or expose a future commit.
     fn inspection_compaction_checkpoint(
         &self,
         sequence: u64,

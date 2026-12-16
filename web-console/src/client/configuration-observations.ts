@@ -20,7 +20,6 @@ export class ConfigurationObservations {
   private readonly reads=new Map<string,Promise<void>>();
   private readonly weights=new Map<string,number>();
   private retainConfiguration(application:ConfigurationApplication) {
-    // Each source read is bounded; the aggregate cache must also stay finite.
     const bytes=new TextEncoder().encode(JSON.stringify(application)).byteLength;
     if(bytes>16*1024*1024)throw new Error('Configuration observation exceeds the local cache budget.');
     this.weights.delete(application.scope);this.weights.set(application.scope,bytes);

@@ -125,8 +125,6 @@ export class NativeStepPreview {
           try {
             await retireAsset();
             if (signal.aborted) throw new PreviewCancelled();
-            // Successful settlement witnesses the original source after all
-            // asynchronous retirement. Keep its descriptor until this check.
             await verify();
           } finally { closeSource(); }
         })(),

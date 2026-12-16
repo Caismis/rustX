@@ -63,8 +63,6 @@ describe("JSONL framing", () => {
   it("accepts CRLF by removing exactly one CR before the LF", () => {
     const decoder = new JsonlDecoder();
     assert.deepEqual(decoder.push(bytes('{"a":1}\r\n')), [{ a: 1 }]);
-    // A CR that is not immediately before the LF is ordinary JSON whitespace
-    // and is left to the JSON parser, not to a second whitespace grammar.
     assert.deepEqual(decoder.push(bytes('{"a":\r 2}\r\n')), [{ a: 2 }]);
   });
 
@@ -83,7 +81,6 @@ describe("JSONL framing", () => {
 
   it("accepts a record of exactly the limit and rejects one byte more", () => {
     const limit = 64;
-    // `{"t":"<pad>"}` — the payload is exactly `limit` encoded bytes.
     const overhead = '{"t":""}'.length;
     const exact = `{"t":"${"x".repeat(limit - overhead)}"}`;
     assert.equal(Buffer.byteLength(exact, "utf8"), limit);
@@ -114,7 +111,6 @@ describe("JSONL framing", () => {
 
   it("fails an unterminated record as soon as it passes the bound", () => {
     const decoder = new JsonlDecoder(32);
-    // No LF has arrived: the decoder must not keep buffering.
     assert.throws(
       () => decoder.push(bytes("x".repeat(33))),
       (error: unknown) =>

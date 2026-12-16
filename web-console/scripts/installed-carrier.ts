@@ -34,7 +34,6 @@ const contentTypes: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8', '.wasm': 'application/wasm', '.woff': 'font/woff', '.woff2': 'font/woff2',
 };
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
-// Only regular files in the installed dist are served; a request path never reaches an open call.
 const assets = new Map(readdirSync(dist, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => {
   const path = join(entry.parentPath, entry.name);
   const url = '/' + path.slice(dist.length).split('/').map(encodeURIComponent).join('/');

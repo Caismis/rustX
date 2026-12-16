@@ -45,8 +45,6 @@ pub(crate) fn seed_managed_python_uv(home: &Path, uv: &Path) -> PathBuf {
     let Some(warmed) = std::env::var_os("RUSTX_MANAGED_PYTHON_TEST_WHEEL_CACHE") else {
         return uv.to_path_buf();
     };
-    // The Client still creates the project and materializes its own Store.
-    // Supplying cached wheels lets the physical test run without PyPI.
     let cache = home.join(MANAGED_STORE).join("uv-cache");
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -97,9 +95,6 @@ fn managed_python_path(home: &Path) -> std::ffi::OsString {
     .expect("Client fixture PATH")
 }
 
-/// The staged `rustx-execution-client` sibling this test binary was
-/// prepared with — the same real binary deployment the production
-/// bootstrap validates.
 fn staged_client() -> PathBuf {
     let path = std::env::current_exe()
         .expect("test binary path")
@@ -114,32 +109,16 @@ fn staged_client() -> PathBuf {
     path
 }
 
-/// One live Session execution route: the Session's reserved endpoint,
-/// the admitted real Execution Client child, and the non-owning scope an
-/// Agent-side consumer dispatches through. The manager and private
-/// runtime root stay owned here for the fixture's lifetime; dropping
-/// kills and reaps the child.
 pub struct ExecutionFixture {
-    /// The non-owning Session execution route tests bind into a
-    /// `Workspace` or a `ConversationRuntimeConfig`.
     pub scope: SessionExecutionScope,
     #[allow(dead_code)] // Managed Python integration tests use the exact bound source owner.
     endpoint: std::sync::Arc<LocalExecutionEndpoint>,
-    /// The admitted Execution Client child, wrapped in its kill/reap
-    /// guard from the moment `spawn` returns so a mid-setup panic can
-    /// never leave a running Client behind.
     child: ChildGuard,
-    /// The owning manager: dropping it unclaims the endpoint claim, which
-    /// is also why the scope's `Weak` never outlives the rig.
     manager: SessionRuntimeManager,
-    /// The private runtime/home root the controller and manager state
-    /// live under, declared last so handles drop first.
     temporary: tempfile::TempDir,
     mount_parent: Option<MountParent>,
 }
 
-/// Bubblewrap's parent-death signal follows the thread that spawned it.
-/// Retain that thread until the fixture has killed and reaped its Client.
 struct MountParent {
     lifetime: Option<std::sync::mpsc::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -154,9 +133,6 @@ impl Drop for MountParent {
     }
 }
 
-/// Kills and reaps the child on drop, unconditionally: an orderly exit
-/// that already happened makes `kill` a no-op error and `wait` reaps
-/// either way.
 struct ChildGuard(Child);
 
 impl Drop for ChildGuard {
@@ -167,7 +143,6 @@ impl Drop for ChildGuard {
 }
 
 impl ExecutionFixture {
-    /// Server-side spelling of the Client's private scratch mount.
     #[allow(dead_code)]
     pub fn mount_scratch(&self) -> Option<PathBuf> {
         self.mount_parent.as_ref().map(|_| {
@@ -229,8 +204,7 @@ impl ExecutionFixture {
         }
     }
 
-    /// Binds the real Client to an existing catalog Session.
-    #[allow(dead_code)] // used by the in-crate process-death fixtures
+    #[allow(dead_code)]
     pub(crate) fn for_session(
         workspace: &Path,
         controller: SessionController,
@@ -246,7 +220,7 @@ impl ExecutionFixture {
     }
 
     /// Provision a private deployment home for a real Python Store and uv.
-    #[allow(dead_code)] // used by the tools integration harness
+    #[allow(dead_code)]
     pub fn for_managed_python(workspace: &Path) -> Self {
         let workspace = workspace.canonicalize().expect("fixture workspace root");
         std::thread::spawn(move || Self::setup(&workspace, None, None, true))
@@ -254,7 +228,7 @@ impl ExecutionFixture {
             .unwrap()
     }
 
-    #[allow(dead_code)] // used by the tools integration harness
+    #[allow(dead_code)]
     pub async fn managed_demand(
         &self,
         sources: impl IntoIterator<Item = impl Into<String>>,
@@ -277,12 +251,12 @@ impl ExecutionFixture {
         )
     }
 
-    #[allow(dead_code)] // used by the tools integration harness
+    #[allow(dead_code)]
     pub fn managed_store(&self) -> PathBuf {
         self.temporary.path().join("home").join(MANAGED_STORE)
     }
 
-    #[allow(dead_code)] // The in-crate compaction suite creates native uploads.
+    #[allow(dead_code)]
     pub(crate) fn session_controller(&self) -> SessionController {
         self.manager.session_controller()
     }
@@ -305,8 +279,6 @@ impl ExecutionFixture {
         );
     }
 
-    /// The async setup, run on a dedicated current-thread runtime so the
-    /// synchronous constructor stays usable inside any async test.
     fn setup(
         workspace: &Path,
         physical: Option<&Path>,
@@ -390,9 +362,6 @@ impl ExecutionFixture {
                     .expect("staged execution client spawns"),
             );
 
-            // Bounded connect: the listener accepts nonblocking inside the
-            // production handshake window, and an early Client exit fails
-            // fast instead of waiting out the bound.
             let rustx::local_runtime::session_runtime_manager::ExecutionListener::Unix(listener) =
                 endpoint.listener()
             else {
@@ -401,9 +370,6 @@ impl ExecutionFixture {
             listener
                 .set_nonblocking(true)
                 .expect("nonblocking listener");
-            // The paired handshake: the data lane's `Pending` keeps
-            // accepting for the mandatory control lane until the pair
-            // commits `Live` — one shared deadline over both halves.
             let deadline = Instant::now() + LOCAL_HANDSHAKE_TIMEOUT;
             loop {
                 let stream = loop {

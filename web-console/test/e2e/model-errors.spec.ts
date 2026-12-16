@@ -66,7 +66,6 @@ for (const locale of ['en', 'zh'] as const) for (const theme of ['light', 'dark'
       const frame = page.locator('[data-harness-frame]');
       if (theme === 'dark') await expect(frame).toHaveAttribute('data-sidebar-overlay', 'true');
       await page.locator(`button[data-session-id="${sessionId}"]`).click();
-      // Successful native navigation dismisses the narrow sidebar overlay.
       if (theme === 'dark') {
         await expect(frame).not.toHaveAttribute('data-sidebar-overlay');
         await expect(page.locator('main')).not.toHaveAttribute('inert', '');

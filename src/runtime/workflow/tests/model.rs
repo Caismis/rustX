@@ -24,7 +24,7 @@ mod inspection;
 mod publication;
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One complete native call and routing proof.
+#[allow(clippy::too_many_lines)]
 async fn classifier_uses_one_auxiliary_call_and_only_the_validated_class_path() {
     for (class, expected) in [
         ("support", Some("Support")),
@@ -323,8 +323,6 @@ impl ModelAdapter for Adapter {
         } else {
             self.items.clone()
         };
-        // This local scripted provider can echo the explicit binding, so
-        // cross-branch result placement has a distinct oracle for every key.
         for item in &mut items {
             if let ModelStreamItem::Event(ModelEvent::TextDelta { text, .. }) = item
                 && text == "$task"
@@ -369,7 +367,6 @@ fn model_definition(
     output: WorkflowModelOutput,
     policy: crate::model::DirectModelPolicy,
 ) -> WorkflowDefinition {
-    // The answer is the model's text, or its structured object.
     let answer = match &output {
         WorkflowModelOutput::Text {} => "generate.text",
         WorkflowModelOutput::JsonSchema { .. } => "generate.structured_output",
@@ -894,7 +891,7 @@ async fn cancelled_wait_drains_confirmed_settlement_before_releasing_capacity() 
         !run.is_finished(),
         "Workflow cannot finish while the required write is unconfirmed"
     );
-    drop(gates.release_ack); // Lost acknowledgement requires exact confirmation.
+    drop(gates.release_ack);
     owner_gate(gates.confirming).await;
     assert!(
         !run.is_finished(),
@@ -1057,8 +1054,6 @@ async fn session_and_explicit_profile_remain_frozen_while_a_node_is_pending() {
         let runtime = workflow_runtime(&plane);
         let run = start(&runtime, context, workflow_cancellation().1);
         observed.await.unwrap();
-        // The same configured registry and Session can be updated while this
-        // Attempt retains the original model/Profile/output-budget selection.
         let mut changed = SessionModelConfig::of(ModelRef::parse("fixture/explicit").unwrap());
         changed.max_output_tokens = Some(32);
         session.apply(changed).unwrap();
@@ -1157,7 +1152,7 @@ async fn abandoned_workflow_wait_keeps_descendant_until_auxiliary_confirmation()
         1,
         "the actual Auxiliary owner retains its descendant lease after the waiter drops"
     );
-    drop(gates.release_ack); // Lost acknowledgement requires exact confirmation.
+    drop(gates.release_ack);
     owner_gate(gates.confirming).await;
     assert_eq!(descendants.active_for_test(), 1);
     gates.release_confirmation.send(()).unwrap();
@@ -1270,7 +1265,7 @@ async fn physical_retry_keeps_one_call_identity_and_identical_frozen_request() {
         "the failed request must settle before retry"
     );
     clock.advance(5_000);
-    drop(gate.release_ack); // Lost acknowledgement requires exact confirmation.
+    drop(gate.release_ack);
     owner_gate(gate.confirming).await;
     gate.release_confirmation.send(()).unwrap();
     let second = entry(&mut entries).await;
@@ -1347,8 +1342,6 @@ async fn capacity_wait_observes_owner_closure_without_a_permit_release() {
     executor.drain().await;
 }
 
-/// Own the actual lifecycle commit lock until the test releases its channel.
-/// Unwinding also unlocks and joins, so a failed assertion leaves no holder.
 struct LifecycleHold {
     release: Option<std::sync::mpsc::Sender<()>>,
     holder: Option<std::thread::JoinHandle<()>>,
@@ -1532,7 +1525,6 @@ async fn lifecycle_contention_owner_close_exits_without_commit_release() {
     executor.drain().await;
 }
 
-/// One Model whose call fails, with `on_error` and two retries 100 ms apart.
 fn failing_program(on_error: Value) -> WorkflowProgram {
     let fail_branch = on_error["type"] == "fail_branch";
     let mut model = json!({"type":"model","messages":[
@@ -1586,7 +1578,6 @@ async fn a_failed_call_retries_then_takes_its_fail_branch_or_default_value() {
         );
         let runtime = workflow_runtime(&plane);
         let run = start(&runtime, context, workflow_cancellation().1);
-        // The first call and both retries.
         for _ in 0..3 {
             entry(&mut entries).await.release.send(()).unwrap();
         }

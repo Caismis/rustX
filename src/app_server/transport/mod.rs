@@ -43,7 +43,6 @@ fn failure(message: &'static str) -> io::Error {
     io::Error::other(message)
 }
 
-// A size-limited serializer does not first allocate an unbounded encoded String.
 struct Record(Vec<u8>, usize);
 impl io::Write for Record {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -72,8 +71,6 @@ impl io::Write for Record {
     }
 }
 
-/// One encoded, size-checked record and, for a delivery response, the owner
-/// of its publication decision.
 pub(crate) struct Outbound {
     record: String,
     publication: Option<(Publication, bool)>,
@@ -187,8 +184,6 @@ impl Outbound {
         }
     }
 
-    /// The response is encoded (and size-checked) now; its publication is
-    /// decided only when a transport accepts it.
     pub(crate) fn reply(mut reply: Reply) -> io::Result<Self> {
         let may_have_committed = reply.preserve_outcome();
         let limit = match &reply.response {
@@ -278,9 +273,6 @@ impl Outbound {
         &mut self,
         accept: impl FnOnce(&str) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<(String, Option<T>)>> {
-        // Carrier teardown and physical acceptance share this finite fence.
-        // Pending releases it immediately; a positive acceptance precedes any
-        // concurrent teardown, whose caller then finishes the owned record.
         if self
             .service_fence
             .as_ref()
@@ -341,9 +333,6 @@ impl Outbound {
             accept(record).map_ok(|accepted| (std::mem::take(record), Some(accepted)))
         };
         if matches!(outcome, Poll::Ready(Ok(_))) {
-            // This response's disposition is fixed at handoff. Later flush or
-            // Stdio record completion is physical work, not another admission
-            // lifetime. An ongoing read worker keeps its own reservation clone.
             drop(association.take());
             if let Some(emitted) = self.service_emitted.take() {
                 let _ = emitted.send(());
@@ -435,8 +424,6 @@ impl Outbox {
     }
 }
 
-// Reserve before reading a native candidate. Losing a select turn drops this
-// permit; no queue slot remains held while unrelated protocol work proceeds.
 async fn enqueue_notification(sender: &Outbox, connection: &AppServerConnection) -> io::Result<()> {
     let permit = sender
         .sender
@@ -455,8 +442,6 @@ async fn enqueue_server_message(
     sender: &Outbox,
     connection: &AppServerConnection,
 ) -> io::Result<()> {
-    // An empty callback stream reserves no ordinary output capacity. Readiness
-    // is non-consuming, so cancellation before a permit cannot lose a request.
     connection.callback_ready().await;
     let permit = sender
         .sender
@@ -464,17 +449,12 @@ async fn enqueue_server_message(
         .await
         .map_err(|_| failure("outbound writer closed"))?;
     let Some(message) = connection.next_callback().await else {
-        // Semantic connection retirement fences callback eligibility, while
-        // already-admitted ordinary replies retain their physical writer.
         return std::future::pending().await;
     };
     sender.send(permit, Outbound::server_message(message)?);
     Ok(())
 }
 
-// The admitted request keeps its original association and publication leases
-// while waiting. It holds no encoded buffer or lock. This one absolute queue
-// wait budget is separate from the writer's subsequent physical-write budget.
 async fn enqueue_reply(sender: &Outbox, reply: Reply) -> io::Result<()> {
     let permit = tokio::time::timeout(WRITE_TIMEOUT, sender.sender.reserve())
         .await
@@ -505,7 +485,6 @@ fn serialize_envelope_record(value: &impl super::wire::Envelope) -> io::Result<S
     serialize_record(&super::wire::bounded_envelope(value))
 }
 
-/// Exercise the production notification encoder from deterministic host work tests.
 #[cfg(test)]
 pub(crate) fn event_notification_work(
     event: &crate::runtime_client::RuntimeClientProtocolEvent,
@@ -541,9 +520,6 @@ fn serialize_control_record_limit(
     value: &(impl super::wire::Envelope + Serialize),
     limit: usize,
 ) -> io::Result<String> {
-    // A successful bounded wire record also fits the native record budget:
-    // wire conversion only adds bytes. On failure, retain the public native
-    // size-before-numeric-validation error order, including smaller limits.
     match serialize_record_limit(&super::wire::bounded_envelope(value), limit) {
         Ok(record) => Ok(record),
         Err(_) => serialize_record_limit(value, limit),
@@ -568,8 +544,6 @@ fn serialize_record_limit(value: &impl Serialize, limit: usize) -> io::Result<St
     String::from_utf8(record.0).map_err(io::Error::other)
 }
 
-/// Fault only the disposable encoded candidate. Its native event and cut are
-/// untouched; a smaller one-shot budget models an unexpected encoding growth.
 #[cfg(test)]
 pub(crate) mod notification_fault {
     use super::*;
@@ -696,10 +670,7 @@ impl Drop for Detach {
     }
 }
 
-/// Termination retires unaccepted delivery and finishes any physically accepted
-/// record before releasing the writer. No transport task outlives this future.
-/// Dropped response waiters do not cancel operations admitted by the runtime.
-#[allow(clippy::too_many_lines)] // One fair bidirectional carrier loop and retirement boundary.
+#[allow(clippy::too_many_lines)]
 async fn serve<S, W, F>(
     connection: Arc<AppServerConnection>,
     incoming: S,
@@ -727,9 +698,6 @@ where
     // Invalid/unadmitted input may produce one reply outside the fifty
     // admitted requests. Retain only that reply, then backpressure input.
     let mut immediate: Option<BoxFuture<'static, io::Result<()>>> = None;
-    // Alternate ready observations with protocol progress. Completion priority
-    // drains at most IN_FLIGHT_REQUESTS before input; new requests cannot appear
-    // without input admission. Neither direction can starve the other.
     let mut observation_turn = false;
     let error = loop {
         tokio::select! {
@@ -738,8 +706,6 @@ where
                 outgoing.retire(&retirement, || {
                     connection.close_environment();
                     if connection.server_draining() {
-                        // Semantic owners are supervised separately. Only a
-                        // physically accepted record survives carrier retirement.
                         connection.revoke_delivery_access();
                     } else {
                         connection.close();
@@ -753,8 +719,6 @@ where
             () = connection.callback_overloaded() => { break failure("slow callback consumer"); },
             () = connection.service_events.overloaded.cancelled() => { break failure("slow environment consumer"); },
             result = &mut write => return result,
-            // Ready protocol replies formerly enqueued in the input arm.
-            // Preserve that ordering before considering the next observation.
             result = async { immediate.as_mut().expect("pending immediate reply").await }, if immediate.is_some() => {
                 immediate = None;
                 if let Err(error) = result { break error; }
@@ -833,7 +797,6 @@ where
     Err(error)
 }
 
-/// Test-only view of the existing queue, used to establish exact saturation.
 #[cfg(test)]
 pub(crate) struct ControlledOutgoing(Outgoing);
 #[cfg(test)]
@@ -981,7 +944,6 @@ mod tests {
     #[test]
     fn t01_complete_envelope_exact_byte_limit_and_one_byte_overflow() {
         let overhead = serialize_record(&response(String::new())).unwrap().len();
-        // Include multibyte UTF-8 and escaping in the actual complete envelope.
         let prefix = "é\n\"\\";
         let prefix_bytes = serde_json::to_string(prefix).unwrap().len() - 2;
         let content = format!(
@@ -1115,7 +1077,6 @@ mod tests {
         );
         drop(physical);
         let successor = table.admit(&id, &Method::ServerInfo {}).unwrap();
-        // The accepted record can remain alive through a pending physical flush.
         drop(outbound);
         assert!(
             matches!(

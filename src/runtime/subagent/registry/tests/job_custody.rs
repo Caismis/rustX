@@ -1,5 +1,3 @@
-//! Exercise the private Activation channel against a real Session Execution Client.
-
 use std::time::Duration;
 
 use tokio::io::AsyncReadExt;

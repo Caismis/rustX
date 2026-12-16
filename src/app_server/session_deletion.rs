@@ -1,7 +1,5 @@
 //! App Server-owned bounded Session deletion wire projections. Native recovery authority is
 //! deliberately absent: clients confirm identity and revision, never a workset.
-// Schema names are pinned to the published App Server v96 definitions. They
-// do not imply Runtime Client ownership or expose a Runtime Client alias.
 use crate::local_runtime::SessionId;
 use serde::{Deserialize, Serialize};
 
@@ -64,8 +62,6 @@ pub enum SessionDeletionResult {
     },
 }
 
-/// Projects a native deletion outcome onto the bounded App Server wire.
-/// Neither recovery capabilities nor storage error strings cross it.
 pub(crate) fn project(
     result: crate::local_runtime::session::deletion::SessionDeleteResult,
 ) -> SessionDeletionResult {
@@ -95,7 +91,6 @@ pub(crate) fn project(
         }
         Native::Deleted { session_id } => Wire::Deleted { session_id },
         Native::NotFound { session_id } => Wire::NotFound { session_id },
-        // A stale execution invalidates confirmation, never mints its replacement.
         Native::Stale { session_id, .. } => Wire::Stale { session_id },
         Native::Blocked { session_id, reason } => Wire::Blocked {
             session_id,
@@ -218,7 +213,6 @@ mod tests {
         }
         assert_eq!(lengths[0].1, lengths[2].1);
         assert_eq!(lengths[0].2, lengths[2].2);
-        // Only the decimal count widths may grow, never the descendant collection.
         assert_eq!(lengths[2].0 - lengths[0].0, 8);
     }
 }

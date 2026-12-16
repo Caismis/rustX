@@ -429,7 +429,6 @@ fn resolve_candidate(
     } else {
         (reference.clone(), cache_key.clone())
     };
-    // Session chooses bytes. The applicable host policy still belongs to the same installation.
     let policy = policy.or_else(|| {
         shadowed.iter().rev().find_map(|lower| {
             let PluginCandidate::Authored { scope, policy } = lower else {

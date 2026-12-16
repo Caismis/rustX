@@ -1,4 +1,3 @@
-//! Native START authorization and watch publication ordering regressions.
 use super::*;
 
 pub(crate) async fn watch_terminal_order() {
@@ -25,8 +24,6 @@ pub(crate) async fn watch_terminal_order() {
     let queued = connection.watch_retirement_for_test(watch_id);
     std::fs::write(&path, b"changed").unwrap();
     bounded(entered).await.unwrap();
-    // The callback holds no I/O or publication lock. Retire its watched file
-    // before allowing it to emit.
     std::fs::remove_file(&path).unwrap();
     bounded(queued).await.unwrap();
     release.send(()).unwrap();
@@ -51,8 +48,6 @@ pub(crate) async fn watch_terminal_order() {
         assert_eq!(change.watch_id, watch_id);
         if change.retired {
             assert!(retirement.is_none(), "one terminal notice per incarnation");
-            // Do not acknowledge retirement yet: the old implementation's
-            // stop fence must not hide a callback queued after this notice.
             retirement = Some(event.emitted);
         } else {
             assert!(
@@ -73,8 +68,6 @@ pub(crate) async fn watch_terminal_order() {
         .unwrap();
     bounded(fixture.host.settle_file_observers()).await;
     assert_eq!(fixture.host.file_observers().available_permits(), 32);
-    // The terminal incarnation releases its identity and native resources;
-    // the same client can register and observe its successor normally.
     std::fs::write(&path, b"new watch target").unwrap();
     call(
         &connection,
@@ -130,9 +123,6 @@ pub(crate) async fn revocation_before_start() {
                 let mut execution = fixture.start_execution(0).await;
                 let connection = Arc::new(AppServerConnection::new(fixture.host.clone()));
                 initialize(&connection).await;
-                // The Server-side dispatch hold: revocation observed
-                // while held fences the Start dispatch itself — the
-                // Client-side physical gate has its own in-crate race.
                 let hold = crate::app_server::command::hold_start("start-order");
                 let _release_on_panic = ReleaseOnDrop(hold.clone());
                 let mut params = parameters(
@@ -204,9 +194,6 @@ pub(crate) async fn revocation_before_start() {
                     .unwrap();
                 assert_eq!(*operations.borrow(), 0);
                 if revocation == "host" {
-                    // The Host closes new dispatch before the physical
-                    // receipt. A released request slot alone cannot prove
-                    // that the Client has reaped the business process.
                     assert_eq!(
                         bounded(fixture.host.settle_execution()).await,
                         [] as [std::string::String; 0]
@@ -214,18 +201,11 @@ pub(crate) async fn revocation_before_start() {
                 }
                 assert_eq!(fixture.manager.diagnostics().loaded, 0);
                 connection.close();
-                // Host admission closes synchronously; physical Client
-                // revocation settles independently. Keep the real peer alive
-                // until the Host has collected its receipt.
                 assert_eq!(
                     bounded(fixture.host.drain()).await,
                     [] as [std::string::String; 0],
                     "revocation={revocation}, tty={tty}, start_first={start_first}"
                 );
-                // The business process names its own pid before READY; `exec`
-                // keeps that pid for the long-running program, so the physical
-                // exit is observed on the exact business process after drain
-                // confirms the Client has settled physical revocation.
                 if start_first {
                     let pid: i32 = std::fs::read_to_string(&marker)
                         .unwrap()
@@ -278,8 +258,6 @@ pub(crate) async fn watch_immediate_successor() {
             },
         )
         .await;
-        // Reuse the identity before the old native callback or retirement owner
-        // can finish. Neither is allowed to publish or remove this successor.
         call(
             &connection,
             3,
@@ -325,8 +303,6 @@ pub(crate) async fn watch_immediate_successor() {
     }
 }
 
-/// A poisoned supervisor trace variable reaches the real staged Client only
-/// through a test launcher; the Client must never create or append that path.
 pub(crate) async fn poisoned_trace_variable_is_never_authority() {
     use std::os::unix::fs::PermissionsExt as _;
     let fixture = Fixture::with_session_count(None, 1).await;

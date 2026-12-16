@@ -1,4 +1,3 @@
-/** Node-only desktop adapter. Session and Workspace ownership stay elsewhere. */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
@@ -88,7 +87,6 @@ export class DesktopAdapter {
     const add = (id: DesktopAppId, label: string, candidates: string[], args: Resolved['args'], required?: string) => {
       for (const candidate of candidates) { const command = executable(candidate); if (command) { entries.push({ application: { id, label }, command, args, required }); break; } }
     };
-    // Ignore relative and excessively long PATH entries. No recursive filesystem scans.
     const paths = pathDirectories(env);
     if (platform === 'darwin') {
       add('files', 'Finder', ['/usr/bin/open'], cwd => ['--', cwd]);
@@ -109,7 +107,6 @@ export class DesktopAdapter {
     const entry = catalog.available ? this.resolved?.find(entry => entry.application.id === id) : undefined;
     if (!entry) throw new Error('Desktop application is unavailable; refresh applications and try again');
     return (cwd, path = cwd, reveal = false) => {
-      // No await between the last executable verification and spawn.
       if (!this.verified(entry)) {
         this.resolved = this.resolved?.filter(item => item !== entry);
         throw new Error('Desktop application disappeared; refresh applications');

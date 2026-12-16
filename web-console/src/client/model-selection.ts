@@ -88,9 +88,6 @@ export class ModelSelection {
     if (operation?.status === 'in-flight') return;
     await this.port.refresh(id);
     const latest = this.port.state().views[id];
-    // Recovery installs a fresh observation proof. Fence this reconciliation
-    // by its connection, attachment and exact operation, rather than the proof
-    // that the authoritative checkpoint necessarily replaced.
     if (!this.port.current(generation) || !sameTarget(latest?.target, target)
       || latest.modelMutation !== operation || latest.modelIntent !== intent
       || latest.observationState !== 'following') return;

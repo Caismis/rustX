@@ -1,5 +1,3 @@
-//! Coherent Session graph/node queries, boundary resolution, fork and branch.
-
 use super::{
     SessionController, SessionError, SessionId, SessionNode, SessionNodeId, SessionPersistentState,
     SessionSnapshot, SessionTransitionResult,
@@ -75,9 +73,6 @@ impl SessionController {
             .await
             .node_value_read(reference, offset, max_bytes)
     }
-    /// Resolve a finite historical boundary at the existing native Surface owner.
-    /// # Errors
-    /// Unknown allocations and mismatched immutable boundary evidence are rejected.
     pub(crate) async fn resolve_boundary(
         &self,
         id: &SessionId,
@@ -166,7 +161,7 @@ impl SessionController {
         )
         .await
     }
-    #[allow(clippy::too_many_lines)] // One prepare/copy/publication transaction.
+    #[allow(clippy::too_many_lines)]
     /// Fork through a historical activation even when another activation has
     /// the same canonical frontier. Reuses the one native lineage lifecycle.
     /// # Errors
@@ -257,9 +252,7 @@ impl SessionController {
         .await
     }
 
-    /// Both durable and already-attached callers retain their allocation access
-    /// and the preparation mutex before entering this one lifecycle owner.
-    #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // One admitted lineage publication transaction.
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     async fn copy_admitted_lineage(
         &self,
         id: &SessionId,
@@ -285,8 +278,6 @@ impl SessionController {
             }
         }
         let (mut prepared, editor_content, origin) = if let Some(message) = boundary {
-            // Resolve the immutable Ledger position once at the existing lineage
-            // mutation boundary. Display reads never bind a giant original ID.
             let store = crate::durable::SqliteConversationStore::open_existing(
                 node.conversation_id.clone(),
                 &snapshot.database_path(id),
@@ -422,8 +413,6 @@ impl SessionController {
             durability_diagnostic: diagnostic,
         })
     }
-    /// One lifecycle owner consumes a claim only after the entire frozen private
-    /// workset is gone. Node cleanup never acquires Session deletion authority.
     async fn discard_failed_copy(
         &self,
         prepared: &super::super::session::PreparedLineage,
@@ -453,7 +442,7 @@ impl SessionController {
     }
 }
 
-#[allow(clippy::needless_pass_by_value)] // Converts owned I/O errors via map_err.
+#[allow(clippy::needless_pass_by_value)]
 fn upload_error(error: std::io::Error) -> SessionError {
     SessionError::Catalog {
         detail: error.to_string(),

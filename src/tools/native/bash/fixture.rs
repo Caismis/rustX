@@ -1,5 +1,3 @@
-//! Explicit physical supervisor fixtures for process-control regressions.
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -30,7 +28,6 @@ use rustx_process_supervisor::process_runner::{
     RunnerChannelEofHook as ChannelEofHook, RunnerTerminalHold as TerminalHold,
 };
 
-/// The executor injected only by supervisor regression fixtures.
 pub(crate) struct FixtureBashTool {
     control: Option<BashTestControl>,
 }
@@ -56,8 +53,6 @@ impl FixtureBashTool {
         }
     }
 
-    /// Installs the deterministic lifecycle/process-control seams used only
-    /// by in-crate regressions.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn with_test_control(control: BashTestControl) -> Self {
@@ -84,7 +79,6 @@ impl ToolExecutor for FixtureBashTool {
         )
     }
 
-    // No progress protocol; the generic hard deadline bounds one execution.
     fn progress_capability(&self) -> ToolProgressCapability {
         ToolProgressCapability::None
     }
@@ -103,7 +97,7 @@ impl ToolExecutor for FixtureBashTool {
 /// The process-ownership seams live in the shared supervised command runner
 /// (`rustx_process_supervisor::process_runner::RunnerTestControl`); this type wraps
 /// them together with the Bash-local capture seams.
-#[cfg_attr(test, allow(clippy::struct_excessive_bools))] // a bounded test-seam bundle
+#[cfg_attr(test, allow(clippy::struct_excessive_bools))]
 #[derive(Clone)]
 pub(crate) struct BashTestControl {
     runner: RunnerTestControl,
@@ -137,13 +131,11 @@ impl BashTestControl {
         }
     }
 
-    /// The shared supervised-runner control seams.
     #[must_use]
     pub(crate) fn runner_control(&self) -> RunnerTestControl {
         self.runner.clone()
     }
 
-    /// Per-invocation native boundary evidence and explicit fixture gates.
     #[must_use]
     pub(crate) fn with_diagnostics(
         mut self,
@@ -180,11 +172,6 @@ impl BashTestControl {
         self.runner.force_anchor_loss.clone()
     }
 
-    /// A shared handle that makes the catastrophic emergency containment
-    /// observe the invocation anchor as unavailable (not a waitable child
-    /// of rustX) without a prior authoritative terminal event. The
-    /// semantic state is enough: the regression proves that
-    /// `AnchorUnavailable` never settles the invocation as terminal.
     #[must_use]
     #[cfg(target_os = "linux")]
     pub(crate) fn force_emergency_anchor_unavailable_handle(
@@ -193,8 +180,6 @@ impl BashTestControl {
         self.runner.force_emergency_anchor_unavailable.clone()
     }
 
-    /// Names a file the supervisor writes the invocation's process-group id
-    /// into (test observability only).
     #[must_use]
     pub(crate) fn anchor_pid_file(mut self, path: std::path::PathBuf) -> Self {
         self.runner.anchor_pid_file = Some(path);
@@ -213,13 +198,11 @@ impl BashTestControl {
         self
     }
 
-    /// The recorded process-group signal attempts so far.
     #[must_use]
     pub(crate) fn recorded_signals(&self) -> Vec<RecordedSignal> {
         self.runner.recorded_signals()
     }
 
-    /// Makes the supervisor spawn fail with an injected error.
     #[must_use]
     pub(crate) fn fail_supervisor_spawn(mut self) -> Self {
         self.runner.fail_supervisor_spawn = true;
@@ -277,24 +260,16 @@ impl BashTestControl {
         self
     }
 
-    /// Subscribes to the foreground spill-transition observation seam: the
-    /// published `true` proves the lazy result spill was allocated (the
-    /// exact overflow boundary), so a test can act on the transition
-    /// without a timing assumption.
     #[must_use]
     pub(crate) fn spill_started_watcher(&self) -> tokio::sync::watch::Receiver<bool> {
         self.spill_started.subscribe()
     }
 
-    /// The armed capture-hold seam handle (test side).
     #[must_use]
     pub(crate) fn capture_hold(&self) -> Option<&CaptureHold> {
         self.capture_hold.as_ref()
     }
 
-    /// Holds the authoritative terminal event outside the state machine so
-    /// the quiescence watchdog can expire while `children_terminal` remains
-    /// false, without relying on scheduler timing.
     #[must_use]
     pub(crate) fn hold_terminal_event(mut self) -> Self {
         self.runner.terminal_hold = Some(TerminalHold::new());
@@ -317,7 +292,7 @@ impl BashTestControl {
     }
 }
 
-#[allow(clippy::too_many_lines)] // one coherent spawn/supervise/settle pipeline
+#[allow(clippy::too_many_lines)]
 async fn run_bash(
     invocation: &ToolInvocation,
     context: &ToolExecutionContext<'_>,
@@ -325,21 +300,9 @@ async fn run_bash(
 ) -> ToolExecutionResult {
     #[cfg(not(test))]
     let _ = control;
-    // Background executions own a live-output file from the dispatch
-    // commit point on (Issue #86): the file was allocated and advertised
-    // BEFORE this executor began, so every terminal result of this
-    // invocation — including failures before any process exists — must
-    // structurally account for that runtime-owned output lifecycle. The
-    // lifecycle is therefore established first: the sink is opened before
-    // input parsing, platform checks, or spawning, and every early
-    // failure below settles through the typed continuation.
     let background = matches!(invocation.mode, ToolInvocationMode::Background);
     let background_output = if background {
         let Some(execution_id) = context.execution_id else {
-            // Without an execution identity no dispatch ever committed
-            // and no live-output locator was allocated or advertised:
-            // this is the one background path where no BackgroundOutput
-            // lifecycle exists, so `managed_output: None` is truthful.
             return failed_result(
                 "a background bash invocation requires the runtime execution identity of its \
                  dispatch; background dispatch goes through the conversation background registry",
@@ -352,11 +315,6 @@ async fn run_bash(
         {
             Ok(sink) => Some(EstablishedBackgroundOutput { locator, sink }),
             Err(error) => {
-                // The advertised live-output sink cannot even be opened:
-                // output storage is unreliable from the start. The
-                // already-advertised locator is retained structurally as
-                // explicitly PARTIAL — never complete, never forgotten,
-                // never hidden inside an error string.
                 return failed_with_continuation(
                     format!(
                         "the background output file {} cannot be opened for appending \
@@ -379,13 +337,6 @@ async fn run_bash(
         Ok(input) => input,
         Err(error) => {
             return match background_output {
-                // The command never started: no subprocess textual output
-                // could exist, the advertised file exists and is empty,
-                // and the open sink proves output storage healthy — the
-                // empty live output is a COMPLETE observation of the
-                // execution's textual output while the execution itself
-                // Failed. Status and output completeness are independent
-                // axes.
                 Some(established) => failed_with_complete_empty_output(error, established),
                 None => failed_result(error),
             };
@@ -419,15 +370,8 @@ async fn run_bash(
     .await
 }
 
-/// The established background live-output lifecycle of one invocation
-/// (Issue #86): the dispatch-allocated, already-advertised absolute
-/// locator plus its healthy open append sink. Once this exists, every
-/// terminal result of the invocation accounts for the locator
-/// structurally.
 struct EstablishedBackgroundOutput {
-    /// The dispatch-allocated, already-advertised absolute locator.
     locator: std::path::PathBuf,
-    /// The healthy open append sink: proof that output storage works.
     #[cfg_attr(not(unix), allow(dead_code))] // only the Unix pipeline appends
     sink: crate::tools::managed_output::BackgroundOutput,
 }
@@ -454,11 +398,6 @@ fn failed_with_continuation(
     }
 }
 
-/// The `Failed + Complete` early-failure shape: the command never started
-/// (input/setup/platform/spawn failure before any subprocess existed), the
-/// advertised live-output file exists and is empty, and output storage is
-/// healthy (the sink is open), so the empty file is a COMPLETE observation
-/// of the execution's textual output.
 fn failed_with_complete_empty_output(
     error: String,
     established: EstablishedBackgroundOutput,
@@ -475,7 +414,7 @@ fn failed_with_complete_empty_output(
 /// through the shared supervised command runner, supervises the capture,
 /// and settles the invocation.
 #[cfg(unix)]
-#[allow(clippy::too_many_lines)] // one coherent spawn/capture/settle pipeline
+#[allow(clippy::too_many_lines)]
 async fn run_bash_unix(
     command: &str,
     timeout: Option<Duration>,
@@ -526,11 +465,6 @@ async fn run_bash_unix(
             Ok(parts) => parts,
             Err(error) => {
                 return match background_output {
-                    // Every spawn error is raised before the supervisor
-                    // process exists, so no subprocess textual output
-                    // could have been produced: with the sink already
-                    // open (healthy storage), the advertised empty file
-                    // is the complete observation of textual output.
                     Some(established) => failed_with_complete_empty_output(
                         supervisor_spawn_failure(&error),
                         established,
@@ -548,10 +482,6 @@ async fn run_bash_unix(
     )));
     let (combined_tx, combined_rx) = tokio::sync::mpsc::channel::<(u8, String)>(32);
 
-    // The combined multiplex storage policy is mode-dependent: foreground
-    // output spills lazily only on overflow (small output creates no
-    // file); background output streams into the live-output file that the
-    // dispatch allocated and advertised, from the first fragment on.
     let mut foreground_capture = None;
     let mut background_capture = None;
     let combined_task = if let Some(established) = background_output {
@@ -623,10 +553,6 @@ async fn run_bash_unix(
     // returned.
     let termination = runner.settle().await;
 
-    // Once the outcome intent is known and the owned child set is
-    // terminal, the output capture must settle within the same bounded
-    // window: a capture wedged on reader or artifact I/O must not turn
-    // the contract into an unbounded wait.
     let mut capture_failure: Option<String> = None;
     let drain_future = await_drain(&mut stdout_task, &mut stderr_task, &mut combined_task);
     let capture = if let Ok(result) =
@@ -644,8 +570,6 @@ async fn run_bash_unix(
         if let Some(handle) = &combined_task {
             handle.abort();
         }
-        // Abort requests are not settlement. Await destruction of every
-        // capture owner before publishing the terminal result or output.
         let _ = await_drain(&mut stdout_task, &mut stderr_task, &mut combined_task).await;
         Box::new(Err(
             "the bash output capture was force-finalized after the bounded settlement window"
@@ -657,18 +581,8 @@ async fn run_bash_unix(
         ProcessOutcomeIntent::ProcessControlFailed(message) => Some(message.clone()),
         _ => None,
     };
-    // Whether the capture settled completely: every output fragment
-    // provably reached the capture. Only a complete capture may advertise
-    // an output locator as the complete output; a background output file
-    // whose storage failed is honestly labelled partial, never complete.
     let mut capture_error: Option<String> = None;
     if let Err(error) = *capture {
-        // The outcome is already owned (failure or cancellation/
-        // timeout): the capture of a terminated process tree is
-        // inherently partial and is never reported as successful
-        // retention. The root-cause failure is never overwritten by the
-        // later capture condition; at most the capture detail is
-        // appended to it.
         if let Some(message) = process_failure.as_mut() {
             message.push_str("; output capture: ");
             message.push_str(&error);
@@ -680,20 +594,7 @@ async fn run_bash_unix(
             || capture_failure.is_some()
             || !matches!(termination.intent, ProcessOutcomeIntent::Completed);
         if !outcome_owned {
-            if background {
-                // The output sink of an already-advertised background path
-                // failed while the process itself succeeded: the execution
-                // still settles as an explicit failure — a zero exit code
-                // never papers over lost output storage — and the settled
-                // result below names the partial file honestly.
-                capture_failure = Some(format!("bash output capture failed: {error}"));
-            } else {
-                // Foreground storage failure is explicit too. The shared
-                // capture retains any allocated partial spill so the result
-                // can publish Partial (or Unavailable when allocation never
-                // succeeded) without claiming Complete.
-                capture_failure = Some(format!("bash output capture failed: {error}"));
-            }
+            capture_failure = Some(format!("bash output capture failed: {error}"));
         }
         capture_error = Some(error);
     }
@@ -709,15 +610,11 @@ async fn run_bash_unix(
         .clone()
         .finish();
     let combined = match (foreground_capture, background_capture) {
-        (Some(capture), None) => {
-            // The consume task already settled (the drain above), so the
-            // executor holds the only reference.
-            Arc::try_unwrap(capture)
-                .expect("the combined capture task settled")
-                .into_inner()
-                .expect("combined capture lock")
-                .finish(capture_error.is_none())
-        }
+        (Some(capture), None) => Arc::try_unwrap(capture)
+            .expect("the combined capture task settled")
+            .into_inner()
+            .expect("combined capture lock")
+            .finish(capture_error.is_none()),
         (None, Some(capture)) => Arc::try_unwrap(capture)
             .expect("the background capture task settled")
             .into_inner()
@@ -741,8 +638,6 @@ async fn run_bash_unix(
             error: format!("bash process control failed: {failure_message}"),
         };
     } else if matches!(termination.intent, ProcessOutcomeIntent::Cancelled) {
-        // Cancellation/timeout owns settlement and wins over any partial
-        // natural exit data.
         status = ToolExecutionStatus::Cancelled {
             reason: context.cancellation.reason(),
             phase: ToolCancellationPhase::DuringExecution,
@@ -766,19 +661,7 @@ async fn run_bash_unix(
         }
     }
 
-    // An incomplete capture is partial data, never a complete record: it
-    // always counts as truncated, and the complete byte count is unknown.
     let truncated = stdout.1 || stderr.1 || combined.truncated || !combined.complete;
-    // Textual output stays textual in both modes (Issue #86): the bounded
-    // previews are the canonical record and no `FileReference` is ever
-    // produced for execution output. The complete-vs-partial output truth
-    // is runtime-owned typed metadata (`managed_output`), never magic
-    // properties of the tool-owned JSON: a foreground result references
-    // its lazy spill only when the output crossed the preview bound and
-    // the capture is complete; a background result always names its
-    // dispatch-allocated live-output file — as the complete output when
-    // the capture settled completely, or as honestly partial running
-    // output when output storage failed.
     let managed_output = match (background, combined.complete, combined.output_locator) {
         (_, true, Some(path)) => Some(ManagedOutputContinuation::Complete { locator: path }),
         (true, false, Some(path)) => Some(ManagedOutputContinuation::Partial {
@@ -798,9 +681,6 @@ async fn run_bash_unix(
             .map(|diagnostic| ManagedOutputContinuation::Unavailable { diagnostic }),
         (true, _, None) => unreachable!("a background capture always owns its live-output file"),
     };
-    // Managed output remains typed runtime metadata. The canonical
-    // ToolExecutionResult projection renders the continuation once for both
-    // foreground provider requests and background terminal publication.
     let result_content = vec![ToolResultContent::Json {
         value: serde_json::json!({
             "exit_code": exit_code,
@@ -826,8 +706,6 @@ async fn run_bash_unix(
     }
 }
 
-/// The canonical failed-result message of one supervised-command spawn
-/// failure, preserving the M5 diagnostic text.
 fn supervisor_spawn_failure(error: &RunnerSpawnError) -> String {
     match error {
         RunnerSpawnError::Subreaper(message) => {

@@ -12,7 +12,7 @@ use crate::observation::cut::ContentBinding;
 use crate::runtime_client::checkpoint::{ProjectionMetadata, fit_checkpoint};
 
 #[derive(Debug, Default)]
-#[allow(clippy::struct_excessive_bools)] // Independent branch witnesses can overlap.
+#[allow(clippy::struct_excessive_bools)]
 struct BaselinePath {
     captured_eviction: bool,
     fitted: bool,
@@ -20,8 +20,6 @@ struct BaselinePath {
     budget_fallback: bool,
 }
 
-// Frozen 623b41b encoding algorithm, excluding test-only elapsed-time counters.
-// Keep its reserved metadata clone independent of the ownership candidate.
 fn baseline_encode(
     mut draft: PublicationDraft,
     path: &mut BaselinePath,
@@ -186,8 +184,6 @@ fn traced_draft() -> PublicationDraft {
 }
 
 fn equivalent_success(mut draft: PublicationDraft) -> (EncodedPublication, BaselinePath) {
-    // These fixtures directly mutate the frozen private seed after creation.
-    // Production seeds are immutable; give the injected state fresh owners.
     draft.seed.prepared = super::super::prepared_capture::PreparedCaptures::default();
     let mut path = BaselinePath::default();
     let expected = baseline_encode(copy_draft(&draft), &mut path)
@@ -276,7 +272,6 @@ fn normal_encoding_preserves_wire_metadata_trace_cursors_and_event_order() {
     let RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } = &draft.events[1] else {
         panic!("fixture contains a nested checkpoint");
     };
-    // Nested Trace stamping precedes the legacy checkpoint cursor rewrite.
     let nested_trace_cut = checkpoint.read_cut.clone();
     assert_ne!(nested_trace_cut.revision, next);
     let (output, path) = equivalent_success(draft);
@@ -1065,8 +1060,6 @@ fn cursor_relative_publication_round_trips_without_reencoding_unchanged_lists() 
         head.values.is_empty(),
         "new descriptor is supplied exactly once"
     );
-    // A domain first carried in full inside a delta initializes that domain
-    // just as a full outer transition does; the next edit must stay shared.
     let mut bases = super::super::publication::DeliveryBases::default();
     let initial = Arc::new(RuntimeClientEvent::ProjectionTransition {
         events: vec![],

@@ -160,7 +160,6 @@ mod tests {
     use super::{MAX_PROGRESS_MESSAGE_BYTES, bound_tool_progress};
     use crate::tools::types::ToolProgress;
 
-    /// ASCII exactly at the boundary is preserved unchanged.
     #[test]
     fn ascii_at_the_boundary_is_preserved() {
         let progress = ToolProgress {
@@ -178,7 +177,6 @@ mod tests {
         assert_eq!(bounded.total, Some(2.0));
     }
 
-    /// ASCII crossing the boundary is truncated to the bound.
     #[test]
     fn ascii_crossing_the_boundary_is_truncated() {
         let bounded = bound_tool_progress(ToolProgress {
@@ -197,8 +195,6 @@ mod tests {
     /// is valid UTF-8.
     #[test]
     fn multibyte_code_point_crossing_the_boundary_is_never_split() {
-        // MAX-1 ASCII bytes plus one 4-byte emoji: the 512-byte bound lands
-        // inside the emoji, so the truncation keeps the 511 ASCII bytes.
         let message = format!("{}😀", "x".repeat(MAX_PROGRESS_MESSAGE_BYTES - 1));
         let bounded = bound_tool_progress(ToolProgress {
             message: Some(message),
@@ -210,7 +206,6 @@ mod tests {
         assert_eq!(text.len(), MAX_PROGRESS_MESSAGE_BYTES - 1);
     }
 
-    /// Emoji-only messages are truncated to a whole number of code points.
     #[test]
     fn emoji_only_messages_are_truncated_at_a_code_point_boundary() {
         let bounded = bound_tool_progress(ToolProgress {
@@ -223,7 +218,6 @@ mod tests {
         assert!(text.len() <= MAX_PROGRESS_MESSAGE_BYTES);
     }
 
-    /// The normalization is deterministic and preserves the numeric fields.
     #[test]
     fn normalization_is_deterministic_and_preserves_counts() {
         let progress = ToolProgress {
@@ -246,9 +240,6 @@ mod tests {
         assert_eq!(none_message.total, Some(4.0));
     }
 
-    /// The canonical finite-value invariant: non-finite `completed`/`total`
-    /// values are dropped at the shared normalization boundary, so no later
-    /// canonical serialization can fail on them.
     #[test]
     fn non_finite_values_are_dropped_at_the_canonical_boundary() {
         for non_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -269,7 +260,6 @@ mod tests {
         }
     }
 
-    /// A non-finite value in one field does not drop the other, finite field.
     #[test]
     fn a_non_finite_value_only_drops_its_own_field() {
         let bounded = bound_tool_progress(ToolProgress {
@@ -298,7 +288,6 @@ mod tests {
         );
     }
 
-    /// Fractional finite progress survives the canonical boundary.
     #[test]
     fn fractional_progress_survives_the_canonical_boundary() {
         let bounded = bound_tool_progress(ToolProgress {

@@ -1,4 +1,3 @@
-//! Session-owned MCP discovery and candidate preparation.
 use super::{McpPreparationOutcome, SOURCE_PREPARATION_CONCURRENCY};
 use crate::capabilities::CapabilityPreparationError;
 use crate::capabilities::ToolSourceId;
@@ -45,21 +44,11 @@ pub(super) struct McpPreparationResources {
     /// releases its counted lifecycle admission.
     pub(super) preparation_cancellation: crate::runtime::cancellation::CancellationSignal,
     pub(super) source_preparation_slots: Arc<tokio::sync::Semaphore>,
-    /// Composition creates the lifecycle before any source ownership begins.
     pub(super) preparation_lifecycle: Mutex<Option<ConversationLifecycle>>,
-    /// Test-only: parks the next conversation-owned MCP connect at the
-    /// instant physical process ownership exists.
     #[cfg(test)]
     pub(super) connect_ownership_pause:
         Mutex<Option<Arc<crate::tools::mcp::test_sync::ConnectOwnershipPause>>>,
-    /// The one shared MCP invalidation synchronization boundary: epoch
-    /// mutation (`tools/list_changed`) and epoch validation + snapshot swap
-    /// (commit) serialize through the same guard.
     pub(super) mcp_invalidation: Arc<McpInvalidationState>,
-    /// Retired candidate/publication generations whose asynchronous physical
-    /// close has not yet been reaped. This field follows the published state
-    /// so current generation owners retire while the registry is still alive
-    /// if the coordinator itself is dropped after normal runtime shutdown.
     pub(super) mcp_retirements: Arc<McpRuntimeRetirementRegistry>,
 }
 impl McpPreparationOwner {
@@ -91,16 +80,6 @@ impl McpPreparationOwner {
             .expect("preparation lifecycle")
             .clone()
     }
-    /// Prepares one configured MCP server: connect a candidate-owned runtime,
-    /// snapshot the invalidation epoch, and fetch its complete catalog under
-    /// the epoch-stability check. The physical runtime is not visible in the
-    /// coordinator's published state until the complete candidate commits.
-    ///
-    /// Each server reports its own outcome. Profile admission decides whether
-    /// a failed source prevents publication of the candidate.
-    ///
-    /// The work observes the candidate owner's cancellation as well as the
-    /// coordinator's conversation cancellation.
     pub(super) async fn prepare_mcp_server(
         &self,
         server_id: &McpServerId,
@@ -160,8 +139,6 @@ impl McpPreparationOwner {
             self.mcp_invalidation.clone(),
             self.preparation_cancellation.child(),
         );
-        // Resource requests and calls using cached declarations can open the
-        // transport without live Code Mode discovery.
         if let Some(publication) = publication {
             connection.configure_catalog_store(publication);
         }
@@ -233,11 +210,6 @@ impl McpPreparationOwner {
         discovery: Arc<crate::tools::mcp::McpDiscoveryOutcome>,
     ) -> McpPreparationOutcome {
         generation.instructions.clone_from(&discovery.instructions);
-        // This per-server validation happens before the catalog-wide exposed
-        // names exist. A plugin registration is validated under provisional
-        // allocated names, because its raw declaration is a routing identity
-        // that may legitimately spell a name the model-facing namespace
-        // reserves.
         let aliases = match binding.plugin.as_ref() {
             None => None,
             Some(origin) => {
@@ -304,22 +276,13 @@ impl McpPreparationOwner {
         generation: McpRuntimeGeneration,
         preparation_cancellation: Option<&crate::runtime::cancellation::CancellationSignal>,
     ) -> McpPreparationOutcome {
-        // The epoch snapshot is taken under the shared invalidation
-        // guard; the pagination itself never holds it.
         let epoch_before = self.inner.mcp_invalidation.epoch(server_id);
-        // Discovery resolves its transport through the same health-
-        // arbitrating connection path a dispatch uses, so a candidate is
-        // never built from a generation the connection already knows is
-        // unusable.
         let acquired = {
             let mut acquire = std::pin::pin!(generation.connection().acquire());
             match preparation_cancellation {
                 Some(cancellation) => tokio::select! {
                     biased;
                     () = cancellation.cancelled() => {
-                        // acquire may own a replacement stdio process. Retire
-                        // fires connection close, but keep polling that owner
-                        // until it publishes physical settlement evidence.
                         generation.retire();
                         acquire.await
                     }
@@ -434,8 +397,6 @@ impl McpPreparationOwner {
         publication: Option<CatalogPublication>,
     ) -> Result<McpRuntimeGeneration, CapabilityPreparationError> {
         let lifecycle = self.preparation_lifecycle();
-        // The owner's own counted admission, acquired before any process is
-        // spawned: if drain already won, nothing is spawned at all.
         let owner_admission = match &lifecycle {
             Some(lifecycle) => Some(
                 lifecycle
@@ -497,16 +458,6 @@ impl McpPreparationOwner {
                 }
             };
             let outcome = match outcome {
-                // The preparation owner transfers its lifecycle admission into
-                // the candidate generation before answering the caller. If
-                // the caller has already been cancelled, the send-failure
-                // branch below retires that generation and awaits its close.
-                // The connection — not the transport — is what the
-                // published capability generation owns (Issue #205). It
-                // retains exactly the inputs a bounded replacement needs and
-                // its own ownership cancellation root, so a later dispatch
-                // can re-establish a transport without any capability
-                // knowledge changing and without any detached task.
                 Ok(runtime) => Ok(McpRuntimeGeneration::from_connection(
                     server_id_owned.clone(),
                     crate::tools::mcp::McpConnection::reconnectable(
@@ -521,10 +472,6 @@ impl McpPreparationOwner {
                     &inner.mcp_retirements,
                 )),
                 Err(error) => {
-                    // Failed connects may never create a generation. Retain
-                    // their explicit uncertainty before formatting the public
-                    // preparation error, so drain cannot mistake an empty
-                    // generation set for proven physical settlement.
                     if matches!(error, crate::tools::mcp::McpError::PhysicalSettlement(_)) {
                         inner
                             .mcp_retirements
@@ -546,11 +493,6 @@ impl McpPreparationOwner {
         })
     }
 
-    /// Poll independent source work together, then restore captured identity
-    /// order before any registration, availability, or diagnostic is composed.
-    /// The shared slots bound physical work across both phases and candidates.
-    /// Cancelled queue entries return their unstarted input to the source adapter;
-    /// futures that already acquired a slot retain it until they settle.
     pub(super) async fn prepare_sources<I, F, Fut, T>(
         &self,
         sources: I,

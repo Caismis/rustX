@@ -83,7 +83,6 @@ export class ReadingNavigation {
     let read = this.outlineReads.get(id);
     if (read && !read.authority()) { this.retireOutline(id); read = undefined; }
     if (read) {
-      // Preview may observe a matching navigation read, but never take its authority.
       if (!paging) {
         const committed = [read.active, read.pending].find(demand => demand?.paging && demand.offset === offset);
         if (committed) return committed.work.then(page => userCurrent() ? page : undefined);
@@ -128,7 +127,6 @@ export class ReadingNavigation {
       if (demand.paging && current()) this.port.setSession(id, { turnOutline: { paging: { type: 'latest' }, ...this.port.state().views[id]?.turnOutline, ...(page?{page}:{}), loading: false, error: String(error) } });
       page=undefined;
     } finally {
-      // A superseded automatic read still owes a refresh of the surviving presentation.
       if (owned() && demand.automatic && !current()) read.refresh = true;
       demand.resolve(page);
       if (this.outlineReads.get(id) === read) {
@@ -159,7 +157,6 @@ export class ReadingNavigation {
       if (!Number.isSafeInteger(selection) || selection < 1) { this.port.setSession(id,{turnNavigation:{intent,error:'Invalid native Turn ordinal.'}}); return false; }
       const total = BigInt(view.turnOutline?.page?.total ?? '0');
       const offset = Math.floor((selection - 1) / TURN_PAGE_SIZE) * TURN_PAGE_SIZE;
-      // Identity lookup is fixed even when presentation should continue following latest.
       const paging: OutlinePagingIntent = BigInt(offset) >= (total - 1n) / BigInt(TURN_PAGE_SIZE) * BigInt(TURN_PAGE_SIZE) ? { type: 'latest' } : { type: 'page', offset };
       const page = await this.demandOutline(id, offset, paging, current);
       if (!current()) return false;
@@ -205,8 +202,6 @@ export class ReadingNavigation {
     if (!view?.history || !observation || !userCurrent()) return false;
     const authority = this.readingAuthority(id), intent = this.invalidateReading(id), target = observation.target;
     const current = () => observation.current() && authority() && this.readingIntents.get(id) === intent && userCurrent();
-    // The rendered presentation already anchors every transcript row, including
-    // the live tail beside a frozen window, and canonical message heads.
     const anchored = () => {
       const latest = this.port.state().views[id];
       if (!latest?.history) return false;
@@ -282,7 +277,6 @@ export class ReadingNavigation {
     // Coverage, not count: meeting the message/turn bound says nothing about
     // holes a head slide left between the held rows and the live head.
     if (transcriptWindowReady(history.page.entries ?? []) && transcriptCoverageComplete(history)) return Promise.resolve();
-    // The refill need survives the in-flight read: its settle re-judges.
     if (history.loading) { this.hydrationPending.add(id); return Promise.resolve(); }
     return this.readHistoryPage(id, { type: 'older', before: history.page.next_cursor, cut: null }, true);
   }
@@ -324,7 +318,6 @@ export class ReadingNavigation {
         } else {
           next = extendTranscriptWindow(window, next, at.type === 'older');
         }
-        // Publish the pages already read before sliding past them on the next click.
         if (next.epoch !== history.epoch && added.length) {
           if (fetchedPages.length) fetchedPages.pop();
           next = previous;
@@ -338,25 +331,15 @@ export class ReadingNavigation {
         pageAt = { type: 'older', before: walkTarget, cut: window.cut };
       } while (current());
       if (!current()) return;
-      // Merge into the live cache to retain any head updates during the read.
       if (fetchedPages.length) next = acceptOlderTranscriptPage(this.port.state().views[id].history!, fetchedPages);
       this.port.setSession(id, { history: { ...next, loading: false, initialLoading: false } });
       void this.refreshTranscriptDomain(id);
-      // A hydration pass deferred while this read held the cache is owed a
-      // re-judgement now that it settled.
       if (this.hydrationPending.delete(id)) return this.loadInitialHistory(id);
     } catch (error) {
-      // Only the read that still owns this intent settles its flags: a read
-      // retired by a newer intent must not clear the live request's loading
-      // state or write its stale error.
       if (!current()) return;
       const latest = this.port.state().views[id]?.history;
       if (!latest) return;
       if (latest.generation !== history.generation) {
-        // A slide or replace owns the cache now: the stale error must not be
-        // written into the newer head, but its loading flags still need
-        // clearing so hydration is not wedged on this dead read — and any
-        // refill the head transition deferred is re-judged here.
         if (latest.loading || latest.initialLoading) this.port.setSession(id, { history: { ...latest, loading: false, initialLoading: false } });
         if (this.hydrationPending.delete(id)) return this.loadInitialHistory(id);
         return;

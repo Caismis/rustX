@@ -530,9 +530,6 @@ impl ToolExecutionResult {
             if let ToolResultContent::Image(image) = block {
                 parts.push(ModelToolResultPart::Image(image.clone()));
             } else if remaining != 0 {
-                // The media path historically caps the single block first,
-                // then takes its remaining prefix. Preserve any marker that
-                // falls within that prefix.
                 let bound = crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES;
                 let block = std::slice::from_ref(block);
                 let text = if remaining <= bound - CONTENT_TRUNCATION_MARKER.len() - 3 {
@@ -638,10 +635,6 @@ impl ToolExecutionResult {
         let status = &self.status;
         let managed_output = self.managed_output.as_deref();
         let has_status = *status != ToolExecutionStatus::Success;
-        // Reserve the minimum truthful continuation before allowing a large
-        // status diagnostic to consume the result budget. This makes the
-        // locator/guidance structural rather than something that can be
-        // accidentally truncated away by an error string.
         let continuation_minimum =
             managed_output.map_or(0, ManagedOutputContinuation::minimum_render_len);
         let status_budget = bound.saturating_sub(
@@ -653,8 +646,6 @@ impl ToolExecutionResult {
             text.finish(STATUS_TRUNCATION_MARKER)
         });
 
-        // Continuation is allocated after status, before ordinary content.
-        // Its structural minimum is guaranteed by the reservation above.
         let continuation_budget = bound
             .saturating_sub(status.as_ref().map_or(0, String::len) + usize::from(status.is_some()));
         let continuation =
@@ -698,8 +689,6 @@ impl ToolExecutionResult {
     }
 }
 
-/// Preserve whole file descriptions without serializing internal identities.
-/// In particular, never truncate a Client path into a different filename.
 fn render_file_descriptions(
     files: &[crate::message::content::FileReference],
     bound: usize,
@@ -930,7 +919,6 @@ impl ManagedOutputContinuation {
         })
     }
 
-    /// The fixed guidance sentence of a partial-output continuation.
     const PARTIAL_GUIDANCE: &'static str =
         "Only part of the output is available. This file does NOT hold the complete output.";
 
@@ -1300,13 +1288,11 @@ mod tests {
     use rustx_identity::{McpServerId, ToolCallId, ToolId};
     use serde_json::json;
 
-    /// The safe replay default is `Never`.
     #[test]
     fn replay_policy_default_is_never() {
         assert_eq!(ToolReplayPolicy::default(), ToolReplayPolicy::Never);
     }
 
-    /// A missing execution policy must not silently deserialize.
     #[test]
     fn tool_definition_requires_explicit_execution_policy() {
         let json = r#"{
@@ -1324,7 +1310,6 @@ mod tests {
         );
     }
 
-    /// A definition with an explicit execution policy round-trips.
     #[test]
     fn tool_definition_with_explicit_policies_round_trips() {
         use super::ToolInvocationMode;
@@ -1350,7 +1335,6 @@ mod tests {
         assert_eq!(invocation_mode, ToolInvocationMode::Foreground);
     }
 
-    /// Tool call starts carry only the data known before arguments stream.
     #[test]
     fn tool_call_start_carries_only_known_identity() {
         let start = ToolCallStart {
@@ -1368,7 +1352,6 @@ mod tests {
         );
     }
 
-    /// Tool calls round-trip arbitrary JSON arguments untouched.
     #[test]
     fn tool_call_round_trips_arbitrary_json_arguments() {
         let call = ToolCall {
@@ -1390,8 +1373,6 @@ mod tests {
         );
     }
 
-    /// Unknown external outcome is a distinct, round-trippable status with a
-    /// stable wire discriminator.
     #[test]
     fn outcome_unknown_result_round_trip() {
         let result = ToolExecutionResult {
@@ -1418,7 +1399,6 @@ mod tests {
         assert_eq!(value["type"], "outcome_unknown");
     }
 
-    /// Execution statuses serialize with stable explicit discriminators.
     #[test]
     fn issue136_execution_status_discriminators_are_stable() {
         let status = ToolExecutionStatus::Cancelled {
@@ -1431,8 +1411,6 @@ mod tests {
         assert_eq!(value["phase"], "during_execution");
     }
 
-    /// Both cancellation axes are closed, independent, and useful to the
-    /// model without relying on prose as a serialization mechanism.
     #[test]
     fn issue136_cancellation_reason_and_phase_render_independently() {
         use crate::runtime::types::CancellationReason;
@@ -1804,8 +1782,6 @@ mod tests {
         assert_eq!(result.status, status, "typed status remains authoritative");
     }
 
-    /// Issue #202: every terminal non-success status produces non-empty,
-    /// bounded model-facing feedback, even with no tool-owned content.
     #[test]
     fn every_non_success_status_projects_non_empty_bounded_feedback() {
         use crate::runtime::types::CancellationReason;
@@ -1859,10 +1835,6 @@ mod tests {
         assert!(ToolExecutionStatus::Success.feedback_text().is_none());
     }
 
-    /// Issue #202: the unknown-outcome diagnostic states that execution
-    /// started, that the final outcome is unconfirmed, and that side effects
-    /// may have partially or fully occurred — never implying success,
-    /// confirmed failure, confirmed timeout, or confirmed cancellation.
     #[test]
     fn outcome_unknown_feedback_states_uncertainty_and_possible_side_effects() {
         let status = ToolExecutionStatus::OutcomeUnknown {
@@ -1879,8 +1851,6 @@ mod tests {
         assert!(!text.contains("cancelled"));
     }
 
-    /// Issue #202: `TimedOut` feedback communicates a confirmed terminal
-    /// settlement, never a mere local deadline expiry.
     #[test]
     fn timed_out_feedback_states_confirmed_terminal_settlement() {
         let text = ToolExecutionStatus::TimedOut

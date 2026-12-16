@@ -27,7 +27,6 @@ for (const renamed of [false, true]) test(`Human Input middle exit connects and 
     document = setNodePresentation(document, [], 'done', { position: { x: 620, y: 120 } });
     const directory = join(fixture.workspaceA, '.agents/workflows'); mkdirSync(directory, { recursive: true });
     const file = join(directory, 'review_connections.yaml');
-    // The wire carries u64 as a string; native files hold the integer.
     writeFileSync(file, JSON.stringify(document).replace('"timeout_seconds":"60"', '"timeout_seconds":60'));
     await routeWorkspaceHost(page, fixture); await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token); await openEmptySession(page, fixture, 'Workspace A');
@@ -37,14 +36,12 @@ for (const renamed of [false, true]) test(`Human Input middle exit connects and 
     const human = canvas.getByLabel('Human Input node human', { exact: true });
     await human.focus(); await human.press('Enter');
     const panel = page.getByRole('complementary', { name: 'Inspector' });
-    // Leave only the middle action unconnected, as in the reported graph.
     await panel.getByRole('button', { name: 'Disconnect done', exact: true }).nth(1).click();
     const height = (await human.boundingBox())!.height;
     if (renamed) {
       const id = panel.getByRole('textbox', { name: 'Action ID', exact: true }).nth(1);
       await id.fill('NO_BARK'); await id.press('Enter');
       await expect(human.locator('[data-handleid="NO_BARK"]')).toHaveCount(1);
-      // Renaming changes the handle identity without triggering a size observer.
       expect((await human.boundingBox())!.height).toBe(height);
     }
     const source = human.locator('[data-handleid="NO_BARK"]');
@@ -61,7 +58,6 @@ for (const renamed of [false, true]) test(`Human Input middle exit connects and 
     };
     await dragMiddle();
     if (renamed) {
-      // Undo the edge and rename, then restore the ID and drag from it again.
       await page.getByRole('button', { name: 'Undo', exact: true }).click();
       await page.getByRole('button', { name: 'Undo', exact: true }).click();
       await expect(human.locator('[data-handleid="action_2"]')).toHaveCount(1);

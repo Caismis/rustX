@@ -82,16 +82,12 @@ pub struct BtwSubmission {
 }
 
 fn validate_text(text: &str) -> Result<(), String> {
-    // Admission counts the complete frozen request, including history, instructions
-    // and media. This check only validates the command before deduplication.
     if text.is_empty() {
         return Err("auxiliary text must be nonempty".into());
     }
     Ok(())
 }
 fn fingerprint(value: &impl Serialize) -> Result<AuxiliaryFingerprint, String> {
-    // All input components are validated before serialization. Tuple order is
-    // the versioned canonical encoding; text and array order remain exact.
     let mut hash = Sha256::new();
     serde_json::to_writer(&mut hash, value).map_err(|error| error.to_string())?;
     AuxiliaryFingerprint::new(format!("{:x}", hash.finalize()))
@@ -165,9 +161,6 @@ impl BtwSubmission {
     }
 }
 
-/// A bounded native evidence window for original request scopes, including
-/// requests still parked before Runtime Client handoff. Retired evidence is
-/// evicted; a miss is Unresolved, never proof of non-admission.
 const SCOPE_LIMIT: usize = 128;
 const RETIRED_SCOPE_LIMIT: usize = 128;
 #[derive(Clone)]
@@ -218,7 +211,6 @@ fn retire(binding: &ScopeBinding) {
         registry.retired.push_back(binding.clone());
     }
 }
-/// One scope is carried unchanged across every asynchronous forwarding boundary.
 #[derive(Clone)]
 pub(crate) struct SubmissionPermit(Arc<Permit>);
 struct Permit {
@@ -273,7 +265,6 @@ impl SubmissionPermit {
             *current = Some(authority);
         }
     }
-    /// No await or storage operation may run inside the transfer closure.
     pub(crate) fn transfer<T>(
         &self,
         admit: impl FnOnce() -> Result<T, String>,
@@ -315,7 +306,6 @@ impl SubmissionPermit {
             retire(&self.0.binding);
         }
     }
-    /// Called only after the native worker and all required writers exited.
     pub(crate) fn finish(&self) {
         *self.0.state.lock().expect("submission fence") = PermitState::Closed;
         retire(&self.0.binding);
@@ -323,8 +313,6 @@ impl SubmissionPermit {
 }
 impl Drop for Permit {
     fn drop(&mut self) {
-        // An untransferred scope cannot ever acquire a replacement permit.
-        // A transferred scope is retained by the physically supervised consumer.
         retire(&self.binding);
     }
 }

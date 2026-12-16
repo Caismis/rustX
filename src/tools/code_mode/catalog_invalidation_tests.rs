@@ -47,7 +47,7 @@ async fn resources_first_code_mode_catalog_invalidates_on_list_changed() {
     check_list_changed(FirstUse::Resources).await;
 }
 
-#[allow(clippy::too_many_lines)] // The request, notification and metadata assertions form one ordered scenario.
+#[allow(clippy::too_many_lines)]
 async fn check_list_changed(first_use: FirstUse) {
     let fixture = FixtureServer {
         resources_supported: true,
@@ -128,7 +128,6 @@ async fn check_list_changed(first_use: FirstUse) {
         );
     }
 
-    // Establish the callable transport and await its subscription before invoking mutate.
     let connection = runtime.connection().acquire().await.unwrap();
     let transport = connection.runtime();
     let epoch = transport.change_epoch();
@@ -169,7 +168,6 @@ async fn check_list_changed(first_use: FirstUse) {
         "the bound Code Mode owner stays frozen"
     );
 
-    // Exercise each new consumer as the first reader after a notification.
     let order = if first_use == FirstUse::Resources {
         [SourceExposure::Direct, SourceExposure::CodeMode]
     } else {

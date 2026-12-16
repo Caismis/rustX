@@ -1,5 +1,3 @@
-//! Native first submission and initialization retry linearize at connection
-//! admission. The reply waiter never owns durable creation or the submission clock.
 use super::{
     AppServerConnection, ErrorData, JsonRpcVersion, Method, MethodResult, Prepared, Reply, Request,
     Response, Success, catalog, domain, failure, host_error,

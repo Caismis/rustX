@@ -24,8 +24,6 @@ export async function fileResponse(response: Response, maxBytes: number, signal?
     else if (result.attachment === 'preview' && result.value?.preview?.kind === 'pdf' && result.value.preview.data === null) target = result.value.preview;
     else if (result.attachment === 'workspace-preview' && result.value?.preview?.data === null) target = result.value.preview;
     else throw new Error('Invalid file attachment');
-    // Consume and validate the physical terminal response even after cancellation,
-    // but leave canceled bytes in the parser's Blob instead of copying them.
     if (!signal?.aborted) target.data = new Uint8Array(await body.arrayBuffer());
   } else if (body !== null) throw new Error('Unexpected file body');
   return result;

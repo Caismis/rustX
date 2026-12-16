@@ -215,7 +215,6 @@ pub fn messages(
 ) -> Result<MessageHeaderPage, ConversationStoreError> {
     validate(connection, conversation, at)?;
     let limit = limit(requested)?;
-    // Ledger positions are append-only contiguous native allocation; no body scan/count.
     let total = at.ledger_through;
     let offset = offset.unwrap_or_else(|| total.saturating_sub(limit as u64));
     if offset > total {
@@ -315,7 +314,7 @@ pub fn transcript_validated(
     Ok((page, proofs))
 }
 
-#[allow(clippy::too_many_lines)] // One bounded scan keeps descriptor, Tool and reusable-row proofs in native error order.
+#[allow(clippy::too_many_lines)]
 fn transcript_at(
     connection: &Connection,
     conversation: &ConversationId,
@@ -432,12 +431,7 @@ fn transcript_at(
             display.cursor = cursor.into();
         }
         if reusable && reuse.is_some() && descriptor.is_none() {
-            // Move the body aside while cloning only the small descriptor
-            // metadata. The current Tool page is enriched after this point.
             let display = header.display.take();
-            // Charge the retained metadata to the same bounded proof cache.
-            // This body-free length is measured only when a new descriptor
-            // owner is created; unchanged reads reuse its certificate.
             let retained_bytes = super::observation_codec::public_length(
                 &(&header, &tool_locator, &known_owner),
                 usize::MAX,
@@ -467,9 +461,6 @@ fn transcript_at(
             enrich_transcript_tools(&mut header, &tools)?;
         }
         if reusable && let Some((_, _, proofs)) = &mut reuse {
-            // Current-cut collection revisions participate in the existing
-            // header budget. Reuse only the actually admitted Tool prefix;
-            // metadata itself is still produced freshly for the current cut.
             let admitted_tools = header.tool_calls.len();
             if let Some(proof) = &mut tool_proof {
                 proof.retain_prefix(admitted_tools);
@@ -769,8 +760,6 @@ pub fn latest_events(
             "observation event family budget exceeded".into(),
         ));
     }
-    // A bounded merge over indexed family heads: at most 16 initial seeks
-    // plus 31 advancing seeks, never a full-Journal sort or body scan.
     let mut heads = Vec::new();
     for kind in kinds {
         if let Some(header) = latest_event(connection, through, None, kind, attempt)? {
@@ -922,9 +911,6 @@ fn tool_owner(
     if bytes.len() > HEADER_ENCODED_MAX {
         return Err(storage("oversized canonical Tool owner header"));
     }
-    // The transaction-local descriptor already passed the full MessageHeader
-    // decoder. Reuse its small owner fields only after comparing the exact
-    // current source bytes, including fields irrelevant to this page.
     #[cfg(any(test, feature = "test-hooks"))]
     let known = if DISABLE_TOOL_OWNER_REUSE.with(std::cell::Cell::get) {
         None
@@ -1669,7 +1655,6 @@ mod tool_owner_work_tests {
             }
             response_complete(&store, &attempt);
             let cut = store.observation_read_cut().unwrap();
-            // Prime the same bounded descriptor and response owners on both paths.
             for _ in 0..2 {
                 store
                     .observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false)

@@ -86,8 +86,6 @@ fn cli04_bare_invocation_is_help_and_launch_grammar_is_retired() {
     let session = "ses_eb278475-f606-7143-87df-8cb657e1c7ee";
     let node = "node_c346d387-9a21-70f0-8e5c-7422521183b3";
     let conversation = "conv_eb278475-f606-7143-87df-8cb657e1c7ee";
-    // Top-level launch arguments are lexical errors, whatever their values,
-    // alone or in the retired combinations; nothing redirects them.
     for args in [
         vec!["--session", session],
         vec!["--session", session, "--node", node],
@@ -113,7 +111,6 @@ fn cli04_bare_invocation_is_help_and_launch_grammar_is_retired() {
             "{args:?}: {error}"
         );
     }
-    // The same spellings remain valid where their surviving owner declares them.
     let Command::Check { request, .. } = parse(&[
         "config",
         "check",

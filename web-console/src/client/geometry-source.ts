@@ -57,8 +57,6 @@ export async function readGeometrySource(open: Open, signal: AbortSignal, consum
     start();
     while (pending.length) {
       const page = await pending.shift()!; reading.throwIfAborted();
-      // The current page plus at most two pending pages form the complete
-      // reorder window. No lane can run arbitrarily ahead of a slow decoder.
       const width = policy === 'fixed1' ? 1 : policy === 'adaptive' ? adaptiveWidth : 2;
       while (nextOffset < total && pending.length < width) start();
       const pageLength = page.data.length, processStart = performance.now();

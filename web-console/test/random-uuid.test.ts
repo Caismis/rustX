@@ -5,7 +5,6 @@ import { randomUuid } from '../../protocol/app-server/random.ts';
 afterEach(() => vi.unstubAllGlobals());
 
 it('mints RFC 4122 v4 UUIDs without crypto.randomUUID, which needs a secure context', () => {
-  // A plaintext LAN origin exposes getRandomValues but not randomUUID or subtle.
   const random = crypto.getRandomValues.bind(crypto);
   vi.stubGlobal('crypto', { getRandomValues: random });
   const values = Array.from({ length: 64 }, () => randomUuid());

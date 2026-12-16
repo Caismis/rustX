@@ -150,8 +150,6 @@ pub(super) fn at_entry(
         return Err(expired);
     }
     let mut read = actual.clone();
-    // Pending input is current-only. Historical entries never grant access to
-    // its editable bodies, even when the entry cut is at the current head.
     read.pending_through = 0;
     read.pending_total = 0;
     if requested.through == actual.through {
@@ -218,8 +216,6 @@ pub fn window_cut(
     Ok(expected.cloned().unwrap_or(actual))
 }
 
-// Bootstrap order is immutable native provenance order. Local Attempt starts
-// use their indexed Journal order, independent of compaction or model steps.
 const OWNERS: &str = concat!(
     "WITH owners AS (
     SELECT 0 AS source, p.provenance_ordinal AS ordering
@@ -241,8 +237,6 @@ fn location(
     cut: &ConversationReadCut,
 ) -> Result<Option<u64>, ConversationStoreError> {
     let position: Option<i64> = if let Some(turn) = inherited {
-        // Used only while the immutable seed transaction prepares its native
-        // finite reading header, never by a later observation request.
         if turn.process_message_ids.is_empty() {
             connection.query_row("SELECT t.position FROM document_revisions p JOIN conversation_entries t ON t.transcript_kind='inherited_turn' AND CAST(t.record->>'$.provenance_id' AS TEXT)=CAST(p.provenance_ordinal AS TEXT) WHERE p.kind='turn_provenance' AND p.scope=rustx_conversation_row() AND json_extract(p.provenance_payload,'$.id.conversation_id')=?1 AND json_extract(p.provenance_payload,'$.id.attempt_id')=?2 AND t.position<=?3",params![id.conversation_id.as_str(),id.attempt_id.as_str(),cut.transcript],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
         } else {
@@ -286,9 +280,6 @@ fn location(
         .transpose()
 }
 
-/// Space-joined text blocks with collapsed whitespace, capped at `limit`
-/// characters with a trailing ellipsis when clipped. The same rule shapes the
-/// prompt and the response, so a preview never depends on block layout.
 fn message_preview(
     connection: &Connection,
     message_id: &MessageId,
@@ -363,8 +354,6 @@ pub fn attempt_prompt(
         .optional().map(|id|id.map(MessageId::new)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))
 }
 
-/// The earliest eligible input adopted by this Attempt or while idle between
-/// the previous and current starts. Previous-Attempt steering keeps its owner.
 fn local_prompt(
     connection: &Connection,
     attempt: &AttemptId,
@@ -391,7 +380,6 @@ fn local_prompt(
     Ok(None)
 }
 
-/// The newest text-bearing Assistant message of a settled turn, newest first.
 fn final_response(
     connection: &Connection,
     members: impl Iterator<Item = MessageId>,
@@ -405,8 +393,6 @@ fn final_response(
     Ok(String::new())
 }
 
-/// Prompt and response of a local turn at the cut. A turn still running at
-/// the cut has no final response yet.
 fn local_previews(
     connection: &Connection,
     attempt: &AttemptId,
@@ -447,10 +433,6 @@ fn local_previews(
     ))
 }
 
-/// Prompt and response of an inherited turn from its immutable provenance.
-/// Both reading ownership and completed-response replay ownership explicitly
-/// name retained eligible opening inputs. Their earliest text-bearing input is the preview;
-/// transcript adjacency and the source's current state are never evidence.
 fn inherited_previews(
     connection: &Connection,
     turn: &TurnReadingProvenance,
@@ -470,8 +452,6 @@ fn inherited_previews(
                 .filter_map(|response| response.retry_message_id),
         )
         .collect();
-    // Only the selected Turn's validated response owners enter this lookup.
-    // Never scan the normalized inherited response directory for a preview.
     let mut statement = connection
         .prepare_cached(&format!(
             "SELECT l.message_id FROM json_each(?1) i JOIN ledger_entries l ON l.message_id=i.value
@@ -512,7 +492,6 @@ pub fn index_inherited_turn(
 ) -> Result<(), ConversationStoreError> {
     let conversation = turn.id.conversation_id.clone();
     let mut native = cut(connection, &conversation)?;
-    // Location is destination ordering, while the historical identity remains source-owned.
     native.conversation_id = conversation;
     let cursor = location(connection, &turn.id, Some(turn), &native)?;
     let (prompt, response) = inherited_previews(connection, turn)?;
@@ -928,8 +907,6 @@ fn newer_cursor(
     Ok(newer.then_some(cursor))
 }
 
-// Tool result links may have completed after C; their canonical positions
-// must belong to C just like the entries themselves.
 fn bound_tool_results(
     connection: &Connection,
     page: &mut crate::TranscriptPage,
@@ -950,8 +927,6 @@ fn bound_tool_results(
     Ok(())
 }
 
-/// One local Attempt's additive execution totals through the lineage cut,
-/// folded exactly as whole-conversation statistics and occupancy fold them.
 fn turn_execution(
     connection: &Connection,
     conversation: &ConversationId,
@@ -962,8 +937,6 @@ fn turn_execution(
     use rustx_types::model::finish::ModelFinishReason;
     let mut execution = TurnExecution::default();
     let mut activity = crate::response::timing::ActivityFold::default();
-    // The newest occupancy boundary: a request and its reported usage, or a
-    // compaction that invalidates the previous reading.
     let mut boundary: Option<(
         rustx_types::runtime::identity::RequestId,
         Option<rustx_types::model::types::ModelUsage>,

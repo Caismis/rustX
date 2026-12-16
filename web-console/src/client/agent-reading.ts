@@ -46,8 +46,6 @@ export class AgentReading {
     this.live = snapshot;
     this.publish({ history: refreshTranscript(this.state.history, snapshot.transcript) });
     void this.refreshEntries();
-    // Streaming text does not demand a new outline per delta. Native attempt
-    // transitions and the committed transcript frontier refresh its previews.
     const revision = JSON.stringify([snapshot.attempt?.attempt_id, snapshot.attempt?.attempt_id_source, snapshot.attempt?.phase.type,
       snapshot.transcript.entries?.at(-1)?.cursor]);
     if (revision !== this.liveRevision || this.refreshPending && !this.outlineWork || !this.state.outline && !this.state.outlineError) {
@@ -99,7 +97,6 @@ export class AgentReading {
         const page = await this.readTurns(offset);
         if (!current()) return false;
         turn = page?.turns.find(turn => turn.ordinal === selection); cut = page?.cut;
-        // Follow newest again only if the selected native page was the last.
         if (page && BigInt(page.offset + page.turns.length) >= BigInt(page.total)) this.outlineOffset = undefined;
       } else { turn = selection.turn; cut = selection.cut; }
       if (!turn || turn.cursor == null || turn.ordinal > 0 && (!cut || cut.conversation_id !== this.conversationId)) throw new Error('Reload the native child outline before navigating.');
@@ -135,7 +132,6 @@ export class AgentReading {
     // Coverage, not count: meeting the message/turn bound says nothing about
     // holes a head slide left between the held rows and the live head.
     if (transcriptWindowReady(history.page.entries ?? []) && transcriptCoverageComplete(history)) return Promise.resolve();
-    // The refill need survives the in-flight read: its settle re-judges.
     if (history.loading) { this.hydrationPending = true; return Promise.resolve(); }
     return this.readWindow({ type: 'older', before: history.page.next_cursor, cut: null }, true);
   };
@@ -174,8 +170,6 @@ export class AgentReading {
     if (!history || !this.current()) return;
     this.invalidate();
     const intent = this.intent;
-    // A disjoint replace retires this read; a same-lineage head slide keeps
-    // the epoch and the fetched positions stay mergeable into the live cache.
     const current = () => this.current() && this.intent === intent && this.state.history?.epoch === history.epoch;
     this.publish({ history: { ...history, loading: true, initialLoading: initial, error: undefined } });
     try {
@@ -197,7 +191,6 @@ export class AgentReading {
         } else {
           next = extendTranscriptWindow(window, next, at.type === 'older');
         }
-        // Publish the pages already read before sliding past them on the next click.
         if (next.epoch !== history.epoch && added.length) {
           if (fetchedPages.length) fetchedPages.pop();
           next = previous;
@@ -211,25 +204,15 @@ export class AgentReading {
         pageAt = { type: 'older', before: target, cut: window.cut };
       } while (current());
       if (!current()) return;
-      // Merge into the live cache to retain any head updates during the read.
       if (fetchedPages.length) next = acceptOlderTranscriptPage(this.state.history!, fetchedPages);
       this.publish({ history: { ...next, loading: false, initialLoading: false } });
       void this.refreshEntries();
-      // A hydration pass deferred while this read held the cache is owed a
-      // re-judgement now that it settled.
       if (this.hydrationPending) { this.hydrationPending = false; return this.loadInitial(); }
     } catch (error) {
-      // Only the read that still owns this intent settles its flags: a read
-      // retired by suspend/invalidate/a newer read must not clear the live
-      // request's loading state or write its stale error.
       if (!current()) return;
       const latest = this.state.history;
       if (!latest) return;
       if (latest.generation !== history.generation) {
-        // A slide or replace owns the cache now: the stale error must not be
-        // written into the newer head, but its loading flags still need
-        // clearing so hydration is not wedged on this dead read — and any
-        // refill the head transition deferred is re-judged here.
         if (latest.loading || latest.initialLoading) this.publish({ history: { ...latest, loading: false, initialLoading: false } });
         if (this.hydrationPending) { this.hydrationPending = false; return this.loadInitial(); }
         return;

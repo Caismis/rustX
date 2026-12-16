@@ -41,8 +41,6 @@ fn attempt_first_turn_family_preserves_ordered_facts_old_cut_and_single_publicat
         projection.apply_native_batch(family);
     });
     publish_source_fact(&mut expected, |projection| {
-        // The former per-event fold is an independent ordered oracle inside
-        // one outer publication, preserving cursor and cut comparability.
         for witness in [attempt_witness, turn_witness] {
             let mut member = family.clone();
             member.transition = NativeObservationTransition::Single(witness.as_ref().clone());

@@ -20,10 +20,8 @@ pub(super) use input::WriteInput;
 /// The canonical model-facing name of the tool.
 pub const NAME: &str = "write";
 
-/// The canonical identity of the rustX native Write capability.
 pub(crate) const TOOL_ID: &str = "tool-write";
 
-/// The tool-owned registration of the native Write tool.
 #[must_use]
 pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::ToolDefinition {
     native_definition::<WriteInput<'static>>(
@@ -138,8 +136,6 @@ pub(super) async fn run_write(
             "write mutation target was not bound at authorization; refusing to resolve independently",
         );
     };
-    // Every prepare failure short-circuited at bind — a bound target
-    // always holds the live ticketed owner for this exact invocation.
     let owner = bound.prepared();
     match owner.commit(&context.cancellation).await {
         Ok(_) => success_text(format!("Successfully wrote to {}", input.path), None),

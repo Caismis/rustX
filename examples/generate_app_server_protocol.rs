@@ -1,4 +1,3 @@
-//! Rust wire DTOs are the sole input to the public protocol artifacts.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("protocol/app-server");
     std::fs::create_dir_all(&root)?;

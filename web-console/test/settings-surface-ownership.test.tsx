@@ -24,7 +24,6 @@ const writes = (s: ReturnType<typeof cfg3Client>) => s.request.mock.calls.filter
 const readTarget = (op: { params: unknown }) => (op.params as { target: { kind: string; directory?: string } }).target;
 const writeTarget = (op: { params: unknown }) => (op.params as { target: { kind: string; directory?: string } }).target;
 const footerSave = () => screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
-/** Structured settings stage an edit as a page draft: nothing is written, until the page footer's Save. */
 async function savePage(s: ReturnType<typeof cfg3Client>) {
   expect(writes(s)).toHaveLength(0);
   expect(footerSave().disabled).toBe(false);
@@ -51,25 +50,18 @@ it('S1-02 Workspace Settings stays bound to its exact target across Session focu
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   enableWorkspaceCustomization();
   await chooseOption('Exposure for read', 'Direct', screen);
-  // Session focus changes elsewhere cannot retarget this editor.
   s.state.views = {};
   ui.rerender(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'Workspace A')} host={host} />);
   await waitFor(() => expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct'));
   expect(sourcesReads(s).every(([op]) => readTarget(op).kind === 'workspace' && readTarget(op).directory === '/workspace/A')).toBe(true);
-  // Revocation fences the target and preserves the local draft; it is never
-  // redirected to User or another Workspace.
   revoked = true;
   fireEvent.click(screen.getByRole('button', { name: 'Reload configuration' }));
   await screen.findByRole('alert');
   expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
-  // The draft stays staged for the footer Save; nothing was written.
   expect(writes(s)).toHaveLength(0);
   expect(s.request.mock.calls.every(([op]) => op.method !== 'configuration/sourceWrite' || writeTarget(op).kind === 'workspace')).toBe(true);
 });
 
-// Blocking finding 1 — an inherited unit displays the native effective value
-// while this browser authors nothing. The six required transitions below are
-// each proven independently.
 async function inheritedTools(s: ReturnType<typeof cfg3Client>) {
   s.source.user.authored = { agent: { tools: { native: { read: 'direct' } } } };
   s.source.resolved = s.source.user.authored as never;
@@ -83,25 +75,18 @@ async function inheritedTools(s: ReturnType<typeof cfg3Client>) {
 
 it('S1-04 an inherited unit displays the native effective value and authors nothing', async () => {
   const s = cfg3Client(); const form = await inheritedTools(s);
-  // The authoritative effective value is what the control shows.
   expect(form.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
   expect(form.getByRole('combobox', { name: 'Exposure for write' }).getAttribute('data-value')).toBe('disabled');
-  // Authored presence stays absent and the origin is the native one.
   expect(screen.getByRole('form', { name: 'Built-in tools' }).dataset.authored).toBe('absent');
   expect(screen.getByRole('form', { name: 'Built-in tools' }).dataset.effective).toBe('available');
-  // Nothing is dirty, so there is no authored intent to submit.
   expect((screen.getByRole('form', { name: 'Built-in tools' }) as HTMLFormElement).dataset.draft ?? '').toBe('');
 });
 
 it('S1-04 opening an inherited unit and saving without an edit writes nothing', async () => {
   const s = cfg3Client(); await inheritedTools(s);
-  // With no draft the footer Save is unavailable, and submitting the unit
-  // (Enter in a field) never bypasses the footer.
   expect(footerSave().disabled).toBe(true);
   fireEvent.submit(screen.getByRole('form', { name: 'Built-in tools' }));
   await waitFor(() => expect(sourcesReads(s).length).toBeGreaterThanOrEqual(1));
-  // No `configuration/sourceWrite` at all: the inherited read selection is never
-  // materialized into Workspace authoring, and no empty override is created.
   expect(writes(s)).toHaveLength(0);
 });
 
@@ -110,29 +95,23 @@ it('S1-04 an explicit edit authors exactly the edited unit', async () => {
   await chooseOption('Exposure for write', 'Direct', form);
   expect((screen.getByRole('form', { name: 'Built-in tools' }) as HTMLFormElement).dataset.draft).toBe('true');
   await savePage(s);
-  // The inherited read entry must stay out of the workspace map.
   await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { write: 'direct' } } } } }));
   expect(writes(s)).toHaveLength(1);
 });
 
 it('S1-04 turning Follow global settings off then authoring an explicit denial writes disabled and never null', async () => {
   const s = cfg3Client(); const form = await inheritedTools(s);
-  // Revealing workspace options starts from what is displayed without writing.
   expect(form.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
   await chooseOption('Exposure for read', 'Disabled', form);
   expect(form.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('disabled');
   await savePage(s);
   await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { read: 'disabled' } } } } }));
-  // An explicit denial survives a later global grant.
   expect((writes(s)[0][0].params as { mutation: { mutation: { authored: unknown } } }).mutation.mutation.authored).toEqual({ read: 'disabled' });
   expect(writes(s)).toHaveLength(1);
 });
 
 it('S1-04 an inherited unit offers no Use global default, because there is no Workspace override to remove', async () => {
   const s = cfg3Client(); const form = await inheritedTools(s);
-  // "Use global default" means "remove the Workspace-authored unit through
-  // exact CAS". With no override authored, that mutation has no meaning and is
-  // not offered.
   expect(form.queryByRole('button', { name: /Use global default/ })).toBeNull();
   expect(form.queryByRole('button', { name: /^Remove Built-in tools/ })).toBeNull();
   expect(screen.getByRole('switch', { name: 'Follow global settings' }).getAttribute('aria-checked')).toBe('false');
@@ -140,12 +119,8 @@ it('S1-04 an inherited unit offers no Use global default, because there is no Wo
 });
 
 it('S1-04 Follow global settings removes a real Workspace override through exact CAS and returns to the native inherited value', async () => {
-  // The Workspace really overrides the unit: User enables read, this
-  // Workspace enables bash.
   const s = cfg3Client(async (op, source) => {
     if (op.method === 'configuration/sourceWrite') {
-      // Native commits the removal: the Workspace authors the unit no longer,
-      // and the User value becomes the effective one again.
       delete source.workspace!.authored!.agent;
       source.user.authored = { agent: { tools: { native: { read: 'direct' } } } };
       source.resolved = source.user.authored as never;
@@ -159,22 +134,16 @@ it('S1-04 Follow global settings removes a real Workspace override through exact
   await waitForSettingsRevision('workspace-1');
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   const before = within(screen.getByRole('form', { name: 'Built-in tools' }));
-  // The Workspace override is what is displayed and reported.
   expect(before.getByRole('combobox', { name: 'Exposure for bash' }).getAttribute('data-value')).toBe('direct');
   expect(screen.getByRole('form', { name: 'Built-in tools' }).dataset.authored).toBe('present');
-  // Flipping Follow global settings ON hides overrides and stages removal for footer Save.
   followGlobalSettings();
   fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
   expect(screen.queryByRole('form', { name: 'Built-in tools' })).toBeNull();
-  // The toggle asks first; confirming commits the exact revision-fenced
-  // removal of this unit.
   await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: null } } } }));
   await waitForSettingsRevision('saved-2');
-  // The authoritative reread settles back to Follow global settings ON cleanly.
   expect(footerSave().disabled).toBe(true);
   expect(screen.getByRole('switch', { name: 'Follow global settings' }).getAttribute('aria-checked')).toBe('true');
   expect(writes(s)).toHaveLength(1);
-  // Revealing controls shows the native inherited value with absent workspace authoring.
   enableWorkspaceCustomization();
   const after = within(screen.getByRole('form', { name: 'Built-in tools' }));
   await waitFor(() => expect(after.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct'));
@@ -188,9 +157,6 @@ it.each([
   ['an explicit empty object', { agent: { context: { time: {} } } }, ['Agent'], 'Context'],
 ] as const)('S1-04 %s is an authored Workspace override, never an absent one', async (_label, authored, section, unit) => {
   const s = cfg3Client();
-  // `[]`, `false` and `{}` are authored values. Presence is the native
-  // projection fact, never a truthiness test, so each starts with Follow
-  // global settings OFF and its section expanded cleanly.
   s.source.workspace!.authored = authored as never;
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await waitForSettingsRevision('workspace-1');
@@ -235,14 +201,10 @@ it('S1-04 an authored Workspace override is displayed and reported as an overrid
   const form = within(screen.getByRole('form', { name: 'Built-in tools' }));
   expect(form.getByRole('combobox', { name: 'Exposure for bash' }).getAttribute('data-value')).toBe('direct');
   expect(screen.getByRole('form', { name: 'Built-in tools' }).dataset.authored).toBe('present');
-  // An existing override needs no Override action, and a no-op Save is still
-  // unavailable: authoring is an edit, never a re-write of the same value.
   expect(form.queryByRole('button', { name: 'Override Built-in tools' })).toBeNull();
   expect((screen.getByRole('form', { name: 'Built-in tools' }) as HTMLFormElement).dataset.draft ?? '').toBe('');
 });
 
-// Blocking finding 4 — a malformed lower source makes the effective value
-// unavailable without making this scope's valid authored state absent or empty.
 it('S1-13 an unresolvable configuration never presents the effective value as Unset or a default', async () => {
   const s = cfg3Client();
   s.source.resolved = null;
@@ -253,11 +215,9 @@ it('S1-13 an unresolvable configuration never presents the effective value as Un
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   enableWorkspaceCustomization();
   const form = within(screen.getByRole('form', { name: 'Built-in tools' }));
-  // Authored presence and effective resolution are reported independently.
   expect(screen.getByRole('form', { name: 'Built-in tools' }).dataset.effective).toBe('invalid');
   expect((await screen.findByText(/This setting could not be applied/)).textContent).toContain('Source cannot be resolved');
   expect(screen.getByRole('form', { name: 'Built-in tools' }).querySelector('pre')).toBeNull();
-  // The valid Workspace source remains authorable through exact CAS.
   await chooseOption('Exposure for read', 'Direct', form);
   await savePage(s);
   await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { read: 'direct' } } } } }));
@@ -274,15 +234,12 @@ it('S1-06 a successful read clears only the relevant read error, never a distinc
   await waitForSettingsRevision('workspace-1'); fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   enableWorkspaceCustomization();
   await chooseOption('Exposure for read', 'Direct', screen);
-  // A distinct write failure.
   failWrites = true;
   await savePage(s);
   await screen.findByText(/native write rejected/);
-  // A failed read reports its own error.
   failReads = true;
   fireEvent.click(screen.getByRole('button', { name: 'Reload configuration' }));
   await screen.findByText(/Could not load settings/);
-  // A successful read clears the read error only; the write failure remains.
   failReads = false;
   fireEvent.click(screen.getByRole('button', { name: 'Reload configuration' }));
   await waitFor(() => expect(screen.queryByText(/Could not load settings/)).toBeNull());
@@ -303,7 +260,6 @@ it('S1-07 a committed save followed by a failed reread is saved plus uncertain, 
   await waitForSettingsSave();
   expect(screen.getByText(/Could not load settings/)).toBeTruthy();
   expect(document.querySelector('[data-lifecycle=stale]')).toBeTruthy();
-  // Exactly one write: the committed mutation is never replayed or presented as unsaved.
   expect(writes(s)).toHaveLength(1);
 });
 
@@ -321,7 +277,6 @@ it('S1-09 a lost write reply rereads authority once and never replays or leaks a
   await screen.findByText(/The save result is unknown/);
   await waitFor(() => expect(sourcesReads(s).length).toBeGreaterThanOrEqual(2));
   expect(writes(s)).toHaveLength(1);
-  // A separate User Settings lifetime never receives the Workspace draft.
   ui.rerender(<SettingsSurface client={s.client} target={userSettingsTarget} host={host} />);
   await waitForSettingsRevision('user-1'); fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('disabled');
@@ -338,8 +293,6 @@ it.each(['before', 'after'] as const)('S1-09 an uncertain save stays uncertain w
   await savePage(s);
   await waitFor(() => expect(writes(s)).toHaveLength(1));
   const outcome = async () => { await act(async () => { fail(); await held.catch(() => {}); }); await screen.findByText(/The save result is unknown/); };
-  // The App Server connection is replaced: a new generation with its own
-  // observation lifetime. The browser never learns whether the write landed.
   const replace = async () => {
     const reads = sourcesReads(s).length;
     act(() => s.publish({ generation: 2 }));
@@ -347,16 +300,12 @@ it.each(['before', 'after'] as const)('S1-09 an uncertain save stays uncertain w
     await waitForSettingsRevision('user-1');
   };
   if (order === 'before') { await replace(); await outcome(); } else { await outcome(); await replace(); }
-  // Identical in both delivery orders: the outcome is still uncertain, the
-  // draft is intact, and the write was never replayed.
   expect(screen.getByText(/The save result is unknown/)).toBeTruthy();
   expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
   expect(screen.queryByText(/Source saved/)).toBeNull();
   expect(writes(s)).toHaveLength(1);
 });
 
-// Blocking finding 2 — owner navigation uses the native source owners, not the
-// application scope key. Every case below uses a real Session application scope.
 function failedSession(sources: readonly SourceTarget[]): ConfigurationApplication {
   return { ...cfg3Application(), scope: cfg3Session, sources: [...sources], units: { capabilities: { status: 'failed', diagnostic: 'resource failed' } } };
 }
@@ -367,7 +316,6 @@ it('S1-10 a Session configuration failure offers one action per native source ow
   s.source.application = failedSession([{ kind: 'user' }, { kind: 'workspace', directory: '/workspace/A' }]);
   render(<SessionConfiguration client={s.client} view={s.state.views[cfg3Session]} openOwningSettings={open} />);
   await screen.findByText(/could not be applied/);
-  // The scope is the Session identity; it is never offered as a source owner.
   expect(s.source.application.scope).toBe(cfg3Session);
   expect(screen.queryByRole('button', { name: /source:/ })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Open User Settings' }));
@@ -405,24 +353,16 @@ it('S1-12 invalid configuration stays repairable and is not presented as empty o
   await screen.findByText(/invalid rustx\.toml/);
   expect(screen.getByRole('form', { name: 'Repair invalid source' })).toBeTruthy();
   fireEvent.click(screen.getByRole('tab', { name: 'Agent' }));
-  // No structured editor presents the unparsed document as empty, inherited or
-  // defaulted: it names the malformed document and offers only its repair.
   expect(screen.getByText(/Structured editing is unavailable because \/workspace\/rustx\.toml violates the source contract/)).toBeTruthy();
   expect(screen.queryByText(/Inherited — no Workspace override/)).toBeNull();
   expect(screen.queryByText(/Native default — no authored value/)).toBeNull();
-  // Repair submits an exact revision-fenced repair mutation.
   const repair = screen.getByRole('form', { name: 'Repair invalid source' });
   fireEvent.change(repair.querySelector('textarea')!, { target: { value: '[agent]\n' } });
   fireEvent.click(within(repair).getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { expected_revision: 'workspace-1', mutation: { kind: 'repair_config', document: '[agent]\n' } } }));
 });
 
-// Blocking finding — no secret-bearing authored payload may survive a confirmed
-// commit merely so a later authoritative projection can settle the transaction.
 const SECRET_SENTINEL = 'SECRET_SENTINEL';
-/** Everything the Settings transaction owner itself still holds. The assertion
- * is on the owner's retained state, not on the DOM: an editor that unmounted
- * proves nothing about what the store kept. */
 const retained = (s: ReturnType<typeof cfg3Client>) => JSON.stringify(settingsTransactionOwners(s.client).map(owner => owner.retainedState()));
 
 it('S1-14 a confirmed Provider literal-secret save drops the submitted payload even when the authoritative reread fails, and settles later without replay', async () => {
@@ -430,7 +370,6 @@ it('S1-14 a confirmed Provider literal-secret save drops the submitted payload e
   const s = cfg3Client(async (op, source) => {
     if (op.method === 'configuration/sourcesRead' && failReads) throw new Error('authoritative read unavailable');
     if (op.method === 'configuration/sourceWrite') {
-      // Native commits the literal credential and reports it redacted.
       source.workspace!.authored = { providers: { secret: { protocol: 'openai_responses', base_url: 'https://native.invalid', credential: { type: 'literal' } } } };
     }
   });
@@ -444,32 +383,21 @@ it('S1-14 a confirmed Provider literal-secret save drops the submitted payload e
   fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'https://native.invalid' } });
   if (!screen.queryByLabelText('API Key')) await providerAction('Use an API Key');
   fireEvent.change(screen.getByLabelText('API Key'), { target: { value: SECRET_SENTINEL } });
-  // Before submission the sentinel is the live editing draft, which is where an
-  // authored secret legitimately lives.
   expect(retained(s)).toContain(SECRET_SENTINEL);
   failReads = true;
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-  // The write commits and native acknowledges it; the post-write authoritative
-  // reread fails, so the transaction cannot settle yet.
   await waitForSettingsSave();
   await screen.findAllByText(/Saved, but the authoritative reread failed/);
   expect(writes(s)).toHaveLength(1);
-  // Navigating away unmounts the editor; the store survives, and it must no
-  // longer hold the submitted authored payload anywhere.
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   expect(retained(s)).not.toContain(SECRET_SENTINEL);
   expect(document.body.innerHTML).not.toContain(SECRET_SENTINEL);
-  // The unsettled transaction is still there — it just carries no payload.
   expect(retained(s)).toContain('"committed":"saved-2"');
-  // Authority recovers. The acknowledged mutation settles against the projection
-  // that now carries its committed revision, with no second write.
   failReads = false;
   fireEvent.click(screen.getByRole('button', { name: 'Reload configuration' }));
   await waitFor(() => expect(retained(s)).not.toContain('"committed"'));
   expect(retained(s)).not.toContain(SECRET_SENTINEL);
   expect(writes(s)).toHaveLength(1);
-  // The reopened editor reconstructs from the redacted native projection only.
-  // Models kept its own focus, so returning to it reopens the same Provider.
   await openSettingsPage('Models');
   expect((screen.getByLabelText('API Key') as HTMLInputElement).placeholder).toContain('API Key saved');
   expect(screen.queryByRole('button', { name: 'Use latest setting' })).toBeNull();
@@ -496,8 +424,6 @@ it('S1-14 a confirmed MCP environment-reference save drops the submitted payload
   fireEvent.click(screen.getByRole('button',{name:'Save'}));
   await screen.findAllByText(/Saved, but the authoritative reread failed/);
   await showSettings();
-  // The save committed but its authoritative reread failed, so the editor
-  // still reports unsaved work: leaving asks, and the discard is confirmed.
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }));
   await screen.findByRole('tab', { name: 'Tools & Permissions', selected: true });
@@ -509,9 +435,6 @@ it('S1-14 a confirmed MCP environment-reference save drops the submitted payload
   expect(writes(s)).toHaveLength(1);
 });
 
-// Blocking finding — every editable native semantic identity in the native
-// effective projection must be discoverable in Workspace Settings, even with no
-// Workspace override, without the browser merging two documents.
 function inheritedCatalog(s: ReturnType<typeof cfg3Client>) {
   s.source.resolved = {
     providers: { transport: { protocol: 'openai_responses', base_url: 'https://user.invalid', credential: { type: 'literal' } } },
@@ -529,7 +452,6 @@ it('S1-15 an inherited User Provider and Model are discoverable in the Workspace
   await settingsReady();
   enableWorkspaceCustomization();
   expect(screen.getByRole('button', { name: 'transport →' })).toBeTruthy();
-  // An identity that is already reachable is not offered as a new one.
   fireEvent.click(screen.getByRole('button', { name: '+ Add Provider' }));
   fireEvent.change(screen.getByLabelText('New Provider identity'), { target: { value: 'transport' } });
   expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(true);
@@ -550,20 +472,15 @@ it('S1-15 viewing an inherited identity authors nothing and writes nothing', asy
   enableWorkspaceCustomization();
   await openResourceRow('transport');
   fireEvent.click(within(screen.getByRole('listitem', { name: 'main' })).getByRole('button', { name: 'Edit Model' }));
-  // The inherited Model is displayed from the native effective projection while
-  // this Workspace authors nothing: no draft, no Save, no removal to offer.
   const model = within(await screen.findByRole('form', { name: 'Model main' }));
   expect((screen.getByLabelText('Model ID') as HTMLInputElement).value).toBe('wire');
   expect(screen.getByRole('form', { name: 'Model main' }).dataset.authored).toBe('absent');
   expect((model.getByRole('button', { name: 'Save Model main' }) as HTMLButtonElement).disabled).toBe(true);
   expect(model.queryByRole('button', { name: /Use global default/ })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-  // An inherited Provider credential is never projected into authoring state:
-  // there is no "keep" option, because there is no credential in this scope.
   const provider = within(screen.getByRole('form', { name: 'Provider transport' }));
   expect((provider.getByLabelText('Base URL') as HTMLInputElement).matches(':disabled')).toBe(true);
   expect((provider.getByLabelText('API Key') as HTMLInputElement).value).toBe('');
-  // The native effective definition is still reported, redacted.
   expect(screen.queryByText(/Native effective Provider transport/)).toBeNull();
   expect(provider.queryByRole('button', { name: 'Save Provider transport' })).toBeNull();
   expect(writes(s)).toHaveLength(0);
@@ -580,8 +497,6 @@ it('S1-15 an explicit Workspace Provider override authors only that unit and nev
   fireEvent.change(screen.getByLabelText('Environment variable'), { target: { value: 'WORKSPACE_KEY' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'provider', id: 'transport', authored: { protocol: 'openai_responses', base_url: 'https://workspace.invalid', credential: { kind: 'environment', variable: 'WORKSPACE_KEY' } } } } } }));
-  // Exactly one unit is authored, and the authored credential is the one the
-  // user entered — never a copy or reconstruction of the shadowed User one.
   expect(writes(s)).toHaveLength(1);
   expect(JSON.stringify(writes(s)[0][0])).not.toContain('retain');
   expect(JSON.stringify(writes(s)[0][0])).not.toContain('user.invalid');
@@ -627,7 +542,6 @@ async function heldSecretSave(s: ReturnType<typeof cfg3Client>) {
   const configure = host.configureWorkspace!;
   host.configureWorkspace = async (id, endpoint, operation) => {
     const outcome = await configure(id, endpoint, operation);
-    // Native committed; only the Host/browser response is still in flight.
     if (operation.kind === 'write') await held;
     return outcome;
   };
@@ -641,13 +555,11 @@ async function heldSecretSave(s: ReturnType<typeof cfg3Client>) {
   fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'https://native.invalid' } });
   if (!screen.queryByLabelText('API Key')) await providerAction('Use an API Key');
   fireEvent.change(screen.getByLabelText('API Key'), { target: { value: SECRET_SENTINEL } });
-  // The dirty draft is the only place the authored secret legitimately lives.
   expect(retained(s)).toContain(SECRET_SENTINEL);
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(1));
   return { ui, host, release: async () => { await act(async () => { release(); await held; }); } };
 }
-/** Native commits the literal credential and projects it redacted. */
 const commitsProvider = async (op: { method: string }, source: SourceSettings) => {
   if (op.method === 'configuration/sourceWrite') source.workspace!.authored = { providers: { secret: { protocol: 'openai_responses', base_url: 'https://native.invalid', credential: { type: 'literal' } } } };
 };
@@ -659,27 +571,18 @@ it('S1-16 a definitive acknowledgement outlives the whole Settings surface and r
   // the definitive acknowledgement is still in flight.
   ui.unmount();
   await release();
-  // A retired presentation lifetime cannot reinterpret a definitive commit as a
-  // failed submission: the acknowledgement is recorded against the exact
-  // transaction that submitted it, and the confirmed secret-bearing draft is
-  // gone from everything that store retains.
   await waitFor(() => expect(retained(s)).toContain('"committed":"saved-2"'));
   expect(retained(s)).not.toContain(SECRET_SENTINEL);
   expect(retained(s)).not.toContain('"draft"');
-  // Reopening the same Settings target reaches the same durable store, whose
-  // acknowledged mutation settles against the authoritative projection.
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'Workspace A')} host={host} />);
   await waitForSettingsRevision('saved-2');
   await waitFor(() => expect(retained(s)).not.toContain('"committed"'));
   expect(retained(s)).not.toContain(SECRET_SENTINEL);
   expect(document.body.innerHTML).not.toContain(SECRET_SENTINEL);
-  // The committed revision is the base, so unmounting Settings never manufactures
-  // an external conflict or a reviewed-revision gesture.
   await openResourceRow('secret');
   expect((screen.getByLabelText('API Key') as HTMLInputElement).placeholder).toContain('API Key saved');
   expect(screen.queryByText(/Source revision changed/)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Use latest setting' })).toBeNull();
-  // Exactly one write, and reopening replays nothing.
   expect(writes(s)).toHaveLength(1);
 });
 
@@ -689,16 +592,12 @@ it('S1-16 an acknowledgement from the retired authority settles its own transact
   const submitting = settingsTransactionOwners(s.client);
   expect(submitting).toHaveLength(1);
   ui.unmount();
-  // The App Server authority is replaced while the acknowledgement is in
-  // flight, so the reopened Settings owns a different transaction identity.
   s.publish({ authorityRevision: (s.state.authorityRevision ?? 0) + 1 });
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'Workspace A')} host={host} />);
   await waitForSettingsRevision();
   const replacement = settingsTransactionOwners(s.client).filter(owner => !submitting.includes(owner));
   expect(replacement).toHaveLength(1);
   await release();
-  // The old authority's acknowledgement settles the old authority's
-  // transaction; the replacement's transaction state stays untouched.
   await waitFor(() => expect(JSON.stringify(submitting[0].retainedState())).toContain('"committed"'));
   expect(replacement[0].retainedState()).toEqual([]);
   expect(JSON.stringify(replacement[0].retainedState())).not.toContain(SECRET_SENTINEL);
@@ -734,9 +633,6 @@ it('S1-35 while the page save holds the target mutation barrier every other unit
   expect(saveStatus().disabled).toBe(false);
   fireEvent.click(saveStatus());
   await waitFor(() => expect(submitted).toHaveBeenCalledTimes(1));
-  // Tools owns the barrier while natively submitting. Status stays editable,
-  // but its submission is truthfully unavailable: the page footer commits
-  // every staged unit, and it is disabled until the in-flight save settles.
   await waitFor(() => expect(saveStatus().disabled).toBe(true));
   const statusInput = status.getByLabelText('Status') as HTMLInputElement;
   expect(statusInput.disabled).toBe(false);
@@ -744,12 +640,8 @@ it('S1-35 while the page save holds the target mutation barrier every other unit
   expect(statusInput.value).toBe('on!');
   fireEvent.click(saveStatus());
   expect(submitted).toHaveBeenCalledTimes(1);
-  // The first unit's commit is acknowledged, but its post-commit
-  // observation is still outstanding — the page keeps saving.
   await act(async () => { write.resolve({ acknowledgement: sourceReceipt(committed) }); });
   expect(screen.getByRole('button', { name: 'Saving…' })).toBeTruthy();
-  // The observation releases the queue: the queued unit submits under the
-  // same page save, and the barrier lifts when the save settles — in place.
   await act(async () => { reread.resolve(structuredClone(committed)); });
   await waitFor(() => expect(submitted).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy());

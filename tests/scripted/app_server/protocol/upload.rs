@@ -1,6 +1,4 @@
-//! Uploads: receipt admission and model projection, binary carriers, lost
-//! replies, drain ownership and supervisor capacity.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 use crate::durable::CanonicalStore;
 use crate::local_runtime::session::uploads::UploadState;
@@ -39,7 +37,6 @@ async fn workspace_upload_receipt_admission_and_model_projection_use_one_owner()
         assert!(canonical.contains("uploaded_file"));
         assert!(!canonical.contains(&files[0].path));
         assert!(!canonical.contains("artifact_id"));
-        // Replay must not consult current ownership metadata, even if it changes.
         let controller = f.manager.session_controller();
         let mut registry = controller.catalog.lock().await.upload_registry(&target.session_id).unwrap();
         registry.allocations.get_mut(&files[0].file.batch_id).unwrap().workspace.path = f.workspaces[1].clone();
@@ -154,8 +151,6 @@ async fn lost_upload_waiter_does_not_cancel_or_replay_the_owned_commit() {
         connection.close();
         *controller.upload_commit_gate.lock().unwrap() = None;
         drop(release);
-        // The next allocation acquires the same preparation owner after the
-        // abandoned protocol waiter has left; no scheduler timing is evidence.
         controller
             .upload(
                 &f.sessions[0].id,
@@ -599,8 +594,6 @@ async fn binary_carrier_rejects_bad_lengths_reuse_expiry_and_paths_before_alloca
                 }
             );
             assert!(tokio_tungstenite::connect_async(request()).await.is_err());
-            // Settlement removes the upload route. Its actor holds the capacity
-            // permit until exit, before the next independent fixture can use it.
             f.host.uploads().settle_actors().await;
         }
         let MethodResult::UploadPrepared { transfer } = call(
@@ -650,7 +643,6 @@ async fn binary_carrier_rejects_bad_lengths_reuse_expiry_and_paths_before_alloca
         else {
             panic!("second preparation")
         };
-        // Even a valid capability cannot be moved to another owned-child port.
         assert!(
             tokio_tungstenite::connect_async(request(&other.path))
                 .await
@@ -812,7 +804,6 @@ async fn binary_ready_commit_precedes_lost_reply_and_exact_read_repair() {
         tokio::task::spawn_blocking(move || gate.wait_entered())
             .await
             .unwrap();
-        // The reply gate is after native ready, not merely after byte delivery.
         let controller = f.manager.session_controller();
         let registry = controller
             .catalog

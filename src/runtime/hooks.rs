@@ -345,7 +345,6 @@ pub(crate) fn decode_reply(phase: HookPhase, bytes: &[u8]) -> HookOutcome {
     }
 }
 
-/// Attach the committed status and as much of the canonical result as the event permits.
 pub(crate) fn observe_result(
     event: &mut serde_json::Value,
     result: &crate::tools::types::ToolExecutionResult,
@@ -384,8 +383,6 @@ pub(crate) fn observe_result(
         serde_json::from_slice(&bytes).ok()
     }
 
-    // Serialize borrowed content directly into the capped envelope. Neither a
-    // large result nor a large status is cloned before its actual size is known.
     if let Some(object) = event.as_object_mut() {
         object.remove("result");
     }
@@ -418,8 +415,6 @@ pub(crate) fn observe_result(
     }
 }
 
-/// Admission for a hook-only MCP source. Workspace-shadowed transports require
-/// a matching User grant even when the referencing rule belongs to the User.
 pub(crate) fn mcp_authority(
     config: &crate::local_runtime::config::CurrentRuntimeConfig,
     rule: &HookRule,

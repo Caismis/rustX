@@ -1,5 +1,3 @@
-//! Frozen request bindings written with their request-start fact.
-
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use rustx_types::model::images::{ResolvedImages, preserves_frozen_bindings};
 use rustx_types::model::projected::{
@@ -21,7 +19,8 @@ use crate::observation::trace::{
 use crate::records::documents::create_document_base;
 use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{
-    ConnectionOwner, ConversationStoreError, observation_request_summary, projection, storage,
+    ConnectionOwner, ConversationStoreError, observation_request_summary, projection, sqlite_error,
+    storage,
 };
 
 pub(crate) const REQUEST: &str = "request";
@@ -178,7 +177,7 @@ pub(super) fn freeze(
             |row| row.get(0),
         )
         .optional()
-        .map_err(|error| storage(error.to_string()))?;
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
     let cached = store
         .conn
         .available
@@ -272,7 +271,7 @@ pub(super) fn load_input(
             |row| row.get(0),
         )
         .optional()
-        .map_err(|error| storage(error.to_string()))?
+        .map_err(|error| sqlite_error(&error, error.to_string()))?
         .flatten();
     let json = json.ok_or_else(|| {
         crate::context_resources::bound(
@@ -291,6 +290,11 @@ pub(crate) fn position(
     connection: &Connection,
     request: &RequestId,
 ) -> Result<Option<u64>, ConversationStoreError> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    let _probe = crate::sqlite::start_probe::activate(
+        request.as_str(),
+        crate::sqlite::AuxiliaryStartProbe::RequestPosition,
+    );
     connection
         .query_row(
             "SELECT position FROM addressed_revisions WHERE kind='request' AND key=?1
@@ -299,7 +303,7 @@ pub(crate) fn position(
             |row| row.get(0),
         )
         .optional()
-        .map_err(|error| storage(error.to_string()))
+        .map_err(|error| sqlite_error(&error, error.to_string()))
 }
 
 pub(crate) fn wire_sequence(
@@ -316,7 +320,7 @@ pub(crate) fn wire_sequence(
         )
         .optional()
         .map(Option::flatten)
-        .map_err(|error| storage(error.to_string()))
+        .map_err(|error| sqlite_error(&error, error.to_string()))
 }
 
 pub(crate) fn matches(
@@ -333,5 +337,5 @@ pub(crate) fn matches(
         )
         .optional()
         .map(Option::unwrap_or_default)
-        .map_err(|error| storage(error.to_string()))
+        .map_err(|error| sqlite_error(&error, error.to_string()))
 }

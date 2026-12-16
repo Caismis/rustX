@@ -21,11 +21,9 @@ export interface RequestTiming {
   connection?: number;
   threadId?: string;
   resultThreadId?: string;
-  /** Opaque JSON encoding of the exact native attachment identity tuple. */
   target?: string;
 }
 
-/** Narrow optional node identities before writing a string-keyed lineage map. */
 export function nodeLineageIdentity(
   sessionId: string | undefined,
   node: { id?: string; conversation_id?: string } | undefined,
@@ -43,9 +41,6 @@ function completed(row: RequestTiming): row is CompletedTiming {
     && Number.isFinite(row.end) && row.end >= row.start;
 }
 
-/** A cold preview may lose to native runtime preparation. Accept only that
- * exact refusal when the same node subsequently establishes a complete live
- * observation. Return the original evidence rows; never erase their errors. */
 export function supersededHistoryReads(rpc: readonly RequestTiming[]): RequestTiming[] {
   const successful = rpc.filter((row): row is CompletedTiming => completed(row) && row.error === undefined);
   const following = successful.filter(attach => attach.method === 'thread/resume' && attach.resultType === 'attached' && attach.target
@@ -67,9 +62,6 @@ export function supersededHistoryReads(rpc: readonly RequestTiming[]): RequestTi
           && later.start >= switched.end && later.start < attach.start)))));
 }
 
-/** A standalone head read can expire during a native publication. Count it as
- * recovered only after a later successful head read on the exact same claim.
- * Pagination, corruption and unrecovered expiry remain verification failures. */
 export function supersededTraceReads(rpc: readonly RequestTiming[]): RequestTiming[] {
   const repaired = rpc.filter((row): row is CompletedTiming => completed(row)
     && row.method === 'session/trace' && row.traceBefore === null
@@ -79,10 +71,6 @@ export function supersededTraceReads(rpc: readonly RequestTiming[]): RequestTimi
     && repaired.some(later => later.target === row.target && row.end <= later.start));
 }
 
-/** Require new evidence after a refused status read completes: a strong read
- * or a newer notification. Earlier notifications may have been revoked by a
- * concurrent nullable catalog snapshot, so they cannot certify recovery here.
- * Replay the production revision fence to reject stale notifications. */
 export function recoveredThreadStatusReads(rpc: readonly RequestTiming[], statuses: readonly ThreadStatusTiming[] = []): RequestTiming[] {
   const recovered = rpc.filter((row): row is CompletedTiming => completed(row)
     && row.method === 'thread/read' && row.error === undefined && row.resultType === 'thread'

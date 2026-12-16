@@ -1,4 +1,3 @@
-//! Native terminal waits cannot retain manager admission through shutdown.
 #![allow(clippy::too_many_lines, clippy::large_futures)]
 use super::*;
 use crate::runtime::identity::{ToolCallId, ToolId};
@@ -51,7 +50,6 @@ async fn scheduler85_review_job_wait_cannot_block_unload_or_replacement() {
             let finished = tokio::time::timeout(std::time::Duration::from_secs(5), &mut retirement).await;
             let circular = finished.is_err();
             if circular {
-                // Failure-only cleanup; the successful path needs native retirement alone.
                 runtime.background_cancel_intent(&execution_id).unwrap();
                 bounded(retirement).await.unwrap().unwrap();
             } else { finished.unwrap().unwrap().unwrap(); }

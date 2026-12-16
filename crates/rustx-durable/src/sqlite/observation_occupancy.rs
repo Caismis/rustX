@@ -29,8 +29,6 @@ pub fn witness(
     Ok(match &event.event {
         RuntimeEvent::CompactionCompleted { occupancy, .. } => {
             let Ok(compaction) = compaction(connection, event) else {
-                // The committing caller owns the fail-closed row marker;
-                // missing derived capture cannot refuse this original fact.
                 return Ok(None);
             };
             let projection_head = super::optional_display_value(

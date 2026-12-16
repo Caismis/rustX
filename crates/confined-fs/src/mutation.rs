@@ -44,13 +44,7 @@ fn unknown(_: io::Error) -> io::Error {
     io::Error::other(CommitUnknown)
 }
 
-/// One proven-owned creation inside the private staging directory:
-/// the retained containing descriptor, the entry's name, and the
-/// device:inode proven from the descriptor opened at creation.
-/// Cleanup only ever removes a name that still resolves to this exact
-/// inode — a substituted entry is never unlinked.
 struct OwnedEntry {
-    /// The open descriptor of the directory containing `name`.
     parent: File,
     name: OsString,
     device: nix::libc::dev_t,
@@ -58,14 +52,6 @@ struct OwnedEntry {
     directory: bool,
 }
 
-/// The `.rustx-mkdir-*` staging directory and the owned subtree built
-/// inside it. The directory itself *is* the first missing component —
-/// publish crosses it into the retained parent with one `NOREPLACE`
-/// rename, so no staged interior pathname is ever re-resolved by name.
-/// `owned` holds every successfully created interior entry in creation
-/// order so a pre-crossing failure can remove exactly what this stage
-/// made — in reverse, each re-proven by device:inode against its
-/// retained containing descriptor — and nothing else.
 struct SubtreeStage {
     root: File,
     owned: Vec<OwnedEntry>,
@@ -81,11 +67,6 @@ fn named_stat(containing: &File, name: &OsStr) -> io::Result<nix::sys::stat::Fil
 }
 
 impl SubtreeStage {
-    /// Creates `missing_tail` interior directories and the staged leaf
-    /// file, registering every successful creation for proven cleanup
-    /// before the next fallible step, then runs `writer` and fsyncs.
-    /// On any error the caller removes every registered entry — only
-    /// a creation that could not be proven at all can be left behind.
     fn create_interior(
         &mut self,
         missing_tail: &[OsString],
@@ -96,9 +77,6 @@ impl SubtreeStage {
         let mut level = self.root.try_clone()?;
         for component in missing_tail {
             mkdirat(&level, component.as_os_str(), Mode::from_raw_mode(0o700))?;
-            // Open the created directory for both the descent and its
-            // identity proof: the descriptor is the strongest available
-            // evidence the name still resolves to what was created.
             let child = File::from(openat(
                 &level,
                 component.as_os_str(),
@@ -138,8 +116,6 @@ impl SubtreeStage {
         });
         writer(&mut output)?;
         output.sync_all()?;
-        // The leaf entry, then every directory entry above it, must be
-        // durable before the staging root becomes visible.
         for entry in self.owned.iter().rev() {
             sync(&entry.parent)?;
         }
@@ -183,13 +159,6 @@ impl SubtreeStage {
         Ok(())
     }
 
-    /// Removes only the proven-owned subtree: every registered entry in
-    /// reverse creation order — the leaf file first, directories deepest
-    /// first — each re-proven by device:inode against its retained
-    /// containing descriptor so a substituted name is never unlinked,
-    /// then the staging directory itself, proven against the root
-    /// descriptor. No recursion, no rewalking of untrusted components.
-    /// Best-effort: every step is attempted even if an earlier fails.
     fn remove(&self, parent: &PackageDirectory, name: &OsStr) {
         for entry in self.owned.iter().rev() {
             if let Ok(named) = named_stat(&entry.parent, &entry.name)
@@ -216,7 +185,6 @@ impl SubtreeStage {
     }
 }
 
-/// The leaf's current no-follow stamp — `None` when it is absent.
 fn leaf_metadata(parent: &PackageDirectory, leaf: &OsStr) -> io::Result<Option<FileMetadata>> {
     match nix::sys::stat::fstatat(
         parent.descriptor(),
@@ -229,7 +197,6 @@ fn leaf_metadata(parent: &PackageDirectory, leaf: &OsStr) -> io::Result<Option<F
     }
 }
 
-/// The leaf's current stamp must still equal the prepared original.
 fn recheck(
     parent: &PackageDirectory,
     leaf: &OsStr,
@@ -259,11 +226,7 @@ pub enum Expectation<'a> {
 /// [`prepare`](Self::prepare) creates no temporary file and no missing
 /// directory; [`stage`](Self::stage) owns the private sibling.
 pub struct WriteTarget {
-    /// The deepest existing ancestor — the leaf's parent when `missing`
-    /// is empty.
     parent: PackageDirectory,
-    /// Directory names still missing between `parent` and the leaf's
-    /// containing directory — empty for an existing path.
     missing: Vec<OsString>,
     leaf: OsString,
     original: Option<(File, FileMetadata)>,
@@ -317,8 +280,6 @@ impl WriteTarget {
             }
         }
         parent.verify()?;
-        // A leaf below a missing subtree cannot exist: only an existing
-        // containing directory — `missing` empty — can name an original.
         let original = if missing.is_empty() {
             match openat(
                 parent.descriptor(),
@@ -431,8 +392,6 @@ impl WriteTarget {
         self.stage_subtree(area, writer)
     }
 
-    /// Stages the sibling file under the retained parent — the existing
-    /// path when the leaf's containing directory already exists.
     fn stage_file(
         self,
         area: Option<PackageDirectory>,
@@ -461,12 +420,6 @@ impl WriteTarget {
             staging: None,
             published: false,
         };
-        // The stage stays at the create-time 0600 regardless of the
-        // original's mode: a staged payload is private until the publish
-        // crossing, never readable by whoever could read the source.
-        // `publish` restores the original's mode on the published
-        // descriptor after the rename so a replacement keeps its
-        // semantics without ever exposing the stage at that mode.
         let result = (|| {
             writer(&mut staged.output)?;
             staged.output.sync_all()
@@ -474,22 +427,11 @@ impl WriteTarget {
         result.map(|()| staged)
     }
 
-    /// Stages the whole missing subtree: `mkdirat` a private
-    /// `.rustx-mkdir-*` sibling — owner-only `0700` — which itself
-    /// *becomes* the first missing component at publish. Only
-    /// `missing[1..]` and the leaf are created inside it, each proven
-    /// from its own descriptor and registered for owned cleanup before
-    /// the next fallible step. Nothing crosses into the retained parent
-    /// before `publish`'s single `NOREPLACE` rename of the staging name
-    /// to the first missing name, and that name must still be absent in
-    /// the parent or staging is refused before anything is created.
     fn stage_subtree(
         self,
         area: Option<PackageDirectory>,
         writer: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<StagedWrite> {
-        // The first missing name must still be absent: anything that
-        // claimed it since prepare contradicts the retained expectation.
         if leaf_metadata(&self.parent, &self.missing[0])?.is_some() {
             return Err(conflict());
         }
@@ -514,8 +456,6 @@ impl WriteTarget {
                 owned: Vec::new(),
             },
             Err(error) => {
-                // The staging directory exists but cannot be proven —
-                // remove only while its name still names it.
                 let _ = unlinkat(
                     stage_parent.descriptor(),
                     name.as_os_str(),
@@ -607,14 +547,8 @@ pub struct StagedWrite {
     leaf: OsString,
     original: Option<(File, FileMetadata)>,
     output: File,
-    /// The private sibling name — `.rustx-write-*` for a file stage,
-    /// `.rustx-mkdir-*` for a missing-subtree stage.
     name: OsString,
-    /// The independently retained path that contains the staging name.
     area: Option<PackageDirectory>,
-    /// The private staging directory and its registered owned subtree
-    /// when `missing` is non-empty: the staging name itself crosses
-    /// whole under the first missing name at publish.
     staging: Option<SubtreeStage>,
     published: bool,
 }
@@ -685,9 +619,6 @@ impl StagedWrite {
                 "staging file replaced",
             ));
         }
-        // The crossing alone runs inside the caller's gate: `crossed`
-        // records the physical truth before `gate`'s verdict is read, so
-        // a refused gate never hides a crossing that already happened.
         let mut crossed = false;
         let verdict = gate(&mut || -> io::Result<()> {
             if self.original.is_none() {
@@ -711,28 +642,19 @@ impl StagedWrite {
         });
         self.published |= crossed;
         verdict?;
-        if self.original.is_none() {
+        if let Some((original, _)) = &self.original {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = original.metadata().map_err(unknown)?.permissions().mode();
+            self.output
+                .set_permissions(std::fs::Permissions::from_mode(mode & 0o777))
+                .map_err(unknown)?;
+        } else {
             rustix::fs::unlinkat(
                 self.staging_parent().descriptor(),
                 self.name.as_os_str(),
                 rustix::fs::AtFlags::empty(),
             )
             .map_err(|error| unknown(error.into()))?;
-        } else {
-            // The private stage was 0600; the published replacement now
-            // takes the verified original's mode on the published
-            // descriptor. Post-crossing, so a failure is an unknown
-            // outcome, never a clean denial.
-            if let Some((original, _)) = &self.original {
-                use std::os::unix::fs::PermissionsExt;
-                // Only the ordinary bits cross: a staged publish is a
-                // newly-owned, newly-written inode — set-ID and sticky
-                // bits are never propagated onto it.
-                let mode = original.metadata().map_err(unknown)?.permissions().mode();
-                self.output
-                    .set_permissions(std::fs::Permissions::from_mode(mode & 0o777))
-                    .map_err(unknown)?;
-            }
         }
         Ok(PublishedWrite {
             parent: self.parent.child(OsStr::new(".")).map_err(unknown)?,
@@ -766,9 +688,6 @@ impl StagedWrite {
         G: FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
     {
         let first = self.missing[0].clone();
-        // The staged name must still be absent in the retained parent —
-        // anything that claimed it since staging is a conflict, not a
-        // target for replacement.
         if leaf_metadata(&self.parent, &first)?.is_some() {
             return Err(conflict());
         }
@@ -776,10 +695,6 @@ impl StagedWrite {
             .as_ref()
             .expect("subtree publish requires its staging directory")
             .verify(self.staging_parent(), &self.name)?;
-        // One atomic crossing, inside the caller's gate: the staging
-        // directory itself becomes `parent/first` — `NOREPLACE` so a
-        // concurrent claim can never be overwritten. The staged
-        // interior is never re-resolved by name.
         let mut crossed = false;
         let verdict = gate(&mut || -> io::Result<()> {
             renameat_with(
@@ -794,9 +709,6 @@ impl StagedWrite {
         });
         self.published |= crossed;
         verdict?;
-        // Receipt revalidation: the published name must now resolve to
-        // the exact staging inode. A same-euid swap across the crossing
-        // leaves the outcome unknowable — never claim certainty.
         let stage = self
             .staging
             .as_ref()
@@ -859,8 +771,6 @@ impl Drop for StagedWrite {
 /// name/descriptor identity proof.
 pub struct PublishedWrite {
     parent: PackageDirectory,
-    /// The subtree names the publish crossed whole — the path from
-    /// `parent` to the leaf's containing directory.
     missing: Vec<OsString>,
     leaf: OsString,
     file: File,
@@ -896,9 +806,6 @@ impl PublishedWrite {
             let directory = File::from(self.parent.descriptor().try_clone()?);
             sync(&directory)?;
             self.parent.verify()?;
-            // Descend through the published subtree to the leaf's own
-            // containing directory — for `missing` empty that is the
-            // retained parent itself.
             let mut containing = self.parent.child(OsStr::new("."))?;
             for component in &self.missing {
                 containing = containing.child(component)?;
@@ -1074,7 +981,6 @@ mod tests {
         let file = temporary.path().join("file");
         std::fs::write(&file, b"original").unwrap();
         let current = revision(&directory, "file");
-        // Changed before staging.
         let target = WriteTarget::prepare(
             directory.child(OsStr::new(".")).unwrap(),
             OsStr::new("file"),
@@ -1091,7 +997,6 @@ mod tests {
                 .kind(),
             io::ErrorKind::AlreadyExists
         );
-        // Changed between staging and publishing.
         let staged = WriteTarget::prepare(
             directory,
             OsStr::new("file"),
@@ -1145,7 +1050,6 @@ mod tests {
     fn a_create_only_publish_links_and_a_replacement_publishes_with_its_mode() {
         let (temporary, directory) = root();
         let file = temporary.path().join("file");
-        // Create: `None` publishes by link, then the staging name is gone.
         let created = WriteTarget::prepare(
             directory.child(OsStr::new(".")).unwrap(),
             OsStr::new("file"),
@@ -1165,8 +1069,6 @@ mod tests {
             directory.entry_metadata(Path::new("file")).unwrap()
         );
         assert_eq!(staging_names(temporary.path()), Vec::<OsString>::new());
-        // Replace: the retained original's mode survives publication. The
-        // chmod itself moves the revision, so prepare against a fresh one.
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o750)).unwrap();
         let current = revision(&directory, "file");
         let replaced = WriteTarget::prepare(
@@ -1201,9 +1103,6 @@ mod tests {
         let (temporary, directory) = root();
         let file = temporary.path().join("file");
         std::fs::write(&file, b"original").unwrap();
-        // A world-readable, set-ID/sticky-marked original: none of the
-        // exposure may reach the staged bytes, and only the ordinary
-        // bits may reach the published replacement.
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o4764)).unwrap();
         let current = revision(&directory, "file");
         let staged = WriteTarget::prepare(
@@ -1270,7 +1169,6 @@ mod tests {
         .unwrap()
         .stage(|output| output.write_all(b"subtree"))
         .unwrap();
-        // Exactly one private staging directory, interior hidden.
         assert_eq!(staging_names(temporary.path()).len(), 1);
         assert!(!temporary.path().join("deep").exists());
         let published = staged.publish().unwrap().finish().unwrap();
@@ -1352,8 +1250,6 @@ mod tests {
         .err()
         .expect("the writer failure must surface");
         assert_eq!(error.kind(), io::ErrorKind::Other);
-        // Every created interior dir, the staged leaf, and the staging
-        // directory itself are removed — nothing claimed `deep`.
         assert_eq!(staging_names(temporary.path()), Vec::<OsString>::new());
         assert!(!temporary.path().join("deep").exists());
     }
@@ -1388,7 +1284,6 @@ mod tests {
         .unwrap()
         .stage(|output| output.write_all(b"subtree"))
         .unwrap();
-        // A competitor claims the first missing name with its own data.
         std::fs::create_dir(temporary.path().join("deep")).unwrap();
         std::fs::write(temporary.path().join("deep/competitor.txt"), b"mine").unwrap();
         let error = staged
@@ -1415,8 +1310,6 @@ mod tests {
         .unwrap()
         .stage(|output| output.write_all(b"subtree"))
         .unwrap();
-        // Replace the staged leaf inside the private staging directory
-        // with a foreign file — a different inode under the same name.
         let staging = temporary.path().join(&staging_names(temporary.path())[0]);
         let foreign = staging.join("leaf.txt");
         std::fs::remove_file(&foreign).unwrap();
@@ -1426,8 +1319,6 @@ mod tests {
             .err()
             .expect("a substituted staged entry must be denied");
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        // Cleanup re-proves every name: the foreign leaf is never
-        // unlinked and its containing directories stay with it.
         assert_eq!(std::fs::read(&foreign).unwrap(), b"foreign");
     }
 
@@ -1451,9 +1342,6 @@ mod tests {
         .unwrap()
         .publish()
         .unwrap();
-        // Move the retained parent away and plant a different directory
-        // at its path: the published bytes are unreachable by name, so
-        // finish must report the unknown outcome, never success.
         let moved = temporary.path().join("retired");
         std::fs::rename(&parent_path, &moved).unwrap();
         std::fs::create_dir(&parent_path).unwrap();

@@ -87,12 +87,6 @@ const LANGUAGE_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
   groovy: ['gradle', 'groovy'],
 }
 
-/**
- * Lowercase extension to canonical language id. A Map, not an object: a filename
- * whose extension is an `Object.prototype` key (`foo.constructor`,
- * `foo.__proto__`) must miss instead of resolving the inherited member, which
- * would otherwise reach callers as a non-string language value.
- */
 const LANGUAGES = new Map(Object.entries(LANGUAGE_EXTENSIONS)
   .flatMap(([language, extensions]) => extensions.map(extension => [extension, language] as const)))
 

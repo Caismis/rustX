@@ -163,8 +163,6 @@ fn accept(rig: &Rig, child: &mut Child) -> Result<Result<(), Reject>, String> {
     }
 }
 
-/// Overwrites the bundle with a tampered copy, preserving its owner-only
-/// file mode — the client re-reads whatever is on disk.
 fn tamper_bundle(rig: &Rig, change: impl FnOnce(&mut Bootstrap)) {
     let mut file = fs::File::open(&rig.bundle).unwrap();
     let mut bootstrap: Bootstrap = read_record(&mut file).unwrap();
@@ -196,8 +194,6 @@ fn expect_success(child: &mut Child) {
     );
 }
 
-/// Revocation tears the stream down abruptly — the client must still
-/// exit promptly, but non-zero: it never saw a clean close.
 fn expect_terminal_refusal(rig: &Rig, child: &mut Child) {
     assert_eq!(accept(rig, child).unwrap(), Err(Reject::Revoked));
     expect_success(child);
@@ -222,8 +218,6 @@ fn websocket_admits_the_real_client_and_serves_typed_records() {
     let mut connection = accept_connection(&rig, &mut child);
     assert_eq!(rig.binding.status().phase, BindingPhase::Live);
 
-    // A real range read through the live connection proves record parity:
-    // the Client serves verified bytes over the WS channel.
     let read = connection
         .read_range(Path::new("seed.txt"), 0, 4096, None)
         .expect("range read");
@@ -497,8 +491,6 @@ fn websocket_skill_eviction_respects_low_client_descriptor_limit() {
 
     let rig = ws_rig();
     let (_home, home) = private_dir();
-    // The low limit applies to the actual Client, not to this test process.
-    // In particular, no child of the unit-test harness can inherit its locks.
     let mut child = Command::new("sh")
         .args(["-c", "ulimit -S -n 64 && exec \"$@\"", "skill-eviction"])
         .arg(env!("CARGO_BIN_EXE_rustx-execution-client"))
@@ -530,9 +522,6 @@ fn websocket_skill_eviction_respects_low_client_descriptor_limit() {
     let collection = home.join("rustx/.agents/skills");
     let owner = collection.join(".rustx-sync").join(&authority);
     let small_versions: Vec<_> = (0..80).map(|index| format!("{index:064x}")).collect();
-    // Eight large metadata records bring the cache to 4 GiB when combined
-    // with the 80 one-byte records. Their payloads need not be materialized:
-    // admission uses the verified, bounded size metadata.
     for index in 0..88 {
         let version = format!("{index:064x}");
         let path = owner.join(&version);
@@ -888,9 +877,6 @@ fn websocket_skill_transfer_preserves_published_lease_after_recovery() {
     rustix::fs::flock(&lease, FlockOperation::NonBlockingLockExclusive).unwrap();
 }
 
-/// Accepts and returns the live `LocalConnection` for tests that drive
-/// typed dispatch themselves — the data half then the pairing control
-/// lane, both inside one handshake budget.
 fn accept_connection(rig: &Rig, child: &mut Child) -> rustx_execution_server::LocalConnection {
     let deadline = Instant::now() + ACCEPT_DEADLINE;
     loop {
@@ -937,14 +923,11 @@ fn websocket_read_metadata_and_conditional_write_parity() {
     assert_eq!(read.next_offset, None);
     assert_ne!(read.metadata.revision, "");
 
-    // Metadata: a missing path is a typed error, never a crash.
     let missing = connection
         .entry_metadata(Path::new("absent.txt"))
         .expect_err("missing file is a typed error");
     assert_eq!(missing.kind(), io::ErrorKind::NotFound, "{missing}");
 
-    // Conditional write: create-then-verify through the two-phase
-    // ticketed path — the WS channel carries the whole exchange.
     connection
         .write_file(
             Path::new("written.txt"),
@@ -977,9 +960,6 @@ fn websocket_credential_mismatch_leaves_the_binding_reserved() {
     assert_eq!(rig.binding.status().phase, BindingPhase::Reserved);
     assert!(!child.wait().unwrap().success());
 
-    // A rejected credential never consumes the reservation — restoring
-    // the provisioned bundle admits the right Client on the same
-    // reserved binding.
     fs::write(&rig.bundle, pristine).unwrap();
     let mut child = spawn_client(&rig);
     let connection = accept_connection(&rig, &mut child);
@@ -1008,9 +988,6 @@ fn websocket_environment_version_and_generation_mismatches_stay_reserved() {
         let mut child = spawn_client(&rig);
         let outcome = accept(&rig, &mut child);
         if name == "version" {
-            // A foreign protocol version is refused client-side before
-            // connect — nothing reaches the listener, and the binding is
-            // untouched either way.
             assert!(matches!(outcome, Err(ref reason) if reason.contains("exited")));
         } else {
             assert!(matches!(outcome, Ok(Err(_))), "{name}: {outcome:?}");
@@ -1024,8 +1001,6 @@ fn websocket_environment_version_and_generation_mismatches_stay_reserved() {
 #[test]
 fn websocket_plaintext_nonloopback_and_wrong_path_never_connect() {
     let rig = ws_rig();
-    // A bundle that violates endpoint policy is rejected client-side
-    // before a byte leaves the process — the listener never accepts.
     let address = rig.listener.local_addr().unwrap();
     for url in [
         format!("ws://192.0.2.10:{}/execution/v11", address.port()),
@@ -1077,8 +1052,6 @@ fn websocket_refuses_a_different_loopback_tls_identity_before_admission() {
 #[test]
 fn websocket_plaintext_never_consumes_the_tls_reservation() {
     let rig = ws_rig();
-    // A plaintext peer fails at the TLS handshake; the binding
-    // stays Reserved and the real Client still wins afterwards.
     let mut raw = TcpStream::connect(rig.listener.local_addr().unwrap()).unwrap();
     raw.write_all(b"GET /execution/v11 HTTP/1.1\r\nHost: x\r\n\r\n")
         .unwrap();
@@ -1095,7 +1068,6 @@ fn websocket_plaintext_never_consumes_the_tls_reservation() {
     let mut child = spawn_client(&rig);
     let connection = accept_connection(&rig, &mut child);
     assert_eq!(rig.binding.status().phase, BindingPhase::Live);
-    // Orderly server teardown sends a real Close frame: exit 0.
     drop(connection);
     expect_success(&mut child);
 }
@@ -1103,8 +1075,6 @@ fn websocket_plaintext_never_consumes_the_tls_reservation() {
 #[test]
 fn websocket_slow_peer_shares_one_absolute_deadline() {
     let rig = ws_rig();
-    // A peer that trickles the upgrade request one line at a time must
-    // die on the armed deadline, not get a budget per fragment.
     let deadline = Instant::now() + Duration::from_millis(700);
     let mut raw = TcpStream::connect(rig.listener.local_addr().unwrap()).unwrap();
     raw.write_all(b"GET /execution/v11 HTTP/1.1\r\n").unwrap();
@@ -1125,8 +1095,6 @@ fn websocket_revocation_wakes_an_idle_client() {
     let mut child = spawn_client(&rig);
     let _connection = accept_connection(&rig, &mut child);
     assert_eq!(rig.binding.status().phase, BindingPhase::Live);
-    // Revocation interrupts the idle lane. The listener can provide an
-    // authenticated terminal refusal, but has no physical Revoke receipt.
     rig.binding.revoke();
     expect_terminal_refusal(&rig, &mut child);
 }
@@ -1157,8 +1125,6 @@ fn websocket_duplicate_launch_never_allows_a_replacement() {
     let rig = ws_rig();
     let mut first = spawn_client(&rig);
     let _connection = accept_connection(&rig, &mut first);
-    // A second connect while the first is live is AlreadyConnected —
-    // never a replacement.
     let mut second = spawn_client(&rig);
     assert_eq!(
         accept(&rig, &mut second).unwrap(),

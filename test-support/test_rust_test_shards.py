@@ -114,8 +114,6 @@ class ShardToolCase(unittest.TestCase):
         return hashlib.sha256(b"lock").hexdigest()
 
     def tool(self, *argv: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
-        # PATH without ~/.cargo/bin keeps rustc off the tool's PATH so the
-        # manifest's optional toolchain checks are skipped deterministically.
         env = dict(os.environ, RUSTX_SOURCE_HEAD="current", PATH="/usr/bin:/bin")
         return subprocess.run(
             [sys.executable, str(TOOL), *argv],
@@ -202,8 +200,6 @@ class ShardToolCase(unittest.TestCase):
         self.assertIn("different OS", result.stderr)
 
     def test_package_selection_change_is_rejected(self) -> None:
-        # A spec that names a harness absent from the packed artifact must
-        # fail inventory discovery rather than silently covering nothing.
         self.spec.write_text(json.dumps([
             {"name": "lib", "harness": "lib-harness", "libtest_args": []},
             {"name": "removed", "harness": "test:removed-target",
@@ -294,15 +290,12 @@ class ShardToolCase(unittest.TestCase):
         runs = self.tmp / "runs"
         report_path = runs / "shard-0" / "report.json"
         self.run_shard(0, runs)
-        # The shard itself must fail when the harness drops a test: swap in
-        # a harness that lists three but executes two.
         harness = self.prepared / "lib-harness"
         harness.write_text(harness.read_text().replace(
             'selected = [n for n in NAMES if n in names] if exact else NAMES',
             'selected = [n for n in NAMES if n in names and n != "alpha::two"]'
             ' if exact else NAMES',
         ))
-        # Keep sha256 consistent by regenerating the inventory binding.
         self.inventory_dir = self.tmp / "inventory2"
         self.make_inventory(shards=1)
         result = self.tool(

@@ -24,8 +24,6 @@ function Emitter({ text, icon, anchor, label, tone, foreground, holdMs, actions,
     const options = {
       title,
       type: tone === 'success' ? 'success' : 'error',
-      // Keep the visible card itself as the single assertive/polite node;
-      // Base UI's high-priority duplicate would expose the same text twice.
       priority: 'low' as const,
       timeout: holdMs + 1000,
       onClose: () => done.current(),
@@ -50,9 +48,6 @@ function Emitter({ text, icon, anchor, label, tone, foreground, holdMs, actions,
     };
     if (id.current === undefined) id.current = add(options);
     else {
-      // Base UI treats the mere presence of `timeout` as a timer reset. A
-      // parent translation/action refresh must update the content in place
-      // while the original display lifetime continues.
       const { timeout: _timeout, ...content } = options;
       update(id.current, content);
     }
@@ -64,11 +59,6 @@ function Emitter({ text, icon, anchor, label, tone, foreground, holdMs, actions,
   return null;
 }
 
-// Base UI only accepts a real Element anchor. This zero-size probe reproduces
-// the legacy virtual point: horizontally centered over the owner surface while
-// remaining fixed to the top announcement lane. The lane sits below the
-// product header (76px in the session view) so the card never covers the
-// surface title.
 function AnchorProbe({ anchor, onProbe }: { anchor?: HTMLElement | null; onProbe: (element: HTMLElement | null) => void }) {
   const probe = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {

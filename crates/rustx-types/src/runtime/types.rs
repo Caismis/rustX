@@ -55,31 +55,13 @@ impl ConversationLifecycleState {
 #[derive(Debug)]
 struct LifecycleInner {
     state: AtomicU8,
-    /// Number of concrete runtime-owned subsystem operations that have
-    /// crossed an admission boundary and have not yet returned. A drain
-    /// waits for this to reach zero before observing quiescence.
     admissions: AtomicUsize,
-    /// Retained physical resources still counted for drain, but no longer
-    /// performing an admitted operation. A published MCP connection must not
-    /// make an otherwise idle Conversation permanently busy.
     resident_resources: AtomicUsize,
     activity: AtomicU64,
-    /// Serializes the short native commit sections that do not take the
-    /// conversation coordinator lock. A drain takes this boundary before
-    /// publishing `Draining`; a background ownership or capability commit
-    /// takes it before its authoritative swap. This makes their race a
-    /// total order instead of relying on a check followed by an unrelated
-    /// write.
     commit_boundary: LifecycleCommitBoundary,
-    /// Announces every lifecycle transition and every counted admission
-    /// entry and exit. Waiters re-check native state after each wake, so a
-    /// spurious announcement is harmless and a missed one is impossible for a
-    /// waiter that enables its `Notified` before inspecting state.
     changed: tokio::sync::Notify,
 }
 
-/// Unlock before notifying: a waiter must be able to make progress on the
-/// release that wakes it, including commits whose publication outlives SQL.
 #[derive(Debug, Default)]
 struct LifecycleCommitBoundary {
     mutex: Mutex<()>,
@@ -180,8 +162,6 @@ pub enum NativeAdmissionRefusal {
 impl Drop for LifecycleAdmission {
     fn drop(&mut self) {
         if self.resident_resource {
-            // Remove the subset first: readers load the total before the
-            // subset, and must never mistake an active operation for a resource.
             self.inner.resident_resources.fetch_sub(1, Ordering::AcqRel);
         }
         self.inner.admissions.fetch_sub(1, Ordering::AcqRel);
@@ -341,9 +321,6 @@ impl ConversationLifecycle {
     /// must inspect native owners and then validate this token.
     #[must_use]
     pub fn idle_epoch(&self) -> Option<u64> {
-        // An idle probe may run under the coordinator. A writer holding this
-        // boundary is busy; waiting for it would also park failure/control
-        // registration behind its SQL, defeating the native durability gate.
         let _boundary = match self.inner.commit_boundary.try_lock() {
             Ok(boundary) => boundary,
             Err(std::sync::TryLockError::WouldBlock) => return None,
@@ -530,11 +507,6 @@ impl ConversationLifecycle {
     /// Settlement is allowed while `Running` or `Draining`, but never after
     /// `Quiescent` (and never during pre-activation composition).
     pub fn try_enter_settlement(&self) -> Result<LifecycleAdmission, ConversationLifecycleState> {
-        // Settlement entry shares the native commit boundary with drain
-        // publication. Without this short lock, a settlement caller could
-        // observe `Draining` and increment `admissions` after
-        // `mark_quiescent` had already checked zero but before its CAS to
-        // `Quiescent`, allowing a real callback to begin after quiescence.
         let _boundary = self
             .inner
             .commit_boundary
@@ -802,14 +774,9 @@ pub struct DurabilityGate {
 
 #[derive(Debug, Default)]
 struct DurabilityGateState {
-    /// The one absorbing durability-failure fact, once committed.
     failure: Option<DurabilityFailure>,
-    /// A failure requested behind an already-authorized ownership commit.
-    /// It closes later admission but becomes the committed fact only on exit.
     requested_failure: Option<DurabilityFailure>,
     ownership_active: bool,
-    /// At most one coordinator-owned mutation is active under its mutex.
-    /// It may overlap an ownership writer, but failure waits for both to exit.
     coordinator_active: bool,
 }
 
@@ -863,8 +830,6 @@ impl DurabilityGate {
     ) -> DurabilityFailureCommit {
         let mut state = self.state.lock().expect("durability gate lock poisoned");
         if let Some(failure) = &state.failure {
-            // Absorbing winner: the first authoritative failure never gets
-            // rewritten by a later one.
             return DurabilityFailureCommit::AlreadyFailed(failure.clone());
         }
         if let Some(failure) = &state.requested_failure {
@@ -1343,9 +1308,6 @@ mod tests {
         }
     }
 
-    /// The shared lifecycle has one monotonic activation/drain path, normal
-    /// admission closes at drain, and quiescence waits for the last counted
-    /// settlement owner to leave its native boundary.
     #[tokio::test]
     async fn lifecycle_closes_admission_before_publishing_quiescence() {
         let lifecycle = ConversationLifecycle::new();
@@ -1405,7 +1367,6 @@ mod tests {
         assert!(lifecycle.mark_quiescent());
     }
 
-    /// Cancellation reasons use a stable serialized representation.
     #[test]
     fn cancellation_reason_round_trip() {
         let value = CancellationReason::ParentCancelled;
@@ -1415,14 +1376,12 @@ mod tests {
         assert_eq!(decoded, value);
     }
 
-    /// The system clock returns a valid UTC instant.
     #[test]
     fn system_clock_reports_utc_instants() {
         let instant = SystemClock.now();
         assert!(instant.timestamp() > 0, "a real UTC instant is reported");
     }
 
-    /// Runtime errors round-trip with an explicit discriminator.
     #[test]
     fn runtime_error_round_trip() {
         let value = RuntimeError::InvalidState {
@@ -1433,7 +1392,6 @@ mod tests {
         assert_eq!(decoded, value);
     }
 
-    /// Tool-resolution and stream-contract errors have stable discriminators.
     #[test]
     fn runtime_error_discriminators_are_stable() {
         let cases = [
@@ -1486,12 +1444,6 @@ mod tests {
         }
     }
 
-    /// The commit contract of the absorbing durability-failure authority
-    /// (Issue #60): the first `commit_failure` installs the fact and reports
-    /// `Committed` carrying exactly the authoritative operation and
-    /// diagnostic; a later commit with a different operation and diagnostic
-    /// reports `AlreadyFailed`, returns the still-first authoritative fact,
-    /// and never rewrites the stored one.
     #[test]
     fn durability_failure_commit_first_wins_and_never_rewrites() {
         let gate = Arc::new(DurabilityGate::new());

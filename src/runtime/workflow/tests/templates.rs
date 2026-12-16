@@ -1,10 +1,8 @@
-//! Shipped authoring entry points use the native loader, compiler and executor.
 use super::*;
 
 pub(super) fn template(id: &str) -> Arc<WorkflowProgram> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples/local-runtime/workflow-templates");
-    // Canonical role parsing is part of this fixture, not a replacement inline role format.
     let (roles, sources) = crate::local_runtime::agent_resources::load_authorized(
         Some(&root),
         &root.join("absent-user-roles"),
@@ -156,8 +154,6 @@ fn cfg237_compiled_explanation_ignores_yaml_map_insertion_order() {
     assert_eq!(first.outgoing("start"), second.outgoing("start"));
 }
 
-/// As Dify's Agent: without a declared schema the child's final reply is
-/// the node's `text` variable, and later nodes read it like any value.
 #[cfg(unix)]
 #[tokio::test]
 async fn agent_text_template_returns_the_final_reply_as_text() {
@@ -183,7 +179,6 @@ async fn agent_text_template_returns_the_final_reply_as_text() {
             .await
     });
     child.expect_delegate().await;
-    // A reply that merely looks like JSON stays text.
     child
         .send_result(
             crate::runtime::subagent::ipc::ChildResultStatus::Succeeded,

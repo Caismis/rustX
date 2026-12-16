@@ -1,4 +1,3 @@
-//! One unpublished Hosted catalog per connection. Only thread/start consumes it.
 use super::AppServerConnection;
 use crate::app_server::protocol::{DynamicTools, ErrorData, HostCatalog, MethodResult, RpcError};
 use crate::app_server::rpc_error::domain;

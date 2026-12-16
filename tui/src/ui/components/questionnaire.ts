@@ -119,8 +119,6 @@ export class QuestionnaireOverlay implements PopupContent {
   }
 
   invalidate(): void {
-    // The overlay state is intentionally retained across redraws. Attachment
-    // replacement creates a new instance and therefore discards only drafts.
   }
 
   /** The popup's frame title, which names an MCP requester when there is one. */
@@ -223,9 +221,6 @@ export class QuestionnaireOverlay implements PopupContent {
         return;
       }
       if (row.kind === "scalar" && matchesKey(data, Key.enter)) {
-        // Enter commits the field exactly as it stands. That is the one
-        // deterministic way to answer a text question with the empty string
-        // without typing and erasing a character first.
         this.#committed[this.#tab] = true;
         this.#touched[this.#tab] = true;
         this.#notice = undefined;
@@ -287,9 +282,6 @@ export class QuestionnaireOverlay implements PopupContent {
         : this.#renderQuestion(safeWidth, available);
     const lines = [...header, ...body.lines];
 
-    // Tiny test terminals cannot display the full body. Keep the contract
-    // explicit even there: no line escapes the finite rectangle the frame
-    // allocated. Normal popups have enough room for header and body.
     return lines.slice(0, this.#bodyHeight).map((line) => fitLine(line, safeWidth));
   }
 
@@ -334,9 +326,6 @@ export class QuestionnaireOverlay implements PopupContent {
       const gutter = 1;
       const leftWidth = Math.max(1, Math.floor((width - gutter) * 0.52));
       const rightWidth = Math.max(1, width - gutter - leftWidth);
-      // Reserve the intro rows before allocating the split-pane viewport.
-      // When the question itself is taller than the available body, keep its
-      // beginning visible and give the panes the remaining bounded space.
       const minimumPaneHeight = Math.min(3, viewportHeight);
       const introHeight = Math.min(
         intro.length,
@@ -411,7 +400,6 @@ export class QuestionnaireOverlay implements PopupContent {
       case "integer":
         return boundsSentence("Whole number", answer.minimum ?? undefined, answer.maximum ?? undefined);
       case "number":
-        // A human reads decimals, never the protocol's bit pattern.
         return boundsSentence(
           "Number",
           numberBoundLabel(answer.minimum ?? undefined),
@@ -459,9 +447,6 @@ export class QuestionnaireOverlay implements PopupContent {
         );
         continue;
       }
-      // A scalar input row, or the custom-answer row of a choice question
-      // that explicitly allows one. No option rows are manufactured for a
-      // free-form question, and no custom row exists for a bounded one.
       lines.push(
         fitLine(
           `${marker} ${role.accent(row.kind === "custom" ? "Type something." : scalarPrompt(question.answer))}`,
@@ -579,9 +564,6 @@ export class QuestionnaireOverlay implements PopupContent {
     const answer = question.answer;
     const draft = this.#draft[index];
     if (answer.type === "text") {
-      // An uncommitted field is simply unanswered, which is legal. A committed
-      // one is validated as it stands — including the empty string, which a
-      // positive `min_length` must still refuse.
       if (!this.#committed[index]) return undefined;
       return scalarValidationError(answer, draft ?? "");
     }
@@ -669,7 +651,6 @@ export class QuestionnaireOverlay implements PopupContent {
     const filled = draft !== undefined && draft.length > 0;
     switch (answer.type) {
       case "text":
-        // Presence, not length: a committed field answers, even with "".
         return this.#committed[index]
           ? { type: "text", value: { value: draft ?? "" } }
           : undefined;
@@ -690,8 +671,6 @@ export class QuestionnaireOverlay implements PopupContent {
         return value === undefined ? undefined : { type: "boolean", value: { value } };
       }
       default: {
-        // A custom answer exists only where the request allows one, so this
-        // branch cannot fabricate a response shape the runtime would refuse.
         if (filled && allowsCustom(answer)) {
           return { type: "custom", value: { answer: draft } };
         }
@@ -719,12 +698,9 @@ export class QuestionnaireOverlay implements PopupContent {
     if (next !== this.#draft[index]) {
       this.#draft[index] = next;
       this.#touched[index] = true;
-      // Editing the field is an explicit answer, including editing it back to
-      // empty: the user who erased their draft answered with "".
       this.#committed[index] = true;
       if (next !== undefined && custom) this.#selected[index]!.clear();
     }
-    // Cursor-only edits do not change the draft but still need a redraw.
     if (before !== input.getValue() || data.length > 0) this.#changed();
   }
 

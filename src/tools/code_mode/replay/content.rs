@@ -1,5 +1,3 @@
-//! Large receipts share the occurrence's revision stream and lifetime.
-//! A reference points backwards from its Ready row, never into another call.
 use super::{Record, Reply, RequestId, Stop, control, divergence};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

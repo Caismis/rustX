@@ -201,8 +201,6 @@ impl PublicationPayload {
     }
 }
 
-// Count without constructing a second encoded argument buffer. An over-budget
-// value forces an immediate pressure flush; it is never truncated or discarded.
 fn argument_weight(value: &serde_json::Value) -> usize {
     struct Length(usize);
     impl std::io::Write for Length {
@@ -313,8 +311,6 @@ impl PublicationStreamRecord {
 mod tests {
     use super::{PublicationPayload, PublicationSettlement};
     use rustx_types::message::types::ContentBlockIndex;
-    /// Adjacent suffixes of the same target merge; a different target does
-    /// not merge into the previous payload.
     #[test]
     fn suffix_merging_is_target_scoped() {
         let mut payload = PublicationPayload::TextSuffix {
@@ -348,7 +344,6 @@ mod tests {
         assert!(rejected.is_some());
     }
 
-    /// The durable settlement form round-trips.
     #[test]
     fn settlement_round_trips_through_its_durable_form() {
         for settlement in [

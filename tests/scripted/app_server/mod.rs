@@ -1,5 +1,3 @@
-//! Residency races at the real manager, native composition, provider and
-//! allocation boundaries. Timeouts are liveness guards, never race evidence.
 #![allow(clippy::too_many_lines)]
 #[path = "../../support/app_server_conformance.rs"]
 mod app_server_conformance;
@@ -37,15 +35,12 @@ mod schedule_benchmark;
 mod session_claim;
 mod session_title;
 mod workflow_run_snapshot;
-/// One user text block, from the shared scripted-suite constructors.
 use crate::scripted_suites::support::runtime_client_conformance::text as input;
 use fixture::{Fixture, FixturePhase, bounded, events, gate_entered};
 
 #[derive(Debug)]
 pub(super) struct AsyncGate {
     entered: watch::Sender<bool>,
-    /// Callers waiting at the gate now: arrived, and neither released nor
-    /// dropped. A count, so a test can wait for every party it sent.
     parked: watch::Sender<usize>,
     release: watch::Sender<bool>,
 }
@@ -77,8 +72,6 @@ impl AsyncGate {
         self.entered.send_replace(true);
         self.release.subscribe().wait_for(|v| *v).await.unwrap();
     }
-    /// Parks the first synchronous caller after arming on a multi-threaded
-    /// runtime; later callers, and every caller of an unarmed gate, pass.
     pub(super) fn park_first_blocking(&self) {
         if *self.release.borrow() || *self.entered.borrow() {
             return;
@@ -88,7 +81,6 @@ impl AsyncGate {
     async fn entered(&self) {
         self.entered.subscribe().wait_for(|v| *v).await.unwrap();
     }
-    /// Waits until exactly `count` callers are parked at the gate.
     async fn parked(&self, count: usize) {
         self.parked
             .subscribe()
@@ -225,8 +217,6 @@ impl Probe {
     }
 }
 
-/// Wait for the actual initialization owner cancellation, independently of
-/// the earlier registry-join notification that only acknowledges the caller.
 async fn initialization_cancelled(fixture: &Fixture, id: &ConversationId) {
     let cancellation = {
         let registry = fixture.manager.registry.0.lock().unwrap();

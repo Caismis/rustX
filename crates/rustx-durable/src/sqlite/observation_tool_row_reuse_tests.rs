@@ -370,7 +370,6 @@ fn checkpoint_tool_proof_revalidates_an_owning_message_change() {
     let first = store
         .observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false)
         .unwrap();
-    // Update the owning raw arguments while keeping the response metadata unchanged.
     assert_eq!(store.lock().unwrap().execute(
         "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json_set(raw_tool_arguments,'$.\"0\"',?1)) WHERE message_ordinal=1",
         [r#"{"b":2,"a":1}"#],
@@ -482,7 +481,6 @@ fn checkpoint_tool_proof_retention_obeys_one_page_byte_budget_and_row_limit() {
             .unwrap();
     }
     response_complete(&store, &attempt);
-    // The transcript descriptor is the remaining source of retained padding.
     let padding = "p".repeat(13_000);
     assert_eq!(store.lock().unwrap().execute("UPDATE entries SET header_json=CAST(json_set(header_json,'$.source_padding',?1) AS BLOB) WHERE message_ordinal IS NOT NULL", [&padding]).unwrap(), 32);
     let cut = store.observation_read_cut().unwrap();
@@ -675,7 +673,6 @@ fn checkpoint_tool_body_proof_preserves_native_admission_boundary_and_current_me
             )
             .unwrap();
     };
-    // Locate the actual legacy admission boundary, not an assumed byte charge.
     let (mut low, mut high) = (0, maximum + 1);
     while low + 1 < high {
         let middle = usize::midpoint(low, high);

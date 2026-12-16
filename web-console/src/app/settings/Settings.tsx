@@ -58,9 +58,6 @@ export interface SettingsProps {
   navigation: SettingsNavigationActor;
 }
 
-/** Each primary page's glyph from the existing Harness icon family. They tell
- * the pages apart at a glance; the page label stays the accessible name, so
- * nothing depends on recognizing a glyph or a color. */
 const pageIcons: Record<SettingsPage, () => ReactNode> = {
   general: () => <IconPersonalizationOutline16 />,
   models: () => <IconDataOutline16 />,
@@ -119,11 +116,8 @@ function SettingsPageContent({ openSubagents, client, host, theme = 'system', se
   const guard = useNavigationGuard();
   const [extensionQuery, setExtensionQuery] = useState('');
   const [extensionFilter, setExtensionFilter] = useState<ExtensionFilter>('all');
-  // The navigation machine admits only pages and details this owner
-  // authorizes, so the page and focus are rendered exactly as they are.
   const { actor, transport } = useSettingsTarget(client, activeTarget, host);
   const onFocus = (next?: SettingsFocus) => navigation.send({ type: 'FOCUS', focus: next });
-  // Scope switching is page-level navigation: a dirty page asks first.
   const scopeNav = {
     target: activeTarget,
     lastWorkspaceId: useSelector(navigation, snapshot => snapshot.context.lastWorkspaceId),
@@ -134,13 +128,7 @@ function SettingsPageContent({ openSubagents, client, host, theme = 'system', se
     }),
   };
   const scope = settingsTargetScope(activeTarget);
-  // The fresh authoritative observation, and the last one demoted to stale
-  // presentation data by a presentation or generation boundary. Rendering the
-  // stale value keeps the presentation continuous across a page return; it is
-  // never treated as current — the machine owes a fresh read on every ATTACH,
-  // and authoring stays closed until that read is adopted.
   const observed = useSelector(actor, snapshot => snapshot.context.observation);
-  // A View details inspection awaiting this owner's Auto Repair details.
   const inspection = useSelector(navigation, snapshot => snapshot.context.inspection);
   const source = useSelector(actor, snapshot => snapshot.context.observation ?? snapshot.context.staleObservation);
   const readError = useSelector(actor, snapshot => snapshot.context.readError);
@@ -149,36 +137,16 @@ function SettingsPageContent({ openSubagents, client, host, theme = 'system', se
   const maintenanceError = useSelector(actor, snapshot => snapshot.context.maintenanceError);
   const outcome = useSelector(actor, mutationOutcome, shallowEqual);
   const busy = useSelector(actor, snapshot => snapshot.matches({ mutation: 'submitting' }));
-  // A successful authoritative read clears only the read error it answers, so
-  // "this target is observable" is exactly "no read failure is outstanding".
   const targetValid = !readError;
   const selected = source?.[scope];
-  // Whether this scope's `rustx.toml` admits structured semantic-unit editing,
-  // decided once for every page whose editors author it. A malformed document
-  // admits exactly one mutation — `repair_config` — and no editor may advertise
-  // any other, while the independent resource documents keep their own
-  // authority.
   const config = configAuthoring(source, scope);
-  // One identity-discovery rule for every model selector, shared with the
-  // Models page: this scope's authored identities, plus the native effective
-  // ones for a Workspace when resolution produced them.
   const models = catalogIdentities(source, scope, 'models');
   const profiles = catalogProfiles(source, scope);
   const lifecycle = settingsLifecycle({ connection: transport.connection, hasSource: !!observed && !reconciling, targetValid, readError });
-  // A page change remounts the editor subtree so its local picker state does
-  // not leak across pages. Editing transactions are deliberately not part of
-  // that subtree, and the key deliberately carries no source revision, so
-  // neither a page change nor an authoritative read can remount a dirty form.
   const editorKey = `${transport.endpoint ?? ''}|${transport.authorityRevision ?? 0}|${settingsTargetKey(activeTarget)}:${current}`;
   const connectionFocused = current === 'advanced' && focus.advanced?.kind === 'connection';
-  // Whether this owner's Advanced page reaches Connection at all is the
-  // navigation capability, not whether a connection controller exists.
   const connectionReachable = current === 'advanced' && admitsFocus(target, 'advanced', connectionFocus);
 
-  // Authoring stays closed until the target holds a current authoritative
-  // observation. A mutation in flight does not close it: every other unit
-  // stays editable, and whether any unit may submit is the actor's one
-  // target-wide admission fact, which each unit form reads.
   const editable = !!selected && !!observed && !reconciling && targetValid && transport.connection === 'connected';
   const structured = config.state === 'structured';
   const bodyDisabled = !editable;
@@ -228,9 +196,6 @@ function SettingsPageContent({ openSubagents, client, host, theme = 'system', se
   </>;
 
   const pages = settingsPages(target).map(id => ({ id, label: tx(`settings:page.${id}`), icon: pageIcons[id]() }));
-  // Fallback/error states render the same shell each page uses, with the same
-  // title — a retry must not swap "Models" for "Model Settings" or reflow
-  // the header.
   const loadedTitles: Record<SettingsPage, string> = {
     general: tx('settings:general-page.general'),
     models: tx('settings:models-page.models'),
@@ -262,7 +227,8 @@ function SettingsPageContent({ openSubagents, client, host, theme = 'system', se
               >
                 <ConnectionSettings connection={connection} client={client} />
               </SettingsPageShell>
-            : !source ? <SettingsPageShell className={`${settingsContentCss.settings} ${settingsContentCss.page}`} title={pageTitle} toolbar={<><PageScopeToolbar /><PageRefreshButton /></>} footer={null}>
+            : <PageTransactionProvider key={editorKey}>
+              {!source ? <SettingsPageShell className={`${settingsContentCss.settings} ${settingsContentCss.page}`} title={pageTitle} toolbar={<><PageScopeToolbar /><PageRefreshButton /></>} footer={null}>
                 {/* Connection is client-owned global configuration: it never
                     waits for a source read, unlike every unit editor. */}
                 {connectionReachable && <SettingsGroup title={tx('settings:connection-settings.connection')}>
@@ -272,8 +238,8 @@ function SettingsPageContent({ openSubagents, client, host, theme = 'system', se
                   ? <SettingsPageSkeleton bodyOnly lifecycle={lifecycle} label={tx(lifecycle === 'connecting' ? 'settings:copy.configuration-is-shown-once-the-app-server-connection-is-established' : 'settings:copy.reading-this-source-from-the-app-server-nothing-is-shown-until-native-answers')} />
                   : <SourcePending lifecycle={lifecycle} retry={lifecycle === 'failed' ? () => actor.send({ type: 'REFRESH' }) : undefined} />}
               </SettingsPageShell>
-            : <div key={editorKey} className={settingsContentCss.editorFrame}><PageTransactionProvider>{body}</PageTransactionProvider>
-            </div>}
+              : <div className={settingsContentCss.editorFrame}>{body}</div>}
+            </PageTransactionProvider>}
         <div className={settingsContentCss.surfaceNotices}>
           <SettingsNotice text={convergenceError || maintenanceError}/>
           <SettingsNotice text={outcome.kind === 'uncertain' ? tx('settings:settings.save-outcome-uncertain-authority-is-reread-the-write-is-never-re') : undefined}/>
@@ -284,9 +250,6 @@ function SettingsPageContent({ openSubagents, client, host, theme = 'system', se
   </SettingsPanel></SettingsFeedback>;
 }
 
-/** The page body before this target has any projection to present — not even
- * a stale one. Loading, connecting and unavailable are different states, and
- * none of them is shown as an empty configuration. */
 function SourcePending({ lifecycle, retry }: { lifecycle: ReturnType<typeof settingsLifecycle>; retry?: () => void }) {
   const tx = useTranslation();
   const text = lifecycle === 'failed' ? tx('settings:copy.no-configuration-can-be-shown-until-the-source-is-read-reload-configuration-to-try-again')
@@ -298,9 +261,6 @@ function SourcePending({ lifecycle, retry }: { lifecycle: ReturnType<typeof sett
   </div>;
 }
 
-/** The malformed-`rustx.toml` page: the diagnostic plus the single
- * `repair_config` mutation the source contract admits, committed by the
- * repair form's own explicit Save. */
 function MalformedPage({ title, config, bodyDisabled = false }: {
   title: string;
   bodyDisabled?: boolean;
@@ -315,11 +275,8 @@ function MalformedPage({ title, config, bodyDisabled = false }: {
   </SettingsPageShell>;
 }
 
-/** The one mutation a malformed `rustx.toml` admits, fenced on its exact
- * current revision. It exists only while the source contract is invalid. */
 function RepairSourceForm({ revision }: { revision: string }) {
   const tx = useTranslation();
-  // A structured repair commits through its own Save, wherever it renders.
   return <UnitForm title={tx('settings:settings.repair-invalid-source')} blank="" revision={revision} removable={false}
     presentation="dialog" saveLabel={tx('settings:bridge.save')}
     mutation={replacement => ({ kind: 'repair_config', document: replacement ?? '' })}>
@@ -327,7 +284,6 @@ function RepairSourceForm({ revision }: { revision: string }) {
   </UnitForm>;
 }
 
-/** Keep the actual parse error next to the configuration repair action. */
 function MalformedNotice({ config }: {
   config: { state: 'malformed'; path: string; diagnostic?: string } | { state: 'structured' } | { state: 'unavailable' };
 }) {

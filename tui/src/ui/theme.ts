@@ -1,42 +1,15 @@
-/**
- * The rustX terminal palette, organized by *semantic role*.
- *
- * Three layers, deliberately:
- *
- * ```text
- * palette raw colour values          (which colour)
- * style   SGR wrappers               (what a colour is)
- * role    presentation vocabulary    (what a colour means)
- * ```
- *
- * Components reference roles, never raw colours, so "denied" and "cancelled"
- * look the same everywhere and a specialized tool renderer cannot invent its
- * own colour language. There is no per-tool palette: a tool may choose a
- * *renderer*, it may not choose a colour system.
- *
- * Tool lifecycle uses bounded foreground accents. Tool content has one neutral
- * surface, independent of settlement. The shell fills surfaces; specialized
- * renderers only format content and cannot select lifecycle palettes.
- */
-
-// The width measure the band filler pads by must be the terminal's own cell
-// accounting: code-point counts misjudge wide graphemes, and a line padded by
-// the wrong measure either leaks past its rectangle or leaves the band short.
+/** The shell owns background bands. Tool renderers share one neutral
+ * surface across lifecycle states and use foreground roles for status. */
 import { visibleWidth } from "@earendil-works/pi-tui";
 
 const wrap = (open: string) => (text: string) => `[${open}m${text}[0m`;
-
-// ---------------------------------------------------------------------------
-// Colour values
-// ---------------------------------------------------------------------------
 
 /**
  * The raw palette, derived from Pi's dark theme with a neutral Tool surface
  * and readable supporting text. Every role below references this one table.
  */
-export const palette = {
+const palette = {
   cyan: "#00d7ff",
-  blue: "#5f87ff",
   green: "#b5bd68",
   red: "#d78787",
   yellow: "#ffff00",
@@ -47,26 +20,15 @@ export const palette = {
   accent: "#8abeb7",
   heading: "#f0c674",
   link: "#81a2be",
-  /** The background of a human turn. */
   userMessageBg: "#343541",
-  /** Neutral content surface for every Tool lifecycle. */
   toolBg: "#282828",
-  /** Pinned Pi dark compaction colors, converted with pi-tui 1.5.0. */
   compactionBg: '#3a3055',
   compactionLabel: '#a798d7',
   compactionText: '#9da5a9',
   secondaryText: "#a0a0a0",
-  /** The raised surface of a modal/popup overlay above the transcript. */
   popupBg: "#2a2a3a",
 } as const;
 
-/**
- * Whether the terminal was told to accept 24-bit colour.
- *
- * A terminal that did not say so gets the nearest 256-colour index instead of
- * an escape sequence it would print as text. This is the one environment
- * question this module asks, and it is asked once.
- */
 const truecolor =
   process.env["COLORTERM"] === "truecolor" || process.env["COLORTERM"] === "24bit";
 
@@ -79,9 +41,7 @@ function hexToRgb(hex: string): { r: number; g: number; b: number } {
   };
 }
 
-/** The 6×6×6 colour-cube channel values. */
 const CUBE = [0, 95, 135, 175, 215, 255];
-/** The 24-step grayscale ramp of indices 232–255. */
 const GRAYS = Array.from({ length: 24 }, (_, index) => 8 + index * 10);
 
 function closest(values: readonly number[], value: number): number {
@@ -97,7 +57,6 @@ function closest(values: readonly number[], value: number): number {
   return best;
 }
 
-/** Perceptually weighted distance: the eye weights green most, blue least. */
 function distance(
   r1: number,
   g1: number,
@@ -111,7 +70,6 @@ function distance(
   );
 }
 
-/** The nearest 256-colour index, preferring the cube whenever hue matters. */
 function rgbTo256(r: number, g: number, b: number): number {
   const rIndex = closest(CUBE, r);
   const gIndex = closest(CUBE, g);
@@ -130,8 +88,6 @@ function rgbTo256(r: number, g: number, b: number): number {
   const gray = GRAYS[grayIndex]!;
   const grayDistance = distance(r, g, b, gray, gray, gray);
 
-  // A tinted colour keeps its tint even when a gray is numerically nearer:
-  // losing the hue is more visible than losing a few units of luminance.
   const spread = Math.max(r, g, b) - Math.min(r, g, b);
   if (spread < 10 && grayDistance < cubeDistance) {
     return 232 + grayIndex;
@@ -180,24 +136,20 @@ function bg(hex: string): BackgroundBand {
   return band;
 }
 
-// ---------------------------------------------------------------------------
-// Styles
-// ---------------------------------------------------------------------------
-
 export const style = {
   dim: fg(palette.dimGray),
   bold: wrap("1"),
   italic: wrap("3"),
+  heading: fg(palette.heading),
+};
+
+const ink = {
   red: fg(palette.red),
   green: fg(palette.green),
   yellow: fg(palette.yellow),
-  blue: fg(palette.blue),
-  magenta: fg(palette.accent),
-  cyan: fg(palette.cyan),
   grey: fg(palette.gray),
   text: fg(palette.text),
   accent: fg(palette.accent),
-  heading: fg(palette.heading),
   link: fg(palette.link),
   plain: (text: string) => text,
 };
@@ -210,37 +162,24 @@ export const style = {
  * to something the runtime already distinguishes.
  */
 export const role = {
-  /** The assistant's visible answer: primary content, unstyled by default. */
-  assistant: style.plain,
-  /** Model reasoning: present, readable, and clearly secondary to the answer. */
-  reasoning: style.grey,
-  /** A human or runtime-originated inbound turn, drawn on its own band. */
-  user: style.text,
-  /** The current selection or an interactive affordance. */
-  accent: style.accent,
-  /** Work the runtime says is in flight. */
-  pending: style.yellow,
-  /** A runtime-published success. */
-  success: style.green,
-  /** A runtime-published refusal, denial, cancellation, or timeout. */
-  warning: style.yellow,
-  /** A runtime-published failure. */
-  error: style.red,
-  /** A tool card's title. */
-  toolTitle: style.text,
-  /** Content structure, independent of Tool settlement. */
-  toolSubject: style.yellow,
-  diffAdded: style.green,
-  diffRemoved: style.red,
-  /** Verbatim tool output. */
-  toolOutput: style.text,
-  /** Identities, counts, durations, hints — anything supporting. */
+  assistant: ink.plain,
+  reasoning: ink.grey,
+  user: ink.text,
+  accent: ink.accent,
+  working: fg(palette.cyan),
+  pending: ink.yellow,
+  success: ink.green,
+  warning: ink.yellow,
+  error: ink.red,
+  toolTitle: ink.text,
+  toolSubject: ink.yellow,
+  diffAdded: ink.green,
+  diffRemoved: ink.red,
+  toolOutput: ink.text,
   meta: fg(palette.secondaryText),
   compactionLabel: fg(palette.compactionLabel),
   compactionText: fg(palette.compactionText),
-  /** Structural punctuation and separators. */
-  chrome: style.grey,
-  /** Emphasis inside an otherwise unstyled line. */
+  chrome: ink.grey,
   strong: style.bold,
 };
 
@@ -279,15 +218,15 @@ export function fillBand(band: BackgroundBand, line: string, width: number): str
 /** The markdown theme handed to Pi's renderer. */
 export const markdownTheme = {
   heading: (text: string) => style.bold(style.heading(text)),
-  link: style.link,
+  link: ink.link,
   linkUrl: style.dim,
-  code: style.accent,
-  codeBlock: style.green,
-  codeBlockBorder: style.grey,
-  quote: style.grey,
-  quoteBorder: style.grey,
-  hr: style.grey,
-  listBullet: style.accent,
+  code: ink.accent,
+  codeBlock: ink.green,
+  codeBlockBorder: ink.grey,
+  quote: ink.grey,
+  quoteBorder: ink.grey,
+  hr: ink.grey,
+  listBullet: ink.accent,
   bold: style.bold,
   italic: style.italic,
   strikethrough: style.dim,
@@ -296,15 +235,15 @@ export const markdownTheme = {
 
 /** The select-list theme handed to Pi's overlay lists and the editor. */
 export const selectListTheme = {
-  selectedPrefix: style.accent,
+  selectedPrefix: ink.accent,
   selectedText: style.bold,
   description: style.dim,
-  scrollInfo: style.grey,
+  scrollInfo: ink.grey,
   noMatch: style.dim,
 };
 
 export const editorTheme = {
-  borderColor: style.grey,
+  borderColor: ink.grey,
   selectList: selectListTheme,
 };
 

@@ -24,7 +24,6 @@ function fixture() {
   function Content({ height }: { height: number }) {
     useLayoutEffect(() => {
       metrics.height = height;
-      // Model the browser's native clamp while a committed stream body shrinks.
       if (metrics.port) metrics.port.scrollTop = Math.min(metrics.port.scrollTop, height - 100);
     }, [height]);
     return <div>History</div>;
@@ -216,8 +215,6 @@ it('positions the arriving cold transcript synchronously instead of painting the
   expect(port.scrollTop).toBe(100);
   metrics.height = 9000;
   view.rerender(tree(false));
-  // The finished transcript must be positioned before this commit can paint;
-  // a queued frame would first show the loading state's inherited offset.
   expect(port.scrollTop).toBe(8900);
   expect(frames.size).toBe(0);
 });
@@ -261,7 +258,6 @@ it('preserves detached scroll across resetKey and memoryKey switches without unm
   expect(port.scrollTop).toBe(900);
   expect(view.getByRole('button', { name: 'Latest' })).toBeTruthy();
 
-  // A same-memoryKey resetKey change still resets to tail following.
   view.rerender(tree('s:c1:replay', 's:c1'));
   expect(port.scrollTop).toBe(1900);
   expect(view.queryByRole('button', { name: 'Latest' })).toBeNull();

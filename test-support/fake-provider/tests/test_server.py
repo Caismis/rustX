@@ -68,8 +68,6 @@ def chat_step(**expect) -> Step:
     )
 
 
-# -- ordered progression ---------------------------------------------------
-
 
 def test_artifact_preview_scenario_rejects_every_model_request():
     async def scenario() -> None:
@@ -138,8 +136,6 @@ def test_steps_are_consumed_in_order_and_the_scenario_completes():
         assert state["requestCount"] == 2
         assert state["ok"] is True
         assert harness.run.report()["unsettledSteps"] == []
-        # The completion observation is published only once every scripted
-        # response has actually finished.
         assert [
             observation.kind for observation in harness.run.observations
         ].count(control.SCENARIO_COMPLETED) == 1
@@ -240,8 +236,6 @@ def test_a_step_still_holding_at_a_gate_is_matched_but_not_settled():
             )
             assert reached.status == 200
 
-            # The request matched — progression — but the response is still
-            # suspended, so the step has not settled.
             state = (await harness.control("GET", "/state")).json
             assert state["requestCount"] == 1
             assert state["stepsMatched"] == 1
@@ -303,8 +297,6 @@ def test_a_model_mismatch_is_reported_with_the_failing_field():
     asyncio.run(scenario())
 
 
-# -- request observation ---------------------------------------------------
-
 
 def test_requests_are_recorded_in_arrival_order_without_credential_values():
     async def scenario() -> None:
@@ -321,8 +313,6 @@ def test_requests_are_recorded_in_arrival_order_without_credential_values():
 
     asyncio.run(scenario())
 
-
-# -- gates and disconnects -------------------------------------------------
 
 
 def test_a_gate_suspends_the_stream_until_the_control_api_releases_it():
@@ -348,8 +338,6 @@ def test_a_gate_suspends_the_stream_until_the_control_api_releases_it():
             state = (await harness.control("GET", "/state")).json
             assert state["gates"] == {"g": control.GATE_REACHED_STATE}
 
-            # Everything before the gate is already on the wire; nothing after
-            # it can be, which is exactly what makes the ordering provable.
             prefix = await asyncio.wait_for(reader.read(4096), 2)
             assert b"before" in prefix
             assert b"after" not in prefix
@@ -424,9 +412,6 @@ def test_an_allowed_disconnect_keeps_the_scenario_green():
         writer.close()
         await harness.control("GET", "/observations/await?kind=client_disconnected")
         await harness.control("POST", "/gates/g/release")
-        # The release lets the response task finish. An abandoned stream is
-        # this step's intended terminal state, so it settles rather than
-        # failing, and the scenario is genuinely complete.
         settled = await harness.control(
             "GET", "/observations/await?kind=response_completed&timeoutMs=5000"
         )
@@ -452,8 +437,6 @@ def test_awaiting_an_observation_that_never_happens_times_out_explicitly():
 
     asyncio.run(scenario())
 
-
-# -- response shapes -------------------------------------------------------
 
 
 def test_terminal_reasons_are_recorded_per_response_kind():
@@ -485,7 +468,7 @@ def test_terminal_reasons_are_recorded_per_response_kind():
             try:
                 await harness.post(CHAT, {"model": "m"})
             except (ConnectionResetError, asyncio.IncompleteReadError):
-                pass  # the scripted disconnect tears its own connection down
+                pass
         terminals = [
             observation.detail["terminal"]
             for observation in harness.run.observations
@@ -542,8 +525,6 @@ def test_a_raw_response_writes_bytes_verbatim():
 
     asyncio.run(scenario())
 
-
-# -- the control surface ---------------------------------------------------
 
 
 def test_shutdown_returns_the_report_and_stops_the_server():

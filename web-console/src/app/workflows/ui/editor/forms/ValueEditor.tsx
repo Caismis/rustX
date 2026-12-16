@@ -10,8 +10,6 @@ import { TemplateInput } from './TemplateInput';
 
 type Edit = (apply: (document: WorkflowDocument) => WorkflowDocument, coalesce?: string, array?: ArrayEdit) => void;
 
-/** Change the value of one kind at `address` from its current value; a
- * value whose kind changed meanwhile is not this field any more. */
 function updateKind<K extends Value['type'] | Predicate['type'], T extends { type: string }>(document: WorkflowDocument, address: FieldAddress, kinds: readonly K[], update: (current: Extract<T, { type: K }>) => T): WorkflowDocument {
   return updateField<T>(document, address, current => {
     if (!kinds.includes(current.type as K)) throw new CommandRejected('missing_field');
@@ -41,7 +39,6 @@ function template(kind: ValueKind): Value {
 export function ValueEditor({ label, address, value, edit }: { label: string; address: FieldAddress; value: Value; edit: Edit }) {
   const tx = useTranslation();
   const change = <K extends ValueKind>(kinds: readonly K[], update: (current: Extract<Value, { type: K }>) => Value, array?: ArrayEdit) => edit(document => updateKind<K, Value>(document, address, kinds, update), undefined, array);
-  /** Remove or append one item of the array shown, as one known array edit. */
   const items = within(address, ['items']);
   const resize = (update: (current: Value[]) => Value[], array: ArrayEdit) => value.type === 'array' && change(['array'], current => {
     if (current.items.length !== value.items.length) throw new CommandRejected('missing_field');

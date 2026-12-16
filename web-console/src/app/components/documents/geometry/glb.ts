@@ -109,7 +109,6 @@ export function admitGlb(bytes: Uint8Array<ArrayBuffer>): Set<string> {
     check(Array.isArray(scene.nodes)); roots += scene.nodes.length; check(roots <= L.nodes, 'limit');
     for (const value of scene.nodes) sceneRoots.push(integer(value, nodes.length - 1));
   }
-  // Check every node, including nodes in unselected scenes, before loader recursion.
   function visit(index: number, depth: number, path: Set<number>) {
     check(depth <= L.depth, 'limit'); check(!path.has(index));
     path.add(index); const node = nodes[index]; check(node);
@@ -123,8 +122,6 @@ export function admitGlb(bytes: Uint8Array<ArrayBuffer>): Set<string> {
   }
   for (let index = 0; index < nodes.length; index++) pending.push({ index, depth: 0 });
   for (const { index, depth } of pending) visit(index, depth, new Set());
-  // The parser builds every scene, but orphan accessors/meshes never request
-  // their views. Sharing a cached view is charged once across all occurrences.
   const reached = new Set<number>();
   while (sceneRoots.length) {
     const index = sceneRoots.pop()!; if (reached.has(index)) continue; reached.add(index);
@@ -134,7 +131,6 @@ export function admitGlb(bytes: Uint8Array<ArrayBuffer>): Set<string> {
   }
   list(json.materials, L.materials);
   const textures = list(json.textures, L.textures), images = list(json.images, L.textures), loadedImages = new Set<number>();
-  // beforeRoot intentionally loads every texture, including unused materials.
   for (const texture of textures) loadedImages.add(integer(texture.source, images.length - 1));
   let pixels = 0;
   for (const [index, image] of images.entries()) {
@@ -162,8 +158,6 @@ export async function importGlb(bytes: Uint8Array<ArrayBuffer>, signal: AbortSig
     if (generated) imageUrls.add(url);
     return url;
   });
-  // The pinned loader revokes generated URLs on success only. LoadingManager
-  // reports errors before item completion, so failures have an explicit owner.
   manager.onError = releaseUrl;
   manager.onProgress = url => { imageUrls.delete(url); };
   const dispose = () => {
@@ -178,21 +172,15 @@ export async function importGlb(bytes: Uint8Array<ArrayBuffer>, signal: AbortSig
       name: 'rustx_texture_ownership',
       beforeRoot: () => {
         signal.throwIfAborted();
-        // Admit all declared texture work before constructing any scene. The
-        // physical import slot survives cancellation until every decode settles.
         for (let index = 0; index < (parser.json.textures?.length ?? 0); index++) decodes.push(parser.getDependency('texture', index));
         return Promise.all(decodes).then(() => undefined);
       },
       loadTexture: index => parser.loadTexture(index).then(texture => {
         check(texture);
-        // Decoding is browser-owned and may complete after parse rejection or
-        // cancellation. Own its result even when no scene can be returned.
         if (retired) disposeScene([], [texture]); else pending.add(texture);
         return texture;
       }),
     }));
-    // The pinned loader reads the input and owns its extracted BIN/view copies.
-    // An exact input buffer can remain shared with the content owner's cache.
     const input = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
     const loaded = await loader.parseAsync(input, ''); scenes = loaded.scenes;
     signal.throwIfAborted(); check(!retired);

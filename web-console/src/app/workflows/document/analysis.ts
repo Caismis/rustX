@@ -28,7 +28,6 @@ export function consumerAddress(document: WorkflowDocument, field: FieldAddress)
     const group = parts.shift(); if (typeof group !== 'number' || parts.shift() !== 'variables') return undefined;
     const index = parts.shift(); if (typeof index !== 'number') return undefined; consumer = { kind: 'aggregate_variable', group, index };
   } else if (first === 'messages' && node.type === 'model') {
-    // Every variable of a message shares its scope, inserted or not.
     const index = parts.shift(); if (typeof index !== 'number' || !node.messages[index]) return undefined;
     return { address: { block: [...field.block], node: field.node }, field: { kind: 'message', index }, path: [] };
   } else if (first === 'task' && node.type === 'agent') {

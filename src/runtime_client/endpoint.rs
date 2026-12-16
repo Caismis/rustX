@@ -79,16 +79,9 @@ use crate::runtime_client::types::{
 /// [`Self::handle_request_async`] so their responses can await semantic
 /// quiescence without holding the attachment lock.
 pub struct RuntimeClientEndpoint {
-    /// The runtime this endpoint speaks for.
     host: Weak<super::host::ClientInner>,
-    /// Whether this endpoint is a read-only observation attachment. The
-    /// host still owns the projection; this flag only selects attachment
-    /// admission and fences control requests at the attachment boundary.
     read_only: bool,
-    /// The admitted attachment, once `initialize` succeeded.
     attachment: Arc<Mutex<EndpointAttachment>>,
-    /// Ordinary dispatch stays serialized while retirement can reach the
-    /// attachment without waiting on an admitted physical Source read.
     dispatch: Mutex<()>,
 }
 
@@ -98,8 +91,6 @@ struct EndpointAttachment {
     attachment: Option<Arc<RuntimeAttachment>>,
 }
 
-/// A listener's weak retirement capability for one exact connection endpoint.
-/// It retains neither the endpoint nor the runtime's physical storage owner.
 pub(crate) struct EndpointRetirement(Weak<Mutex<EndpointAttachment>>);
 impl EndpointRetirement {
     pub(crate) fn is_alive(&self) -> bool {
@@ -115,8 +106,6 @@ impl EndpointRetirement {
             slot.retired = true;
             slot.attachment.take()
         };
-        // Detach acquires the Host lock and wakes its exact subscriber. Never
-        // hold the endpoint slot across this native retirement boundary.
         if let Some(attachment) = attachment {
             attachment.detach();
         }
@@ -138,9 +127,6 @@ impl RuntimeClientEndpoint {
         Self::new_with_mode(host, false)
     }
 
-    /// Creates an endpoint whose attachment can only observe the host's
-    /// projection. It may coexist with the host's control attachment and with
-    /// other read-only endpoints.
     #[must_use]
     pub(crate) fn new_read_only(host: &RuntimeClientHost) -> Self {
         Self::new_with_mode(host, true)
@@ -195,9 +181,6 @@ impl RuntimeClientEndpoint {
                         },
                     );
                 }
-                // Version negotiation, admission, identity allocation, and
-                // the bounded identity receipt are all the host's, not
-                // the transport's.
                 let Some(host) = self.host.upgrade() else {
                     return error(id, RuntimeClientError::NotAttached);
                 };
@@ -222,9 +205,6 @@ impl RuntimeClientEndpoint {
                 let detaching = matches!(other, RuntimeClientRequest::Detach { .. });
                 let response = attachment.handle_request(other);
                 if detaching && response.error.is_none() {
-                    // The attachment released itself; returning the slot to
-                    // the unattached state lets the same connection
-                    // re-initialize into a fresh attachment identity.
                     let released = self
                         .attachment
                         .lock()
@@ -335,7 +315,6 @@ impl RuntimeClientEndpoint {
     }
 }
 
-/// Builds the correlated response of a successful request.
 fn ok(id: RequestId, result: super::types::RuntimeClientResult) -> RuntimeClientResponse {
     RuntimeClientResponse {
         id,
@@ -344,7 +323,6 @@ fn ok(id: RequestId, result: super::types::RuntimeClientResult) -> RuntimeClient
     }
 }
 
-/// Builds the correlated response of a failed request.
 fn error(id: RequestId, error: RuntimeClientError) -> RuntimeClientResponse {
     RuntimeClientResponse {
         id,

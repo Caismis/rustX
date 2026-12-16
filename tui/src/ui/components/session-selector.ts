@@ -1,9 +1,3 @@
-/**
- * Pi-like searchable selectors for native Rust-owned Sessions and historical
- * user-message boundaries. These components own only query/focus/selection;
- * all authoritative metadata and branch choices arrive from Runtime Client.
- */
-
 import {
   fuzzyMatch,
   matchesKey,
@@ -22,13 +16,10 @@ import {
   type PopupContent,
 } from "./popup-frame.ts";
 
-/** Default body rows when rendered without a frame (component tests). */
 const DEFAULT_BODY_HEIGHT = 24;
 
-/** Physical rows one session entry costs: the label row and its id/metadata row. */
 const SESSION_ENTRY_ROWS = 2;
 
-/** Physical rows one boundary entry costs: the message row and its revision row. */
 const BOUNDARY_ENTRY_ROWS = 2;
 
 export interface SessionSelectorOptions {
@@ -111,7 +102,6 @@ export class SessionSelector implements PopupContent, Focusable {
   }
 
   invalidate(): void {
-    // The selector has no cached render state.
   }
 
   visibleSessions(): SessionSummaryView[] {
@@ -164,7 +154,6 @@ export class SessionSelector implements PopupContent, Focusable {
 
   render(width: number): string[] {
     const visible = this.visibleSessions();
-    // The interactive header always renders first: it owns the query input.
     const header = [
       `${role.meta("Search:")} ${this.#query}${this.focused ? role.accent("▌") : ""}`,
       "",
@@ -178,9 +167,6 @@ export class SessionSelector implements PopupContent, Focusable {
         .map((line) => truncateToWidth(line, width, "…"));
     }
 
-    // The list owns the first claim on the remaining body rows, anchored on
-    // the selected session; the scroll position and the load-more hint are
-    // subordinate and yield first under constrained heights.
     const tail: string[] = [role.meta(`${this.#selected + 1}/${visible.length}`)];
     if (this.#nextOffset !== undefined) {
       tail.push(role.meta("↓ load more matching Sessions"));
@@ -204,7 +190,6 @@ export class SessionSelector implements PopupContent, Focusable {
       lines.push(`    ${role.meta(`${session.id} · node ${session.active_node}${this.#status?` · ${this.#status(session)}`:''}`)}`);
     }
     if (window.start === 0 && window.end === visible.length) {
-      // Nothing is scrolled out of view, so the position line is noise.
       tail.shift();
     }
     lines.push(...tail.slice(0, Math.max(0, budget - lines.length)));
@@ -249,7 +234,6 @@ export class BoundarySelector implements PopupContent, Focusable {
   }
 
   invalidate(): void {
-    // The selector has no cached render state.
   }
 
   /** The popup's frame title. */
@@ -322,7 +306,6 @@ export class BoundarySelector implements PopupContent, Focusable {
 
   render(width: number): string[] {
     const visible = this.visible();
-    // The interactive header always renders first: hint, then the query row.
     const header = [
       role.meta("Select a committed user boundary; the prompt will return to the editor."),
       `${role.meta("Search:")} ${this.#query}${this.focused ? role.accent("▌") : ""}`,
@@ -337,9 +320,6 @@ export class BoundarySelector implements PopupContent, Focusable {
         .map((line) => truncateToWidth(line, width, "…"));
     }
 
-    // The list owns the first claim on the remaining body rows, anchored on
-    // the selected boundary; the load-more hint is subordinate and yields
-    // first under constrained heights.
     const tail: string[] = [];
     if (this.#nextOffset !== undefined) {
       tail.push(role.meta("↓ load more committed boundaries"));
@@ -375,10 +355,6 @@ export class BoundarySelector implements PopupContent, Focusable {
   }
 }
 
-// A row is searched by everything it can be recognized by, which for an
-// unnamed Session is the first message it shows. Rust filters the same way,
-// so a query narrows the same rows whether it is answered from the current
-// page or from the catalog.
 function sessionSearchText(session: SessionSummaryView): string {
   return `${sessionRowLabel(session)} ${session.id} ${session.active_node}`;
 }

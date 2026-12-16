@@ -1,5 +1,4 @@
 import { connectStart } from '../workflow-graph';
-/** Complete native-backed visual authoring. Fixtures exist only in this test. */
 import { test, expect, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -39,7 +38,6 @@ async function add(page: Page, name: string, after?: { node: string; port: strin
   }
 }
 const schema = (page: Page, label: string) => page.locator(`[data-schema-label="${label}"]`).first();
-/** Add one Start-node input field through the Add input field dialog. */
 async function chooseFieldType(page: Page, dialog: Locator, type: string) {
   await dialog.getByRole('button', { name: /^Field type/ }).click();
   await page.getByRole('menuitem', { name: new RegExp(`${type}$`) }).click();
@@ -49,7 +47,6 @@ async function chooseEnumOption(page: Page, trigger: Locator, name: RegExp) {
   await page.getByRole('option', { name }).click();
 }
 async function capture(page: Page, info: TestInfo, name: string) {
-  // Wait for the selected projection and one committed viewport frame, not a timer.
   const selected = canvas(page).locator('.react-flow__node.selected');
   if (await selected.count() === 1) {
     await expect.poll(async () => {
@@ -67,14 +64,11 @@ async function openLibrary(page: Page, fixture: Awaited<ReturnType<typeof startD
 async function saveFile(page: Page) {
   const save = page.getByRole('button', { name: 'Save File', exact: true });
   await save.click();
-  // Observe commit/reread completion before asserting its resulting dirty state.
   await save.waitFor({ state: 'visible' });
   await expect(page.getByText('No unsaved changes', { exact: true })).toBeVisible();
 }
 
 async function dragConnector(page: Page, source: Locator, target: Locator, valid: boolean) {
-  // Fit view animates. Wait for the actual SVG handle to stop moving before
-  // pressing it, then exercise the library's pointer reconnection gesture.
   await expect.poll(async () => {
     const before = await source.boundingBox();
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -230,7 +224,6 @@ test('refuses destination-only finite schema collisions without adopting extra p
   const fixture = await startDogfood('web_console_dogfood');
   try {
     const directory = join(fixture.workspaceA, '.agents/workflows'); mkdirSync(directory, { recursive: true });
-    // Nested contracts are edited as JSON; the dialog renames top-level fields.
     const topLevel = collisionCases.filter(example => Object.hasOwn(example.schema.properties, 'before'));
     for (const [index, example] of topLevel.entries()) writeFileSync(join(directory, `finite_collision_${index}.yaml`), JSON.stringify({ description: example.name, block: { ...rootBlock(), input: example.schema } }));
     await openLibrary(page, fixture);
@@ -245,8 +238,6 @@ test('refuses destination-only finite schema collisions without adopting extra p
       await name.fill('after'); await dialog.getByRole('button', { name: 'Save', exact: true }).click();
       await expect(name).toHaveValue('after'); await expect(name).toHaveAttribute('aria-invalid', 'true');
       await expect(dialog.getByRole('alert')).toContainText('That ID is already used');
-      // The modal dialog inerts the editor behind it: the undo state is
-      // verified once the dialog closes and the toolbar rejoins the tree.
       await name.press('Escape'); await expect(dialog).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
       expect(parse(readFileSync(file, 'utf8'))).toEqual(before); expect(before.block.input).toEqual(example.schema);
@@ -330,7 +321,6 @@ test('uses the same visible duplicate transaction from Inspector and canvas for 
         const card = await selected.boundingBox(), bounds = await canvas(page).boundingBox();
         return !!card && !!bounds && card.x >= bounds.x && card.y >= bounds.y && card.x + card.width <= bounds.x + bounds.width && card.y + card.height <= bounds.y + bounds.height;
       }).toBe(true);
-      // Ordinary hit testing must reach the newly selected card after panning.
       await selected.click(); await expect(selected).toBeFocused();
     }
     expect((await fixture.control('requests')).requests).toHaveLength(0);
@@ -364,7 +354,6 @@ test('authors structured required output, nested contracts and repeated downstre
     await activate(page, 'Workflow Start'); await chooseExistingNext(page, 'model');
     await activate(page, 'Model node model'); await add(page, 'Model', { node: 'model', port: 'next' });
     await panel(page).getByRole('textbox', { name: 'SYSTEM', exact: true }).fill('Compare two references to the same producer.');
-    // Two {x} tokens in the USER message reference the same producer.
     const user = panel(page).getByRole('region', { name: 'USER', exact: true });
     for (let count = 0; count < 2; count++) {
       await user.getByRole('button', { name: 'Insert variable', exact: true }).click();
@@ -373,7 +362,6 @@ test('authors structured required output, nested contracts and repeated downstre
     await chooseExistingNext(page, 'done');
     await capture(page, info, '19-structured-reuse');
     await activate(page, 'Output node done');
-    // As Dify's End: each output variable takes its variable's own name.
     const outputs = panel(page).getByRole('region', { name: 'Output variables', exact: true });
     for (const path of ['model / structured_output / risk', 'model / structured_output / tags', 'model / structured_output / details / accepted']) {
       await outputs.getByRole('button', { name: 'Add output variable', exact: true }).click();
@@ -414,7 +402,6 @@ test('measures the native 256-node nested fixture and one metadata-only organize
     const renderMs = await page.evaluate(start => performance.now() - start, start);
     expect(renderMs).toBeLessThan(budgetMs);
     await expect(page.getByRole('button', { name: 'Checklist', exact: true })).toBeVisible();
-    // As Dify, nothing is selected on open, so no panel covers the canvas.
     await expect(panel(page)).toHaveCount(0);
     const organize = canvas(page).getByRole('button', { name: 'Organize nodes', exact: true });
     const before = await page.evaluate(() => performance.now()); await organize.click();

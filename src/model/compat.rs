@@ -1,7 +1,3 @@
-//! Built-in protocol defaults, resolved before a model binding is frozen.
-//! Like `ZCode`'s site rules, these match the actual endpoint, never the user's
-//! provider name. Unknown endpoints keep the protocol defaults.
-
 use super::catalog::{ChatMaxTokensField, ResponsesStorageMode};
 
 fn endpoint(base_url: &str) -> Option<url::Url> {

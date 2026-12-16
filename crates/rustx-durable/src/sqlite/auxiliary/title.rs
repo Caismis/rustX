@@ -1,5 +1,3 @@
-//! Reservation of the native first-Human source for generated titles.
-
 use super::rows::{call_request_ids, read_call_task};
 use super::{
     AuxiliaryBusinessSource, AuxiliaryCallId, AuxiliaryCallOutcome, AuxiliaryCallStart,

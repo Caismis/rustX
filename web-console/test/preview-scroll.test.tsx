@@ -10,8 +10,6 @@ import { RightPanel } from '../src/presentation/right-panel/RightPanel';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { Server } from './fixture';
 
-// Payload and viewer security have separate gated resource tests. Keep the real
-// workspace, pane controls, resource leases and both geometry/scroll owners here.
 vi.mock('../src/app/components/ArtifactPreview', () => ({ ArtifactPreview: ({ artifact }: { artifact: PreviewArtifact }) => <div data-live-document>{artifact.name}</div> }));
 
 const cleanups: (() => void)[] = [];
@@ -82,7 +80,6 @@ it.each(['following', 'detached', 'navigated'] as const)('actual preview geometr
   const transition = (action: () => void) => {
     const before = f.top(), writes = f.writes();
     act(action);
-    // Preview controls never write transcript scroll position themselves.
     expect(f.top()).toBe(before); expect(f.writes()).toBe(writes);
     act(() => f.reflow(37));
     expect(f.top()).toBe(mode === 'following' ? f.floor() : before + 37);

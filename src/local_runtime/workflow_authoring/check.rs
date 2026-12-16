@@ -1,12 +1,3 @@
-//! Offline check and explanation of one candidate Workflow document.
-//!
-//! Structural validity (the native compiler) and dependency admission
-//! (named Agents and Tools of one explicit Workspace composition) are
-//! separate facts. A structurally valid candidate may have unresolved
-//! dependencies, and dependencies are never checked against a context the
-//! caller did not name: a User (Global) file has none unless one is given.
-//! External sources stay `Unprepared`; nothing is prepared, connected,
-//! executed or credentialed.
 use super::{UserConfigManager, WorkflowDiagnostic, bounded, file_path};
 use crate::local_runtime::configuration::SessionConfigInput;
 use crate::local_runtime::configuration::settings::{SettingsError, SourceTarget};
@@ -136,7 +127,6 @@ impl UserConfigManager {
             explanation: None,
             presentation: presentation.clone(),
         };
-        // The same number contract a `replace` of this candidate enforces.
         if let Some(diagnostic) = super::unrepresentable_number(&document) {
             return Ok(invalid(None, diagnostic));
         }
@@ -183,8 +173,6 @@ impl UserConfigManager {
         })
     }
 
-    /// Admit `program` in place of its identity in the offline composition
-    /// of `workspace`, with exactly the metadata capture admits with.
     fn candidate_dependencies(
         &self,
         workspace: PathBuf,

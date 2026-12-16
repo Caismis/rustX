@@ -21,9 +21,6 @@ interface Origin extends TrajectorySelection {
   label: string;
   preview: string;
 }
-/** A loaded anchor controls placement, never detail ownership. Headers never
- * own a detail read; an exact loaded native structural record is exposed only
- * as its own bounded summary evidence, never borrowed from a member. */
 interface Structure {
   display_key: string;
   ownerKey: string;
@@ -120,7 +117,6 @@ export function systemPresentation(tx: Translate, record: TraceRecord): { label:
     initial: tx('trajectory:copy.initial-tools'), changed: tx('trajectory:layout.tools-updated'),
     unchanged: '', previous_unavailable: '',
   }[tools];
-  // These compact names retain the established presentation for complete facts.
   const label = prompt === 'initial' && tools === 'initial' ? tx('trajectory:layout.initial-system-prompt')
     : prompt === 'changed' && tools === 'changed' ? tx('trajectory:layout.system-prompt-and-tools-updated')
     : [promptLabel, toolsLabel].filter(Boolean).join(' · ') || (prompt === 'previous_unavailable' ? tx('trajectory:tab.system-prompt')
@@ -236,9 +232,6 @@ export function projectTrajectory(tx: Translate, records: readonly TraceRecord[]
     instructionChange = undefined;
   }
   for (const record of records) {
-    // Harness shows background work and Agent interactions through Tool calls
-    // and delivered Context. Lifecycle audits stay out of rows, spans and Turns
-    // even when the Tool or notice is on another page.
     if (record.kind === 'background' || record.kind === 'interaction' || record.kind === 'subagent' || record.kind === 'workflow' && record.originating_tool_call_id != null) continue;
     if (record.kind === 'context' && !record.context && !record.has_detail && !record.message_id && !record.preview) continue;
     if (record.kind === 'configuration' && !changesInstructions(record)) continue;
@@ -263,7 +256,6 @@ export function projectTrajectory(tx: Translate, records: readonly TraceRecord[]
         ? { kind: 'message', label: tx('trajectory:group.message'), records: [], cells: [] }
         : { kind: 'step', stepKey:step,nativeStepId:record.location.step_id??undefined, label: tx('trajectory:group.step', { n: turn.groups.filter(group => group.kind === 'step').length + 1 }), records: [], cells: [] };
       if (step != null) groups.set(key, group);
-      // Keep rows in native order within each Attempt and Step.
       turn.groups.push(group);
     }
     group.records.push(record);
@@ -295,8 +287,6 @@ export function trajectoryItems(tx: Translate, projection: TrajectoryProjection,
   return items;
 }
 
-/** Never correlate incomplete scope, or ambiguous proposals. Session/Conversation
- * isolation is supplied by the native Trace cache, not reconstructed from IDs. */
 function callScope(record:TraceRecord,call:{occurrence?:import('../../../../protocol/app-server/v96').RuntimeClientToolOccurrence|null}):string|undefined {
  const owner=traceAttemptKey(record.location),step=traceStepKey(record.location);
  if(owner==null||step==null||!call.occurrence)return;
@@ -383,8 +373,6 @@ function workflowNodeIdentity(node: Pick<WorkflowTraceNode, 'id' | 'instance'>):
 export function preferredItem(items: readonly TrajectoryDisplayItem[], owner: string, selection?: TrajectorySelection): InspectableDisplayItem | undefined {
   const candidates = items.filter((item): item is InspectableDisplayItem => isInspectable(item) && item.owner_record_id === owner);
   const exact = candidates.find(item => item.display_key === selection?.display_key);
-  // Reader renewal can temporarily hide all visits. Sharing an owner with
-  // another visit or the Scheduled run never authorizes a selection migration.
   if (selection?.workflow_node) return exact?.type === 'WorkflowNode'
     && workflowNodeIdentity(exact.workflowNode) === workflowNodeIdentity(selection.workflow_node) ? exact : undefined;
   return exact
@@ -432,8 +420,6 @@ export function withHistoryGaps(rows: TrajectoryLedgerRow[], records: readonly T
       const owner = row.item?.owner_record_id ?? row.callsOwner;
       return owner !== undefined && (positions.get(owner) ?? -1) >= boundary;
     });
-    // Audit-only intervals, folding and search can leave no visible successor.
-    // The native gap still owns a paging control at that ledger boundary.
     const index = successor < 0 ? rows.length : successor;
     insertions.set(index, [...(insertions.get(index) ?? []), {
       display_key: displayKey('history-gap', gap.before), historyBefore: gap.before, kind: 'history', height: 30, turnStart: false,
@@ -471,10 +457,6 @@ export function ledgerRows(tx: Translate, projection: TrajectoryProjection, item
     return item.record.state !== 'completed' || outcome !== 'committed';
   });
   const cells = ledgerItems.filter(isInspectable);
-  // As in Harness, a Request's marker sits on the boundary above the first
-  // output its own Step shows after the Request's own System/Context cells.
-  // That row hosts the marker only; the Request keeps its own owner. Without
-  // such a row (still running, or a retry follows) it keeps a marker seat.
   const hosts = new Map<string, Extract<InspectableDisplayItem, { type: 'RequestBoundary' }>>();
   const markerSeats = new Set<string>();
   for (const [owner, marker] of requests) {
@@ -505,8 +487,6 @@ export function ledgerRows(tx: Translate, projection: TrajectoryProjection, item
   });
   const ownerOf = (row: TrajectoryLedgerRow) => (row.item?.type === 'SystemPromptCell' ? row.item.anchor?.id : undefined) ?? row.item?.owner_record_id ?? row.callsOwner;
   const rows = seats.filter(row => row.kind === 'history');
-  // Sections and groups are the native ordering authority. Visibility changes
-  // a group's representation, never its position relative to another group.
   for (const section of projection.sections) {
     if (section.kind === 'outside') {
       rows.push(...seats.filter(row => ownerOf(row) === section.record.id));
@@ -519,18 +499,12 @@ export function ledgerRows(tx: Translate, projection: TrajectoryProjection, item
       ? section.records.find(record => record.kind === 'request') : undefined;
     const atTurnStart = (row: TrajectoryLedgerRow) => row.item?.type === 'SystemPromptCell' && (row.item.record.request?.system_prompt.state === 'initial'
       || row.item.owner_record_id === firstRequest?.id && firstRequest?.request?.retry_number === 0);
-    // As in Harness, a Turn folds only when it has more than one content row;
-    // its System cells and first content row stay visible above the summary.
     const content = owned.filter(row => row.kind === 'semantic' && row.item?.type !== 'SystemPromptCell' && !row.betweenTurns);
     const collapsed = !searching && folded.has(turn.ownerKey) && content.length > 1;
     const main = content[0];
-    // Promotion changes presentation only; the native Request/Step stays intact.
     rows.push(...owned.filter(atTurnStart));
     const body: TrajectoryLedgerRow[] = [];
     for (const group of section.groups) {
-      // Group membership was already resolved from native locations. In
-      // particular, wire null and omitted Step identities both belong to the
-      // Attempt's message group; neither creates a synthetic Step.
       const members = new Set(group.records.map(record => record.id));
       const segment = owned.filter(row => members.has(ownerOf(row) ?? '') && !atTurnStart(row)
         && (!collapsed || row.item?.type === 'SystemPromptCell' || row.betweenTurns || row === main));
@@ -548,7 +522,6 @@ export function ledgerRows(tx: Translate, projection: TrajectoryProjection, item
     if (!body.length) body.push({ display_key: displayKey('structure-marker', turn.ownerKey), kind: 'structure', height: 20, turn, turnStart: false });
     const firstTurnRow = body.find(row => !row.betweenTurns);
     if (firstTurnRow) firstTurnRow.turnStart = true;
-    // A tiny Request seat cannot carry the Turn label.
     if (firstTurnRow?.kind === 'marker') { firstTurnRow.kind = 'structure'; firstTurnRow.height = 20; }
     rows.push(...body);
   }

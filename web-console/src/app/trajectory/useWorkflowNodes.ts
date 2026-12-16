@@ -92,8 +92,6 @@ export function useWorkflowNodes(cache: TraceCache, roots: readonly TraceRecord[
         },
         root.id,
       ).then(({ result: nodes, state: finalState }) => {
-        // Publish a cut atomically: a partial prefix would remove selected
-        // visits on later pages and cause selection to migrate to a sibling.
         publishNodes(nodes, false, finalState.cut, finalState.reader);
       }).catch(error => {
         if (owns() && !isReplacedScopeError(error)) {
@@ -112,7 +110,6 @@ export function useWorkflowNodes(cache: TraceCache, roots: readonly TraceRecord[
   return {
     nodes,
     retry: (id: string) => {
-      // A retired error control cannot request work from a replacement reader.
       if (latest.current.signature !== signature || latest.current.reader !== reader || !nodes.get(id)?.error) return;
       setRetries(previous => ({ ...previous, [id]: (previous[id] ?? 0) + 1 }));
     },

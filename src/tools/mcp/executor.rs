@@ -1,7 +1,3 @@
-//! The canonical MCP tool surface: [`CanonicalMcpTool`], the
-//! [`McpToolExecutor`] bound to a stable connection, catalog-to-registry
-//! translation, and the stable MCP tool identities.
-
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -75,18 +71,7 @@ impl TryFrom<rmcp::model::Tool> for CanonicalMcpTool {
 /// One canonical executor bound to the exact server runtime captured at
 /// capability preparation.
 pub struct McpToolExecutor {
-    /// The **stable connection owner**, never one transport generation
-    /// (Issue #205).
-    ///
-    /// The executor is long-lived: it is registered once per discovered
-    /// remote tool and outlives any single transport. Binding it to the
-    /// connection is what makes a replaced generation immediately usable by
-    /// every already-admitted tool, and what keeps a dead transport from
-    /// permanently poisoning a published capability generation.
     connection: Arc<connection::McpConnection>,
-    /// The generation binding is present for coordinator-owned tools. Direct
-    /// public adapter users retain the standalone runtime path and explicitly
-    /// own/close that runtime themselves.
     binding: Option<McpRuntimeBinding>,
     remote_name: String,
     expected: Option<CanonicalMcpTool>,
@@ -176,14 +161,6 @@ impl ToolExecutor for McpToolExecutor {
         invocation: ToolInvocation,
         context: ToolExecutionContext<'a>,
     ) -> crate::tools::executor::ToolExecutionHandle<'a> {
-        // The cancellation path stays inside the operation future: on
-        // cancellation the executor terminates this call's own local
-        // request ownership, issues the best-effort protocol cancellation,
-        // keeps the response channel long enough to see whether a
-        // correlated remote response exists, awaits the local release
-        // proof, and returns either that proven remote outcome or its
-        // honest `OutcomeUnknown`, which `settled_by_operation` surfaces as
-        // unconfirmed settlement evidence.
         let cancellation = context.cancellation.clone();
         crate::tools::executor::ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
@@ -206,13 +183,6 @@ impl ToolExecutor for McpToolExecutor {
                         started,
                     );
                 }
-                // Transport resolution happens strictly before this call's
-                // own external-effect frontier: a dead generation is retired
-                // and at most one bounded replacement attempt is made here.
-                // A failure is therefore an ordinary pre-frontier failure of
-                // this one call — no remote side effect was possible, and no
-                // previously dispatched request is ever handed to the
-                // replacement.
                 let resolved = match &self.expected {
                     Some(expected) => self
                         .connection
@@ -285,8 +255,6 @@ pub fn definitions(
     runtime: &Arc<McpServerRuntime>,
     tools: Vec<CanonicalMcpTool>,
 ) -> Vec<(ToolDefinition, Arc<dyn ToolExecutor>)> {
-    // One fixed connection is shared by the whole catalog: the caller owns
-    // this runtime and closes it, so no generation is ever replaced here.
     let connection = connection::McpConnection::fixed(runtime.clone());
     tools
         .into_iter()
@@ -319,14 +287,6 @@ pub fn definitions(
         .collect()
 }
 
-/// Converts a server catalog into registrations bound to a prepared MCP
-/// generation. The generation owner remains with the candidate or published
-/// capability state; each executor acquires a short explicit execution lease
-/// when it runs.
-///
-/// `origin` and `aliases` describe a plugin-generated registration. A plugin
-/// tool keeps its raw remote name for routing, `ToolId` and exact-tool
-/// permissions, while the model sees the allocated exposed name.
 pub(crate) fn definitions_owned(
     server_id: &McpServerId,
     policy: ToolInvocationPolicy,
@@ -369,7 +329,6 @@ pub(crate) fn definitions_owned(
         .collect()
 }
 
-/// Applies the binding's exact-tool or source permission object onto a plain registration.
 pub(crate) fn with_binding_permissions(
     mut definition: crate::tools::types::ToolDefinition,
     executor: std::sync::Arc<dyn crate::tools::executor::ToolExecutor>,
@@ -451,7 +410,6 @@ pub fn source_tool_identity(
     )
 }
 
-/// Publish ordinary Tools with the identity of their native source owner.
 pub(crate) fn definitions_owned_for_source(
     source: &crate::capabilities::ToolSourceId,
     server_id: &McpServerId,
@@ -487,9 +445,6 @@ pub(crate) fn definitions_owned_for_source(
         .collect()
 }
 
-/// No tool effect exists while resolving and validating its transport. Once
-/// cancellation wins there, report confirmed cancellation to the generic Tool
-/// lifecycle so its deadline/cause arbitration remains authoritative.
 fn pre_dispatch_failure(
     message: &str,
     context: &ToolExecutionContext<'_>,

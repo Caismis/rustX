@@ -1,5 +1,3 @@
-//! Validate Session-authored inputs before the catalog CAS, then publish the
-//! captured candidate through the existing safe configuration application.
 use super::SessionRuntimeManager;
 use crate::local_runtime::configuration::application::{ApplicationState, BoundSourceReads};
 use crate::local_runtime::session::{SessionCatalog, SessionError, SessionPersistentState};
@@ -58,8 +56,6 @@ fn resolve_change<T>(
 }
 
 impl SessionRuntimeManager {
-    /// Resolve references under one catalog observation. Only accepted source
-    /// bytes are carried into creation and revalidated for the new Session.
     pub(crate) async fn resolve_session_input_references(
         &self,
         mut settings: SessionPersistentState,
@@ -115,7 +111,7 @@ impl SessionRuntimeManager {
         .map_err(|_| SessionInputError::Unconfirmed)?
     }
 
-    #[allow(clippy::too_many_lines)] // One transaction with a validation gap between its two catalog cuts.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn write_session_inputs_blocking(
         &self,
         session: &SessionId,
@@ -226,8 +222,6 @@ impl SessionRuntimeManager {
         if catalog.lineage(session, None)?.1 == settings {
             return Ok(actual);
         }
-        // Admission orders this settings transaction before a later pair
-        // loss. The Binding lock is free throughout the disk commit.
         let revision = catalog.replace_settings(session, expected, settings);
         if revision.is_ok() || revision.as_ref().is_err_and(SessionError::committed) {
             application.cancel_bound_capture(session);
@@ -245,8 +239,6 @@ impl SessionRuntimeManager {
                 })
                 .is_none()
             {
-                // The visible settings stay committed. The next capture uses
-                // their revision and the next admitted pair.
                 application.capture_bound_source(scope, &input.cwd, Err(
                     "Workspace configuration unavailable: the Execution Client disconnected or is closing".into(),
                 ));

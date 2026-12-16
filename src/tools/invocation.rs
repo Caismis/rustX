@@ -27,8 +27,6 @@ use crate::tools::types::{
     ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolProgress,
 };
 
-/// Attempt-frozen native invocation resources. They confer neither canonical
-/// history mutation nor model-call authority on a fixed-program caller.
 #[derive(Clone)]
 pub(crate) struct NativeInvocationServices {
     pub task: Option<std::sync::Arc<crate::runtime::permission::PermissionTaskEvidence>>,
@@ -40,8 +38,6 @@ pub(crate) struct NativeInvocationServices {
     pub descendants: NativeChildScope,
 }
 
-/// Local ownership accounting only: no outcomes, graph or physical execution.
-/// A composite's control guard starts after these native owners have drained.
 #[derive(Clone)]
 pub(crate) struct NativeChildScope(tokio::sync::watch::Sender<usize>);
 
@@ -99,8 +95,6 @@ pub(crate) fn resource_permission(
     mode: crate::runtime::permission::ExecutionPermissionMode,
 ) -> crate::runtime::permission::ResourcePermissionValue {
     let mut permission_arguments = prepared.invocation.arguments.clone();
-    // `send_message` authorizes against the Agent bound before authorization;
-    // project it to the named profile used by frozen resource_permission_targets.
     if prepared.invocation.tool_name == crate::tools::native::agents::NAMES[1]
         && let Some(target) = &prepared.agent_target
         && let Some(name) = subagent.and_then(|context| context.named_agent_for_id(&target.agent))
@@ -135,8 +129,6 @@ impl Review {
     }
 }
 
-/// One permission gate over immutable, already prepared invocation facts.
-/// The interaction response has no replacement argument or selector channel.
 pub(crate) async fn authorize(
     lifecycle: &crate::agent::lifecycle::AttemptLifecycle,
     view: &crate::agent::lifecycle::PreToolView<'_>,
@@ -232,7 +224,6 @@ pub(crate) fn terminal(status: ToolExecutionStatus) -> ToolExecutionResult {
 
 pub use rustx_types::tools::invocation::{InvocationFact, NativeInvocationFact};
 
-/// Frozen policy and clock authority for one foreground invocation.
 pub(crate) struct ForegroundInvocation<'a> {
     pub clock: &'a dyn MonotonicClock,
     pub policy: ToolExecutionDeadlinePolicy,
@@ -247,8 +238,6 @@ pub(crate) struct ForegroundInvocation<'a> {
     pub completion_won: Option<&'a (dyn Fn() + Send + Sync)>,
 }
 
-/// A foreground budget and its durable ownership-transfer proof. The
-/// transferred operation has no foreground physical settlement yet.
 pub(crate) struct ForegroundHandoff {
     pub budget: std::time::Duration,
     transferred: std::sync::atomic::AtomicBool,
@@ -272,7 +261,6 @@ impl ForegroundHandoff {
     }
 }
 
-/// Execution status and physical certainty are independent owner-produced facts.
 pub(crate) struct InvocationOutcome {
     pub result: ToolExecutionResult,
     pub facts: Vec<InvocationFact>,
@@ -304,9 +292,7 @@ impl ProgressReporter for Progress<'_> {
 }
 
 impl ForegroundInvocation<'_> {
-    /// The caller has committed its start frontier. Construction and the first
-    /// operation poll still independently reject observable cancellation.
-    #[allow(clippy::too_many_lines)] // Keep the single arbitration/settlement state machine linear.
+    #[allow(clippy::too_many_lines)]
     pub(crate) async fn execute(
         &self,
         executor: &dyn ToolExecutor,
@@ -323,8 +309,6 @@ impl ForegroundInvocation<'_> {
         let ingress = tokio::time::Instant::now();
         let started = self.clock.now_millis();
         let policy = self.registration.resolve(self.policy);
-        // The handoff budget covers the foreground wait. Ownership commit
-        // can still be in progress after that budget expires.
         let hard_deadline = (self.handoff.is_none() && context.code_mode.is_none())
             .then(|| policy.hard_deadline_millis(started));
         #[cfg(test)]
@@ -377,8 +361,6 @@ impl ForegroundInvocation<'_> {
                 }
             }
         };
-        // Sole terminal winner: cancellation, hard, idle, physical completion.
-        // The pinned settlement plane retains operation ownership after select.
         let winner = tokio::select! {
             biased;
             () = ancestor.cancelled() => {
@@ -389,9 +371,6 @@ impl ForegroundInvocation<'_> {
             },
             () = hard_wait => Winner::Deadline(ToolDeadlineKind::Hard),
             () = idle_wait => {
-                // Biased polling is not an atomic clock cut: time can advance
-                // after the hard future returned Pending, before idle is polled.
-                // Commit deadline priority from one current logical-clock read.
                 let kind = if hard_deadline.is_some_and(|deadline| self.clock.now_millis() >= deadline) {
                     ToolDeadlineKind::Hard
                 } else {
@@ -444,8 +423,6 @@ impl ForegroundInvocation<'_> {
                 if let Some(scope) = descendants {
                     scope.drained().await;
                 }
-                // Once native child ownership is gone, the composite's
-                // own control plane has the same finite guard as a leaf.
                 self.clock
                     .wait_until_millis(deadline_after(
                         self.clock.now_millis(),
@@ -472,9 +449,6 @@ impl ForegroundInvocation<'_> {
             Some(ToolSettlement::Confirmed(result))
                 if self.handoff.is_some_and(ForegroundHandoff::transferred) =>
             {
-                // Transfer won before the foreground requested cancellation.
-                // The job owns the process, so there is no foreground stop or
-                // physical settlement to record.
                 return InvocationOutcome {
                     result,
                     facts: Vec::new(),
@@ -507,8 +481,6 @@ impl ForegroundInvocation<'_> {
                 let reason = "the executor's settlement control plane did not return within the guard window after the cancellation request; this is an executor settlement-contract violation, not proof about the physical operation".to_owned();
                 if let Some(failed) = self.on_control_failure {
                     failed(&reason);
-                    // Keep the original owner and its permits until local cleanup
-                    // returns. The already-raised control failure is absorbing.
                     let _ = settlement.as_mut().await;
                 }
                 return failed_control(facts, reason);

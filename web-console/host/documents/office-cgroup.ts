@@ -18,7 +18,6 @@ export async function observeOfficeCgroup(path: string, unit: string) {
   const control = await open(`${path}/cgroup.kill`, 'w');
   let finish!: () => void, fail!: () => void;
   const settled = new Promise<void>((resolve, reject) => { finish = resolve; fail = () => reject(new OfficeSettlementError()); });
-  // Attach rejection handling immediately while the conversion is still active.
   void settled.catch(() => {});
   let checking = Promise.resolve(), closing = false;
   const check = () => { if (closing) return; checking = checking.then(async () => {
@@ -53,8 +52,6 @@ export async function observeOfficeCgroup(path: string, unit: string) {
       armed = true;
     },
     kill: () => killing ??= control.write('1', 0, 'utf8').then(() => {}, async error => {
-      // An already removed cgroup has no remaining tasks. Other errors must not
-      // turn an unknown retirement into a released capacity reservation.
       if ((error as NodeJS.ErrnoException).code !== 'ENODEV') throw new OfficeSettlementError();
     }),
     async retire() {

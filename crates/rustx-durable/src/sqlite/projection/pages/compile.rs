@@ -1,5 +1,3 @@
-//! Decode the canonical candidate stream in field order. Items are consumed
-//! before reading trailing coverage and generation evidence.
 use super::{
     CheckpointCandidate, CheckpointItem, Connection, ConversationId, ConversationStoreError,
     Stored, de,

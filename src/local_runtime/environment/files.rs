@@ -6,10 +6,6 @@ use std::path::Path;
 
 pub const CHUNK_BYTES: usize = 512 * 1024;
 
-/// Shared descriptor-relative range reader for native file and Skill sources.
-/// It retains only the requested bytes and verifies descriptor/path identity.
-/// The physical algorithm lives in `rustx_confined_fs`; the opener is the
-/// root's `PackageDirectory::file` so both underlying opens stay instrumented.
 pub(crate) fn read_range(
     directory: &PackageDirectory,
     relative: &Path,

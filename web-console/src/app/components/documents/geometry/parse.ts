@@ -29,8 +29,6 @@ export function parseGeometryStream(source: GeometrySource, signal: AbortSignal,
   return admittedGeometry(undefined, 'stl', signal, performance.now() + L.timeoutMs, onStage, undefined, undefined, source);
 }
 
-// This mutable input is the continuation's only source reference. Cancellation
-// clears it while immutable code compilation may continue for another body.
 function admittedGeometry(input: Uint8Array<ArrayBuffer> | undefined, format: Exclude<GeometryFormat, 'glb'>, signal: AbortSignal | undefined, deadline: number, onStage?: (stage: GeometryImportStage) => void, takeBytes?: () => Uint8Array<ArrayBuffer> | undefined, onLod?: (lod: GeometryLod) => void, source?: GeometrySource): Promise<PreparedGeometry> {
   return new Promise((resolve, reject) => {
     let worker: Worker | undefined, dispatched = false, delivered = false, prepared: ReturnType<typeof modelScene> | undefined;
@@ -55,8 +53,6 @@ function admittedGeometry(input: Uint8Array<ArrayBuffer> | undefined, format: Ex
     const abort = () => { finish(); if (!delivered) reject(new DOMException('Geometry preview closed', 'AbortError')); };
     const timer = setTimeout(() => fail('timeout'), Math.max(0, deadline - performance.now()));
     signal!.addEventListener('abort', abort, { once: true });
-    // Fetch/evaluate the disposable Worker while immutable CAD code compiles.
-    // The same admission and deadline own this waiting Worker and its input.
     try { worker = format === 'stl'
       ? new Worker(new URL('./stl-worker.ts', import.meta.url), { type: 'module', name: 'rustx-stl' })
       : new Worker(new URL('./cad-worker.ts', import.meta.url), { type: 'module', name: 'rustx-cad' }); }
@@ -75,7 +71,7 @@ function admittedGeometry(input: Uint8Array<ArrayBuffer> | undefined, format: Ex
           const values = event.data.previews;
           if (!Array.isArray(values) || values.length > L.parts) throw new GeometryError('invalid');
           for (const value of values) prepared.setPreview(value.mesh, value.data);
-        } catch { /* Optional representations never replace the validated original. */ }
+        } catch {  }
         finish(); return;
       }
       if (delivered) return;
@@ -92,8 +88,6 @@ function admittedGeometry(input: Uint8Array<ArrayBuffer> | undefined, format: Ex
         return;
       }
       if (event.data?.kind === 'stage') {
-        // Unknown, duplicate and out-of-order observations cannot become a
-        // result, prolong admission or change the original deadline.
         if (Object.keys(event.data).length === 2) stage(event.data.stage);
         return;
       }
@@ -119,8 +113,6 @@ function admittedGeometry(input: Uint8Array<ArrayBuffer> | undefined, format: Ex
           previewTimer = setTimeout(finish, Math.min(L.previewTimeoutMs, Math.max(0, deadline - performance.now())));
           try { worker.postMessage({ kind: 'preview-start' }); } catch { finish(); }
         };
-        // The first GPU frame may take longer than optional preparation. The
-        // original deadline owns that wait; the preview budget starts on demand.
         if (!pending.length) finish();
         resolve({ ...result, prepareStart, pendingPreview: pending.length > 0, ready, startPreview, dispose });
       } catch { fail('invalid'); }

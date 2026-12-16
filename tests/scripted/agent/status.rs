@@ -1,14 +1,4 @@
-//! Issue #130 deterministic Agent Status regressions.
-//!
-//! These tests drive the real Agent Loop over the real canonical tool-batch
-//! boundary. They prove that a settled batch contributes one attempt-local
-//! opportunity to the next model step, that sibling completion order cannot
-//! split the opportunity, and that a safe-boundary inbound admission can join
-//! it as one combined opportunity set. The Todo case uses the native
-//! conversation-owned tool authority and checks the durable emission fact
-//! produced by model-turn start.
-
-#![allow(clippy::similar_names)] // sibling tool fixtures intentionally share names
+#![allow(clippy::similar_names)]
 
 use super::super::{common, support};
 use rustx::durable::{JournalStore, RequestStore};
@@ -173,9 +163,6 @@ fn tool_turn_then_stop(calls: &[ScriptedCall]) -> Vec<Vec<FakeStep>> {
     ]
 }
 
-/// One model step carrying a finite sibling tool batch. Keeping this builder
-/// separate from `tool_turn_then_stop` lets the cooldown regression create a
-/// known number of later primary starts before the final stop step.
 fn tool_turn(calls: &[ScriptedCall]) -> Vec<FakeStep> {
     let mut steps = vec![FakeStep::Emit(ModelEvent::Started)];
     for (index, call) in calls.iter().enumerate() {
@@ -206,10 +193,6 @@ fn stop_turn() -> Vec<FakeStep> {
     ]
 }
 
-/// The first Todo tool batch is followed by five no-op batches and a stop.
-/// The first status is therefore prepared by request 2. Requests 3, 4, 5,
-/// and 6 are the four later fresh primary starts that establish the inclusive
-/// cooldown boundary; request 7 is the next `PostToolBatch` opportunity.
 fn logical_step_progress_script() -> Vec<Vec<FakeStep>> {
     let todo = ScriptedCall {
         id: "progress-todo",
@@ -639,11 +622,6 @@ async fn committed_todo_state_emits_one_bounded_post_tool_reminder() {
     );
 }
 
-/// The production Agent Loop owns the cooldown boundary: the first Todo
-/// reminder is committed by request 2, request 3 is the immediate next
-/// opportunity with zero elapsed progress, requests 3–6 provide exactly four
-/// later primary starts, and request 7 is the first opportunity at the
-/// inclusive threshold. No status module creates any of these requests.
 #[tokio::test]
 async fn todo_cooldown_uses_later_primary_starts_and_repeats_at_four() {
     let model = fake_model(logical_step_progress_script());

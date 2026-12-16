@@ -1,7 +1,4 @@
-//! Configuration over the protocol: source and Session CAS, source authoring
-//! independent of Session revisions, MCP authoring owners and bounded
-//! source/settings/effective-configuration pages.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -206,8 +203,6 @@ async fn web08_catalog_commit_preserves_admitted_attempt_and_updates_cold_resolu
             .unwrap()["local/a"]
             .clone();
         model.max_output_tokens = 2048;
-        // A Profile edit after admission: a new default whose complete
-        // native object carries a value the admitted Attempt never froze.
         model.default_profile = Some(crate::model::catalog::ModelProfileId::new("new"));
         model.profiles.as_mut().unwrap().insert(
             crate::model::catalog::ModelProfileId::new("new"),
@@ -275,8 +270,6 @@ async fn web08_catalog_commit_preserves_admitted_attempt_and_updates_cold_resolu
         assert_eq!(new.request_params["stop"][0], serde_json::Value::Null);
         assert_eq!(new.max_output_tokens, Some(1024));
         assert!(frozen.primary.request_params.is_empty());
-        // Creation uses the successfully prepared source authority, after
-        // native processing acknowledges availability. Existing A stays frozen.
         super::super::configuration::settled(&f, 0).await;
         let created = f
             .manager
@@ -354,8 +347,6 @@ async fn c12_source_read_is_independent_of_concurrent_session_revision() {
         });
         entered.await.unwrap();
         resume.send(()).unwrap();
-        // Source worker is about to wait on this held document lock.
-        // Unrelated catalog access and a durable same-Session commit both finish.
         let mut catalog = f.manager.sessions.catalog.lock().await;
         catalog.settings_revision(&f.sessions[1].id).unwrap();
         let (_, mut settings) = catalog.lineage(&id, None).unwrap();
@@ -733,8 +724,6 @@ async fn cfg332_workspace_mcp_definition_and_config_have_independent_authoring_o
     .await;
 }
 
-/// T15: the source configuration owner has bounded projections, advancing
-/// aggregate pages, and independent exact large-field reads at one source cut.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t15_source_fields_and_many_small_revisions_page_with_exact_cut_evidence() {
     bounded(async {
@@ -1199,9 +1188,6 @@ async fn t15_effective_configuration_preserves_all_fields_and_advancing_pages() 
     .await;
 }
 
-/// A source ingestion may own the application mutex for a large document.
-/// Cancelling the notification poll must leave negotiation responsive and
-/// preserve the application notice for the next poll.
 #[tokio::test]
 async fn application_observation_yields_during_ingestion_and_survives_poll_cancellation() {
     bounded(async {
@@ -1221,8 +1207,6 @@ async fn application_observation_yields_during_ingestion_and_survives_poll_cance
         let ingestion = std::thread::spawn(move || {
             let _application = manager.applications.lock();
             entered.send(()).unwrap();
-            // A liveness guard releases the mutex even if an old synchronous
-            // notification poll blocks the only async worker.
             released
                 .recv_timeout(std::time::Duration::from_secs(10))
                 .is_ok()

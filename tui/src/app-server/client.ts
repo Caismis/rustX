@@ -77,8 +77,6 @@ import {
 /** The protocol version this client speaks. Independent of every other version. */
 export const APP_SERVER_PROTOCOL_VERSION = 96;
 
-/** Notifications retained before the first subscription; level-triggered
- * owners re-announce or reread anything beyond this. */
 const UNROUTED_NOTIFICATIONS = 64;
 
 /** How this client identifies itself in `initialize`. */
@@ -156,18 +154,6 @@ interface PendingRequest {
   reject: (error: Error) => void;
 }
 
-/** At most fifty requests cross one connection: the App Server's
- * `IN_FLIGHT_REQUESTS`, including its existing 32-attachment bound.
- * This client counts a request until its response arrives, which is never
- * earlier than the server frees its slot, so staying within the lanes below
- * never trips that limit. Observation and admission cannot occupy the
- * capacity reserved for lifecycle control and exact Session metadata. Rejection is
- * local, before id allocation/send; no ordinary lane queues or replays work.
- *
- * Two shared control slots keep cancellation independent of ordinary,
- * observation and metadata requests. Cancellations wait for control capacity
- * in order, at most one per in-flight delivery request; the server answers
- * each at once, without awaiting physical settlement. */
 const REQUEST_CAPACITY = { observation: 8, rpc: 6, metadata: 2, attachment: ATTACHMENT_REQUEST_CAPACITY, control: 2 } as const satisfies Record<RequestLane, number>;
 
 type NotificationListener = (notification: Notification) => void;
@@ -336,11 +322,6 @@ export class AppServerClient {
   /** Subscribes to server notifications. Returns an unsubscribe function. */
   onNotification(listener: NotificationListener): () => void {
     this.#notificationListeners.add(listener);
-    // The first subscriber drains the buffer before anything is dispatched
-    // to it directly: a notification arriving during the replay — a newer
-    // observation of a source already buffered included — joins the buffer
-    // and is replayed after everything older, so the handoff never delivers
-    // an older observation after a newer one, and never drops or repeats one.
     const unrouted = this.#unrouted;
     if (unrouted !== undefined) {
       for (;;) {
@@ -375,9 +356,6 @@ export class AppServerClient {
 
   #request(method: MethodName, params: unknown, expect: ResultType | readonly ResultType[], signal?: AbortSignal): Promise<MethodResult> {
     if (this.#closed !== undefined) {
-      // After termination a new request fails immediately rather than waiting
-      // for a peer that will never answer. Nothing was sent, so nothing is
-      // uncertain.
       return Promise.reject(this.#closed);
     }
     if (signal?.aborted) return Promise.reject(signal.reason);
@@ -404,7 +382,6 @@ export class AppServerClient {
       const release = () => {
         signal?.removeEventListener("abort", cancel);
         this.#cancels.delete(id);
-        // A settled cancel frees the slot for the next waiting one.
         if (requestLane(method) === "control") this.#sendCancel();
       };
       this.#pending.set(id, {
@@ -419,8 +396,6 @@ export class AppServerClient {
       void this.#transport
         .send({ jsonrpc: "2.0", id, method, params })
         .catch(() => {
-          // The transport already terminated and settled every pending
-          // request, including this one, with the terminal cause.
         });
     });
   }
@@ -463,7 +438,6 @@ export class AppServerClient {
       if (error instanceof AppServerRequestError) {
         this.#fail(`the App Server refused delivery/cancel for request ${String(id)}: ${error.message}`);
       }
-      // Otherwise the connection already ended, settling the request too.
     });
   }
 
@@ -501,9 +475,6 @@ export class AppServerClient {
     }
 
     if (record.id === null || record.id === undefined) {
-      // A failure with no correlation is a protocol-level envelope error the
-      // server could not attribute. It belongs to the connection, not to one
-      // request, so guessing a victim would be worse than failing.
       const detail = isFailure(record)
         ? describeRpcError(record.error)
         : "an uncorrelated response";
@@ -513,9 +484,6 @@ export class AppServerClient {
 
     const pending = this.#pending.get(record.id);
     if (pending === undefined) {
-      // An unknown or duplicate response id means the peer is not speaking the
-      // correlation contract. Guessing which request it answers would be worse
-      // than failing.
       this.#fail(`the App Server answered unknown request id ${String(record.id)}`);
       return;
     }
@@ -549,10 +517,6 @@ export class AppServerClient {
     this.#closed = error;
     this.callbacks.clear();
 
-    // Every pending request settles exactly once, explicitly. A request that
-    // could have changed server state settles as *unknown*, never as failed:
-    // the response was lost, which is not evidence that the mutation was not
-    // accepted.
     const pending = [...this.#pending.values()];
     this.#pending.clear();
     this.#wakeMetadataCapacity();
@@ -580,7 +544,6 @@ export function isUncertainOutcome(error: unknown): boolean {
   return error instanceof UncertainOutcomeError;
 }
 
-/** Removes and returns the oldest entry of `entries`, if any. */
 function first<V>(entries: Map<string, V>): V | undefined {
   for (const [key, value] of entries) {
     entries.delete(key);

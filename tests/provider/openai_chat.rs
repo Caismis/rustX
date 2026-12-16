@@ -73,7 +73,6 @@ async fn compiled_kimi_tools_expose_flat_business_fields() {
     assert_eq!(parameters["required"], serde_json::json!(["todos"]));
 }
 
-/// A request for a model that declares the Qwen in-band tool dialect.
 fn qwen_request(prompt: &str, expose_tools: bool) -> ModelRequest {
     let mut request = simple_request(ModelProtocol::OpenAiChatCompletions, "Qwen/Qwen3", prompt);
     request.invocation.compat.chat_tool_protocol = ChatToolProtocol::QwenXml;
@@ -115,9 +114,6 @@ fn assert_terminal_failed(events: &[ModelEvent], kind: &ModelErrorKind) {
     assert_eq!(&error.kind, kind, "unexpected error: {}", error.message);
 }
 
-/// Asserts the stream terminated as a refused tool proposal with the
-/// expected provider-independent provenance, that it did not complete
-/// normally, and that no canonical tool call crossed acceptance.
 fn assert_malformed_tool_proposal(events: &[ModelEvent], source: MalformedToolProposalSource) {
     let terminal = events
         .last()
@@ -151,8 +147,6 @@ fn assert_malformed_tool_proposal(events: &[ModelEvent], source: MalformedToolPr
     );
 }
 
-/// Asserts the stream settled as an ordinary assistant completion: no
-/// refusal, and a normal `Stop` terminal.
 fn assert_normal_completion(events: &[ModelEvent]) {
     assert!(
         events
@@ -173,8 +167,6 @@ fn assert_normal_completion(events: &[ModelEvent]) {
     );
 }
 
-/// Plain text streams into one text block with exact fragments, usage, and a
-/// Stop completion.
 #[tokio::test]
 async fn plain_text_stream_normalizes() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -235,8 +227,6 @@ async fn plain_text_stream_normalizes() {
     assert_eq!(server.attempt_count(), 1, "exactly one provider attempt");
 }
 
-/// Qwen/vLLM reasoning deltas remain a distinct canonical block before the
-/// visible answer instead of being silently discarded as an unknown field.
 #[tokio::test]
 async fn reasoning_deltas_normalize_as_reasoning() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -319,8 +309,6 @@ async fn deepseek_reasoning_content_normalizes_as_reasoning() {
     );
 }
 
-/// Qwen emits explicit JSON nulls for optional delta fields and a final
-/// choices-empty usage chunk; both are valid protocol values.
 #[tokio::test]
 async fn qwen_null_fields_and_usage_chunk_are_supported() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -344,7 +332,6 @@ async fn qwen_null_fields_and_usage_chunk_are_supported() {
     assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
 }
 
-/// Refusal deltas stream as refusal content, never as plain text.
 #[tokio::test]
 async fn refusal_deltas_normalize_as_refusal() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -389,8 +376,6 @@ async fn refusal_deltas_normalize_as_refusal() {
     ));
 }
 
-/// A single tool call streams start, raw argument fragments, and a completed
-/// call with parsed arguments.
 #[tokio::test]
 async fn single_tool_call_normalizes() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -441,8 +426,6 @@ async fn single_tool_call_normalizes() {
     );
 }
 
-/// Multiple tool calls keep stable independent canonical indexes while their
-/// argument fragments interleave.
 #[tokio::test]
 async fn multiple_interleaved_tool_calls_normalize() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -480,8 +463,6 @@ async fn multiple_interleaved_tool_calls_normalize() {
     ));
 }
 
-/// Argument fragments that precede the provider call id/name are buffered,
-/// then emitted exactly once when the call becomes attributable.
 #[tokio::test]
 async fn tool_arguments_before_identity_are_not_lost() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -507,9 +488,6 @@ async fn tool_arguments_before_identity_are_not_lost() {
     assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
 }
 
-/// `MiniMax` may terminate with `delta: null` and a cumulative `message`
-/// snapshot. Streamed text is not duplicated, while snapshot-only tool calls
-/// are recovered into the ordinary canonical tool lifecycle.
 #[tokio::test]
 async fn minimax_terminal_message_snapshots_are_normalized() {
     let text_server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -551,8 +529,6 @@ async fn minimax_terminal_message_snapshots_are_normalized() {
     )));
 }
 
-/// A cumulative Chat snapshot corroborates every streamed text fragment; it
-/// is not a suffix-repair opportunity and never creates a duplicate delta.
 #[tokio::test]
 async fn chat_text_snapshot_must_match_all_streamed_deltas() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -576,8 +552,6 @@ async fn chat_text_snapshot_must_match_all_streamed_deltas() {
     assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
 }
 
-/// A cumulative Chat text snapshot that conflicts with streamed content,
-/// including a longer prefix, fails instead of guessing a missing suffix.
 #[tokio::test]
 async fn chat_conflicting_text_snapshots_fail_explicitly() {
     for fixture in [
@@ -610,8 +584,6 @@ async fn chat_conflicting_text_snapshots_fail_explicitly() {
     }
 }
 
-/// A Chat response that contains only a cumulative message snapshot is
-/// recovered as one canonical delta and then completes normally.
 #[tokio::test]
 async fn chat_snapshot_only_text_is_recovered_once() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -634,8 +606,6 @@ async fn chat_snapshot_only_text_is_recovered_once() {
     assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
 }
 
-/// Reasoning aliases normalize before cumulative comparison, and a snapshot
-/// can recover reasoning when no delta was streamed.
 #[tokio::test]
 async fn chat_reasoning_snapshots_are_consistent() {
     for (fixture, expected) in [
@@ -725,8 +695,6 @@ async fn chat_refusal_snapshots_are_consistent() {
     ));
 }
 
-/// Stream shapes with output semantics that cannot fit one canonical Assistant
-/// turn fail explicitly instead of being partially consumed.
 #[tokio::test]
 async fn unsupported_chat_stream_shapes_fail_explicitly() {
     for fixture in [
@@ -750,7 +718,6 @@ async fn unsupported_chat_stream_shapes_fail_explicitly() {
     }
 }
 
-/// Text and tool calls order by canonical block index.
 #[tokio::test]
 async fn text_then_tool_call_orders_by_block() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -764,7 +731,6 @@ async fn text_then_tool_call_orders_by_block() {
     assert_eq!(events[2].block_index(), 1);
 }
 
-/// Finish reason mapping for `length` and `content_filter`.
 #[tokio::test]
 async fn finish_reasons_map_explicitly() {
     for (fixture, expected) in [
@@ -798,8 +764,6 @@ async fn finish_reasons_map_explicitly() {
     }
 }
 
-/// A provider stream error terminates with Failed(ProviderError), not a fake
-/// completion.
 #[tokio::test]
 async fn stream_error_fails() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -838,8 +802,6 @@ async fn openrouter_stream_errors_map_semantically() {
     );
 }
 
-/// Provider-specific failure finish reasons are failures, not successful
-/// completions carrying an opaque `Other` reason.
 #[tokio::test]
 async fn provider_failure_finish_reasons_fail() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -861,7 +823,6 @@ async fn provider_failure_finish_reasons_fail() {
     );
 }
 
-/// A stream ending without a finish reason is a normalized failure.
 #[tokio::test]
 async fn interrupted_stream_fails() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -881,7 +842,6 @@ async fn interrupted_stream_fails() {
     );
 }
 
-/// Truncated arguments retain the call identity and record the received text.
 #[tokio::test]
 async fn truncated_tool_arguments_become_a_placeholder_with_an_error() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -924,8 +884,6 @@ async fn truncated_tool_arguments_become_a_placeholder_with_an_error() {
     ));
 }
 
-/// A stream that ends without ever delivering a correlation identity is a
-/// stream-assembly refusal; no invocation id is fabricated.
 #[tokio::test]
 async fn tool_call_without_id_is_a_malformed_proposal() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -936,8 +894,6 @@ async fn tool_call_without_id_is_a_malformed_proposal() {
     assert_malformed_tool_proposal(&events, MalformedToolProposalSource::StreamAssembly);
 }
 
-/// A stream that ends without ever delivering a tool identity is likewise a
-/// stream-assembly refusal; no function name is invented.
 #[tokio::test]
 async fn tool_call_without_name_is_a_malformed_proposal() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -948,7 +904,6 @@ async fn tool_call_without_name_is_a_malformed_proposal() {
     assert_malformed_tool_proposal(&events, MalformedToolProposalSource::StreamAssembly);
 }
 
-/// Unknown names retain the model's name under the reserved tool identity.
 #[tokio::test]
 async fn unknown_tool_name_becomes_an_undeclared_call() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -981,7 +936,6 @@ async fn unknown_tool_name_becomes_an_undeclared_call() {
     ));
 }
 
-/// Argument diagnostics stay local while the failed result remains in history.
 #[tokio::test]
 async fn failed_argument_call_replays_only_the_placeholder() {
     use rustx::message::types::{
@@ -1051,8 +1005,6 @@ async fn failed_argument_call_replays_only_the_placeholder() {
     assert!(!wire.contains("Received arguments"));
 }
 
-/// A provider that declares the model's function call malformed as its own
-/// termination reason never settles as an ordinary completion.
 #[tokio::test]
 async fn provider_declared_malformed_call_is_a_malformed_proposal() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1063,9 +1015,6 @@ async fn provider_declared_malformed_call_is_a_malformed_proposal() {
     assert_malformed_tool_proposal(&events, MalformedToolProposalSource::ProviderDeclared);
 }
 
-/// The observed vLLM/Qwen class: tools are exposed, reserved Qwen tool
-/// markup leaks into content, no structured call is produced, and the
-/// provider stops normally. That cannot be an ordinary assistant completion.
 #[tokio::test]
 async fn qwen_reserved_protocol_leak_is_a_malformed_proposal() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1076,9 +1025,6 @@ async fn qwen_reserved_protocol_leak_is_a_malformed_proposal() {
     assert_malformed_tool_proposal(&events, MalformedToolProposalSource::ReservedProtocolLeak);
 }
 
-/// The complete real vLLM/Qwen emission contract — the nested
-/// `<tool_call>` / `<function=…>` / `<parameter=…>` region — surviving into
-/// `content` is likewise a refused proposal, not an assistant answer.
 #[tokio::test]
 async fn a_complete_qwen_emission_is_a_malformed_proposal() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1106,10 +1052,6 @@ async fn an_inline_qwen_residual_region_is_a_malformed_proposal() {
     assert_malformed_tool_proposal(&events, MalformedToolProposalSource::ReservedProtocolLeak);
 }
 
-/// The whole envelope emitted compactly — `<tool_call>`, `<function=…>` and
-/// `<parameter=…>` nested on one line — is the same leak as the
-/// pretty-printed emission, and likewise arrives split mid-tag across
-/// provider chunks.
 #[tokio::test]
 async fn a_compact_qwen_emission_is_a_malformed_proposal() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1133,8 +1075,6 @@ async fn a_bare_qwen_function_region_is_a_malformed_proposal() {
     assert_malformed_tool_proposal(&events, MalformedToolProposalSource::ReservedProtocolLeak);
 }
 
-/// The detector is not a substring rule: identical reserved *bytes* are an
-/// ordinary completion for a model that declares no in-band tool protocol.
 #[tokio::test]
 async fn reserved_bytes_under_the_native_profile_complete_normally() {
     for fixture in [
@@ -1152,26 +1092,6 @@ async fn reserved_bytes_under_the_native_profile_complete_normally() {
     }
 }
 
-/// The false-positive boundary this suite exists to hold.
-///
-/// Every precondition of the detector is satisfied — the Qwen dialect is
-/// declared, tools are exposed, the provider stops normally, and no
-/// structured call is produced — and the assistant writes the **exact**
-/// reserved syntax, not a softened variant: `<tool_call>…</tool_call>` as a
-/// standalone illustration, `<parameter=path>…</parameter>` and
-/// `<function=write_file>…</function>` inline in a sentence, an inline
-/// `<parameter=path>notes.txt</parameter>` carrying a *real* value rather
-/// than an ellipsis, and complete fenced examples of the whole envelope in
-/// both the pretty-printed and the compact layout.
-///
-/// The inline forms are the ones that matter now that recognition follows
-/// the reserved grammar rather than a line layout: the identical bytes are a
-/// leak when the generation's own output is that region, and the document's
-/// material once the generation has begun writing one.
-///
-/// A `contains(open) && contains(close)` rule classifies all three as
-/// malformed tool intent. They are a correct answer to a question about the
-/// dialect, and must stay an ordinary completion.
 #[tokio::test]
 async fn exact_reserved_syntax_discussed_in_prose_completes_normally() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1191,14 +1111,9 @@ async fn exact_reserved_syntax_discussed_in_prose_completes_normally() {
             _ => None,
         })
         .collect();
-    // The fixture really does carry the reserved tokens a naive rule keys
-    // on, so this test cannot pass by accident.
     assert!(text.contains("<tool_call>") && text.contains("</tool_call>"));
     assert!(text.contains("<parameter=path>") && text.contains("</parameter>"));
     assert!(text.contains("<function=write_file>") && text.contains("</function>"));
-    // The exact inline and compact shapes a layout-based recognizer would
-    // have called prose for the wrong reason, and a grammar-based one must
-    // still exclude because words or a fence surround them.
     assert!(text.contains("<parameter=path>notes.txt</parameter>"));
     assert!(text.contains(
         "<tool_call><function=write_file><parameter=path>notes.txt</parameter></function>\
@@ -1206,17 +1121,6 @@ async fn exact_reserved_syntax_discussed_in_prose_completes_normally() {
     ));
 }
 
-/// The same answer with the examples on their own lines rather than inside
-/// the sentence, and with no code fence anywhere.
-///
-/// This is the layout-independence invariant at the adapter boundary:
-/// classification must not change because ordinary explanatory prose and the
-/// exact same quoted syntax are separated by a newline rather than a space.
-/// The fixture carries every shape that separation can take — an inline
-/// residual on the next line, an opener whose closer only arrives inside a
-/// later sentence, a function form, and the whole compact envelope — and
-/// splits provider chunks inside reserved tags so nothing can be decided
-/// from chunk framing either.
 #[tokio::test]
 async fn reserved_syntax_introduced_across_a_line_break_completes_normally() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1236,10 +1140,7 @@ async fn reserved_syntax_introduced_across_a_line_break_completes_normally() {
             _ => None,
         })
         .collect();
-    // No fence anywhere: the exclusion cannot be coming from quotation.
     assert!(!text.contains("```"));
-    // Each required shape really is present, on its own line, introduced by
-    // the line above it.
     for example in [
         "is:\n<parameter=path>notes.txt</parameter>",
         "is:\n<parameter=path>\nThe closing tag is </parameter>.",
@@ -1251,9 +1152,6 @@ async fn reserved_syntax_introduced_across_a_line_break_completes_normally() {
     }
 }
 
-/// Reserved markup is only meaningful when tools were actually exposed. A
-/// tool-free request keeps its ordinary completion even under the Qwen
-/// profile.
 #[tokio::test]
 async fn reserved_markup_without_exposed_tools_completes_normally() {
     for fixture in [
@@ -1274,7 +1172,7 @@ async fn reserved_markup_without_exposed_tools_completes_normally() {
 /// HTTP error mapping: authentication, rate limit with Retry-After, invalid
 /// request, context overflow, 5xx, timeout.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // one table-driven error matrix per test file
+#[allow(clippy::too_many_lines)]
 async fn http_errors_normalize() {
     type ErrorCase = (
         &'static str,
@@ -1388,8 +1286,6 @@ async fn http_errors_normalize() {
     }
 }
 
-/// A pre-flight validation failure produces a terminal Failed without any
-/// provider request and without Started.
 #[tokio::test]
 async fn continuation_state_is_rejected_before_network() {
     use rustx::runtime::continuation::{OpenAiResponsesContinuation, ProviderContinuationState};
@@ -1409,7 +1305,6 @@ async fn continuation_state_is_rejected_before_network() {
     assert_eq!(server.attempt_count(), 0, "no provider request was made");
 }
 
-/// Duplicate tool names are rejected before the request is sent.
 #[tokio::test]
 async fn duplicate_tool_names_rejected_before_network() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1426,9 +1321,6 @@ async fn duplicate_tool_names_rejected_before_network() {
     assert_eq!(server.attempt_count(), 0);
 }
 
-/// The serialized request carries only model-facing tool fields: runtime-only
-/// semantics (`execution_policy`, `replay_policy`, `origin`, `ToolId`) never reach the
-/// provider.
 #[tokio::test]
 async fn request_serialization_is_model_facing_only() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1461,7 +1353,6 @@ async fn request_serialization_is_model_facing_only() {
     assert_eq!(server.attempt_count(), 1);
 }
 
-/// The stream lifecycle is deterministic: one terminal event, nothing after.
 #[tokio::test]
 async fn lifecycle_has_one_terminal_event() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1485,9 +1376,6 @@ async fn lifecycle_has_one_terminal_event() {
     assert_eq!(terminals.len(), 1);
 }
 
-/// `Assistant tool call → Tool result → User A → User B` stays representable as
-/// ordered Chat Completions messages: assistant(tool call), tool, user A,
-/// user B — no provider-side merging.
 #[tokio::test]
 async fn tool_then_consecutive_inbound_users_translate_in_order() {
     use rustx::message::types::{
@@ -1576,7 +1464,6 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
     assert_eq!(messages[3]["content"][0]["text"], "B");
 }
 
-/// Provider adapters preserve the compiled Bash parameter schema.
 #[tokio::test]
 async fn bash_background_flag_schema_reaches_the_provider_verbatim() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {

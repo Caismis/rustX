@@ -154,19 +154,14 @@ it('shows the ledger pager from canonical block coordinates before opening detai
   const switchVersion = vi.fn();
   const versions = new Map([[canonicalLocatorKey(current.boundary), { current, previous, total: 2, current_index: 1 }]]);
   const trajectoryProps = { loadEarlier: vi.fn(), onLoadDetail: vi.fn(), onSelect: vi.fn(), messageHistory: { versions, switchVersion } };
-  // A single adopted input resolves its shared Ledger position directly from
-  // `record.collections`, even with an omitted or inherited ancestor message_id.
   const single = { ...record(), message_id: null, collections: [blocks(1)] };
   const rendered = render(<Trajectory {...trajectoryProps} cache={{ page: { records: [single], next_cursor: null }, epoch: 1, details: {} }}/>);
   fireEvent.click(within(screen.getByRole('table', { name: 'Trace ledger' })).getByRole('button', { name: 'Switch to previous message version' }));
   expect(switchVersion).toHaveBeenCalledExactlyOnceWith(previous);
   expect(trajectoryProps.onLoadDetail).not.toHaveBeenCalled();
-  // Grouped adoptions carry multiple block frontiers and keep per-message
-  // controls inside the inspector rather than on the summary row.
   const grouped = { ...record(), message_id: null, collections: [blocks(1), blocks(2)] };
   rendered.rerender(<Trajectory {...trajectoryProps} cache={{ page: { records: [grouped], next_cursor: null }, epoch: 1, details: { [grouped.id]: { epoch: 1, page: head(original, 'user', 19) } } }}/>);
   expect(screen.queryByRole('button', { name: 'Switch to previous message version' })).toBeNull();
-  // A single-input row that already owns a ledger pager never repeats it in the inspector.
   rendered.unmount();
   render(<TrajectoryInspector {...props(single)} facet="overview" detailPage={head(original, 'user', 1)} messageHistory={{ switchVersion, versions }}/>);
   expect(screen.queryAllByRole('listitem')).toHaveLength(0);

@@ -1,6 +1,3 @@
-//! Incremental form of the exact wire-label allocator. A new raw ID can displace
-//! a prior generated label; only that label's collision group and its messages
-//! become dirty. Native IDs retain the allocator's original priority.
 use std::collections::BTreeSet;
 use std::sync::Arc;
 

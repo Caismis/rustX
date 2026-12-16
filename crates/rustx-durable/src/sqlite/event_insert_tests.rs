@@ -8,8 +8,6 @@ pub fn count_event_writes(store: &SqliteConversationStore) -> Arc<Mutex<(usize, 
         "SELECT cid FROM pragma_table_xinfo('entries') WHERE name='wire_sequence'",
         [], |row| row.get::<_, i32>(0),
     ).unwrap();
-    // This fresh fixture has no retained read caches. Observe physical row
-    // operations directly, without a SQL trigger that changes append ordering.
     store
         .lock()
         .unwrap()
@@ -93,7 +91,6 @@ fn prepared_event_rows_match_native_first_isolation_at_historical_cuts() {
     for store in [&prepared, &isolated] {
         store.initialize(&[]).unwrap();
     }
-    // A real user SQL program deliberately selects native-first ordering.
     isolated.lock().unwrap().execute_batch("CREATE TEMP TRIGGER native_first_probe AFTER INSERT ON entries BEGIN SELECT NEW.wire_sequence; END;").unwrap();
     for store in [&prepared, &isolated] {
         let attempt = response_start(store, "differential-row");
@@ -254,7 +251,6 @@ fn compaction_capture_requires_the_completion_entry_to_own_its_head() {
         .unwrap();
     let mut connection = store.lock().unwrap();
     let transaction = connection.transaction().unwrap();
-    // Keep the Journal completion visible but remove its head coordinates.
     transaction.execute(
         "UPDATE entries SET context=0,head=NULL WHERE wire_sequence=?1",
         [receipt.completed.sequence],
@@ -419,7 +415,7 @@ fn prepared_terminal_and_interaction_headers_match_stored_path_without_event_upd
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Real independent header failure, native history, old cut and later healthy event.
+#[allow(clippy::too_many_lines)]
 fn prepared_transcript_header_constraint_failure_preserves_native_history_and_old_cuts() {
     for interaction in [false, true] {
         let store = store();

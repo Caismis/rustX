@@ -1,5 +1,3 @@
-//! Explicit finite probes over the existing source and connection owners.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,7 +30,7 @@ pub(super) struct ProbeHooks {
 }
 
 #[derive(Debug, Serialize)]
-#[allow(clippy::struct_excessive_bools)] // independent disclosed effect dimensions
+#[allow(clippy::struct_excessive_bools)]
 pub(super) struct ProbeTarget {
     pub target: String,
     pub kind: &'static str,
@@ -164,7 +162,7 @@ pub(super) fn plan(launch: &ProspectiveSessionConfig, prepare: bool) -> ProbePla
     }
 }
 
-#[allow(clippy::too_many_lines)] // one finite source plan, with explicit settlement on every branch
+#[allow(clippy::too_many_lines)]
 pub(super) async fn execute(
     launch: &ProspectiveSessionConfig,
     plan: &ProbePlan,
@@ -402,7 +400,6 @@ async fn start_probe_client(launch: &ProspectiveSessionConfig) -> Result<ProbeEx
     match execution {
         Ok(execution) => Ok(ProbeExecution { execution, root }),
         Err(error) => {
-            // A failed handshake can leave an admitted physical owner.
             if rustx_execution_server::RecoveryFence::require_session_settled(
                 root.path(),
                 &rustx_execution_protocol::SessionId::new(session.as_str()),
@@ -437,8 +434,6 @@ fn capture_credentials(plan: &ProbePlan) -> crate::credentials::CredentialSnapsh
     crate::credentials::CredentialSnapshot::capture()
 }
 
-/// A deadline cancels the existing physical owner and then awaits it. Never
-/// detach work by timing out its waiter. Tests control expiration with a channel.
 pub(super) async fn await_owned<T, E>(
     step: impl std::future::Future<Output = Result<T, E>>,
     cancellation: &CancellationSignal,
@@ -476,8 +471,6 @@ mod tests {
             } else {
                 cancellation.cancel();
             }
-            // Poll once to the settlement gate, proving timeout/cancellation
-            // cannot return while the physical owner is still held.
             assert!(futures_util::poll!(&mut execution).is_pending());
             assert!(cancellation.is_cancelled());
             settle.send(()).unwrap();

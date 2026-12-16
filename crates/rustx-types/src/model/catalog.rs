@@ -291,7 +291,7 @@ impl ModelRef {
 
     /// Constructs an explicitly qualified name; qualification is naming only.
     #[must_use]
-    #[allow(clippy::needless_pass_by_value)] // Own both explicit naming components at construction.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn new(provider: ProviderId, model: ModelId) -> Self {
         Self(Arc::from(format!("{provider}/{model}")))
     }

@@ -287,7 +287,6 @@ mod tests {
         )
     }
 
-    /// The default is a finite hard deadline without an idle watchdog.
     #[test]
     fn default_policy_is_hard_only() {
         let policy = ToolExecutionDeadlinePolicy::default();
@@ -296,7 +295,6 @@ mod tests {
         assert!(policy.is_positive());
     }
 
-    /// Zero deadlines are rejected by the policy's own validity rule.
     #[test]
     fn zero_deadlines_are_not_positive() {
         assert!(
@@ -310,16 +308,12 @@ mod tests {
         );
     }
 
-    /// The settlement control-plane guard is finite and comfortably exceeds
-    /// the bounded physical settlement ladders of cooperative executors.
     #[test]
     fn settlement_control_guard_is_finite_and_generous() {
         assert!(TOOL_SETTLEMENT_CONTROL_GUARD >= Duration::from_secs(10));
         assert!(TOOL_SETTLEMENT_CONTROL_GUARD <= Duration::from_mins(5));
     }
 
-    /// The hard deadline is measured from the executor-start frontier and
-    /// never moves.
     #[test]
     fn hard_deadline_starts_at_the_executor_start_frontier() {
         assert_eq!(policy().hard_deadline_millis(40), 140);
@@ -329,8 +323,6 @@ mod tests {
         );
     }
 
-    /// The idle-liveness window applies only to executors that declared
-    /// meaningful progress evidence (Issue #204, capability gating).
     #[test]
     fn effective_idle_liveness_is_capability_gated() {
         let policy = policy();

@@ -18,7 +18,6 @@ export function PreviewWorkspaceNotice({ snapshot, dismiss }: { snapshot: Pick<P
  return <div className="notice error" role="alert">{snapshot.problem ? tx(`artifacts:workspace.limit-${snapshot.problem}`) : tx(snapshot.downloadError === 'capacity' ? 'artifacts:workspace.download-capacity' : 'artifacts:workspace.download-failed')}<Button variant="ghost" size="sm" onClick={dismiss}>{tx('common:app.dismiss-notice')}</Button></div>;
 }
 
-/** Reveal keyboard focus inside the bounded strip without scrolling ancestors. */
 function focusTab(tab: HTMLElement | null | undefined) {
  if (!tab) return;
  tab.focus({ preventScroll: true });
@@ -26,8 +25,6 @@ function focusTab(tab: HTMLElement | null | undefined) {
  if (!strip || !item) return;
  const viewport = strip.getBoundingClientRect(), bounds = item.getBoundingClientRect();
  const delta = bounds.left < viewport.left ? bounds.left - viewport.left : Math.max(0, bounds.right - viewport.right);
- // Let the browser clamp its fractional scroll range; integer scrollWidth /
- // clientWidth can truncate the final visible pixel of a tab or close control.
  if (delta) strip.scrollTo({ left: delta > 0 ? Math.ceil(strip.scrollLeft + delta) : Math.floor(strip.scrollLeft + delta), behavior: 'instant' });
 }
 
@@ -149,8 +146,6 @@ function Divider({ width, ratio, commit, retireFocus }: { width: number; ratio: 
  return active;
  };
  const finish = (accept: boolean) => { const active = retire(); if (!active) return; setDraft(undefined); if (accept) commit(active.latest); };
- // A changed coordinate system cancels the gesture rather than reinterpreting
- // its old pointer origin; teardown explicitly releases capture and RAF too.
  useLayoutEffect(() => { setDraft(undefined); return () => { retire(); }; }, [width]);
  return <div ref={element} className="absolute top-0 bottom-0 -left-[8px] w-[8px] cursor-col-resize touch-none bg-[var(--input)] z-[1] focus-visible:[outline:2px_solid_var(--foreground)] focus-visible:-outline-offset-2" role="separator" tabIndex={0} aria-label={tx('artifacts:workspace.resize')} aria-orientation="vertical" aria-valuemin={Math.round(bounds.min * 100)} aria-valuemax={Math.round(bounds.max * 100)} aria-valuenow={Math.round((draft ?? effective) * 100)}
  onPointerDown={event => { if (event.button !== 0 || gesture.current) return; event.preventDefault(); event.currentTarget.focus({ preventScroll: true }); event.currentTarget.setPointerCapture(event.pointerId); gesture.current = { pointer: event.pointerId, x: event.clientX, base: effective, latest: effective, target: event.currentTarget, group: event.currentTarget.parentElement!, previous: event.currentTarget.parentElement!.previousElementSibling as HTMLElement }; }}

@@ -189,7 +189,7 @@ impl std::fmt::Debug for EphemeralObservation {
         formatter.write_str("EphemeralObservation")
     }
 }
-#[allow(clippy::struct_field_names)] // `event_id` and `event` are protocol-specified field names.
+#[allow(clippy::struct_field_names)]
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 
 pub struct RuntimeEventEnvelope {
@@ -221,7 +221,6 @@ pub struct RuntimeEventEnvelope {
     pub event: RuntimeEvent,
 }
 
-// Derived append evidence does not change equality of the durable fact.
 impl PartialEq for RuntimeEventEnvelope {
     fn eq(&self, other: &Self) -> bool {
         self.event_id == other.event_id
@@ -1444,7 +1443,6 @@ mod tests {
         );
     }
 
-    /// The envelope round-trips with deterministic serialization.
     #[test]
     fn envelope_round_trip() {
         let envelope = example_envelope();
@@ -1456,7 +1454,6 @@ mod tests {
         assert_eq!(decoded, envelope);
     }
 
-    /// The envelope carries its sequence and typed event.
     #[test]
     fn envelope_carries_sequence_and_event() {
         let value = serde_json::to_value(example_envelope()).expect("serialize envelope");
@@ -1464,7 +1461,6 @@ mod tests {
         assert_eq!(value["event"]["type"], "attempt_started");
     }
 
-    /// The timestamp uses a stable UTC representation.
     #[test]
     fn envelope_timestamp_is_utc_rfc3339() {
         let envelope = example_envelope();
@@ -1476,7 +1472,6 @@ mod tests {
         assert_eq!(parsed, envelope.timestamp);
     }
 
-    /// Attempt outcomes are typed and never collapsed into strings.
     #[test]
     fn attempt_outcome_round_trip() {
         let outcomes = [
@@ -1513,7 +1508,6 @@ mod tests {
         }
     }
 
-    /// Event discriminators are stable protocol strings.
     #[test]
     fn event_discriminators_are_stable() {
         let event = RuntimeEvent::ToolExecutionCompleted {
@@ -1537,8 +1531,6 @@ mod tests {
         assert_eq!(value["type"], "tool_execution_completed");
     }
 
-    /// Exactly one terminal event settles an attempt, and each terminal
-    /// event maps one-to-one to an `AttemptOutcome`.
     #[test]
     fn terminal_events_map_one_to_one_to_outcomes() {
         let attempt_id = AttemptId::new("attempt-1");
@@ -1603,7 +1595,6 @@ mod tests {
         }
     }
 
-    /// Non-terminal events never map to an outcome.
     #[test]
     fn non_terminal_events_map_to_no_outcome() {
         let non_terminal = [
@@ -1641,9 +1632,6 @@ mod tests {
         }
     }
 
-    /// A contradictory terminal encoding is impossible by construction: a
-    /// completed attempt carries only a finish reason (no outcome payload),
-    /// and the old outcome-bearing encoding fails to deserialize.
     #[test]
     fn contradictory_terminal_encodings_are_impossible() {
         let event = RuntimeEvent::AttemptCompleted {
@@ -1669,8 +1657,6 @@ mod tests {
         );
     }
 
-    /// An attempt failing from exhausted retries preserves the normalized
-    /// model error without degrading it to a runtime error string.
     #[test]
     fn attempt_failure_preserves_model_error() {
         let error = ModelError {
@@ -1701,8 +1687,6 @@ mod tests {
         ));
     }
 
-    /// With two parallel tool calls completing in reversed order, every
-    /// completion event remains attributable to its originating call.
     #[test]
     fn parallel_tool_completions_remain_attributable() {
         let call_a = ToolCallId::new("call_a");
@@ -1719,7 +1703,6 @@ mod tests {
                 tool_call_id: call_b.clone(),
                 tool_id: tool_b.clone(),
             },
-            // B completes before A: completion order is reversed.
             RuntimeEvent::ToolExecutionCompleted {
                 tool_call_id: call_b.clone(),
                 tool_id: tool_b.clone(),

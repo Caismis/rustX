@@ -17,8 +17,6 @@ use rustx::model::{
     OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter, RequestParams,
 };
 
-/// The three protocols under test, with the adapter and success fixture each
-/// one needs.
 enum Protocol {
     Chat,
     Responses,
@@ -36,7 +34,6 @@ impl Protocol {
         }
     }
 
-    /// The success fixture directory/name of this protocol.
     const fn fixture(&self) -> (&'static str, &'static str) {
         match self {
             Self::Chat => ("openai_chat", "plain_text.sse"),
@@ -45,7 +42,6 @@ impl Protocol {
         }
     }
 
-    /// A fixture server replying with this protocol's success stream.
     async fn server(&self) -> crate::common::FixtureServer {
         let (dir, name) = self.fixture();
         crate::common::FixtureServer::start(move |_attempt, _head| {
@@ -75,8 +71,6 @@ fn params(value: serde_json::Value) -> RequestParams {
     crate::common::request_params(value)
 }
 
-/// Sends one request with the given effective request parameters and returns
-/// the exact JSON body the provider received.
 async fn wire_body(protocol: &Protocol, request_params: RequestParams) -> serde_json::Value {
     let server = protocol.server().await;
     let mut request = crate::common::simple_request(protocol.model_protocol(), "wire-test", "hi");
@@ -91,8 +85,6 @@ async fn wire_body(protocol: &Protocol, request_params: RequestParams) -> serde_
     serde_json::from_str(&server.request_body(0)).expect("the provider request body is JSON")
 }
 
-/// Actual response blocks are parsed independently of model capability metadata
-/// and of whether this request explicitly asked the provider for reasoning.
 #[tokio::test]
 async fn returned_thinking_is_parsed_without_a_reasoning_declaration() {
     for protocol in Protocol::ALL {
@@ -126,12 +118,6 @@ async fn returned_thinking_is_parsed_without_a_reasoning_declaration() {
     }
 }
 
-/// Arbitrary provider extension keys survive resolution and reach the final
-/// wire JSON unchanged, at the request **top level**, on every protocol.
-///
-/// The set deliberately mixes scalars, a nested object, and an array, and
-/// includes keys rustX has never heard of: recognizing a new provider
-/// parameter must never require a release.
 #[tokio::test]
 async fn extension_keys_reach_the_wire_unchanged_on_every_protocol() {
     let extension = serde_json::json!({
@@ -162,11 +148,6 @@ async fn extension_keys_reach_the_wire_unchanged_on_every_protocol() {
     }
 }
 
-/// Nested objects are replaced atomically at the top level, never
-/// deep-merged, and arrays are atomic values.
-///
-/// This is asserted on the *resolution* primitive and again on the wire, so
-/// the guarantee is not merely a property of one adapter.
 #[tokio::test]
 async fn overlay_is_shallow_and_atomic_end_to_end() {
     let mut base = params(serde_json::json!({
@@ -190,9 +171,6 @@ async fn overlay_is_shallow_and_atomic_end_to_end() {
     assert_eq!(body["keep"], serde_json::json!(true));
 }
 
-/// The runtime-owned structural fields survive an aggressive extension
-/// overlay: the effective parameters are applied *after* translation and can
-/// never displace them.
 #[tokio::test]
 async fn runtime_owned_fields_survive_the_overlay() {
     let body = wire_body(
@@ -204,13 +182,9 @@ async fn runtime_owned_fields_survive_the_overlay() {
     assert_eq!(body["stream"], true);
     assert_eq!(body["max_output_tokens"], 512);
     assert!(body["input"].is_array());
-    // The provider-owned reasoning object is *not* protected: a profile owns
-    // it, and it arrives exactly as configured.
     assert_eq!(body["reasoning"], serde_json::json!({"effort": "high"}));
 }
 
-/// A protected-key collision fails deterministically at **every**
-/// configuration layer, and the failure names the layer.
 #[test]
 fn protected_key_collisions_fail_at_every_layer() {
     let layers = [
@@ -245,9 +219,6 @@ fn protected_key_collisions_fail_at_every_layer() {
     }
 }
 
-/// Defence in depth: even if an invalid internal state produced effective
-/// parameters carrying a protected key, final request construction refuses
-/// rather than overwriting the runtime field.
 #[tokio::test]
 async fn final_construction_refuses_a_protected_key() {
     for protocol in Protocol::ALL {
@@ -266,11 +237,6 @@ async fn final_construction_refuses_a_protected_key() {
     }
 }
 
-/// The Chat Completions compat metadata selects exactly one max-token
-/// spelling, and the other spelling never appears.
-///
-/// Because both spellings are protected, a request parameter can never add
-/// the contradictory second field.
 #[tokio::test]
 async fn chat_compat_selects_one_max_token_spelling() {
     for (field, present, absent) in [
@@ -308,8 +274,6 @@ async fn chat_compat_selects_one_max_token_spelling() {
     }
 }
 
-/// The Chat Completions compat metadata can suppress stream options for a
-/// service that rejects them.
 #[tokio::test]
 async fn chat_compat_can_suppress_stream_usage_options() {
     for (usage, expect_options) in [
@@ -339,8 +303,6 @@ async fn chat_compat_can_suppress_stream_usage_options() {
     }
 }
 
-/// The Responses compat metadata owns the storage/continuation structure,
-/// including the `include` value that makes stateless replay possible.
 #[tokio::test]
 async fn responses_compat_owns_storage_structure() {
     for (mode, stored) in [
@@ -369,13 +331,6 @@ async fn responses_compat_owns_storage_structure() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Effective capabilities
-// ---------------------------------------------------------------------------
-
-/// A raw catalog claim is intersected with the adapter/protocol capability
-/// and the current runtime capability; all adapters transmit image input.
-/// Canonical File input remains unsupported.
 #[test]
 fn effective_capabilities_intersect_the_raw_claim() {
     let generous = ModelCapabilities {
@@ -408,7 +363,6 @@ fn effective_capabilities_intersect_the_raw_claim() {
         );
     }
 
-    // A text-only declaration still narrows image-capable adapters.
     let restricted = ModelCapabilities::text_only();
     let effective = effective_capabilities(&restricted, ModelProtocol::OpenAiChatCompletions);
     assert_eq!(effective, restricted);
@@ -418,8 +372,6 @@ fn effective_capabilities_intersect_the_raw_claim() {
     assert!(!restricted.intersect(&generous).json_schema_output);
 }
 
-/// Unsupported canonical input is rejected **before** the provider request
-/// attempt: the fixture server's attempt counter never increments.
 #[tokio::test]
 async fn unsupported_input_is_rejected_before_any_provider_request() {
     use rustx::message::types::{
@@ -467,12 +419,9 @@ async fn unsupported_input_is_rejected_before_any_provider_request() {
     }
 }
 
-/// Every protocol accepts tools without a model capability declaration.
-/// Requests without tools remain ordinary text requests.
 #[tokio::test]
 async fn tools_are_sent_by_default_when_present() {
     for protocol in Protocol::ALL {
-        // A plain text request succeeds.
         let server = protocol.server().await;
         let mut request =
             crate::common::simple_request(protocol.model_protocol(), "wire-test", "hi");
@@ -487,7 +436,6 @@ async fn tools_are_sent_by_default_when_present() {
             serde_json::from_str(&server.request_body(0)).expect("JSON body");
         assert!(body.get("tools").is_none(), "no tool definitions are sent");
 
-        // The same text input/output declaration can carry tool definitions.
         let server = protocol.server().await;
         let mut request =
             crate::common::simple_request(protocol.model_protocol(), "wire-test", "hi");
@@ -513,9 +461,6 @@ async fn tools_are_sent_by_default_when_present() {
     }
 }
 
-/// The invocation configuration carries no credential material by
-/// construction: it is a serializable provider-neutral value, and the
-/// compat/capability pieces round-trip exactly.
 #[test]
 fn the_invocation_configuration_is_credential_free_and_serializable() {
     let invocation = rustx::model::ModelInvocationConfig {
@@ -672,8 +617,6 @@ request_params = '{{"temperature":0.2}}'
                 "{name}: the profile default budget"
             );
 
-            // An explicit selection limit replaces the profile default, within
-            // the Model hard maximum, through the same adapter-owned spelling.
             selection.max_output_tokens = Some(4096);
             assert_eq!(
                 registry
@@ -683,8 +626,6 @@ request_params = '{{"temperature":0.2}}'
                     .max_output_tokens,
                 4096
             );
-            // No opaque layer may author a runtime-owned output field: a second
-            // output budget is a protected-key failure, never a wire value.
             for key in [
                 "max_tokens",
                 "max_completion_tokens",

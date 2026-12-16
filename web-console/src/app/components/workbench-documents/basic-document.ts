@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** Static HTML preview with no scripts, network resources, forms or nested frames. */
 import { decodeText } from './bytes.ts'
 import DOMPurify from 'dompurify'
 

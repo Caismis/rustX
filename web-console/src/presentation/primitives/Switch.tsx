@@ -1,7 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. See PROVENANCE.md. */
-// Switch: coss ui two-state toggle behind rustX's controlled-control contract.
-// `label` is required and has no default, so a render site cannot ship the
-// control without an accessible name.
 
 import { Switch as CossSwitch } from '@/components/ui/switch'
 

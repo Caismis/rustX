@@ -1,5 +1,3 @@
-//! #659 §13. Drive the installed App Server, Code Mode worker and local
-//! Execution Client. Only the model and the remote MCP resource are fixtures.
 use std::{
     collections::VecDeque,
     fs,
@@ -140,8 +138,6 @@ impl Run {
         let queue = replies.clone();
         let timeout = matches!(scenario, Scenario::ReviewTimeout);
         let provider = FixtureServer::start_with_body(move |_, _, body| {
-            // A transport retry must also time out. Never accidentally serve an
-            // allow to a retry or consume a primary reply in its place.
             if timeout && body.contains("native_facts_json: ") {
                 return review(ALLOW).with_header_delay(5_000);
             }
@@ -715,8 +711,6 @@ async fn outer_approval_is_bound_to_one_occurrence_and_unchanged_input() {
         assert!(output.contains("keep the original"), "{output}");
         assert_eq!(fs::read_to_string(&path).unwrap(), "original");
 
-        // The callback can accept the pending input or reject it. It cannot
-        // substitute new arguments alongside an otherwise valid Allow.
         let turn = run
             .begin(
                 "check immutable approval",
@@ -900,8 +894,6 @@ async fn a_delegated_activation_gets_its_own_review_and_cannot_inherit_the_paren
             if (done.reason !== 'agent_completed' || done.activation_id !== writer.activation_id) throw Error('wrong activation');
             return 'activation settled';
         ";
-        // The parent is awaiting this specific Activation, so its continuation
-        // cannot consume either of the child's provider responses.
         let turn = run.begin("Delegate a write", [script("parent", parent, None), review(ALLOW), script("child", WRITE, None), review(DENY)]).await;
         let requests = run.settle(turn, false).await;
         assert_eq!(requests.len(), 6, "{requests:?}");
@@ -1081,8 +1073,6 @@ async fn a_future_occurrence_reviews_the_pinned_workflow_under_its_own_claim() {
         let request = run.provider.request_body(3);
         workflow_review(&serde_json::from_str(&request).unwrap(), "scheduled_claim");
         gate.release();
-        // The scheduled Workflow has no model Attempt. Its native publications
-        // wake the observer once the independently authorized write commits.
         while !effect.exists() {
             assert!(matches!(
                 run.peer.receive().await,

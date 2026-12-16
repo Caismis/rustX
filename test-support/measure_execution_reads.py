@@ -105,8 +105,6 @@ class PollResponder:
                         operation=str(uuid.uuid4()))
 
         first = key()
-        # Exercise one more unique operation beyond the old capacity, then
-        # replay the first cancellation against the retained generation.
         self.cancel_plan = deque([first, *(key() for _ in range(count)), first])
         return first
 
@@ -225,8 +223,6 @@ def sample(client, size, operation):
         identity = dict(version=WIRE_VERSION, environment="probe-env",
                         instance="probe-client", generation="1")
         context = dict(session="probe", generation="1")
-        # server_incarnation is Server-assigned: it exists in the bootstrap
-        # bundle and admission replies but never in a Client Hello.
         server_identity = dict(identity, server_incarnation=str(uuid.uuid4()))
         secret = secrets.token_hex(32)
         bundle = private / "b"
@@ -239,8 +235,6 @@ def sample(client, size, operation):
         try:
             with listener.accept()[0] as conn:
                 conn.settimeout(65)
-                # The data lane: a typed `data` Hello answered with the
-                # half-admission plus a fresh 256-bit pairing challenge.
                 hello, _ = receive(conn)
                 assert set(hello.keys()) == {"data"}, hello.keys()
                 data_hello = hello["data"]
@@ -249,8 +243,6 @@ def sample(client, size, operation):
                 challenge = secrets.token_hex(32)
                 conn.sendall(pack({"Ok": {"admission": server_identity, "challenge": challenge}}))
 
-                # The control lane: a second connection whose `control`
-                # Hello must echo the exact challenge — no nonce, no pair.
                 control = listener.accept()[0]
                 control.settimeout(65)
                 try:
@@ -347,7 +339,6 @@ def sample(client, size, operation):
                         shutdown = time.perf_counter_ns()
                         responder.revoke()
                     finally:
-                        # Close the data lane after the explicit physical receipt.
                         conn.close()
                         responder.close()
                         responder.join(10)

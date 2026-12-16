@@ -1,4 +1,3 @@
-//! WF-01 regressions: every interleaving is driven by a native frame or gate.
 use super::*;
 use crate::durable::JournalStore;
 
@@ -270,8 +269,6 @@ async fn shared_executor_return_ownership_instance_routing_and_child_settlement(
         )
         .await;
     observation(&mut observations, |event| matches!(event, RuntimeEvent::WorkflowNodeSettled { instance, outcome: WorkflowExecutionOutcome::Completed } if instance.node == "alpha")).await;
-    // Alpha's Return has completed its block while beta's native Agent is
-    // explicitly held before output. The root cannot have terminalized.
     assert!(
         !observations
             .borrow()

@@ -19,7 +19,6 @@ pub fn valid_environment_name(name: &str) -> bool {
         && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
-/// Names referenced by `$NAME` in an MCP HTTP template.
 pub(crate) fn referenced_environment_names(value: &str) -> BTreeSet<String> {
     let bytes = value.as_bytes();
     let mut names = BTreeSet::new();
@@ -62,7 +61,6 @@ impl Serialize for EnvironmentReference {
 
 impl<'de> Deserialize<'de> for EnvironmentReference {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // Parse through Value so type errors cannot print a supplied secret.
         let value = serde_json::Value::deserialize(deserializer)?;
         let name = value
             .as_str()
@@ -135,27 +133,23 @@ pub struct SourceCredentials {
     /// Sensitive HTTP headers, separate from ordinary literal headers.
     #[serde(default)]
     pub headers: BTreeMap<String, EnvironmentReference>,
-    /// Workspace sources can only use values granted by their Client.
     #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) client_owned: bool,
-    /// The winning definition originated in the Workspace document.
     #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) workspace_source: bool,
-    /// Variables used in workspace HTTP endpoint and header templates.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) templates: BTreeMap<String, EnvironmentReference>,
     #[serde(skip)]
     pub(crate) captured: CredentialSnapshot,
     #[serde(skip)]
     pub(crate) resolved: Arc<OnceLock<Result<ResolvedSourceCredentials, String>>>,
-    /// Native transport literals remain write-only in every observation.
     #[serde(skip)]
     pub(crate) literal_redactions: Vec<ResolvedCredential>,
     #[serde(skip)]
     pub(crate) client_hydration: ClientHydrationState,
 }
 
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip predicate receives a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -173,7 +167,6 @@ impl PartialEq for SourceCredentials {
 }
 impl Eq for SourceCredentials {}
 
-/// Values exposed only to the existing process and connection constructors.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedSourceCredentials {
     pub environment: BTreeMap<String, ResolvedCredential>,
@@ -182,7 +175,6 @@ pub(crate) struct ResolvedSourceCredentials {
 }
 
 impl SourceCredentials {
-    /// Private process transfer of this already captured source environment.
     pub(crate) fn export_process_credentials(&mut self, output: &mut Vec<(String, String)>) {
         let base = output.len();
         for (index, reference) in self
@@ -242,7 +234,6 @@ impl SourceCredentials {
                     .map(ResolvedCredential::expose),
             );
         }
-        // Redact complete values before any overlapping shorter value.
         values.sort_unstable_by(|left, right| right.len().cmp(&left.len()).then(left.cmp(right)));
         values.dedup();
         values.retain(|value| !value.is_empty());

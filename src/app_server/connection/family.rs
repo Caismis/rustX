@@ -1,34 +1,20 @@
-//! Exhaustive classification of every request into the family that serves it.
-//!
-//! The connection owner admits every request once; this classification only
-//! decides which handler the admitted request reaches. A new protocol method
-//! must name its family here, so it can never silently bypass its owner.
 use crate::app_server::protocol::{AttachmentTarget, Method};
 
-/// The handler family of one typed request.
 #[derive(Clone, Copy)]
 pub(super) enum Family<'a> {
-    /// Negotiation and server-level reads the connection owner answers itself.
     Connection,
     Environment,
-    /// Transport-authorized delivery reads, registered before dispatch.
     Delivery,
-    /// Attachment relationships and submission intent before attachment.
     Attachment,
-    /// Session catalog reads and commits.
     Catalog,
-    /// Bounded historical reads of a Session's committed lineage.
     History,
-    /// Configuration sources, settings and reconciliation.
     Configuration,
-    /// Durable Scheduler storage operations, independent of attachments.
     Scheduler,
-    /// Operations on one exact attachment's live runtime.
     Runtime(&'a AttachmentTarget),
 }
 
 impl Family<'_> {
-    #[allow(clippy::too_many_lines)] // Exhaustive public RPC routing keeps new variants from silently bypassing their owner.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn of(method: &Method) -> Family<'_> {
         match method {
             Method::CommandExec(..)

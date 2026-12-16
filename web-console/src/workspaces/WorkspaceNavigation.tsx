@@ -162,7 +162,6 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
 
 const UNAVAILABLE_GRACE_MS = 750;
 
-/** Only the individual activity row observes execution; the browser stays catalog-owned. */
 function LiveSessionNode({ client, node, children, transition }: { client: AppServerClient; node: SessionNode; transition?: SessionTransition; children: (node: SessionNode) => ReactNode }) {
   const tx = useTranslation();
   const taskCopy = useTaskCopy(), locale = useLocale().active;
@@ -199,8 +198,6 @@ function LiveSessionNode({ client, node, children, transition }: { client: AppSe
   }, [client, node.id, activity]);
   const previous = retained.current;
   const lastKnown = activity.connected && previous?.client === client && previous.id === node.id && previous.generation === activity.generation ? previous : undefined;
-  // A busy native metadata lock briefly withholds status even after a resync.
-  // Allow its recovery notification to arrive before showing a row warning.
   const missing = activity.synchronized && !activity.runtimeStatus;
   useEffect(() => {
     if (!lastKnown || !missing) return;

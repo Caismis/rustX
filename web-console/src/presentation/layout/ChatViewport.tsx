@@ -9,13 +9,7 @@ const FOLLOW_THRESHOLD = 25;
 const TOP_LOAD_THRESHOLD = 160;
 const SCROLL_SAMPLE_MS = 500;
 const SCROLL_MEMORY_LIMIT = 200;
-/** Detached reading survives the selected-only mount lifecycle, like Harness's
- * per-session ChatScrollPosition map and ZCode's scroll memory. Following views
- * store no entry; a saved position is presentation state only. */
 const scrollMemory = new Map<string, ReadingPosition>();
-/** A Turn reads from its prompt. The native anchor is the Turn's first owned
- * row (process or response), so a jump lands on the user prompt rows that
- * immediately open it. Otherwise the first Turn hides the conversation start. */
 function turnStart(row: HTMLElement) {
   let start = row;
   for (let previous = row.previousElementSibling; previous instanceof HTMLElement && previous.dataset.chatFlowKind === 'user'; previous = previous.previousElementSibling)
@@ -93,8 +87,6 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
     if (!el) return;
     const top = el.getBoundingClientRect().top, rows = this.rows();
     const index = Math.max(0, rows.findIndex(row => row.getBoundingClientRect().bottom > top));
-    // A vanished row falls back to the next, then preceding row, then a clamped
-    // absolute reading offset. No missing-anchor fallback enters follow mode.
     return { top: el.scrollTop, anchors: [rows[index], rows[index + 1], rows[index - 1]].filter(Boolean).map(row => ({ key: row.dataset.chatAnchorKey!, top: row.getBoundingClientRect().top - top })) };
   }
   private markLayoutDirty = () => {
@@ -106,10 +98,6 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
   };
   private onComposerInput = (event: Event) => {
     if (!(event.target as Element).closest('[data-composer-seat]')) return;
-    // Editing can move the scrollport as the browser reveals the textarea's
-    // caret (especially replacing a multiline selection). Acknowledge that
-    // layout movement without turning it into reader intent. The frame then
-    // follows the tail or restores the existing reading anchor as usual.
     this.writtenTop = this.scroller()!.scrollTop;
     this.markLayoutDirty();
   };
@@ -118,16 +106,10 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
     this.frame = undefined;
     const el = this.scroller();
     if (!this.mounted || !el || el.closest('[hidden]')) return;
-    // A sample that expired while this resident view was hidden must settle
-    // reader intent before following can move the newly visible scrollport.
     if (this.deferredScrollSample) this.sampleScroll();
-    // Native scrolling can precede its scroll event. Adopt reader movement
-    // before a queued layout correction gets a chance to overwrite it.
     this.onScroll();
     const floor = Math.max(0, el.scrollHeight - el.clientHeight);
     el.querySelector('[data-composer-seat]')?.toggleAttribute('data-sticky-overflow', floor > 0);
-    // A pending reader gesture owns the scrollport until scrollend or the
-    // Harness sampling interval. Streaming and resize cannot pull it back.
     if (this.scrollSample !== undefined) return;
     let desired = el.scrollTop;
     const navigation = this.navigation;
@@ -148,9 +130,6 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
         desired = el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.top;
         this.pendingRestore = undefined;
       } else if (this.pendingRestore && this.props.initialHistoryLoading) {
-        // A saved position outside the still-loading window is not yet
-        // representable. Park at the tail instead of clamping into a false one;
-        // the restore releases when its anchor rows materialize.
         desired = floor;
       } else {
         desired = this.reading.top;
@@ -161,8 +140,6 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
     // The sole automatic scroll-position assignment in Chat.
     if (Math.abs(el.scrollTop - desired) > 0.5) el.scrollTop = desired;
     this.writtenTop = el.scrollTop;
-    // A pending restore keeps its saved anchors; the parked tail position is
-    // not the reader's position and must not replace them.
     this.reading = this.following ? undefined : this.pendingRestore ? this.reading : this.position();
     this.publishActive();
   };
@@ -170,21 +147,11 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
     const el = this.scroller();
     if (!el) return;
     const regions = [...(this.content.current?.querySelectorAll<HTMLElement>('[data-chat-turn-owner]') ?? [])].filter(row => !row.closest('[hidden]'));
-    // Match Harness: read inside the content, below the scrollport padding.
     const line = el.getBoundingClientRect().top + Math.min(96, el.clientHeight * 0.2);
-    // Like Harness, gaps and ordinary message anchors keep the preceding
-    // reading turn; before the first region, select the first loaded turn.
-    // This is reading proximity, not ownership of those unowned messages:
-    // only native-owned regions supply identities, never exact locate anchors.
-    // Tail following also applies after an Attempt settles. A short final
-    // reply need not reach the reading line to own the bottom of the page.
     const first = regions[0];
     const region = this.following ? regions.at(-1)
       : regions.reverse().find(row => row.getBoundingClientRect().top <= line) ?? first;
     const owner = region?.dataset.chatTurnOwner;
-    // A successful explicit jump owns selection until the reader moves.
-    // The final prompt may be clamped by the scroll limit, or its owned
-    // response may begin below the reading line. Neither selects its predecessor.
     const landed = this.landed;
     const located = landed?.current() && regions.some(row => row.dataset.chatTurnOwner === landed.anchor)
       ? landed.anchor : undefined;
@@ -195,8 +162,6 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
   };
   private onScroll = () => {
     const el = this.scroller()!;
-    // Resident conversations disappear from layout while a sibling is open.
-    // Their zero geometry is not a scroll gesture or a new reading position.
     if (el.closest('[hidden]')) return;
     this.adoptScroll(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight));
   };
@@ -237,8 +202,6 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
     this.following = Math.abs(Math.max(0, el.scrollHeight - el.clientHeight) - el.scrollTop) <= FOLLOW_THRESHOLD;
     this.reading = this.following ? undefined : position ?? this.position();
     this.writtenTop = el.scrollTop;
-    // Sampling may have held a layout correction through a native clamp.
-    // Queue its owner before the state update can snapshot that clamped offset.
     if (!this.following) this.markLayoutDirty();
     if (this.state.detached === this.following) this.setState({ detached: !this.following });
     if (!this.following) this.checkTopLoad();
@@ -273,8 +236,6 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
   };
   private saveMemory(key?: string) {
     if (!key) return;
-    // Refs may already be detached during unmount; the maintained reading
-    // position and pending gesture capture the freshest semantic state.
     const following = this.scrollSample !== undefined && this.pendingFollowing !== undefined
       ? this.pendingFollowing : this.following;
     const reading = following ? undefined : this.pendingReading ?? this.reading;
@@ -296,8 +257,6 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
   componentDidMount() {
     this.mounted = true;
     const scroller = this.scroller()!;
-    // A resident session scroller can retain the previous view's position.
-    // Its initial offset is layout state, not a new reader gesture.
     this.writtenTop = scroller.scrollTop;
     if (this.restoreMemory(this.props.memoryKey) && !this.state.detached) {
       this.setState({ detached: true });
@@ -310,8 +269,6 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
     if (scroller.clientHeight) this.commitLayout();
     else this.markLayoutDirty();
     if (typeof ResizeObserver !== 'undefined') {
-      // Resize delivery is already after layout and before paint. Queuing a
-      // frame here would first paint a newly selected chat at the old offset.
       this.observer = new ResizeObserver(this.commitLayout);
       this.observer.observe(this.content.current!);
       this.observer.observe(scroller);
@@ -322,10 +279,8 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
   getSnapshotBeforeUpdate() {
     const el = this.scroller();
     if (!el || el.closest('[hidden]')) return {};
-    // A shorter projection may clamp layout before the browser's scroll event.
     const floor = Math.max(0, el.scrollHeight - el.clientHeight);
     if (floor < this.writtenTop && el.scrollTop === floor) this.writtenTop = floor;
-    // Preserve the original anchor across multiple commits before the frame.
     const position = this.position();
     if (!this.following && !this.pendingRestore && this.frame === undefined) this.reading = position;
     return { first: this.rows()[0]?.dataset.chatAnchorKey, position, top: el.scrollTop, floor: Math.max(0, el.scrollHeight - el.clientHeight) };
@@ -345,9 +300,6 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
       if (this.state.detached !== restored) this.setState({ detached: restored });
       this.commitLayout(); return;
     }
-    // Preserve movement that occurred before React touched the DOM, even if
-    // its scroll event has not arrived. DOM replacement can then clamp the
-    // offset; acknowledge that layout result before another commit/frame.
     if (before.top !== undefined && before.floor !== undefined) this.adoptScroll(before.top, before.floor, before.position);
     this.writtenTop = this.scroller()?.scrollTop ?? this.writtenTop;
     const rows = this.rows();
@@ -357,8 +309,6 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
       if (!this.state.detached) this.setState({ detached: true });
     }
     if (_previous !== this.props) {
-      // A cold preview and its live history can have very different heights.
-      // Position the newly committed rows before this frame can be painted.
       if (_previous.initialHistoryLoading || this.props.initialHistoryLoading || !before.first && rows.length) this.commitLayout();
       else this.markLayoutDirty();
     }

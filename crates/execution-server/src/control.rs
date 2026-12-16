@@ -1,5 +1,3 @@
-//! Bounded control queues, validated receipts, and independent lane workers.
-
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -44,9 +42,6 @@ impl Drop for ConfigWatchWakeGuard {
 
 static NEXT_PAIR_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// The shared state behind the cloneable [`ControlHandle`]: the bounded
-/// command queue, the one in-flight command awaiting its receipt, and
-/// the terminal error every orphan waiter is resolved with.
 pub(super) struct ControlShared {
     pair_id: u64,
     state: Mutex<ControlState>,
@@ -64,20 +59,13 @@ pub(super) struct ControlState {
     /// Queued commands not yet delivered to the peer — FIFO, one per
     /// answered poll.
     pub(super) queue: VecDeque<ControlCommand>,
-    /// The command the last turn delivered, awaiting its receipt.
     inflight: Option<ControlCommand>,
-    /// The worker's stop handle — set once at spawn.
     stop: Option<ChannelShutdown>,
-    /// Whether [`ControlHandle::stop`] requested an orderly end — the
-    /// worker exits without detaching the pair.
     stop_requested: bool,
-    /// The terminal error new and orphan waiters resolve to once the
-    /// lane is dead.
     closed: Option<io::Error>,
     config_watch_wakers: ConfigWatchWakers,
 }
 
-/// One queued or in-flight server command and its private waiter.
 pub(super) struct ControlCommand {
     request: ControlRequest,
     deadline: Option<Instant>,
@@ -121,8 +109,6 @@ impl ControlShared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Queues `request` and returns the receipt future — refused
-    /// immediately when the bounded queue is full or the lane is dead.
     pub(super) fn enqueue(
         &self,
         request: ControlRequest,
@@ -171,11 +157,6 @@ impl ControlShared {
         }
     }
 
-    /// Delivers the poll's receipt to the in-flight waiter. Every legal
-    /// shape is checked against the command it answers: a receipt with
-    /// no in-flight command, a missing receipt for a delivered one, or a
-    /// receipt the wrong shape or echo for its request is a protocol
-    /// violation that fails the lane, not just the waiter.
     pub(super) fn resolve(
         &self,
         receipt: Option<ControlReply>,
@@ -202,9 +183,6 @@ impl ControlShared {
                     let _ = command.responder.send(Ok(reply));
                     true
                 } else {
-                    // The dishonest receipt still consumes the command:
-                    // the waiter learns the lane failed, never a false
-                    // success.
                     let _ = command.responder.send(Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "control receipt does not match its request",
@@ -231,9 +209,6 @@ impl ControlShared {
             .and_then(|command| command.deadline)
     }
 
-    /// Moves the next queued command into the in-flight slot — only
-    /// while nothing is in flight: at most one server command is ever
-    /// outstanding on the lane.
     fn next_command(&self) -> Option<ControlRequest> {
         let mut state = self.lock();
         if state.inflight.is_some() {
@@ -270,14 +245,10 @@ impl ControlShared {
         }
     }
 
-    /// Arms the worker's stop handle — once, at spawn.
     pub(super) fn arm_stop(&self, stop: ChannelShutdown) {
         self.lock().stop = Some(stop);
     }
 
-    /// Orderly stop: the worker exits without detaching the pair —
-    /// the pair's own teardown is the caller's. Every waiter resolves
-    /// closed and the worker's read wakes.
     fn close(&self, error: io::Error) {
         let (stop, wakers) = {
             let mut state = self.lock();
@@ -295,11 +266,6 @@ impl ControlShared {
         }
     }
 
-    /// The worker's teardown: resolve every orphan waiter — commands
-    /// never delivered and the in-flight one never answered — then mark
-    /// the lane closed so late callers fail instead of queueing. This
-    /// is never an orderly stop: the pair's fate is decided by the
-    /// caller that observes the lane ended.
     pub(super) fn terminate(&self, error: io::Error) {
         let wakers = {
             let mut state = self.lock();
@@ -389,7 +355,6 @@ impl ControlShared {
         }
     }
 
-    /// Whether the shutdown was requested through [`Self::close`].
     fn stop_requested(&self) -> bool {
         self.lock().stop_requested
     }
@@ -560,8 +525,6 @@ impl ControlHandle {
                     if disposition != ProcessCancelDisposition::Pending {
                         return Ok(disposition);
                     }
-                    // Yield the lane to live cancellations and health checks while the
-                    // Client's blocking worker looks up this identity.
                     pending = true;
                     std::thread::sleep(
                         deadline
@@ -740,8 +703,6 @@ impl ControlHandle {
         self.shared.pair_id
     }
 
-    /// Orderly stop: waiters resolve closed and the worker's read wakes.
-    /// The pair's teardown is the connection's.
     pub(super) fn stop(&self) {
         self.shared.close(io::Error::new(
             io::ErrorKind::BrokenPipe,
@@ -750,21 +711,12 @@ impl ControlHandle {
     }
 }
 
-/// The control worker's ownership: the handle for callers and the
-/// bounded join for teardown.
 pub(super) struct ControlWorker {
     pub(super) handle: ControlHandle,
     pub(super) join: JoinHandle<()>,
 }
 
 impl ControlWorker {
-    /// Spawns the one bounded worker that owns the committed control
-    /// channel: it reads [`ControlPoll`]s, resolves the in-flight
-    /// command's waiter from each receipt, and answers with
-    /// [`ControlTurn`]s carrying the next queued command. Every frame
-    /// runs under a per-frame deadline. An in-flight Revoke uses its
-    /// original command deadline for the receipt. The lane's own
-    /// shutdown handle wakes a blocked read on stop or fence.
     #[allow(clippy::too_many_lines)]
     pub(super) fn spawn(
         mut channel: RecordChannel,
@@ -803,9 +755,6 @@ impl ControlWorker {
                             );
                         }
                     };
-                    // The client's own sequence must advance exactly:
-                    // a skip or replay is a protocol violation, not a
-                    // dropped frame to tolerate.
                     if poll.sequence.get() != next_sequence
                         || poll.ready_watches.len() > MAX_READY_CONFIG_WATCHES
                     {
@@ -859,9 +808,6 @@ impl ControlWorker {
                     }
                 };
                 if !shared.stop_requested() {
-                    // A lane that ended without an orderly stop detaches
-                    // the pair: the seized data handle interrupts any
-                    // blocked exchange, and no dispatch starts again.
                     worker_owner
                         .detach_control(&connection, recoverable)
                         .shutdown();
@@ -881,9 +827,6 @@ impl ControlWorker {
         }
     }
 
-    /// Orderly stop: close the lane, wake the worker, join it. The join
-    /// is bounded — the worker's own frame deadline plus the shutdown
-    /// it just received — and the caller never holds a global lock.
     pub(super) fn stop(self) {
         self.handle.stop();
         let _ = self.join.join();
@@ -894,8 +837,6 @@ fn send_turn(channel: &mut RecordChannel, turn: &ControlTurn, deadline: Instant)
     channel.send(&encode_record(turn)?, Some(deadline))
 }
 
-/// Whether a poll receipt is the exact answer the in-flight request
-/// requires — shape and echo both.
 pub(super) fn receipt_matches(request: &ControlRequest, reply: &ControlReply) -> bool {
     match (request, reply) {
         (ControlRequest::Health { nonce }, ControlReply::Healthy { nonce: echoed }) => {

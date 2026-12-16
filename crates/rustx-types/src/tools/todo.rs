@@ -131,7 +131,6 @@ impl TodoSnapshot {
             if content != content.trim() {
                 return Err(TodoSnapshotError::Untrimmed);
             }
-            // Task labels reach terminal panels and status reminders verbatim.
             if let Some(ch) = content.chars().find(|ch| ch.is_control() || matches!(ch,
                 '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
                 return Err(TodoSnapshotError::ControlCharacter(ch));

@@ -24,7 +24,6 @@ it('rejects a repeated key at any depth, located by line and column and never by
     expect(parsed).toEqual({ ok: false, error: { kind: 'duplicate_key', line, column } });
     expect(JSON.stringify(parsed)).not.toMatch(/SECRET|"[a-z]"/);
   }
-  // The same key in sibling objects or as a string value is not a repeat.
   expect(parseRequestParams('{"a":{"k":1},"b":{"k":1},"c":["a","a"],"d":"a"}').ok).toBe(true);
   expect(parseRequestParams('{"s":"{\\"a\\":1,\\"a\\":2}"}').ok).toBe(true);
 });
@@ -39,7 +38,6 @@ it('refuses a number JSON.parse would round, on its text, before any value exist
     ['{"a":{"b":[1,{"c":[2.5,9007199254740993]}]}}', 1, 24],
     ['{\n  "a": [\n    -18446744073709551616\n  ]\n}', 3, 5],
   ] as const) expect(parseRequestParams(text)).toEqual({ ok: false, error: { kind: 'inexact_number', line, column } });
-  // A digit inside a string is not a number.
   expect(parseRequestParams('{"s":"9007199254740993","k9007199254740993":1}').ok).toBe(true);
 });
 
@@ -50,8 +48,6 @@ it('keeps every binary64-exact number exactly, whatever its spelling', () => {
   expect(parsed.value.a).toBe(9007199254740992);
   expect(parsed.value.d).toBe(1.5);
   expect(parsed.value.k).toBe(1e19);
-  // The structured value the browser submits prints back to the same numbers
-  // (JSON has one zero: -0 is sent as 0).
   const sent = parseRequestParams(JSON.stringify(parsed.value));
   expect(sent.ok && JSON.stringify(sent.value)).toBe(JSON.stringify(parsed.value));
 });

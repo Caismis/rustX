@@ -1,5 +1,3 @@
-//! Comparison, composition and admission of one immutable prospective
-//! Session capture. Nothing here reads a source document again.
 use super::units::{copy_unit_provenance, owns, unit_keys};
 use super::{
     AdmittedSessionConfig, BTreeMap, CurrentRuntimeConfig, IndependentPolicy, Origin,
@@ -11,8 +9,6 @@ use crate::runtime::capability_inspection::{
 
 const AGENT_MODEL_UNAVAILABLE: &str = "selected Agent model is unavailable";
 
-/// The authored Agent remains available for editing. Its explicit model must
-/// exist before the Root can advertise the Agent for delegation.
 pub(super) fn omit_agents_without_models(
     config: &mut CurrentRuntimeConfig,
     subagents: &crate::runtime::subagent::AgentCatalog,
@@ -21,7 +17,6 @@ pub(super) fn omit_agents_without_models(
     let mut diagnostics = Vec::new();
     config.agent.agents.retain(|name| {
         let Some(definition) = subagents.get(name) else {
-            // A missing or malformed Agent definition is still a source error.
             return true;
         };
         let Some(selection) = definition.model() else {
@@ -49,9 +44,6 @@ fn missing_agent_model_field(
     if models.model(&selection.model).is_err() {
         Some("model.model")
     } else {
-        // Resolve against this catalog: an explicit auxiliary naming a missing
-        // model returns Err from auxiliary_selection (it looks the model up).
-        // Do not require Ok-then-filter — that dead path never sees the miss.
         match crate::model::session::auxiliary_selection(models, selection) {
             Ok(_) => None,
             Err(_) => Some("model.auxiliary"),
@@ -75,9 +67,6 @@ fn agent_model_can_bind(
 }
 
 impl ProspectiveSessionConfig {
-    /// The physical/profile closure admitted by Root selection and Workflow
-    /// Agent nodes (including nested nodes and invocation overrides). Unrelated
-    /// catalog entries remain inert.
     pub(in crate::local_runtime) fn admitted_agent_dependencies(
         &self,
     ) -> std::collections::BTreeSet<crate::runtime::subagent::SubagentName> {
@@ -85,9 +74,6 @@ impl ProspectiveSessionConfig {
             self.config.agent.agents.iter().cloned().collect();
         for id in &self.config.agent.workflows {
             if let Some(entry) = self.workflows.entries().get(id) {
-                // Missing profiles are a definitive admission failure. Keep
-                // their source and diagnostics, but not a fatal Session demand.
-                // Unprepared external tools alone must not remove dependencies.
                 if entry
                     .source
                     .agent_nodes()
@@ -122,7 +108,6 @@ impl ProspectiveSessionConfig {
         config.subagents = super::super::config::SubagentsDocument::default();
         config.agent.model = None;
         config.agent.agents_md = super::super::config::AgentProjectInstructionsDocument::default();
-        // Inert definitions are not resource demand.
         let demand = super::super::composition::admitted_source_demand(
             &config,
             &self.subagents,
@@ -133,8 +118,6 @@ impl ProspectiveSessionConfig {
         config.hooks.clear();
         config.hook_grants.clear();
         config.phase_budget_seconds.clear();
-        // Freeze bindings even when a child or a deferred namespace is the
-        // only consumer. Each Workflow node can replace its Profile's grants.
         let mut selected = std::collections::BTreeSet::new();
         let mut include = |tools: &crate::capabilities::selection::ToolSelectionDocument| {
             selected.extend(
@@ -169,9 +152,6 @@ impl ProspectiveSessionConfig {
         (config, demand.sources)
     }
 
-    /// Compare independently prepared capability inputs, excluding context and
-    /// provider units. Authored revisions and shadowed/unselected metadata are
-    /// not effective resource identities.
     pub(crate) fn same_capabilities(&self, other: &Self) -> bool {
         let (a, demand_a) = self.normalized_capabilities();
         let (b, demand_b) = other.normalized_capabilities();
@@ -204,9 +184,6 @@ impl ProspectiveSessionConfig {
         }) {
             return false;
         }
-        // Runtime generations retain the complete frozen package catalog.
-        // A new snapshot can incorporate an undemanded package without
-        // preparing it, and gives later admissions the current source bytes.
         if self.managed_python != other.managed_python {
             return false;
         }
@@ -243,30 +220,16 @@ impl ProspectiveSessionConfig {
             && self.project_context_files == other.project_context_files
     }
 
-    /// Invocation overrides may select any eligible discovered Skill, including
-    /// one outside the statically selected dependency closure. Catalog changes
-    /// still need immutable publication, but never physical preparation.
     pub(crate) fn same_skill_catalog(&self, other: &Self) -> bool {
         self.skill_discovery == other.skill_discovery
     }
 
-    /// Whether every invocation an Attempt of this Session would freeze is
-    /// effectively unchanged: the primary and explicit Summary selection,
-    /// those of every admitted named Agent and of every direct Model node of
-    /// an enabled Workflow. Compared as resolved invocations
-    /// ([`ModelCatalog::same_invocation`]), so authored spelling and
-    /// unselected catalog entries never force a preparation, while any
-    /// provider binding, wire model, limit, Profile, reasoning or parameter
-    /// change does. Catalog edits reach future selections separately, through
-    /// catalog publication ([`Self::same_catalog`]).
     pub(crate) fn same_provider(&self, other: &Self) -> bool {
         self.same_session_model(other)
             && self.same_agent_models(other)
             && self.same_workflow_models(other)
     }
 
-    /// Whether two complete closures enable the same direct Workflow Model
-    /// nodes with effectively the same explicit invocations.
     fn same_workflow_models(&self, other: &Self) -> bool {
         let (left, right) = (
             self.workflow_model_selections(),
@@ -285,14 +248,10 @@ impl ProspectiveSessionConfig {
             })
     }
 
-    /// Whether the Session's own primary and explicit Summary selections
-    /// resolve to effectively the same invocations here as in `other`.
     pub(crate) fn same_session_model(&self, other: &Self) -> bool {
         self.same_model(self.session_model(), other, other.session_model())
     }
 
-    /// Whether two complete closures admit the same named Agents with
-    /// effectively the same model invocations.
     fn same_agent_models(&self, other: &Self) -> bool {
         let agents = self.admitted_agent_dependencies();
         agents == other.admitted_agent_dependencies()
@@ -311,18 +270,6 @@ impl ProspectiveSessionConfig {
             })
     }
 
-    /// Whether publishing this capture's catalog leaves every named Agent
-    /// and Workflow Model invocation of the `adopted` closure unchanged. Which Agents are admitted
-    /// and how they are defined stays the adopted closure's until Capability
-    /// adoption, so an Agent this source newly admits, drops or redefines is
-    /// that unit's change, never one to an adopted invocation. An adopted Agent
-    /// naming no model inherits the invoking Attempt's frozen model; one naming
-    /// a selection resolves it against the catalog the Session publishes, so
-    /// that selection must resolve to the same invocation here.
-    ///
-    /// The same holds for each explicit model a direct Model node of an
-    /// enabled Workflow names, at any depth. Creation may allow references
-    /// that no longer bind an invocation, or that lacked one before the edit.
     pub(crate) fn preserves_adopted_models(
         &self,
         adopted: &Self,
@@ -353,8 +300,6 @@ impl ProspectiveSessionConfig {
             })
     }
 
-    /// The explicit selection of every direct Model node in the Workflows
-    /// this capture enables, by Workflow and authored path.
     fn workflow_model_selections(
         &self,
     ) -> std::collections::BTreeMap<
@@ -386,7 +331,6 @@ impl ProspectiveSessionConfig {
         crate::model::session::same_session_invocation(&self.models, left, &other.models, right)
     }
 
-    /// The exact primary and Summary invocations that `FrozenModelSpec` binds.
     fn same_named_model(
         &self,
         left: &crate::model::session::SessionModelConfig,
@@ -413,23 +357,12 @@ impl ProspectiveSessionConfig {
         }
     }
 
-    /// Why this capture's catalog does not admit the Session's own selection,
-    /// when it does not. Such a capture is still a valid source generation:
-    /// the selection is the Session's to correct against this catalog, so it
-    /// is published and the selection reported unavailable, never re-chosen.
     pub(crate) fn selection_unavailable(&self) -> Option<String> {
         crate::model::session::analyze_session_model_config(&self.models, self.session_model())
             .err()
             .map(|error| error.to_string())
     }
 
-    /// Whether this capture publishes the same Model Catalog as `other`: the
-    /// Provider unit — the selectable Models with their Profiles, the
-    /// providers they bind, and the `agent.model` default the catalog is
-    /// validated with — regardless of what any Session selection resolves
-    /// to. A difference while every Session invocation is unchanged (or the
-    /// Session's selection is no longer admitted) is a catalog-only
-    /// publication: future selection changes, the current invocation does not.
     pub(crate) fn same_catalog(&self, other: &Self) -> bool {
         let provenance = |source: &BTreeMap<String, Origin>| {
             source
@@ -453,10 +386,6 @@ impl ProspectiveSessionConfig {
             && provenance(&self.provenance) == provenance(&other.provenance)
     }
 
-    /// This binding with `published`'s Model Catalog (the whole Provider unit
-    /// and its component revision) and every other input, including the
-    /// Session's own selection and the adopted-source baseline
-    /// (`source_revisions`), retained.
     pub(crate) fn with_published_catalog(mut self, published: &Self) -> Self {
         self.models = published.models.clone();
         std::sync::Arc::make_mut(&mut self.config)
@@ -489,8 +418,6 @@ impl ProspectiveSessionConfig {
         self
     }
 
-    /// Recompute Root eligibility using only the last published grants and
-    /// definitions. A returned model can make a formerly omitted grant usable.
     pub(super) fn with_creation_catalog(self, published: &Self) -> Self {
         let mut candidate = self.with_published_catalog(published);
         let config = std::sync::Arc::make_mut(&mut candidate.config);
@@ -593,8 +520,6 @@ impl ProspectiveSessionConfig {
                     super::WorkspaceResourceAuthority::Bound
                 )
             {
-                // The Client fenced these immutable definition bytes. The
-                // Server's path can name an entirely different resource.
                 continue;
             }
             let boundary = if role.layer == "workspace" {
@@ -608,7 +533,6 @@ impl ProspectiveSessionConfig {
         Ok(())
     }
 
-    /// An explicit Doctor plan is authorized for the directory it inspected.
     pub(crate) fn validate_probe_authority(&self) -> Result<(), String> {
         if let super::WorkspaceResourceAuthority::Authored(identity) = self.workspace_resources
             && super::capture::authored_workspace_identity(&self.workspace).ok() != Some(identity)
@@ -672,8 +596,6 @@ impl ProspectiveSessionConfig {
 }
 
 impl AdmittedSessionConfig {
-    /// Change only Session intent, retaining the exact published resources,
-    /// catalog and credential capture. No source or physical resource is reopened.
     pub(crate) fn with_model_selection(
         &self,
         selection: crate::model::session::SessionModelConfig,
@@ -685,8 +607,6 @@ impl AdmittedSessionConfig {
         retained
     }
 
-    /// This binding at `binding_revision` with `published`'s catalog and its
-    /// own selection, context and capabilities retained.
     pub(crate) fn with_published_catalog(
         &self,
         published: &ProspectiveSessionConfig,

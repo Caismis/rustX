@@ -276,11 +276,6 @@ async fn generation_bridge_survives_settlement_and_reopen() {
     );
 }
 
-/// A long scripted tool loop grows the durable authorities while the
-/// active execution retains only its current working state. Event and
-/// Request Snapshot inspection deliberately walks the store in bounded
-/// pages; the settlement result has no historical trace collections to
-/// retain or transfer.
 #[tokio::test]
 async fn long_attempt_history_is_durable_and_boundedly_inspectable() {
     const TOOL_TURNS: usize = 40;

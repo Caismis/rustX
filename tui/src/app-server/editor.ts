@@ -11,7 +11,6 @@ export class RestoredEditorOrderingError extends Error {
   }
 }
 
-/** Whether a flat editor change crosses a receipt-delimited text boundary. */
 function separatedText(content: readonly UserInputBlock[]): boolean {
   let sawText = false;
   let uploadAfterText = false;
@@ -47,8 +46,6 @@ export function retainedEditorBlocks(content: readonly UserInputBlock[], text: s
 
 export function editorSubmission(content: readonly UserInputBlock[], text: string): UserInputBlock[] {
   if (text === editorText(content)) return [...content];
-  // Adjacent text blocks form one editable region. An upload between text
-  // regions makes a flat edit ambiguous; reject before producing any payload.
   if (separatedText(content)) throw new RestoredEditorOrderingError();
   return replaceText(content, text);
 }

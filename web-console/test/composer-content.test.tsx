@@ -51,8 +51,6 @@ it('keeps an unsaved hydrated Goal objective draft while a Todo-only update wait
  server.held.add('conversation/checkpointValueRead');
  const ui = render(<Goal view={view}/>);
  const hydration = await server.waitFor('conversation/checkpointValueRead', 1);
- // Complete the Goal hydration and its React effects before starting a draft;
- // the later Todo-only update is the independently controlled read under test.
  await act(async () => server.socket.success(hydration, { type: 'checkpoint_value_chunk', chunk: { cut, domain: 'goal', item_offset: 0, path: ['current', 'objective'], offset: 0, readable_end: objective.length, next_offset: null, representation: 'utf8_text', bytes_base64: btoa(objective) } }));
  await screen.findByText(objective);
  fireEvent.click(screen.getByRole('button', { name: 'Edit goal objective' }));

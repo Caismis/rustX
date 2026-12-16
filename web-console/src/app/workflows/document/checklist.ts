@@ -63,7 +63,6 @@ function nodeProblems(node: NodeDefinition): ChecklistMessage[] {
   }
 }
 
-/** Nodes a run of the block can reach from its Start, over every exit. */
 function reachable(block: Block): Set<string> {
   const start = startOf(block), seen = new Set<string>(start ? [start] : []), queue = start ? [start] : [];
   for (let id = queue.shift(); id !== undefined; id = queue.shift())
@@ -97,8 +96,6 @@ export function checklist(document: WorkflowDocument, report?: WorkflowCheckRepo
     }
   };
   walk(document.block, []);
-  // The native check names its first problem. A node already listed keeps
-  // its own messages: they name the same problem in the author's words.
   const native = (path: string, text: ChecklistMessage['text']) => {
     const location = locate(path), key = keyOf(location.block, location.node);
     if (location.node && !lookup(document, location.block, location.node)) return;

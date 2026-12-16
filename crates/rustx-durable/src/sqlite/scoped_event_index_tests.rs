@@ -1,4 +1,3 @@
-//! Scope pruning must preserve nullable tool occurrence identity and history cuts.
 use super::*;
 use crate::presentation::{FactQuery, FactScope};
 use crate::sqlite::schema::{PRESENTATION_INDEXES, presentation_statements};
@@ -230,7 +229,7 @@ fn partial_tool_scope_keeps_null_owners_order_and_historical_cut() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One shared fixture compares both layouts, cuts, plans and pages.
+#[allow(clippy::too_many_lines)]
 fn agent_request_scope_keeps_bounded_seeks_and_excludes_unrelated_index_rows() {
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     let connection = store.lock().unwrap();

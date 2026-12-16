@@ -149,7 +149,7 @@ fn activity_collection(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // Exercise snapshot, replay and both agents in the same interleaving.
+#[allow(clippy::too_many_lines)]
 async fn drained_activity_preserves_terminal_owner_and_unrelated_live_updates() {
     use crate::runtime::observation::PublicationProjectionCommit;
     use crate::runtime::subagent::{AgentSnapshot, AgentState, SubagentActivity, SubagentState};

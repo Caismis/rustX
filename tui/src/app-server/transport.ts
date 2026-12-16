@@ -127,8 +127,6 @@ export abstract class BaseTransport implements AppServerTransport {
       }
       await this.writeMessage(message);
     });
-    // The chain must survive a failed write, or every later write would be
-    // rejected with a stale cause instead of the terminal one.
     this.#writeChain = next.catch((cause: unknown) => {
       if (cause instanceof TransportClosedError) {
         this.terminate(cause);

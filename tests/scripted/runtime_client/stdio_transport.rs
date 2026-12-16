@@ -47,15 +47,10 @@ use support::runtime_client_fixture::RuntimeClientFixture;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio::sync::watch;
 
-/// The outer liveness guard of one whole wait. Every wait below is exact;
-/// no assertion depends on this value.
 const LIVENESS_GUARD: Duration = Duration::from_secs(45);
 
-/// The client pipe capacity for ordinary records.
 const PIPE_BYTES: usize = 256 * 1024;
 
-/// The client pipe capacity for record-limit tests, large enough to hold a
-/// whole over-limit record without the session having to consume it.
 const LARGE_PIPE_BYTES: usize = 2 * STDIO_JSONL_MAX_RECORD_BYTES;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -74,25 +69,11 @@ async fn driver_resubscribe_retires_buffered_notifications_only_after_acceptance
     .await;
 }
 
-// ---------------------------------------------------------------------------
-// Test I/O
-// ---------------------------------------------------------------------------
-
-/// The number of complete records in a captured output buffer.
-///
-/// Records are LF-delimited, so complete records are exactly the delimiters
-/// written so far. Test bookkeeping over kilobyte buffers; a vectorized
-/// byte counter would be noise here.
 #[allow(clippy::naive_bytecount)]
 fn count_records(bytes: &[u8]) -> usize {
     bytes.iter().filter(|byte| **byte == b'\n').count()
 }
 
-/// An output sink that records every byte the transport writes.
-///
-/// `complete` publishes the number of whole records that reached the sink,
-/// so a test can wait on wire progress with a `watch` barrier instead of a
-/// sleep.
 #[derive(Clone)]
 struct CapturingSink {
     bytes: Arc<Mutex<Vec<u8>>>,
@@ -109,8 +90,6 @@ impl Default for CapturingSink {
 }
 
 impl CapturingSink {
-    /// The whole records written so far, ignoring a record still being
-    /// written. Safe to call while the session runs.
     fn complete_records(&self) -> Vec<String> {
         let bytes = self.bytes.lock().expect("sink lock").clone();
         let text = String::from_utf8(bytes).expect("the output stream is UTF-8");
@@ -120,8 +99,6 @@ impl CapturingSink {
             .collect()
     }
 
-    /// Waits until a whole record satisfying the predicate reached the
-    /// sink. Watch-driven: every wakeup is an actual write.
     async fn await_record(&self, mut predicate: impl FnMut(&str) -> bool) {
         let mut updates = self.complete.subscribe();
         tokio::time::timeout(LIVENESS_GUARD, async {
@@ -142,10 +119,6 @@ impl CapturingSink {
         .await
         .expect("the expected record must reach the output stream");
     }
-    /// The captured records, split on the record delimiter.
-    ///
-    /// A trailing empty element would mean a record without its LF, and an
-    /// interior empty element a blank line; both are asserted against.
     fn records(&self) -> Vec<String> {
         let bytes = self.bytes.lock().expect("sink lock").clone();
         let text = String::from_utf8(bytes).expect("the output stream is UTF-8");
@@ -166,7 +139,6 @@ impl CapturingSink {
         records
     }
 
-    /// The raw captured bytes.
     fn bytes(&self) -> Vec<u8> {
         self.bytes.lock().expect("sink lock").clone()
     }
@@ -196,8 +168,6 @@ impl AsyncWrite for CapturingSink {
     }
 }
 
-/// An output stream that always reports a broken pipe, counting attempts so
-/// a retry or a spin would be visible.
 #[derive(Clone, Default)]
 struct BrokenPipeSink {
     attempts: Arc<Mutex<usize>>,
@@ -225,22 +195,12 @@ impl AsyncWrite for BrokenPipeSink {
     }
 }
 
-/// The shared state of a gated output stream.
 struct GateState {
-    /// Whether writes are currently allowed through.
     open: bool,
-    /// Everything written so far.
     bytes: Vec<u8>,
-    /// The writer parked on a closed gate.
     waker: Option<Waker>,
 }
 
-/// An output stream that can be blocked deterministically.
-///
-/// Closing the gate parks the transport's current write; the `blocked` and
-/// `records` watches let a test wait for the exact moment the transport is
-/// stuck, and for exactly how many records reached the peer — with no
-/// sleeps anywhere.
 #[derive(Clone)]
 struct GatedSink {
     state: Arc<Mutex<GateState>>,
@@ -249,7 +209,6 @@ struct GatedSink {
 }
 
 impl GatedSink {
-    /// Creates an open gate.
     fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(GateState {
@@ -262,12 +221,10 @@ impl GatedSink {
         }
     }
 
-    /// Blocks every subsequent write until [`GatedSink::open`].
     fn close(&self) {
         self.state.lock().expect("gate lock").open = false;
     }
 
-    /// Releases the gate and wakes a parked writer.
     fn open(&self) {
         let waker = {
             let mut state = self.state.lock().expect("gate lock");
@@ -280,7 +237,6 @@ impl GatedSink {
         }
     }
 
-    /// Waits until the transport is parked on a blocked write.
     async fn await_blocked(&self) {
         let mut blocked = self.blocked.subscribe();
         tokio::time::timeout(LIVENESS_GUARD, blocked.wait_for(|blocked| *blocked))
@@ -289,7 +245,6 @@ impl GatedSink {
             .expect("the gate channel stays open");
     }
 
-    /// Waits until at least `count` complete records reached the peer.
     async fn await_records(&self, count: usize) {
         let mut records = self.records.subscribe();
         tokio::time::timeout(LIVENESS_GUARD, records.wait_for(|seen| *seen >= count))
@@ -298,7 +253,6 @@ impl GatedSink {
             .expect("the record channel stays open");
     }
 
-    /// Captures completed wire records while the gate is open.
     fn complete_records(&self) -> Vec<String> {
         let state = self.state.lock().expect("gate lock");
         let text = std::str::from_utf8(&state.bytes).expect("the output stream is UTF-8");
@@ -308,7 +262,6 @@ impl GatedSink {
             .collect()
     }
 
-    /// The number of complete records written so far.
     fn record_count(&self) -> usize {
         *self.records.borrow()
     }
@@ -344,26 +297,14 @@ impl AsyncWrite for GatedSink {
     }
 }
 
-/// The shared state of a test-driven input stream.
 struct ScriptedInputState {
-    /// Bytes made readable but not yet taken by the transport's reader.
     readable: VecDeque<u8>,
-    /// How many bytes the transport's reader has taken so far.
     taken: usize,
     /// Whether the stream has been closed (EOF).
     closed: bool,
-    /// The reader parked on an exhausted stream.
     waker: Option<Waker>,
 }
 
-/// An input stream a test feeds byte-exactly.
-///
-/// `progress` publishes `(bytes taken by the reader, reader parked waiting
-/// for more)` as one value, so a test can establish the exact state "every
-/// pushed byte has been consumed and the reader is now waiting for the rest
-/// of a record" with a `watch` barrier rather than a sleep. `parked` is only
-/// ever published from a poll that found the stream exhausted, so the pair
-/// cannot report a park that happened before the last bytes were taken.
 #[derive(Clone)]
 struct ScriptedInput {
     state: Arc<Mutex<ScriptedInputState>>,
@@ -371,7 +312,6 @@ struct ScriptedInput {
 }
 
 impl ScriptedInput {
-    /// Creates an open, empty stream.
     fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(ScriptedInputState {
@@ -384,8 +324,6 @@ impl ScriptedInput {
         }
     }
 
-    /// Makes `bytes` readable, wakes a parked reader, and reports how many
-    /// bytes were pushed.
     fn push(&self, bytes: &[u8]) -> usize {
         let waker = {
             let mut state = self.state.lock().expect("input lock");
@@ -410,8 +348,6 @@ impl ScriptedInput {
         }
     }
 
-    /// Waits until the reader has taken exactly `taken` bytes and is parked
-    /// waiting for more.
     async fn await_parked_after(&self, taken: usize) {
         let mut progress = self.progress.subscribe();
         tokio::time::timeout(
@@ -452,26 +388,12 @@ impl AsyncRead for ScriptedInput {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Session harness
-// ---------------------------------------------------------------------------
-
-/// The outcome of one captured stdio session.
 struct SessionOutcome {
-    /// The records the transport wrote.
     records: Vec<String>,
-    /// The raw bytes the transport wrote.
     bytes: Vec<u8>,
-    /// The session result.
     result: Result<StdioSessionEnd, StdioTransportError>,
 }
 
-/// Runs one stdio session over the given input byte chunks and returns
-/// everything it wrote plus its outcome.
-///
-/// Each chunk is one underlying write, so a caller controls exactly how
-/// records are split across or coalesced into reads. The input stream is
-/// closed after the last chunk.
 async fn run_session(
     endpoint: RuntimeClientEndpoint,
     chunks: &[&[u8]],
@@ -484,8 +406,6 @@ async fn run_session(
         async move { serve_stdio_jsonl_with_io(endpoint, session_input, sink).await }
     });
     for chunk in chunks {
-        // A session that already failed has dropped its reader; the write
-        // failing is exactly that, and the assertion is on the outcome.
         if client.write_all(chunk).await.is_err() {
             break;
         }
@@ -503,26 +423,22 @@ async fn run_session(
     }
 }
 
-/// One `initialize` record.
 fn initialize_record(id: u64) -> Vec<u8> {
     let version = RUNTIME_CLIENT_PROTOCOL_VERSION;
     format!("{{\"method\":\"initialize\",\"id\":{id},\"protocol_version\":{version}}}\n")
         .into_bytes()
 }
 
-/// Parses one captured record as a response.
 fn as_response(record: &str) -> RuntimeClientResponse {
     serde_json::from_str(record).expect("the record is a Runtime Client response")
 }
 
-/// Joins activation's projection publication before opening test I/O.
 async fn await_initial_activation(host: &RuntimeClientHost) {
     tokio::time::timeout(LIVENESS_GUARD, host.projection_settled())
         .await
         .expect("activation's projection settles");
 }
 
-/// Validates identity-only initialization and the independent wire checkpoint.
 fn bootstrap_cursor(records: &[String], conversation: &str) -> RuntimeClientCursor {
     assert_eq!(
         records.len(),
@@ -550,7 +466,6 @@ fn bootstrap_cursor(records: &[String], conversation: &str) -> RuntimeClientCurs
     checkpoint.cursor
 }
 
-/// Confirms the transport subscribed after exactly the captured native cursor.
 fn assert_subscribed(record: &str, cursor: RuntimeClientCursor) {
     let response = as_response(record);
     assert_eq!(response.id.get(), 2);
@@ -563,12 +478,10 @@ fn assert_subscribed(record: &str, cursor: RuntimeClientCursor) {
     );
 }
 
-/// Parses one captured record as a notification.
 fn as_event(record: &str) -> RuntimeClientProtocolEvent {
     serde_json::from_str(record).expect("the record is a Runtime Client notification")
 }
 
-/// Whether a captured record is a notification.
 fn is_event(record: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(record)
         .expect("the record is JSON")
@@ -576,7 +489,6 @@ fn is_event(record: &str) -> bool {
         .is_some()
 }
 
-/// A host with no scripted turns.
 async fn idle_host(conversation: &str) -> RuntimeClientHost {
     RuntimeClientFixture::builder(conversation)
         .build()
@@ -585,12 +497,6 @@ async fn idle_host(conversation: &str) -> RuntimeClientHost {
         .1
 }
 
-// ---------------------------------------------------------------------------
-// Input framing
-// ---------------------------------------------------------------------------
-
-/// LF delimits records: several records coalesced into one underlying write
-/// are separated exactly, and each produces exactly one response.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn coalesced_records_in_one_read_are_separated() {
     let host = idle_host("conv_c5795629-01f9-7187-9de4-8c27e7ee2e94").await;
@@ -608,7 +514,6 @@ async fn coalesced_records_in_one_read_are_separated() {
     }
 }
 
-/// One record split across many underlying reads is reassembled exactly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_record_split_across_reads_is_reassembled() {
     let host = idle_host("conv_e3187d9c-22a5-70e4-aa5a-268c493723ff").await;
@@ -645,8 +550,6 @@ async fn crlf_records_are_accepted() {
     assert!(!outcome.bytes.contains(&b'\r'));
 }
 
-/// An escaped newline inside a JSON string stays inside one record and
-/// reaches canonical history unchanged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_escaped_newline_stays_inside_one_record() {
     let fixture = RuntimeClientFixture::builder("conv_c8a69c05-9883-7c08-8986-89db60129daa")
@@ -669,9 +572,6 @@ async fn an_escaped_newline_stays_inside_one_record() {
         as_response(&outcome.records[1]).result,
         Some(RuntimeClientResult::InboundAccepted { .. })
     ));
-    // Acceptance is durable and asynchronous from admission: wait for the
-    // admitted attempt to settle so the committed inbound is deterministically
-    // folded into the snapshot before it is read.
     fixture.runtime.attempt_settlement(0).await;
     let (snapshot, _) = fixture
         .host
@@ -689,8 +589,6 @@ async fn an_escaped_newline_stays_inside_one_record() {
     );
 }
 
-/// A physical newline terminates the record, so pretty-printed multiline
-/// JSON fails as the first malformed record and applies nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn physical_multiline_json_is_a_framing_failure() {
     let fixture = RuntimeClientFixture::builder("conv_7497fd1c-1fc5-755e-9639-5010102ad26c")
@@ -719,12 +617,6 @@ async fn physical_multiline_json_is_a_framing_failure() {
     );
 }
 
-/// Every structurally invalid record is transport-fatal, applies nothing,
-/// and produces no fabricated protocol record.
-///
-/// The Runtime Client protocol has no uncorrelated error envelope; a malformed frame may
-/// not even carry a request id, so inventing one would be a second
-/// protocol.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invalid_records_are_fatal_and_write_nothing() {
     let cases: [(&str, &[u8]); 7] = [
@@ -842,10 +734,7 @@ async fn eof_distinguishes_a_boundary_from_a_truncated_record() {
 ///    and receives its correlated response.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_partly_read_record_survives_an_event_winning_the_select() {
-    /// The prefix of the pending request, carrying its correlation id: a
-    /// response for it can only exist if these exact bytes survived.
     const REQUEST_PREFIX: &[u8] = br#"{"method":"checkpoint_get","id":7"#;
-    /// The rest of that request, released only after the event was written.
     const REQUEST_SUFFIX: &[u8] = b"}\n";
 
     let fixture = RuntimeClientFixture::builder("conv_35db73dd-716a-7150-92fc-a523f3847c9d")
@@ -861,8 +750,6 @@ async fn a_partly_read_record_survives_an_event_winning_the_select() {
         async move { serve_stdio_jsonl_with_io(endpoint, input, sink).await }
     });
 
-    // 1. Initialization admits an identity; the independent checkpoint
-    //    supplies the actual native cursor for the subscription.
     let mut fed = input.push(&initialize_record(1));
     fed += input.push(b"{\"method\":\"checkpoint_get\",\"id\":4}\n");
     sink.await_record(|record| !is_event(record) && as_response(record).id.get() == 4)
@@ -879,21 +766,13 @@ async fn a_partly_read_record_survives_an_event_winning_the_select() {
         .await;
     assert_subscribed(&sink.complete_records()[2], cursor);
 
-    // 2/3. Feed only a prefix of the next request, then establish that the
-    //      reader consumed it and is waiting for the rest: the input future
-    //      is pending with a partial record accumulated.
     fed += input.push(REQUEST_PREFIX);
     input.await_parked_after(fed).await;
 
-    // 4/5. Publish one event out of band. The input arm is pending, so the
-    //      subscription arm wins the select and the input future is dropped
-    //      mid-record; the event reaching the wire is the proof.
     assert_eq!(
         fixture.host.shutdown().await,
         Ok(RuntimeClientResult::ShutdownCompleted)
     );
-    // Drain publishes `RuntimeShutdown` before its exit boundary: the last
-    // event.
     sink.await_record(|record| {
         is_event(record)
             && as_event(record)
@@ -915,8 +794,6 @@ async fn a_partly_read_record_survives_an_event_winning_the_select() {
         "the event overtook a record the transport had already partly read"
     );
 
-    // 6/7. Release the suffix. The request the reader was midway through
-    //      decodes whole and gets its correlated response.
     input.push(REQUEST_SUFFIX);
     sink.await_record(|record| !is_event(record) && as_response(record).id.get() == 7)
         .await;
@@ -945,12 +822,6 @@ async fn a_partly_read_record_survives_an_event_winning_the_select() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Bounds
-// ---------------------------------------------------------------------------
-
-/// Builds a `submit_inbound` record whose JSON payload is exactly `bytes`
-/// long, padding the message text.
 fn sized_submit_record(id: u64, bytes: usize) -> Vec<u8> {
     let empty = format!(
         r#"{{"method":"submit_inbound","id":{id},"content":[{{"type":"text","text":""}}]}}"#
@@ -967,7 +838,6 @@ fn sized_submit_record(id: u64, bytes: usize) -> Vec<u8> {
     record.into_bytes()
 }
 
-/// A record of exactly the limit is accepted; the LF is not counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_input_record_at_the_limit_is_accepted() {
     let fixture = RuntimeClientFixture::builder("conv_d4887c8a-4398-7545-a2c0-72df6edaf4c3")
@@ -990,8 +860,6 @@ async fn an_input_record_at_the_limit_is_accepted() {
     ));
 }
 
-/// One byte over the limit is rejected before any semantic dispatch, and no
-/// part of the oversized request is applied.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_input_record_over_the_limit_is_rejected_without_dispatch() {
     let fixture = RuntimeClientFixture::builder("conv_14b2097a-ea61-7bb0-b6c1-c479e0b19975")
@@ -1035,8 +903,6 @@ async fn an_input_record_over_the_limit_is_rejected_without_dispatch() {
     );
 }
 
-/// Aggregate canonical history exceeds the wire record limit while each
-/// original item remains admissible to the native model working set.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t04_large_canonical_source_has_bounded_stdio_initialize_and_checkpoint() {
     let body = "y".repeat(512 * 1024 + 1024);
@@ -1100,8 +966,6 @@ async fn t04_large_canonical_source_has_bounded_stdio_initialize_and_checkpoint(
         )
         .expect("typed native canonical preview");
         assert_eq!(message.id().as_str(), format!("seed-{index}"));
-        // Canonical Page identity names its immutable Ledger seat; the
-        // original message identity remains in the native preview above.
         assert_eq!(item.identity, format!("ledger:{}", index + 1));
         let MessageBlock::User(message) = message else {
             panic!("original User metadata")
@@ -1127,7 +991,6 @@ async fn t04_large_canonical_source_has_bounded_stdio_initialize_and_checkpoint(
     );
 }
 
-/// Follow original canonical metadata through the actual stdio Page method.
 async fn stdio_original_message_items(
     host: &RuntimeClientHost,
     cut: &rustx::observation::cut::CheckpointReadCut,
@@ -1188,13 +1051,6 @@ async fn stdio_original_message_items(
     items
 }
 
-// ---------------------------------------------------------------------------
-// Output purity and ordering
-// ---------------------------------------------------------------------------
-
-/// The output stream carries protocol only: every record is exactly one
-/// Runtime Client protocol object followed by one LF, no record interleaves
-/// with another, and no human text is ever written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_output_stream_is_protocol_only_and_ordered() {
     let fixture = RuntimeClientFixture::builder("conv_b9063129-9b94-736b-b729-f4e44f2ab54f")
@@ -1212,8 +1068,6 @@ async fn the_output_stream_is_protocol_only_and_ordered() {
         .build()
         .await;
 
-    // Drive a whole turn, then close input once the attempt settled so the
-    // captured stream is complete and deterministic.
     let sink = CapturingSink::default();
     let (mut client, session_input) = tokio::io::duplex(PIPE_BYTES);
     let endpoint = fixture.host.endpoint();
@@ -1253,9 +1107,6 @@ async fn the_output_stream_is_protocol_only_and_ordered() {
         .expect("the session task must not panic");
     assert!(matches!(result, Ok(StdioSessionEnd::InputEof)));
 
-    // `CapturingSink::records` already asserted exactly one trailing LF per
-    // record and no blank records. Every record parsing exactly is also the
-    // proof that two records' bytes never interleaved.
     let records = sink.records();
     let mut responses = Vec::new();
     let mut cursors = Vec::new();
@@ -1299,10 +1150,6 @@ async fn the_output_stream_is_protocol_only_and_ordered() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Lifecycle
-// ---------------------------------------------------------------------------
-
 /// Input EOF detaches the attachment and nothing else: a running attempt is
 /// neither cancelled nor settled, and a fresh connection can attach and
 /// watch that same attempt finish normally.
@@ -1334,7 +1181,6 @@ async fn eof_detaches_without_cancelling_the_running_attempt() {
     assert!(matches!(outcome.result, Ok(StdioSessionEnd::InputEof)));
     assert_eq!(outcome.records.len(), 2);
 
-    // Barrier: the model parked, so the attempt is provably mid-flight.
     let mut parked = fixture.model.parked();
     tokio::time::timeout(LIVENESS_GUARD, parked.wait_for(|parked| *parked))
         .await
@@ -1353,8 +1199,6 @@ async fn eof_detaches_without_cancelling_the_running_attempt() {
         "EOF neither cancelled nor settled the attempt"
     );
 
-    // The attachment was released, so a fresh connection attaches — and it
-    // observes the same attempt reaching its own natural settlement.
     let endpoint = fixture.host.endpoint();
     let response =
         endpoint.handle_request(rustx::runtime_client::RuntimeClientRequest::Initialize {
@@ -1376,7 +1220,6 @@ async fn eof_detaches_without_cancelling_the_running_attempt() {
     );
     assert!(response.error.is_none());
 
-    // Release the parked attempt so it terminates on its own terms.
     release.send_replace(true);
     let settled = tokio::time::timeout(LIVENESS_GUARD, async {
         loop {
@@ -1400,8 +1243,6 @@ async fn eof_detaches_without_cancelling_the_running_attempt() {
     );
 }
 
-/// A broken output pipe is clean peer transport loss: the session ends
-/// normally, detaches, retries nothing, and cancels nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_broken_output_pipe_detaches_without_retrying() {
     let (release, release_rx) = model_release();
@@ -1416,7 +1257,6 @@ async fn a_broken_output_pipe_detaches_without_retrying() {
         ])
         .build()
         .await;
-    // A running attempt the transport must not disturb.
     fixture
         .host
         .submit_inbound(vec![UserContentBlock::Text(TextBlock {
@@ -1454,7 +1294,6 @@ async fn a_broken_output_pipe_detaches_without_retrying() {
         "a failed write is never retried and never spins"
     );
 
-    // Detached, and the attempt is untouched.
     let (snapshot, _) = fixture
         .host
         .checkpoint()
@@ -1477,16 +1316,11 @@ async fn a_broken_output_pipe_detaches_without_retrying() {
     release.send_replace(true);
 }
 
-/// An explicit `detach` does not close the transport: the connection stays
-/// open, stops pumping notifications, and may re-initialize into a fresh
-/// attachment identity on the same byte stream.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn detach_keeps_the_byte_stream_open() {
     let host = idle_host("conv_6c2736e7-af9c-7f31-899e-f7c0303b484c").await;
     host.projection_settled().await;
     let cursor = host.checkpoint().expect("settled startup cut").cursor;
-    // Subscribe at the joined startup cut. Replaying activation from zero
-    // would race a legitimate notification against the following detach.
     let subscribe = format!(
         "{{\"method\":\"subscribe_events\",\"id\":2,\"after_cursor\":{}}}\n",
         cursor.get()
@@ -1564,9 +1398,6 @@ async fn shutdown_does_not_close_the_transport() {
         client.write_all(&record).await.expect("write record");
     }
 
-    // Barrier: the runtime shutdown observation reached the wire. Input is
-    // biased over notifications, so the remaining requests are written only
-    // after this, keeping the captured stream deterministic.
     sink.await_record(|record| {
         is_event(record)
             && as_event(record)
@@ -1627,8 +1458,6 @@ async fn shutdown_does_not_close_the_transport() {
         Some(RuntimeClientResult::DomainPage { ref page }) if page.domain == "capabilities" && page.items.len() == 1
     ));
 
-    // This idle shutdown has no attempt to cancel, so canonical history is
-    // untouched.
     assert_eq!(
         fixture
             .host
@@ -1641,19 +1470,8 @@ async fn shutdown_does_not_close_the_transport() {
     );
 }
 
-/// Backpressure: a blocked output consumer stalls the transport, never the
-/// runtime.
-///
-/// The transport has no outbound queue, so a stalled consumer cannot grow
-/// transport memory — it costs exactly the one record in flight. The
-/// runtime meanwhile keeps admitting inbound, running attempts, and
-/// publishing into its own bounded replay ring. When the consumer finally
-/// resumes, the transport discovers its subscription fell behind that ring;
-/// The Runtime Client protocol has no uncorrelated stream-error record, so the session
-/// terminates with the typed local lag error and the client repairs from an
-/// authoritative snapshot after reconnecting.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // one complete backpressure lifecycle
+#[allow(clippy::too_many_lines)]
 async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
     let turn = |text: &str| {
         vec![
@@ -1669,8 +1487,6 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
         ]
     };
     let fixture = RuntimeClientFixture::builder("conv_3597d6e9-eaa8-78c2-a2ec-39be7714d35b")
-        // A deliberately tiny replay ring, so a stalled consumer provably
-        // falls behind retention rather than merely lagging.
         .replay_limit(Some(2))
         .script(turn("first"))
         .script(turn("second"))
@@ -1687,8 +1503,6 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
         async move { serve_stdio_jsonl_with_io(endpoint, session_input, sink).await }
     });
 
-    // 1. The open gate delivers identity admission and an independent
-    //    checkpoint before the exact-cursor subscription is admitted.
     client
         .write_all(&initialize_record(1))
         .await
@@ -1712,10 +1526,6 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
     sink.await_records(3).await;
     assert_subscribed(&sink.complete_records()[2], cursor);
 
-    // 2. Block the consumer, then send one more request. Nothing has been
-    //    published since, so the input arm is the only ready one: the
-    //    transport handles the request semantically and then parks on the
-    //    blocked write of its response.
     sink.close();
     client
         .write_all(b"{\"method\":\"checkpoint_get\",\"id\":3}\n")
@@ -1723,11 +1533,6 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
         .expect("write checkpoint_get");
     sink.await_blocked().await;
 
-    // 3. Submit work through the runtime harness while the transport is
-    //    provably stuck: the runtime must not depend on its consumer. The
-    //    second submit lands only after the first attempt settled, so the
-    //    second message provably enters the next attempt rather than the
-    //    first attempt's batch.
     let mut emitted = fixture.model.emitted();
     fixture
         .host
@@ -1740,8 +1545,6 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
         .await
         .expect("the first attempt must run to settlement under the stall")
         .expect("the emitted channel stays open");
-    // Provider emission is not runtime settlement. Freeze the actual terminal
-    // frontier before admitting the second turn or repairing a replay cursor.
     tokio::time::timeout(LIVENESS_GUARD, fixture.runtime.attempt_settlement(0))
         .await
         .expect("the first attempt settles while its consumer is blocked");
@@ -1753,10 +1556,6 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
         .await
         .expect("the runtime keeps admitting inbound while the transport stalls");
 
-    // 4. The runtime ran to terminal settlement and beyond while stdout was
-    //    blocked: the second model invocation only happens after the first
-    //    attempt settled and the queued message drained, so reaching every
-    //    scripted event proves settlement occurred under the stall.
     tokio::time::timeout(
         LIVENESS_GUARD,
         emitted.wait_for(|count| *count >= scripted_events),
@@ -1779,21 +1578,12 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
         progressed.messages.len()
     );
 
-    // 5. The transport grew nothing: still exactly the three records it had
-    //    written before the block, plus the one record in flight. There is
-    //    no outbound queue for a backlog to accumulate in, so a stalled
-    //    consumer cannot grow transport memory.
     assert_eq!(
         sink.record_count(),
         3,
         "a stalled transport queues no protocol records"
     );
 
-    // 6. Release the consumer. The blocked response completes, and the
-    //    transport then discovers its subscription fell behind the bounded
-    //    replay ring. The Runtime Client protocol has no uncorrelated
-    //    stream-error record,
-    //    so the session ends with the typed local lag error.
     sink.open();
     let result = tokio::time::timeout(LIVENESS_GUARD, session)
         .await
@@ -1814,8 +1604,6 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
     );
     drop(client);
 
-    // 7. Transport loss is not cancellation: the committed conversation
-    //    stands and no attempt was cancelled.
     let (final_snapshot, _) = fixture
         .host
         .checkpoint()
@@ -1831,8 +1619,6 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
         );
     }
 
-    // 8. The client repairs by reconnecting and taking a fresh snapshot at
-    //    a serviceable cursor.
     let endpoint = fixture.host.endpoint();
     let response =
         endpoint.handle_request(rustx::runtime_client::RuntimeClientRequest::Initialize {

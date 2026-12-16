@@ -29,7 +29,7 @@ for (const { locale, theme, width } of [
             return { status: copy.status, headers: Object.fromEntries(copy.headers), body: Array.from(new Uint8Array(await copy.arrayBuffer())) };
           });
           responses.set(request.operationId, captured);
-          void captured.catch(() => {}); // The exact operation's assertion observes failures below.
+          void captured.catch(() => {});
         }
       }
       return response;

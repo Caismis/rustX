@@ -36,8 +36,6 @@ pub fn encode(
 pub fn admit(public: &impl Serialize, limit: usize) -> Result<(), ConversationStoreError> {
     match rustx_types::observation::preflight::bounded_fit(public, limit) {
         Some(false) => return Err(storage("native observation header exceeds public bound")),
-        // The existing conservative certificate proves JSON representability
-        // and its byte bound. Do not traverse the same header again as JSON.
         Some(true) => {}
         None => {
             public_length(public, limit)?;
@@ -63,10 +61,6 @@ pub fn encode_admitted(record: &impl Serialize) -> Result<Vec<u8>, ConversationS
 
 pub fn decode<T: de::DeserializeOwned>(bytes: &[u8]) -> Result<T, ConversationStoreError> {
     check_record(bytes)?;
-    // Check every actual element without retaining collections. Besides keeping
-    // hostile length hints away from typed allocations, this rejects MessagePack
-    // values JSON cannot represent (notably NaN, which Value would turn to null).
-    // A valid container has at most one element per byte of this bounded input.
     let mut scan = rmp_serde::Deserializer::from_read_ref(bytes);
     scan.set_max_depth(128);
     JsonShape::deserialize(&mut scan)

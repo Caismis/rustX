@@ -1,5 +1,3 @@
-//! Anchored staging roots allocated on demand by the local domain watcher.
-
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
 use nix::unistd::geteuid;
@@ -47,8 +45,6 @@ impl Staging {
         })
     }
 
-    // Run filesystem work independently of the lease that can signal
-    // the namespace. Settlement still requires both owners to finish.
     pub(super) fn serve(mut self, client: &OwnedFd) -> io::Result<()> {
         loop {
             let mut sources = [
@@ -67,7 +63,6 @@ impl Staging {
             if sources[1].any() == Some(true)
                 && let Err(error) = self.receive(client)
             {
-                // The owner stays held even if the acknowledgement is lost.
                 eprintln!("Client private staging request failed: {error}");
             }
         }
@@ -307,8 +302,6 @@ fn reserve(kind: u8, parent: BorrowedFd<'_>) -> io::Result<Option<StagingClaim>>
     let Some(mut channel) = connect(Duration::from_secs(2))? else {
         return Ok(None);
     };
-    // A missing response still leaves allocation responsibility with the
-    // requested owner, so terminal shutdown must reconcile it.
     STAGING_REQUESTED.store(true, Ordering::Release);
     super::send_descriptor(&channel, kind, parent)?;
     let mut count = [0_u8];

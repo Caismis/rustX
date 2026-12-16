@@ -49,7 +49,6 @@ test('real native ABA commits and delayed wire retirements preserve successor PT
     await observed[0].promise;
     const b=await summary(),t2=await start(branch.session.active_node);
     expect(BigInt(b.ownership_generation)).toBeGreaterThan(BigInt(a1.ownership_generation));
-    // Branch publication changes catalog ownership; switching retires the old resident runtime.
     await native.client.call('session/switchNode',{target:attached.target,node_id:branch.session.active_node},'session');
     expect((await summary()).ownership_generation).toBe(b.ownership_generation);
     const current=await native.client.call('thread/resume', {threadId:(await native.readSession(session)).active_conversation_id},'attached');

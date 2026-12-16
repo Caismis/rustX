@@ -1,4 +1,3 @@
-//! Request snapshot and model-turn start regressions: snapshot validation.
 use crate::durable::sqlite::request::configuration;
 
 use crate::durable::model::snapshot::RequestSnapshot;
@@ -24,7 +23,6 @@ use rustx_types::runtime::identity::{
     AttemptId, ConversationId, EventId, PublicationStreamId, RequestId, TurnId,
 };
 
-// Independent pre-reuse call order: each started-request proof loads its own R.
 pub(super) fn original_started_request(
     transaction: &Transaction<'_>,
     conversation: &ConversationId,
@@ -135,8 +133,6 @@ fn take_configuration_decodes() -> usize {
 }
 
 fn assert_snapshot_and_configuration_work(metadata_bytes: usize) {
-    // The byte counter covers only the normalized metadata row. Shared payload
-    // bytes are still fetched and fully typed-decoded; assert that work once too.
     assert_eq!(take_snapshot_work(), (1, metadata_bytes));
     assert_eq!(take_configuration_decodes(), 1);
 }
@@ -267,8 +263,6 @@ fn t14_t19_t20_publication_reuses_validation_and_discard_needs_no_snapshot() {
             store.commit_publication_terminal(&start, std::slice::from_ref(&frame)),
             Err(ConversationStoreError::PublicationViolation(message)) if message.contains("no durable provider outcome")
         ));
-        // First-write admission and the terminal boundary each recheck the
-        // small row; only one exact configuration payload is decoded.
         assert_eq!(take_snapshot_work(), (2, 2 * bytes));
         assert_eq!(take_configuration_decodes(), 1);
         assert_eq!(store.presentation_frontier().unwrap(), before);
@@ -416,8 +410,6 @@ fn normalized_request_metadata_budget_rejects_before_returning_any_owned_json() 
         .is_err()
     );
     assert_eq!(take_snapshot_work(), (1, 0));
-    // Admission at the exact metadata limit returns that String, then refuses
-    // hydration because the full original input cannot fit this smaller budget.
     assert!(
         load_request_snapshot_bounded(
             &connection,
@@ -481,8 +473,6 @@ fn normalized_request_digest_guards_every_reader_before_materializing_malformed_
     ] {
         {
             let mut connection = store.lock().unwrap();
-            // Model a corrupted persisted cell while keeping schema admission
-            // enabled for every actual native reader and retry below.
             connection
                 .execute_batch("PRAGMA ignore_check_constraints=ON")
                 .unwrap();

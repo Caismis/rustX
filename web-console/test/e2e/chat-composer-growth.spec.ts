@@ -29,8 +29,6 @@ for (const width of [1440, 390]) test(`typing pushes the conversation above the 
   await atTail();
   const restingHeight = (await seat.boundingBox())!.height;
   await input.click();
-  // Real keystrokes, rather than one fill: the former JS measurement collapsed
-  // the scroll extent on every edit and detached tail following after line 2.
   for (let line = 0; line < 8; line++) {
     await input.pressSequentially('A growing draft');
     await input.press('Shift+Enter');
@@ -38,7 +36,6 @@ for (const width of [1440, 390]) test(`typing pushes the conversation above the 
   }
   expect((await seat.boundingBox())!.height).toBeGreaterThan(restingHeight + 100);
   await page.screenshot({ path: `/tmp/rustx-chat-composer-growing-${width}.png` });
-  // Pasted text reaches the height cap; further text scrolls inside the draft.
   await input.fill('Long draft\n'.repeat(50));
   await atTail();
   const capped = (await seat.boundingBox())!.height;
@@ -50,12 +47,10 @@ for (const width of [1440, 390]) test(`typing pushes the conversation above the 
   await input.fill('Short draft');
   await atTail();
   expect((await seat.boundingBox())!.height).toBe(restingHeight);
-  // Rewrapping on viewport changes uses the same natural sizing path.
   await input.fill('A wrapping draft. '.repeat(45));
   await atTail();
   await page.setViewportSize({ width: width === 1440 ? 1100 : 430, height: 900 });
   await atTail();
-  // Editing must not bring a reader of older messages back to the tail.
   await scroller.evaluate(el => { el.scrollTop = 600; });
   await expect(scroller).toHaveJSProperty('scrollTop', 600);
   await input.fill('A growing draft\n'.repeat(8));

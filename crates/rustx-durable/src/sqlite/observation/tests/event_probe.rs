@@ -1,5 +1,3 @@
-//! Bounded observation regressions: event probe.
-
 use crate::ConversationStore;
 use crate::sqlite::test_support::derived_enrichment_proposal;
 use crate::sqlite::test_support::original_success_tool_result;
@@ -210,8 +208,6 @@ fn t08_t14_t19_event_probe_pruning_preserves_original_progress_sources_and_large
                 .unwrap();
             assert_event_probe_oracle(&store, &progress);
         }
-        // An unselected family retains the complete path policy even for
-        // original giant text and opaque JSON numeric/property lookalikes.
         let result = store
             .append_event(envelope(
                 store.conversation_id(),
@@ -752,7 +748,7 @@ fn inline_journal_sources_preserve_opaque_numbers_aliases_and_paginated_previews
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One persisted source under independent native and coherent overlay attacks.
+#[allow(clippy::too_many_lines)]
 fn deferred_native_source_fences_changed_bytes_and_coherently_malformed_events() {
     let store = store();
     store.initialize(&[]).unwrap();
@@ -813,8 +809,6 @@ fn deferred_native_source_fences_changed_bytes_and_coherently_malformed_events()
             .is_err()
         );
     };
-    // Both bodies are syntactically valid, with the same typed event. Exact
-    // immutable-byte identity still matters; there is no stale decoded cache.
     for modified in [
         format!("{native} "),
         format!("{native}{}", " ".repeat(16_385)),
@@ -829,8 +823,6 @@ fn deferred_native_source_fences_changed_bytes_and_coherently_malformed_events()
         rejected(&transaction);
         transaction.rollback().unwrap();
     }
-    // A valid JSON body with a recomputed digest still cannot invent a native
-    // event variant. The expression indexes accept JSON, the Source rejects it.
     let mut malformed: serde_json::Value = serde_json::from_str(&native).unwrap();
     malformed["event"]["type"] = "unknown_frozen_event".into();
     let malformed = serde_json::to_vec(&malformed).unwrap();

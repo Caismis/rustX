@@ -26,7 +26,6 @@ for (const width of [1440, 390]) {
       await expect(ledger.getByText('Tools Updated', { exact: false }).first()).toBeVisible();
       await expect(ledger.getByText('System Prompt and Tools Updated', { exact: false })).toBeVisible();
       await expect(ledger.locator('[data-display-type="ContextRow"]')).toHaveCount(2);
-      // As in Harness: no rustX-only fold carets, call toggles or state words in rows.
       await expect(ledger.locator('[data-structural]')).toHaveCount(0);
       await expect(ledger.getByRole('button', { name: /Collapse Calls|Expand Calls/ })).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Jump to latest' })).toHaveCount(0);
@@ -37,7 +36,6 @@ for (const width of [1440, 390]) {
       await expect(inspector.getByRole('tab', { name: 'System Prompt', exact: true })).toHaveAttribute('aria-selected', 'true');
       await expect(inspector.getByText('You are the historical agent.')).toBeVisible();
       await expectStableScreenshot(page, `trajectory-inspector-${width}-${theme}.png`);
-      // Below 760px the details overlay the ledger, as in Harness: close them first.
       await inspector.getByRole('button', { name: 'Close details' }).click();
       const context = ledger.locator('[data-display-type="ContextRow"]').last(); await context.click();
       await expect(inspector.getByRole('tab')).toHaveText(['Summary', 'Preview', 'Raw', 'Source']);
@@ -109,12 +107,10 @@ for (const scenario of ['long', 'threshold']) {
       return { key: row.getAttribute('data-display-key'), top: row.getBoundingClientRect().top };
     });
     const selected = ledger.locator(`[data-display-key=${JSON.stringify(anchor.key)}]`);
-    // The overview history boundary loads without moving the reading position.
     await loadEarlier(page).click();
     await expect(page.locator('[data-native-count]')).toHaveAttribute('data-native-count', String(expected + 32));
     await expect.poll(async () => Math.abs((await selected.boundingBox())!.y - anchor.top)).toBeLessThan(2);
     await expect(page.locator('[data-history-reads]')).toHaveAttribute('data-history-reads', '1');
-    // The smallest seat is 10px. Count measurable rows, not nested action keys.
     const capacity = await ledger.evaluate(el => Math.ceil(el.clientHeight / 10) + 2 * 12 + 1);
     expect(await ledger.locator('[role="row"]').count()).toBeLessThanOrEqual(capacity);
     await expect(page.locator('[data-detail-reads]')).toHaveAttribute('data-detail-reads', '0');
@@ -122,8 +118,6 @@ for (const scenario of ['long', 'threshold']) {
     await page.getByRole('button', { name: 'Update', exact: true }).click();
     expect(await ledger.evaluate(el => el.scrollTop)).toBe(offset);
     await expectStableScreenshot(page, `trajectory-prepend-${scenario}.png`);
-    // As in Harness, returning to the tail by scrolling resumes following it.
-    // A virtual ledger settles its total height after the scroll; scroll again until it rests at the tail.
     await expect.poll(() => ledger.evaluate(el => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event('scroll')); return el.scrollHeight - el.clientHeight - el.scrollTop; })).toBeLessThan(2);
     await page.getByRole('button', { name: 'Append', exact: true }).click();
     await expect.poll(() => ledger.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
@@ -137,7 +131,6 @@ for (const kind of ['request', 'tool']) {
     await ledger.evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
     const label = ledger.locator('[data-attempt="attempt-a"][data-turn-start]');
     await expect(label).toHaveCount(1);
-    // The Turn label is not a control and owns no inspection.
     await expect(label.locator('[data-turn-start] button[aria-label^="Turn"]')).toHaveCount(0);
     await label.evaluate(el => { const pane = el.closest('[data-trajectory-scroll]')!; pane.scrollTop += el.getBoundingClientRect().top - pane.getBoundingClientRect().top; pane.dispatchEvent(new Event('scroll')); });
     await expect(page.locator('[data-detail-reads]')).toHaveAttribute('data-detail-reads', '0');
@@ -145,7 +138,6 @@ for (const kind of ['request', 'tool']) {
     await expect(page.locator('[data-history-reads]')).toHaveAttribute('data-history-reads', '1');
     await expect(details(page)).toHaveCount(0);
     await expect(page.locator('[data-detail-reads]')).toHaveAttribute('data-detail-reads', '0');
-    // Child inspection remains an explicit, separate user action.
     const child = ledger.locator(kind === 'tool' ? '[data-display-type="RecordRow"][data-owner="trace:100"]' : '[data-request-owner="trace:100"]');
     await ledger.evaluate(el => { el.scrollTop = 1700; el.dispatchEvent(new Event('scroll')); });
     await child.click();
@@ -158,7 +150,6 @@ test('T1-04 folded calls are a toggle row that expands without selecting or read
   await page.goto(`${fixtureOrigin}/test/fixtures/trajectory.html`);
   const ledger = page.getByRole('table', { name: 'Trace ledger' });
   const assistant = ledger.locator('[data-display-type="RecordRow"][data-owner="trace:4"]');
-  // As in Harness, double-clicking an Assistant folds its calls.
   await assistant.dblclick();
   const summary = ledger.locator('[data-display-type="CallsSummary"]');
   await expect(summary).toHaveText('…1 tool call · bash');
@@ -175,7 +166,6 @@ for (const width of [1440, 390]) {
     await page.goto(`${fixtureOrigin}/test/fixtures/trajectory.html?renumber`);
     const ledger = page.getByRole('table', { name: 'Trace ledger' });
     const selected = ledger.locator('[data-display-type="SystemPromptCell"][data-owner="trace:3"]');
-    // As in Harness, double-clicking a Turn's opening row folds it.
     await ledger.locator('[data-attempt="attempt-a"][data-turn-start]').dispatchEvent('dblclick');
     await expect(ledger.locator('[data-display-type="TurnSummary"][data-attempt="attempt-a"]')).toBeVisible();
     await selected.click();
@@ -200,7 +190,6 @@ for (const width of [1440, 390]) {
     await page.locator('[data-record-id="trace:3"]').click();
     const request = ledger.locator('[data-request-owner="trace:3"]');
     await expect(request).toHaveAttribute('aria-pressed', 'true');
-    // Opening a record from the overview unfolds its Turn.
     await expect(ledger.locator('[data-display-type="TurnSummary"][data-attempt="attempt-a"]')).toHaveCount(0);
     await expect(page.locator('[data-detail-reads]')).toHaveAttribute('data-detail-reads', '1');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -294,7 +283,6 @@ for (const width of [1440, 390]) {
     await page.mouse.down();
     await page.mouse.move(box.x + box.width * .45, box.y + 25);
     await expect(page.locator('[data-focus-range]')).toHaveCount(1);
-    // Synchronous fixture action while the actual browser pointer is held.
     await loadEarlier(page).evaluate((button: HTMLButtonElement) => button.click());
     await expect(page.locator('[data-history-reads]')).toHaveAttribute('data-history-reads', '1');
     await expect(page.locator('[data-trace-epoch]')).toHaveAttribute('data-trace-epoch', epoch!);
@@ -327,13 +315,9 @@ for (const dimension of ['prompt', 'tools']) {
     await expect(cell).not.toContainText(dimension === 'prompt' ? 'Previous Tool catalog unavailable' : 'Previous System Prompt unavailable');
     await expect(page.locator('[data-detail-reads]')).toHaveAttribute('data-detail-reads', '0');
     await cell.click();
-    // Harness opens a changed request header on Diff for either dimension.
-    // An unavailable prompt predecessor does not remove the Tools diff tab.
     await expect(page.getByRole('tab', { name: 'Diff', exact: true })).toHaveAttribute('aria-selected', 'true');
     if (dimension === 'prompt') await expect(page.getByRole('tabpanel')).toContainText('-Previous prompt.');
     else {
-      // This finite fixture has no previous catalog body: report that gap,
-      // rather than fabricating a diff from the available current catalog.
       await expect(page.getByRole('tabpanel')).toContainText('Previous Tool catalog unavailable');
       await expect(page.getByRole('tabpanel')).not.toContainText('-Previous prompt.');
     }
@@ -357,8 +341,6 @@ for (const width of [1440, 390]) for (const locale of ['en', 'zh'] as const) {
     const opening = ledger.locator('[data-turn-start]').first();
     expect((await system.boundingBox())!.y).toBeLessThan((await opening.boundingBox())!.y);
     const assertContained = async () => {
-      // As in Harness, a Request dot sits on its row's top boundary or inside
-      // its own marker seat; every other control stays inside its row.
       const contained = await ledger.locator('[role="row"]').evaluateAll(rows => rows.every(row => {
         const box = row.getBoundingClientRect();
         return [...row.querySelectorAll('button')].every(button => { const control = button.getBoundingClientRect(); const center = (control.top + control.bottom) / 2;
@@ -367,15 +349,12 @@ for (const width of [1440, 390]) for (const locale of ['en', 'zh'] as const) {
       expect(contained).toBe(true);
     };
     await assertContained();
-    // As in Harness, the System row names its change; the prompt is inspected.
     await expect(system).toContainText(locale === 'zh' ? '初始系统提示词' : 'Initial System Prompt');
     await expect(system).not.toContainText('historical agent');
     await expect(ledger.locator('[data-owner="trace:104"]')).toContainText('git diff --stat');
     await expect(ledger.locator('[data-owner="trace:104"]')).toContainText('3 files changed');
     const marker = ledger.locator('[data-request-owner="trace:108"]');
     await expect(marker).toHaveAttribute('data-request-id', 'request-108');
-    // The recovery Request's dot sits above its own output; the failed retry
-    // before it has no output, so it keeps its own 10px marker seat.
     await expect(marker.locator('xpath=ancestor::*[@role="row"]')).toHaveAttribute('data-owner', 'trace:109');
     const failedSeat = ledger.locator('[data-request-owner="trace:107"]').locator('xpath=ancestor::*[@role="row"]');
     await expect(failedSeat).toHaveAttribute('data-display-type', 'MarkerSeat');
@@ -420,7 +399,6 @@ for (const virtual of [false, true]) {
     expect((await system.boundingBox())!.y).toBeLessThan((await opening.boundingBox())!.y);
     await expect(system.locator('[data-request-owner]')).toHaveCount(0);
     await expect(initialRequest).toHaveAttribute('data-request-id', 'request-3');
-    // Fixed model/virtual estimates must contain actual controls and not overlap.
     const geometry = await ledger.locator('[role="row"]').evaluateAll(rows => rows.map((row, index) => {
       const box = row.getBoundingClientRect(); const next = rows[index + 1]?.getBoundingClientRect();
       return { kind: row.getAttribute('data-display-type'), height: box.height, model: Number.parseFloat((row as HTMLElement).style.height),
@@ -429,11 +407,9 @@ for (const virtual of [false, true]) {
         nonoverlap: !next || box.bottom <= next.top + .01 };
     }));
     expect(geometry.every(row => row.height === row.model && row.contained && row.nonoverlap)).toBe(true);
-    // Only Turn openings grow to 20px: the output-less initial Request and the empty Turn.
     expect(geometry.filter(row => row.kind === 'StructuralSeat').map(row => row.height)).toEqual([20, 20]);
     expect(geometry.some(row => row.kind === 'MarkerSeat' && row.height === 10)).toBe(true);
     if (virtual) expect(await ledger.locator('[role="row"]').count()).toBeLessThan(150);
-    // As in Harness, a Turn is not a navigation target: arrows go to the Request.
     await system.focus(); await page.keyboard.press('ArrowDown'); await expect(initialRequest).toBeFocused();
     await expect(reads).toHaveAttribute('data-detail-reads', '1');
     await page.keyboard.press('ArrowUp'); await expect(system).toBeFocused();
@@ -483,8 +459,6 @@ for (const width of [1440, 390]) for (const locale of ['en', 'zh'] as const) {
     await expect(reads).toHaveAttribute('data-detail-reads', '2');
     await expectStableScreenshot(page, `ledger-order-inspector-${width}-${locale}.png`);
     if (width === 390) {
-      // The historical fade must not depend on the last partial repaint. Keep
-      // its text and focus outside containment and invalidate both paint owners.
       const marker = loadEarlier(page);
       const geometry = await marker.boundingBox();
       const captureOptions = { animations: 'disabled', caret: 'hide', scale: 'css' } as const;
@@ -502,10 +476,8 @@ for (const width of [1440, 390]) for (const locale of ['en', 'zh'] as const) {
     }
     await details(page).getByRole('button', { name: locale === 'en' ? 'Close details' : '关闭详情' }).click();
     await opening.evaluate(el => { const pane = el.closest('[data-trajectory-scroll]')!; pane.scrollTop += el.getBoundingClientRect().top - pane.getBoundingClientRect().top; pane.dispatchEvent(new Event('scroll')); });
-    // Invoke the real controlled page callback without transferring DOM focus.
     await loadEarlier(page).evaluate((el: HTMLButtonElement) => el.click());
     await expect(page.locator('[data-history-reads]')).toHaveAttribute('data-history-reads', '1');
-    // The prepended record now opens the Turn, below the promoted initial prompt.
     await expect(ledger.locator('[data-attempt="ordered-turn"][data-turn-start]')).toHaveAttribute('data-owner', 'trace:650');
     expect((await system.boundingBox())!.y).toBeLessThan((await ledger.locator('[data-attempt="ordered-turn"][data-turn-start]').boundingBox())!.y);
     await expect(reads).toHaveAttribute('data-detail-reads', '2');
@@ -524,8 +496,6 @@ for (const width of [1440, 390]) for (const locale of ['en', 'zh'] as const) {
     const turnRows = ledger.locator('[role="row"][data-attempt="ordered-turn"]');
     const owners = () => turnRows.evaluateAll(rows => rows.map(row => row.getAttribute('data-owner')));
     const virtualHeight = () => ledger.locator(':scope > div').first().evaluate(el => Number.parseFloat((el as HTMLElement).style.height));
-    // As in Harness, fifty native Steps cost no rows: the Turn shows its System
-    // cell, the output-less initial Request that opens it, and its later output.
     await expect(ledger.locator('[data-step]')).toHaveCount(0);
     await expect(turnRows).toHaveCount(3);
     expect(await owners()).toEqual(['trace:702', 'trace:702', 'trace:706']);
@@ -533,7 +503,6 @@ for (const width of [1440, 390]) for (const locale of ['en', 'zh'] as const) {
     expect(await ledger.locator('[role="row"]').count()).toBeLessThan(154);
     expect(await virtualHeight()).toBe(1620);
     await expectStableScreenshot(page, `ledger-compact-expanded-${width}-${locale}.png`);
-    // One content row has nothing to fold, exactly as in Harness.
     await ledger.locator('[data-attempt="ordered-turn"][data-turn-start]').dispatchEvent('dblclick');
     await expect(ledger.locator('[data-display-type="TurnSummary"]')).toHaveCount(0);
     await loadEarlier(page).evaluate((el: HTMLButtonElement) => el.click());
@@ -543,10 +512,8 @@ for (const width of [1440, 390]) for (const locale of ['en', 'zh'] as const) {
     await opening.dispatchEvent('dblclick');
     await expect(ledger.locator('[data-attempt="ordered-turn"][data-display-type="TurnSummary"]')).toHaveText(locale === 'zh' ? '…50 个步骤 · 0 个工具调用' : '…50 steps · 0 tool calls');
     expect(await owners()).toEqual(['trace:702', 'trace:650', null]);
-    // As in Harness, a folded Turn shows no Request markers.
     await expect(turnRows.locator('[data-request-owner]')).toHaveCount(0);
     await expectStableScreenshot(page, `ledger-compact-fold-${width}-${locale}.png`);
-    // Search exposes folded content without changing saved folds.
     const collapsedKeys = await turnRows.evaluateAll(rows => rows.map(row => row.getAttribute('data-display-key')));
     const search = page.getByRole('searchbox'); await search.fill('order-match');
     expect(await owners()).toEqual(['trace:702', 'trace:706']);
@@ -623,7 +590,6 @@ for (const width of [1440, 390]) test(`overview tooltip names the block and zoom
   const track = timelineTrack(page);
   // As in Harness, a block names its role, recorded range and total after a delay.
   await page.locator('[data-record-id="trace:104"]').hover();
-  // coss tooltips portal to the document rather than rendering inside the region.
   const tooltip = page.getByRole('tooltip');
   await expect(tooltip).toBeVisible();
   await expect(tooltip).toContainText('TOOL');
@@ -633,7 +599,6 @@ for (const width of [1440, 390]) test(`overview tooltip names the block and zoom
   await page.mouse.move(box.x + box.width * .2, box.y + 25);
   for (let step = 0; step < 6; step++) await page.mouse.wheel(0, -400);
   await expect.poll(async () => Number(await track.getAttribute('data-domain-end')) - Number(await track.getAttribute('data-domain-start'))).toBeLessThan(10);
-  // Pan the zoomed domain both ways: blocks are clipped at the track edge.
   await page.mouse.move(box.x + box.width * .5, box.y + 25); await page.mouse.down({ button: 'right' });
   await page.mouse.move(box.x + box.width * .9, box.y + 25, { steps: 6 }); await page.mouse.up({ button: 'right' });
   await page.mouse.move(box.x + box.width * .9, box.y + 25); await page.mouse.down({ button: 'right' });

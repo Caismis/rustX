@@ -69,22 +69,18 @@ pub struct AssembledTurn {
     pub usage: Option<ModelUsage>,
 }
 
-/// The in-flight assembly state of one tool call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingCall {
     block_index: ContentBlockIndex,
     completed: bool,
 }
 
-/// The terminal fact consumed by the assembler.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AssemblyTerminal {
-    /// A successful canonical model completion and its terminal data.
     Completed {
         finish_reason: ModelFinishReason,
         usage: Option<ModelUsage>,
     },
-    /// A normalized model failure. It cannot produce an [`AssembledTurn`].
     Failed,
 }
 
@@ -241,7 +237,6 @@ impl ModelEventAssembler {
         self.latest_usage.clone()
     }
 
-    /// Appends a text delta to its block.
     fn push_text(
         &mut self,
         block_index: ContentBlockIndex,
@@ -257,7 +252,6 @@ impl ModelEventAssembler {
         }
     }
 
-    /// Appends a reasoning delta to its block.
     fn push_reasoning(
         &mut self,
         block_index: ContentBlockIndex,
@@ -276,7 +270,6 @@ impl ModelEventAssembler {
         }
     }
 
-    /// Appends a refusal delta to its block.
     fn push_refusal(
         &mut self,
         block_index: ContentBlockIndex,
@@ -292,7 +285,6 @@ impl ModelEventAssembler {
         }
     }
 
-    /// Validates that an argument delta belongs to an open tool call.
     fn validate_arguments_delta(
         &self,
         block_index: ContentBlockIndex,
@@ -365,8 +357,6 @@ impl ModelEventAssembler {
                 "model stream terminated with ToolCalls but produced no complete canonical tool call",
             ));
         }
-        // A turn cut off at the output limit keeps its complete calls; the
-        // Agent Loop settles each of them as a failed result unexecuted.
         if !matches!(
             finish_reason,
             ModelFinishReason::ToolCalls | ModelFinishReason::Length
@@ -385,8 +375,6 @@ impl ModelEventAssembler {
         })
     }
 
-    /// Returns the block at `block_index`, creating it with `kind` when it
-    /// is the next contiguous block, and rejects foreign or skipped indices.
     fn block_at(
         &mut self,
         block_index: ContentBlockIndex,
@@ -532,8 +520,6 @@ fn violation(message: &str) -> RuntimeError {
     }
 }
 
-/// The content semantic a delta targets; new blocks are created as their
-/// kind's placeholder and deltas of another kind are rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BlockKind {
     Text,
@@ -657,7 +643,6 @@ mod tests {
         assembler.finish().expect("finish turn")
     }
 
-    /// A plain text turn assembles deltas in order into one text block.
     #[test]
     fn text_deltas_concatenate_in_order() {
         let turn = assemble(&[
@@ -675,7 +660,6 @@ mod tests {
         assert!(turn.continuation.is_none());
     }
 
-    /// Interleaved reasoning, tool call, reasoning, and text assemble in index order.
     #[test]
     fn interleaved_blocks_assemble_in_order() {
         let turn = assemble(&[
@@ -742,8 +726,6 @@ mod tests {
         assert_eq!(answer.text, "Visible answer.");
     }
 
-    /// A `ToolCalls` terminal without a complete canonical call is rejected
-    /// at the canonical assembly boundary.
     #[test]
     fn tool_calls_finish_without_a_complete_call_is_rejected() {
         let mut assembler = ModelEventAssembler::new();
@@ -762,8 +744,6 @@ mod tests {
         assert!(message.contains("no complete canonical tool call"));
     }
 
-    /// A complete canonical call requires the matching `ToolCalls` terminal;
-    /// the assembler never lets the loop infer a different finish semantic.
     #[test]
     fn complete_tool_call_with_stop_is_rejected() {
         let mut assembler = ModelEventAssembler::new();
@@ -786,7 +766,6 @@ mod tests {
         assert!(message.contains("Stop"));
     }
 
-    /// Multiple complete canonical calls remain valid under `ToolCalls`.
     #[test]
     fn multiple_complete_tool_calls_with_tool_calls_are_valid() {
         let turn = assemble(&[
@@ -806,8 +785,6 @@ mod tests {
         );
     }
 
-    /// A refusal terminal rolls back provisional content: only the refusal
-    /// blocks remain in the committed message.
     #[test]
     fn refusal_rolls_back_provisional_content() {
         let turn = assemble(&[
@@ -823,7 +800,6 @@ mod tests {
         assert_eq!(turn.tool_calls, [] as [crate::tools::types::ToolCall; 0]);
     }
 
-    /// Multiple refusal deltas concatenate into one refusal block.
     #[test]
     fn refusal_deltas_concatenate() {
         let turn = assemble(&[
@@ -837,7 +813,6 @@ mod tests {
         assert_eq!(block.text, "I cannot comply.");
     }
 
-    /// A stream ending with a terminal event rejects everything after it.
     #[test]
     fn events_after_terminal_are_rejected() {
         let mut assembler = ModelEventAssembler::new();
@@ -849,16 +824,12 @@ mod tests {
         assert!(matches!(error, RuntimeError::ContractViolation { .. }));
     }
 
-    /// A successful assembled turn exposes the reason retained from its own
-    /// `Completed` event; there is no second finish-reason input to override
-    /// it during finalization.
     #[test]
     fn completed_terminal_reason_is_retained_by_assembled_turn() {
         let turn = assemble(&[completed(ModelFinishReason::Length)]);
         assert_eq!(turn.finish_reason, ModelFinishReason::Length);
     }
 
-    /// Only a successful `Completed` terminal can produce an assembled turn.
     #[test]
     fn finish_rejects_missing_or_failed_terminal() {
         let mut without_terminal = ModelEventAssembler::new();
@@ -900,7 +871,6 @@ mod tests {
         ));
     }
 
-    /// Content before `Started` and a second terminal are rejected.
     #[test]
     fn malformed_stream_openings_are_rejected() {
         let mut assembler = ModelEventAssembler::new();
@@ -921,8 +891,6 @@ mod tests {
         ));
     }
 
-    /// A bare terminal `Failed` is a legal stream (request rejected before
-    /// provider execution).
     #[test]
     fn bare_terminal_failed_is_legal() {
         let mut assembler = ModelEventAssembler::new();
@@ -945,8 +913,6 @@ mod tests {
         assert!(!assembler.started);
     }
 
-    /// Tool-call deltas for unknown calls and duplicate completions are
-    /// rejected.
     #[test]
     fn orphan_tool_call_deltas_are_rejected() {
         let mut assembler = ModelEventAssembler::new();
@@ -969,7 +935,6 @@ mod tests {
         ));
     }
 
-    /// A stream that ends with an unfinished tool call is rejected.
     #[test]
     fn unfinished_tool_call_is_rejected_at_finish() {
         let mut assembler = ModelEventAssembler::new();
@@ -986,7 +951,6 @@ mod tests {
         ));
     }
 
-    /// A skipped block index is a contract violation, never a silent gap.
     #[test]
     fn skipped_block_indices_are_rejected() {
         let mut assembler = ModelEventAssembler::new();
@@ -997,7 +961,6 @@ mod tests {
         ));
     }
 
-    /// Usage updates are tracked and the terminal reported usage wins.
     #[test]
     fn usage_tracks_updates_with_terminal_winning() {
         let latest_usage = ModelUsage {
@@ -1031,8 +994,6 @@ mod tests {
         assert_eq!(turn.usage, Some(terminal_usage));
     }
 
-    /// When `Completed` omits usage, the latest cumulative update remains the
-    /// successful turn's usage fallback.
     #[test]
     fn usage_updates_are_the_successful_terminal_fallback() {
         let usage = ModelUsage {

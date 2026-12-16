@@ -56,7 +56,6 @@ pub fn encode_fields<S: AsRef<str>>(
     let mut pending = std::collections::BTreeMap::new();
     let mut invalid = None;
     let mut missing_label = false;
-    // This wire tree is detached. A failed validation discards it before I/O.
     visit(&mut |call, id| {
         let source = id.as_str().unwrap_or_default().to_owned();
         if source.is_empty() {

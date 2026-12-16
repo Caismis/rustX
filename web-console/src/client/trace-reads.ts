@@ -383,8 +383,6 @@ export class TraceReads {
     this.traceAuthorities.set(id, (this.traceAuthorities.get(id) ?? 0) + 1);
     this.lineageLoads.delete(id);
     this.resetRecoveryCount(id);
-    // Old paging/detail requests may no longer complete. Release their loading
-    // markers and reader-owned evidence with the new authority so explicit reads remain available.
     return {
       ...trace,
       contentCache: this.contentCache,
@@ -420,8 +418,6 @@ export class TraceReads {
     read.work = (async () => {
       try {
         while (read.dirty && current()) {
-          // Consume only the obligation admitting this iteration. A call made
-          // while it awaits owns a separate, coalesced follow-up obligation.
           read.dirty = false;
           const authority = this.traceAuthorities.get(id);
           const observed = this.port.state().views[id]?.snapshot;
@@ -439,8 +435,6 @@ export class TraceReads {
             if (current() && this.traceAuthorities.get(id) === authority) {
               const latest = this.port.state().views[id]?.snapshot;
               if (latest?.trace !== observed?.trace || latest?.trace_updates !== observed?.trace_updates) {
-                // A newer native head already landed. Keep its rows and the
-                // resident detail, then coalesce one read for the new head.
                 read.dirty = true; break;
               }
               const previous = this.port.state().views[id]?.trace;
@@ -456,8 +450,6 @@ export class TraceReads {
           } while (offset < interests.length);
         }
       } finally {
-        // Retire in the same continuation that decides to exit, so a new call
-        // cannot coalesce onto a stopped worker before promise cleanup runs.
         if (this.traceReads.get(id) === read) this.traceReads.delete(id);
       }
     })();
@@ -471,10 +463,6 @@ export class TraceReads {
     const trace = this.port.state().views[id]?.trace;
     if (!trace || trace.located || trace.loading || trace.error) return Promise.resolve();
     if (trace.page.next_cursor == null) {
-      // A complete but empty live head can precede the first published Trace
-      // records while the Conversation already owns canonical messages. Recover
-      // the authoritative head once per attachment/trace scope; genuine empty
-      // Conversations simply confirm empty and never loop.
       if (trace.page.records.length === 0) return this.recoverTraceHead(id, trace);
       return Promise.resolve();
     }
@@ -551,8 +539,6 @@ export class TraceReads {
       if (current()) {
         const live = this.port.state().views[id].trace!;
         this.port.setSession(id, { trace: { ...prependTrace(live, next.page), loading: false } });
-        // Include newly loaded identities in a repair even if their terminal
-        // notification raced this pending historical read.
         await this.refreshDomain(id);
       }
     } catch (error) {
@@ -922,9 +908,6 @@ export class TraceReads {
         const inheritedCuts = Object.fromEntries(
           Object.entries(pageTraceCuts(result.page)).filter(([recordId]) => isComposedTraceId(recordId)),
         );
-        // When the local live head was empty (`before == null`), the first
-        // composed page can contain only node-local records. Step past that
-        // suffix so the inherited ancestor prefix still loads immediately.
         if ((refresh ? inherited : added).length === 0 && nextCursor != null) {
           before = nextCursor;
           continue;

@@ -49,8 +49,6 @@ fn available_memory() -> usize {
             })
         })
         .unwrap_or(0);
-    // Containers often see the entire machine in /proc/meminfo. Intersect
-    // with each visible cgroup v2 ancestor, including a namespaced root.
     let root = std::path::Path::new("/sys/fs/cgroup");
     let group = std::fs::read_to_string("/proc/self/cgroup")
         .ok()

@@ -1,7 +1,7 @@
 use crate::runtime::conversation_runtime::test_support::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // one ordered ownership transaction
+#[allow(clippy::too_many_lines)]
 async fn child_transcript_invalid_limits_precede_unavailable_history_access() {
     use crate::runtime_client::RuntimeClientError;
     let dir = tempfile::tempdir().expect("temp dir");
@@ -30,7 +30,6 @@ async fn child_transcript_invalid_limits_precede_unavailable_history_access() {
         .expect("attach");
     runtime.activate();
 
-    // Ownership commits first, while the runtime is healthy.
     let (staged, mut peer) = stage_runtime_test_child(&dir.path().join("owned-child"));
     subagents.push_staged_override(staged);
     let accepted = match subagents
@@ -77,8 +76,6 @@ async fn child_transcript_invalid_limits_precede_unavailable_history_access() {
         Some(crate::runtime::subagent::ipc::ParentFrame::Delegate(_))
     ));
 
-    // The staged child commits real ownership but never creates a child
-    // database. Its existing history is therefore deterministically unavailable.
     let unknown = crate::runtime::identity::AgentId::new("unknown-child");
     assert!(matches!(attachment.agent_statistics(&unknown).await,
         Err(RuntimeClientError::UnknownAgent { agent_id }) if agent_id == unknown));

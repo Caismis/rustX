@@ -31,7 +31,6 @@ it('T17 real JSONL partial records and disconnect cannot advance Applied or skip
  const reconnect=new JsonlDecoder(),folded:string[]=[];
  for(const value of reconnect.push(record))chain.deliver(value as {registrationId:string,cursor:string,event:string},event=>folded.push(event));
  assert.equal(chain.applied,'10');assert.deepEqual(folded,['水🙂']);
- // LF is the parsing boundary: no acceptance of an earlier fragment is an ACK.
  const next=encodeRecord({registrationId:'r',cursor:'11',event:'next'}),decoder=new JsonlDecoder();
  assert.deepEqual(decoder.push(next.subarray(0,4)),[]);assert.equal(chain.applied,'10');
  for(const value of decoder.push(next.subarray(4)))chain.deliver(value as {registrationId:string,cursor:string,event:string},event=>folded.push(event));
@@ -285,7 +284,6 @@ it('T11 T14 deferred Tool Message IDs never alias distinct native occurrences',(
  const other={...first,occurrence:{...first.occurrence,locator:{type:'by_ledger_position' as const,position:8}}};
  assert.equal(sameToolOccurrence(first,other),false);
  assert.equal(sameToolOccurrence(first,{...first,occurrence:{...first.occurrence,block_index:1}}),false);
- // Source structural JSON can order these two named fields differently.
  assert.equal(sameToolOccurrence(first,{...first,occurrence:{block_index:0,locator:{position:7,type:'by_ledger_position' as const}}}),true);
 });
 

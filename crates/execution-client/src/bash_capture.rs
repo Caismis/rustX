@@ -1,5 +1,3 @@
-//! Client-owned capture files and retained logs for Agent Bash.
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
@@ -29,7 +27,6 @@ type AllocationHold = (
     std::sync::mpsc::Receiver<()>,
 );
 
-/// Exclusive creation attempts for one random directory or file name.
 const NAME_ATTEMPTS: usize = 16;
 
 pub(crate) struct Captures {
@@ -44,7 +41,6 @@ pub(crate) struct Captures {
 struct Directory {
     root: PackageDirectory,
     canonical: PathBuf,
-    // Published logs retain a name and inode identity, never a descriptor or an active slot.
     published: Mutex<BTreeMap<OsString, String>>,
 }
 
@@ -54,8 +50,6 @@ pub(crate) struct CaptureFile {
     directory: Arc<Directory>,
     _slot: OwnedSemaphorePermit,
     pub(crate) raw_stdout: bool,
-    /// Readers and appends observe whole decoded fragments, including the rollback
-    /// of a failed write. This lock is independent of process cancellation.
     removed: tokio::sync::Mutex<bool>,
     readable: AtomicBool,
     #[cfg(test)]
@@ -112,7 +106,6 @@ impl Captures {
         Ok(())
     }
 
-    /// Search publications expose the physical Client directory after sealing.
     pub(crate) fn path(&self) -> Option<std::path::PathBuf> {
         self.directory
             .lock()
@@ -141,8 +134,6 @@ impl Captures {
         *self.append_failure.lock().unwrap() = Some(operation);
     }
 
-    /// A settled Save no longer needs an open descriptor or capture
-    /// permit. Reopen only its indexed inode under the retained private root.
     pub(crate) fn with_retired<T>(
         &self,
         locator: &Locator,
@@ -266,14 +257,11 @@ impl Captures {
                 .tempfile_in(&directory.canonical)
         })?;
         if matches!(owner, OutputOwner::Bash(_)) && !raw_stdout {
-            // The already-open descriptor remains writable by the capture owner.
             file.as_file()
                 .set_permissions(std::fs::Permissions::from_mode(0o400))?;
         }
         let (file, mut path) = file.into_parts();
         let name = path.file_name().expect("capture filename").to_owned();
-        // The operation retains the handle through a confirmed unlink.
-        // Automatic cleanup could discard an unverified pathname.
         path.disable_cleanup(true);
         Ok(Arc::new(CaptureFile {
             file,
@@ -330,8 +318,6 @@ impl CaptureFile {
         &self.name
     }
 
-    /// The exact absolute name under the descriptor-verified Client directory.
-    /// Call only after verifying the seal and the named inode.
     pub(crate) fn save_locator(&self) -> Option<Locator> {
         Locator::parse(self.directory.canonical.join(&self.name).to_str()?)
     }
@@ -379,7 +365,6 @@ impl CaptureFile {
         .unwrap_or_else(|| Err(io::ErrorKind::NotFound.into()))
     }
 
-    /// Only a terminal, verified log may outlive its operation's capture slot.
     pub(crate) fn output_path(&self, sealed_length: Option<u64>) -> io::Result<PathBuf> {
         self.read_verified(|_, _, file| {
             let path = self.directory.canonical.join(&self.name);
@@ -557,8 +542,6 @@ impl Capture {
         bytes: Option<&[u8]>,
         allocate: impl FnOnce() -> tokio::task::JoinHandle<io::Result<Arc<CaptureFile>>>,
     ) {
-        // Hash and store the original bytes, even when the decoder is still
-        // waiting for a continuation byte or replaces an invalid scalar.
         if self.raw_stdout
             && !self.failed
             && stream == ProcessStream::Stdout
@@ -702,9 +685,6 @@ impl Capture {
     }
 }
 
-/// Even a workspace containing the Client's temporary root cannot use an
-/// ordinary file request for the private log namespace. Managed requests
-/// instead carry the operation key and Conversation.
 pub(super) fn reserved_log_target(
     request: &rustx_execution_protocol::ClientRequest,
     workspace: &Path,

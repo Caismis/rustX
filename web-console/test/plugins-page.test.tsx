@@ -327,8 +327,6 @@ it('submits exact member and permission edits and keeps the three refresh action
 it('clicking the visible skill or tool name toggles its checkbox through its label', async () => {
   const { request } = await open();
   await detail();
-  // The visible name is a real <label> for its Checkbox: activating the text
-  // toggles the control, as in the pre-refactor labelled input.
   fireEvent.click(screen.getByText('cad:check'));
   await screen.findByText('Unselected by the Agent');
   await waitFor(() => expect(request.mock.calls.map(([op]) => op).filter(op => op.method === 'configuration/sourceWrite').map(op => op.params)).toMatchObject([

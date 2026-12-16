@@ -1,5 +1,3 @@
-//! Consumer-owned output contracts prepared once before native Call admission.
-
 use crate::model::structured::{PreparedResponseSchema, ResponseSchema, StructuredOutputStrategy};
 use crate::model::{
     AuxiliaryBusinessSource, ModelError, ModelErrorKind, ModelFinishReason, ModelRequest,
@@ -8,14 +6,12 @@ use crate::runtime::identity::CompactionOperationId;
 
 use super::stream::{AuxiliaryTextOutput, local_error};
 
-/// The narrow internal consumer seam. A capability alone never opts text in.
 pub(crate) enum AuxiliaryOutputFormat {
     Text,
     JsonSchema(ResponseSchema),
 }
 
 impl AuxiliaryOutputFormat {
-    /// Complete preparation before fingerprinting, context fitting or submission.
     pub(crate) fn prepare(self, mut request: ModelRequest) -> Result<ModelRequest, ModelError> {
         if request.response_schema.is_some() {
             return Err(local_error(
@@ -40,9 +36,6 @@ impl AuxiliaryOutputFormat {
         Ok(request)
     }
 
-    /// Freeze an explicitly authorized Compaction-local Native-to-Prompt
-    /// downgrade. Call only after the owning operation observes a classified
-    /// Native-format rejection or completed contract violation.
     pub(crate) fn prepare_prompt_fallback(
         self,
         mut request: ModelRequest,
@@ -77,7 +70,6 @@ impl AuxiliaryOutputFormat {
     }
 }
 
-/// Only schema-validated JSON can cross this native consumer boundary.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum AuxiliaryOutput {
     Text(AuxiliaryTextOutput),
@@ -96,7 +88,6 @@ impl AuxiliaryOutput {
     }
 }
 
-/// Runs only after the physical stream and required settlement have joined.
 pub(super) fn accept_output(
     request: &ModelRequest,
     output: AuxiliaryTextOutput,
@@ -127,8 +118,6 @@ pub(super) fn accept_output(
     )
 }
 
-/// The operation may downgrade only the Native request that actually failed
-/// with typed format evidence after its physical execution was settled.
 pub(crate) fn can_fallback_native_format(request: &ModelRequest, error: &ModelError) -> bool {
     request
         .response_schema
@@ -172,8 +161,6 @@ pub(super) fn validate_prepared(
     Ok(())
 }
 
-/// Only Auxiliary admission may install an in-memory proof after validating
-/// the admitted Compaction identity and the complete prepared request.
 pub(super) fn authorize_prepared(
     request: &mut ModelRequest,
     business_source: &AuxiliaryBusinessSource,
@@ -241,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // One authorization proof is challenged by serialization and semantic tampering.
+    #[allow(clippy::too_many_lines)]
     fn fallback_is_frozen_bound_to_compaction_and_keeps_its_prompt_contract() {
         let operation_id = CompactionOperationId::new("operation");
         let source = AuxiliaryBusinessSource::Compaction {

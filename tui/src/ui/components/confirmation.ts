@@ -1,5 +1,3 @@
-/** A bounded confirmation surface for one destructive runtime operation. */
-
 import {
   matchesKey,
   truncateToWidth,

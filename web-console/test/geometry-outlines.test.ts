@@ -10,7 +10,6 @@ const extract = (geometry: BoxGeometry | SphereGeometry, limit: number = L.outli
 afterEach(() => vi.unstubAllGlobals());
 it('removes coplanar triangulation, keeps box creases and preserves source arrays', () => {
   const geometry = new BoxGeometry(1, 1, 1, 8, 8, 8), before = input(geometry), data = extract(geometry);
-  // Subdivided outer creases remain segments, while face diagonals/interiors disappear.
   expect(data.length / (2 * OUTLINE_STRIDE)).toBe(12 * 8);
   for (let i = 9; i < data.length; i += OUTLINE_STRIDE) expect(data[i]).toBe(1);
   expect(input(geometry)).toEqual(before);
@@ -77,8 +76,6 @@ for (const scale of [1e-6, 1, 1e6]) for (const generated of [false, true]) it.ea
   const sourceMaterial = front.material, positions = front.geometry.getAttribute('position').array.slice(), owner = createOutlines(root, () => '#ffffff', { generated });
   expect(await owner.set(true)).toBe('on');
   const shader = (generated ? owner.group.children[0] : front.children[0] as any).material.vertexShader as string;
-  // Evaluate the actual shader's depth adjustment against Three's projection.
-  // A fixed 1e-6 NDC pull crosses the occluder in this exact Fit Front case.
   const adjustment = shader.match(/gl_Position\.z -= ([^;]+);/)![1]
     .replaceAll('projectionMatrix[3][3]', 'kind').replaceAll('projectionMatrix[3][2]', 'b').replaceAll('projectionMatrix[2][2]', 'a').replaceAll('mvPosition.z', 'z').replaceAll('abs(', 'Math.abs(');
   const bias = new Function('kind', 'b', 'a', 'z', `return ${adjustment}`) as (kind: number, b: number, a: number, z: number) => number;

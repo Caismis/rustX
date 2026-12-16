@@ -21,13 +21,11 @@ const VAR_TYPES: readonly WorkflowVarType[] = ['string', 'number', 'boolean', 'o
 const ITERATION_ERRORS = ['terminated', 'continue_on_error', 'remove_abnormal_output'] as const;
 const unset = (): Value => ({ type: 'reference', path: [] });
 
-/** A constant of a type, as Dify starts one. */
 function constant(type: WorkflowVarType): Value {
   const value = type === 'string' ? '' : type === 'number' ? 0 : type === 'boolean' ? false : type === 'object' ? {} : [];
   return { type: 'literal', value };
 }
 
-/** A literal's editor by type: text, true/false, or JSON. */
 function ConstantField({ label, type, value, address, edit }: { label: string; type: WorkflowVarType | 'number'; value: Value; address: FieldAddress; edit: PanelProps['edit'] }) {
   const tx = useTranslation();
   if (value.type !== 'literal') return null;
@@ -43,10 +41,8 @@ function ConstantField({ label, type, value, address, edit }: { label: string; t
 export function LoopPanel(props: PanelProps) {
   const tx = useTranslation(), { node, at, update } = useNode(props, 'loop');
   const variables = node.loop_variables ?? [];
-  // An empty list and an absent condition are omitted, as native writes them.
   const setVariables = (next: WorkflowLoopVariable[], array?: ArrayEdit) => update(({ loop_variables: _, ...current }) => next.length ? { ...current, loop_variables: next } : current, at('loop_variables'), array);
   const add = () => {
-    // A variable's label is an identifier, never copy.
     const label = (index: number) => /* i18n-raw: native variable identifier */ `var_${index}`;
     let index = variables.length + 1; while (variables.some(item => item.label === label(index))) index++;
     setVariables([...variables, { label: label(index), var_type: 'string', value: constant('string') }], { array: at('loop_variables'), inserted: variables.length });
@@ -124,14 +120,12 @@ export function LoopEndPanel() {
   return <Section title={tx('workflows:kind.loop_end')}><p className={editorCss.noteCls}>{tx('workflows:kind-about.loop_end')}</p></Section>;
 }
 
-/** Dify's write modes a variable type offers, in its menu order. */
 function operations(type: WorkflowVarType): WorkflowWriteMode[] {
   if (type.startsWith('array')) return ['overwrite', 'clear', 'append', 'extend', 'remove_first', 'remove_last'];
   if (type === 'number') return ['overwrite', 'clear', 'set', 'increment', 'decrement', 'multiply', 'divide'];
   return ['overwrite', 'clear', 'set'];
 }
 
-/** The operand a write mode starts with: a variable, a constant, or none. */
 function operand(mode: WorkflowWriteMode, type: WorkflowVarType): Value | undefined {
   if (mode === 'clear' || mode === 'remove_first' || mode === 'remove_last') return undefined;
   if (mode === 'set') return constant(type);

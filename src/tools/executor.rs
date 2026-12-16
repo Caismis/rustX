@@ -77,8 +77,6 @@ pub trait ProgressReporter: Send + Sync {
 /// implementations and never appear here.
 pub struct ToolExecutionContext<'a> {
     pub(crate) attempt_id: Option<&'a crate::runtime::identity::AttemptId>,
-    /// Native Workflow capture and optional reviewed Code input. Neither is
-    /// supplied by model arguments or changes the model-facing preview policy.
     pub(crate) stdout_capture: Option<crate::tools::invocation::WorkflowBashIo<'a>>,
     #[cfg(test)]
     pub(crate) workspace_changes: Option<Arc<crate::workspace_changes::ChangeRecording>>,
@@ -117,73 +115,23 @@ pub struct ToolExecutionContext<'a> {
     pub tool_output: &'a ManagedToolOutput,
     /// The explicit authorized tool environment.
     pub environment: &'a ToolEnvironment,
-    /// The exact frozen primary invocation of the admitting Attempt. Missing authority
-    /// fails closed for modality-dependent native tools.
     pub(crate) model_invocation: Option<&'a crate::model::invocation::ResolvedModelInvocation>,
-    /// The one bounded runtime Questionnaire capability. This is intentionally
-    /// not public: generic `ToolExecutor` implementations can observe only
-    /// [`ExecutionCancellation`], while rustX-owned execution paths receive a
-    /// runtime-bound requester through an internal construction seam.
-    ///
-    /// Two consumers share it, and both are rustX's own code in this crate:
-    /// the native `ask_user_question` tool, and the MCP adapter's multi-round-trip
-    /// elicitation path (Issue #242). Sharing the seam is deliberate — a
-    /// second interaction mechanism would mean a second pending-user state
-    /// machine — and it stays narrow: the requester can publish and await one
-    /// bounded Questionnaire and nothing else.
-    ///
-    /// An invocation with no requester has **no** runtime-owned interaction
-    /// path, and that fact is load-bearing rather than incidental: the MCP
-    /// adapter advertises the MCP elicitation capability per `tools/call`
-    /// exactly when this field is present, so a detached background execution
-    /// never tells a server that a human can answer it.
     pub(crate) questionnaire_requester: Option<QuestionnaireRequester>,
-    /// Origin resolved from the same registry entry as this invocation.
     pub(crate) registered_origin: Option<&'a ToolOrigin>,
-    /// The task-list authority of the `ToolResult` batch this invocation
-    /// belongs to, when it belongs to one.
-    ///
-    /// The conversation's task list is mutated by exactly the batch that
-    /// publishes the mutation, so the authority is attempt-bound rather than
-    /// registered: the Agent Loop opens one [`TodoBatch`] per batch and hands
-    /// its writer to that batch's invocations. An invocation with no writer —
-    /// a detached execution, a directly driven executor — cannot write
-    /// provisional list state at all.
-    ///
-    /// [`TodoBatch`]: crate::tools::todo::TodoBatch
     pub(crate) todos: Option<TodoWriter>,
     pub(crate) goal: Option<Box<crate::goal::GoalToolContext<'a>>>,
     pub(crate) schedule: Option<Box<crate::scheduler::control::ScheduleToolContext<'a>>>,
-    /// The attempt-scoped subagent resolution view (Issue #144).
-    ///
-    /// This is intentionally *not* a runtime handle and intentionally not
-    /// public. The registered `subagent` executor is long-lived, so reading
-    /// mutable runtime-current resources during execution would let a
-    /// reload that committed generation R2 be observed by an attempt
-    /// admitted under R1 — same-turn generation tearing. The invoking
-    /// [`AgentExecution`] instead hands each invocation the exact immutable
-    /// generation *it* owns, through the same crate-private construction
-    /// seam the native Questionnaire and task-list authorities use, so no
-    /// generic `ToolExecutor` can acquire a runtime-resource handle at all.
-    ///
-    /// [`AgentExecution`]: crate::agent::AgentExecution
     pub(crate) subagent: Option<crate::runtime::subagent::NativeExecutionContext>,
     pub(crate) native: Option<Arc<crate::tools::invocation::NativeInvocationServices>>,
     pub(crate) canonical_occurrence: Option<&'a crate::message::types::ToolCallOccurrenceRef>,
     pub(crate) code_mode: Option<crate::tools::code_mode::InvocationContext<'a>>,
     pub(crate) programmatic_output: Option<&'a crate::tools::invocation::ProgrammaticOutput>,
     pub(crate) bash_route: crate::capabilities::selection::SourceExposure,
-    /// Bound Write/Edit mutation target authorized for this invocation.
-    /// Absent for non-mutation tools; Write/Edit fail closed when missing.
     pub(crate) bound_mutation: Option<crate::tools::native::support::BoundMutationTarget>,
-    /// Durable Agent resolved from the model's address before authorization.
-    /// Agent controls naming a target fail closed when missing.
     pub(crate) bound_agent: Option<crate::runtime::subagent::BoundAgentTarget>,
 }
 
 impl<'a> ToolExecutionContext<'a> {
-    /// Borrows the same authorized resources for the native lifecycle's
-    /// subordinate cancellation and progress scopes. No workspace is rebased.
     pub(crate) fn reborrow<'b>(
         &'b self,
         cancellation: ExecutionCancellation,
@@ -296,13 +244,6 @@ impl<'a> ToolExecutionContext<'a> {
         Ok(self)
     }
 
-    /// Binds this invocation to the immutable runtime resource generation
-    /// and frozen model authority of the invoking attempt.
-    ///
-    /// Crate-private for the same reason the Questionnaire seam is: the
-    /// authority to resolve a named subagent against a specific generation
-    /// belongs to the attempt that owns that generation, not to any
-    /// executor that happens to be registered.
     #[must_use]
     pub(crate) fn with_subagent_context(
         mut self,
@@ -312,41 +253,22 @@ impl<'a> ToolExecutionContext<'a> {
         self
     }
 
-    /// Returns the attempt-scoped subagent resolution view to the native
-    /// `subagent` implementation.
     pub(crate) fn subagent_context(
         &self,
     ) -> Option<&crate::runtime::subagent::NativeExecutionContext> {
         self.subagent.as_ref()
     }
 
-    /// Binds this invocation to the task list of the `ToolResult` batch it
-    /// belongs to.
-    ///
-    /// Crate-private, exactly like the Questionnaire seam above. A
-    /// [`TodoWriter`] is reachable only from a
-    /// [`TodoBatch`](crate::tools::todo::TodoBatch), and a batch is the right
-    /// to *settle* the conversation's list — to assert that canonical history
-    /// already carries the list being installed. That assertion belongs to
-    /// the one place that commits the batch, so neither the writer nor the
-    /// seam that binds it leaves this crate.
     #[must_use]
     pub(crate) fn with_todos(mut self, todos: TodoWriter) -> Self {
         self.todos = Some(todos);
         self
     }
 
-    /// Returns the batch-scoped task-list authority to the native `todo`
-    /// implementation. Crate-private for the same reason the tool itself is
-    /// native: no external executor mutates conversation-owned state.
     pub(crate) fn todos(&self) -> Option<&TodoWriter> {
         self.todos.as_ref()
     }
 
-    /// Adds the one runtime-bound Questionnaire requester.
-    ///
-    /// Foreground Agent Loop dispatch and Workflow native invocation are the
-    /// two callers; a detached background execution deliberately has none.
     #[must_use]
     pub(crate) fn with_questionnaire_requester(
         mut self,
@@ -356,14 +278,6 @@ impl<'a> ToolExecutionContext<'a> {
         self
     }
 
-    /// Returns the bounded questionnaire requester to the rustX-owned
-    /// execution paths that may use it: the native `ask_user_question` tool and the
-    /// MCP multi-round-trip elicitation path (Issue #242).
-    ///
-    /// The concrete type and this accessor are crate-private, so a
-    /// third-party or externally registered `ToolExecutor` cannot acquire
-    /// interaction authority at all — it can only observe
-    /// [`ExecutionCancellation`].
     pub(crate) fn questionnaire_requester(&self) -> Option<&QuestionnaireRequester> {
         self.questionnaire_requester.as_ref()
     }
@@ -497,9 +411,6 @@ pub struct ToolExecutionHandle<'a> {
     pub settlement: BoxFuture<'a, ToolSettlement>,
 }
 
-/// Invokes the executor construction boundary without letting an invocation
-/// panic unwind the owning batch or detached runner. Construction must not
-/// dispatch work: physical ownership belongs in the returned handle.
 pub(crate) fn start_tool_execution<'a>(
     executor: &'a dyn ToolExecutor,
     invocation: ToolInvocation,
@@ -592,8 +503,6 @@ impl<'a> ToolExecutionHandle<'a> {
     ) -> Self {
         let operation_cancellation = cancellation.clone();
         let operation = Box::pin(async move {
-            // This checkpoint precedes the first physical poll, including
-            // when cancellation hands an unpolled operation to settlement.
             if operation_cancellation.is_cancelled() {
                 return execution_boundary_result(ToolExecutionStatus::Cancelled {
                     reason: operation_cancellation.reason(),
@@ -605,18 +514,11 @@ impl<'a> ToolExecutionHandle<'a> {
         Self::settled_by_prepared_operation(operation, cancellation)
     }
 
-    /// Drives a previously prepared native operation even when already
-    /// cancelled. The operation must gate business dispatch itself and
-    /// settle its preparation before reporting a result.
     pub(crate) fn settled_by_prepared_operation(
         operation: BoxFuture<'a, ToolExecutionResult>,
         cancellation: ExecutionCancellation,
     ) -> Self {
         let operation: BoxFuture<'a, ToolExecutionResult> = Box::pin(async move {
-            // Catch inside the shared slot's lock so invocation unwinding
-            // cannot poison that ownership lock or unwind sibling calls.
-            // The consumed future is dropped before publishing its result.
-            // Panic is not evidence that an already-started effect failed.
             std::panic::AssertUnwindSafe(operation)
                 .catch_unwind()
                 .await
@@ -635,14 +537,9 @@ impl<'a> ToolExecutionHandle<'a> {
                 let mut guard = completion_slot.lock().expect("operation slot lock");
                 let polled = match guard.as_mut() {
                     Some(operation) => operation.as_mut().poll(cx),
-                    // The settlement plane owns the operation now; the
-                    // owning lifecycle never polls this plane again after
-                    // cancellation won arbitration.
                     None => std::task::Poll::Pending,
                 };
                 if polled.is_ready() {
-                    // Terminal is absorbing: consume the operation rather
-                    // than retaining a completed future that can be repolled.
                     guard.take();
                 }
                 polled
@@ -753,7 +650,7 @@ pub enum ToolPreflightError {
 /// never have to compare model-facing tool names to recognize a native
 /// capability.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::large_enum_variant)] // Ready carries the full prepared invocation; Rejected is rare.
+#[allow(clippy::large_enum_variant)]
 pub enum PreflightOutcome {
     /// The call is ready to execute: the stripped, validated invocation, its
     /// scheduling policy, and its resolved origin.
@@ -805,8 +702,6 @@ pub struct PreparedInvocation {
     /// Native Write/Edit mutation target prepared before authorization and
     /// held through execute/commit. Absent for non-mutation tools.
     pub mutation_target: Option<crate::tools::native::support::BoundMutationTarget>,
-    /// Durable Agent an Agent control names, resolved once before
-    /// authorization. Absent for every other tool.
     pub(crate) agent_target: Option<crate::runtime::subagent::BoundAgentTarget>,
 }
 
@@ -822,8 +717,6 @@ pub struct PreparedInvocation {
 #[derive(Default)]
 pub struct ToolRegistry {
     entries: Vec<ToolRegistration>,
-    /// Compiled model definitions captured with registration. Clones share this
-    /// vector until a later registration copies it.
     model_definitions: Arc<Vec<ModelToolDefinition>>,
     by_id: HashMap<ToolId, usize>,
     by_name: HashMap<String, usize>,
@@ -874,15 +767,9 @@ struct ModelToolContract {
     model: ModelToolDefinition,
 }
 
-/// One registered definition, executor, and business-argument normalizer.
 pub(crate) type BusinessArgumentNormalizer =
     fn(&serde_json::Value) -> Result<serde_json::Value, String>;
 
-/// One validated available Tool registration passed to capability selection.
-///
-/// This remains runtime-internal: clients receive definitions only, while
-/// the capability coordinator retains the executor relationship until it
-/// derives the immutable active registry.
 #[derive(Clone)]
 pub(crate) struct ToolRegistration {
     business: Arc<BusinessToolContract>,
@@ -891,15 +778,11 @@ pub(crate) struct ToolRegistration {
     pub(crate) definition: ToolDefinition,
     pub(crate) executor: Arc<dyn ToolExecutor>,
     pub(crate) normalizer: BusinessArgumentNormalizer,
-    /// Exact-or-source resource permission object frozen with the registration.
     pub(crate) resource_permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
-    /// Per-server permission objects for multi-source native resource helpers.
     pub(crate) resource_permission_targets:
         BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
 }
 
-/// A registration whose business and model-facing contracts were captured
-/// atomically by `ToolRegistry`. Only the registry can issue this proof.
 #[derive(Debug, Clone)]
 pub(crate) struct ValidatedToolRegistration(ToolRegistration);
 
@@ -957,7 +840,6 @@ impl ToolRegistration {
         self.foreground
     }
 
-    /// Attaches the winning authored resource permission object.
     #[must_use]
     pub(crate) fn with_resource_permissions(
         mut self,
@@ -968,7 +850,6 @@ impl ToolRegistration {
         self
     }
 
-    /// Attaches per-server permission objects for multi-source resource helpers.
     #[must_use]
     pub(crate) fn with_resource_permission_targets(
         mut self,
@@ -979,7 +860,6 @@ impl ToolRegistration {
         self
     }
 
-    /// Workflow receives validated business input. A script may also send root metadata.
     pub(crate) fn prepare_fixed(
         &self,
         id: crate::tools::types::ToolInvocationId,
@@ -1021,8 +901,6 @@ impl ToolRegistration {
             arguments,
         ))
     }
-    /// Creates a registration for a discovered non-native Tool whose
-    /// arguments use the canonical schema unchanged.
     pub(crate) fn plain(definition: ToolDefinition, executor: Arc<dyn ToolExecutor>) -> Self {
         Self::from_parts(
             definition,
@@ -1053,8 +931,6 @@ pub(crate) fn validate_model_facing_name(name: &str) -> Result<(), ToolRegistryE
 }
 
 impl ToolRegistry {
-    /// Registers one validated registration while preserving frozen resource
-    /// permission metadata.
     pub(crate) fn register_registration(
         &mut self,
         registration: ToolRegistration,
@@ -1095,12 +971,6 @@ impl ToolRegistry {
         self.register_with_argument_normalizer(definition, executor, identity_arguments)
     }
 
-    /// Registers one tool with a tool-owned business-argument normalizer.
-    ///
-    /// Runtime metadata has already been removed when the normalizer runs,
-    /// and the normalized value is still validated against the one canonical
-    /// schema before an executor can receive it. Native Edit and `ask_user_question`
-    /// use this seam for tool-owned argument normalization.
     pub(crate) fn register_with_argument_normalizer(
         &mut self,
         definition: ToolDefinition,
@@ -1115,8 +985,6 @@ impl ToolRegistry {
         )
     }
 
-    /// Registers one validated Tool with its argument normalizer and
-    /// foreground deadline ownership.
     pub(crate) fn register_with_execution_metadata(
         &mut self,
         definition: ToolDefinition,
@@ -1251,9 +1119,6 @@ impl ToolRegistry {
         Ok(composed)
     }
 
-    /// Rebuilds a validated registry from a selected set of registrations.
-    /// The capability coordinator uses this after startup activation
-    /// selection; no inactive registration can enter the active registry.
     pub(crate) fn from_registrations(
         registrations: impl IntoIterator<Item = ToolRegistration>,
     ) -> Result<Self, ToolRegistryError> {
@@ -1264,14 +1129,10 @@ impl ToolRegistry {
         Ok(registry)
     }
 
-    /// Copies the validated registrations for capability-plane selection.
     pub(crate) fn registrations(&self) -> Vec<ToolRegistration> {
         self.entries.clone()
     }
 
-    /// Copies registrations together with proof that their executable
-    /// contracts were captured. Available catalogs require this boundary,
-    /// including when source-qualified tools share a model-facing name.
     pub(crate) fn validated_registrations(&self) -> Vec<ValidatedToolRegistration> {
         self.entries
             .iter()
@@ -1280,10 +1141,7 @@ impl ToolRegistry {
             .collect()
     }
 
-    /// The canonical definitions of every registered tool in registration
-    /// order.
     #[must_use]
-    /// Borrowed canonical definitions; observation never clones the whole registry.
     pub(crate) fn definition_at(&self, ordinal: usize) -> Option<&ToolDefinition> {
         self.entries.get(ordinal).map(|entry| &entry.definition)
     }
@@ -1313,8 +1171,6 @@ impl ToolRegistry {
         self.model_definition_refs().to_vec()
     }
 
-    /// Borrow the compiled definitions. Observation and request assembly share
-    /// the schema bodies instead of compiling them again.
     pub(crate) fn model_definition_refs(&self) -> &[ModelToolDefinition] {
         &self.model_definitions
     }
@@ -1463,10 +1319,6 @@ impl ToolRegistry {
             },
             elevation_reason,
             origin: entry.definition.origin.clone(),
-            // The executor's declared progress capability is captured here,
-            // at invocation resolution, so the admitted call's effective
-            // idle-liveness contract is frozen even if a later registry
-            // generation would declare otherwise.
             progress_capability: entry.executor.progress_capability(),
             resource_permissions: entry.resource_permissions,
             resource_permission_targets: entry.resource_permission_targets.clone(),
@@ -1504,8 +1356,6 @@ impl ToolRegistry {
         self.entries[self.by_id[tool_id]].foreground
     }
 
-    /// Resolves a canonical call to its registered entry, requiring the id
-    /// and the model-facing name to agree.
     fn resolve_entry(
         &self,
         call: &ToolCall,
@@ -1530,8 +1380,6 @@ impl ToolRegistry {
     }
 }
 
-// The registry seam deliberately gives identity normalization the same fallible
-// shape as tool-owned normalizers so every registered tool follows one path.
 #[allow(clippy::unnecessary_wraps)]
 fn identity_arguments(arguments: &serde_json::Value) -> Result<serde_json::Value, String> {
     Ok(arguments.clone())
@@ -1579,7 +1427,6 @@ mod tests {
         json!({"type": "object", "properties": {}, "additionalProperties": false})
     }
 
-    /// An instant executor returning one fixed result.
     struct StubExecutor {
         result: ToolExecutionResult,
     }
@@ -1674,7 +1521,6 @@ mod tests {
         }
     }
 
-    /// Duplicate tool ids are rejected.
     #[test]
     fn duplicate_tool_id_is_rejected() {
         let mut registry = ToolRegistry::new();
@@ -1701,7 +1547,6 @@ mod tests {
         assert!(matches!(error, ToolRegistryError::DuplicateToolId(_)));
     }
 
-    /// Duplicate model-facing names are rejected.
     #[test]
     fn duplicate_model_facing_name_is_rejected() {
         let mut registry = ToolRegistry::new();
@@ -1728,7 +1573,6 @@ mod tests {
         assert!(matches!(error, ToolRegistryError::DuplicateName(_)));
     }
 
-    /// Empty identities are rejected.
     #[test]
     fn remote_tools_cannot_shadow_native_resource_helpers() {
         for name in [
@@ -1763,7 +1607,6 @@ mod tests {
         }
     }
 
-    /// Empty identities are rejected.
     #[test]
     fn empty_identities_are_rejected() {
         let mut registry = ToolRegistry::new();
@@ -1793,7 +1636,6 @@ mod tests {
         );
     }
 
-    /// Invalid schemas are rejected while business names remain tool-owned.
     #[test]
     fn invalid_schemas_are_rejected_and_business_names_are_independent() {
         let mut registry = ToolRegistry::new();
@@ -1823,9 +1665,6 @@ mod tests {
         );
     }
 
-    /// The Workflow terminal protocol owns its model-facing identity across
-    /// every ordinary Tool origin. Origin-specific composition must not be
-    /// able to register a colliding capability.
     #[test]
     fn workflow_output_is_reserved_for_every_ordinary_tool_origin() {
         let origins = [
@@ -1854,7 +1693,6 @@ mod tests {
         }
     }
 
-    /// Domain controls cannot background their own synchronization.
     #[test]
     fn domain_controls_cannot_be_background_capable() {
         let mut registry = ToolRegistry::new();
@@ -1954,7 +1792,6 @@ mod tests {
         assert_eq!(registry.model_definitions().len(), 1);
     }
 
-    /// Business schema violations are rejected without an executor call.
     #[test]
     fn business_schema_violation_is_rejected() {
         let mut registry = ToolRegistry::new();
@@ -1981,8 +1818,6 @@ mod tests {
         assert!(matches!(missing, PreflightOutcome::Rejected { .. }));
     }
 
-    /// ID/name disagreement is a structural contract violation, never an
-    /// ID-first fallback.
     #[test]
     fn id_name_mismatch_fails_instead_of_falling_back() {
         let mut registry = ToolRegistry::new();
@@ -2010,8 +1845,6 @@ mod tests {
         ));
     }
 
-    /// Unusable model argument text is rejected before metadata or schema
-    /// validation, with the recorded reason in the result.
     #[test]
     fn an_arguments_error_is_rejected_without_execution() {
         let mut registry = ToolRegistry::new();
@@ -2036,7 +1869,6 @@ mod tests {
         assert!(error.contains("EOF while parsing"), "{error}");
     }
 
-    /// Model definitions follow registration order deterministically.
     #[test]
     fn model_definitions_follow_registration_order() {
         let mut registry = ToolRegistry::new();
@@ -2068,7 +1900,6 @@ mod tests {
         assert_eq!(names, vec!["alpha", "beta"]);
     }
 
-    /// The canonical schema is unchanged by model compilation.
     #[test]
     fn canonical_schema_is_unchanged_after_compilation() {
         let schema = json!({"type": "object", "properties": {"path": {"type": "string"}}});
@@ -2100,7 +1931,6 @@ mod tests {
         );
     }
 
-    /// Preflight rejects reserved invocation arguments for fixed policies.
     #[test]
     fn fixed_policies_reject_reserved_invocation_fields() {
         let mut registry = ToolRegistry::new();
@@ -2123,10 +1953,6 @@ mod tests {
         assert!(error.contains("__rustx_"));
     }
 
-    /// An execution context can be constructed for a registered tool; the
-    /// executor receives the stripped invocation verbatim. This drives
-    /// [`ToolExecutor::start`] directly through the registry.
-    ///
     #[test]
     #[allow(clippy::too_many_lines)]
     fn executor_receives_no_synthetic_runtime_fields() {

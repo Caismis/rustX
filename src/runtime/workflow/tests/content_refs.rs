@@ -1,5 +1,3 @@
-//! Content is explicitly declared. Even a perfectly shaped object is ordinary
-//! JSON until the graph supplies a content contract.
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::Sha256;

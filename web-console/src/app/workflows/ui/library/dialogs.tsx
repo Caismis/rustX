@@ -20,7 +20,6 @@ const factsGrid = 'grid grid-cols-[auto_1fr] gap-x-3.5 gap-y-1.5 m-0 text-xs';
 const factsTerm = 'text-muted-foreground';
 const factsValue = 'm-0 min-w-0 wrap-anywhere text-foreground';
 
-/** The native identity rule, checked early for presentation; native decides. */
 const ID = /^[a-z][a-z0-9_-]{0,63}$/;
 export function idProblem(id: string, taken: ReadonlySet<string>) {
   if (!ID.test(id)) return 'workflows:dialog.id-invalid' as const;

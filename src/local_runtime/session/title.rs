@@ -1,14 +1,9 @@
-//! Generated labels are independent Catalog metadata. Publication cannot rename a
-//! Session, recreate a deleted row or grant permission for another model call.
-
 use super::{
     PersistedSession, PreparedLineage, SESSION_NAME_LIMIT, SESSION_TITLE_BYTE_LIMIT,
     SessionCatalog, SessionError, SessionGeneratedTitle, SessionId, SessionTitleProvenance,
 };
 use crate::runtime::identity::{AuxiliaryCallId, ConversationId, MessageId};
 
-/// Domain acceptance is deliberately stricter than manual-name normalization:
-/// a model must return one nonempty, bounded line, not prose to truncate.
 pub(crate) fn accept_title(text: &str) -> Result<String, SessionError> {
     let title = text.trim();
     if title.is_empty()
@@ -45,7 +40,6 @@ pub(super) fn validate_title(
 }
 
 impl SessionCatalog {
-    /// A bounded Catalog-only recheck at native admission and dispatch.
     pub(crate) fn title_eligible(&self, id: &SessionId, conversation: &ConversationId) -> bool {
         !self.document.deletions.contains_key(id)
             && self.document.sessions.get(id).is_some_and(|session| {
@@ -58,9 +52,6 @@ impl SessionCatalog {
             })
     }
 
-    /// Called only after native execution has confirmed its local settlement.
-    /// Exact replay is idempotent, including a prior post-rename error. All
-    /// source identity comes from the admitted operation, never a display read.
     pub(crate) fn publish_generated_title(
         &mut self,
         id: &SessionId,
@@ -83,8 +74,6 @@ impl SessionCatalog {
             .get(id)
             .is_some_and(|session| session.generated_title.as_ref() == Some(&candidate))
         {
-            // Exact candidate replay confirms the already-visible document's
-            // durability without allocating another Catalog generation.
             self.confirm_catalog_durability()
                 .map_err(|error| SessionError::CatalogCommit {
                     error: super::CatalogCommitError::CommittedButDurabilityUncertain {
@@ -112,8 +101,6 @@ impl SessionCatalog {
         Ok(true)
     }
 
-    /// Copy the saved label at preparation, independently of the historical
-    /// message cut. No source execution identity or quota enters the target.
     pub(crate) fn copy_saved_label(
         &self,
         source: &SessionId,

@@ -1,4 +1,3 @@
-/* Unified coss Settings page skeleton: flat hairline separators, semantic tokens, zero !important overrides. */
 export const settingsPageShellCss = {
   shell: 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden bg-background text-foreground text-sm leading-[22px]',
   pageHead: 'flex-none pt-6 px-[clamp(20px,4vw,40px)] pb-3',

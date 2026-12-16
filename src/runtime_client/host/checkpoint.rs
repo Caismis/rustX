@@ -1,4 +1,3 @@
-//! Checkpoint pages and checkpoint materialization from the off-lock seed.
 use super::read::model_name_page_item;
 use super::read::transcript_native_field;
 use super::{
@@ -126,8 +125,6 @@ impl ClientInner {
             ));
         }
         if super::super::trace_observation::workflow_selection(domain).is_some() {
-            // Durable facts stay immutable. A transient live label is admitted
-            // only at the resident owner's currently published checkpoint.
             let current = self
                 .runtime
                 .as_ref()
@@ -429,7 +426,6 @@ impl ClientInner {
         })
     }
 
-    /// Always validate the current store before sharing a resolved display owner.
     fn materialize_content_binding(
         &self,
         binding: &crate::observation::cut::ContentBinding,
@@ -482,9 +478,6 @@ impl ClientInner {
         Ok(())
     }
 
-    /// A native pending mutation can invalidate physical reads before its
-    /// owner publishes the replacement cut. Other publications do not make
-    /// that same expired epoch readable and must not spend the second attempt.
     pub(super) fn wait_checkpoint_retry(
         &self,
         cut: Option<&crate::durable::observation::ObservationReadCut>,
@@ -520,8 +513,6 @@ impl ClientInner {
         Ok(())
     }
 
-    /// Read a bounded checkpoint at one captured native cut. Trace enrichment
-    /// happens outside the Projection lock and never substitutes a moving cursor.
     pub(crate) fn checkpoint_with_trace(
         &self,
         records: &[crate::observation::trace::TraceCursor],
@@ -576,9 +567,6 @@ impl ClientInner {
         Err(last)
     }
 
-    /// Retry a failed Source read on explicit demand.
-    /// Request one read on the existing worker and await its exact fence.
-    /// The worker retains/cancels/joins physical Source work during shutdown.
     pub(super) fn hydrate_read_domains_for_checkpoint(
         &self,
         deadline: std::time::Instant,
@@ -624,11 +612,6 @@ impl ClientInner {
                 }
                 if state.projection.read_domain_cut().is_none() {
                     drop(state);
-                    // The read is folded once the domains are clean, but its
-                    // publication is encoded outside the state lock and
-                    // installed afterwards, before its transition completes.
-                    // The checkpoint this repair serves must include that
-                    // install, within the checkpoint's own deadline.
                     if self.publication_gate.wait_installed(deadline) {
                         return Ok(());
                     }
@@ -769,8 +752,6 @@ impl ClientInner {
         if let Some(hook) = self.trace_cut_hook.lock().unwrap().take() {
             hook();
         }
-        // The default head is published by the same bounded read-domain owner
-        // as event metadata. Only an explicitly requested refresh is read here.
         snapshot.trace_updates = super::super::trace::TraceProjection::at_cut(
             self.store.as_ref(),
             cut.source_cut
@@ -785,8 +766,6 @@ impl ClientInner {
     }
 }
 
-/// Finite pending checkpoint header. `input_id` is the original public
-/// app-server id and survives a deferred body.
 fn pending_checkpoint_item(
     header: crate::durable::observation::PendingHeader,
 ) -> crate::observation::cut::CheckpointPageItem {
@@ -815,9 +794,6 @@ fn pending_checkpoint_item(
         },
     };
     let mut value = crate::observation::bounded::structural_value(&summary);
-    // An oversized inline body must not erase the correlation header. The
-    // deferred checkpoint value stays this finite summary; the UserMessage is
-    // read from the pending value range and merged by the caller.
     if value.is_none() && summary.message.take().is_some() {
         deferred = true;
         value = crate::observation::bounded::structural_value(&summary);

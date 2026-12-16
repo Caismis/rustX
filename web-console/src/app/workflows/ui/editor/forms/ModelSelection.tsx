@@ -78,8 +78,6 @@ export function ModelSelection(props: {
   </section>;
 }
 
-/** The existing Auxiliary model policy, authored against bounded native
- * registered choices. An unregistered authored identity stays inspectable. */
 function ModelParameters({ policy, address, port, onChange }: {
   policy: WorkflowModelPolicy; address: FieldAddress; port: WorkflowScopePort;
   onChange: (value: WorkflowModelPolicy, field: readonly FieldStep[]) => void;

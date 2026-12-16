@@ -1,10 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-// Adapted from DeepSeek Harness ui-chat TurnUsagePanel and StatsPills
-// (Detailed mode) and ui-conversation ContextMeter: the completed Turn's usage
-// pill, and the session activity, token usage and context occupancy pills
-// under the composer. Every figure is a native rustX reading; the browser
-// tokenizes and times nothing. Harness's Compact mode, plugin dock slots and
-// cache-write bucket have no rustX counterpart and are excluded.
 import type { RuntimeClientContextOccupancy, ConversationStatistics, ModelUsage } from '../../../../protocol/app-server/v96';
 import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
@@ -20,7 +14,6 @@ const dockClass = 'flex items-center justify-center gap-[12px] min-w-0 max-w-ful
 const count = (tx: Translate, value: TokenCount | null | undefined) => value == null ? tx('agent:usage.not-reported') : tx('agent:usage.count', { count: formatTokens(value, tx) });
 const exact = (tx: Translate, value: TokenCount | null | undefined) => value == null ? tx('agent:usage.not-reported') : tx('agent:usage.count', { count: formatExactTokens(value, tx) });
 
-/** Input buckets of one usage: uncached and cached when the provider split them. */
 function inputRows(tx: Translate, usage: ModelUsage) {
  const cached = usage.details?.cached_input_tokens;
  if (usage.input_tokens == null) return <><dt>{tx('agent:usage.input-total')}</dt><dd>{tx('agent:usage.not-reported')}</dd>{cached != null && <><dt>{tx('agent:usage.cache-read')}</dt><dd>{exact(tx, cached)}</dd></>}</>;
@@ -41,7 +34,6 @@ export function TurnUsage({ usage, models }: { usage: ModelUsage; models: readon
  const hit = cacheHit(usage, 1);
  const reasoning = usage.details?.reasoning_tokens;
  const consumed = tx('agent:usage.consumed', { total: count(tx, usage.total_tokens) });
- // The narrow layout hides the words, so the name never rides on them.
  return <StatDialog triggerClassName="inline-flex items-center gap-[4px] min-w-0 h-[28px] px-[8px] py-[6px] border-none rounded-sm bg-transparent text-muted-foreground text-[12px] tabular-nums leading-[24px] whitespace-nowrap cursor-pointer [&_svg]:w-[15px]! [&_svg]:h-[15px]! [&_svg]:flex-none aria-expanded:bg-accent aria-expanded:text-muted-foreground hover:bg-accent hover:text-muted-foreground focus-visible:[outline:2px_solid_var(--primary)] focus-visible:outline-offset-2 max-[480px]:justify-center max-[480px]:w-[28px] max-[480px]:p-[6px]" label={consumed} title={tx('agent:usage.turn-title')}
  trigger={<><IconDatabaseOutline16/><span className="min-w-0 overflow-hidden text-ellipsis max-[480px]:hidden">{consumed}</span></>}>
  <StatHeading icon={<IconDatabaseOutline16/>} title={tx('agent:usage.turn-title')} value={exact(tx, usage.total_tokens)}/>
@@ -70,7 +62,6 @@ function ActivityPill({ statistics, compact }: { statistics: ConversationStatist
   const counts = tx('agent:usage.counts', { turns: statistics.turns, steps: statistics.steps });
   const model = timing?.model_ms ?? 0, tools = timing?.tool_ms ?? 0, ttft = timing?.mean_ttft_ms;
   const content = <><IconGaugeOutline16/><span className={labelClass}><Joined first={counts} second={speed}/></span></>;
-  // Without one timed figure the dialog would be empty, so the pill stays a plain reading.
   if (model <= 0 && tools <= 0 && ttft == null && speed === null) return <span className={pillClass} data-composer-stat="activity">{content}</span>;
   return <StatDialog triggerClassName={pillClass} label={speed === null ? counts : `${counts} · ${speed}`} title={tx('agent:usage.session-title')} trigger={content}>
     <StatHeading icon={<IconGaugeOutline16/>} title={tx('agent:usage.session-title')}/>
@@ -105,10 +96,8 @@ function UsagePill({ statistics, compact }: { statistics: ConversationStatistics
   </StatDialog>;
 }
 
-/** Ring geometry: 14px viewBox, 2px stroke. */
 const RADIUS = 5.5;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
-/** Splits the localized occupancy sentence so each locale keeps its word order. */
 const READING_SLOT = '\u0000';
 const ROWS = [
  { key: 'system_tokens', label: 'agent:usage.context-system', color: '[--meter-tint:var(--color-neutral-400)]' },
@@ -116,7 +105,6 @@ const ROWS = [
  { key: 'message_tokens', label: 'agent:usage.context-messages', color: '[--meter-tint:var(--link)]' },
 ] as const;
 
-/** Latest native request reading or committed compacted-context estimate. */
 function ContextMeter({ occupancy }: { occupancy: RuntimeClientContextOccupancy }) {
  const tx = useTranslation();
  const capacity = BigInt(occupancy.context_window_tokens), input = BigInt(occupancy.input_tokens);
@@ -126,7 +114,6 @@ function ContextMeter({ occupancy }: { occupancy: RuntimeClientContextOccupancy 
  const [before = '', after = ''] = tx('agent:usage.context-aria', { percent: READING_SLOT }).split(READING_SLOT).map(part => part.trim());
  const breakdown = occupancy.breakdown;
  const parts = BigInt(breakdown.system_tokens) + BigInt(breakdown.tool_tokens) + BigInt(breakdown.message_tokens);
- // Native reading owns the percent; heuristic composition proportions its parts.
  const segments = (parts === 0n ? [{ key: 'total', color: undefined, width: percent }]
  : ROWS.map(row => ({ key: row.key, color: row.color, width: Number(BigInt(percent) * BigInt(breakdown[row.key]) * 10_000n / parts) / 10_000 }))).filter(part => part.width > 0);
  return <StatDialog triggerClassName="inline-flex items-center gap-[6px] flex-none px-[8px] py-[1px] border-none rounded-sm bg-transparent text-muted-foreground text-[13px] tabular-nums leading-[20px] whitespace-nowrap cursor-pointer aria-expanded:bg-accent aria-expanded:text-muted-foreground hover:bg-accent hover:text-muted-foreground focus-visible:[outline:2px_solid_var(--primary)] focus-visible:outline-offset-2" label={tx('agent:usage.context-aria', { percent: reading })} title={tx('agent:usage.context-used')} panelClassName="box-border w-[min(264px,calc(100vw-24px))] p-[12px] border-0 rounded-lg bg-popover [backdrop-filter:blur(40px)_saturate(150%)] shadow-[var(--shadow-md)] text-[12px] leading-[20px] text-muted-foreground cursor-default outline-none"

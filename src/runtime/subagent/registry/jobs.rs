@@ -61,8 +61,6 @@ impl SubagentRegistry {
         })
     }
 
-    /// Open on first use, after child composition has bound the durable store.
-    /// A rolled-back spawn must never leave a registry or allocate output.
     pub(crate) fn child_job_owner(
         &self,
         conversation: &ConversationId,

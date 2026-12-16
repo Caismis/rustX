@@ -13,7 +13,6 @@ fn exact(schema: &Value) -> bool {
         == crate::observation::structural_json::plan::Unsigned::Decimal
 }
 
-/// Canonical unsigned decimal syntax, including the u64 upper bound.
 fn pattern() -> String {
     let max = u64::MAX.to_string();
     let mut alternatives = vec!["0".to_owned(), "[1-9][0-9]{0,18}".to_owned(), max.clone()];
@@ -121,8 +120,6 @@ pub(super) fn schema(mut schema: Value) -> Value {
             transform(value, pattern);
         }
     }
-    // Defaults are encoded against the untransformed schema, where exact
-    // domains are still identifiable by their `uint64` format.
     let root = schema.clone();
     encode_defaults(&mut schema, &root);
     transform(&mut schema, &pattern());
@@ -233,8 +230,6 @@ fn convert(value: &mut Value, schema: &Value, root: &Value, encode: bool) -> Res
     Ok(())
 }
 
-// Reject duplicate JSON fields before the numeric codec materializes an object.
-// Otherwise a duplicate could disappear before the native DTO parser sees it.
 struct StrictValue(Value);
 impl<'de> Deserialize<'de> for StrictValue {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -299,14 +294,8 @@ impl<'de> Deserialize<'de> for StrictValue {
     }
 }
 
-/// The declared protocol properties whose value is provider-native request
-/// parameters: `snake_case` in authored documents, `camelCase` in runtime
-/// selections and views.
 const REQUEST_PARAMS: [&str; 2] = ["request_params", "requestParams"];
 
-/// Inspect declared duration and provider parameter literals before binary64
-/// rounding can turn an invalid decimal into a valid value. Opaque JSON keeps
-/// its own numeric conventions.
 pub(super) fn request_numbers_are_exact(json: &str) -> bool {
     let plan = <super::protocol::Request as Envelope>::codec();
     request_numbers_are_exact_in(json, plan.root())
@@ -314,7 +303,6 @@ pub(super) fn request_numbers_are_exact(json: &str) -> bool {
 
 fn request_numbers_are_exact_in(json: &str, schema: View<'_>) -> bool {
     enum Frame {
-        /// The byte span of the current key token, quotes included.
         Object {
             key: Option<(usize, usize)>,
             expect_key: bool,
@@ -389,15 +377,11 @@ fn request_numbers_are_exact_in(json: &str, schema: View<'_>) -> bool {
     true
 }
 
-/// One step from a JSON value to a member or element.
 enum Segment {
     Key(String),
     Index(usize),
 }
 
-/// Whether `path` from a value of `schema` passes through a declared
-/// duration or [`REQUEST_PARAMS`] property. Undeclared members (`additionalProperties`)
-/// and free-form values never do.
 fn requires_exact_number(schema: View<'_>, path: &[Segment]) -> bool {
     for kind in 0..3 {
         let mut index = 0;
@@ -435,8 +419,6 @@ pub(super) trait Envelope: schemars::JsonSchema + 'static {
     fn serialize_native<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error>;
 }
 
-// Sharing the writer type also shares the nested DTO serializer instances
-// across envelopes; the admission bound and error ordering stay identical.
 struct RecordBudget(usize);
 impl std::io::Write for RecordBudget {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -462,9 +444,6 @@ impl<T: Envelope> Serialize for Native<'_, T> {
     }
 }
 
-// Only the bounded transport writer uses this carrier. Wire encoding preserves
-// native JSON or adds decimal quotes, so its final byte bound also bounds the
-// native representation. Avoid traversing the entire DTO once just to count it.
 pub(super) fn bounded_envelope<T: Envelope>(value: &T) -> impl Serialize + '_ {
     struct Wire<'a, T>(&'a T);
     impl<T: Envelope> Serialize for Wire<'_, T> {
@@ -482,8 +461,6 @@ thread_local! { static NATIVE_PASSES: std::cell::Cell<usize> = const { std::cell
 pub(super) fn take_native_passes() -> usize {
     NATIVE_PASSES.with(|passes| passes.replace(0))
 }
-/// Decode a claimed callback result through the ordinary App Server numeric
-/// contract. Envelope correlation deliberately precedes domain validation.
 pub(super) fn interaction_response_from_value(
     mut value: Value,
 ) -> Result<crate::runtime::interaction::InteractionResponse, String> {
@@ -493,8 +470,6 @@ pub(super) fn interaction_response_from_value(
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
-/// Content references carry the same numeric domains and duplicate-field rules
-/// as ordinary DTOs, without requiring the content to fit a control record.
 pub(crate) fn workflow_document_to_bytes(
     document: &crate::workflow_file::WorkflowFileDocument,
 ) -> Result<Vec<u8>, String> {
@@ -529,8 +504,6 @@ pub(crate) fn workflow_document_from_json(
     Ok(document)
 }
 
-/// Reports use the same schema-directed numeric codec, outside control frames.
-/// The JSON writer goes directly to native scratch, without a whole byte buffer.
 pub(crate) fn write_workflow_check_report(
     report: &crate::local_runtime::workflow_authoring::WorkflowCheckReport,
     writer: impl std::io::Write,
@@ -577,8 +550,6 @@ macro_rules! envelope {
         }
         impl Serialize for $ty {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                // Bound the original native record before wire numeric validation.
-                // The final wire encoding is checked independently by the writer.
                 serde_json::to_writer(
                     RecordBudget(super::transport::MAX_MESSAGE_BYTES),
                     &Native(self),
@@ -640,8 +611,6 @@ envelope!(crate::app_server::protocol::Request, request);
 envelope!(crate::app_server::protocol::Response, response);
 envelope!(crate::app_server::protocol::Notification, notification);
 envelope!(crate::app_server::protocol::ServerRequest, server_request);
-// The private Host carrier uses the same exact attachment identities as the
-// ordinary protocol, without adding its operation to the public Method space.
 envelope!(crate::app_server::product_host::FileRead, file_read);
 
 pub(crate) fn numeric_codec_assets() -> Vec<(&'static str, Vec<u8>)> {
@@ -667,7 +636,6 @@ pub(crate) fn numeric_codec_assets() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// The complete public JSON Schema, with the same numeric rules as the codec.
 pub(super) fn protocol_schema() -> Value {
     // DomainPage.value carries bounded display DTOs without an unbounded RPC
     // result variant. Export their Rust-owned shapes for generated consumers.
@@ -681,7 +649,6 @@ pub(super) fn protocol_schema() -> Value {
     let _ = generator.subschema_for::<crate::runtime::interaction::InteractionResponse>();
     let _ = generator.subschema_for::<super::protocol::HostToolResponse>();
     let _ = generator.subschema_for::<super::protocol::ServerOutput>();
-    // Assign envelope-owned names first; the chunked report shares domain type names.
     let _ = generator.root_schema_for::<super::protocol::ProtocolMessage>();
     let _ =
         generator.subschema_for::<crate::local_runtime::workflow_authoring::WorkflowCheckReport>();
@@ -867,8 +834,6 @@ mod tests {
         }
     }
 
-    /// Raw request text, never a `Value`: a `Value` already holds the rounded
-    /// number, which is exactly what this boundary must not depend on.
     fn set_model(params: &str) -> String {
         format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"session/setModel","params":{{"target":{{"session_id":"s","conversation_id":"c","runtime_incarnation":"1","attachment_id":"a"}},"config":{{"model":"p/m","requestParams":{params}}}}}}}"#
@@ -905,7 +870,6 @@ mod tests {
             ] {
                 assert!(!request_numbers_are_exact(&set_model(&params)), "{params}");
             }
-            // Strings never hold numbers, however they look or are escaped.
             for params in [
                 format!(r#"{{"t":"{literal}"}}"#),
                 format!(r#"{{"{literal}":1}}"#),
@@ -913,12 +877,9 @@ mod tests {
             ] {
                 assert!(request_numbers_are_exact(&set_model(&params)), "{params}");
             }
-            // A key spelled with escapes is the same declared property.
             let escaped = set_model(&format!(r#"{{"t":{literal}}}"#))
                 .replace("requestParams", r"request\u0050arams");
             assert!(!request_numbers_are_exact(&escaped));
-            // The same key elsewhere is not provider-native: the numeric
-            // domain of other fields is the typed decoder's to judge.
             let target = set_model("{}").replace(
                 r#""attachment_id":"a""#,
                 &format!(r#""attachment_id":"a","requestParams":{{"t":{literal}}}"#),
@@ -950,10 +911,6 @@ mod tests {
         }
     }
 
-    /// The numeric domain reaches every provider-native parameter entry point
-    /// and nothing else: each declared property of that name is a JSON object
-    /// of opaque parameters, and the shared authored type is only reachable
-    /// through one.
     #[test]
     fn every_request_params_property_is_held_to_the_raw_numeric_domain() {
         let native =

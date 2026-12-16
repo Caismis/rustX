@@ -30,7 +30,6 @@ export function isErrorRecord(record: TraceRecord): boolean {
   return record.state === 'failed' || record.state === 'timed_out' || record.state === 'denied';
 }
 
-/** Compact labels for the kinds that share no Harness glyph. */
 function narrowLabel(tx: Translate, kind: CellKind): string | undefined {
   switch (kind) {
     case 'workflow': return tx('trajectory:short.workflow');
@@ -71,7 +70,6 @@ export function KindTag({ kind, label: suppliedLabel }: { kind: CellKind; label?
   </span>;
 }
 
-/** Harness's attachment summary for an input row: "Images ×2 · Files ×1". */
 function attachmentSummary(tx: Translate, record: TraceRecord): string {
   const images = record.attachments.filter(artifact => artifact.image).length;
   const files = record.attachments.length - images;
@@ -166,7 +164,6 @@ export function CellContent({ item }: { item: InspectableDisplayItem }) {
     </span>;
   }
   if (item.type === 'SystemPromptCell') {
-    // As in Harness, the row names the change; the prompt itself is inspected.
     return <span className={trajectoryCss.contentText} title={item.label} data-system-prompt-state={record.request?.system_prompt.state} data-tool-catalog-state={record.request?.tool_catalog}>{item.label}</span>;
   }
   if (item.type === 'ContextRow') {

@@ -10,10 +10,6 @@ const PREPARATION_MS = 240_000;
 
 interface Seeded { fixture: Awaited<ReturnType<typeof startDogfood>>; a: string; b: string }
 
-// Two durable long histories are fixture preparation, not the measured path.
-// The provider scenario is intentionally partial: stop() skips its
-// all-steps-settled report, which only full-length scenarios can satisfy.
-// The browser budget stays at the repository's 120 seconds.
 const test = base.extend<{ seeded: Seeded }>({
   seeded: [async ({}, use) => {
     const fixture = await startDogfood('web_reading_surface', undefined, { imageMcp: true, handshakeSeconds: 1 });
@@ -35,7 +31,7 @@ const test = base.extend<{ seeded: Seeded }>({
         await remote.client.call('session/detach', { target: attached.target }, 'detached');
       }
       await remote.shutdown();
-      await fixture.restartApp(); // Cold native runtime as well as a cold browser attachment.
+      await fixture.restartApp();
       await use({ fixture, a: ids[0], b: ids[1] });
     } finally { await fixture.stop(false); }
   }, { timeout: PREPARATION_MS }],
@@ -74,8 +70,6 @@ async function waitBottom(page: import('@playwright/test').Page, sessionText: st
   return { series, settled: series.at(-1)! };
 }
 
-/** Click a sidebar session and record in-page phase marks until the reading
- * surface is stable: correct session text, stable geometry, settled scroll. */
 async function switchAndMeasure(page: import('@playwright/test').Page, sessionId: string, sessionText: string, savedTop: number | undefined) {
   await page.evaluate(id => {
     const button = document.querySelector<HTMLButtonElement>(`button[data-session-id="${id}"]`)!;
@@ -118,7 +112,6 @@ test('warm A-B-A session switching preserves detached reading position', async (
   const viewport = page.locator('[data-conversation-scroll]').first();
   const report: Record<string, unknown> = {};
 
-  // Cold open of A: seed the warm view, then detach at a mid-history position.
   await page.locator(`button[data-session-id="${a}"]`).click();
   await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session');
   const aOpen = await waitBottom(page, 'Native reading answer 71');
@@ -128,8 +121,6 @@ test('warm A-B-A session switching preserves detached reading position', async (
   await page.waitForTimeout(100);
   report.aSaved = await sample(page, 'Native reading answer 71');
 
-  // First B open (cold -> warm), detach at a different depth.
-  // Observe every rendered frame across cold history -> live checkpoint.
   await page.evaluate(() => {
     const frames: { y: number; gap: number }[] = [];
     (window as any).__coldFrames = frames;
@@ -162,8 +153,6 @@ test('warm A-B-A session switching preserves detached reading position', async (
   await page.waitForTimeout(100);
   report.bSaved = await sample(page, 'Native reading answer 143');
 
-  // Warm B -> A -> B -> A: every revisit must restore the detached offset
-  // captured before leaving that session.
   const aSavedTop = (report.aSaved as Sample).top;
   const bSavedTop = (report.bSaved as Sample).top;
   report.warmToA = await switchAndMeasure(page, a, 'Native reading answer 71', aSavedTop);

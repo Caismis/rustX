@@ -9,8 +9,7 @@ use crate::app_server::rpc_error::{client_error, domain, manager_error, session_
 use crate::runtime_client::types::RuntimeClientError;
 
 impl AppServerConnection {
-    /// Serve one admitted historical read.
-    #[allow(clippy::too_many_lines)] // One arm per historical read.
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn history(&self, method: Method) -> Result<MethodResult, RpcError> {
         let query = if let Method::SessionTraceSearch { query, .. } = &method {
             if query.len() > 1024 || query.trim().is_empty() {
@@ -472,7 +471,6 @@ impl AppServerConnection {
                     window,
                 })
             }
-            // `Family::of` routes only historical reads here.
             _ => Err(domain(ErrorData::OperationFailed)),
         }
     }
@@ -590,11 +588,6 @@ impl AppServerConnection {
         result.map_err(client_error)
     }
 
-    /// Resolve the store-owning `(session, node)` and the effective cut for one
-    /// bounded historical field read. A `source_cut` naming another
-    /// conversation inside the Session's committed lineage routes to its
-    /// owning ancestor segment; the physical cut is rebuilt so native store
-    /// validation stays exact. Ordinary reads keep the client's cut.
     async fn history_field_source(
         &self,
         session: &crate::local_runtime::session::SessionId,
@@ -649,8 +642,6 @@ impl AppServerConnection {
         else {
             return Err(domain(ErrorData::ReadCutExpired));
         };
-        // Read through the freshly derived owning prefix, not the client copy:
-        // ownership, data frontiers and bounds are revalidated at this head.
         let store_cut = crate::observation::cut::CheckpointReadCut {
             canonical_foreground: None,
             collection_cuts: crate::observation::metadata::MetadataFragment::default(),

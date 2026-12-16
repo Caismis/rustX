@@ -93,8 +93,6 @@ async fn dispatch_owned(
     }
 }
 
-/// One foreground operation that can hand its process to the Job registry.
-/// The normal foreground driver still owns its cancellation and settlement.
 pub(crate) struct BashHandoff<'a> {
     registry: &'a ConversationBackgroundRegistry,
     capability: &'a crate::capabilities::AttemptCapabilityLease,

@@ -1,4 +1,3 @@
-//! Queue capacity is delivery backpressure, independent of native control work.
 use super::*;
 use crate::runtime::conversation_runtime::NativeAttemptOutcome;
 use tokio::sync::{mpsc, oneshot};

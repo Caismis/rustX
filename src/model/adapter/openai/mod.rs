@@ -20,7 +20,6 @@ pub use chat_completions::OpenAiChatCompletionsAdapter;
 pub use config::OpenAiAdapterConfig;
 pub use responses::OpenAiResponsesAdapter;
 
-/// `OpenAI` protocols encode request-owned validated PNG bytes as data URLs.
 fn image_data_url(
     image: &crate::message::content::ImageReference,
     images: &crate::model::images::ResolvedImages,

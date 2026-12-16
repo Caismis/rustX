@@ -1,4 +1,3 @@
-//! Bounded observation regressions: indexed fact.
 use crate::durable::sqlite::schema::presentation_statements;
 
 use crate::durable::model::snapshot::RequestSnapshot;
@@ -31,7 +30,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-// Deterministic execution-cost contracts for the SQL used by native readers.
 use crate::durable::presentation::{FactQuery, FactScope};
 use rusqlite::StatementStatus;
 
@@ -86,8 +84,6 @@ pub(super) fn freeze_indexed_input(
     snapshot: &mut RequestSnapshot,
 ) {
     let history = store.projected_history().unwrap();
-    // Query-cost fixtures use the same certified selection as native request
-    // assembly; cold freeze and reconstruction have dedicated coverage.
     let (messages, selected) = rustx_types::model::selected_input::assemble_selected_model_input(
         store.conversation_id(),
         &history.messages,
@@ -128,7 +124,6 @@ pub(super) fn terminal(
     measured: bool,
 ) -> RuntimeEventEnvelope {
     let mut snapshot = test_request_snapshot(store.load_head().unwrap().revision, invocation());
-    // These are separate native Steps, not thousands of retries in one Step.
     snapshot.identity.turn = TurnId::new(format!("terminal-step-{retry}"));
     snapshot.identity.retry_number = 0;
     snapshot.request_id = snapshot.identity.request_id();
@@ -160,8 +155,6 @@ pub(super) fn terminal(
     store.append_event(terminal).unwrap()
 }
 pub(super) fn unrelated_history(store: &SqliteConversationStore, count: u32, after: u32) {
-    // Keep request fixtures independent of unrelated canonical payload growth.
-    // Both histories still contain the exact committed Journal facts queried.
     for index in after..after + count {
         terminal(store, index, false);
     }
@@ -192,8 +185,6 @@ pub(super) fn unrelated_assistants(store: &SqliteConversationStore, count: u32, 
     append_assistant_history_fixture(store, &history).unwrap();
 }
 
-/// Capacity suite: this test's value comes from its scale, so FAST skips
-/// `::scale::` and FULL runs it (tests/README.md, "Capacity tests").
 mod scale {
     use super::*;
 
@@ -309,8 +300,6 @@ fn indexed_occupancy_propagates_missing_and_corrupt_evidence() {
         )
         .unwrap();
     assert!(crate::context::occupancy::read(&store, event.sequence).is_err());
-    // Keep this a selected input reading; malformed measurement data must
-    // still fail rather than being mistaken for a valid output-only report.
     store.lock().unwrap().execute("UPDATE entries SET event_json=json_set(event_json, '$.event.usage.input_tokens', 'corrupt') WHERE wire_sequence=?1", [event.sequence]).unwrap();
     assert!(crate::context::occupancy::read(&store, event.sequence).is_err());
     store
@@ -413,12 +402,9 @@ fn transcript_attempts_seek_only_selected_identities_at_the_finite_cut() {
         .execute("VACUUM INTO ?1", [path.to_str().unwrap()])
         .unwrap();
     drop(store);
-    // VACUUM INTO creates a rollback-journal image. Only the writer open may
-    // establish the production WAL policy before cold management inspection.
     drop(SqliteConversationStore::open(id.clone(), &path).unwrap());
     let store = SqliteConversationStore::open_existing(id.clone(), &path).unwrap();
     assert_eq!(store.transcript_attempts(&selected, cut).unwrap(), expected);
-    // A malformed selected owner still fails; irrelevant malformed owners were not read.
     drop(store);
     let connection = Connection::open(&path).unwrap();
     connection
@@ -475,12 +461,10 @@ fn inherited_occupancy_is_constant_cost_after_large_atomic_bootstrap_and_cold_re
     assert_eq!(destination.load_inherited_occupancy().unwrap(), expected);
     let large_cost = inherited_lookup_cost(&destination);
     assert_eq!(large_cost.0, small_cost.0);
-    // Only decimal counters grow with the inherited prefix in the record.
     assert!(large_cost.1 <= small_cost.1 + 32);
     println!(
         "inherited lookup, 8 versus 2048 turns (2048 canonical append operations): VM steps / serialized bytes {small_cost:?} -> {large_cost:?}"
     );
-    // A second generation selects its own immutable lineage cut, not a source reading.
     let selected = destination
         .read_lineage_cut(destination.load_head().unwrap().revision)
         .unwrap();
@@ -959,8 +943,6 @@ pub(super) fn measured_vm<T>(
     (result, count.load(Ordering::Relaxed))
 }
 
-// Bridge only the complete cut returned by the same original native window
-// transaction. A Journal number alone cannot authorize canonical decoration.
 pub(super) fn decorate_original_window(
     store: &SqliteConversationStore,
     window: crate::durable::reading::DurableConversationWindow,
@@ -982,7 +964,7 @@ pub(super) fn decorate_original_window(
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One query-work comparison across immutable seed sizes.
+#[allow(clippy::too_many_lines)]
 fn inherited_provenance_identity_queries_and_real_window_cost_are_constant() {
     use crate::durable::reading::ConversationWindowAt;
     let mut costs = Vec::new();
@@ -1073,8 +1055,6 @@ fn inherited_provenance_identity_queries_and_real_window_cost_are_constant() {
                 seed.canonical().len() as u64
             );
             assert_eq!(source.read, store.conversation_read_cut().unwrap());
-            // Only semantic selected entries are compared across distinct native
-            // destinations; each complete source cut was independently checked.
             page.entries
         });
         if let Some(expected) = &expected {
@@ -1488,8 +1468,6 @@ fn inherited_window_membership_is_independent_of_local_finite_execution_cuts() {
     );
 }
 
-// A descriptor validates only its own finite provenance evidence. Exact native
-// membership is validated when this actual bounded transcript member is read.
 pub(super) fn materialized_member_process(
     store: &SqliteConversationStore,
     id: &str,
@@ -1899,8 +1877,6 @@ fn turn_directory_selected_corruption_fails_without_hydrating_unrelated_turns() 
     assert!(store.load_inherited_turns().is_err());
     assert!(store.initialize_lineage(&seed).is_err());
     assert!(store.read_lineage_cut(SurfaceRevision::new(1)).is_err());
-    // Raw payload corruption is the full native reader's responsibility. The
-    // finite descriptor does not claim to rehash an unloaded payload.
     assert!(store.conversation_turns(7, 1).is_ok());
     store
         .lock()
@@ -2035,8 +2011,6 @@ fn turn_directory_mixed_terminal_and_local_turns_reuse_exact_validated_navigatio
             1,
         )
         .unwrap();
-    // The selected target uses finite evidence; only the actual terminal
-    // transcript item invokes the independent full native materializer.
     assert_eq!(provenance::take_turn_validation_counts(), (1, 1));
     assert_eq!(provenance::take_turn_header_validations(), 1);
     assert!(matches!(
@@ -2159,9 +2133,6 @@ fn inherited_turn_membership_is_exact_in_both_directions_with_valid_payload_dige
             }
             _ => unreachable!(),
         }
-        // The independent full native reader must reach membership checks,
-        // rather than reject merely because a previous digest was left stale.
-        // Finite descriptors compare the captured native digest separately.
         let payload = serde_json::to_string(&turn).unwrap();
         let digest = hash(&format!("rustx-inherited-turn\n0\n{payload}"));
         connection
@@ -2401,8 +2372,6 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_read_errors() {
             1
         );
         assert!(prepares.swap(0, Ordering::SeqCst) > 0);
-        // Rebinding the retained statements reads the requested native cut,
-        // rather than retaining the first result or first parameter values.
         assert_eq!(
             crate::durable::sqlite::observation_statistics::trace_total(&connection, last).unwrap(),
             2

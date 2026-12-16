@@ -1,5 +1,3 @@
-//! Process-local projection of native residency and activity. The finite cache
-//! contains resident identities only; cold history never enters it.
 use super::{Entry, RuntimeIncarnationId, RuntimeRegistry, SessionRuntimeManager};
 use crate::runtime::identity::ConversationId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,8 +56,6 @@ fn observation_unavailable(message: &str) -> super::RuntimeManagerError {
 }
 
 impl StatusPublisher {
-    /// Residency publications never enter a runtime lock. Loaded activity is
-    /// captured by that runtime's observer or by an explicitly addressed read.
     fn refresh_residency(&self, registry: &RuntimeRegistry) {
         let registry = registry.0.lock().expect("registry mutex");
         let mut projection = self.projection.lock().expect("status projection");
@@ -89,8 +85,6 @@ impl StatusPublisher {
                         user_input: false,
                     },
                 ),
-                // Loaded is observed by its installed native observer. Its
-                // scheduling delay is not evidence of active execution.
                 Entry::StorageOnly(_) | Entry::Loaded(_) => continue,
                 Entry::Unloading {
                     _runtime: runtime,
@@ -118,9 +112,6 @@ impl StatusPublisher {
         registry: &RuntimeRegistry,
         id: &ConversationId,
     ) -> Result<ThreadStatusObservation, super::RuntimeManagerError> {
-        // Only replacement of this addressed identity can invalidate a capture.
-        // Finite retries return an explicit unavailable read rather than an
-        // invented idle value under sustained residency churn.
         for _ in 0..2 {
             let candidate = {
                 let registry = registry.0.lock().expect("registry mutex");
@@ -329,11 +320,6 @@ impl SessionRuntimeManager {
                 match tokio::task::spawn_blocking(move || publisher.capture(&registry, &id)).await {
                     Err(_) => return,
                     Ok(Err(_)) => {
-                        // capture has already published unavailable and released
-                        // every native/registry/capture lock. Await availability
-                        // separately so pure RPCs fail promptly and execution
-                        // can finish the lock holder. This worker is the retry
-                        // wake even when that holder changed no activity fact.
                         #[cfg(test)]
                         probe.status_before_recovery.park().await;
                         let Some(recovering) = resident.upgrade() else {
@@ -393,7 +379,6 @@ impl SessionRuntimeManager {
             .into_iter()
             .collect()
     }
-    /// Catalog metadata remains readable if one resident's observation is busy.
     pub(crate) async fn thread_status_proofs(
         &self,
         ids: Vec<ConversationId>,

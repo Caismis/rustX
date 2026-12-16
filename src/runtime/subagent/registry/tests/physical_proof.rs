@@ -1,5 +1,3 @@
-//! Physical outcome injection occurs at the driver/registry settlement boundary.
-//! No timing assumptions or sleeps determine the winning terminal generation.
 use super::*;
 use crate::runtime::subagent::process::PhysicalOutcome;
 use crate::runtime::subagent::process::PhysicalSettlement;
@@ -209,8 +207,6 @@ async fn parked_recovery_probe_does_not_hold_registry_mutex() {
         recovered.interrupt_agent(&accepted.child_agent_id).await,
         Err(AgentControlError::Settlement)
     ));
-    // A concurrent pass sees the claim and returns without probing/committing
-    // the same activation. No elapsed delay determines either ordering.
     recovered.reconcile_recovered_settlements();
     release.send(()).unwrap();
     task.join().unwrap();

@@ -107,7 +107,6 @@ it('keeps workflows.runs.@0.instances unhydrated in closed Chat, suppresses stal
       },
     }));
 
-    // 1. Default Chat hook with canvas closed must not eagerly pull workflows.runs.@0.instances.
     const chatHook = renderHook(
       ({ view }) => useWorkflowContent(server.client, view, true),
       { initialProps: { view } },
@@ -158,7 +157,6 @@ it('keeps workflows.runs.@0.instances unhydrated in closed Chat, suppresses stal
     }));
     chatHook.unmount();
 
-    // 3. View-scoped open canvas hydration fetches bounded workflows.runs.@0.instances pages for the opened run only.
     const openHook = renderHook(
       ({ view }) => useWorkflowContent(server.client, view, true, undefined, { hydrateRunId: original.id, maxInstancePages: 4 }),
       { initialProps: { view } },

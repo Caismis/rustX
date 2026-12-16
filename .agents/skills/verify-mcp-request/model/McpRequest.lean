@@ -18,8 +18,6 @@ theorem correlated_iff (fact : Evidence) :
     classify fact = .observed ↔ fact = .result ∨ fact = .rpcError := by
   cases fact <;> simp [classify]
 
--- The response check fixes the decision. A report is available only when
--- the request's own local ownership proof has been delivered.
 def report (decision : Evidence) (released : Nat → Prop) (id : Nat)
     [Decidable (released id)] : Option Outcome :=
   if released id then some (classify decision) else none

@@ -1,4 +1,3 @@
-//! Environment scenarios use real descriptors/processes; boundary wrappers own CI classification.
 use super::*;
 use crate::app_server::command::{ExecParams, ExecStatus, WriteParams};
 use base64::Engine as _;
@@ -69,13 +68,10 @@ pub(crate) async fn buffered_scenario() {
     let connection = AppServerConnection::new(fixture.host.clone());
     initialize(&connection).await;
     let params = parameters(&fixture, &["/usr/bin/printf", "%s", "literal;$(false)"]);
-    // Without an admitted Client the Session cannot resolve — honest
-    // unavailability, never a Server-local fallback.
     assert_eq!(
         rejected(&connection, 0, Method::CommandExec(params.clone())).await,
         ErrorData::ExecutionUnavailable
     );
-    // The admitted Client supplies authority without configured environment roots.
     let mut execution = fixture.start_execution(0).await;
     let MethodResult::CommandExec { result } =
         call(&connection, 2, Method::CommandExec(params)).await
@@ -655,7 +651,6 @@ pub(crate) async fn macos_watch_scenario() {
     grant(&fixture);
     let connection = AppServerConnection::new(fixture.host.clone());
     initialize(&connection).await;
-    // fs/readFile dispatches through Session A's admitted Execution Client.
     let mut execution = fixture.start_execution(0).await;
     let session_id = fixture.sessions[0].id.clone();
     let source = fixture.workspaces[0].join("bounded-watch");
@@ -1368,8 +1363,6 @@ pub(crate) async fn host_drain_scenario() {
         .trim()
         .parse()
         .unwrap();
-    // This shutdown guard is shorter than the command's 60-second deadline.
-    // Drain must cancel the process before waiting for its request owner.
     assert_eq!(
         tokio::time::timeout(std::time::Duration::from_secs(10), fixture.host.drain())
             .await
@@ -1380,8 +1373,6 @@ pub(crate) async fn host_drain_scenario() {
     match bounded(command).await.unwrap() {
         Response::Success(success) => assert!(matches!(success.result,
             MethodResult::CommandExec { result } if result.status == ExecStatus::Terminated)),
-        // START already won. Drain can reap the physical process without
-        // retaining the command's final reply on the request's data lane.
         Response::Failure(failure) => assert!(matches!(
             failure.error.data,
             Some(ErrorData::ConnectionClosed | ErrorData::OutcomeUnknown)
@@ -1389,7 +1380,6 @@ pub(crate) async fn host_drain_scenario() {
     }
     execution.kill().await.unwrap();
     assert_eq!(*fixture.host.request_operations().borrow(), 0);
-    // Pending watch publication cannot prevent physical Client drain.
     assert!(fixture.host.file_observers().available_permits() >= 31);
     connection.close();
     bounded(fixture.host.settle_file_observers()).await;
@@ -1524,8 +1514,6 @@ pub(crate) async fn mcp_capacity_scenario() {
         std::fs::write(root.join("mcp.toml"), &text).unwrap();
     }
     let revision = crate::local_runtime::settings::revision(Some(text.as_bytes()));
-    // Concurrent observations of one source share an acquisition gate. Use
-    // distinct sources to occupy all four physical probe slots.
     let method = |source| Method::McpProbe {
         execution_session: None,
         target: SourceTarget::User,
@@ -1547,8 +1535,6 @@ pub(crate) async fn mcp_capacity_scenario() {
         bounded(close.wait_entered()).await;
         active.push((close, completion));
     }
-    // Resource inventory uses the same physical capacity and rejects overload
-    // immediately. Tool catalog misses may wait for a slot under their deadline.
     assert_eq!(
         rejected(
             &connection,
@@ -2091,14 +2077,10 @@ pub(crate) async fn skill_catalog_page_scenario() {
     connection.close();
 }
 
-/// Agent Read dispatches through the addressed Session context. Both Workspaces
-/// share a Client, and retiring one context leaves the other usable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn agent_read_dispatches_only_through_the_bound_session_scope() {
     bounded(async {
         let fixture = Fixture::with_session_count(Some("read"), 2).await;
-        // The identical lexical name under each admitted workspace,
-        // carrying distinct physical bodies.
         std::fs::write(
             fixture.workspaces[0].join("note.txt"),
             "bound-session-bytes\n",
@@ -2123,8 +2105,6 @@ async fn agent_read_dispatches_only_through_the_bound_session_scope() {
         assert!(a.control().unwrap().same_pair(&b.control().unwrap()));
         b.clone().settle().await.unwrap();
 
-        // The bound Session returns the exact model-facing bytes — only
-        // the admitted Client for Session A's workspace can produce them.
         let bound_runtime = managed.inspect_runtime().expect("resident runtime A");
         let bound = read_page_in_session(&bound_runtime, "read-bound").await;
         assert_eq!(
@@ -2154,10 +2134,6 @@ async fn agent_read_dispatches_only_through_the_bound_session_scope() {
     .await;
 }
 
-/// One `read` dispatch through the composed root Agent tool boundary —
-/// the resident runtime's own Workspace, artifacts, managed output, and
-/// environment, exactly the `ToolExecutionContext` the resident tool
-/// plane builds for a real tool call.
 async fn read_page_in_session(
     runtime: &crate::runtime::ConversationRuntime,
     call: &str,

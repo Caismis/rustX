@@ -38,12 +38,10 @@ it('an edited-message send is quiet progress, never a regeneration or interrupti
   const tx = translator('en');
   const view: SessionView = { ...base(), target: undefined, attachment: 'detached', attachmentIntent: 'wanted' };
   const project = (source = view) => deriveSessionProductState(tx, connected, source, 'A', 'edit');
-  // The handoff gap must not claim a regeneration nor surface as a reconnect.
   expect(project()).toEqual({ status: 'connecting', severity: 'quiet', label: undefined });
   expect(project().label).not.toBe(tx('common:session-product.regenerating'));
   expect(project().label).not.toBe(tx('common:session-product.connection-interrupted'));
   expect(project().recovery).toBeUndefined();
-  // Real failures still outrank the quiet handoff.
   expect(project({ ...view, attachment: 'error', error: 'Read failed' }).status).toBe('unavailable');
   expect(deriveSessionProductState(tx, { ...connected, connection: 'stale' }, view, 'A', 'edit').status).toBe('reconnect');
 });
@@ -197,7 +195,6 @@ it('rapid cold switch aborted before attach stays quiet in the header and recove
     const read = await s.waitFor('session/read', readsBefore + 1);
     expect(read.method === 'session/read' && read.params.session_id).toBe('B');
     expect(document.querySelector('#session-title')?.textContent).toBe('Session B');
-    // Rapidly switch back to warm A before B dispatches thread/resume.
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
     expect(document.querySelector('#session-title')?.textContent).toBe('Session A');
     s.held.delete('session/read');
@@ -206,11 +203,9 @@ it('rapid cold switch aborted before attach stays quiet in the header and recove
     expect(s.client.getSnapshot().views.B).toMatchObject({ attachmentIntent: 'released', attachment: 'detached' });
     expect(notices).toEqual([]);
 
-    // Reconnecting must not reopen B after user rapidly switched away.
     await act(async () => { s.socket.close(); await s.connect(); });
     expect(s.requests.filter(row => row.request.method === 'thread/resume' && s.sessionForThread(row.request.params.threadId) === 'B')).toHaveLength(0);
 
-    // Explicitly opening B attaches it once cleanly.
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session B' })));
     expect(document.querySelector('#session-title')?.textContent).toBe('Session B');
     expect(s.requests.filter(row => row.request.method === 'thread/resume' && s.sessionForThread(row.request.params.threadId) === 'B')).toHaveLength(1);

@@ -39,8 +39,6 @@ def tool(name):
 
 def data(key):
     if key in PARALLEL_KEYS:
-        # The selected record is at the end. The whole JSON fits under the
-        # base's 16 KiB preview, so Direct can compute the same answer.
         rows = [{"keep": False, "value": index, "note": "fixture-data-" * 6}
                 for index in range(112)]
         rows.append({"keep": True, "value": 84 + PARALLEL_KEYS.index(key)})

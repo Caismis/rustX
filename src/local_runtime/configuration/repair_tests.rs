@@ -1,5 +1,3 @@
-//! Issue #464: deterministic repair planning, candidate validation, and the
-//! source transaction, against real native parsing, Tool definitions and files.
 use super::*;
 use crate::local_runtime::configuration::UserConfigSources;
 use std::fmt::Write;
@@ -33,7 +31,6 @@ fn saving_a_provider_before_its_first_model_is_valid_editable_configuration() {
     assert!(saved.user.diagnostic.is_none());
     assert!(saved.prospective_diagnostic.is_none());
     assert!(saved.resolved.is_some());
-    // A source can be edited before it is ready to create a Session.
     let failure = fixture
         .manager
         .resolve_session(&super::super::SessionConfigInput::new(
@@ -193,7 +190,6 @@ fn automatic_repair_does_not_turn_a_rejected_source_policy_into_a_grant() {
     }
 }
 
-/// A complete, valid User source: Provider, Model and default selection.
 const USER: &str = r#"# User configuration — keep this comment.
 [providers.local]
 protocol = "openai_responses"
@@ -277,7 +273,6 @@ impl Fixture {
         paths
     }
 
-    /// One repair transaction of `target` within the admitted `scope`.
     fn repair(&self, target: &SourceTarget, scope: &SourceTarget) -> RepairOutcome {
         let scope = self.manager.admit_repair_scope(scope).expect("admitted");
         self.manager.repair_source(target, &scope)
@@ -292,13 +287,10 @@ impl Fixture {
     }
 }
 
-/// The writer lock of `document`.
 fn lock_of(document: &Path) -> PathBuf {
     super::super::super::settings::lock_path_of(document)
 }
 
-/// The directory entries of a written `rustx.toml`: the lock directory and
-/// the document, no staged candidate.
 fn document_entries() -> [String; 2] {
     [".rustx-locks".into(), "rustx.toml".into()]
 }
@@ -311,14 +303,12 @@ fn candidate(text: &str) -> String {
     String::from_utf8(plan(text.as_bytes()).unwrap().candidate).unwrap()
 }
 
-/// An unknown field removed from the closed object at `object_path`.
 fn removed(object_path: &str) -> ConfigRepairChange {
     ConfigRepairChange::RemovedField {
         object_path: object_path.into(),
     }
 }
 
-/// A removed selection entry naming the native Tool `name`.
 fn tool(position: u32, name: &str, reason: NativeToolRemoval) -> ConfigRepairChange {
     ConfigRepairChange::RemovedNativeTool {
         position,
@@ -327,7 +317,6 @@ fn tool(position: u32, name: &str, reason: NativeToolRemoval) -> ConfigRepairCha
     }
 }
 
-/// A removed selection entry naming no native Tool: its name stays unsaid.
 fn unknown_tool(position: u32) -> ConfigRepairChange {
     ConfigRepairChange::RemovedNativeTool {
         position,
@@ -346,14 +335,8 @@ fn the_issue_example_converges_to_its_documented_result() {
     );
     assert_eq!(
         plan.changes,
-        vec![
-            // Issue #544: the whole obsolete native_tools overlay is unknown.
-            removed(""),
-            removed("agent.context.time"),
-            unknown_tool(1),
-        ]
+        vec![removed(""), removed("agent.context.time"), unknown_tool(1),]
     );
-    // One finite pass reaches the fixed point.
     assert_eq!(
         changes(std::str::from_utf8(&plan.candidate).unwrap()),
         [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
@@ -362,7 +345,6 @@ fn the_issue_example_converges_to_its_documented_result() {
 
 #[test]
 fn the_rule_anchors_are_typed_source_schema_fields() {
-    // The nested field repair edits by name is a member of the generated schema.
     let schema = source_schema();
     let [agent, tools, builtin] = BUILTIN_SELECTION_PATH;
     assert!(schema["properties"][agent].is_object());
@@ -421,7 +403,6 @@ trust_all = true
         vec![
             removed(""),
             removed(""),
-            // Issue #544: obsolete execution overlays are unknown top-level tables.
             removed(""),
             removed(""),
             removed("agent.context.time"),
@@ -442,7 +423,6 @@ trust_all = true
     ] {
         assert!(!repaired.contains(gone), "{gone} survived:\n{repaired}");
     }
-    // Known policy values stay exactly as authored.
     for kept in ["max_concurrent = 2", "tokens = 512"] {
         assert!(repaired.contains(kept), "{kept} was lost:\n{repaired}");
     }
@@ -467,7 +447,6 @@ CUSTOM_TOKEN = "SECRET_ENV"
 "#
     );
     assert!(changes(&text).is_empty(), "{:?}", changes(&text));
-    // Opaque JSON keys are data even beside a removed schema field.
     let with_unknown = format!("{text}\n[models.\"local/a\".compat]\nfuture_flag = true\n");
     assert_eq!(changes(&with_unknown), vec![removed("models.*.compat")]);
     let repaired = candidate(&with_unknown);
@@ -481,7 +460,6 @@ CUSTOM_TOKEN = "SECRET_ENV"
     ] {
         assert!(repaired.contains(exact), "{exact}");
     }
-    // Issue #544: obsolete mcp_tool_policies is unknown, never a retained open map.
     let with_obsolete =
         format!("{text}\n[mcp_tool_policies.\"docs\"]\nexecution = \"foreground_only\"\n");
     assert_eq!(changes(&with_obsolete), vec![removed("")]);
@@ -555,7 +533,6 @@ fn native_tool_entries_are_classified_by_the_native_domain() {
             .map(|name| (name, crate::capabilities::selection::SourceExposure::Direct))
             .collect::<BTreeMap<_, _>>()
     );
-    // A non-string element is a known-field type error, never a selection edit.
     assert_eq!(
         changes("[agent.tools]\nnative = [\"read\", 3, \"read\"]\n"),
         [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
@@ -572,7 +549,6 @@ fn tagged_unions_close_only_their_selected_variant() {
             removed("tool_deadline_policy.idle_liveness_seconds"),
         ]
     );
-    // An unknown tag selects no variant: nothing under it is guessed.
     assert_eq!(
         changes("[tool_deadline_policy.idle_liveness_seconds]\nmode = 'future'\nextra = 1\n"),
         [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
@@ -661,7 +637,6 @@ fn a_committed_repair_keeps_one_exact_private_backup_outside_the_workspace() {
             .as_str()
         )
     );
-    // The receipt never carries the removed value.
     assert!(!serde_json::to_string(&receipt).unwrap().contains("SECRET"));
 }
 
@@ -687,7 +662,6 @@ fn healthy_and_repaired_sources_are_disk_and_ledger_no_ops() {
     );
     assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
     assert!(fixture.receipt(&SourceTarget::User).is_none());
-    // A healthy check takes no writer lock, so it creates no lock file.
     assert!(!lock_of(&fixture.path(&SourceTarget::User)).exists());
     assert_eq!(fixture.sequence(), 0);
 
@@ -716,18 +690,13 @@ fn nonrepairable_sources_stay_unchanged_with_a_safe_unresolved_receipt() {
     let fixture = Fixture::new();
     fixture.write(&SourceTarget::User, USER);
     let cases = [
-        // Syntax is never edited.
         format!("{USER}legacy = 1\n[broken\n"),
-        // A known field with the wrong type.
         format!("{USER}legacy = 1\n[subagents]\nmax_concurrent = 'SECRET_TYPE'\n"),
-        // Invalid request_params JSON.
         USER.replace(
             r#"'{"vendor_x":{"secret_mode":true},"temperature":0.25}'"#,
             r#"'{"SECRET_JSON": }'"#,
         ) + "legacy = 1\n",
-        // A broken Model reference.
         USER.replace("model = \"local/a\"", "model = \"local/missing\"") + "legacy = 1\n",
-        // A missing required Model fact.
         USER.replace("context_window = 128000\n", "") + "legacy = 1\n",
     ];
     for text in &cases {
@@ -747,7 +716,6 @@ fn nonrepairable_sources_stay_unchanged_with_a_safe_unresolved_receipt() {
         assert!(receipt.diagnostic.is_some());
     }
     assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
-    // Workspace process policy is a source restriction, not an unknown field.
     fixture.write(
         &fixture.workspace,
         "[app_server]\nmax_connections = 4\n[agent]\nlegacy = 1\n",
@@ -764,14 +732,12 @@ fn nonrepairable_sources_stay_unchanged_with_a_safe_unresolved_receipt() {
 #[test]
 fn a_partial_source_is_incomplete_not_invalid() {
     let fixture = Fixture::new();
-    // A User source with a catalog but no default selection is complete enough.
     let user = USER.replace("[agent.model]\nmodel = \"local/a\"\n", "");
     fixture.write(&SourceTarget::User, &format!("{user}legacy = 1\n"));
     assert_eq!(
         fixture.repair(&SourceTarget::User, &SourceTarget::User),
         RepairOutcome::Committed
     );
-    // A Workspace selecting a User-defined Model validates over the User.
     fixture.write(
         &fixture.workspace,
         "[agent.model]\nmodel = \"local/a\"\nstale = true\n",
@@ -796,7 +762,6 @@ fn a_source_found_healthy_clears_its_unresolved_receipt() {
         ConfigRepairStatus::Unresolved
     );
     let sequence = fixture.sequence();
-    // The same invalid bytes are the same observation.
     fixture.repair(&SourceTarget::User, &SourceTarget::User);
     assert_eq!(fixture.sequence(), sequence);
     fixture.write(&SourceTarget::User, USER);
@@ -879,7 +844,6 @@ fn an_external_edit_before_publication_is_never_overwritten() {
     );
     assert_eq!(fixture.read(&SourceTarget::User), external);
     assert!(fixture.receipt(&SourceTarget::User).is_none());
-    // The next observation plans from the external bytes; nothing is replayed.
     assert_eq!(
         fixture.repair(&SourceTarget::User, &SourceTarget::User),
         RepairOutcome::Unchanged
@@ -932,7 +896,6 @@ fn an_uncertain_publication_is_reported_and_never_replayed() {
             )))
         );
         let sequence = fixture.sequence();
-        // A later observation sees healthy bytes: no write, no new receipt.
         assert_eq!(
             fixture.repair(&SourceTarget::User, &SourceTarget::User),
             RepairOutcome::Unchanged
@@ -960,7 +923,6 @@ fn receipts_are_bounded_and_sanitized() {
     assert_eq!(receipt.changed_count as usize, MAX_RECEIPT_CHANGES + 7);
     assert_eq!(receipt.changes.len(), MAX_RECEIPT_CHANGES);
     assert!(receipt.truncated);
-    // The removed key itself, however long or strange, is never carried.
     let all = plan(text.as_bytes()).unwrap().changes;
     assert_eq!(all.last(), Some(&removed("agent.model")));
     let serialized = serde_json::to_string(&receipt).unwrap();
@@ -1033,7 +995,6 @@ fn inline_tool_removals_preserve_other_exposures() {
     );
 }
 
-/// A Workspace that defines a Provider and Model the User selects.
 const WORKSPACE_MODEL: &str = r#"[providers.workspace-provider]
 protocol = "openai_responses"
 base_url = "https://example.com/v1"
@@ -1074,14 +1035,11 @@ fn semantic_diagnostics_never_echo_authored_values_or_identities() {
         )
     };
     let local = provider("local", "https://example.com/v1");
-    // (source, expected safe location in the diagnostic)
     let cases = [
-        // Provider URL carrying a credential-like query.
         (
             provider("local", "https://example.com/?token=SECRET_URL"),
             "providers.*.base_url",
         ),
-        // A Provider identity is never quoted, valid or not.
         (
             provider("SECRET_PROVIDER", "ftp://SECRET_HOST/"),
             "providers.*.base_url",
@@ -1090,7 +1048,6 @@ fn semantic_diagnostics_never_echo_authored_values_or_identities() {
             provider("\"SECRET PROVIDER\"", "https://example.com/v1"),
             "providers",
         ),
-        // Model identities and references.
         (
             format!("{local}{}", model("local/SECRET MODEL", "")),
             "models",
@@ -1113,7 +1070,6 @@ fn semantic_diagnostics_never_echo_authored_values_or_identities() {
             ),
             "models.*.request_params",
         ),
-        // A request_params parse failure under a Model identity.
         (
             format!(
                 "{local}{}",
@@ -1124,7 +1080,6 @@ fn semantic_diagnostics_never_echo_authored_values_or_identities() {
             ),
             "models.*.request_params",
         ),
-        // Invalid known-field values.
         (
             "[environment]\n\"SECRET=ENV\" = \"SECRET_LITERAL\"\n".to_owned(),
             "environment",
@@ -1159,8 +1114,6 @@ fn semantic_diagnostics_never_echo_authored_values_or_identities() {
 
 #[test]
 fn a_composition_reference_diagnostic_names_its_field_only() {
-    // A Model reference resolved against the composition: the selected
-    // reference is named by its field, never quoted.
     let fixture = Fixture::new();
     fixture.write(&SourceTarget::User, USER);
     let text = "legacy_field = true\n[agent.model]\nmodel = \"local/SECRET_MISSING\"\n";
@@ -1180,8 +1133,6 @@ fn a_composition_reference_diagnostic_names_its_field_only() {
 
 #[test]
 fn a_user_may_select_a_model_its_workspace_defines() {
-    // At startup no Workspace is known: the reference is a missing external
-    // fact, never an intrinsic failure.
     let fixture = Fixture::new();
     fixture.write(&SourceTarget::User, USER_SELECTING_WORKSPACE_MODEL);
     fixture.write(&fixture.workspace, WORKSPACE_MODEL);
@@ -1196,7 +1147,6 @@ fn a_user_may_select_a_model_its_workspace_defines() {
     assert_eq!(receipt.status, ConfigRepairStatus::Repaired);
     assert_eq!(receipt.changes, vec![removed("")]);
     assert!(fixture.receipt(&fixture.workspace).is_none());
-    // The composition Session resolution builds is complete and valid.
     let directory = fixture.workspace.workspace().unwrap().to_path_buf();
     let session = fixture
         .manager
@@ -1207,7 +1157,6 @@ fn a_user_may_select_a_model_its_workspace_defines() {
         "workspace-provider/model-a"
     );
 
-    // With that Workspace selected, the composition is checked and passes.
     let fixture = Fixture::new();
     fixture.write(&SourceTarget::User, USER_SELECTING_WORKSPACE_MODEL);
     fixture.write(&fixture.workspace, WORKSPACE_MODEL);
@@ -1336,7 +1285,6 @@ fn independent_constraints_hold_without_a_default_model() {
             assert_eq!(fixture.sequence(), applications + 1);
         }
     }
-    // Resolution agrees: invalid, never merely incomplete.
     let fixture = Fixture::new();
     fixture.write(&fixture.workspace, "[subagents]\nmax_concurrent = 0\n");
     let directory = fixture.workspace.workspace().unwrap().to_path_buf();
@@ -1346,7 +1294,6 @@ fn independent_constraints_hold_without_a_default_model() {
         .unwrap_err();
     assert!(!failure.incomplete);
     assert_eq!(failure.diagnostic.path, "subagents.max_concurrent");
-    // And so does source inspection.
     let settings = fixture
         .manager
         .read_source_settings(&fixture.workspace)
@@ -1357,7 +1304,6 @@ fn independent_constraints_hold_without_a_default_model() {
             .unwrap()
             .contains("at subagents.max_concurrent")
     );
-    // Without the invalid value the same partial composition is incomplete.
     fixture.write(&fixture.workspace, "[subagents]\nmax_concurrent = 2\n");
     let failure = fixture
         .manager
@@ -1428,8 +1374,6 @@ fn a_backup_directory_replaced_after_opening_cannot_redirect_the_copy() {
         fixture.repair(&SourceTarget::User, &SourceTarget::User),
         RepairOutcome::Unchanged
     );
-    // Nothing reached the Workspace: the exact private copy is in the
-    // directory that was opened.
     assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 0);
     let copies: Vec<_> = std::fs::read_dir(root.join("moved-backups"))
         .unwrap()
@@ -1441,18 +1385,12 @@ fn a_backup_directory_replaced_after_opening_cannot_redirect_the_copy() {
         std::fs::metadata(&copies[0]).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    // The bound backup path no longer reaches it, so the backup is not
-    // confirmed: the source is unchanged and nothing claims a backup.
     assert_eq!(fixture.read(&SourceTarget::User), text);
     let receipt = fixture.receipt(&SourceTarget::User).unwrap();
     assert_eq!(receipt.status, ConfigRepairStatus::Unresolved);
     assert!(!receipt.backup_available);
     assert!(receipt.diagnostic.unwrap().contains("backup storage moved"));
 }
-
-// Backup root physical authority (BACKUP-01..06). The bound runtime root is
-// `data/state/rustx`; the Workspace holds a `rustx` directory, so an
-// ancestor redirected into the Workspace would resolve.
 
 struct Redirect {
     fixture: Fixture,
@@ -1498,8 +1436,6 @@ impl Redirect {
             .insert(point, move || Self::redirect(&data, &workspace));
     }
 
-    /// Every file below the Workspace other than its source and that
-    /// source's writer lock.
     fn workspace_files(&self) -> Vec<PathBuf> {
         fn walk(directory: &Path, files: &mut Vec<PathBuf>) {
             for entry in std::fs::read_dir(directory).unwrap() {
@@ -1519,15 +1455,11 @@ impl Redirect {
         files
     }
 
-    /// Nothing reached the Workspace: no file but its source and that
-    /// source's writer lock, no backup directory.
     fn assert_workspace_untouched(&self) {
         assert_eq!(self.workspace_files(), Vec::<PathBuf>::new());
         assert!(!self.workspace.join("rustx").join(BACKUP_DIRECTORY).exists());
     }
 
-    /// The repair of `target` within `scope` failed closed before any
-    /// publication, with an unresolved receipt naming `diagnostic`.
     fn assert_refused(&self, case: &Case, diagnostic: &str) {
         let fixture = &self.fixture;
         assert_eq!(
@@ -1544,8 +1476,6 @@ impl Redirect {
         self.assert_workspace_untouched();
     }
 
-    /// `scope` is refused at admission: no transaction of it begins, so no
-    /// source changes and no receipt or ledger change is recorded.
     fn assert_scope_refused(&self, case: &Case) {
         let fixture = &self.fixture;
         let sequence = fixture.sequence();
@@ -1557,7 +1487,6 @@ impl Redirect {
     }
 }
 
-/// One repair transaction: its source, its scope and the source's bytes.
 #[derive(Clone)]
 struct Case {
     target: SourceTarget,
@@ -1565,8 +1494,6 @@ struct Case {
     original: String,
 }
 
-/// The User alone, the User within the selected Workspace, and the
-/// Workspace, each holding a repairable sensitive value.
 fn redirect_cases(redirect: &Redirect) -> [Case; 3] {
     let user = format!("{USER}legacy = 'SECRET_X'\n");
     let workspace = "# Workspace\n[agent]\nlegacy = 'SECRET_X'\n".to_string();
@@ -1611,8 +1538,6 @@ fn an_ancestor_redirected_after_scope_admission_cannot_reach_the_workspace() {
         let case = redirect_cases(&redirect)[index].clone();
         redirect.hook("before_backup");
         redirect.assert_refused(&case, "could not be backed up");
-        // Admission observes runtime storage and never creates it; the backup
-        // that would have created it refused the redirected ancestor first.
         let moved = redirect.data.join("state.moved/rustx");
         assert!(!moved.exists());
     }
@@ -1620,7 +1545,6 @@ fn an_ancestor_redirected_after_scope_admission_cannot_reach_the_workspace() {
 
 #[test]
 fn a_workspace_moved_onto_the_runtime_root_path_never_receives_a_backup() {
-    // The User within the selected Workspace, and the Workspace itself.
     for index in 1..3 {
         let redirect = Redirect::new();
         let case = redirect_cases(&redirect)[index].clone();
@@ -1707,8 +1631,6 @@ fn an_ancestor_redirected_after_admission_cannot_redirect_the_copy() {
         let case = redirect_cases(&redirect)[index].clone();
         redirect.hook("backup_directory_opened");
         redirect.assert_refused(&case, "backup storage moved");
-        // The exact copy is in the physical directory that was admitted, now
-        // reachable only under its moved ancestor.
         let directory = redirect
             .data
             .join("state.moved/rustx")
@@ -1725,11 +1647,6 @@ fn an_ancestor_redirected_after_admission_cannot_redirect_the_copy() {
     }
 }
 
-// Repair scope admission (ISO-01..06). A selected Workspace is admitted
-// against the runtime root before either of its sources is touched.
-
-/// A Fixture whose runtime root is placed relative to its Workspace, with a
-/// repairable sensitive value in both sources.
 fn overlapping(runtime: impl FnOnce(&Path) -> PathBuf) -> (Fixture, [String; 2]) {
     let fixture = Fixture::with_paths(|home| home.join("rustx/rustx.toml"), runtime);
     let user = format!("{USER}legacy = 'SECRET_X'\n");
@@ -1742,9 +1659,7 @@ fn overlapping(runtime: impl FnOnce(&Path) -> PathBuf) -> (Fixture, [String; 2])
 #[test]
 fn an_overlapping_runtime_root_is_refused_before_anything_is_created() {
     for runtime in [
-        // The runtime root inside the selected Workspace.
         (|root: &Path| root.join("workspace/.rustx/state")) as fn(&Path) -> PathBuf,
-        // The selected Workspace inside the runtime root.
         |root: &Path| root.to_path_buf(),
     ] {
         let (fixture, [user, workspace]) = overlapping(runtime);
@@ -1761,9 +1676,6 @@ fn an_overlapping_runtime_root_is_refused_before_anything_is_created() {
         assert_eq!(fixture.read(&fixture.workspace), workspace);
         assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
         assert_eq!(fixture.sequence(), 0);
-        // Startup's User-only scope selects no Workspace, so it proves
-        // nothing about directories a later boundary may select, and still
-        // repairs the User alone.
         assert_eq!(
             fixture.repair(&SourceTarget::User, &SourceTarget::User),
             RepairOutcome::Committed
@@ -1809,9 +1721,6 @@ fn a_workspace_replaced_after_admission_is_never_repaired_through_its_scope() {
         .manager
         .admit_repair_scope(&fixture.workspace)
         .unwrap();
-    // The Workspace pathname now names another directory: the admitted
-    // Workspace is never published through a pathname it no longer owns,
-    // and the other directory is never written.
     assert_eq!(
         fixture.manager.repair_source(&fixture.workspace, &scope),
         RepairOutcome::Unchanged
@@ -1820,8 +1729,6 @@ fn a_workspace_replaced_after_admission_is_never_repaired_through_its_scope() {
     assert_eq!(swap.other(), REPAIRABLE);
     assert_eq!(Swap::entries(&swap.other), ["rustx.toml"]);
     assert!(fixture.receipt(&fixture.workspace).is_none());
-    // The User is its own transaction; its backup is checked against the
-    // admitted (moved) Workspace, which the runtime root is disjoint from.
     assert_eq!(
         fixture.manager.repair_source(&SourceTarget::User, &scope),
         RepairOutcome::Committed
@@ -1834,7 +1741,6 @@ fn a_workspace_replaced_after_admission_is_never_repaired_through_its_scope() {
 fn an_existing_backup_is_reused_only_when_it_is_exactly_the_original() {
     let fixture = Fixture::new();
     let original = format!("{USER}legacy = 1\n");
-    // An identical copy from an earlier attempt is kept, not duplicated.
     fixture.write(&SourceTarget::User, &original);
     fixture.manager.test_hooks.fail_once("replace_refused");
     fixture.repair(&SourceTarget::User, &SourceTarget::User);
@@ -1848,7 +1754,6 @@ fn an_existing_backup_is_reused_only_when_it_is_exactly_the_original() {
     assert_eq!(fixture.backups(), backups);
     assert_eq!(std::fs::read(&backups[0]).unwrap(), original.as_bytes());
 
-    // A different file under that name is never trusted as the backup.
     let fixture = Fixture::new();
     fixture.write(&SourceTarget::User, &original);
     fixture.manager.test_hooks.fail_once("replace_refused");
@@ -1866,9 +1771,6 @@ fn an_existing_backup_is_reused_only_when_it_is_exactly_the_original() {
     assert_eq!(fixture.backups(), [backup]);
 }
 
-// Bounded internal filenames (NAME-01..05).
-
-/// The longest component the filesystem holding `directory` accepts.
 fn name_max(directory: &Path) -> usize {
     nix::unistd::pathconf(directory, nix::unistd::PathconfVar::NAME_MAX)
         .unwrap()
@@ -1876,8 +1778,6 @@ fn name_max(directory: &Path) -> usize {
         .unwrap()
 }
 
-/// A source basename is repaired, backed up and authored like any other,
-/// leaving only the document and its writer lock beside it.
 fn assert_basename_writable(name: &std::ffi::OsStr) {
     let fixture = Fixture::with_config_path(|home| home.join("long").join(name));
     let path = fixture.path(&SourceTarget::User);
@@ -1919,7 +1819,6 @@ fn assert_basename_writable(name: &std::ffi::OsStr) {
 
 #[test]
 fn a_long_utf8_source_basename_is_repaired_and_authored() {
-    // 225 bytes: the old `.<name>.<uuid>.tmp` staging name was 263.
     let name = format!("{}{}.toml", "設定".repeat(36), "a".repeat(4));
     assert_eq!(name.len(), 225);
     assert_basename_writable(name.as_ref());
@@ -1965,7 +1864,6 @@ fn a_non_utf8_user_source_keeps_its_exact_name_through_every_transaction() {
     let path = fixture.path(&SourceTarget::User);
     assert_eq!(path.file_name(), Some(name.as_os_str()));
     let directory = path.parent().unwrap().to_path_buf();
-    // A neighbour whose name differs only in bytes a lossy decoding erases.
     let neighbour = format!("{USER}legacy = 'NEIGHBOUR'\n");
     std::fs::write(directory.join(&other), &neighbour).unwrap();
     let original = format!("{USER}legacy = 'SECRET_X'\n");
@@ -2000,7 +1898,6 @@ fn a_non_utf8_user_source_keeps_its_exact_name_through_every_transaction() {
     let mut expected = vec![name.clone(), other.clone(), ".rustx-locks".into()];
     expected.sort();
     assert_eq!(entries(), expected);
-    // Ordinary authoring reads the exact revision and is fenced by it.
     let read = fixture
         .manager
         .read_source_settings(&SourceTarget::User)
@@ -2087,13 +1984,11 @@ fn every_writer_takes_one_bounded_lock_per_document() {
         assert!(excluded(&lock));
         drop(shared);
         assert!(!excluded(&lock));
-        // Distinct documents never share a lock.
         assert!(
             inodes.insert(std::fs::metadata(&lock).unwrap().ino()),
             "{name:?}"
         );
     }
-    // Every lock lives in the one lock directory, the directory's only entry.
     assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
     assert_eq!(
         std::fs::read_dir(directory.join(".rustx-locks"))
@@ -2148,7 +2043,6 @@ fn an_unknown_user_field_is_invalid_in_projection_and_resolution_alike() {
         "reads are read-only"
     );
     assert_eq!(fixture.read(&SourceTarget::User), text);
-    // Manual repair stays available; afterwards both views agree again.
     let repaired = fixture
         .manager
         .write_source_settings(
@@ -2232,7 +2126,6 @@ impl Swap {
         std::fs::read_to_string(self.other.join("rustx.toml")).unwrap()
     }
 
-    /// Only documents and lock files remain: no staged candidate leaked.
     fn entries(directory: &Path) -> Vec<String> {
         let mut names: Vec<_> = std::fs::read_dir(directory)
             .unwrap()
@@ -2291,15 +2184,11 @@ fn a_workspace_renamed_after_replacement_is_uncertain_and_never_replayed() {
         fixture.repair(&fixture.workspace, &fixture.workspace),
         RepairOutcome::Committed
     );
-    // The bytes are in the physical directory the transaction admitted; the
-    // pathname now names another one, so success cannot be claimed for it.
     assert_eq!(swap.moved(), "# Workspace\n[agent]\n");
     assert_eq!(swap.other(), REPAIRABLE);
     let receipt = fixture.receipt(&fixture.workspace).unwrap();
     assert_eq!(receipt.status, ConfigRepairStatus::CommitUncertain);
     assert_eq!(receipt.after_revision, None);
-    // A redirected target is no source of this owner: its scope is not
-    // admitted, so nothing is replayed.
     let sequence = fixture.sequence();
     assert!(
         fixture
@@ -2414,19 +2303,15 @@ fn ordinary_source_writes_obey_the_same_physical_authority() {
             fixture
                 .manager
                 .write_source_settings(&fixture.workspace, &revision, capacity(3));
-        // The other Workspace is never written, whatever the outcome.
         assert_eq!(swap.other(), text, "{point}");
         assert_eq!(Swap::entries(&swap.other), ["rustx.toml"], "{point}");
         if point == "after_publication" {
-            // Published into the admitted directory, unconfirmed for the
-            // target pathname: uncertain, never success.
             assert!(
                 matches!(result, Err(SettingsError::Committed)),
                 "{point}: {result:?}"
             );
             assert_eq!(swap.moved(), "[subagents]\nmax_concurrent = 3\n");
         } else {
-            // Definitely unpublished, and distinct from a revision conflict.
             assert!(
                 matches!(result, Err(SettingsError::Invalid)),
                 "{point}: {result:?}"
@@ -2463,10 +2348,8 @@ fn a_valid_source_write_replaces_atomically_under_its_exact_revision() {
         written,
         super::super::super::settings::revision(Some(published.as_bytes()))
     );
-    // A new inode renamed into place; no staged file is left behind.
     assert_ne!(std::fs::metadata(&path).unwrap().ino(), before);
     assert_eq!(Swap::entries(path.parent().unwrap()), document_entries());
-    // An unconfirmed directory sync is uncertain, never success.
     fixture.manager.test_hooks.fail_once("directory_sync");
     let revision = super::super::super::settings::revision(Some(published.as_bytes()));
     assert!(matches!(
@@ -2476,8 +2359,6 @@ fn a_valid_source_write_replaces_atomically_under_its_exact_revision() {
         Err(SettingsError::Committed)
     ));
 }
-
-// Source-intrinsic health (VAL-01..04).
 
 const INTRINSICALLY_INVALID: &str = "[subagents]\nmax_concurrent = 0\n";
 
@@ -2501,7 +2382,6 @@ fn nothing_eligible_is_not_proof_of_health() {
             "{diagnostic}"
         );
         assert!(!diagnostic.contains("TOML"), "{diagnostic}");
-        // No source transaction began: no writer lock, no backup.
         assert!(!lock_of(&fixture.path(&target)).exists());
         let sequence = fixture.sequence();
         assert_eq!(fixture.repair(&target, &target), RepairOutcome::Unchanged);
@@ -2520,7 +2400,6 @@ fn an_unresolved_receipt_is_withdrawn_only_on_proven_recovery() {
     let malformed = fixture.receipt(&target).unwrap();
     assert_eq!(malformed.status, ConfigRepairStatus::Unresolved);
 
-    // Invalid replacements cannot publish or withdraw the unresolved receipt.
     let revision = super::super::super::settings::revision(Some(b"[agent\n"));
     assert!(matches!(
         fixture.manager.write_source_settings(
@@ -2535,7 +2414,6 @@ fn an_unresolved_receipt_is_withdrawn_only_on_proven_recovery() {
     assert_eq!(fixture.read(&target), "[agent\n");
     assert_eq!(fixture.receipt(&target).unwrap().id, malformed.id);
 
-    // External authoring may leave a parsable but intrinsically invalid source.
     fixture.write(&target, INTRINSICALLY_INVALID);
     fixture.manager.refresh_repair_observation(&target);
     let invalid = fixture.receipt(&target).unwrap();
@@ -2562,7 +2440,6 @@ fn an_unresolved_receipt_is_withdrawn_only_on_proven_recovery() {
         Err(SettingsError::Invalid)
     ));
 
-    // A complete valid replacement proves recovery: exactly one withdrawal.
     let sequence = fixture.sequence();
     fixture
         .manager
@@ -2583,7 +2460,6 @@ fn an_unresolved_receipt_is_withdrawn_only_on_proven_recovery() {
             .changed_after(&SourceKey::from(&target), sequence),
         Some(SourceChange::Entry(sequence + 1, None))
     );
-    // Later observations are no-ops.
     fixture.manager.refresh_repair_observation(&target);
     assert_eq!(fixture.repair(&target, &target), RepairOutcome::Unchanged);
     assert_eq!(fixture.sequence(), sequence + 1);
@@ -2610,8 +2486,6 @@ fn an_invalid_ordinary_edit_preserves_a_healthy_source_without_a_receipt() {
 #[test]
 fn a_valid_partial_source_is_healthy_without_composition_facts() {
     let fixture = Fixture::new();
-    // No Provider or default selection: facts another scope may supply.
-    // The authored Model entry is intrinsically valid without them.
     let partial = r#"
 [subagents]
 max_concurrent = 2
@@ -2650,16 +2524,8 @@ capabilities = { input_modalities = ["text"], output_modalities = ["text"] }
     assert_eq!(fixture.sequence(), 0);
 }
 
-// Backup durability (DUR-RACE-01..10): before a source is replaced, the
-// publishing transaction itself has confirmed the exact backup and every
-// directory entry on the way to it, whether that entry was created, created
-// concurrently by another writer, or merely visible. Creating a directory
-// confirms nothing; the confirming walk does.
-
 use super::super::super::settings::durability::{self, Step};
 
-/// The durability steps of `operation` on this thread, the sync of `fail`
-/// (if given) failing once.
 fn traced<T>(fail: Option<&Path>, operation: impl FnOnce() -> T) -> (T, Vec<Step>) {
     durability::record(fail);
     let result = operation();
@@ -2678,9 +2544,6 @@ fn published(path: &Path) -> Step {
     Step::Published(path.into())
 }
 
-/// The steps of one confirmation of the directory `path`: from `/` down,
-/// every component has its entry synced in its parent before the walk
-/// descends, whoever created it.
 fn confirmed(path: &Path) -> Vec<Step> {
     let mut components: Vec<&Path> = path.ancestors().collect();
     components.reverse();
@@ -2691,14 +2554,10 @@ fn confirmed(path: &Path) -> Vec<Step> {
         .collect()
 }
 
-/// The steps of creating the `new` directories, in order.
 fn creating(new: &[&Path]) -> Vec<Step> {
     new.iter().map(|path| created(path)).collect()
 }
 
-/// The steps of one confirmed publication of the source document `source`:
-/// its directory's path confirmed, then — only then — the replacement and
-/// its directory sync.
 fn source_published(source: &Path) -> Vec<Step> {
     let directory = source.parent().unwrap();
     let mut steps = confirmed(directory);
@@ -2706,16 +2565,10 @@ fn source_published(source: &Path) -> Vec<Step> {
     steps
 }
 
-/// The backup storage of `fixture`, below its runtime root.
 fn storage(fixture: &Fixture) -> PathBuf {
     fixture.manager.runtime_root().join(BACKUP_DIRECTORY)
 }
 
-/// The exact steps of one committed User repair whose backup storage is
-/// opened creating the `new` directories and whose copy is `backup`: the
-/// storage path confirmed, the copy and its directory sync, then — only then
-/// — the source directory's path confirmed, the source replacement and its
-/// directory sync.
 fn committed_user_repair(fixture: &Fixture, new: &[&Path], backup: &Path) -> Vec<Step> {
     let mut steps = creating(new);
     steps.extend(confirmed(&storage(fixture)));
@@ -2759,7 +2612,6 @@ fn a_first_repair_confirms_every_backup_entry_before_publication() {
         steps,
         committed_user_repair(&fixture, &[&root, &storage], &backups[0])
     );
-    // An exact private copy, reported only once confirmed.
     assert_eq!(std::fs::read(&backups[0]).unwrap(), original.as_bytes());
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&backups[0]), 0o600);
@@ -2794,7 +2646,6 @@ fn nested_runtime_root_ancestors_are_created_and_confirmed_in_order() {
 fn preexisting_backup_storage_is_confirmed_without_assuming_prior_persistence() {
     let fixture = Fixture::new();
     fixture.write(&SourceTarget::User, &format!("{USER}legacy = 1\n"));
-    // Created by someone else, never synced by any rustX transaction.
     std::fs::create_dir_all(storage(&fixture)).unwrap();
     std::fs::set_permissions(storage(&fixture), std::fs::Permissions::from_mode(0o755)).unwrap();
     let (outcome, steps) = traced(None, || {
@@ -2820,7 +2671,6 @@ fn a_failed_confirmation_fails_the_backup_and_the_leftover_entry_is_confirmed_ag
     fixture.write(&SourceTarget::User, &original);
     let root = fixture.manager.runtime_root().to_path_buf();
     let storage = storage(&fixture);
-    // Syncing the runtime root to confirm the new backup directory fails.
     let (outcome, steps) = traced(Some(&root), || {
         fixture.repair(&SourceTarget::User, &SourceTarget::User)
     });
@@ -2830,8 +2680,6 @@ fn a_failed_confirmation_fails_the_backup_and_the_leftover_entry_is_confirmed_ag
     assert_eq!(steps, expected);
     assert_backup_failed(&fixture, &original, &steps);
     assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
-    // Nothing is cleaned up; the unconfirmed entry is simply never trusted:
-    // the next transaction confirms it before using it.
     assert!(storage.exists());
     let (outcome, steps) = traced(None, || {
         fixture.repair(&SourceTarget::User, &SourceTarget::User)
@@ -2858,8 +2706,6 @@ fn an_unconfirmed_runtime_root_ancestor_fails_the_backup() {
         fixture.repair(&SourceTarget::User, &SourceTarget::User)
     });
     assert_eq!(outcome, RepairOutcome::Unchanged);
-    // Created, then never trusted: nothing is copied below an ancestor whose
-    // entry could not be confirmed.
     let mut expected = creating(&[&a, &root, &storage]);
     expected.extend(confirmed(a.parent().unwrap()));
     assert_eq!(steps, expected);
@@ -2890,8 +2736,6 @@ fn an_existing_exact_backup_is_reused_after_its_path_is_confirmed() {
     fixture.repair(&SourceTarget::User, &SourceTarget::User);
     let backups = fixture.backups();
     assert_eq!(backups.len(), 1);
-    // The copy exists, so nothing new is linked; the path to it and its
-    // directory are confirmed again before the source is replaced.
     let (outcome, steps) = traced(None, || {
         fixture.repair(&SourceTarget::User, &SourceTarget::User)
     });
@@ -2922,7 +2766,6 @@ fn healthy_sources_and_their_scope_admission_perform_no_durability_io() {
         }
     });
     assert_eq!(steps, []);
-    // No runtime storage, writer lock, staged file, backup or receipt.
     assert!(!fixture.manager.runtime_root().exists());
     assert_eq!(
         Swap::entries(fixture.path(&SourceTarget::User).parent().unwrap()),
@@ -2953,26 +2796,16 @@ fn an_ordinary_write_confirms_its_created_source_directory_before_publication() 
     assert_eq!(steps, expected);
 }
 
-/// A second writer over the same bindings — another process, as far as the
-/// first one can tell: its own ledger, hooks and transactions.
 fn second_writer(fixture: &Fixture) -> UserConfigManager {
     UserConfigManager::new(fixture.manager.source_bindings().clone()).unwrap()
 }
 
-/// Writer A, paused right after creating the backup directory, before
-/// confirming it.
 struct PausedWriter {
-    /// Signalled once A has created the entry and paused.
     paused: std::sync::mpsc::Receiver<()>,
-    /// Resumes A.
     release: std::sync::mpsc::Sender<()>,
-    /// A's repair outcome and its latest Workspace receipt.
     a: std::thread::JoinHandle<(RepairOutcome, Option<ConfigRepairReceipt>)>,
 }
 
-/// Writer A repairs the Workspace on its own thread and pauses right after
-/// creating the backup directory, before confirming it (syncing its parent).
-/// When `fail` is given, A's own sync of it fails.
 fn pause_after_creating_storage(fixture: &Fixture, fail: Option<PathBuf>) -> PausedWriter {
     let (paused_tx, paused) = std::sync::mpsc::channel();
     let (release, release_rx) = std::sync::mpsc::channel::<()>();
@@ -2999,8 +2832,6 @@ fn a_backup_directory_another_writer_has_not_confirmed_is_confirmed_before_publi
     std::fs::create_dir_all(fixture.manager.runtime_root()).unwrap();
     let PausedWriter { paused, release, a } = pause_after_creating_storage(&fixture, None);
     paused.recv().unwrap();
-    // A created the entry and has not synced its parent. B sees it, and must
-    // establish the barrier itself before its source is replaced.
     let (outcome, steps) = traced(None, || {
         fixture.repair(&SourceTarget::User, &SourceTarget::User)
     });
@@ -3025,11 +2856,8 @@ fn a_concurrent_creator_whose_confirmation_fails_cannot_affect_the_writer_using_
     fixture.write(&fixture.workspace, REPAIRABLE);
     let root = fixture.manager.runtime_root().to_path_buf();
     std::fs::create_dir_all(&root).unwrap();
-    // A's own sync of the runtime root fails after it created the entry.
     let PausedWriter { paused, release, a } = pause_after_creating_storage(&fixture, Some(root));
     paused.recv().unwrap();
-    // B admits the directory A created; then A resumes, fails and returns,
-    // all while B holds its admitted handle.
     let a = std::sync::Mutex::new(Some(a));
     let joined = std::sync::Arc::new(std::sync::Mutex::new(None));
     let record = joined.clone();
@@ -3050,7 +2878,6 @@ fn a_concurrent_creator_whose_confirmation_fails_cannot_affect_the_writer_using_
     assert_eq!(a_receipt.status, ConfigRepairStatus::Unresolved);
     assert!(!a_receipt.backup_available);
     assert_eq!(fixture.read(&fixture.workspace), REPAIRABLE);
-    // B depended on neither A's sync nor any cleanup by A.
     assert_eq!(outcome, RepairOutcome::Committed);
     let backups = fixture.backups();
     assert_eq!(backups.len(), 1);
@@ -3063,12 +2890,6 @@ fn a_concurrent_creator_whose_confirmation_fails_cannot_affect_the_writer_using_
     );
 }
 
-// Source-path durability (SRC-DUR-01..10): a repair reports Repaired only
-// once its own transaction confirmed every name leading to the published
-// source, whoever created those directories.
-
-/// A User source three directories below the home directory, none of whose
-/// directories any rustX transaction ever synced.
 fn nested_user_source() -> (Fixture, String) {
     let fixture = Fixture::with_config_path(|home| home.join("a/b/rustx.toml"));
     let original = format!("{USER}legacy = 1\n");
@@ -3076,7 +2897,6 @@ fn nested_user_source() -> (Fixture, String) {
     (fixture, original)
 }
 
-/// The position of `step` in `steps`, which holds it exactly once.
 fn only(steps: &[Step], step: &Step) -> usize {
     let found: Vec<usize> = (0..steps.len())
         .filter(|&index| steps[index] == *step)
@@ -3085,9 +2905,6 @@ fn only(steps: &[Step], step: &Step) -> usize {
     found[0]
 }
 
-/// The repair of a source failed to confirm its path: nothing was published
-/// and the source keeps `original`; the backup it made is reported, and no
-/// staged candidate is left beside the document.
 fn assert_unconfirmed_source(
     fixture: &Fixture,
     target: &SourceTarget,
@@ -3114,8 +2931,6 @@ fn assert_unconfirmed_source(
 
 #[test]
 fn an_existing_source_directory_is_confirmed_before_its_single_publication() {
-    // SRC-DUR-01, SRC-DUR-08: the User source directory and the admitted
-    // Workspace exist, created outside rustX and never synced by it.
     let fixture = Fixture::new();
     fixture.write(&SourceTarget::User, &format!("{USER}legacy = 1\n"));
     fixture.write(&fixture.workspace, REPAIRABLE);
@@ -3139,8 +2954,6 @@ fn an_existing_source_directory_is_confirmed_before_its_single_publication() {
         fixture.receipt(&SourceTarget::User).unwrap().status,
         ConfigRepairStatus::Repaired
     );
-    // The Workspace is published through the handle its scope observed, and
-    // that handle's path is confirmed by the transaction all the same.
     let workspace = fixture.workspace.clone();
     let (outcome, steps) = traced(None, || fixture.repair(&workspace, &workspace));
     assert_eq!(outcome, RepairOutcome::Committed);
@@ -3163,8 +2976,6 @@ fn an_existing_source_directory_is_confirmed_before_its_single_publication() {
 
 #[test]
 fn source_ancestry_created_by_another_writer_is_confirmed_before_publication() {
-    // SRC-DUR-02: another writer created the whole source ancestry after
-    // this manager was bound, and synced none of it.
     let fixture = Fixture::with_config_path(|home| home.join("x/y/z/rustx.toml"));
     let home = fixture.manager.source_bindings().home_directory.clone();
     let source = fixture.path(&SourceTarget::User);
@@ -3198,7 +3009,6 @@ fn source_ancestry_created_by_another_writer_is_confirmed_before_publication() {
 
 #[test]
 fn a_failed_sync_of_an_intermediate_source_ancestor_publishes_nothing() {
-    // SRC-DUR-03, SRC-DUR-07: syncing `home` to confirm its entry `a` fails.
     let (fixture, original) = nested_user_source();
     let home = fixture.manager.source_bindings().home_directory.clone();
     let (outcome, steps) = traced(Some(&home), || {
@@ -3220,8 +3030,6 @@ fn a_failed_sync_of_an_intermediate_source_ancestor_publishes_nothing() {
 
 #[test]
 fn a_failed_sync_of_the_source_directory_parent_publishes_nothing() {
-    // SRC-DUR-04, SRC-DUR-07: syncing `a` to confirm the source directory
-    // `b` itself fails.
     let (fixture, original) = nested_user_source();
     let source = fixture.path(&SourceTarget::User);
     let directory = source.parent().unwrap();
@@ -3234,8 +3042,6 @@ fn a_failed_sync_of_the_source_directory_parent_publishes_nothing() {
     expected.pop();
     assert!(steps.ends_with(&expected), "{steps:?}");
     assert_unconfirmed_source(&fixture, &SourceTarget::User, &original, &steps);
-    // Nothing is replayed: the next observation is a transaction of its own,
-    // which confirms the path itself and reuses the exact backup.
     let (outcome, steps) = traced(None, || {
         fixture.repair(&SourceTarget::User, &SourceTarget::User)
     });
@@ -3246,11 +3052,6 @@ fn a_failed_sync_of_the_source_directory_parent_publishes_nothing() {
 
 #[test]
 fn a_workspace_replaced_while_its_path_is_confirmed_is_never_published() {
-    // SRC-DUR-05: the admitted Workspace is renamed away, and another
-    // directory with the same bytes put at its pathname, while the
-    // transaction's confirming walk syncs the Workspace's grandparent —
-    // before it reaches the Workspace component. Installed once staging is
-    // done, so the backup's own confirmation never meets it.
     let fixture = Fixture::new();
     fixture.write(&fixture.workspace, REPAIRABLE);
     let workspace = fixture.workspace.clone();
@@ -3271,8 +3072,6 @@ fn a_workspace_replaced_while_its_path_is_confirmed_is_never_published() {
     let sequence = fixture.sequence();
     let (outcome, steps) = traced(None, || fixture.repair(&workspace, &workspace));
     assert_eq!(outcome, RepairOutcome::Superseded);
-    // The walk reached the replacement, whose identity is not the admitted
-    // Workspace's: neither directory was published to.
     assert!(steps.ends_with(&confirmed(&directory)), "{steps:?}");
     assert!(
         !steps
@@ -3289,9 +3088,6 @@ fn a_workspace_replaced_while_its_path_is_confirmed_is_never_published() {
 
 #[test]
 fn an_observed_source_directory_whose_path_names_another_directory_is_never_published() {
-    // SRC-DUR-06: every component of the User source path exists again, but
-    // `home` was replaced after observation, so the confirming walk ends at
-    // another physical directory with the very same bytes.
     let fixture = Fixture::new();
     let original = format!("{USER}legacy = 1\n");
     fixture.write(&SourceTarget::User, &original);
@@ -3322,13 +3118,11 @@ fn an_observed_source_directory_whose_path_names_another_directory_is_never_publ
         std::fs::read_to_string(moved.join("rustx/rustx.toml")).unwrap(),
         original
     );
-    // The staged candidate went through the observed handle and is gone.
     assert_eq!(Swap::entries(&moved.join("rustx")), document_entries());
 }
 
 #[test]
 fn a_failed_sync_after_the_confirmed_publication_is_uncertain_and_never_replayed() {
-    // SRC-DUR-09: the source directory is synced only after the rename.
     let fixture = Fixture::new();
     fixture.write(&SourceTarget::User, &format!("{USER}legacy = 1\n"));
     let source = fixture.path(&SourceTarget::User);
@@ -3357,15 +3151,10 @@ fn a_failed_sync_after_the_confirmed_publication_is_uncertain_and_never_replayed
     assert_eq!(fixture.sequence(), sequence);
 }
 
-// The authored file bound (SIZE-01..08): no published candidate is larger
-// than its reader accepts.
-
-/// The authored file bound, in bytes.
 fn bound() -> usize {
     usize::try_from(rustx_bounded_file::MAX_RESOURCE_BYTES).unwrap()
 }
 
-/// `prefix` padded with one comment line to exactly `size` bytes.
 fn sized(prefix: &str, size: usize) -> String {
     let padding = size - prefix.len() - "#\n".len();
     let text = format!("{prefix}#{}\n", "x".repeat(padding));
@@ -3387,7 +3176,6 @@ fn a_repair_candidate_exactly_at_the_bound_is_published_and_readable() {
     let published = std::fs::read(fixture.path(&SourceTarget::User)).unwrap();
     assert_eq!(published.len(), bound() - removed);
     assert!(!String::from_utf8_lossy(&published).contains("legacy = 1"));
-    // The normal native reader accepts exactly what was published.
     let read = fixture
         .manager
         .read_source_settings(&fixture.workspace)
@@ -3438,7 +3226,6 @@ fn ordinary_writes_never_publish_beyond_the_bound() {
                 .as_deref(),
         )
     };
-    // The encoded document grows by exactly one byte per environment value byte.
     fixture
         .manager
         .write_source_settings(&SourceTarget::User, &current(), environment(1))
@@ -3460,15 +3247,11 @@ fn ordinary_writes_never_publish_beyond_the_bound() {
         Err(SettingsError::Invalid)
     ));
     assert_eq!(fixture.read(&SourceTarget::User), before);
-    // Nothing was staged for the refused candidate.
     assert_eq!(
         Swap::entries(fixture.path(&SourceTarget::User).parent().unwrap()),
         document_entries()
     );
 }
-
-// Observation ordering (RACE-05): the ledger frontier a read reports is never
-// lower than any change it has published, even for a source it forgot.
 
 fn ledger_receipt(target: &SourceTarget, before: &str) -> ConfigRepairReceipt {
     receipt(
@@ -3493,8 +3276,6 @@ fn an_evicted_workspace_reads_as_withdrawn_at_a_frontier_after_its_last_change()
     ledger.record(ledger_receipt(&workspace(0), "sha256:w0"));
     let (published, _, current) = ledger.snapshot(&workspace(0));
     assert!(current.is_some());
-    // A notice of W0's receipt carries `published`; then 64 newer Workspaces
-    // make the ledger forget W0.
     for index in 1..=MAX_LEDGER_WORKSPACES {
         ledger.record(ledger_receipt(
             &workspace(index),
@@ -3503,28 +3284,19 @@ fn an_evicted_workspace_reads_as_withdrawn_at_a_frontier_after_its_last_change()
     }
     let (frontier, _, forgotten) = ledger.snapshot(&workspace(0));
     assert!(forgotten.is_none());
-    // The empty read is newer than the notice: a client holding the notice
-    // replaces it, and the notice arriving late cannot override the read.
     assert!(frontier > published);
     assert_eq!(
         frontier,
         u64::try_from(MAX_LEDGER_WORKSPACES).unwrap() + published
     );
-    // A later observation of W0 is newer than that frontier again.
     ledger.record(ledger_receipt(&workspace(0), "sha256:w0-again"));
     let (again, _, current) = ledger.snapshot(&workspace(0));
     assert!(again > frontier);
     assert!(current.is_some());
 }
 
-// INV-01: a receipt carries native vocabulary only. Every authored identity,
-// key, Tool name and value below contains the test-only sentinel `zsecretz`.
-
 const SENTINEL: &str = "zsecretz";
 
-/// A valid User source whose every authored identity holds the sentinel, with
-/// unknown keys (also holding it) under each kind of open-map identity, an
-/// unknown root key and table, and unknown Native Tool selections.
 const SENTINEL_SOURCE: &str = r#"zsecretz_root_key = "zsecretz-value"
 
 [providers.zsecretz-provider]
@@ -3578,10 +3350,6 @@ fn assert_no_sentinel(receipt: &ConfigRepairReceipt) {
     assert!(!debug.to_ascii_lowercase().contains(SENTINEL), "{debug}");
 }
 
-/// REDACT-01: open-map identities (Provider, Model, Profile, MCP policy, Tool
-/// source), unknown keys and unsupported Tool names never leave native
-/// authority, while the schema structure, categories, positions and counts
-/// that explain the repair do.
 #[test]
 fn receipts_never_carry_authored_identities_keys_or_tool_names() {
     let fixture = Fixture::new();
@@ -3599,7 +3367,6 @@ fn receipts_never_carry_authored_identities_keys_or_tool_names() {
         vec![
             removed(""),
             removed(""),
-            // Issue #544: obsolete mcp_tool_policies is an unknown top-level table.
             removed(""),
             removed("providers.*"),
             removed("models.*"),
@@ -3610,9 +3377,6 @@ fn receipts_never_carry_authored_identities_keys_or_tool_names() {
     );
     assert_eq!(receipt.changed_count, 8);
     assert_no_sentinel(&receipt);
-    // The edit itself still used the exact authored keys: every known
-    // identity, value and opaque request_params survives, every unknown key
-    // and unsupported Tool selection is gone.
     let repaired = fixture.read(&SourceTarget::User);
     for kept in [
         "[providers.zsecretz-provider]\nprotocol = \"openai_responses\"",
@@ -3648,19 +3412,14 @@ fn receipts_never_carry_authored_identities_keys_or_tool_names() {
     }
 }
 
-/// REDACT-02: an unresolved receipt lists the eligible changes it could not
-/// apply, and its diagnostic, in the same native vocabulary.
 #[test]
 fn unresolved_receipts_never_carry_authored_identities_or_values() {
     let fixture = Fixture::new();
     for (text, reason) in [
-        // Eligible removals beside an invalid known value: unresolved, with
-        // the eligible changes listed.
         (
             format!("{SENTINEL_SOURCE}\n[subagents]\nmax_concurrent = \"zsecretz-not-a-number\"\n"),
             "invalid document shape",
         ),
-        // A syntax error on a line full of authored text.
         (
             format!("{SENTINEL_SOURCE}\n[zsecretz-unclosed\nzsecretz = \"zsecretz\"\n"),
             "malformed TOML",
@@ -3682,8 +3441,6 @@ fn unresolved_receipts_never_carry_authored_identities_or_values() {
     }
 }
 
-/// REDACT-03: a removed known Native Tool keeps its native name and reason;
-/// only a name no native definition has is withheld.
 #[test]
 fn known_native_tool_removals_keep_their_native_identity() {
     let control = crate::tools::native::AGENT_CONTROL_TOOL_NAMES[0];
@@ -3700,15 +3457,12 @@ fn known_native_tool_removals_keep_their_native_identity() {
             unknown_tool(4),
         ]
     );
-    // A name differing from a native one only by case is not that Tool.
     assert_eq!(
         changes("[agent.tools.native]\nGREP = 'direct'\n"),
         vec![unknown_tool(0)]
     );
 }
 
-/// REDACT-04: rendered paths stay within their bound, whatever the depth of
-/// arrays and open maps.
 #[test]
 fn schema_paths_are_native_and_bounded() {
     let mut text = String::new();
@@ -3730,8 +3484,6 @@ fn schema_paths_are_native_and_bounded() {
     }
 }
 
-// INV-02: occurrence identity, distinct from content and from ordering.
-
 fn observed(target: &SourceTarget, status: ConfigRepairStatus) -> ConfigRepairReceipt {
     receipt(
         target,
@@ -3746,9 +3498,6 @@ fn observed(target: &SourceTarget, status: ConfigRepairStatus) -> ConfigRepairRe
     )
 }
 
-/// OCC-01: every publication attempt is an occurrence even with identical
-/// content; an unresolved observation equal to the current episode is not;
-/// a withdrawal advances ordering without naming an occurrence.
 #[test]
 fn occurrences_are_distinct_from_content_and_from_ordering() {
     let ledger = RepairLedger::default();
@@ -3785,14 +3534,11 @@ fn occurrences_are_distinct_from_content_and_from_ordering() {
     }
     assert_eq!(sequence(), before);
     assert_eq!(latest(), episode);
-    // Changed unresolved facts are a new observation and a new occurrence.
     let mut changed = observed(&SourceTarget::User, ConfigRepairStatus::Unresolved);
     changed.diagnostic = Some("another invalid value".into());
     ledger.record(changed);
     assert_eq!(sequence(), before + 1);
     assert!(seen.insert(latest().id));
-    // A withdrawal orders, names nothing; the identical episode after it is
-    // a new one.
     ledger.clear_unresolved(&SourceKey::User);
     assert_eq!(sequence(), before + 2);
     assert!(ledger.latest(&SourceTarget::User).is_none());
@@ -3810,7 +3556,6 @@ fn occurrences_are_distinct_from_content_and_from_ordering() {
         episode
     );
     assert!(seen.insert(again.id));
-    // Sources share one occurrence space: a Workspace never reuses an id.
     let workspace = SourceTarget::Workspace {
         directory: "/w".into(),
     };
@@ -3818,10 +3563,6 @@ fn occurrences_are_distinct_from_content_and_from_ordering() {
     assert!(seen.insert(ledger.latest(&workspace).unwrap().id));
 }
 
-/// OCC-02: A (invalid) → repair commits B (R1); an external edit restores
-/// exactly A → repair commits B again (R2). R2 is a new occurrence, ordered
-/// after R1, announced, at the same revision B — one transaction, one
-/// committed outcome, each time.
 #[test]
 fn a_restored_original_repaired_again_is_a_new_occurrence() {
     let fixture = Fixture::new();
@@ -3838,7 +3579,6 @@ fn a_restored_original_repaired_again_is_a_new_occurrence() {
     let first = fixture.receipt(&SourceTarget::User).unwrap();
     let first_sequence = fixture.sequence();
     let repaired = fixture.read(&SourceTarget::User);
-    // Observations of R1 never become another occurrence.
     for _ in 0..3 {
         assert_eq!(
             fixture.repair(&SourceTarget::User, &SourceTarget::User),
@@ -3865,7 +3605,6 @@ fn a_restored_original_repaired_again_is_a_new_occurrence() {
     assert!(changed.has_changed().unwrap());
     assert_eq!(second.after_revision, first.after_revision);
     assert_eq!(fixture.read(&SourceTarget::User), repaired);
-    // The same content in every other respect, and one exact backup.
     assert_eq!(
         ConfigRepairReceipt {
             id: first.id.clone(),
@@ -3883,8 +3622,6 @@ fn a_restored_original_repaired_again_is_a_new_occurrence() {
     );
 }
 
-/// OCC-03: an invalid source observed again and again is one episode; once a
-/// proven recovery withdraws it, the identical invalid bytes are a new one.
 #[test]
 fn an_identical_unresolved_episode_after_recovery_is_observable() {
     let fixture = Fixture::new();
@@ -3913,8 +3650,6 @@ fn an_identical_unresolved_episode_after_recovery_is_observable() {
     assert_eq!(second.diagnostic, first.diagnostic);
 }
 
-/// OCC-04: a superseded transaction published nothing, so it names no
-/// occurrence and orders nothing; the next commit is the next occurrence.
 #[test]
 fn a_superseded_transaction_manufactures_no_occurrence() {
     let fixture = Fixture::new();
@@ -3933,7 +3668,6 @@ fn a_superseded_transaction_manufactures_no_occurrence() {
         .manager
         .test_hooks
         .insert("repair_before_lock", move || {
-            // An external edit between planning and the writer lock.
             std::fs::write(&path, format!("{edit}# concurrently\n")).unwrap();
         });
     assert_eq!(
@@ -3971,7 +3705,6 @@ fn namespace(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
             } else if metadata.is_file() {
                 Some(std::fs::read(&path).unwrap())
             } else {
-                // A FIFO or other special entry, recorded without opening it.
                 Some(format!("{:?}", metadata.file_type()).into_bytes())
             };
             entries.insert(path, content);
@@ -3986,8 +3719,6 @@ fn read_both(fixture: &Fixture) {
     }
 }
 
-/// READ-01: absent User and Workspace sources — even an absent User
-/// directory — are read without creating any directory, lock or file.
 #[test]
 fn reading_absent_sources_creates_nothing() {
     let fixture = Fixture::with_config_path(|home| home.join(".config/rustx/rustx.toml"));
@@ -4004,8 +3735,6 @@ fn reading_absent_sources_creates_nothing() {
     assert!(!root.join("home/.config").exists());
 }
 
-/// READ-02: valid sources, a repairable one and a malformed one are read
-/// without any writer artifact, backup, repair, receipt or modification.
 #[test]
 fn reading_present_sources_writes_nothing_and_repairs_nothing() {
     let fixture = Fixture::new();
@@ -4036,7 +3765,6 @@ fn reading_present_sources_writes_nothing_and_repairs_nothing() {
     assert!(!lock_of(&fixture.path(&fixture.workspace)).exists());
 }
 
-/// Whether a rustX writer could take the lock at `lock` now.
 fn writer_excluded(lock: &Path) -> bool {
     matches!(
         std::fs::File::open(lock).unwrap().try_lock(),
@@ -4044,9 +3772,6 @@ fn writer_excluded(lock: &Path) -> bool {
     )
 }
 
-/// READ-03: where rustX writers have locked a document before, a reader holds
-/// that same lock shared for its whole capture: every rustX writer is
-/// excluded, other readers are not.
 #[test]
 fn a_reader_excludes_rustx_writers_through_their_existing_locks() {
     let fixture = Fixture::new();
@@ -4091,10 +3816,6 @@ fn a_reader_excludes_rustx_writers_through_their_existing_locks() {
     }
 }
 
-/// READ-04: a rustX writer that creates a document's lock during a read ran
-/// unexcluded, so that round never answers — not even when its bytes
-/// changed back (A → B → A). The next round holds the new lock and answers
-/// the coherent current snapshot.
 #[test]
 fn a_writer_creating_the_lock_during_a_read_restarts_it() {
     for restore in [false, true] {
@@ -4119,7 +3840,6 @@ fn a_writer_creating_the_lock_during_a_read_restarts_it() {
                 if restore {
                     std::fs::write(writer.config_path(&SourceTarget::User), USER).unwrap();
                 }
-                // Installed only now, so the writer's own capture cannot take it.
                 hooks.insert("before_documents", move || {
                     *observed.lock().unwrap() = true;
                 });
@@ -4144,8 +3864,6 @@ fn a_writer_creating_the_lock_during_a_read_restarts_it() {
     }
 }
 
-/// READ-05: a writer outside rustX, which no advisory lock excludes, makes
-/// the capture an explicit revision conflict — never a mixed snapshot.
 #[test]
 fn an_external_edit_during_a_read_is_an_explicit_conflict() {
     let fixture = Fixture::new();
@@ -4177,14 +3895,11 @@ fn an_external_edit_during_a_read_is_an_explicit_conflict() {
     );
 }
 
-/// READ-06: a redirected lock name or document is refused, never followed:
-/// nothing is created or locked at its target.
 #[test]
 fn a_redirected_lock_or_document_is_never_followed_by_a_reader() {
     let fixture = Fixture::new();
     let elsewhere = fixture.root.path().join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
-    // A redirected lock directory is never followed either.
     let locks = fixture
         .path(&fixture.workspace)
         .with_file_name(".rustx-locks");
@@ -4228,7 +3943,6 @@ fn a_redirected_lock_or_document_is_never_followed_by_a_reader() {
     assert_eq!(namespace(fixture.root.path()), before);
 }
 
-/// A valid document outside every source, which a reader must never answer.
 const EXTERNAL: &str = "# not a source\n[subagents]\nmax_concurrent = 7\n";
 const WORKSPACE_A: &str = "[subagents]\nmax_concurrent = 2\n";
 const WORKSPACE_B: &str = "[subagents]\nmax_concurrent = 3\n";
@@ -4268,19 +3982,11 @@ impl OpenWatch {
     }
 }
 
-/// What a test observed at the opening boundary: the namespace right after
-/// its replacement, and a watch on the file the replacement redirects to.
 struct Reached {
     namespace: BTreeMap<PathBuf, Option<Vec<u8>>>,
     redirect: OpenWatch,
 }
 
-/// Run `replace` right before the reader opens `document` through its
-/// admitted directory: its first read, or — armed when verification begins
-/// — its reread. `replace` returns the file it redirects to, which is
-/// watched from then on. What was reached proves the boundary was reached,
-/// lets a test prove the reader changed nothing afterwards, and that it never
-/// opened the redirect.
 fn at_opening(
     fixture: &Fixture,
     document: &Path,
@@ -4416,11 +4122,6 @@ fn a_source_directory_replaced_after_admission_never_rebinds_the_capture() {
     }
 }
 
-/// READ-09 (FS-RACE-03): a regular document atomically replaced by another
-/// regular file during a capture yields one coherent revision or an explicit
-/// conflict: replaced before the reader opens it, the capture is the
-/// replacement's; replaced before its reread, a conflict naming both exact
-/// revisions; replaced and restored (A → B → A), the exact admitted bytes.
 #[test]
 fn a_regular_document_replaced_during_a_capture_is_coherent_or_a_conflict() {
     for (reread, restore) in [(false, false), (true, false), (true, true)] {
@@ -4468,8 +4169,6 @@ fn a_regular_document_replaced_during_a_capture_is_coherent_or_a_conflict() {
     }
 }
 
-/// Wait until some process is blocked on the lock `lock` — a level, read
-/// from the kernel's lock table, never a timing assumption.
 #[cfg(target_os = "linux")]
 fn await_blocked_waiter(lock: &Path) {
     use std::os::unix::fs::MetadataExt;
@@ -4488,10 +4187,6 @@ fn await_blocked_waiter(lock: &Path) {
     }
 }
 
-/// READ-10 (FS-RACE-04): a native source write that starts while a capture
-/// holds the document's lock shared waits for it — the capture answers the
-/// exact bytes before the write, never a partial publication — and then
-/// commits whole; neither deadlocks.
 #[test]
 fn a_native_writer_interleaved_with_a_capture_waits_and_publishes_whole() {
     let fixture = Fixture::new();
@@ -4547,11 +4242,6 @@ fn a_native_writer_interleaved_with_a_capture_waits_and_publishes_whole() {
     );
 }
 
-/// READ-11 (FS-RACE-05): a User source whose directory is missing is read as
-/// absent; a native writer that creates the directory, its lock and the
-/// document during the capture ran unexcluded, so that round never answers.
-/// The next round admits the new directory, holds its lock and answers the
-/// coherent current document.
 #[test]
 fn a_writer_creating_the_missing_directory_during_a_read_restarts_it() {
     let fixture = Fixture::with_config_path(|home| home.join(".config/rustx/rustx.toml"));
@@ -4584,7 +4274,6 @@ fn a_writer_creating_the_missing_directory_during_a_read_restarts_it() {
     assert!(lock_of(&fixture.path(&SourceTarget::User)).exists());
 }
 
-/// A fixture whose User source directory `home/.config/rustx` is missing.
 fn missing_user_directory() -> (Fixture, PathBuf) {
     let fixture = Fixture::with_config_path(|home| home.join(".config/rustx/rustx.toml"));
     let directory = fixture.root.path().join("home/.config/rustx");
@@ -4607,8 +4296,6 @@ fn a_missing_directory_created_then_replaced_during_a_read_never_answers() {
         let document = fixture.path(&SourceTarget::User);
         let root = fixture.root.path().to_path_buf();
         let replaced = directory.clone();
-        // Armed now: a missing directory opens nothing on the first read, so
-        // the document's first opening is the reread's, through directory A.
         let reached = at_opening(&fixture, &document, false, move || {
             std::fs::rename(&replaced, root.join("moved")).unwrap();
             let replacement = if symlink {
@@ -4623,8 +4310,6 @@ fn a_missing_directory_created_then_replaced_during_a_read_never_answers() {
             }
             replacement.join("rustx.toml")
         });
-        // The admission found nothing; directory A appears, empty, before
-        // the reread admits it.
         let created = directory.clone();
         fixture
             .manager
@@ -4655,11 +4340,6 @@ fn a_missing_directory_created_then_replaced_during_a_read_never_answers() {
     }
 }
 
-/// F4-RACE-02: a User source directory missing at admission and created
-/// during the capture outside rustX, then left in place: empty, the source
-/// is still missing; holding a document, the capture is an explicit
-/// conflict naming it, never a "missing" User source. The reader creates no
-/// writer lock, and the next capture answers the document.
 #[test]
 fn a_missing_directory_created_during_a_read_is_compared_like_any_change() {
     for content in [None, Some(USER)] {
@@ -4755,7 +4435,6 @@ fn python_permission_edit_during_large_candidate_construction_discards_candidate
     assert!(resolved(&fixture).is_ok());
 }
 
-/// Session resolution's source revisions, or its failure detail.
 fn resolved(fixture: &Fixture) -> Result<BTreeMap<PathBuf, String>, String> {
     fixture
         .manager
@@ -4764,7 +4443,6 @@ fn resolved(fixture: &Fixture) -> Result<BTreeMap<PathBuf, String>, String> {
         .map_err(|failure| failure.to_string())
 }
 
-/// Configuration application's capture, or its failure.
 fn captured(fixture: &Fixture) -> Result<(), String> {
     fixture
         .manager
@@ -4772,10 +4450,6 @@ fn captured(fixture: &Fixture) -> Result<(), String> {
         .map(drop)
 }
 
-/// FS-AUTH-01: a symlinked Workspace `rustx.toml` is refused by every
-/// consumer alike — Session resolution, configuration application capture,
-/// source capture and automatic repair — never followed by one while
-/// refused by another; its target is never opened and nothing changes.
 #[test]
 fn a_symlinked_workspace_source_is_refused_by_every_consumer() {
     let fixture = Fixture::new();
@@ -4797,7 +4471,6 @@ fn a_symlinked_workspace_source_is_refused_by_every_consumer() {
         fixture.repair(&fixture.workspace, &fixture.workspace),
         RepairOutcome::Unchanged
     );
-    // The User source alone is unaffected.
     fixture.manager.app_server_policy().unwrap();
     assert!(!watch.opened());
     assert_eq!(namespace(fixture.root.path()), before);
@@ -4974,12 +4647,6 @@ fn a_source_directory_replaced_during_resolution_never_rebinds_it() {
     }
 }
 
-/// FS-AUTH-05: Session capture holds no writer lock and needs none — rustX
-/// writers publish only by atomic replacement — so a native write during
-/// the capture, after both documents were read and before their reread,
-/// runs unblocked; the capture is then an explicit "changed during capture"
-/// failure, never a mix of both revisions. The next capture answers exactly
-/// the revision the writer committed, as source capture reports it.
 #[test]
 fn a_native_writer_during_a_session_capture_is_never_mixed_into_it() {
     for application in [false, true] {
@@ -4995,7 +4662,6 @@ fn a_native_writer_during_a_session_capture_is_never_mixed_into_it() {
             .workspace
             .unwrap()
             .revision;
-        // A first native write creates the lock a reader could share.
         let base = fixture
             .manager
             .write_source_settings(&workspace, &initial, capacity(2))
@@ -5043,10 +4709,6 @@ fn a_native_writer_during_a_session_capture_is_never_mixed_into_it() {
     }
 }
 
-/// FS-AUTH-07: Session resolution, source capture and automatic repair agree
-/// on the identity of one valid source — the same bound pathname and the
-/// revision of the same bytes — both for a source that is healthy as it is
-/// and for one automatic repair has just committed.
 #[test]
 fn resolution_inspection_and_repair_agree_on_one_source_identity() {
     for repaired in [false, true] {
@@ -5093,7 +4755,6 @@ fn resolution_inspection_and_repair_agree_on_one_source_identity() {
     }
 }
 
-/// Plants an entry at a path, given a redirect target and the exact-bound text.
 type Plant = fn(&Path, &Path, &str);
 
 /// READ-12 (FS-RACE-06/07): symlinks, FIFOs and directories at a source or

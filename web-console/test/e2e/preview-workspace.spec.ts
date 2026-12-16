@@ -38,7 +38,6 @@ test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard
   const tabs = workspace.getByRole('tab');
   const liveWorkers = () => page.evaluate(() => (window as any).previewObservation.workers.size);
   const liveUrls = () => page.evaluate(() => (window as any).previewObservation.urls.size);
-  // Harness delivery summaries show four cards per result until expanded.
   const expandDeliveries = async () => { for (const toggle of await page.getByRole('button', { name: /^(Show all \d+ delivered files|展开全部 \d+ 个交付文件)$/ }).all()) await toggle.click(); };
   const opener = (name: string, index = 0) => page.getByRole('button', { name: `Preview ${name} in sidebar`, exact: true }).nth(index);
   const open = async (name: string, index = 0) => { await expandDeliveries(); await opener(name, index).click(); await expect(panel).toBeVisible(); };
@@ -63,8 +62,6 @@ test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard
     await expect(page.getByText('Workspace files delivered.', { exact: true })).toBeVisible();
     await expectSettled(page, wire);
     await expect(page.locator('[data-turn-deliveries] [data-delivery-card]')).toHaveCount(4);
-    // The first Turn owns the delivered files; the next keeps live content
-    // growing while those original occurrences are previewed and downloaded.
     await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Keep workspace previews active');
     await page.getByRole('button', { name: 'Send', exact: true }).click(); await fixture.gate('workspace-stream');
     const modelRequests = (await fixture.control('requests')).requests.length;
@@ -112,8 +109,6 @@ test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard
     await page.keyboard.press('Escape'); await expect(panel).toHaveAttribute('data-sidebar-right-panel', 'normal');
     await expect.poll(liveWorkers).toBe(2); expect(reads.length).toBe(readsBeforePresentation);
 
-    // Restore can retire a focused divider when the normal right column cannot
-    // fit both logical panes. Focus must land on the remaining active tab.
     const splitOccurrences = await tabs.evaluateAll(elements => elements.map(element => element.getAttribute('data-preview-tab')));
     await page.setViewportSize({ width: 1200, height: 1000 });
     await expect(workspace.locator('[data-preview-pane]:visible')).toHaveCount(1);
@@ -126,7 +121,6 @@ test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard
     await page.setViewportSize({ width: 1920, height: 1000 });
     await expect(workspace.locator('[data-preview-pane]:visible')).toHaveCount(2); await expect.poll(liveWorkers).toBe(2);
 
-    // Wide -> hidden narrow -> reveal is the stale-admission direction.
     for (const hiddenWidth of [390, 1200]) {
       await panel.getByRole('button', { name: 'Collapse preview workspace', exact: true }).click();
       await expect.poll(liveWorkers).toBe(0);
@@ -158,8 +152,6 @@ test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard
 
     await open('sample.docx');
     const officePage = panel.locator('[data-pdf-page="1"] .textLayer').filter({ hasText: 'rustX document preview' });
-    // The fixture forwards the response after conversion. Wait for the rendered
-    // page within the actual Host conversion and browser PDF load budgets.
     await expect(officePage).toBeVisible({ timeout: OFFICE_LIMITS.runtimeSeconds * 1000 + PDF_LIMITS.loadWatchdogMs });
     await expect(panel.locator('[data-pdf-preview]')).toHaveCount(2); await expect.poll(liveWorkers).toBe(2);
     const officePane = panes.filter({ has: page.getByRole('tab', { name: 'sample.docx', exact: true }) });
@@ -185,8 +177,6 @@ test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard
     await page.getByRole('button', { name: 'Reopen previews', exact: true }).click(); await expect(panel).toBeVisible();
     await expect(tabs).toHaveCount(8); await expect.poll(liveWorkers).toBe(2);
 
-    // Keep the PDF active and the Office tab selected in the other logical pane.
-    // Reopening narrow must not even send hidden Office derivation demand.
     await pdfPane.getByRole('tab', { name: 'sample.pdf', exact: true }).click();
     await panel.getByRole('button', { name: 'Collapse preview workspace', exact: true }).click();
     await expect.poll(liveWorkers).toBe(0);
@@ -237,8 +227,6 @@ test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard
     await page.setViewportSize({ width: 1920, height: 1000 }); await expect(panel).not.toBeVisible();
     await page.getByRole('button', { name: 'Reopen previews', exact: true }).click(); await expect(panes).toHaveCount(2); await expect.poll(liveWorkers).toBe(2);
 
-    // A clipped Session shell must never become a second scroll owner, even
-    // while resized descendants temporarily extend beyond its bounds.
     const shellScroll = await page.locator('#session-view').evaluate(element => {
       const overflow = document.createElement('div');
       overflow.style.cssText = 'position:absolute;top:100%;height:32px;width:1px;pointer-events:none';
@@ -301,7 +289,6 @@ test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard
     await expect(chinesePanel).toBeVisible();
     while (await tabs.count()) {
       const closeTab = workspace.getByRole('button', { name: /^关闭预览 / }).first();
-      // Harness reveals an inactive tab's close action on hover or keyboard focus.
       await closeTab.locator('..').hover();
       await closeTab.click();
     }

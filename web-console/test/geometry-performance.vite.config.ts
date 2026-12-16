@@ -1,8 +1,6 @@
 import config from '../vite.config.ts';
 import { fileURLToPath } from 'node:url';
 
-// Production modules and their actual browser fixtures, independent of the
-// application bundle and the default screenshot lane's development server.
 export default {
   ...config,
   build: {

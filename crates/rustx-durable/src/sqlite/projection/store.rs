@@ -1,5 +1,3 @@
-//! The `ProjectionStore` implementation over the projection, compaction, and lineage readers.
-
 #[cfg(any(test, feature = "test-hooks"))]
 use super::super::CompactionFaultOperation;
 use crate::process_death;
@@ -222,8 +220,6 @@ impl ProjectionStore for SqliteConversationStore {
         }
         self.read_transaction(|transaction| {
             compaction_resources::validate(transaction, &self.conversation_id, cut, limits)?;
-            // Reactivation preserves the immutable document but changes the exact
-            // occurrence that belongs to this frozen selection.
             let sizes: Option<(usize, usize, usize, u64)> = transaction.query_row(
                 "SELECT c.control_bytes, octet_length(a.activation_json), c.candidate_bytes, a.activation
                  FROM checkpoint_documents c JOIN checkpoint_heads a

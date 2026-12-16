@@ -81,8 +81,6 @@ export async function importCad(bytes: Uint8Array<ArrayBuffer>, format: 'step' |
         const instance = new WebAssembly.Instance(module, imports);
         receive(instance, module); return instance.exports;
       } catch (error) {
-        // The pinned glue falls through to its own loader if this callback
-        // throws. Fail this instance without starting another initialization.
         reject(error); return {};
       }
     } }).then(resolve, reject);
@@ -95,14 +93,12 @@ export async function importCad(bytes: Uint8Array<ArrayBuffer>, format: 'step' |
   const publishLod = onLod ? (level: number, raw: unknown) => {
     try {
       const model = admission.admit(level, convertCadResult(raw, true));
-      // Native palettes are mutable JS arrays. The optional tier must not share
-      // palette tuples with later native tessellations or the final result.
       for (const mesh of model.meshes) {
         if (mesh.color) mesh.color = [...mesh.color];
         for (const group of mesh.groups) group.color = [...group.color];
       }
       onLod?.(level as GeometryLodLevel, model);
-    } catch { /* Optional LOD cannot invalidate the final tessellation. */ }
+    } catch {  }
   } : undefined;
   const result = read(bytes, { ...CAD_TRIANGULATION, ...(onNativeProfile ? { onNativeProfile } : {}), ...(publishLod ? { onLod: publishLod, lodTiers: 1 } : {}), ...(ownsInput ? { onInputCopied: () => {
     const buffer = bytes.buffer;

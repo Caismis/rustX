@@ -128,7 +128,7 @@ impl ModelAdapter for AnthropicMessagesAdapter {
     }
 }
 
-#[allow(clippy::too_many_lines)] // Preserve cancellation and terminal precedence in the single stream state machine.
+#[allow(clippy::too_many_lines)]
 async fn anthropic_phase_next(phase: AnthropicPhase) -> Option<(ModelStreamItem, AnthropicPhase)> {
     match phase {
         AnthropicPhase::Preparing {
@@ -143,8 +143,6 @@ async fn anthropic_phase_next(phase: AnthropicPhase) -> Option<(ModelStreamItem,
             cancellation,
         } => {
             if cancellation.is_cancelled() {
-                // Cancellation before any network request: no provider
-                // attempt, no Started, exactly one Failed(Cancelled).
                 return Some((
                     ModelStreamItem::Event(ModelEvent::Failed {
                         error: cancelled_error(),
@@ -152,9 +150,6 @@ async fn anthropic_phase_next(phase: AnthropicPhase) -> Option<(ModelStreamItem,
                     AnthropicPhase::Finished,
                 ));
             }
-            // The provider request attempt begins: Started is emitted before
-            // the network-opening await so the lifecycle stays consistent
-            // when cancellation interrupts that await.
             Some((
                 ModelStreamItem::Event(ModelEvent::Started),
                 AnthropicPhase::Opening {
@@ -240,8 +235,6 @@ async fn anthropic_phase_next(phase: AnthropicPhase) -> Option<(ModelStreamItem,
     }
 }
 
-/// Pulls provider wire events into `pending` until at least one stream item is
-/// ready or the invocation is over.
 enum OpeningOutcome {
     Streaming(SseStream),
     Failed(ModelError),
@@ -251,7 +244,7 @@ enum OpeningOutcome {
 /// cancellation-aware: cancellation while waiting for the response headers
 /// drops the in-flight request and terminates with `Failed(Cancelled)`
 /// without retry.
-#[allow(clippy::too_many_arguments)] // Provider-owned HTTP fields and explicit request/cancellation authority.
+#[allow(clippy::too_many_arguments)]
 async fn open_stream(
     api_key: &str,
     url: &str,
@@ -278,7 +271,6 @@ async fn open_stream(
     let response = tokio::select! {
         response = send => response,
         () = cancellation.cancelled() => {
-            // The send future is dropped, aborting the in-flight request.
             return OpeningOutcome::Failed(cancelled_error());
         }
     };
@@ -330,8 +322,6 @@ async fn open_stream(
     }
 }
 
-/// Pulls provider wire events into `pending` until at least one stream item is
-/// ready or the invocation is over.
 async fn streaming_pull(
     stream: &mut SseStream,
     normalizer: &mut AnthropicStreamNormalizer,
@@ -363,8 +353,6 @@ async fn streaming_pull(
                 break;
             }
             None => {
-                // The provider stream ended; if the normalizer has not
-                // already emitted a terminal event this is a failure.
                 match normalizer.finish() {
                     Ok(events) => extend_events(pending, events),
                     Err(error) => extend_events(pending, normalizer.failure_events(error)),
@@ -443,9 +431,7 @@ enum AnthropicPhase {
 /// Adapter-local canonical block keys for Anthropic content blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum AnthropicBlockKey {
-    /// A provider content block identified by its provider index.
     Provider(u32),
-    /// The deterministic refusal block allocated for `stop_details`.
     Refusal,
 }
 
@@ -461,17 +447,13 @@ enum AnthropicBlockState {
     },
     Thinking {
         canonical_index: ContentBlockIndex,
-        /// Accumulated visible thinking text (replayed verbatim inside the
-        /// opaque provider state; never emitted as a whole).
         buffer: String,
         /// The provider signature, when received.
         signature: Option<String>,
-        /// Whether the continuation state has been emitted.
         state_emitted: bool,
     },
     RedactedThinking {
         canonical_index: ContentBlockIndex,
-        /// The opaque encrypted provider state, preserved verbatim.
         data: String,
         state_emitted: bool,
     },
@@ -490,7 +472,6 @@ enum AnthropicBlockState {
     },
 }
 
-/// Normalizes the Anthropic stream into canonical events.
 #[derive(Debug)]
 struct AnthropicStreamNormalizer {
     tools: std::sync::Arc<ValidatedTools>,
@@ -541,7 +522,7 @@ impl AnthropicStreamNormalizer {
         Ok(items)
     }
 
-    #[allow(clippy::too_many_lines)] // Normalize one closed wire event vocabulary without altering lifecycle order.
+    #[allow(clippy::too_many_lines)]
     fn push_events(&mut self, data: &str) -> Result<Vec<ModelEvent>, ModelError> {
         let event = parse_event(data)
             .map_err(|e| provider_error(format!("malformed Anthropic stream event: {e}")))?;
@@ -588,11 +569,6 @@ impl AnthropicStreamNormalizer {
                 if has_new_usage {
                     self.latest_usage = usage;
                 }
-                // A message delta with a stop reason is immediately followed
-                // by the successful terminal event, so the terminal snapshot
-                // is sufficient. A cumulative snapshot without a stop reason
-                // may be the last trustworthy evidence before a later stream
-                // failure and is surfaced as an update now.
                 if has_stop_reason || !has_new_usage {
                     Ok(Vec::new())
                 } else {
@@ -617,11 +593,7 @@ impl AnthropicStreamNormalizer {
                 self.pending_progress = Some(ModelStreamProgress::Liveness);
                 Ok(Vec::new())
             }
-            WireEvent::Unknown => {
-                // Unknown/future events are deliberately not heartbeats: the
-                // adapter cannot infer their protocol semantics.
-                Ok(Vec::new())
-            }
+            WireEvent::Unknown => Ok(Vec::new()),
             WireEvent::Error { error } => {
                 let provider_code = error
                     .precise_error_type
@@ -798,9 +770,6 @@ impl AnthropicStreamNormalizer {
         block: &super::wire::WireContentBlock,
     ) -> Result<Vec<ModelEvent>, ModelError> {
         let canonical_index = self.blocks.allocate(AnthropicBlockKey::Provider(index));
-        // Identity resolution: the proposal becomes attributable and the
-        // canonical start event may be emitted. The executable ToolCall does
-        // not exist until argument acceptance at block stop.
         let call = resolve_tool_identity(block.id.as_deref(), block.name.as_deref(), &self.tools)?;
         let call_id = call.id.clone();
         let tool_id = call.tool_id.clone();
@@ -1023,9 +992,6 @@ impl AnthropicStreamNormalizer {
                     return Ok(Vec::new());
                 }
                 *state_emitted = true;
-                // The provider block is preserved losslessly as its full
-                // provider object; the opaque data is never interpreted,
-                // decrypted, modified, or fabricated.
                 let opaque = serde_json::json!({
                     "type": "redacted_thinking",
                     "data": data,
@@ -1049,10 +1015,6 @@ impl AnthropicStreamNormalizer {
                 if *completed {
                     return Ok(Vec::new());
                 }
-                // The ToolCall acceptance linearization point: the complete
-                // JSON is parsed exactly once, at block stop, and is never
-                // repaired. Unusable text becomes the `{}` placeholder with
-                // an arguments error.
                 let call = accept_tool_call_arguments(
                     &ToolCallStart {
                         id: call_id.clone(),
@@ -1141,10 +1103,6 @@ impl AnthropicStreamNormalizer {
         })
     }
 
-    /// Returns the latest provider usage evidence immediately before a
-    /// terminal failure. A failed request must retain the trustworthy
-    /// cumulative snapshot it observed, while successful streams keep their
-    /// existing single terminal usage event.
     fn failure_events(&self, error: ModelError) -> Vec<ModelEvent> {
         let mut events = Vec::new();
         if let Some(usage) = self
@@ -1161,7 +1119,6 @@ impl AnthropicStreamNormalizer {
         events
     }
 
-    /// Stream ended without a terminal event: normalized failure.
     fn finish(&mut self) -> Result<Vec<ModelEvent>, ModelError> {
         if self.terminal_emitted {
             return Ok(Vec::new());

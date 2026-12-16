@@ -51,14 +51,12 @@
 const FORBIDDEN =
   /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
-/** The same set minus the line break, for text that is allowed to wrap. */
 const FORBIDDEN_MULTILINE =
   /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
 /** The SGR sequences this client emits itself. */
 const SGR = /\u001b\[[0-9;]*m/g;
 
-/** The mark left where a character was removed. */
 const REMOVED = "\ufffd";
 
 /**

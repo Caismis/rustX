@@ -81,15 +81,11 @@
 //!
 //! See `tests/README.md` for the full test architecture.
 
-#![allow(clippy::too_many_lines)] // scenario bodies are deliberately linear
+#![allow(clippy::too_many_lines)]
 
-/// The fixtures shared with the remaining integration-test binaries.
 #[path = "../common/mod.rs"]
 pub(crate) mod common;
 
-/// The fixtures that need a `cfg(test)`-only seam. Shared with
-/// `boundary_suites` (which re-exports this module); physically at
-/// `tests/support/`.
 #[path = "../support/mod.rs"]
 pub(crate) mod support;
 

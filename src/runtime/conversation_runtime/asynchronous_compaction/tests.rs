@@ -145,10 +145,8 @@ async fn capture_background(
     (admission, operation, captured)
 }
 
-/// A background result which wins an authorized recovery race closes the
-/// exact competing blocking operation before its own checkpoint is committed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One ordered race proves loser cleanup before the winner's commit.
+#[allow(clippy::too_many_lines)]
 async fn ready_background_cancels_and_joins_competing_blocking_scope() {
     use crate::model::event::ModelEvent;
 
@@ -197,7 +195,6 @@ async fn ready_background_cancels_and_joins_competing_blocking_scope() {
         parks.wait_for(|count| *count >= 1).await.unwrap();
     })
     .await;
-    // The old history fills the window regardless of the current tool catalog.
     let fresh_text = "new ".repeat(250);
     runtime
         .submit_inbound(text_content(&fresh_text))
@@ -349,8 +346,6 @@ async fn ready_background_cancels_and_joins_competing_blocking_scope() {
     runtime.shutdown().await.unwrap();
 }
 
-/// A bounded background prefix cannot delay mandatory recovery when even
-/// the smallest valid Summary leaves the complete current input too large.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mandatory_join_rejects_provably_insufficient_frozen_scope() {
     use crate::model::event::ModelEvent;
@@ -517,10 +512,8 @@ async fn proactive_result_is_first_used_after_the_tool_in_its_triggering_attempt
     runtime.shutdown().await.unwrap();
 }
 
-/// A result arriving during a started primary request waits for a later
-/// boundary and cannot alter the already frozen request or its source head.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One scenario spans publication, the active primary and idle installation.
+#[allow(clippy::too_many_lines)]
 async fn late_ready_does_not_rewrite_the_running_primary_request() {
     let directory = tempfile::tempdir().unwrap();
     let (release_background, background_gate) = model_release();
@@ -667,10 +660,6 @@ async fn late_ready_does_not_rewrite_the_running_primary_request() {
         RuntimeEvent::CompactionCompleted { operation_id, .. } if *operation_id == admission.operation_id)).unwrap();
     assert!(started < committed);
     assert!(checkpoint.candidate.summary_generation.is_some());
-    // The actual idle commit re-arms the reminder after the older frozen
-    // primary has settled. Only the next started primary consumes it.
-    // The terminal status wakes observers before the installer returns the
-    // foreground slot and updates the reminder under the coordinator lock.
     within_liveness_guard(
         "idle installer returns foreground ownership",
         runtime.inner.wait_for_foreground_operation(),
@@ -752,8 +741,6 @@ async fn late_ready_does_not_rewrite_the_running_primary_request() {
     runtime.shutdown().await.unwrap();
 }
 
-/// Ready completion between final preparation and the primary start gate
-/// cannot change the frozen Snapshot's historical Head.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn late_ready_before_start_preserves_the_prepared_snapshot() {
     use crate::agent::execution::test_sync::StartBoundaryPause;
@@ -837,8 +824,6 @@ async fn late_ready_before_start_preserves_the_prepared_snapshot() {
     runtime.shutdown().await.unwrap();
 }
 
-/// A required Ready-status write failure closes the live Attempt's next-start
-/// gate through the real runtime drain, without fabricating a checkpoint.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ready_status_write_failure_drains_a_running_primary() {
     use crate::durable::{CanonicalStore, JournalStore, ProjectionStore};
@@ -938,10 +923,8 @@ async fn ready_status_write_failure_drains_a_running_primary() {
     )));
 }
 
-/// A completed and settled Summary has no compaction-age expiry; fresh
-/// installation authority remains necessary after its Auxiliary scope expires.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // Keep capture, clock expiry and fresh installation in one proof.
+#[allow(clippy::too_many_lines)]
 async fn accepted_ready_result_can_install_after_original_scope_deadline() {
     use crate::context::compaction::{
         ActivationOutcome, CurrentInstallation, activate_generated, generate_compaction,
@@ -1111,8 +1094,6 @@ async fn accepted_ready_result_can_install_after_original_scope_deadline() {
     runtime.shutdown().await.unwrap();
 }
 
-/// Retry status follows a real accepted Auxiliary retry, and remains attached
-/// to the same independently owned Compaction operation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn physical_summary_retry_publishes_the_same_operation_identity() {
     use crate::model::error::{ModelError, ModelErrorKind, ModelRetryDisposition};
@@ -1173,8 +1154,6 @@ async fn physical_summary_retry_publishes_the_same_operation_identity() {
     runtime.shutdown().await.unwrap();
 }
 
-/// Exact operation cancellation stops independent Summary work without
-/// forwarding cancellation to a simultaneous primary Attempt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn explicit_cancel_targets_only_the_named_independent_operation() {
     use crate::model::event::ModelEvent;
@@ -1270,8 +1249,6 @@ async fn explicit_cancel_targets_only_the_named_independent_operation() {
     runtime.shutdown().await.unwrap();
 }
 
-/// Cancellation after a reaper starts joining must still reach the Journal
-/// before that exact operation can be retired from the native registry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancellation_during_reap_join_publishes_terminal_before_retirement() {
     let directory = tempfile::tempdir().unwrap();
@@ -1293,8 +1270,6 @@ async fn cancellation_during_reap_join_publishes_terminal_before_retirement() {
         },
     )
     .await;
-    // Open native admission without starting the automatic coordinator: this
-    // test owns the one reaper and controls its physical join directly.
     assert!(runtime.inner.lifecycle.activate());
     let admission = start_background(&runtime).await;
     let work = runtime.inner.async_work(&admission).unwrap();
@@ -1355,10 +1330,8 @@ async fn cancellation_during_reap_join_publishes_terminal_before_retirement() {
     runtime.shutdown().await.unwrap();
 }
 
-/// A waiting Attempt may detach, and a selected result may be returned to the
-/// same Session-owned operation. Shutdown still joins the real Summary call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One operation crosses configuration, Attempts, waiter handoff and drain.
+#[allow(clippy::too_many_lines)]
 async fn detached_waiter_preserves_ready_identity_and_shutdown_joins() {
     let directory = tempfile::tempdir().unwrap();
     let (release, receiver) = model_release();
@@ -1460,9 +1433,6 @@ async fn detached_waiter_preserves_ready_identity_and_shutdown_joins() {
     })
     .await;
 
-    // The Summary has a frozen invocation and source cut, but it must not
-    // block an automatically staged configuration. Its physical work still
-    // counts for ordinary idle/residency and shutdown.
     let frozen_request = model.requests().into_iter().next().unwrap();
     let adapter: Arc<dyn ModelAdapter> = model.clone();
     let replacement = crate::scripted_suites::support::model::fixture_session_model(
@@ -1564,8 +1534,6 @@ async fn detached_waiter_preserves_ready_identity_and_shutdown_joins() {
         "configuration commit cannot mutate the admitted Summary invocation"
     );
 
-    // A real Attempt carrying the triggering identity is cancelled while the
-    // independently owned Summary remains parked in its original scope.
     runtime
         .submit_inbound(text_content("continue while the Summary is running"))
         .await
@@ -1596,8 +1564,6 @@ async fn detached_waiter_preserves_ready_identity_and_shutdown_joins() {
     let _ = within_liveness_guard("later Attempt settlement", runtime.attempt_settlement(1)).await;
     assert!(!admission.cancellation.is_cancelled());
 
-    // Prevent idle maintenance from consuming Ready while the test controls
-    // the selected-result handoff below.
     hold_idle_installation(&mut runtime.inner.lock_state());
 
     let waiting = AttemptId::new("waiting-attempt");
@@ -1617,8 +1583,6 @@ async fn detached_waiter_preserves_ready_identity_and_shutdown_joins() {
         admission.operation_id
     );
 
-    // If the competing blocking operation finishes first, its selection
-    // future is dropped. That drop must release only the waiting attribution.
     let other_attempt = AttemptId::new("blocking-winner");
     let other_cancel = CancellationSignal::new();
     let mut competing_wait = Box::pin(coordinator.wait(&admission, &other_attempt, &other_cancel));
@@ -1694,8 +1658,6 @@ async fn detached_waiter_preserves_ready_identity_and_shutdown_joins() {
     )));
 }
 
-/// A capture that was never transferred cannot outlive its triggering
-/// Attempt's completed execution or retain the Session's proactive slot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn settled_trigger_releases_its_abandoned_capture() {
     let directory = tempfile::tempdir().unwrap();
@@ -1736,8 +1698,6 @@ async fn settled_trigger_releases_its_abandoned_capture() {
     assert!(runtime.inner.async_work(&admission).is_none());
 }
 
-/// An unrelated Attempt cannot retire a capture; shutdown owns the final
-/// no-worker cleanup after foreground ownership has returned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn drain_releases_abandoned_capture_after_unrelated_attempt() {
     let directory = tempfile::tempdir().unwrap();
@@ -1770,11 +1730,8 @@ async fn drain_releases_abandoned_capture_after_unrelated_attempt() {
     assert_eq!(model.requests().len(), 1, "no Summary worker was started");
 }
 
-/// The manager probes and claims native idleness before it starts the shared
-/// shutdown owner. Ready results do not pin residency, but their abandonment
-/// must be recorded before the old writer reports quiescence.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // Keep generation, idle claim and durable retirement in one ordered proof.
+#[allow(clippy::too_many_lines)]
 async fn idle_claim_retires_deferred_ready_and_supervises_generation() {
     use crate::model::types::ModelProtocol;
     use crate::scripted_suites::support::model::{
@@ -1821,8 +1778,6 @@ async fn idle_claim_retires_deferred_ready_and_supervises_generation() {
     assert!(!admission.cancellation.is_cancelled());
     assert_eq!(model.streams_exited_count(), 0);
 
-    // Hold the idle slot while the physical worker settles, then change the
-    // current model so this previously valid capture cannot fit now.
     hold_idle_installation(&mut runtime.inner.lock_state());
     release.send(true).unwrap();
     within_liveness_guard("Summary worker joined", async {
@@ -1893,8 +1848,6 @@ async fn idle_claim_retires_deferred_ready_and_supervises_generation() {
     assert!(runtime.inner.store.projection_head().unwrap().is_none());
     assert_eq!(model.requests().len(), 1, "shutdown starts no new Summary");
 
-    // Read the old Store directly: no cold reopen or restart reconciliation
-    // may be needed to discover the terminal operation outcome.
     let events = runtime.inner.store.read_events(None, 128).unwrap().events;
     let terminals: Vec<_> = events
         .iter()

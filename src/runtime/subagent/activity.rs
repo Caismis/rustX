@@ -120,24 +120,11 @@ impl SubagentObservation {
     }
 }
 
-/// Native producer-owned latest activity state. It retains only scalar counters
-/// and one known representative; parallel Tool work is never mirrored as an
-/// unbounded map. When that representative settles, the active count remains
-/// exact and the representative is explicitly unavailable until a new start.
-/// Original Tool lifecycle and diagnostics remain with native execution/history.
 #[derive(Debug, Default)]
 pub(crate) struct SubagentObservationProjector {
-    /// The latest folded wire projection.
     observation: SubagentObservation,
-    /// Retry ordinal carried by the NEXT `ModelRequestStarted`: set by
-    /// `ModelRetryScheduled`, consumed (reset to 0) by the next request
-    /// start. This is the current request's retry ordinal, kept strictly
-    /// separate from the cumulative counter — a fresh request of a later
-    /// turn never inherits an earlier retry's ordinal.
     pending_retry: u32,
-    /// Scalar native execution count; no retained all-call display mirror.
     active_tools: u64,
-    /// The latest known active representative, shared native identity only.
     visible_tool: Option<(ToolCallId, ToolId)>,
 }
 
@@ -161,10 +148,6 @@ impl SubagentObservationProjector {
             }
             #[cfg(test)]
             ConversationObservation::Event { event, .. } => self.fold_event(event),
-            // One live (not yet durable) foreground tool progress report
-            // (Issue #178): exactly the durable `ToolExecutionProgress`
-            // semantics — applies only to the current in-flight `Tool`
-            // activity with the matching call id; otherwise ignored.
             ConversationObservation::ToolProgress {
                 tool_call_id,
                 progress,
@@ -182,11 +165,6 @@ impl SubagentObservationProjector {
                 self.observation.activity = SubagentActivity::Waiting { on };
                 true
             }
-            // The wait is objectively over. If a sibling tool is still
-            // running (a parallel group approved while other calls execute),
-            // the projection returns to a deterministic surviving tool
-            // representative; only with no active call left does it go
-            // neutral.
             ConversationObservation::InteractionSettled { .. } => {
                 self.project_tool_survivor_or_neutral();
                 true
@@ -200,12 +178,10 @@ impl SubagentObservationProjector {
         applied
     }
 
-    /// The latest folded wire projection.
     pub(crate) fn observation(&self) -> &SubagentObservation {
         &self.observation
     }
 
-    /// Folds one canonical runtime event of the child's attempt.
     fn fold_event(&mut self, event: &RuntimeEvent) -> bool {
         match event {
             RuntimeEvent::AttemptStarted { attempt_id } => {
@@ -225,10 +201,6 @@ impl SubagentObservationProjector {
                 request_id,
                 ..
             } => {
-                // The retry ordinal of THIS request: whatever retry the
-                // scheduler armed, consumed exactly once. A later turn's
-                // fresh request therefore projects retry 0 regardless of
-                // how many retries earlier turns accumulated.
                 let retry = std::mem::take(&mut self.pending_retry);
                 self.observation.counters.model_requests += 1;
                 self.visible_tool = None;
@@ -294,14 +266,6 @@ impl SubagentObservationProjector {
         }
     }
 
-    /// Applies one tool progress report to the projection.
-    ///
-    /// Progress belongs to exactly one in-flight execution: it updates its
-    /// own call's fold-local state and makes that call the visible
-    /// representative — the call that most recently produced an objective
-    /// activity fact is what the bounded wire projection shows. A report
-    /// for a settled or unknown call is stale and can never resurrect a
-    /// completed execution.
     fn apply_tool_progress(&mut self, tool_call_id: &ToolCallId, progress: &ToolProgress) -> bool {
         let Some((current, tool_id)) = &self.visible_tool else {
             return false;
@@ -317,7 +281,6 @@ impl SubagentObservationProjector {
         true
     }
 
-    /// Native ordered terminal facts count executions without retaining their bodies.
     fn settle_tool_execution(&mut self, tool_call_id: &ToolCallId) -> bool {
         if self.active_tools == 0 {
             return false;
@@ -335,7 +298,6 @@ impl SubagentObservationProjector {
         true
     }
 
-    /// An unavailable representative stays explicit while sibling executions remain.
     fn project_tool_survivor_or_neutral(&mut self) {
         if self.active_tools == 0 {
             self.visible_tool = None;
@@ -778,18 +740,11 @@ mod tests {
         assert_eq!(projector.observation.counters.model_requests, 2);
     }
 
-    /// Regression (Issue #178, blocker 7): the retry ordinal is a property
-    /// of the CURRENT request, consumed by the next request start — never
-    /// of the cumulative retry counter. A retried request projects
-    /// `retry: 1`, and a fresh request of a later turn projects `retry: 0`
-    /// even though the counter stays cumulative.
     #[test]
-    #[allow(clippy::too_many_lines)] // Keep the interleaved event history visible with its assertions.
+    #[allow(clippy::too_many_lines)]
     fn a_fresh_request_of_a_later_turn_never_inherits_an_earlier_retry_ordinal() {
         let mut projector = SubagentObservationProjector::default();
 
-        // Turn 1: the request fails, retry #1 is scheduled, and the
-        // retried request starts and completes.
         assert_folded(
             &mut projector,
             &event(RuntimeEvent::ModelRequestStarted {
@@ -870,8 +825,6 @@ mod tests {
             }),
         );
 
-        // Turn 2: a fresh request. The cumulative counter still records one
-        // retry, but the ordinal was consumed by req-2 — nothing is armed.
         assert_folded(
             &mut projector,
             &event(RuntimeEvent::ModelRequestStarted {
@@ -901,11 +854,6 @@ mod tests {
         assert_eq!(projector.observation.counters.model_requests, 3);
     }
 
-    /// The live (not yet durable) `ToolProgress` observation (Issue #178)
-    /// folds with exactly the durable `ToolExecutionProgress` semantics: it
-    /// applies to the current in-flight `Tool` activity with the matching
-    /// call id, while the tool still executes, and is ignored for any other
-    /// call or when no tool is current.
     #[test]
     fn live_tool_progress_folds_into_the_current_execution() {
         let mut projector = SubagentObservationProjector::default();
@@ -917,7 +865,6 @@ mod tests {
             }),
         );
 
-        // A live report of another call id is ignored.
         assert_ignored(
             &mut projector,
             &ConversationObservation::ToolProgress {
@@ -931,8 +878,6 @@ mod tests {
             },
         );
 
-        // A live report of the in-flight call projects WHILE the tool still
-        // executes — no durable progress fact has committed.
         assert_folded(
             &mut projector,
             &ConversationObservation::ToolProgress {
@@ -964,7 +909,6 @@ mod tests {
             }
         );
 
-        // With no tool in flight, a live report is ignored.
         assert_folded(
             &mut projector,
             &event(RuntimeEvent::ToolExecutionCompleted {
@@ -1008,8 +952,6 @@ mod tests {
             }
         );
 
-        // Progress of another call id is ignored: no transition, no
-        // revision bump.
         assert_ignored(
             &mut projector,
             &event(RuntimeEvent::ToolExecutionProgress {
@@ -1068,7 +1010,6 @@ mod tests {
         );
         assert_eq!(projector.observation.counters.tool_executions, 1);
 
-        // Progress with no tool in flight is ignored.
         assert_ignored(
             &mut projector,
             &event(RuntimeEvent::ToolExecutionProgress {
@@ -1200,8 +1141,6 @@ mod tests {
             }
         );
 
-        // The settlement returns to neutral even though the wait was the
-        // current activity.
         assert_folded(
             &mut projector,
             &ConversationObservation::InteractionSettled {
@@ -1353,7 +1292,6 @@ mod tests {
         let decoded: SubagentObservation =
             serde_json::from_value(value.clone()).expect("deserialize");
         assert_eq!(&decoded, projector.observation());
-        // Unknown fields are rejected outright.
         let mut malformed = value;
         malformed["unexpected"] = serde_json::json!(true);
         assert!(serde_json::from_value::<SubagentObservation>(malformed).is_err());
@@ -1424,9 +1362,6 @@ mod tests {
         }
     }
 
-    /// Parallel regression (Issue #178): completing one call of a parallel
-    /// group must not reset the projection to neutral while a sibling call
-    /// is still objectively executing.
     #[test]
     fn a_parallel_sibling_completion_keeps_the_surviving_call_visible() {
         let mut projector = SubagentObservationProjector::default();
@@ -1434,8 +1369,6 @@ mod tests {
         tool_started(&mut projector, "call-b");
         assert_folded(&mut projector, &live_progress("call-b", "halfway"));
 
-        // call-a settles while call-b still runs: call-b (the call that
-        // most recently produced an objective activity fact) stays visible.
         assert_folded(&mut projector, &tool_completed("call-a"));
         assert_eq!(
             projector.observation.activity,
@@ -1445,8 +1378,6 @@ mod tests {
         assert_eq!(projector.observation.counters.tool_executions, 1);
     }
 
-    /// The active count survives representative settlement without retaining
-    /// every native Tool identity or inventing an older sibling representative.
     #[test]
     fn a_visible_parallel_completion_preserves_count_with_unavailable_representative() {
         let mut projector = SubagentObservationProjector::default();
@@ -1480,8 +1411,6 @@ mod tests {
         assert_eq!(projector.observation.counters.tool_executions, 1);
     }
 
-    /// Parallel regression (Issue #178): progress of a call whose sibling
-    /// already settled still advances the projection.
     #[test]
     fn progress_of_a_surviving_sibling_remains_observable() {
         let mut projector = SubagentObservationProjector::default();
@@ -1498,8 +1427,6 @@ mod tests {
         );
     }
 
-    /// Parallel regression (Issue #178): the projection returns to neutral
-    /// only after the FINAL active call settles.
     #[test]
     fn the_projection_goes_neutral_only_after_the_final_parallel_call_settles() {
         let mut projector = SubagentObservationProjector::default();
@@ -1540,14 +1467,10 @@ mod tests {
         );
         assert_eq!(projector.observation.counters.tool_executions, 2);
 
-        // A duplicate settlement of call-a is stale: no counter, no
-        // revision.
         assert_ignored(&mut projector, &tool_completed("call-a"));
         assert_eq!(projector.observation.counters.tool_executions, 2);
     }
 
-    /// Parallel regression (Issue #178): a late progress report of an
-    /// already-settled call can never resurrect it.
     #[test]
     fn stale_progress_never_resurrects_a_completed_call() {
         let mut projector = SubagentObservationProjector::default();
@@ -1565,8 +1488,6 @@ mod tests {
         );
     }
 
-    /// Interaction settlement preserves the native active count without
-    /// inferring a representative that the bounded view no longer retains.
     #[test]
     fn an_interaction_settlement_reprojects_a_still_running_sibling() {
         let mut projector = SubagentObservationProjector::default();

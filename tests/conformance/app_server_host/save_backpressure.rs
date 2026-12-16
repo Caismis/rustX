@@ -1,5 +1,3 @@
-//! Interleave Host uploads with receipts from a genuine Client.
-
 use notify::Watcher as _;
 use rustx::local_runtime::session_runtime_manager::{
     EndpointAdmission, ExecutionListener, LocalExecutionEndpoint, SessionRuntimeManager,
@@ -25,7 +23,6 @@ use tokio::{
     sync::{oneshot, watch},
 };
 
-/// The real data lane acknowledges completed physical writes and disposals.
 pub(super) struct SaveReceipts(watch::Receiver<u64>);
 
 impl SaveReceipts {
@@ -429,8 +426,6 @@ pub(super) fn lose_publication_receipt(
         };
         assert_ne!(observations, [] as [ProcessOperationKey; 0]);
         assert!(watching_saves);
-        // The Server loses the actual publication response. Canonical
-        // completion and release of the old observation race with the gap.
         drop(data_server);
         drop(data_peer);
         control.abort();
@@ -440,8 +435,6 @@ pub(super) fn lose_publication_receipt(
             losing_abort
                 .await
                 .expect("losing Abort held before dispatch");
-            // Neither lane forwards any further requests until this check
-            // completes. The Client's independent expiry must retire the loser.
             tokio::time::timeout(
                 rustx_execution_protocol::SAME_INSTANCE_RECOVERY_WINDOW,
                 async {
@@ -470,11 +463,8 @@ pub(super) fn lose_publication_receipt(
         loop {
             tokio::select! {
                 biased;
-                // Reject early attempts promptly so the listener cannot retain
-                // a timed-out handshake across the Client's expiry period.
                 early = relay.proxy.accept() => {
                     let (mut peer, _) = early.unwrap();
-                    // Let the Client finish its peer-owner check before closing.
                     let _ = tokio::time::timeout(
                         LOCAL_HANDSHAKE_TIMEOUT,
                         receive::<PeerHello>(&mut peer),
@@ -489,8 +479,6 @@ pub(super) fn lose_publication_receipt(
             confirm_recovered_release(data_peer, data_server, &observations, release),
             tokio::io::copy_bidirectional(&mut control_peer, &mut control_server)
         );
-        // Keep the loser off the recovered pair as well. Drain closes the
-        // endpoint before releasing this test gate.
         #[cfg(feature = "test-support")]
         drop(hold_losing_abort);
     });

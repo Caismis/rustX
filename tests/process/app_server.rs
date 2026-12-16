@@ -1,4 +1,3 @@
-//! Real standalone process, pipe and network boundaries; shared semantic authority.
 use super::app_server_readiness::websocket_startup;
 use futures_util::{SinkExt, StreamExt};
 use nix::{
@@ -116,7 +115,6 @@ impl Fixture {
                 .unwrap();
             sessions.push(session.id);
         }
-        // Invalid project authoring at process cwd must never become Session cwd.
         std::fs::write(root.path().join("rustx.toml"), "invalid TOML at launch cwd").unwrap();
         std::fs::write(root.path().join("token"), driver::TOKEN).unwrap();
         Self {
@@ -166,7 +164,6 @@ pub(super) async fn bounded<T>(future: impl Future<Output = T>) -> T {
         .await
         .expect("outer liveness guard")
 }
-/// Reaps a detached `std` client process on scope exit.
 struct ReapChild(std::process::Child);
 
 impl Drop for ReapChild {
@@ -273,7 +270,6 @@ async fn standalone_server_reads_cold_sessions_without_workspace_or_helpers() {
     bounded(async {
         use rustx::app_server::protocol::*;
         let f = Fixture::new().await;
-        // Both recorded Session cwds become missing directories.
         for name in ["a", "b"] {
             std::fs::rename(
                 f.root.path().join(name),
@@ -281,11 +277,8 @@ async fn standalone_server_reads_cold_sessions_without_workspace_or_helpers() {
             )
             .unwrap();
         }
-        // Stage the standalone Server layout without an Execution Client.
         let (bin_dir, rustx) = isolated_server_bin();
         let bin = bin_dir.path().to_path_buf();
-        // A stale handoff left behind under HOME must never be consumed: the
-        // missing workspace path it names stays missing and the file stays put.
         let missing = f.root.path().join("a");
         let admit = f
             .root
@@ -336,8 +329,6 @@ async fn standalone_server_reads_cold_sessions_without_workspace_or_helpers() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        // Neither recorded cwd was resurrected, the stale handoff was ignored
-        // (unread and undeleted), and nothing was created beside the executable.
         for name in ["a", "b"] {
             assert!(!f.root.path().join(name).exists());
         }
@@ -390,8 +381,6 @@ async fn app_server_commits_a_model_turn_and_reads_cold_history_without_a_client
         #[cfg(target_os = "linux")]
         let warm_measurement = if std::env::var_os("RUSTX_MODEL_MEASUREMENT").is_some() {
             use rustx::app_server::thread_status::ThreadStatus;
-            // A settled Attempt can still be returning its runtime lease.
-            // Wait for the native Idle proof before starting the measured turn.
             loop {
                 let response = rpc(&client, 11, Method::ThreadRead { thread_id: target.conversation_id.clone() }).await;
                 match response {
@@ -612,7 +601,6 @@ async fn stdio_mcp_session_runs_and_publishes_from_the_client_mount_view() {
         std::fs::create_dir(package.join("scripts")).unwrap();
         std::fs::write(physical.join(reference), b"client-reference-observed-on-demand\n").unwrap();
         std::fs::write(physical.join(script), b"printf '%s\\n' started >> skill-starts\nprintf '%s\\n' client-script-observed-on-demand\n").unwrap();
-        // A package marker must stop enumeration before the listing bound.
         for index in 0..2050 {
             std::fs::write(package.join(format!("asset-{index}")), b"decoy").unwrap();
         }
@@ -948,8 +936,6 @@ async fn managed_python_store_for_client(isolated_mount: bool) {
     let uv = crate::common::provider_emulator::required_uv("the Client Managed Python boundary")
         .expect("the isolated Managed Python proof requires uv");
     let (bin, rustx) = isolated_server_pair();
-    // Set up only wheels. The authenticated Client still creates the first
-    // fingerprint, resolves its lock offline, and installs the venv itself.
     let interpreter = ["/usr/local/bin/python3", "/usr/bin/python3", "/bin/python3"]
         .into_iter()
         .map(std::path::Path::new)
@@ -1024,10 +1010,6 @@ def private() -> str:
             assert!(!workspace.join(".agents/tools").exists());
             std::fs::create_dir(bin.path().join("tmp")).unwrap();
             std::os::unix::fs::symlink(&workspace, bin.path().join("workspace")).unwrap();
-            // This fixture introduces a second mount launcher. Run the
-            // actual Client with a private mount-owned temporary root.
-            // The native case keeps the guardian's admitted PID and proves
-            // the independent Store settlement protocol.
             r#"workspace=$(readlink "$bin/workspace")
 export TMPDIR="$bin/tmp"
 unset RUSTX_CLIENT_DOMAIN_STAGING
@@ -1112,7 +1094,6 @@ enum HttpMcpOutput {
 pub(super) fn process_cpu_and_write_counters(process: &std::path::Path) -> (u64, u64) {
     let stat = std::fs::read_to_string(process.join("stat")).unwrap();
     let (_, fields) = stat.rsplit_once(')').unwrap();
-    // utime and stime are fields 14 and 15 in proc_pid_stat(5).
     let cpu_ticks = fields
         .split_ascii_whitespace()
         .skip(11)
@@ -1164,7 +1145,6 @@ async fn http_mcp_output(case: HttpMcpOutput) {
         let original_bytes = match case {
             HttpMcpOutput::PreviewOverflow => FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1,
             HttpMcpOutput::BoundImport => 5 * rustx_execution_protocol::MAX_RAW_CHUNK_BYTES,
-            // Allow room for the MCP JSON envelope.
             HttpMcpOutput::NearLimit => 16 * 1024 * 1024 - 4096,
             HttpMcpOutput::Oversized => 16 * 1024 * 1024 + 1,
         };
@@ -1243,8 +1223,6 @@ async fn http_mcp_output(case: HttpMcpOutput) {
             (process, cpu, writes, std::time::Instant::now())
         });
         let attempt = start_turn(&client, &target, "overflow through a machine Workspace").await;
-        // The attachment is already subscribed. Its settlement publication
-        // provides the outcome without reading a checkpoint during a mutation.
         loop {
             match client.next_notification().await.notification {
                 NotificationMethod::Event { target: owner, event, .. } if owner == target => {
@@ -1460,9 +1438,6 @@ fn staged_bin_dir() -> tempfile::TempDir {
 
 fn stage_binary(bin: &std::path::Path, name: &str, source: &std::path::Path) -> PathBuf {
     let destination = bin.join(name);
-    // Hard link required: the staging directory intentionally shares the
-    // source filesystem — a copy would reintroduce the exec/write race
-    // `staged_bin_dir` exists to avoid.
     std::fs::hard_link(source, &destination).unwrap_or_else(|error| {
         panic!("staged directory must share the source filesystem: {error}")
     });
@@ -1541,8 +1516,6 @@ pub(super) fn isolated_server_pair() -> (tempfile::TempDir, PathBuf) {
         let server = stage_binary(bin.path(), "rustx", &artifact);
         return (bin, server);
     }
-    // The Client is only ever the artifact preparation staged beside this
-    // harness — never a runtime build, a PATH lookup, or a fallback path.
     let client = std::env::current_exe()
         .unwrap()
         .with_file_name("rustx-execution-client");
@@ -1567,7 +1540,6 @@ pub(super) fn stage_client_capture_storage(bin: &std::path::Path, available: boo
     if available {
         std::fs::create_dir(&scratch).unwrap();
     } else {
-        // A regular file makes directory creation fail even for privileged tests.
         std::fs::write(&scratch, b"capture storage unavailable").unwrap();
     }
     let launcher = bin.join("rustx-execution-client");
@@ -1687,9 +1659,6 @@ fn remote_exec_command_with(
     command
 }
 
-/// The operator step of the remote composition: the staged real Client
-/// started independently against the provisioned bundle — no
-/// environment, sealed stdio, exactly the documented invocation.
 fn staged_client_command(bundle: &std::path::Path) -> std::process::Command {
     let executable = staged_execution_client();
     assert!(
@@ -1708,8 +1677,6 @@ fn staged_client_command(bundle: &std::path::Path) -> std::process::Command {
     command
 }
 
-/// Polls a Session-routed read until the background accept loop admits
-/// the operator-spawned Client — bounded like the handshake budget.
 async fn await_admission(client: &driver::Driver, session: &SessionId, path: &std::path::Path) {
     use rustx::app_server::protocol::*;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -1742,9 +1709,6 @@ async fn await_admission(client: &driver::Driver, session: &SessionId, path: &st
     }
 }
 
-/// Grants exactly these environment roots in the fixture's authored
-/// config — the immutable allowlist the App Server's file queries are
-/// authorized against.
 fn grant_environment_roots(f: &Fixture, roots: &[PathBuf]) {
     let authored = f.root.path().join("home/rustx/rustx.toml");
     let mut source: toml::Value =
@@ -1760,11 +1724,7 @@ fn grant_environment_roots(f: &Fixture, roots: &[PathBuf]) {
 async fn local_execution_rejects_a_workspace_that_is_not_the_reserved_one() {
     bounded(async {
         let f = Fixture::new().await;
-        // The sibling Client is absent, so a workspace error proves the
-        // check fires before anything is spawned.
         let (_bin, rustx) = isolated_server_bin();
-        // The fixture root is a normalized absolute path but is not the
-        // Session's recorded workspace.
         let child = local_exec_command(&rustx, &f, f.sessions[0].as_str(), f.root.path())
             .spawn()
             .expect("spawn staged server");
@@ -1854,7 +1814,6 @@ async fn explicit_composition_launches_and_reaps_the_sibling_client() {
         use base64::Engine as _;
         use rustx::app_server::protocol::*;
         let f = Fixture::new().await;
-        // Both catalog workspaces are configured roots for this composition.
         grant_environment_roots(
             &f,
             &[
@@ -1863,7 +1822,6 @@ async fn explicit_composition_launches_and_reaps_the_sibling_client() {
             ],
         );
 
-        // Same filename in both workspaces: only Session A may be served.
         let marker = b"only through the admitted client";
         std::fs::write(f.root.path().join("a/marker"), marker).unwrap();
         std::fs::write(f.root.path().join("b/marker"), b"decoy").unwrap();
@@ -1876,8 +1834,6 @@ async fn explicit_composition_launches_and_reaps_the_sibling_client() {
             .expect("spawn staged server");
         let client = driver::jsonl(child.stdout.take().unwrap(), child.stdin.take().unwrap());
         initialize_client(&client).await;
-        // Readiness proves the Client connected and was admitted before
-        // the transport went up — the launch is real, not deferred.
 
         let MethodResult::FileChunk { chunk } = result(
             &client,
@@ -1900,7 +1856,6 @@ async fn explicit_composition_launches_and_reaps_the_sibling_client() {
             marker
         );
         assert_eq!(chunk.next_offset, None);
-        // The stamp is the source-descriptor truth of the fixture file.
         let expected = rustx_confined_fs::FileMetadata::of(
             &std::fs::File::open(f.root.path().join("a/marker")).unwrap(),
         )
@@ -1909,7 +1864,6 @@ async fn explicit_composition_launches_and_reaps_the_sibling_client() {
         assert_eq!(chunk.metadata.identity, expected.identity);
         assert_eq!(chunk.metadata.size, expected.size);
 
-        // Session B holds no endpoint: its decoy is never served.
         let Response::Failure(failure) = rpc(
             &client,
             10,
@@ -1931,7 +1885,6 @@ async fn explicit_composition_launches_and_reaps_the_sibling_client() {
         };
         assert_eq!(failure.error.data, Some(ErrorData::ExecutionUnavailable));
 
-        // An oversized range never leaves the parameter gate.
         let Response::Failure(failure) = rpc(
             &client,
             11,
@@ -1949,8 +1902,6 @@ async fn explicit_composition_launches_and_reaps_the_sibling_client() {
         };
         assert_eq!(failure.error.data, Some(ErrorData::InvalidParams));
 
-        // fs/getMetadata reports the leaf symlink itself — never
-        // followed — with the Client's own source stamp.
         let MethodResult::FileMetadata { metadata } = result(
             &client,
             Method::FsGetMetadata {
@@ -1993,8 +1944,6 @@ async fn explicit_composition_launches_and_reaps_the_sibling_client() {
         assert!(page.entries[0].metadata.is_symlink);
         assert!(page.entries[1].metadata.is_file);
 
-        // Session B's unbound queries — and its write — fail the same way
-        // its read did. The unbound decoy is never a fallback target.
         for method in [
             Method::FsGetMetadata {
                 session_id: f.sessions[1].clone(),
@@ -2104,7 +2053,6 @@ async fn assert_streamed_bash(
             bytes.extend(chunk);
             if !released && bytes.len() >= b"first".len() {
                 assert_eq!(bytes, b"first");
-                // The process cannot emit the body until the UI receives the prefix.
                 let Response::Success(write) = rpc(
                     client,
                     101,
@@ -2206,16 +2154,12 @@ async fn remote_execution_serves_session_reads_over_websocket() {
             .expect("spawn staged server");
         let client = driver::jsonl(server.stdout.take().unwrap(), server.stdin.take().unwrap());
         initialize_client(&client).await;
-        // Readiness implies the reservation published: the bundle is the
-        // `0600` create_new file the operator hands to the Client.
         let mode = std::fs::metadata(&bundle)
             .unwrap_or_else(|_| panic!("bootstrap bundle was not published"))
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600, "bootstrap must be owner-only");
 
-        // The actual Client refuses an incompatible bootstrap before binding.
-        // The same reservation must remain usable by the current wire revision.
         let mut obsolete: rustx_execution_protocol::Bootstrap =
             read_record(&mut std::fs::File::open(&bundle).unwrap()).unwrap();
         obsolete.version -= 1;
@@ -2240,9 +2184,6 @@ async fn remote_execution_serves_session_reads_over_websocket() {
         let execution = staged_client_command(&bundle).spawn().unwrap();
         let mut execution = ReapChild(execution);
 
-        // Admission runs in the background accept loop while management
-        // already serves: the first Session-routed read polls until the
-        // admitted Client answers, bounded like the handshake budget.
         await_admission(&client, &f.sessions[0], &workspace.join("marker")).await;
         let MethodResult::FileChunk { chunk } = result(
             &client,
@@ -2393,9 +2334,6 @@ async fn remote_execution_serves_session_reads_over_websocket() {
     .await;
 }
 
-/// A wildcard listener is dialable only through `--execution-advertise-ip`:
-/// the bundle publishes the advertised loopback IP with the bound port, and
-/// the real Client connects and serves routed reads.
 #[tokio::test]
 async fn remote_execution_wildcard_listener_publishes_the_advertised_ip() {
     bounded(async {
@@ -2669,7 +2607,6 @@ async fn execution_enrollment_waits_for_client_and_session_deletion_keeps_it() {
                         Response::Failure(failure)
                             if failure.error.data == Some(ErrorData::EnvironmentCapacityOrConflict) =>
                         {
-                            // A configuration watch can briefly own the shared data lane.
                             tokio::task::yield_now().await;
                         }
                         Response::Failure(failure) => return Err(failure),
@@ -2738,9 +2675,6 @@ async fn execution_enrollment_waits_for_client_and_session_deletion_keeps_it() {
     .await;
 }
 
-/// Identical seed content for the parity transcript — the same bytes,
-/// names, and link under both transports so the transcripts may differ
-/// only by transport, never by seed.
 fn seed_workspace(workspace: &std::path::Path, decoy_dir: &std::path::Path) {
     std::fs::write(workspace.join("marker"), "såme payload — déjà vu ☃\n").unwrap();
     std::fs::write(
@@ -2804,7 +2738,6 @@ async fn seeded_operations(
         String::from_utf8(b64.decode(&chunk.data_base64).unwrap()).unwrap()
     ));
 
-    // Symlink metadata is stamped exactly.
     let MethodResult::FileMetadata { metadata } = result(
         client,
         Method::FsGetMetadata {
@@ -2821,7 +2754,6 @@ async fn seeded_operations(
         metadata.is_symlink, metadata.is_file, metadata.size
     ));
 
-    // The directory page names both seeded names in the same order.
     let MethodResult::DirectoryPage { page } = result(
         client,
         Method::FsReadDirectory {
@@ -2849,7 +2781,6 @@ async fn seeded_operations(
         page.next_offset.is_none()
     ));
 
-    // A missing file is the same typed failure on both transports.
     let Response::Failure(failure) = rpc(
         client,
         21,
@@ -2871,8 +2802,6 @@ async fn seeded_operations(
     );
     transcript.push("absent:EnvironmentResourceNotFound".to_string());
 
-    // A conditional write commits, a stale revision conflicts typed,
-    // and the committed revision chains the next write.
     let MethodResult::FileMetadata { metadata: first } = result(
         client,
         Method::FsWriteFile {
@@ -2889,7 +2818,6 @@ async fn seeded_operations(
     assert_ne!(first.revision, "");
     transcript.push("write:created".to_string());
 
-    // The committed revision chains the next write.
     let MethodResult::FileMetadata { metadata: second } = result(
         client,
         Method::FsWriteFile {
@@ -2911,8 +2839,6 @@ async fn seeded_operations(
     );
     transcript.push("write:chained".to_string());
 
-    // A genuinely stale revision — valid format, superseded value —
-    // is the same typed conflict on both transports.
     let Response::Failure(failure) = rpc(
         client,
         22,
@@ -2934,7 +2860,6 @@ async fn seeded_operations(
         "the conflicted write never landed"
     );
 
-    // The unbound Session's read and write are refused identically.
     for (id, call) in [
         (
             23,
@@ -3135,18 +3060,12 @@ async fn explicit_composition_reads_from_client_mount_namespace() {
         let workspace = std::fs::canonicalize(f.root.path().join("a")).unwrap();
         grant_environment_roots(&f, std::slice::from_ref(&workspace));
 
-        // The Server's own view of the workspace holds only a decoy the
-        // Client's mount never sees; the marker exists only in the
-        // physical directory the launcher bind-mounts over the workspace
-        // path inside the Client's mount namespace.
         let decoy = workspace.join("server-only");
         std::fs::write(&decoy, b"server-side only").unwrap();
         let server_document = workspace.join("rustx.toml");
         std::fs::write(&server_document, b"[server-side-invalid").unwrap();
         let (bin_dir, rustx) = isolated_server_bin();
         let bin = bin_dir.path();
-        // The staged sibling is the only trusted source for the real
-        // Client — never a runtime build, PATH lookup, or fallback.
         let staged = staged_execution_client();
         assert!(
             staged.is_file(),
@@ -3164,8 +3083,6 @@ async fn explicit_composition_reads_from_client_mount_namespace() {
         // required: the owner-only snapshot check needs POSIX permissions.
         let scratch = bin.join("tmp");
         std::fs::create_dir(&scratch).unwrap();
-        // The fixture owns the bind mount destination. The Client is
-        // launched with its machine bootstrap and opens the Workspace later.
         let launcher = bin.join("rustx-execution-client");
         std::os::unix::fs::symlink(&workspace, bin.join("workspace")).unwrap();
         std::fs::write(
@@ -3182,7 +3099,6 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
         .unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        // Before the exchange the Server's own view has no marker.
         assert_eq!(
             std::fs::metadata(workspace.join("marker"))
                 .unwrap_err()
@@ -3197,8 +3113,6 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
         let client = driver::jsonl(child.stdout.take().unwrap(), child.stdin.take().unwrap());
         initialize_client(&client).await;
 
-        // fs/readFile serves the marker through the admitted Client's
-        // mount view — bytes the Server's filesystem cannot see.
         let MethodResult::FileChunk { chunk } = result(
             &client,
             Method::FsReadFile {
@@ -3219,8 +3133,6 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
                 .unwrap(),
             marker
         );
-        // The stamp is the physical source's own — ro-bind preserves the
-        // same dev:ino identity the Server would stamp.
         let expected = rustx_confined_fs::FileMetadata::of(
             &std::fs::File::open(physical.join("marker")).unwrap(),
         )
@@ -3244,8 +3156,6 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
         assert_eq!(metadata.revision, expected.revision);
         assert_eq!(metadata.identity, expected.identity);
 
-        // The listing is the Client's view: the marker, never the
-        // Server-side decoy.
         let MethodResult::DirectoryPage { page } = result(
             &client,
             Method::FsReadDirectory {
@@ -3268,8 +3178,6 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
             ["marker"]
         );
 
-        // The decoy is absent in the Client's view: NotFound, and no
-        // Server-local fallback can serve it either.
         let Response::Failure(failure) = rpc(
             &client,
             11,
@@ -3290,9 +3198,6 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
             Some(ErrorData::EnvironmentResourceNotFound)
         );
 
-        // The physical overlay is the only writable mount: fs/writeFile
-        // with the expected revision publishes new marker bytes inside
-        // the Client's mount view — the Server's view never gains one.
         let rewritten = b"mount-view proof rewritten";
         let MethodResult::FileMetadata { metadata: written } = result(
             &client,
@@ -3314,9 +3219,6 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
                 .kind(),
             std::io::ErrorKind::NotFound
         );
-        // The returned stamp is the Client's published descriptor: the
-        // replace allocated a new inode, so the identity is new too —
-        // it must describe the file now at the physical path exactly.
         let published = rustx_confined_fs::FileMetadata::of(
             &std::fs::File::open(physical.join("marker")).unwrap(),
         )
@@ -3345,8 +3247,6 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
             rewritten
         );
 
-        // A Session that never bound a Client cannot write at all — the
-        // Server-side decoy is not a fallback target.
         let Response::Failure(failure) = rpc(
             &client,
             12,
@@ -3414,8 +3314,6 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
         assert_eq!(effective_tool_deadline(&client, target).await, 45_678);
         assert_eq!(std::fs::read(server_document).unwrap(), b"[server-side-invalid");
 
-        // After the exchanges the Server's view is untouched: still no
-        // marker, the decoy intact.
         assert_eq!(
             std::fs::metadata(workspace.join("marker"))
                 .unwrap_err()
@@ -3424,9 +3322,6 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
         );
         assert_eq!(std::fs::read(&decoy).unwrap(), b"server-side only");
 
-        // A foreground `command/exec` for the bound Session runs inside the
-        // Client's mount view: it reads the rewritten marker the Server can
-        // never see and writes a result only the physical directory holds.
         let MethodResult::CommandExec { result: exec } = result(
             &client,
             Method::CommandExec(rustx::app_server::command::ExecParams {
@@ -3485,7 +3380,6 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
         );
         assert_eq!(std::fs::read(&decoy).unwrap(), b"server-side only");
 
-        // A Session that never bound a Client cannot run a command either.
         let Response::Failure(failure) = rpc(
             &client,
             13,
@@ -3796,7 +3690,6 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
             )).unwrap();
             std::fs::write(directory.join("marker"), marker).unwrap();
         }
-        // A malformed workspace cannot interfere with a directory-only RPC.
         std::fs::write(a.join("rustx.toml"), b"invalid [").unwrap();
         let registry = fixture.root.path().join("runtime/workspaces.json");
         std::fs::write(&registry, json!([{"root": a}, {"folder": {"root": b}}]).to_string()).unwrap();
@@ -4013,7 +3906,6 @@ async fn installed_machine_workspace_seeds_legacy_registry_and_retries_interrupt
         terminate(&server);
         assert!(server.wait().await.unwrap().success());
 
-        // The registry is at the durable begin-remove cut after a Server exit.
         let mut pending: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
         pending[0]["removing"] = true.into();
@@ -4252,7 +4144,7 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
 }
 
 #[cfg(target_os = "linux")]
-#[allow(clippy::too_many_lines)] // One carrier exchange followed by an exact historical fork.
+#[allow(clippy::too_many_lines)]
 async fn prove_isolated_upload_and_fork(
     app: &driver::Driver,
     url: &str,
@@ -4400,7 +4292,7 @@ async fn prove_isolated_upload_and_fork(
 
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // Check all catalog requests and cleanup against one installed Server.
+#[allow(clippy::too_many_lines)]
 async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creating_a_session() {
     use rmcp::transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
@@ -4649,7 +4541,6 @@ async fn app_server_websocket_authentication_framing_and_protocol_errors() {
             initialized["result"]["protocol_version"],
             rustx::app_server::protocol::APP_SERVER_PROTOCOL_VERSION
         );
-        // The next responses prove distinct messages and no duplicate fragment dispatch.
         for (record, code) in [
             ("{", -32700),
             (r#"{"jsonrpc":"2.0","id":2,"method":"bogus"}"#, -32601),
@@ -4746,9 +4637,6 @@ async fn app_server_stdio_protocol_errors_are_records_but_framing_is_terminal() 
             )
             .await
             .unwrap();
-        // Initialization admits the User source before its reply is physically
-        // written. Correlate the reply and the one owed empty repair level in
-        // either order; neither an unrelated record nor a duplicate is allowed.
         let (mut initialized, mut level) = (false, false);
         while !initialized || !level {
             let record: serde_json::Value =
@@ -4905,7 +4793,6 @@ async fn app_server_explicit_user_config_are_authoritative_for_both_transports()
                 };
                 let init: Request = serde_json::from_str(INITIALIZE).unwrap();
                 assert!(matches!(client.request(init).await, Response::Success(_)));
-                // Both Sessions use the same process source binding.
                 for (index, session_id) in f.sessions.iter().enumerate() {
                     let Response::Success(attached) = client
                         .request(Request {
@@ -5178,8 +5065,6 @@ async fn app_server_websocket_drain_supervises_active_root_and_cold_resume() {
                 "{line}"
             );
             if forced {
-                // Startup transferred stderr to this persistent reader. Drain
-                // it alongside child exit, including any buffered read-ahead.
                 let mut stderr = lines.into_inner();
                 let mut diagnostics = String::new();
                 let (output, drained) = tokio::join!(
@@ -5192,8 +5077,6 @@ async fn app_server_websocket_drain_supervises_active_root_and_cold_resume() {
                 assert!(diagnostics.contains("runtime settlement unproven"));
                 database.execute_batch("ROLLBACK").unwrap();
             } else {
-                // Release as soon as the process proves admission is closed;
-                // successful native settlement must still precede exit zero.
                 database.execute_batch("ROLLBACK").unwrap();
                 assert!(child.wait().await.unwrap().success());
             }
@@ -5224,9 +5107,6 @@ async fn app_server_websocket_drain_supervises_active_root_and_cold_resume() {
     .await;
 }
 
-/// A peer that ends the transport while a request is pending fails that
-/// request promptly with the transport's own cause, never stranding it until
-/// an outer guard. The pending point is the peer's receipt of the request.
 #[tokio::test]
 async fn driver_fails_pending_requests_with_the_transport_cause() {
     use rustx::app_server::protocol::{JsonRpcVersion, Method, Request, RequestId};
@@ -5239,7 +5119,7 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
             let (end, ended) = tokio::sync::oneshot::channel::<()>();
             let peer = tokio::spawn(async move {
                 let (stream, _) = listener.accept().await.unwrap();
-                #[allow(clippy::result_large_err)] // tungstenite's handshake callback type.
+                #[allow(clippy::result_large_err)]
                 let mut socket = tokio_tungstenite::accept_hdr_async(
                     stream,
                     |_: &Upgrade, mut response: Response| {
@@ -5258,7 +5138,6 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
                     .unwrap();
                 ended.await.unwrap();
                 if reset {
-                    // An abortive close: the client observes a reset.
                     socket.get_ref().set_zero_linger().unwrap();
                     drop(socket);
                 } else {
@@ -5285,7 +5164,6 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
             } else {
                 assert_eq!(cause, "end of input");
             }
-            // Later requests fail at once with the same recorded cause.
             let later = client
                 .try_request(Request {
                     jsonrpc: JsonRpcVersion::V2,
@@ -5302,7 +5180,6 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
     .await;
 }
 
-// The injection seam is absent from optimized production binaries.
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn app_server_process_exits_with_cancelled_blocked_presentation_read() {
@@ -5351,8 +5228,6 @@ async fn app_server_process_exits_with_cancelled_blocked_presentation_read() {
     .await;
 }
 
-// APP-09 composition uses the existing external emulator, native source authoring,
-// and public protocol. The fixture above owns processes/paths, never Session state.
 use crate::common::provider_emulator;
 
 async fn result(
@@ -5386,7 +5261,6 @@ async fn checkpoint_state(
     serde_json::to_value(checkpoint.snapshot).unwrap()
 }
 
-/// Keep the attachment and read cut fixed while both stdio drivers load the catalog.
 pub(super) async fn checkpoint_with_tools(
     target: &rustx::app_server::protocol::AttachmentTarget,
     mut call: impl AsyncFnMut(
@@ -5501,7 +5375,6 @@ async fn settled(
         if value["attempt"]["phase"]["type"] == "settled" {
             return value;
         }
-        // Readiness polling only: the returned authoritative phase is evidence.
         tokio::task::yield_now().await;
     }
 }
@@ -5606,24 +5479,15 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
         let b_elapsed = b_started.elapsed();
         assert_eq!(provider.requests().await.len(), 2);
         assert!(b_done["effective_plugins"]["todo"].is_null());
-        // Drain through B's authoritative settlement publication. Every event
-        // before that cut must route to its original Session/Conversation.
         loop {
             use app_server_conformance::AppServerConformanceDriver;
             let notification = client.next_notification().await.notification;
-            // Lightweight Thread status is instance-scoped, without changing
-            // transcript routing or subscribing this client to another Thread.
             if let NotificationMethod::ThreadStatusChanged(entry) = &notification {
                 assert!(
                     entry.thread_id == a.conversation_id || entry.thread_id == b.conversation_id
                 );
                 continue;
             }
-            // Session metadata invalidation is not a Conversation event and is
-            // not routed by attachment target (Issue #386); nor is a
-            // source-scoped repair level (Issue #464), nor a Session's
-            // configuration application, which the source watch may publish
-            // when the Session's Workspace becomes known (Issue #518).
             if matches!(
                 notification,
                 NotificationMethod::SummaryInvalidated { .. }
@@ -5685,8 +5549,6 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
         assert!(b_history.contains("B answered while A was still working"));
         assert!(!b_history.contains("A is working"));
         client.close().await;
-        // A host observer has no Session attachment and cannot continue/answer
-        // work. Observe actual detach cleanup before releasing the provider.
         let observer = driver::websocket(&url).await;
         initialize_client(&observer).await;
         while diagnostics(&observer).await.external_attachments != 0 {
@@ -5787,11 +5649,9 @@ async fn app_server_current_sources_and_persisted_selection_survive_process_reco
         )
         .await;
         let a_initial = checkpoint_state(&client, &a).await;
-        // Deliberate Session selection survives process reconstruction.
         start_turn(&client, &a, "tui multi-session: session A long task").await;
         provider.await_gate("session-a-holding").await;
         let admitted = checkpoint_state(&client, &a).await["attempt"].clone();
-        // One canonical current source edit; no alternate resolver or input path.
         std::fs::write(
             &source,
             initial.replace("todo = \"direct\"", "todo = \"disabled\""),
@@ -5813,8 +5673,6 @@ async fn app_server_current_sources_and_persisted_selection_survive_process_reco
         provider.await_gate("session-b-holding").await;
         provider.release_gate("session-a-holding").await;
         let before = settled(&client, &a).await;
-        // Composition reconstruction is a process-owner operation here. The
-        // internal manager suite proves targeted replacement independently.
         assert_eq!(
             checkpoint_state(&client, &b).await["effective_plugins"],
             b_initial["effective_plugins"]
@@ -5873,10 +5731,6 @@ async fn app_server_current_sources_and_persisted_selection_survive_process_reco
     .await;
 }
 
-/// Reference higher-level host composition. Authentication has already supplied
-/// the two identities. Routing selects a whole process/source/root/environment;
-/// only public RPC creates/opens Sessions. This is not the internal `AppServerHost`
-/// and does not implement authentication, workspace isolation or restart policy.
 #[tokio::test]
 async fn app_server_reference_host_two_users_and_external_crash_recovery() {
     bounded(Box::pin(async {
@@ -5901,9 +5755,6 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             let authored = config.join("rustx.toml");
             let mut source: toml::Value = toml::from_str(&std::fs::read_to_string(&authored).unwrap()).unwrap();
             source["agent"].as_table_mut().unwrap().insert("skills".into(), "all".into());
-            // Host isolation / crash recovery is not a permission-mode test.
-            // Full Access admits write/bash so the fixture reaches process
-            // death and cold recovery without Ask stalls under Plan.
             source.as_table_mut().unwrap().insert(
                 "approval_mode".into(),
                 toml::Value::String("full_access".into()),
@@ -5925,7 +5776,6 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             startup_stderr.push(stderr);
             let client = driver::websocket(&endpoint).await;
             initialize_client(&client).await;
-            // Exercise independent Sessions on one machine Client.
             let MethodResult::SessionTransition { session: other, .. } = result(&client, Method::SessionCreate { input_references: None, dynamic_tools: rustx::app_server::protocol::DynamicTools::default(), submission: false,
                 settings: SessionPersistentState::from_input(&SessionConfigInput::new(user.root.path().join("a")))
             }).await else { panic!("created") };
@@ -5936,8 +5786,6 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             processes.push(child); clients.push(client); targets.push(target);
         }
         assert_ne!(processes[0].id(), processes[1].id());
-        // IDs are scoped to a user's root (and may have identical spellings).
-        // Even that spelling on the other process reads only its own metadata.
         for (index, client) in clients.iter().enumerate() {
             let other = 1 - index;
             let list = result(client, Method::SessionList { query: Some(format!("user-{}-private", users[other].0)), offset: 0, limit: 32 }).await;
@@ -5946,7 +5794,6 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             let Response::Failure(failure) = rpc(client, 100, Method::SessionRead { session_id: targets[other].session_id.clone() }).await else { panic!("foreign Session must be absent") };
             assert_eq!(failure.error.data, Some(ErrorData::UnknownSession { session_id: targets[other].session_id.clone() }));
         }
-        // Prove absent identities fail at the other root too, in both directions.
         for (index, count) in [(0, 1), (1, 2)] {
             let mut id = targets[index].session_id.clone();
             for _ in 0..count {
@@ -5958,9 +5805,6 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             let Response::Failure(failure) = rpc(&clients[1 - index], 12, Method::SessionRead { session_id: id.clone() }).await else { panic!("foreign Session readable") };
             assert_eq!(failure.error.data, Some(ErrorData::UnknownSession { session_id: id }));
         }
-        // Prepare both process roots and catalog checks before either finite
-        // model response is parked. Only the live-attempt assertions below
-        // belong between provider admission and the crash/release barriers.
         for (index, (identity, _, _)) in users.iter().enumerate() {
             start_turn(&clients[index], &targets[index], &format!("host user {identity}")).await;
         }
@@ -6001,18 +5845,11 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
         let a_pid = processes[0].id();
         let a_before = checkpoint_state(&clients[0], &targets[0]).await;
         assert_eq!(a_before["attempt"]["phase"]["type"], "running", "A must remain gated before B dies: {}", a_before["attempt"]["phase"]);
-        // B dies after its tool result has entered the second provider request.
-        // It cannot have received that request's gated answer, and restarting
-        // must neither replay the command nor start the untouched Sessions.
         processes[1].kill().await.unwrap();
         pb.await_client_disconnect().await;
         pb.release_gate("host-result").await;
         assert!(processes[0].try_wait().unwrap().is_none());
         assert_eq!(processes[0].id(), a_pid);
-        // A remains the same running attempt across B's death. Release its
-        // provider barrier after proving that boundary: B's later process
-        // restart and cold reconstruction must not consume A's finite
-        // response-start deadline while this fixture withholds its answer.
         assert_eq!(checkpoint_state(&clients[0], &targets[0]).await["attempt"], a_before["attempt"]);
         pa.release_gate("host-result").await;
         let completed = settled(&clients[0], &targets[0]).await;
@@ -6022,8 +5859,6 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
         assert!(completed["messages"].to_string().contains("result-a"), "completed A checkpoint: {completed:#}");
         assert!(!completed["messages"].to_string().contains("result-b"));
         assert_eq!(pa.requests().await.len(), 2);
-        // Cold catalog, settings and history reads must not request a machine
-        // or consume the crashed Client's settlement receipt before re-admission.
         let user_b = &users[1].1;
         let mut replacement = user_b.command_with_program(server_program(), "ws://127.0.0.1:0")
             .arg("--token-file").arg(user_b.root.path().join("token"))
@@ -6291,13 +6126,6 @@ async fn app_server_archive_stdio_download_works_without_web_or_runtime_attachme
     .await;
 }
 
-/// The complete owned-process lifecycle through the one external protocol
-/// (relocated from the retired standalone launch process): `rustx app-server
-/// --listen stdio` uses its default User config and runtime paths with an empty
-/// `PATH`, stdout starts with the protocol, and the attached Session reports its model,
-/// tools and safe catalog, a real turn reaches the provider with the catalog's
-/// request parameters and credential, a workspace MCP definition the Agent
-/// does not select stays inert, and shutdown is an explicit owner signal.
 #[tokio::test]
 async fn app_server_stdio_serves_a_real_conversation_from_host_defaults() {
     use rustx::app_server::protocol::*;
@@ -6432,11 +6260,6 @@ chat_reasoning_replay = "omit"
     .await;
 }
 
-/// A Session whose runtime composition fails — here its Workspace is gone —
-/// is metadata-valid; only composition discovers the problem. That failed
-/// attach changes no catalog byte, and every other Session still attaches
-/// (relocated from the retired launch client's failed-startup regressions
-/// onto App Server's composition path).
 #[tokio::test]
 async fn app_server_failed_attach_composition_leaves_the_catalog_untouched() {
     use rustx::app_server::protocol::*;
@@ -6446,7 +6269,6 @@ async fn app_server_failed_attach_composition_leaves_the_catalog_untouched() {
         let mut child = f.command("stdio").spawn().unwrap();
         let client = driver::jsonl(child.stdout.take().unwrap(), child.stdin.take().unwrap());
         initialize_client(&client).await;
-        // Remove the registered directory before the Session tries to compose.
         std::fs::remove_dir(f.root.path().join("a")).unwrap();
         let before = std::fs::read(&catalog_path).unwrap();
         let response = rpc(
@@ -6471,10 +6293,6 @@ async fn app_server_failed_attach_composition_leaves_the_catalog_untouched() {
     .await;
 }
 
-// Issue #459: a persisted selection the current catalog no longer admits is
-// the Session's own fact. Attach composes it unavailable and reports it,
-// turns are refused explicitly, nothing is persisted in its place, and
-// `session/setModel` corrects it.
 #[tokio::test]
 async fn app_server_retired_persisted_model_attaches_unavailable_without_rewriting_it() {
     use rustx::app_server::protocol::*;
@@ -6586,7 +6404,6 @@ async fn app_server_retired_persisted_model_attaches_unavailable_without_rewriti
     .await;
 }
 
-/// Network authentication and OS-owned stdio enter the same ordinary API.
 #[tokio::test]
 async fn app_server_ordinary_clients_have_equal_delivery_eligibility() {
     async fn granted(client: &driver::Driver) -> bool {
@@ -6620,7 +6437,6 @@ async fn app_server_ordinary_clients_have_equal_delivery_eligibility() {
             assert!(granted(&client).await);
             client.close().await;
         }
-        // A private or obsolete second credential is never an ordinary fallback.
         assert!(
             driver::try_socket(
                 &url,
@@ -6848,11 +6664,6 @@ async fn startup_source_field(
     serde_json::from_slice(&bytes).unwrap()
 }
 
-/// Issue #464: a real App Server repairs its bound User source before it
-/// parses process policy or opens a transport, and the first client to
-/// connect reads the receipt. Startup selects no Workspace (ISO-05): its
-/// working directory, which here encloses the runtime root, is neither
-/// scanned nor treated as one, and the backup is private.
 #[tokio::test]
 async fn app_server_startup_repairs_the_user_source_before_process_policy() {
     use rustx::app_server::protocol::{
@@ -6864,8 +6675,6 @@ async fn app_server_startup_repairs_the_user_source_before_process_policy() {
         let f = Fixture::new().await;
         let authored = f.root.path().join("home/rustx/rustx.toml");
         let valid = std::fs::read_to_string(&authored).unwrap();
-        // Strictly, every one of these rejects the document before policy
-        // parsing; the process policy itself is authored and must survive.
         let original = format!(
             "legacy_root = true\n{valid}\n[app_server]\nmax_connections = 7\nfuture_isolation = \"none\"\n"
         );
@@ -7002,8 +6811,6 @@ async fn assert_reserved_config_rejected_before_startup(
     let document = include_bytes!("../../examples/local-runtime/minimal/rustx.toml");
     let selected = root.join(name);
     std::fs::write(&selected, document).unwrap();
-    // An uppercase argument naming a lowercase stored file is insufficient:
-    // canonicalization can recover the lowercase name before the guard runs.
     assert_eq!(
         std::fs::read_dir(root)
             .unwrap()
@@ -7105,8 +6912,6 @@ async fn app_server_refuses_actual_reserved_aliases_on_case_insensitive_macos() 
     .await;
 }
 
-/// The public named endpoint runs beside Agent work through both physical
-/// carriers. Restart retains correlation but never reconstructs ephemeral text.
 #[tokio::test]
 async fn auxiliary_classification_real_stdio_and_websocket_preserve_primary_and_correlation() {
     async fn authorized_ws(
@@ -7156,8 +6961,6 @@ async fn auxiliary_classification_real_stdio_and_websocket_preserve_primary_and_
             let target = attach(&client, f.sessions[0].clone(), 2).await;
             start_turn(&client, &target, "Primary classification control").await;
             provider.await_gate("primary").await;
-            // Provider flush is not the native publication commit. Observe the
-            // gated primary fragment before comparing the complete Attempt.
             let before = loop {
                 let state = checkpoint_state(&client, &target).await;
                 if state["attempt"]["in_flight"]["blocks"]
@@ -7353,8 +7156,6 @@ else:
         )
         .unwrap();
         std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // Only the real Execution Client receives this fixture's uv. Each
-        // trusted App Server launch enrolls one existing, exact Session.
         let wrapper = bin.path().join("rustx-execution-client");
         let scratch = gate_dir.path().join("scratch");
         std::fs::create_dir(&scratch).unwrap();
@@ -7611,8 +7412,6 @@ os.waitpid(child, 0)
                 "the detached session lost its writer"
             );
             if kill_guardian {
-                // The watcher runs after namespace closure. It cleans the
-                // exact stage without any authority to publish a receipt.
                 while stage.exists() || mutation.exists() {
                     tokio::task::yield_now().await;
                 }
@@ -7630,8 +7429,6 @@ os.waitpid(child, 0)
             );
             assert!(unrelated.try_wait().unwrap().is_none());
             if kill_guardian {
-                // Only the test fixture can discard an exact scratch path
-                // after observing the fault. No product receipt was issued.
                 std::fs::remove_dir_all(scratch).unwrap();
             }
         }
@@ -7919,8 +7716,6 @@ os._exit(os.waitstatus_to_exitcode(status))
 
         let pending = fixture.root.path().join("runtime/execution-pending");
         wait_for_local_execution_receipt(&pending).await;
-        // Fully sealed publication and the fresh admission are both
-        // verified by the product. A proof never replays the old argv.
         let mut replacement =
             local_exec_command(&executable, &fixture, session.as_str(), &workspace)
                 .spawn()
@@ -8028,7 +7823,6 @@ os.execv({client:?}, [{client:?}, *sys.argv[1:]])
         let original = admission();
         assert_eq!(original.generation.get(), 1);
         kill(first, Signal::SIGKILL).unwrap();
-        // A create is admitted only after the old machine has physically settled.
         let machine =
             rustx_execution_protocol::SessionId::new("ses_00000000-0000-7000-8000-000000000000");
         let runtime = fixture.root.path().join("runtime");
@@ -8073,7 +7867,7 @@ os.execv({client:?}, [{client:?}, *sys.argv[1:]])
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One original physical domain across both admission paths.
+#[allow(clippy::too_many_lines)]
 async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
     use rustx::app_server::protocol::{ErrorData, Method, MethodResult, Response};
     use rustx::local_runtime::session_inputs::{SessionConfigContent, SessionInputChange};
@@ -8290,7 +8084,6 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
         );
         assert!(execution.0.try_wait().unwrap().is_none());
         assert_eq!(provider.request_bodies(), [] as [String; 0]);
-        // Physical Client death without a settlement grant is still insufficient.
         execution.0.kill().unwrap();
         let death = execution.0.wait().unwrap();
         assert_eq!(
@@ -8544,7 +8337,6 @@ async fn trusted_remote_host_receipt_allows_a_new_server_to_admit_the_session() 
         assert!(guardian.wait().await.unwrap().success());
         let receipt = std::fs::read(&remote_proof).unwrap();
         assert_eq!(receipt, token);
-        // The trusted deployment and the Server can be on different filesystems.
         let mut staged = tempfile::NamedTempFile::new_in(proof.parent().unwrap()).unwrap();
         staged.write_all(&receipt).unwrap();
         staged.as_file().sync_all().unwrap();

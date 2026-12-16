@@ -42,8 +42,6 @@ rustx-document-reader = { path = "../document-reader" }
 base64 = "0.22"
 getrandom = { version = "0.3.4", features = ["std"] }
 nix = { version = "0.31.3", default-features = false, features = ["fs", "user", "socket", "term", "event"] }
-# The bounded glob/grep engines of the Search exchange — the same crates
-# the Agent Server's pre-migration search used, never a spawned `rg`.
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 globset = "0.4.19"
 ignore = "0.4.33"
@@ -55,8 +53,6 @@ unicode-normalization = "0.1.25"
 
 [dev-dependencies]
 rustx-execution-server = { path = "../execution-server" }
-# The physical-START hold seam for in-crate race tests — enabled for
-# this package's own test binary only; no production graph enables it.
 rustx-process-supervisor = { path = "../process-supervisor", features = ["test-support"] }
 rustx-execution-transport = { path = "../execution-transport" }
 tempfile = "3.27.0"

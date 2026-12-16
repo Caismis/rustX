@@ -1,4 +1,3 @@
-//! The authenticated user's `ProductRoot` is the sole schedule catalog.
 use super::{RuntimeManagerError, SessionRuntimeManager};
 use crate::local_runtime::session::SessionId;
 use crate::scheduler::ScheduleValue;

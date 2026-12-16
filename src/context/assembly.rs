@@ -43,7 +43,6 @@ impl ContextProposalKind {
 /// The finite immutable input visible to one contributor invocation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContributorInputSnapshot {
-    /// Newly admitted tools without either a declaration or a script route.
     pub(crate) pending_direct: Vec<String>,
     pub(crate) code_mode: Option<(CodeModeDirectory, CodeModeDirectory)>,
     /// Finite canonical read facts, captured once before contributor evaluation.
@@ -160,15 +159,6 @@ pub enum ContributionPhase {
     RequestTime,
 }
 
-/// The canonical user-context semantics of one contributor identity.
-///
-/// This is the single table that maps *semantic ownership* to a lane, a
-/// trusted provenance, and a semantic family. Request-time and deferred
-/// proposals of the same owner resolve through it identically, which is what
-/// makes post-tool timing incapable of rewriting provenance.
-///
-/// Only registered dynamic contributors reach this mapping; resource-only
-/// System Section owners are not dynamic contributor registrations.
 fn user_lane_of(
     identity: &ContextContributorIdentity,
 ) -> (UserContextLane, UserSource, ContextKind) {
@@ -340,9 +330,6 @@ pub struct AcceptedContext {
 }
 
 impl AcceptedContext {
-    /// Add an activation-dependent native User reminder to the frozen batch.
-    /// The caller reuses any reminder still staged for the upcoming start.
-    /// Generation identity and all previously accepted records remain unchanged.
     pub(crate) fn refresh_permission_reminder(
         &mut self,
         text: &str,
@@ -407,7 +394,6 @@ impl AcceptedContext {
         Ok(())
     }
 
-    /// Select frozen accepted records visible in this actual request.
     pub(crate) fn request_contributions(&self, active: &[MessageBlock]) -> Vec<ContributionStart> {
         self.user_messages
             .iter()
@@ -663,7 +649,6 @@ impl ContextAssembly {
         Ok(identity)
     }
 
-    /// Binds a compiled-in producer to its Rust-owned identity.
     pub(crate) fn register_native(
         &mut self,
         identity: NativeContextContributor,
@@ -728,9 +713,6 @@ impl ContextAssembly {
         ContextCompatibilityManifest::native()
     }
 
-    /// Returns the exact resource-frozen System sections plus native values
-    /// for this generation. This path invokes no dynamic contributor and is
-    /// shared by primary request assembly and manual compaction accounting.
     pub(crate) fn system_sections(
         &self,
         native: &NativeContextInput,
@@ -753,18 +735,6 @@ impl ContextAssembly {
         Ok(sections)
     }
 
-    /// Resolves one deferred producer reference to a trusted contributor
-    /// identity and its **authoritative** generation.
-    ///
-    /// This is the single semantic admission authority for deferred context.
-    /// A [`DeferredContextProducer::CertifiedExtension`] reference carries only
-    /// a logical key; the registration recorded here — with its attestation —
-    /// is what makes it an extension. A lifecycle observer that names an
-    /// unregistered extension therefore gets no lane, no
-    /// [`UserSource::Extension`] provenance, and no synthesized generation:
-    /// the whole assembly fails before any context can be admitted.
-    ///
-    /// Native observers resolve against the same frozen native registrations.
     fn resolve_deferred_producer(
         &self,
         producer: &DeferredContextProducer,
@@ -822,17 +792,6 @@ impl ContextAssembly {
             entries.push(permission_reminder_entry(text)?);
         }
 
-        // Deferred context. The Agent Loop already staged these in canonical
-        // `(ToolCall batch position, producer identity, proposal FIFO)` order,
-        // so the enumerated sequence preserves exactly that order inside each
-        // producer's own lane and physical tool completion timing can never
-        // reach canonical history.
-        //
-        // `resolve_deferred_producer` is where the single semantic admission
-        // authority is enforced: a producer reference becomes a trusted
-        // identity and an authoritative generation only if this assembly
-        // registered it. A lifecycle observer cannot mint extension
-        // provenance by naming an extension.
         if deferred.len() > MAX_DEFERRED_CONTEXT_PROPOSALS {
             return Err(ContextAssemblyError::ProposalLimitExceeded);
         }
@@ -913,7 +872,6 @@ impl ContextAssembly {
                 .then_with(|| left.phase.cmp(&right.phase))
                 .then_with(|| left.sequence.cmp(&right.sequence))
         });
-        // Reserve mandatory bytes before admitting whole optional proposals in semantic order.
         let mut remaining = MAX_CONTEXT_TEXT_BYTES;
         for entry in &entries {
             if !optional.contains(&entry.identity) {
@@ -941,20 +899,11 @@ impl ContextAssembly {
             remaining -= entry.text_bytes;
             true
         });
-        // Request-time system sections only: deferred post-tool proposals are
-        // `UserMessageProposal` facts, so a section can never reach this path.
-        // Sections sort by lane, native slots first, then certified-extension
-        // lanes; within a lane the stable sort keeps each contributor's own
-        // contributed order.
         native_sections.sort_by(|left, right| {
             left.lane
                 .cmp(&right.lane)
                 .then_with(|| left.contributor.cmp(&right.contributor))
         });
-        // Generation membership comes only from final accepted semantics, never
-        // invocation or proposal production. Resolve each surviving owner through
-        // its authoritative registration; deferred/request-time and User/System
-        // participation collapse to the same identity without losing attestation.
         let owners = entries
             .iter()
             .map(|entry| &entry.identity)
@@ -971,8 +920,6 @@ impl ContextAssembly {
                     return Ok(registered.generation.clone());
                 }
                 match identity {
-                    // These core-owned native contributors use the core's fixed
-                    // generation authority, not dynamic contributor registration.
                     ContextContributorIdentity::Native(
                         owner @ (NativeContextContributor::WorkspaceInstructions
                         | NativeContextContributor::SkillGuidance
@@ -1009,7 +956,6 @@ impl ContextAssembly {
 
 pub use rustx_types::context::assembly::permission_reminder_content;
 
-/// Shared construction for ordinary assembly and post-compaction rearm.
 fn permission_reminder_entry(text: &str) -> Result<ContributionEntry, ContextAssemblyError> {
     validate_text(text, "permission reminder")?;
     contribution_entry(
@@ -1140,7 +1086,6 @@ impl ContributionEntry {
     }
 }
 
-/// One request-time native effective-system-prompt section.
 fn native_section(
     lane: SystemSectionLane,
     contributor: NativeContextContributor,
@@ -1153,13 +1098,6 @@ fn native_section(
     }
 }
 
-/// Validates and accepts the statically sampled native Effective System
-/// Prompt sections.
-///
-/// Agent execution and idle manual maintenance both use this constructor so
-/// capability-derived guidance has one lane/owner/validation contract. The
-/// returned sections are request input only: callers may account for them,
-/// but must never commit them as conversational history.
 pub(crate) fn native_system_sections(
     native: &NativeContextInput,
 ) -> Result<Vec<AcceptedSystemSection>, ContextAssemblyError> {
@@ -1673,9 +1611,6 @@ mod tests {
         );
     }
 
-    /// Every native semantic owner's logical key is reserved, in any casing.
-    /// The cases are derived from the contract constant so a new or renamed
-    /// native owner cannot silently become claimable by an extension.
     #[test]
     fn extension_cannot_claim_native_identity() {
         let mut assembly = ContextAssembly::new();
@@ -1857,7 +1792,6 @@ mod tests {
         );
     }
 
-    /// Helpers for the deferred-context suite.
     fn user_message(text: &str) -> UserMessageProposal {
         UserMessageProposal {
             content: vec![UserContentBlock::Text(TextBlock {
@@ -1901,8 +1835,6 @@ mod tests {
         }
     }
 
-    /// An assembly with one registered extension that contributes the given
-    /// request-time text, or nothing at all when `request_time` is `None`.
     fn assembly_with_extension(
         key: &'static str,
         attestation: Option<String>,
@@ -1932,10 +1864,6 @@ mod tests {
             .collect()
     }
 
-    /// A deferred proposal owned by the **native** runtime observation owner
-    /// receives native runtime provenance, the native-reserved lane, and the
-    /// native semantic family — because of its producer, not because it
-    /// arrived after a tool batch. It needs no extension registration.
     #[tokio::test]
     async fn native_deferred_proposals_receive_native_provenance() {
         let assembly = ContextAssembly::new();
@@ -1971,11 +1899,6 @@ mod tests {
         );
     }
 
-    /// A deferred proposal owned by a **registered** certified extension keeps
-    /// that extension's identity, its extension provenance, its own semantic
-    /// lane, and its **registered attestation**. The generation is the
-    /// authoritative registration, never a value synthesized from the deferred
-    /// reference.
     #[tokio::test]
     async fn registered_extension_deferred_context_uses_the_registered_generation() {
         let assembly =
@@ -2009,10 +1932,6 @@ mod tests {
         );
     }
 
-    /// A **post-tool-only** certified extension — one that never contributes
-    /// request-time context — still produces deferred context through its
-    /// authoritative registration. Registration is what makes it an extension;
-    /// emitting request-time proposals is not.
     #[tokio::test]
     async fn a_post_tool_only_registered_extension_still_uses_its_registration() {
         let assembly = assembly_with_extension("observer.only", Some("package-3".to_owned()), None);
@@ -2039,10 +1958,6 @@ mod tests {
         );
     }
 
-    /// Context Assembly registration is the **only** semantic admission
-    /// authority. A deferred proposal naming an extension this assembly never
-    /// registered is rejected outright: no lane, no extension provenance, no
-    /// synthesized generation, and no partially admitted context.
     #[tokio::test]
     async fn an_unregistered_extension_producer_is_rejected() {
         let assembly = assembly_with_extension("known.extension", None, Some("request-time"));
@@ -2059,8 +1974,6 @@ mod tests {
             ContextAssemblyError::UnregisteredContributor("unknown.extension".to_owned())
         );
 
-        // The rejection is transactional: a well-formed sibling proposal from
-        // a registered producer does not rescue the batch either.
         let error = assembly
             .assemble(
                 &input(),
@@ -2078,9 +1991,6 @@ mod tests {
         );
     }
 
-    /// A native-reserved logical key can never become a registered extension,
-    /// so a deferred producer naming one is rejected as unregistered — the
-    /// native owner is reachable only through the native producer.
     #[tokio::test]
     async fn a_producer_cannot_claim_a_native_reserved_identity() {
         let mut assembly = ContextAssembly::new();
@@ -2117,9 +2027,6 @@ mod tests {
         );
     }
 
-    /// The same extension's deferred and request-time proposals are the same
-    /// semantic fact family with the same provenance; only their order inside
-    /// the owner's lane records that one describes the preceding tool batch.
     #[tokio::test]
     async fn deferred_and_request_time_context_of_one_owner_agree_on_semantics() {
         let assembly = assembly_with_extension(
@@ -2158,10 +2065,6 @@ mod tests {
         );
     }
 
-    /// Deferred producers with different identities are ordered by lane and
-    /// logical identity, exactly like request-time contributors. The staging
-    /// order of the buffer decides nothing about relative placement between
-    /// owners, so no registration order is observable.
     #[tokio::test]
     async fn deferred_producers_keep_deterministic_identity_order() {
         let mut assembly = ContextAssembly::new();
@@ -2256,8 +2159,6 @@ mod tests {
         );
     }
 
-    /// Deferred proposals sit in their owner's lane inside the one total lane
-    /// order, together with every request-time proposal of that lane.
     #[tokio::test]
     async fn deferred_context_uses_the_one_total_lane_order() {
         let mut assembly =
@@ -2333,9 +2234,6 @@ mod tests {
         );
     }
 
-    /// The deferred seam carries User context only, so an admitted deferred
-    /// batch never contributes an effective-system-prompt section. Extension
-    /// sections come only from the immutable resource registration.
     #[tokio::test]
     async fn deferred_context_never_reaches_the_effective_system_prompt() {
         let mut assembly = ContextAssembly::new();
@@ -2387,7 +2285,6 @@ mod tests {
         );
     }
 
-    /// A deferred batch is bounded exactly like a contributor batch.
     #[tokio::test]
     async fn deferred_context_is_bounded() {
         let assembly = ContextAssembly::new();
@@ -2404,7 +2301,6 @@ mod tests {
         assert_eq!(error, ContextAssemblyError::ProposalLimitExceeded);
     }
 
-    /// Deferred content is validated by the same bounded content contract.
     #[tokio::test]
     async fn deferred_content_is_validated() {
         let assembly = ContextAssembly::new();

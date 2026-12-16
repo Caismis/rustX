@@ -1,11 +1,7 @@
-//! The Session title projection: published once by the first turn, never
-//! repainted, repaired exactly once after a failed commit, and repaired from
-//! the Session root on cold branch loads.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 use crate::durable::CanonicalStore;
 
-// Wait on the catalog's native publication signal, not on elapsed time or retries.
 async fn activity_published(f: &Fixture, id: &crate::local_runtime::session::SessionId) {
     let mut changes = f.manager.sessions.summary_invalidations().changes();
     loop {
@@ -19,9 +15,6 @@ async fn activity_published(f: &Fixture, id: &crate::local_runtime::session::Ses
     }
 }
 
-// P05 + P06 (runtime plane): the first turn's canonical commit publishes the
-// normalized, 120-character-bounded projection while the turn is still
-// parked; a later turn updates activity but never repaints the first-message preview.
 #[tokio::test]
 async fn the_first_turn_publishes_the_bounded_projection_and_later_turns_never_repaint() {
     bounded(async {
@@ -33,8 +26,6 @@ async fn the_first_turn_publishes_the_bounded_projection_and_later_turns_never_r
             &target.session_id,
         )
         .expect("root composition armed the display-projection publisher");
-        // Whitespace-heavy, multiline, multi-script, and long enough that the
-        // 119th character is a non-space (so the kept prefix is not trimmed).
         let text = format!("  {}\n\n\t {}", "é".repeat(150), "汉".repeat(50));
         assert!(!text.contains("request-B"));
         let completion = AttemptCompletion::capture(&f, &target);
@@ -58,8 +49,6 @@ async fn the_first_turn_publishes_the_bounded_projection_and_later_turns_never_r
             let probe = probe.borrow();
             assert!(probe.attempted && probe.published);
         }
-        // The companion rendering: the wire row must equal `preview_of` of
-        // the same boundary, normalized to one line and bounded at 120 chars.
         let expected =
             crate::durable::preview::preview_of(&crate::message::types::UserMessageBlock {
                 id: crate::runtime::identity::MessageId::new("p05-companion"),
@@ -102,9 +91,6 @@ async fn the_first_turn_publishes_the_bounded_projection_and_later_turns_never_r
             .document_generation();
         f.gates[0].release();
         completion.observed(&connection, &target).await;
-        // P06 (runtime plane): a second turn is an ordinary new commit, but
-        // the one-shot publisher is spent — the settled first line survives
-        // byte-identically while the new human activity commits separately.
         let completion = AttemptCompletion::capture(&f, &target);
         let reply = call(
             &connection,
@@ -150,8 +136,6 @@ async fn the_first_turn_publishes_the_bounded_projection_and_later_turns_never_r
     .await;
 }
 
-// P07 (runtime plane): a Session named before its first turn keeps the name
-// and gains the first turn's projection underneath it.
 #[tokio::test]
 async fn a_projection_published_underneath_a_name_survives_over_the_wire() {
     bounded(async {
@@ -217,9 +201,6 @@ async fn a_projection_published_underneath_a_name_survives_over_the_wire() {
     .await;
 }
 
-// P08 (runtime plane): once the root projection is settled, an agent-sourced
-// boundary admitted to the same root runtime is just another commit — the
-// projection stays byte-identical and the catalog generation never moves.
 #[tokio::test]
 async fn an_agent_sourced_boundary_never_repaints_the_settled_projection() {
     bounded(async {
@@ -297,10 +278,6 @@ async fn an_agent_sourced_boundary_never_repaints_the_settled_projection() {
     .await;
 }
 
-// P11: a failed projection commit (one-shot catalog write fault armed before
-// the first turn) leaves canonical history untouched, is observable on the
-// publisher probe, lists as `None`, and the explicit repair seam publishes
-// exactly the first line afterwards.
 #[tokio::test]
 async fn a_failed_projection_commit_preserves_history_and_repairs_exactly_once() {
     bounded(async {
@@ -330,8 +307,6 @@ async fn a_failed_projection_commit_preserves_history_and_repairs_exactly_once()
         f.gates[0].wait_entered().await;
         gate.parked(1).await;
         activity_published(&f, &target.session_id).await;
-        // The independent activity write is settled; inject the fault into
-        // exactly the parked preview publication.
         f.manager
             .sessions
             .catalog
@@ -350,8 +325,6 @@ async fn a_failed_projection_commit_preserves_history_and_repairs_exactly_once()
         }
         f.gates[0].release();
         completion.observed(&connection, &target).await;
-        // Canonical history is exactly the turn: one ordinary user boundary
-        // and one assistant response.
         let path = f
             .manager
             .sessions
@@ -396,8 +369,6 @@ async fn a_failed_projection_commit_preserves_history_and_repairs_exactly_once()
             panic!("summary")
         };
         assert_eq!(summary.preview, None);
-        // The fault was one-shot; the explicit repair seam derives and
-        // publishes exactly the first line.
         assert_eq!(
             f.manager
                 .sessions
@@ -426,11 +397,6 @@ async fn a_failed_projection_commit_preserves_history_and_repairs_exactly_once()
     .await;
 }
 
-// Image-only case (extra, app-server plane): a first boundary with no
-// renderable text — an upload-only turn — settles the projection as absent
-// through the publisher itself, and a later text turn never repaints it:
-// the one-shot publisher is spent, repair/report seams treat the settled
-// `None` as final.
 #[tokio::test]
 async fn an_upload_only_first_turn_settles_the_projection_absent_and_never_repaints() {
     bounded(async {
@@ -485,8 +451,6 @@ async fn an_upload_only_first_turn_settles_the_projection_absent_and_never_repai
             panic!("summary")
         };
         assert_eq!(summary.preview, None);
-        // The one-shot publisher is spent: a later text turn commits, but
-        // the settled `None` never gets repainted.
         let completion = AttemptCompletion::capture(&f, &target);
         let reply = call(
             &connection,
@@ -517,15 +481,6 @@ async fn an_upload_only_first_turn_settles_the_projection_absent_and_never_repai
     .await;
 }
 
-/// Issue #386 regression A (native half): the real window between the
-/// canonical commit and the display-projection commit.
-///
-/// The one-shot publisher is parked *after* it renders its line and *before*
-/// it takes the catalog mutex, so an ordinary `session/summary` read really is
-/// served — and really does answer `preview: null` — while publication is
-/// still outstanding. Releasing publication then produces the Session-scoped
-/// metadata invalidation a live client needs, with no further user turn and no
-/// client-initiated retry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_parked_publication_serves_a_null_summary_then_invalidates_it() {
     bounded(async {
@@ -552,10 +507,7 @@ async fn a_parked_publication_serves_a_null_summary_then_invalidates_it() {
         )
         .await;
         assert!(matches!(reply, MethodResult::TurnInputAccepted { .. }));
-        // The provider request proves the canonical user boundary committed.
         f.gates[0].wait_entered().await;
-        // The publisher has derived its line and is parked before the catalog
-        // mutex. It therefore cannot be blocking the read below.
         gate.parked(1).await;
         let MethodResult::SessionSummary { summary } = call(
             &connection,
@@ -573,8 +525,6 @@ async fn a_parked_publication_serves_a_null_summary_then_invalidates_it() {
             "canonical history exists and the projection is still unpublished"
         );
 
-        // Consume the independently committed activity invalidation while the
-        // preview is still parked, so coalescing cannot merge the two facts.
         loop {
             if let NotificationMethod::SummaryInvalidated {
                 session_id,
@@ -591,18 +541,13 @@ async fn a_parked_publication_serves_a_null_summary_then_invalidates_it() {
             .await
             .expect("the publisher outlives its runtime");
         assert!(probe.borrow().published);
-        // The native metadata owner announces the change by Session identity.
         let invalidated = loop {
             if let NotificationMethod::SummaryInvalidated {
                 session_id,
-                catalog_changed,
+                catalog_changed: false,
             } = connection.next_notification().await.notification
             {
-                // The human commit separately invalidates recency. Wait for
-                // the preview-only invalidation after releasing its gate.
-                if !catalog_changed {
-                    break session_id;
-                }
+                break session_id;
             }
         };
         assert_eq!(
@@ -632,9 +577,6 @@ async fn a_parked_publication_serves_a_null_summary_then_invalidates_it() {
     .await;
 }
 
-/// Issue #386 regression (App Server plane): a Session cold-loaded straight
-/// onto a branch repairs its **root** subject, arms no publisher on the branch,
-/// and writes nothing the second time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_loading_a_branch_repairs_the_projection_from_the_session_root() {
     bounded(async {
@@ -669,8 +611,6 @@ async fn cold_loading_a_branch_repairs_the_projection_from_the_session_root() {
                 .unwrap();
             root.load_head().unwrap().revision
         };
-        // Cut before the root's only boundary: the branch retains no root
-        // message and can disagree with the root about its first message.
         let branch = sessions
             .branch_session_node(&session.id, &root_node, revision, &boundary)
             .await
@@ -736,7 +676,6 @@ async fn cold_loading_a_branch_repairs_the_projection_from_the_session_root() {
                 .is_none(),
             "a branch runtime is never the projection subject, so no publisher is armed"
         );
-        // The branch's canonical history is untouched by Session metadata repair.
         assert_eq!(
             store(
                 &sessions
@@ -749,10 +688,6 @@ async fn cold_loading_a_branch_repairs_the_projection_from_the_session_root() {
             branch_canonical
         );
 
-        // Write-level idempotence across a *second cold composition*, not a
-        // detach/reattach cycle: detach only releases an external claim, so the
-        // branch runtime is unloaded through its real owner and its retirement
-        // is proven before the repair-capable composition runs again.
         let generation = f
             .manager
             .sessions

@@ -1,6 +1,3 @@
-//! Child-local authorization and cleanup evidence. Only this relay can
-//! translate its logical MCP keys to the parent's physical keys.
-
 use super::{ChildMcpOperation, OperationId};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::io;
@@ -56,7 +53,6 @@ impl Identities {
         Ok(())
     }
 
-    // Stream outstanding duties only. Keep the index through physical cleanup.
     pub(super) fn release(
         &self,
         release: impl Fn(ChildMcpOperation) -> io::Result<()>,

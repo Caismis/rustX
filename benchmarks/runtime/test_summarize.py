@@ -42,8 +42,6 @@ class LifecycleAccounting(unittest.TestCase):
         self.assertEqual(totals['product_post_turn']['wchar'], 6 * 4096 * 3)
         self.assertEqual(teardown['cpu_us'], 20000)
         self.assertEqual(teardown['wall_us'], 100)
-        # The complete window remains reconstructible without assigning the
-        # reaped provider's lifetime I/O to product maintenance.
         self.assertEqual(totals['product_lifecycle']['write_bytes'] + teardown['write_bytes'],
                          8 * 4096 + 299008)
 

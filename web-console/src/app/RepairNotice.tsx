@@ -45,7 +45,6 @@ export function RepairNotice({ client, viewDetails, acknowledgements }: {
 }) {
   const tx = useTranslation();
   const observations = useClientSelector(client, state => state.sourceRepairs);
-  // Re-render whenever the acknowledgements change, here or in another tab.
   useSyncExternalStore(acknowledgements.subscribe, acknowledgements.version);
   const repairs = unacknowledgedRepairs(observations, acknowledgements);
   if (repairs.length === 0) return null;

@@ -107,8 +107,6 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     expect(readFileSync(source, 'utf8')).not.toContain('reasoning_profile_order');
     await modal.getByRole('button', { name: 'Configure reasoning order', exact: true }).click();
     await expectOrder(['a-high', 'z-off']);
-    // The ordered list keeps real decimal markers: li stays display:list-item
-    // and inherits list-decimal from the ol (the inner row wrapper owns flex).
     expect(await list.locator('li').first().evaluate(row => getComputedStyle(row).display)).toBe('list-item');
     expect(await list.locator('li').first().evaluate(row => getComputedStyle(row).listStyleType)).toBe('decimal');
     expect(await list.evaluate(element => getComputedStyle(element).listStyleType)).toBe('decimal');
@@ -116,7 +114,6 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     await up.focus(); await up.press('Enter');
     await expect(up).toBeFocused();
     await expectOrder(['z-off', 'a-high']);
-    // Reorder leaves the current invalid parameter buffer mounted and unsaved.
     const json = modal.getByRole('textbox', { name: 'API parameters (JSON)', exact: true });
     await json.fill('{"request_params":');
     await modal.getByRole('button', { name: 'Move a-high up', exact: true }).click();
@@ -146,7 +143,6 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     await modal.getByRole('button', { name: 'Move a-high up', exact: true }).click();
     await modal.getByRole('button', { name: 'Delete profile z-off', exact: true }).click();
     await modal.getByRole('button', { name: 'Cancel', exact: true }).click();
-    // Cancelling a dirty draft asks first; Discard and leave restores the committed values.
     const leave = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
     await leave.getByRole('button', { name: 'Discard and leave', exact: true }).click();
     await open(); await expectOrder(['z-off', 'a-high']);
@@ -159,7 +155,6 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     const cleared = readFileSync(source, 'utf8');
     expect(cleared).not.toContain('reasoning_profile_order');
     for (const retained of ['a-high', 'z-off', '512', 'effort']) expect(cleared).toContain(retained);
-    // The final deletion removes the order and Profile collection together.
     await modal.getByRole('button', { name: 'Configure reasoning order', exact: true }).click();
     await modal.getByRole('button', { name: 'Delete profile a-high', exact: true }).click();
     await expectOrder(['z-off']);

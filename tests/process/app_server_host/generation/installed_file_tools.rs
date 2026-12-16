@@ -1,5 +1,3 @@
-//! Budgeted native file calls through the installed Server and Client pair.
-
 use super::*;
 use std::sync::{Arc, Mutex};
 
@@ -44,9 +42,6 @@ struct Wire {
 
 fn carries_tool_work(request: &ClientRequest) -> bool {
     match request {
-        // Watching the Workspace can trigger ordinary source revalidation
-        // after Edit publishes. Count lookups of either tool file, regardless
-        // of how the tool chooses to obtain its content.
         ClientRequest::GetMetadata { relative_path }
         | ClientRequest::ReadRange { relative_path, .. }
         | ClientRequest::ResolveResourceEntry {
@@ -266,7 +261,6 @@ async fn installed_file_tools(spill: bool) {
         let client_proc = PathBuf::from(format!("/proc/{client}"));
         let mut peer = Peer::connect(&address).await;
         let target = peer.follow(initial.active_conversation_id).await;
-        // Attachment may capture configuration. Counters start at the turn.
         *wire.lock().unwrap() = Wire::default();
         let (server_before, server_writes) = counters(&server_proc);
         let (client_before, client_writes) = counters(&client_proc);

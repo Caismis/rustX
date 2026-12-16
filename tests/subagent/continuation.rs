@@ -1,5 +1,3 @@
-//! A real process/store continuation proof. Provider gates are explicit
-//! activation frontiers; no elapsed delay establishes lifecycle order.
 use super::*;
 use rustx::durable::JournalStore;
 use rustx::runtime::subagent::{AgentState, SubagentState};
@@ -215,8 +213,6 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
         .await
         .unwrap();
     let mut admitted = snapshot(&mut process).await;
-    // Issue #462: the Root admits `explore`, so the whole Agent control group
-    // is active, exactly once each.
     let tools = process.capability_tools().await;
     for control in [
         "subagent",
@@ -309,8 +305,6 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
         frozen_location.target_cursor.unwrap()
     );
 
-    // Resume must use the admitted Agent authority, never re-read this
-    // changed named definition or current model configuration from disk.
     let definition = root.path().join("workspace/.agents/agents/explore.toml");
     let changed = std::fs::read_to_string(&definition).unwrap().replace(
         EXPLORE_INSTRUCTIONS,
@@ -410,7 +404,6 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
     assert!(history.contains("CHILD-ANSWER: three files"));
     assert!(history.contains("CONTINUE-411"));
     assert!(history.contains("SECOND-ANSWER: retained history"));
-    // The directory covers every activation even when only one row is loaded.
     let Ok(MethodResult::ConversationTurns {
         page: newest_outline,
     }) = process
@@ -443,8 +436,6 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
     };
     assert_eq!(older_outline.total, 2);
     assert_eq!(older_outline.turns[0], first_turn);
-    // Native pending adoption advances M, so the old full read cut expires;
-    // its immutable original Turn/C location remains exactly the same.
     assert!(older_outline.cut.mutation_revision > first_outline.cut.mutation_revision);
     let expired = process
         .call(Method::AgentTranscript {
@@ -518,11 +509,6 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
     let (status, stderr) = process.shutdown().await;
     assert!(status.success(), "{status}: {stderr}");
 
-    // Recovery reconstructs Agent ownership and the latest activation from
-    // durable execution facts; resuming still opens the same child history.
-    // Issue #462 A11: the reopened Root admits no named Agent, so it composes
-    // none of the five model-facing controls, yet the existing durable
-    // identity keeps its authorized typed controls.
     let unadmitted = SESSION_TOML.replace(r#"agents = ["explore"]"#, "agents = []");
     assert_ne!(unadmitted, SESSION_TOML);
     let mut recovered = reopen_parent(
@@ -633,8 +619,6 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
     assert!(status.success(), "{status}: {stderr}");
 }
 
-/// Public per-Agent pages and original-value reads must agree with the
-/// authoritative lifecycle already published in the parent snapshot.
 async fn assert_agent_page_matches_snapshot(
     process: &mut Parent,
     expected: &rustx::runtime_client::snapshot::RuntimeClientAgent,
@@ -718,9 +702,6 @@ fn report_count(snapshot: &rustx::runtime_client::RuntimeClientSnapshot, marker:
     }).count()
 }
 
-// Terminal publication admits parent inbound; the parent's Agent Loop commits
-// its canonical message at its next legal boundary. Snapshot round trips
-// observe that separate owner without assuming settlement means consumption.
 async fn snapshot_with_reports(
     process: &mut Parent,
     markers: &[&str],
@@ -741,7 +722,6 @@ async fn snapshot_with_reports(
     .expect("parent commits the admitted final reports")
 }
 
-/// Failure-only native evidence: no configuration or provider payload is printed.
 async fn recovered_resume_diagnostic(
     mut process: Parent,
     root: &std::path::Path,
@@ -788,7 +768,6 @@ async fn recovered_resume_diagnostic(
         stderr_tail(&stderr)
     );
     eprintln!("{shutdown}");
-    // The product owner has physically exited before any cold catalog handle.
     let controller = match rustx::local_runtime::session_controller::SessionController::open(
         &root.join("private"),
     ) {
@@ -875,7 +854,6 @@ struct ColdTraceEvidence {
     path: Vec<String>,
 }
 
-/// The actual inactive Child page owns the exact original terminal selection.
 async fn cold_trace_evidence(
     process: &mut Parent,
     agent: &rustx::runtime_client::snapshot::RuntimeClientAgent,

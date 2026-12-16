@@ -80,8 +80,6 @@ export class SessionLifecycles {
     return work;
   }
   reconnect() {
-    // Each bounded actor owns restoration and its terminal outcome. One cold
-    // runtime cannot hold transport readiness or another Session's admission.
     for (const id of this.actors.keys()) void this.command(id, { kind: 'open', current: () => true }, false, true).catch(() => {});
   }
   waitForOpen(id: string) {

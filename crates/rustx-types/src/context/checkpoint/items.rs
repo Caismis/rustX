@@ -1,5 +1,3 @@
-//! Retain the leading summary and a small prefix. Each reader opens an independent
-//! cursor on the immutable suffix, including during fork remapping and replay.
 use super::{CheckpointError, CheckpointItem};
 use serde::{Deserialize, Serialize, de, ser::SerializeSeq};
 use std::{borrow::Cow, io::BufReader, sync::Arc};

@@ -34,7 +34,6 @@ use super::*;
 use crate::durable::sqlite::commit_counter;
 use crate::runtime::ManualMonotonicClock;
 
-/// Reads one workspace-relative text file through the real Tool lifecycle.
 struct FileReadTool;
 
 impl ToolExecutor for FileReadTool {
@@ -140,7 +139,7 @@ struct TurnCommits {
     wal_bytes: u64,
 }
 
-#[allow(clippy::too_many_lines)] // one complete deterministic fixture boundary
+#[allow(clippy::too_many_lines)]
 async fn measure_turn(tool: bool, queue_follow_up: bool, edit_and_remove: bool) -> TurnCommits {
     let definition = file_read_definition();
     let mut registry = ToolRegistry::new();
@@ -175,8 +174,6 @@ async fn measure_turn(tool: bool, queue_follow_up: bool, edit_and_remove: bool) 
     fixture.runtime.activate();
     await_fixture_activation(&fixture.host).await;
 
-    // The real Tool reads a real file, so the measured turn includes a
-    // successful builtin read rather than a fabricated result.
     std::fs::write(
         fixture.directory.path().join("workspace/commit-count.txt"),
         "warmed turn read\n",
@@ -192,7 +189,6 @@ async fn measure_turn(tool: bool, queue_follow_up: bool, edit_and_remove: bool) 
         .subscribe_events(checkpoint.cursor)
         .expect("subscribe");
 
-    // Warm the Conversation: one complete text turn settles and projects.
     fixture
         .host
         .submit_inbound(submit_content("warm the conversation"))
@@ -208,9 +204,6 @@ async fn measure_turn(tool: bool, queue_follow_up: bool, edit_and_remove: bool) 
     fixture.host.projection_settled().await;
     while let EventDelivery::Event(_) = subscription.try_next() {}
 
-    // Start each measured turn from an empty WAL so the byte delta is the
-    // turn's own physical write volume. The checkpoint is outside the
-    // observation and outside the measured turn.
     fixture
         .store
         .as_ref()
@@ -321,8 +314,6 @@ async fn measure_turn(tool: bool, queue_follow_up: bool, edit_and_remove: bool) 
     measured
 }
 
-/// Hold each provider segment open while advancing the same clock as the
-/// publication timer. The oversized delta forces a live release immediately.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn held_partials_commit_once_per_elapsed_second() {
     for seconds in [0, 2] {

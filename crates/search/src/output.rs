@@ -1,7 +1,3 @@
-//! Select records independently of preview size. The first clipped row starts
-//! an anonymous file seeded with the still complete preview. Subsequent rows
-//! stream straight to disk, including any context beyond the display budget.
-
 use std::fs::File;
 use std::io::{BufWriter, Seek, Write};
 use std::path::PathBuf;

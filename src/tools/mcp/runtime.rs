@@ -1,13 +1,3 @@
-//! One negotiated MCP transport generation: [`McpServerRuntime`].
-//!
-//! The runtime is the owner type every other module of the adapter extends
-//! with focused `impl McpServerRuntime` blocks. This module holds its state,
-//! its health facts (protocol poison, transport loss, close), the catalog
-//! read, and the close/settlement sequence. Connection construction lives in
-//! `connect`, invocation orchestration in `invocation`, the one physical
-//! request owner in `request`, and the SEP-2663 task driver in
-//! `task_driver`.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -57,13 +47,6 @@ pub struct McpServerRuntime {
     pub(super) capabilities: McpNegotiatedCapabilities,
     pub(super) instructions: Option<Arc<str>>,
     pub(super) server_display: super::catalog::McpServerDisplay,
-    /// Whether this peer advertised the SEP-2663 Tasks extension in its
-    /// negotiated server capabilities (Issue #243).
-    ///
-    /// It is the **server side** of the capability contract, retained because
-    /// advertisement is authority: a peer that never declared the extension
-    /// may not silently acquire the right to answer `tools/call` with a
-    /// `CreateTaskResult` and hand rustX a remote lifecycle to drive.
     pub(super) server_tasks: bool,
     pub(super) peer: rmcp::Peer<RoleClient>,
     pub(super) service:
@@ -71,27 +54,12 @@ pub struct McpServerRuntime {
     pub(super) handler: McpClientHandler,
     pub(super) process: Option<Arc<tokio::sync::Mutex<SupervisedInteractiveProcess>>>,
     pub(super) remote_stdio: Option<Arc<super::stdio::Session>>,
-    /// Closed by the owning capability drain before physical process
-    /// settlement is awaited. Stale executor handles cannot start another
-    /// remote request after the runtime's process boundary closes.
     pub(super) closed: Arc<AtomicBool>,
-    /// Serializes the close write boundary against every in-flight MCP
-    /// catalog/request operation. The capability drain waits for this write
-    /// lock, so a remote effect that began before close is settled before the
-    /// runtime can publish quiescence and a stale reader that begins after
-    /// close observes `closed` before it reaches the peer.
     pub(super) call_gate: Arc<tokio::sync::RwLock<()>>,
-    /// The owned inline-lifecycle notification task. Capability drain joins
-    /// it after closing the service, so a buffered notification cannot call
-    /// back into capability invalidation after physical/runtime settlement.
     pub(super) subscription: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(super) invalidation: Arc<McpInvalidationState>,
     pub(super) catalog_publication: Option<super::catalog_store::CatalogPublication>,
     pub(super) change_notify: Arc<tokio::sync::Notify>,
-    /// The generic stdio protocol-corruption observation seam: a confirmed
-    /// structurally invalid peer message recorded by the transport tee.
-    /// Once set, this generation is poisoned — no operation on it may
-    /// settle as healthy.
     pub(super) protocol_violation: Arc<framing::ProtocolViolationRecorder>,
     /// The rustX-owned local ownership of this generation's in-flight HTTP
     /// requests (Issue #205), for Streamable HTTP only.
@@ -111,7 +79,6 @@ pub struct McpServerRuntime {
     /// reads it to retire this generation before any later request is
     /// dispatched.
     pub(super) transport_failure: Mutex<Option<String>>,
-    /// Test-only close synchronization/fault seam, installed at most once.
     #[cfg(test)]
     pub(super) close_probe: std::sync::OnceLock<Arc<test_sync::CloseProbe>>,
 }
@@ -193,15 +160,11 @@ impl McpServerRuntime {
         Some(bound_error(&reason))
     }
 
-    /// Reject catalog work through the same protocol-poison owner as calls.
-    /// Reading a health diagnostic alone does not request physical shutdown.
     pub(super) async fn reject_unusable_transport(&self) -> Option<String> {
         let reason = self.unusable_reason()?;
         Some(self.poisoned_protocol_violation().await.unwrap_or(reason))
     }
 
-    /// Sanitize one peer/transport fragment before bounding it or adding native
-    /// identities, counts, status text and transport-generation attribution.
     pub(super) fn peer_diagnostic(&self, message: &str) -> String {
         bound_error(&self.credentials.redact(message))
     }
@@ -286,10 +249,6 @@ impl McpServerRuntime {
         } else {
             Ok(())
         };
-        // The service close above cancels request futures. Crossing the write
-        // barrier now proves that every call or notification that began
-        // before close has returned. Callbacks that begin after the barrier
-        // observe `closed` and return without mutating invalidation state.
         {
             let _call_gate = self.call_gate.write().await;
         }
@@ -358,13 +317,11 @@ impl McpServerRuntime {
             .request_states()
     }
 
-    /// Current progress cardinality, including pre-admission tombstones.
     #[cfg(all(test, feature = "mcp-fixture"))]
     pub(crate) fn tracked_progress_requests(&self) -> usize {
         self.handler.progress.tracked_requests()
     }
 
-    /// Installs the test-only close synchronization/fault seam.
     #[cfg(test)]
     pub(crate) fn install_close_probe(&self, probe: Arc<test_sync::CloseProbe>) {
         assert!(
@@ -373,10 +330,6 @@ impl McpServerRuntime {
         );
     }
 
-    /// Parks the generation close task after this runtime has returned from
-    /// `close`, but before the generation's retirement registry and runtime
-    /// failure callback are published. The generation completion boundary is
-    /// intentionally later than this hook.
     #[cfg(test)]
     pub(super) async fn wait_before_retirement_failure_publication(&self) {
         if let Some(probe) = self.close_probe.get() {
@@ -384,11 +337,6 @@ impl McpServerRuntime {
         }
     }
 
-    /// Fails closed after a confirmed peer protocol violation: this
-    /// generation stops accepting new remote work (`closed`) and its owned
-    /// stdio process is asked to retire. Physical settlement proof still
-    /// goes through the ordinary `close()`/generation-retirement
-    /// ownership — this only fences the protocol boundary, promptly.
     async fn poison_after_protocol_violation(&self) {
         self.closed.store(true, Ordering::Release);
         if let Some(process) = &self.process {
@@ -410,11 +358,6 @@ impl McpServerRuntime {
         )))
     }
 
-    /// The bounded transport-generation tag carried by MCP diagnostics.
-    ///
-    /// It is what correlates one call's outcome with one concrete negotiated
-    /// transport authority: an ambiguous call names the generation it died
-    /// on, and a later successful call names the replacement.
     pub(super) fn generation_tag(&self, generation: u64) -> String {
         format!(
             "MCP server '{}' connection generation {generation}",
@@ -433,8 +376,6 @@ pub(super) fn protocol_violation_error(server_id: &McpServerId, violation: &str)
     ))
 }
 
-/// The execution-time protocol-violation diagnostic carried by a failed
-/// tool result.
 fn protocol_violation_call_diagnostic(server_id: &McpServerId, violation: &str) -> String {
     format!(
         "MCP protocol violation: server '{server_id}' emitted a structurally invalid stdio \

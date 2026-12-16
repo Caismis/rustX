@@ -1,15 +1,3 @@
-/**
- * The TUI consumes the generated #288 DTOs, not a hand-maintained wire mirror.
- *
- * `protocol/app-server/fixtures.json` is written by Rust from the authoritative
- * App Server DTOs. This suite feeds those exact bytes through the client's real
- * classification path, so the contract under test is "the client understands
- * what Rust actually serializes" rather than "two transcriptions of the
- * protocol agree with each other".
- *
- * Runtime decoding uses the same generated schema as the TypeScript DTOs.
- */
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
@@ -47,7 +35,6 @@ it('decodes optional Model reasoning order without changing Profile identities',
     assert.equal(model.default_profile, 'a-high');
     if (id === 'ordered-model') assert.deepEqual(model.reasoning_profile_order, ['z-low', 'a-high']);
     else assert.equal(Object.hasOwn(model, 'reasoning_profile_order'), false);
-    // The strict structural boundary delegates permutation validation to native.
     model.reasoning_profile_order = [42];
     assert.equal(decodeProtocolMessage(fixture), undefined);
   }
@@ -85,8 +72,6 @@ describe("Rust-produced App Server fixtures", () => {
         request || isResponse(record) || isNotification(record),
         `unclassified fixture: ${JSON.stringify(message)}`,
       );
-      // The classes are mutually exclusive: a response is never routed as a
-      // notification, and a notification never settles a pending request.
       assert.ok(!(isResponse(record) && isNotification(record)));
     }
   });
@@ -101,8 +86,6 @@ describe("Rust-produced App Server fixtures", () => {
         "a response carries exactly one of result or error",
       );
       if (isFailure(response)) {
-        // Every typed failure renders without throwing, and never degrades to
-        // a bare numeric code.
         const described = describeRpcError(response.error);
         assert.equal(typeof described, "string");
         assert.ok(described.length > 0);
@@ -119,8 +102,6 @@ describe("Rust-produced App Server fixtures", () => {
       "an exact domain crosses the wire as text",
     );
     JSON.parse(encoded, (_key, value: unknown) => {
-      // Opaque Trace cursors may contain digits inside a larger string.
-      // Inspect JSON value types instead of treating every digit run as u64.
       if (typeof value === "number" && Number.isInteger(value)) {
         assert.ok(Number.isSafeInteger(value), "no exact domain crosses the wire as an unsafe JSON number");
       }
@@ -140,9 +121,6 @@ describe("Rust-produced App Server fixtures", () => {
       .map((message) => message.params?.target)
       .find((candidate) => candidate !== undefined);
     assert.ok(target, "the fixture set addresses an attachment");
-    // Session, Conversation, runtime incarnation and attachment are separate
-    // domains. A client that collapsed any two of them would let a stale
-    // incarnation's events reach its replacement.
     assert.deepEqual(Object.keys(target).sort(), [
       "attachment_id",
       "conversation_id",

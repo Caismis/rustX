@@ -2,11 +2,11 @@
 
 The [register](capacity-baseline.tsv) lists 199 historical limits from `b0ede1f45` plus R1–R4. Columns through `Boundaries to verify` preserve that inventory. The units, scope, failure cases and recovery paths there define what to recheck. Historical line numbers and sizes can differ from the current implementation.
 
-The #666 source review covers `5b199c92d` on `d17db1336`. Read `Decision` for the current unit, scope and recovery contract alongside the historical boundary cases. Use the owner and consumer paths, symbols and one-based lines for the current trace. For composite entries follow **all** `Findings` into the [verification record](capacity-verification.md) for the other branches. `Evidence record` still refers to that document’s physical measurements and contract decisions. `contract` links a deterministic check without a separate physical measurement.
+The #666 source review covers `5b199c92d` on `d17db1336`. Read `Decision` for the current unit, scope and recovery contract alongside the historical boundary cases. Current anchors pair a path with a unique source prefix. A scope before ` > ` distinguishes methods with the same name. For composite entries follow **all** `Findings` into the [verification record](capacity-verification.md) for the other branches. `Evidence record` still refers to that document’s physical measurements and contract decisions. `contract` links a deterministic check without a separate physical measurement.
 
 ### V01 candidate evidence
 
-`Test anchors` gives one `path:line#test` per declaration. `Observed` follows the same order. A passing anchor establishes only the assertions in that test. For example, K08’s sparse copy checks lengths and tails. It cannot establish whole-file equality, peak memory or completion through the Skill dialog.
+`Test anchors` gives one `path#test` per declaration. `Observed` follows the same order. A passing anchor establishes only the assertions in that test. For example, K08’s sparse copy checks lengths and tails. It cannot establish whole-file equality, peak memory or completion through the Skill dialog.
 
 | Observed | Evidence and limits |
 | --- | --- |

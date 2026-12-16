@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source tests. */
 // @vitest-environment jsdom
-/** Bootstrap serialization and resource creation in the receiving document's environment. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runInNewContext } from 'node:vm'
 import { createHtmlDocument } from '../src/app/components/workbench-documents/html/bootstrap.ts'

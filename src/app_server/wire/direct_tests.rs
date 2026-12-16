@@ -173,7 +173,6 @@ fn direct_wire_preserves_exact_native_record_limit_and_errors() {
         assert_wire(&value);
         assert_eq!(serde_json::to_vec(&value).is_ok(), extra == 0);
     }
-    // Escaping consumes encoded bytes, not the source string's UTF-8 length.
     let value = request("\n".repeat((limit - overhead) / 2 + 1));
     assert_wire(&value);
     assert!(serde_json::to_vec(&value).is_err());

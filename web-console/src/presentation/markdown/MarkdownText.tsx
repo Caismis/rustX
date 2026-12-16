@@ -74,12 +74,6 @@ export function useSettledMarkdownParts(parts: readonly (string | null)[] | unde
   }, [parts, labels, fileMentions])
 }
 
-/**
- * Streaming render state for one growing message: the incremental parser,
- * the frozen blocks' cached elements, and the reference/footnote state their
- * rendering consumed (footnote numbering assigned to frozen references is
- * final, so the tail continues from a copy of it each frame).
- */
 class StreamingRenderer {
   private readonly parser = new IncrementalMarkdownParser(parseGfm)
   private generation = -1
@@ -113,9 +107,6 @@ class StreamingRenderer {
     }
     const newlyFrozen = frozen.slice(this.frozenCount)
     collectReferenceTargets(newlyFrozen.map(block => block.node), this.frozenTargets)
-    // Targets visible this frame: everything frozen so far plus the current
-    // tail parse — a newly frozen block's references resolved against the
-    // same parse tree its definitions came from.
     const frameTargets: ReferenceTargets = {
       definitions: new Map(this.frozenTargets.definitions),
       footnotes: new Map(this.frozenTargets.footnotes),
@@ -129,8 +120,6 @@ class StreamingRenderer {
         footnoteOrder: this.frozenFootnoteOrder,
         footnoteCounts: this.frozenFootnoteCounts,
       }
-      // Separator newlines are cached alongside the elements so the
-      // assembled children match the settled pipeline's block wrapping.
       const batch = [...this.frozenElements]
       for (const element of renderBlocks(newlyFrozen, frozenContext)) {
         if (batch.length > 0) batch.push('\n')

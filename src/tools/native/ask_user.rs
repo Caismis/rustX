@@ -24,7 +24,6 @@ use crate::tools::types::{
 /// The canonical model-facing name of the native questionnaire tool.
 pub const ASK_USER_NAME: &str = crate::tools::executor::ASK_USER_TOOL_NAME;
 
-/// Bounds the complete model-facing argument diagnostic, including its prefix.
 const MAX_ARGUMENT_DIAGNOSTIC_BYTES: usize = 1024;
 
 fn invalid_arguments(detail: impl std::fmt::Display) -> String {

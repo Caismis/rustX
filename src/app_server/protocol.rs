@@ -75,8 +75,6 @@ impl RequestId {
     /// Validate the re-encoded identity, including JSON escaping, before admission.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        // Even unescaped JSON needs two quote bytes. Refuse a giant typed
-        // String before the serializer scans it for escaping.
         if matches!(self, Self::String(value) if value.len() > 254) {
             return false;
         }
@@ -191,7 +189,7 @@ pub enum ResourceUpload {
 /// A single public method space, with no nested Runtime Client envelope.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
-#[allow(clippy::large_enum_variant)] // Wire commands are short-lived and bounded by the transport frame.
+#[allow(clippy::large_enum_variant)]
 pub enum Method {
     #[serde(rename = "mcp/catalog")]
     McpCatalog {
@@ -1472,8 +1470,7 @@ pub enum Method {
 }
 
 impl Method {
-    /// A lost successful response can hide an execution or connection-state commit.
-    #[allow(clippy::too_many_lines)] // One exhaustive admission audit covers every public method.
+    #[allow(clippy::too_many_lines)]
     pub(crate) const fn may_commit(&self) -> bool {
         match self {
             Self::Goal { control, .. } => !matches!(control, crate::goal::GoalControl::Show),
@@ -2343,7 +2340,7 @@ pub enum MethodResult {
     },
 }
 
-#[allow(clippy::struct_excessive_bools)] // independent wire capability facts
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServerCapabilities {

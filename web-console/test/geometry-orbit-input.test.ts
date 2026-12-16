@@ -12,8 +12,6 @@ import GeometryPreview from '../src/app/components/documents/geometry/GeometryPr
 import type { GeometryLod } from '../src/app/components/documents/geometry/parse';
 import { GEOMETRY_LIMITS as L } from '../src/app/components/documents/geometry/limits';
 
-// Keep the installed OrbitControls implementation, including its absolute EPS.
-// Only the GPU boundary is replaced; inputs go through real DOM listeners.
 const imports = vi.hoisted(() => ({ cad: [] as { resolve: (value: unknown) => void; lod: (value: GeometryLod) => void }[] }));
 vi.mock('../src/app/components/documents/geometry/parse', () => ({ parseGeometry: (_bytes: unknown, _format: unknown, _signal: unknown, _stage: unknown, _take: unknown, lod: (value: GeometryLod) => void) => new Promise(resolve => { imports.cad.push({ resolve, lod }); }) }));
 const runtime = vi.hoisted(() => ({ renderers: [] as any[] }));
@@ -53,7 +51,7 @@ function mount() {
   const element = document.createElement('div'); document.body.append(element);
   Object.defineProperties(element, { clientWidth: { value: 640 }, clientHeight: { value: 480 } });
   const changed = vi.fn(), view = mountGeometry(element, object, new Box3().setFromObject(object), undefined, en, changed, vi.fn()); mounted.push(view);
-  view.select('0.1'); view.fit('top'); view.focus(); // Replaces OrbitControls through its public lifecycle.
+  view.select('0.1'); view.fit('top'); view.focus();
   draw(); changed.mockClear();
   const renderer = runtime.renderers.at(-1), canvas = renderer.domElement as HTMLCanvasElement;
   return { view, changed, renderer, canvas };
@@ -224,8 +222,6 @@ it.each(['perspective', 'orthographic'] as const)('replaces a whole-model tier w
     expect(camera.far).toBeGreaterThan(camera.position.distanceTo(distant.bounds.getCenter(new Vector3())) + Math.sqrt(3));
     pointer(document, 'pointermove', 340); pointer(document, 'pointerup', 340);
     expect(camera.position.distanceTo(before.position)).toBeGreaterThan(0);
-    // A growth update must not clamp a close camera or the orthographic zoom
-    // when the next real input calls OrbitControls.update().
     if (camera instanceof OrthographicCamera) expect(camera.zoom).toBe(before.zoom);
     else expect(camera.position.distanceTo(before.position)).toBeLessThan(1);
     for (const action of [() => view!.fit('front'), () => view!.reset()]) {
@@ -318,7 +314,6 @@ it.each(['axis', 'aligned-axis', 'canvas', 'external', 'moved-focus'] as const)(
   if (focus === 'axis' || focus === 'aligned-axis') {
     expect(document.activeElement).toBe(nextAxis);
     const nextView = focus === 'aligned-axis' ? 'left' : 'right'; expect(nextAxis.dataset.geometryAxis).toBe(nextView);
-    // No intervening frame: adopted labels and Enter behavior already read the final camera.
     act(() => { nextAxis.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); draw(); });
     const camera = runtime.renderers[0].render.mock.calls.at(-1)![1]; expect(camera).toBeInstanceOf(OrthographicCamera);
     expect(camera.position.x * (nextView === 'right' ? 1 : -1)).toBeGreaterThan(0);

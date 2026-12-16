@@ -1,11 +1,3 @@
-/**
- * Deterministic render helpers for the presentation suites.
- *
- * Rendering is proven without a terminal, which is the point: Pi sits at the
- * outermost layer and every correctness question below it is answerable from
- * strings.
- */
-
 import { replaceFromSnapshot } from "../../src/presentation/projection.ts";
 import { banded } from '../../src/ui/components/transcript-block.ts';
 import type { PresentationState } from "../../src/presentation/state.ts";
@@ -23,7 +15,6 @@ import { runtimeCursor, snapshot } from "./fixtures.ts";
 
 export { plainText as plain };
 
-/** A presentation state built from one snapshot. */
 export function stateOf(
   overrides: Parameters<typeof snapshot>[0] = {},
 ): PresentationState {
@@ -36,7 +27,6 @@ export function prefs(
   return { ...defaultPreferences(), ...overrides };
 }
 
-/** The plain text of one rendered block. */
 export function blockText(block: TranscriptBlock): string {
   if (block.kind === 'compaction') return banded(block).render(80).map(plainText).join('\n');
   return plainText(block.kind === "markdown" ? block.markdown : block.text);

@@ -59,8 +59,6 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'skills/list': { effect: 'read' },
   'skills/read': { effect: 'read' },
   'mcp/catalog': { effect: 'read', unbounded: true },
-  // Native admission gives only agent/observe the separate observation lane.
-  // These historical reads share ordinary capacity with transcript/projections.
   'conversation/changes': { effect: 'read' },
   'conversation/changeDiff': { effect: 'read' },
   'auxiliary/classify': { effect: 'side_effecting' },
@@ -94,19 +92,14 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/traceLocateTool': { effect: 'read' },
   'session/traceLocateWorkflow': { effect: 'read' },
   'agent/traceLocateWorkflow': { effect: 'read' },
-  // Inspection detail is a pure historical read: it advances no cursor,
-  // consumes no pending work, and settles nothing, so a lost response is
-  // safely retryable.
   'session/traceDetail': { effect: 'read' },
   'session/traceLive': { effect: 'read' },
   'session/projections': { effect: 'read' },
   'session/forkProjection': { effect: 'side_effecting' },
   'artifact/read': { effect: 'read' },
-  // Bounded pure reads under transport-granted delivery access.
   'delivery/read': { effect: 'read' },
   'delivery/range': { effect: 'read' },
   'delivery/locate': { effect: 'read' },
-  // Names an in-flight request of this connection only.
   'delivery/cancel': { effect: 'connection_local', lane: 'control' },
   'session/uploadPrepare': { effect: 'side_effecting' },
   'session/uploadStatus': { effect: 'read' },
@@ -118,13 +111,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/effectiveConfiguration': { effect: 'read' },
   'session/effectiveConfigurationValueRead': { effect: 'read' },
   'session/effectiveConfigurationPage': { effect: 'read' },
-  // Native owns the atomic source write (including targeted plugin selection
-  // edits on a bound Client) and the following consumer-state capture. A large
-  // source or retained consumer set can outlive an RPC clock. Expiring that
-  // clock cannot cancel publication and discards its receipt.
   'configuration/sourceWrite': { effect: 'side_effecting', unbounded: true },
-  // Exact scoped Workflow file reads and offline candidate checks: they
-  // execute, prepare and write nothing (Issue #491).
   'workflow/list': { effect: 'read' },
   'workflow/read': { effect: 'connection_local' },
   'workflow/documentBegin': { effect: 'connection_local' },
@@ -166,21 +153,16 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'agent/deliveryRead': { effect: 'read' },
   'agent/deliveryLocate': { effect: 'read' },
   'agent/sendMessage': { effect: 'side_effecting' },
-  // Waiting observes its captured activation; a lost response cannot mutate it.
-  // The client never automatically retries reads or mutations.
   'agent/wait': { effect: 'read', unbounded: true },
   'job/cancel': { effect: 'side_effecting', lane: 'control' },
   'agent/status': { effect: 'read' },
   'agent/interrupt': { effect: 'side_effecting', lane: 'control' },
-  // Negotiation and subscriptions die with this connection; neither changes
-  // authoritative product/runtime state. Re-establish them after reconnect.
   initialize: { effect: 'connection_local' },
   'server/info': { effect: 'read' },
   'server/diagnostics': { effect: 'read' },
   'session/list': { effect: 'read' },
   'session/exportPrepare': { effect: 'connection_local' },
   'session/summary': { effect: 'read' },
-  // Durable identity creation performs no runtime/MCP preparation.
   'thread/tools/stage': { effect: 'connection_local', lane: 'metadata' },
   'thread/tools/abort': { effect: 'connection_local', lane: 'metadata' },
   'thread/tools/read': { effect: 'read', lane: 'metadata' },
@@ -191,7 +173,6 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'thread/archive': {effect:'side_effecting',lane:'metadata'},
   'thread/unarchive': {effect:'side_effecting',lane:'metadata'},
   'thread/start': { effect: 'side_effecting', lane: 'metadata' },
-  // Exact inert metadata needed before submission intent and attachment.
   'session/read': { effect: 'read', lane: 'metadata' },
   'session/name': { effect: 'side_effecting' },
   'session/tree': { effect: 'read' },
@@ -206,10 +187,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/deletePreview': { effect: 'read' },
   'session/delete': { effect: 'side_effecting' },
   'session/recoverDeletion': { effect: 'side_effecting' },
-  // Native initialization and its submission-triggered deadline own this wait.
-  // Before submission an attachment may legitimately remain pending indefinitely.
   'thread/resume': { effect: 'side_effecting', lane: 'attachment', unbounded: true },
-  // First Send must reach native while its attachment is still preparing.
   'session/submissionIntent': { effect: 'side_effecting', lane: 'control' },
   'session/retryInitialization': { effect: 'side_effecting', lane: 'control' },
   'session/detach': { effect: 'side_effecting', lane: 'control' },

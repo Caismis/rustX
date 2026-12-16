@@ -1,6 +1,3 @@
-//! Model-facing Job reads and control. Only the Session owner can supply the
-//! descendant set. No invocation argument can select a Conversation or Agent.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -156,7 +153,6 @@ impl ConversationBackgroundRegistry {
         environment: &super::ToolEnvironment,
         cancellation: super::ExecutionCancellation,
     ) -> (ToolExecutionResult, bool) {
-        // Native Bash and the three Job controls declare no progress protocol.
         struct NoProgress;
         impl super::ProgressReporter for NoProgress {
             fn report(&self, _: super::ToolProgress) {}
@@ -249,7 +245,6 @@ impl ConversationBackgroundRegistry {
         Ok(std::iter::once(self.clone()).chain(descendants()))
     }
 
-    /// Resolve a handle only among the Jobs this scope supervises.
     fn owner_of(&self, job: JobId) -> Result<(Self, ToolExecutionId), JobControlError> {
         self.visible_owners()?
             .find_map(|registry| {
@@ -303,8 +298,6 @@ impl ConversationBackgroundRegistry {
         Ok((snapshot(record, &owner.agent_id), record.result.clone()))
     }
 
-    // A stop or drain must also wake when the runner exhausts its ability to
-    // confirm local containment. This is not a terminal Job observation.
     pub(crate) async fn wait_job(&self, id: &ToolExecutionId) -> Result<(), JobControlError> {
         let mut changes = self.state_version.subscribe();
         loop {
@@ -373,8 +366,6 @@ impl ConversationBackgroundRegistry {
             Err(error) => return Err(error),
         };
         let timed_out = if let Some(deadline) = deadline {
-            // An expired recovered observation cannot start another wait, even
-            // when the reconciled terminal snapshot is now immediately ready.
             if deadline <= tokio::time::Instant::now() {
                 true
             } else {
@@ -465,9 +456,6 @@ impl ConversationBackgroundRegistry {
         Ok(JobKill { job, outcome })
     }
 
-    // The original driver and its cancellation relay have returned. A later
-    // explicit kill can ask the same binding to reconcile the same operation.
-    // Taking the candidate elects one owner even with concurrent callers.
     fn retry_unconfirmed_stop(&self, id: &ToolExecutionId) -> Result<(), JobControlError> {
         let mut state = self.state();
         let index = *state.index.get(id).ok_or(JobControlError::UnknownJob)?;
@@ -493,8 +481,6 @@ impl ConversationBackgroundRegistry {
         Ok(())
     }
 
-    /// A Client may return an unknown business outcome with or without proof
-    /// of containment. The exact operation key survives output release.
     pub(super) async fn confirm_bash_settlement(
         &self,
         id: &ToolExecutionId,

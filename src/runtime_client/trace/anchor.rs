@@ -1,4 +1,3 @@
-//! Finite own lifecycle evidence from original native J and captured C headers.
 use super::TraceProjection;
 use crate::durable::ConversationStoreError;
 use crate::durable::observation::{
@@ -107,9 +106,6 @@ impl AnchorFacts {
             }) = end.bootstrap
             && let Some(preview) = reading.projection_head.summary_preview
         {
-            // The matched original Completed J already owns this finite
-            // projection summary. Never substitute the current projection head
-            // or a canonical Message for a historical compaction.
             self.truncated |= preview.truncated;
             self.preview = Some(TracePreview {
                 text: preview.text,
@@ -132,7 +128,6 @@ impl AnchorFacts {
             request.usage = terminal.usage;
         }
         if let Some(tool) = &mut self.tool {
-            // Actual J outcome remains positive before its canonical result exists.
             if tool.outcome.is_none() {
                 tool.outcome = terminal.tool_outcome;
             }
@@ -185,7 +180,6 @@ impl TraceProjection<'_> {
             use crate::context::operation::CompactionOperationPhase as Phase;
             use crate::observation::trace::types::TraceCompactionOutcome as Outcome;
             let compaction = facts.compaction.as_mut().expect("compaction anchor");
-            // A Committed status is not a substitute for its actual Completed fact.
             if compaction.outcome.is_none() {
                 compaction.outcome = match status.phase {
                     Phase::Failed => Some(Outcome::Failed),
@@ -256,7 +250,7 @@ impl TraceProjection<'_> {
         facts.has_detail = true;
         Ok(())
     }
-    #[allow(clippy::too_many_lines)] // Keep the exhaustive native Trace start vocabulary together.
+    #[allow(clippy::too_many_lines)]
     fn anchor_start(
         &self,
         facts: &mut AnchorFacts,
@@ -499,8 +493,6 @@ fn compaction_start(
         K::CompactionSkipped,
     ]
 }
-/// A Session-level record between Attempts: its own native position, no
-/// owning Attempt, Step or request.
 fn configuration_start(
     facts: &mut AnchorFacts,
     change: &crate::runtime::configuration_commit::ConfigurationChange,
@@ -509,7 +501,6 @@ fn configuration_start(
     facts.state = TraceState::Completed;
     facts.timing.ended_at = Some(facts.timing.started_at);
     facts.timing.duration_ms = Some(0);
-    // The retained instructions are read through the record's detail cut.
     facts.has_detail = true;
     facts.configuration = Some(change.clone());
     Vec::new()

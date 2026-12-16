@@ -369,7 +369,6 @@ it('live foreground overlays only its exact canonical occurrence when historical
  expect(oldRow.getByText('old-result')).toBeTruthy();
  expect(newRow.queryByText('old-result')).toBeNull();
  expect(oldRow.getByLabelText('Tool status').textContent).toBe('success');
- // Canonical settlement of this same occurrence wins over lagging live state.
  s.transcript.entries![1].tool_calls = [{ ...current, state: { type: 'settled', arguments: "{}", result: { status: { type: 'success' }, duration_ms: "1", content: [{ type: 'text', text: 'new-result' }] } } }];
  ui.rerender(<AgentTranscript snapshot={{ ...s }}/>);
  expect(newRow.getByLabelText('Tool status').textContent).toBe('success');
@@ -377,7 +376,6 @@ it('live foreground overlays only its exact canonical occurrence when historical
  expect(newRow.getByText('new-result')).toBeTruthy();
  expect(newRow.queryByText('old-result')).toBeNull();
  s.transcript.entries![1].tool_calls = [current];
- // A historical unresolved occurrence also cannot borrow B's live state.
  s.transcript.entries![0].tool_calls = [{ ...old, state: { type: 'assembled', arguments: "{}" } }];
  ui.rerender(<AgentTranscript snapshot={{ ...s }}/>);
  expect(oldRow.getByLabelText('Tool status').textContent).toBe('assembled');
@@ -508,7 +506,6 @@ async function slashFixture() {
 }
 it('slash model/profile choices retain native order across locales, dismiss locally and submit equivalent deliberate selections', async () => {
  const input = await slashFixture(); const baseline = server.requests.length;
- // The Session follows its Model's default: the default-Profile row is its own.
  for (const locale of ['zh', 'en'] as const) {
    act(() => localeController.setLocale(locale));
    expect(screen.getAllByRole('option').map(row => row.getAttribute('aria-label'))).toEqual(['exact/model', 'exact/model / deliberate', 'exact/model / brief', 'other']);
@@ -629,8 +626,6 @@ it('a late acknowledgement for the current-model gesture cannot report success a
  expect(count('session/setModel')).toBe(1);
 });
 
-/** One Model, `example/chat`, whose Profiles resolve like native: a pinned
- * Profile is itself, an absent one follows the catalog's current default. */
 function profileFixture(configured: import('../../protocol/app-server/v96').SessionModelConfig, models = ['example/chat'], profiles = ['balanced', 'fast']) {
   const state = { profiles, defaultProfile: profiles.length ? 'balanced' : undefined as string | undefined, revision: 1 };
   const base = cfg3Effective().effective_model;
@@ -647,14 +642,11 @@ function profileFixture(configured: import('../../protocol/app-server/v96').Sess
   });
   return {
     state,
-    /** Native moves the catalog default; a following Session resolves anew. */
     async moveDefault(profile: string) {
       state.defaultProfile = profile;
       server.snapshots.set('A', { ...server.snapshots.get('A')!, model: resolve(server.snapshots.get('A')!.model!.configured) });
       await server.client.refresh('A');
     },
-    /** Native publishes a new resource revision whose catalog declares these
-     * Profiles; the Session's configured selection is left as it was. */
     async publish(next: string[], defaultProfile?: string) {
       state.profiles = next; state.defaultProfile = defaultProfile; state.revision++;
       server.snapshots.set('A', { ...server.snapshots.get('A')!, resources: resources() });
@@ -674,7 +666,6 @@ async function profileMenu() {
 async function chooseRow(name: string) {
   const before = server.requests.length;
   await act(async () => fireEvent.click(screen.getByRole('menuitemradio', { name })));
-  // A mutation settles with its authoritative reread before the next gesture.
   if (sent().length && server.requests.length > before) await waitFor(() => expect(server.client.getSnapshot().views.A.modelMutation).toBeUndefined());
   await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
 }
@@ -801,7 +792,6 @@ it('choosing the selected Model keeps a pinned Profile; the default action clear
   expect(menu.trigger()).toContain('balanced');
   await act(async () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' }));
   await act(async () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' }));
-  // A different Model starts from its own native defaults.
   await openModels();
   fireEvent.click(screen.getByRole('menuitem', { name: 'Model' }));
   await chooseRow('example/other');
@@ -823,11 +813,9 @@ it('switching the primary Model resets primary settings and keeps the explicit S
   await chooseModel('example/other');
   expect(sent()).toEqual([{ model: 'example/other', auxiliary }]);
   expect(configured()).toEqual({ model: 'example/other', auxiliary });
-  // A Profile on the same Model changes only the pin.
   await profileMenu();
   await chooseRow('fast');
   expect(sent().at(-1)).toEqual({ model: 'example/other', auxiliary, profile: 'fast' });
-  // Returning to the Model default clears only the pin; repeats reach native.
   await profileMenu();
   await chooseRow('balanced');
   expect(sent().at(-1)).toEqual({ model: 'example/other', auxiliary });
@@ -835,8 +823,6 @@ it('switching the primary Model resets primary settings and keeps the explicit S
   await chooseRow('balanced');
   await chooseModel('example/other');
   expect(sent()).toHaveLength(5);
-  // Native refuses the switch: the refusal is presented and nothing retries
-  // with a reset Summary.
   server.handlers.set('session/setModel', () => { throw new RpcFailure({ code: -32602, message: 'Summary refused by native' }); });
   await openModels(); fireEvent.click(screen.getByRole('menuitem', { name: 'Model' })); await act(async () => fireEvent.click(screen.getByRole('menuitemradio', { name: 'example/chat' })));
   await waitFor(() => expect(screen.getAllByRole('alert').some(row => row.textContent?.includes('Summary refused by native'))).toBe(true));
@@ -876,13 +862,11 @@ it('a pinned Profile a Model without Profiles no longer declares is identified a
   let menu = await profileMenu();
   expect(menu.trigger()).toContain('example/chat'); expect(menu.trigger()).toContain('fast');
   expect(unavailable('fast')).toBe(true);
-  // The recovery action is the only Profile row; no default Profile is named.
   expect(within(screen.getAllByRole('menu').at(-1)!).getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['Use model defaults']);
   expect(menu.current('Use model defaults')).toBe(false);
   await act(async () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' }));
   await act(async () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' }));
   await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
-  // Choosing the selected Model keeps the pin.
   await openModels();
   fireEvent.click(screen.getByRole('menuitem', { name: 'Model' }));
   await chooseRow('example/chat');
@@ -892,7 +876,6 @@ it('a pinned Profile a Model without Profiles no longer declares is identified a
   expect(sent().at(-1)).toEqual(independent);
   expect(server.client.getSnapshot().views.A.snapshot?.model?.configured).toEqual(independent);
   expect(Object.hasOwn(sent().at(-1)!, 'profile')).toBe(false);
-  // Corrected: nothing left to recover, so no Profile submenu and no repeat.
   await openModels();
   expect(screen.queryByRole('menuitem', { name: 'Thinking effort' })).toBeNull();
   expect(unavailable('fast')).toBe(false);
@@ -901,8 +884,6 @@ it('a pinned Profile a Model without Profiles no longer declares is identified a
 });
 
 it('a published catalog that removes the pinned Profile leaves it configured and unavailable; a published Profile recovers it with the Summary policy kept', async () => {
-  // Issue #459: native publishes the catalog anyway and reports the pin
-  // unavailable, keeping the invocation it last resolved as a display fact.
   const independent = { model: 'example/chat', auxiliary: { mode: 'explicit' as const, model: 'example/summary' } };
   const fixture = profileFixture({ ...independent, profile: 'fast' }, ['example/chat'], ['balanced', 'fast', 'deep']); await server.attached('A'); render(<Control/>);
   server.snapshots.set('A', { ...server.snapshots.get('A')!, model: { ...server.snapshots.get('A')!.model!, unavailable: 'model example/chat declares no profile "fast"' } });
@@ -910,7 +891,6 @@ it('a published catalog that removes the pinned Profile leaves it configured and
   const menu = await profileMenu();
   expect(unavailable('fast')).toBe(true);
   expect(menu.trigger()).toContain('fast');
-  // Nothing is presented as in effect in its place.
   expect(menu.current('balanced')).toBe(false);
   expect(menu.current('deep')).toBe(false);
   await chooseRow('deep');
@@ -928,8 +908,6 @@ it('a catalog revision that drops a pinned Profile offers recovery while mounted
   await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
   const reads = count('session/models');
   server.held.add('session/models');
-  // A first revision's catalog read, answered while `fast` was still declared,
-  // is overtaken by the revision that removes every Profile.
   await act(async () => fixture.publish(['balanced', 'fast'], 'balanced'));
   const overtaken = await server.waitFor('session/models', reads + 1);
   const obsolete = server.commit(overtaken);
@@ -962,7 +940,6 @@ it('the menu retry forces a catalog reread with cached choices and a retained re
  expect(server.client.getSnapshot().views.A.modelIntent?.phase).toBe('failed');
  const cachedReads = count('session/models');
  expect(cachedReads).toBe(1);
- // Ordinary menu reopening still uses the already authoritative catalog.
  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Model and thinking effort' })));
  await openModels(); expect(count('session/models')).toBe(cachedReads);
  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Reread models' })));
@@ -1066,7 +1043,6 @@ it('rereads the Session model and closes the old picker when attachments have th
  }));
  for (const id of ['A', 'B']) server.snapshots.set(id, { ...snapshot(id), model_status: { available: true, body_deferred: true, binding_revision: '1' } });
  await server.attached('A', 'B');
- // Native Attachment IDs are local to each Session's runtime host.
  const state = server.client.getSnapshot();
  const views = Object.fromEntries(Object.entries(state.views).map(([id, view]) => [id, { ...view, target: { ...view.target!, attachment_id: 'attachment-1' } }]));
  vi.spyOn(server.client, 'getSnapshot').mockReturnValue({ ...state, views });

@@ -21,8 +21,6 @@ fn native_canonical_receipts_do_not_stage_retired_headers() {
         publish_source_fact(&mut actual, |projection| {
             projection.apply(ConversationObservation::ObservationBatch(observations));
         });
-        // The production fold consumes the receipt itself. Stage no headers
-        // in this independent direct-receipt oracle either.
         expected.install_content_metadata(
             receipt
                 .observation

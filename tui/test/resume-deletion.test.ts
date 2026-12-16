@@ -129,7 +129,7 @@ test("17–19: old continuation cannot resurrect rows; search and fresh page off
   const h = harness({ rows: [row("b0"), row("b1")], query: "b", nextOffset: 2 });
   const oldPage = deferred<{ sessions: SessionSummaryView[]; nextOffset?: number }>();
   h.setList(async () => oldPage.promise);
-  h.view.handleInput(down); h.view.handleInput(down); // starts old continuation
+  h.view.handleInput(down); h.view.handleInput(down);
   h.view.selector.selectIdentity("b1"); h.view.handleInput(del);
   h.previewResponse.resolve(preview("b1")); await turn(); confirm(h.view);
   h.setList(async (_q, offset) => offset === 0 ? { sessions: [row("b0")], nextOffset: 1 } : { sessions: [row("b2")], nextOffset: 2 });
@@ -173,8 +173,6 @@ test("22: presentation deletion path has no filesystem/process/provider authorit
   const { readFile } = await import("node:fs/promises");
   const source = (await Promise.all(["../src/ui/components/resume-selector.ts", "../src/ui/session-deletion-workflow.ts"].map((path) => readFile(new URL(path, import.meta.url), "utf8")))).join("\n");
   assert.doesNotMatch(source, /node:|submitInbound|modelSet|spawn|unlink|removeDirectory/);
-  // The deletion surface reaches the durable Session catalog through the one
-  // typed client and nothing else: no transport, no process, no filesystem.
   const host = await readFile(new URL("../src/app-server/host.ts", import.meta.url), "utf8");
   const deletion = host.slice(
     host.indexOf("  async previewSessionDeletion("),
@@ -295,8 +293,6 @@ for (const outcome of ["committed_cleanup_pending", "committed_durability_uncert
     assert.match(h.text(), /visibility unavailable/);
     assert.doesNotMatch(h.text(), /No sessions|❯/);
     h.dispose();
-    // An explicit current-generation native list succeeds independently of the
-    // retained deletion result. Its rows must survive mounting the old workflow.
     h.rows([row("a"), row("c")]); h.setList(async () => ({ sessions: [row("a"), row("c")] }));
     const initialPage = await h.client.listSessions("", 0);
     const replacement = new ResumeSelector({ initialPage, client: h.client, workflow: h.workflow, alive: () => true, feedback: () => {} });
@@ -501,8 +497,6 @@ test("a deletion whose response was lost is unknown, never failed, and is never 
     ),
   );
   await turn();
-  // The server may well have committed it. Reporting a failure would be a
-  // claim this client cannot support, and resending could delete twice.
   assert.deepEqual(h.workflow.state, { kind: "result", sessionId: "b", outcome: { status: "unknown" } });
   assert.equal(h.executes.length, 1, "the uncertain mutation was not replayed");
   assert.equal(h.workflow.canRecover(), false);

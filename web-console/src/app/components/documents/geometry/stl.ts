@@ -14,8 +14,6 @@ export function importStl(bytes: Uint8Array<ArrayBuffer>): GeometryModel {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     check(/^\s*solid\b/i.test(text) && /endsolid\b/i.test(text));
     let vertices = 0, facets = 0, solids = 0;
-    // Consume complete solid-name records so their free-form names cannot
-    // contribute vertex, facet or additional solid tokens to admission.
     for (const match of text.matchAll(/^[^\S\r\n]*(solid|endsolid)\b[^\r\n]*|(\bvertex\s+)|(\bfacet\s+normal\b)/gim)) {
       if (match[1]) { if (match[1].toLowerCase() === 'solid') check(++solids <= L.parts, 'limit'); }
       else if (match[2]) check(++vertices <= L.vertices, 'limit');
@@ -23,9 +21,6 @@ export function importStl(bytes: Uint8Array<ArrayBuffer>): GeometryModel {
     }
     check(facets > 0, 'empty'); check(vertices === facets * 3);
     check(!text.includes('\0'));
-    // The loader's unanchored grammar must never see free-form names excluded
-    // from admission. Keep bounded display metadata outside its input, replace
-    // both boundary names with safe tokens, and normalize actual records.
     const names: string[] = []; solidNames = names;
     const normalized = text.trimStart().replace(/^([^\S\r\n]*)(solid|endsolid)\b([^\r\n]*)|^([^\S\r\n]*)(facet\s+normal|outer\s+loop|endloop|endfacet|vertex)\b/gim,
       (_match, boundaryIndent: string, boundary: string, name: string, indent: string, keyword: string) => {
@@ -56,8 +51,6 @@ export function importStl(bytes: Uint8Array<ArrayBuffer>): GeometryModel {
       return { name: typeof label === 'string' ? label.trim().slice(0, 256) : '', positions: pack(positions.array, start, end), normals: pack(normals.array, start, end), colors: colors ? pack(colors.array, start, end) : undefined, groups: [] };
     });
     const model: GeometryModel = { meshes, root: { name: '', meshes: meshes.map((_, index) => index), children: [] } };
-    // Large streams cannot enter optional Worker preparation. Bound their
-    // layout here; the receiver scans every value before display/preview ACK.
     if (meshes.every(mesh => mesh.positions.length / 3 > L.preparationVertices)) validateModelStructure(model);
     else validateModel(model);
     return model;

@@ -1,4 +1,3 @@
-//! Hook Journal facts and disposition receipts inside native transactions.
 use super::{
     Error, HookClock, RunRecord, encode, occurrence_of, reserve, run_of, runs_of, storage,
 };
@@ -43,8 +42,6 @@ impl HookJournal<'_> {
         Ok(())
     }
 
-    /// Append the Started or Settled fact of one run, reading its frozen rule
-    /// and the occurrence it belongs to from the task records.
     pub(super) fn append_hook_fact(
         &self,
         tx: &Transaction<'_>,
@@ -127,8 +124,6 @@ impl HookJournal<'_> {
         ordinal: usize,
         disposition: HookDisposition,
     ) -> Result<(), Error> {
-        // Physical cleanup of an in-flight handler remains with its backend. The
-        // caller must settle that owner before recording a live terminal here.
         let changed = super::update_run(
             tx,
             key,
@@ -238,7 +233,6 @@ impl HookJournal<'_> {
                     self.apply(tx, fence, disposition)?;
                 }
                 if let Some(plan) = pre {
-                    // Mutation binding can fail before an otherwise matched gate becomes runnable.
                     for ordinal in 0..plan.rules.len() {
                         self.retire_hook_in_tx(
                             tx,
@@ -301,7 +295,6 @@ impl HookJournal<'_> {
                 self.retire_hook_in_tx(tx, &boundary.key, ordinal, disposition)?;
             }
         }
-        // Hook journal append advanced the frontier in this transaction.
 
         let spent = boundary.state != crate::hooks::StopBoundaryState::PendingHooks;
         boundary.state = crate::hooks::StopBoundaryState::Spent;
@@ -364,7 +357,6 @@ impl HookJournal<'_> {
     }
 }
 
-/// The phase name as it appears inside the occurrence record's JSON.
 fn phase_name(phase: HookPhase) -> String {
     match phase {
         HookPhase::SessionStart => "session_start",

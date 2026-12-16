@@ -172,8 +172,6 @@ pub const ANCHOR_PID_FILE_ENV: &str = "RUSTX_INTERACTIVE_ANCHOR_PID_FILE";
 /// control socket. The value names the pid file the inner writes first, so
 /// the regression can prove the pre-ownership inner was reaped.
 pub const INNER_EXIT_BEFORE_CONNECT_ENV: &str = "RUSTX_TEST_INTERACTIVE_INNER_EXIT_BEFORE_CONNECT";
-/// The inner supervisor's exit status for the test-only
-/// exits-before-connecting injection.
 pub(crate) const SERVER_SPAWN_FAILURE: &str = "cannot spawn the interactive server: ";
 const INNER_EXIT_BEFORE_CONNECT_STATUS: i32 = 43;
 /// Test-only injection: the inner supervisor's `setsid()` fails **after**
@@ -242,7 +240,7 @@ fn capture_terminal_signals() -> Result<(), String> {
 
 /// Runs the outer supervisor role; returns its exit status.
 #[must_use]
-#[allow(clippy::too_many_lines)] // one coherent outer supervise/relay/contain pipeline
+#[allow(clippy::too_many_lines)]
 pub fn run_outer(arguments: &[String]) -> i32 {
     if let Err(error) = capture_terminal_signals() {
         eprintln!("terminal signal setup: {error}");
@@ -255,8 +253,6 @@ pub fn run_outer(arguments: &[String]) -> i32 {
         return 1;
     };
     if std::env::var(OUTER_FAIL_ENV).is_ok() {
-        // Test-only injection: the outer dies before connecting, so the
-        // rustX driver must settle the unit instead of stranding it.
         return 42;
     }
     let mut upstream = match std::os::unix::net::UnixStream::connect(&socket) {
@@ -278,31 +274,17 @@ pub fn run_outer(arguments: &[String]) -> i32 {
     // must survive the phase transition instead of being discarded with a
     // phase-local reader.
     let mut upstream_reader = FrameReader::new();
-    // The runtime->outer startup gate. rustX writes `MSG_OWNER_ATTACHED`
-    // only after it accepted and retained this control connection, so no
-    // part of the unit hierarchy — not the inner, not the server — can be
-    // created while rustX might still fail its accept. Nothing is owned
-    // before this returns.
     trace("outer", format_args!("runtime control connected"));
     let gate = await_owner_attached(&mut upstream, &mut upstream_reader);
     trace("outer", format_args!("startup gate: {gate:?}"));
     match gate {
         Ok(true) => {}
-        // rustX disappeared or requested shutdown at the gate: nothing was
-        // ever created, so exiting is the complete settlement.
         Ok(false) => return 0,
         Err(error) => {
             eprintln!("interactive supervisor: {error}");
             return 1;
         }
     }
-    // The pre-inner phase. Gate recognition consumed exactly the gate frame,
-    // so anything that shared its read is still owned here and is drained
-    // before any further read and before any part of the hierarchy exists. A
-    // shutdown request that arrived together with the gate frame is
-    // therefore observed even if no further byte ever arrives; nothing was
-    // created, so "every pre-anchor child is gone" holds vacuously and the
-    // empty proof-carrying `MSG_NO_OWNERSHIP` is the complete settlement.
     if drain_terminate_request(&mut upstream_reader) {
         let _ = write_frame(&mut upstream, MSG_NO_OWNERSHIP, &[]);
         return 0;
@@ -331,9 +313,6 @@ pub fn run_outer(arguments: &[String]) -> i32 {
         );
     }
     if let Err(error) = become_child_subreaper() {
-        // No inner child exists yet, so "every pre-anchor child is gone" is
-        // vacuously proven: this `NoOwnership` is proof-carrying with an
-        // empty payload (no pid was reaped because none was created).
         let _ = std::fs::remove_file(&inner_socket);
         return report_unstarted(&mut upstream, &error);
     }
@@ -362,14 +341,10 @@ pub fn run_outer(arguments: &[String]) -> i32 {
         }
         Err(error) => {
             trace("outer", format_args!("inner spawn failed: {error}"));
-            // The spawn failed, so no pre-anchor child exists: an empty
-            // proof-carrying `NoOwnership`.
             let _ = std::fs::remove_file(&inner_socket);
             return report_unstarted(&mut upstream, &error.to_string());
         }
     };
-    // The inner-facing direction gets its own single reader, threaded
-    // through the pre-anchor and anchored phases for the same reason.
     let mut downstream_reader = FrameReader::new();
     let mut downstream = match attach_inner_control(
         &mut child,
@@ -381,9 +356,6 @@ pub fn run_outer(arguments: &[String]) -> i32 {
             trace("outer", format_args!("inner control accepted"));
             downstream
         }
-        // The pre-ownership state machine already settled the direct inner
-        // by pid and reported the outcome: no server-owned process tree
-        // ever escaped the pre-ownership state.
         InnerAttachment::Concluded(status) => {
             let _ = std::fs::remove_file(&inner_socket);
             return status;
@@ -391,9 +363,6 @@ pub fn run_outer(arguments: &[String]) -> i32 {
     };
     let _ = std::fs::remove_file(&inner_socket);
     if let Err(error) = fcntl(&downstream, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)) {
-        // A pre-anchor cleanup path: the inner is owned as a direct child
-        // pid only, so no-ownership may be reported only after that pid is
-        // provably reaped.
         return conclude_pre_anchor(
             &mut child,
             &mut upstream,
@@ -417,8 +386,6 @@ pub fn run_outer(arguments: &[String]) -> i32 {
         PreAnchor::Anchored => {}
         PreAnchor::Concluded(status) => return status,
     }
-    // The anchor commit point has passed: `inner_pid` is provably the owned
-    // process-group id, so the group-scoped ownership core now applies.
     let mut anchor = AnchorState::Running;
     let mut anchor_loss_reported = false;
     let mut terminal_reported = false;
@@ -467,11 +434,6 @@ pub fn run_outer(arguments: &[String]) -> i32 {
                     }
                     Err(Errno::EINTR) => {}
                     Err(Errno::ECHILD) => {
-                        // The anchor is not a waitable child before its
-                        // intentional release: an ownership invariant
-                        // violation, never a terminal observation. The unit
-                        // fails safely: no signal on an unproven numeric id,
-                        // no canonical terminal event.
                         anchor = AnchorState::UnexpectedlyLost;
                         if !anchor_loss_reported {
                             anchor_loss_reported = true;
@@ -555,13 +517,7 @@ pub fn run_outer(arguments: &[String]) -> i32 {
                     }
                 }
             }
-            AnchorState::UnexpectedlyLost | AnchorState::ContainmentFailed => {
-                // Fail-safe: never signal the unproven numeric id and never
-                // report the canonical terminal event (the anchor was lost
-                // before its intentional release, or the fallback
-                // containment signal failed). The specific failure was
-                // already reported once above.
-            }
+            AnchorState::UnexpectedlyLost | AnchorState::ContainmentFailed => {}
         }
         if terminal_reported && ack_seen {
             return 0;
@@ -576,8 +532,6 @@ pub fn run_outer(arguments: &[String]) -> i32 {
         {
             let mut chunk = [0u8; 256];
             loop {
-                // Frames buffered by an earlier phase are drained first, so
-                // nothing is stranded in the reader.
                 while let Some((kind, _payload)) = upstream_reader.pop() {
                     handle_upstream_frame(kind, &mut downstream, &mut upstream, &mut ack_seen);
                 }
@@ -654,18 +608,6 @@ fn retire_terminal_input_failure(inner_pid: i32, error: String) -> Result<(), St
     }
 }
 
-/// Waits at the runtime->outer startup gate.
-///
-/// `Ok(true)` means rustX accepted and retained this control connection, so
-/// the unit hierarchy may be created. `Ok(false)` means rustX disappeared
-/// or requested shutdown before the gate opened — nothing was created, so
-/// there is nothing to contain.
-///
-/// The reader is owned by the caller for the whole rustX -> outer connection
-/// lifetime: already-buffered frames are drained before another read is
-/// awaited, and gate recognition consumes **exactly** the gate frame, so
-/// every valid frame that followed it in the same stream read stays owned by
-/// the phase that runs next.
 fn await_owner_attached(
     upstream: &mut std::os::unix::net::UnixStream,
     reader: &mut FrameReader,
@@ -699,7 +641,6 @@ fn drain_terminate_request(reader: &mut FrameReader) -> bool {
     terminate
 }
 
-/// Handles one runtime->outer startup gate frame.
 fn handle_startup_gate_frame(kind: u8) -> Result<bool, String> {
     match kind {
         MSG_OWNER_ATTACHED => Ok(true),
@@ -710,7 +651,6 @@ fn handle_startup_gate_frame(kind: u8) -> Result<bool, String> {
     }
 }
 
-/// The outcome of the outer's pre-ownership inner-attachment state machine.
 enum InnerAttachment {
     /// The inner control connection was established.
     Attached(std::os::unix::net::UnixStream),
@@ -720,7 +660,6 @@ enum InnerAttachment {
     Concluded(i32),
 }
 
-/// The outcome of the outer's pre-anchor ownership phase.
 enum PreAnchor {
     /// A valid `MSG_ANCHOR_READY` committed the anchor: from here the inner
     /// pid is provably the owned process-group id.
@@ -731,8 +670,6 @@ enum PreAnchor {
     Concluded(i32),
 }
 
-/// The classification of one inner control frame received before the anchor
-/// commit point.
 enum PreAnchorFrame {
     /// A valid, unique, pid-matching `MSG_ANCHOR_READY`: the commit point.
     AnchorCommit,
@@ -746,22 +683,6 @@ enum PreAnchorFrame {
     Violation(String),
 }
 
-/// Attaches the inner control connection with a bounded ownership state
-/// machine.
-///
-/// A blocking one-shot `accept()` would hang forever if the inner exited
-/// before connecting, so all three pre-ownership transitions are polled
-/// with the supervisor's existing polling model:
-///
-/// - the inner control connection is established;
-/// - the inner direct child exits before connecting (reap it, report the
-///   process-control failure and no-ownership);
-/// - rustX disappears or requests shutdown (terminate and reap the
-///   pre-ownership inner, report no-ownership).
-///
-/// The inner spawns the server only after the `START` gate, which can only
-/// be relayed over the connection established here, so no server-owned
-/// process tree can escape the pre-ownership state.
 fn attach_inner_control(
     child: &mut std::process::Child,
     inner_listener: &std::os::unix::net::UnixListener,
@@ -786,10 +707,6 @@ fn attach_inner_control(
                 ));
             }
         }
-        // The inner direct child may have exited before connecting. The
-        // server spawn is gated behind the control connection, so its exit
-        // here provably leaves no owned process tree; the pid-scoped
-        // settlement below is the complete containment.
         match child.try_wait() {
             Ok(None) => {}
             Ok(Some(status)) => {
@@ -812,11 +729,6 @@ fn attach_inner_control(
                 ));
             }
         }
-        // rustX termination requests and control loss before ownership.
-        // Frames buffered by an earlier phase are drained before another
-        // read is awaited, so a request that arrived in the same read as the
-        // startup gate frame is acted on here even if rustX never writes
-        // again.
         let mut chunk = [0u8; 256];
         loop {
             if drain_terminate_request(upstream_reader) {
@@ -862,7 +774,6 @@ fn await_anchor_commit(
 ) -> PreAnchor {
     loop {
         let mut chunk = [0u8; 256];
-        // Inner control frames before the commit point.
         loop {
             let mut frame = downstream_reader.pop();
             while let Some((kind, payload)) = frame {
@@ -875,8 +786,6 @@ fn await_anchor_commit(
                 );
                 match classify_pre_anchor_frame(kind, &payload, inner_pid) {
                     PreAnchorFrame::AnchorCommit => {
-                        // The single linearization point into the anchored,
-                        // group-owned lifecycle.
                         let _ = write_frame(upstream, MSG_ANCHOR_READY, &payload);
                         return PreAnchor::Anchored;
                     }
@@ -884,8 +793,6 @@ fn await_anchor_commit(
                         let _ = write_frame(upstream, kind, &payload);
                     }
                     PreAnchorFrame::SetupEnded => {
-                        // Never relayed as a proof: the outer settles the
-                        // direct inner pid and reports no-ownership itself.
                         return PreAnchor::Concluded(conclude_pre_anchor(child, upstream, None));
                     }
                     PreAnchorFrame::Violation(message) => {
@@ -947,9 +854,6 @@ fn await_anchor_commit(
                 ));
             }
         }
-        // rustX termination requests and control loss before the anchor.
-        // Buffered frames are drained before another read is awaited: a
-        // request carried over from an earlier phase's read is owned here.
         loop {
             if drain_terminate_request(upstream_reader) {
                 return PreAnchor::Concluded(conclude_pre_anchor(child, upstream, None));
@@ -973,7 +877,6 @@ fn await_anchor_commit(
     }
 }
 
-/// Classifies one inner control frame received before the anchor commit.
 fn classify_pre_anchor_frame(kind: u8, payload: &[u8], inner_pid: i32) -> PreAnchorFrame {
     match kind {
         MSG_ANCHOR_READY => {
@@ -1005,20 +908,6 @@ fn classify_pre_anchor_frame(kind: u8, payload: &[u8], inner_pid: i32) -> PreAnc
     }
 }
 
-/// Settles the pre-anchor inner **by pid** and reports the outcome.
-///
-/// Before the anchor commit point the inner is only a direct child: its pid
-/// is not a process-group id, and it cannot have spawned the server (that
-/// is gated behind `MSG_START`, which rustX sends only after the anchor
-/// announcement). Terminating and reaping that one pid is therefore the
-/// complete physical containment of the unit at this stage.
-///
-/// `MSG_NO_OWNERSHIP` is emitted **only** on a proven reap, and carries the
-/// reaped pid as its payload: that is what makes it proof-carrying. A
-/// failed direct-inner reap leaves terminality unproven, so it reports a
-/// process-control failure and deliberately emits no `MSG_NO_OWNERSHIP`.
-///
-/// Returns the outer's exit status.
 fn conclude_pre_anchor(
     child: &mut std::process::Child,
     upstream: &mut std::os::unix::net::UnixStream,
@@ -1035,9 +924,6 @@ fn conclude_pre_anchor(
     let inner_pid = i32::try_from(child.id()).unwrap_or(0);
     let killed = child.kill();
     trace("outer", format_args!("child.kill({inner_pid}): {killed:?}"));
-    // Steal only this child's terminal status, before the designated owner
-    // attempts its normal wait. The fixture inner stays alive after sending
-    // setup-end, so ordinary pre-anchor polling cannot cache a terminal status.
     let stolen = if std::env::var_os(FAIL_PRE_ANCHOR_REAP_ENV).is_some() {
         trace("outer", format_args!("injected reap theft entered"));
         let status = waitpid(Pid::from_raw(inner_pid), None);
@@ -1140,8 +1026,6 @@ fn handle_upstream_frame(
     }
 }
 
-/// Handles one control frame of the inner loop: TERMINATE starts the
-/// `TERM` -> grace -> `KILL` sequence; anything else is a control failure.
 fn handle_inner_control_frame(
     kind: u8,
     control: &mut std::os::unix::net::UnixStream,
@@ -1171,7 +1055,6 @@ fn handle_inner_control_frame(
     }
 }
 
-/// The outer supervisor's ownership state of the inner anchor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AnchorState {
     /// The anchor is alive (or not yet observed terminal) and retained.
@@ -1240,7 +1123,7 @@ fn contain_after_abnormal_exit(
 
 /// Runs the inner supervisor role; returns its exit status.
 #[must_use]
-#[allow(clippy::too_many_lines)] // one coherent inner session/spawn/reap pipeline
+#[allow(clippy::too_many_lines)]
 pub fn run_inner(arguments: &[String]) -> i32 {
     if capture_terminal_signals().is_err() {
         return 1;
@@ -1251,10 +1134,6 @@ pub fn run_inner(arguments: &[String]) -> i32 {
         return 1;
     };
     if let Ok(pid_file) = std::env::var(INNER_EXIT_BEFORE_CONNECT_ENV) {
-        // Test-only injection: the inner exits before its control
-        // connection exists. The outer's pre-ownership state machine must
-        // reap it and report no-ownership instead of blocking forever on a
-        // connection that can never arrive.
         write_fixture_pid(&pid_file);
         return INNER_EXIT_BEFORE_CONNECT_STATUS;
     }
@@ -1277,10 +1156,6 @@ pub fn run_inner(arguments: &[String]) -> i32 {
     };
     let fail_signal = std::env::var(FAIL_SIGNAL_ENV).is_ok();
     if let Ok(pid_file) = std::env::var(INNER_STALL_BEFORE_ANCHOR_ENV) {
-        // Test-only injection: a connected direct child that never reaches
-        // the anchor commit point. The pid file is written after the
-        // connection, so a regression can order "the inner exists and is
-        // connected" against an outer loss without a sleep.
         write_fixture_pid(&pid_file);
         loop {
             std::thread::sleep(POLL_INTERVAL);
@@ -1380,10 +1255,6 @@ pub fn run_inner(arguments: &[String]) -> i32 {
     if write_frame(&mut control, MSG_ANCHOR_READY, &self_pid.to_le_bytes()).is_err() {
         return INNER_EXIT_NORMAL;
     }
-    // One buffered reader owns the complete outer -> inner stream direction:
-    // the START gate and the owned control loop below share it, so a frame
-    // that arrived in the same read as `MSG_START` remains owned by the loop
-    // instead of being dropped with a phase-local reader.
     let mut reader = FrameReader::new();
     match await_start(&mut control, &mut reader) {
         Ok(true) => {}
@@ -1497,11 +1368,6 @@ pub fn run_inner(arguments: &[String]) -> i32 {
                 return INNER_EXIT_CONTAINMENT;
             }
         }
-        // Control frames from the outer (TERMINATE relayed from rustX).
-        // Frames buffered while the START gate frame was processed belong to
-        // this phase, so they are drained before another read is awaited: a
-        // TERMINATE that arrived in the same read as START is acted on even
-        // if no further byte ever arrives.
         let mut chunk = [0u8; 256];
         loop {
             while let Some((kind, _payload)) = reader.pop() {
@@ -1515,9 +1381,6 @@ pub fn run_inner(arguments: &[String]) -> i32 {
             }
             match nix::unistd::read(&control, &mut chunk) {
                 Ok(0) => {
-                    // The outer is gone: the group may still be live. The
-                    // containment status escalates to rustX's adopted-anchor
-                    // emergency path (the outer is dead and cannot contain).
                     return INNER_EXIT_CONTAINMENT;
                 }
                 Ok(count) => reader.feed(&chunk[..count]),
@@ -1532,9 +1395,6 @@ pub fn run_inner(arguments: &[String]) -> i32 {
                 }
             }
         }
-        // The grace period after TERM: if the owned tree has not reached
-        // its terminal child set by the deadline, KILL the unit group
-        // (including this process; the outer supervisor reaps everything).
         if kill_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             let _ = signal_group(self_pid, Signal::SIGKILL);
             return INNER_EXIT_CONTAINMENT;
@@ -1543,9 +1403,6 @@ pub fn run_inner(arguments: &[String]) -> i32 {
     }
 }
 
-/// Writes this supervisor's pid to a fixture evidence file. A failed write is
-/// reported on stderr (never discarded), so a regression that relies on the
-/// file distinguishes "never executed" from "executed but failed".
 fn write_fixture_pid(path: &str) {
     trace("inner", format_args!("pid file write attempted"));
     match std::fs::write(path, std::process::id().to_string()) {
@@ -1556,7 +1413,6 @@ fn write_fixture_pid(path: &str) {
     }
 }
 
-/// Handles one pre-ownership gate frame.
 fn handle_start_gate_frame(kind: u8) -> Result<bool, String> {
     match kind {
         MSG_START => Ok(true),
@@ -1567,14 +1423,6 @@ fn handle_start_gate_frame(kind: u8) -> Result<bool, String> {
     }
 }
 
-/// Waits at the pre-ownership gate for the owner to retain the unit anchor.
-///
-/// The reader is owned by the caller across the gate: already-buffered
-/// frames are drained before another read is awaited, and gate recognition
-/// consumes **exactly** the `MSG_START` frame. Everything that followed it in
-/// the same stream read — a `MSG_TERMINATE` in particular — stays owned by
-/// the inner's control loop and is processed there without requiring another
-/// socket read.
 fn await_start(
     control: &mut std::os::unix::net::UnixStream,
     reader: &mut FrameReader,
@@ -1691,13 +1539,9 @@ mod coalesced_gate_tests {
     use crate::invocation::interactive_supervisor_binary;
     use crate::supervised_unit::FrameReader;
 
-    /// The deadlock guard of every wait in this module; never a correctness
-    /// assertion.
     const DEADLINE: Duration = Duration::from_secs(20);
-    /// The bounded read cadence of the collecting test peer.
     const POLL: Duration = Duration::from_millis(10);
 
-    /// A control-socket path unique per test and per process.
     fn unique_socket(name: &str) -> PathBuf {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         std::env::temp_dir().join(format!(
@@ -1707,7 +1551,6 @@ mod coalesced_gate_tests {
         ))
     }
 
-    /// One control frame on the wire: `[u32 LE length][kind][payload]`.
     fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
         let length = u32::try_from(1 + payload.len()).expect("frame length fits u32");
         let mut bytes = length.to_le_bytes().to_vec();
@@ -1716,8 +1559,6 @@ mod coalesced_gate_tests {
         bytes
     }
 
-    /// Kills the supervisor process and its process group before failing, so
-    /// a failing regression can never leave a long-lived server behind.
     fn abandon(child: &mut Child, message: &str) -> ! {
         if let Ok(pid) = i32::try_from(child.id()) {
             let _ = nix::sys::signal::killpg(Pid::from_raw(pid), Signal::SIGKILL);
@@ -1727,7 +1568,6 @@ mod coalesced_gate_tests {
         panic!("{message}");
     }
 
-    /// Accepts the supervisor's control connection.
     fn accept_within(listener: &UnixListener, child: &mut Child, description: &str) -> UnixStream {
         listener
             .set_nonblocking(true)
@@ -1752,7 +1592,6 @@ mod coalesced_gate_tests {
         }
     }
 
-    /// Reads the next complete control frame written by the supervisor.
     fn read_frame(control: &mut UnixStream, child: &mut Child, description: &str) -> (u8, Vec<u8>) {
         control
             .set_read_timeout(Some(POLL))
@@ -1782,12 +1621,6 @@ mod coalesced_gate_tests {
         }
     }
 
-    /// Collects every control frame the supervisor writes until it exits,
-    /// and returns its exit status.
-    ///
-    /// The test peer never writes again while collecting, so a supervisor
-    /// that lost the trailing frame cannot be rescued by further input: it
-    /// hits the deadline and the regression fails.
     fn collect_until_exit(
         control: &mut UnixStream,
         child: &mut Child,
@@ -1851,19 +1684,6 @@ mod coalesced_gate_tests {
         }
     }
 
-    /// The runtime -> outer gate: `MSG_OWNER_ATTACHED` and `MSG_TERMINATE`
-    /// arrive in one read.
-    ///
-    /// The gate must consume exactly the gate frame. The shutdown request
-    /// that shared its read belongs to the next phase, which observes it
-    /// without any further input: the outer never creates the unit
-    /// hierarchy and settles with the empty proof-carrying
-    /// `MSG_NO_OWNERSHIP` (nothing was created, so "every pre-anchor child
-    /// is gone and reaped" holds vacuously).
-    ///
-    /// The single `MSG_NO_OWNERSHIP` frame is also what proves the gate
-    /// opened: an outer that treated the batch as a closed gate exits
-    /// silently without writing anything at all.
     #[test]
     fn owner_attached_and_terminate_in_one_read_never_loses_the_terminate() {
         let fixture = tempfile::tempdir().expect("fixture dir");
@@ -1900,14 +1720,11 @@ mod coalesced_gate_tests {
             &mut outer,
             "the outer supervisor must connect its control channel",
         );
-        // One write, one input batch: the startup gate frame and the
-        // shutdown request are indistinguishable from a single stream read.
         let mut batch = frame(MSG_OWNER_ATTACHED, &[]);
         batch.extend_from_slice(&frame(MSG_TERMINATE, &[]));
         control
             .write_all(&batch)
             .expect("the coalesced startup-gate batch");
-        // Nothing is ever written again.
         let (frames, status) = collect_until_exit(
             &mut control,
             &mut outer,
@@ -1975,8 +1792,6 @@ mod coalesced_gate_tests {
             &mut inner,
             "the inner supervisor must connect its control channel",
         );
-        // The synchronization point is the inner's own anchor announcement:
-        // once it is read, the inner is provably waiting at the START gate.
         let (kind, payload) = read_frame(
             &mut control,
             &mut inner,
@@ -1991,14 +1806,11 @@ mod coalesced_gate_tests {
             inner_pid,
             "the announced anchor is the inner supervisor's own pid"
         );
-        // One write, one input batch: START and the shutdown request are
-        // indistinguishable from a single stream read.
         let mut batch = frame(MSG_START, &[]);
         batch.extend_from_slice(&frame(MSG_TERMINATE, &[]));
         control
             .write_all(&batch)
             .expect("the coalesced start-gate batch");
-        // Nothing is ever written again.
         let (frames, status) = collect_until_exit(
             &mut control,
             &mut inner,

@@ -110,7 +110,6 @@ export function usePluginCatalog(client: AppServerClient, read: Read | undefined
     } finally {
       writing.current = false;
       setBusy(false);
-      // Acknowledged, rejected, and lost replies all require fresh revisions.
       if (current()) refresh();
     }
   };
@@ -223,7 +222,6 @@ export function useActivations(key: string, client: AppServerClient, read?: Read
         } catch (cause) {
           const failure = { message: cause instanceof Error ? cause.message : String(cause), uncertain: pluginOutcomeUncertain(cause) };
           failures.set(binding, failure);
-          // Only newer clicks remain. Never replay the write with a lost reply.
           reconcile = true;
         }
       }

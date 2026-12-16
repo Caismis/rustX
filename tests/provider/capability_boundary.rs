@@ -1,7 +1,3 @@
-//! Deterministic capability-boundary tests: canonical content that a
-//! protocol cannot represent is rejected before any provider request, and
-//! full message histories translate without changing canonical roles.
-
 use crate::common::{describe_events, simple_request, sse_fixture};
 use rustx::message::content::{ImageReference, TextBlock};
 use rustx::message::types::{
@@ -121,8 +117,6 @@ fn history_request(protocol: ModelProtocol, model: &str) -> ModelRequest {
     request
 }
 
-/// A user image reference cannot be represented without artifact resolution;
-/// all three protocols reject it before the network.
 #[tokio::test]
 async fn image_references_are_unsupported() {
     let chat_server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -176,8 +170,6 @@ async fn image_references_are_unsupported() {
     }
 }
 
-/// Chat Completions replays previous reasoning through vLLM's dedicated
-/// assistant-message field instead of flattening it into visible text.
 #[tokio::test]
 async fn chat_replays_previous_reasoning() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -219,8 +211,6 @@ async fn chat_replays_previous_reasoning() {
     );
 }
 
-/// Default replay uses `reasoning_content`; optional overrides still select
-/// a different dialect or omission.
 #[tokio::test]
 async fn chat_reasoning_replay_defaults_and_overrides_reach_the_wire() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -286,9 +276,6 @@ async fn chat_reasoning_replay_defaults_and_overrides_reach_the_wire() {
     }
 }
 
-/// Omission is decided while translating canonical content, so an
-/// unexposed reasoning block does not need a fabricated text value or
-/// provider-state conversion.
 #[tokio::test]
 async fn chat_omit_ignores_unavailable_reasoning() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -340,8 +327,6 @@ async fn chat_omit_ignores_unavailable_reasoning() {
     assert!(message.get("reasoning_content").is_none());
 }
 
-/// Omission ignores every historical reasoning block, even when one
-/// assistant message contains more than the Chat dialect can represent.
 #[tokio::test]
 async fn chat_omit_ignores_multiple_reasoning_blocks() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -400,8 +385,6 @@ async fn chat_omit_ignores_multiple_reasoning_blocks() {
     assert_eq!(message["tool_calls"][0]["id"], "call-omit");
 }
 
-/// Plaintext thinking is concatenated in canonical order. Opaque/redacted
-/// blocks from another protocol have no Chat extension text to replay.
 #[tokio::test]
 async fn chat_replay_concatenates_plaintext_and_skips_opaque_blocks() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -457,9 +440,6 @@ async fn chat_replay_concatenates_plaintext_and_skips_opaque_blocks() {
     }
 }
 
-/// Chat Completions prepends the effective System authority and translates a
-/// full canonical history (User, Assistant with tool calls, Tool, User) into
-/// provider messages without changing any conversational role.
 #[tokio::test]
 async fn chat_translates_full_history_roles() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -502,7 +482,6 @@ async fn chat_translates_full_history_roles() {
     assert_eq!(tool_message["content"], "[\"a.txt\"]");
 }
 
-/// Responses translates the same full history into input items.
 #[tokio::test]
 async fn responses_translates_full_history() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -582,8 +561,6 @@ async fn anthropic_translates_full_history() {
     assert_eq!(tool_result_user["content"][0]["tool_use_id"], "call_1");
 }
 
-/// A tool result with a file reference cannot be represented; it is rejected
-/// before the network.
 #[tokio::test]
 async fn file_tool_results_are_unsupported() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -996,8 +973,6 @@ async fn measure_auxiliary_maximum_media_concurrent_adapter_copies() {
                 .map(str::to_owned)
                 .collect::<Vec<_>>(),
         );
-        // At maximum concurrent translated requests, one physical attempt is
-        // cancelled and joined before the next phase may acquire its copies.
         if phase == 1 {
             cancellations[0].cancel();
         }

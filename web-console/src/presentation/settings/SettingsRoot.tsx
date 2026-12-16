@@ -67,7 +67,6 @@ export function SettingsPanel({ pages, activeId, onSelect, visible = true, child
   );
 }
 
-/** A page tab on the rail — not a tab list inside a page's content. */
 const RAIL_TAB = 'nav[data-settings-navigation] [role="tab"]';
 
 function useNavigationFocusHandoff(panel: HTMLElement | null, sectionTriggerRef: RefObject<HTMLButtonElement | null>): void {

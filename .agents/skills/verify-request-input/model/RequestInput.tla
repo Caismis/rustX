@@ -74,7 +74,6 @@ SoundPrefix == \A i \in 2..count : LET cur == starts[i] prev == starts[i-1] IN
            THEN cur.input = prev.input /\ (cur.cached => cur.relation = "reuse")
            ELSE cur.frozen.compact /\ cur.relation \in {"independent", "unconfirmed"})
 
-\* Reconstruct the last writer independently from the committed history.
 PresentationOwner ==
     LET writers == {i \in 1..count : ~starts[i].frozen.retry /\
                       starts[i].frozen.compact = (operation = "installed")}

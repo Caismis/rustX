@@ -53,7 +53,6 @@ function ReviewContent(props: PanelProps) {
   </section>;
 }
 
-/** Replace this node and drop connections on actions it no longer has. */
 function useReviewExits(props: PanelProps) {
   return (change: (review: Review) => Review, array?: ArrayEdit) => props.edit(document => {
     const owner = blockAt(document, props.block), current = owner && nodeAt(owner, props.id);
@@ -64,7 +63,6 @@ function useReviewExits(props: PanelProps) {
 
 function ReviewActions(props: PanelProps) {
   const tx = useTranslation(), { node, at } = useNode(props, 'review'), exits = useReviewExits(props);
-  // As Dify: `action_N` with "Button Text N", N one past the count.
   const add = () => exits(review => {
     const id = freshIdentifier({ input: {}, nodes: Object.fromEntries(review.actions.map(action => [action.id, { type: 'start' }])), edges: [] }, `action_${review.actions.length + 1}`);
     return { ...review, actions: [...review.actions, { id, title: tx('workflows:review.default-title', { p0: String(review.actions.length + 1) }) }] };
@@ -92,7 +90,6 @@ function ReviewTimeout(props: PanelProps) {
     value={node.timeout_seconds} address={at('timeout_seconds')} />;
 }
 
-/** As Dify's output variables: the action chosen, then what was shown. */
 function ReviewOutputs() {
   const tx = useTranslation(), [open, setOpen] = useState(true);
   return <section className={editorCss.group} aria-label={tx('workflows:prompt.output-variables')}>

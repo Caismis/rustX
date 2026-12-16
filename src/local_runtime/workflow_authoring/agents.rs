@@ -1,5 +1,3 @@
-//! Project the compiler's Agent overrides against the same offline metadata as
-//! admission. Structural addresses distinguish repeated names in nested bodies.
 use super::super::diagnostics::ProfileMetadata;
 use crate::runtime::capability_inspection::{AgentInspection, PermissionOrigin};
 use crate::runtime::permission::ResourcePermissionSet;
@@ -25,8 +23,6 @@ impl ProfileMetadata {
         &self,
         program: &WorkflowProgram,
     ) -> Vec<WorkflowAgentInspection> {
-        // agent_nodes visits the compiled BTreeMaps depth-first. Keep the
-        // addresses from that exact revision's authored tree in the same order.
         fn addresses(
             block: &WorkflowBlock,
             path: &mut Vec<WorkflowBlockStep>,

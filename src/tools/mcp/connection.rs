@@ -91,22 +91,10 @@ pub(super) mod catalog;
 #[cfg(all(test, feature = "mcp-fixture"))]
 mod catalog_tests;
 
-/// How many typed connection facts one connection retains for diagnosis.
-///
-/// The log is a bounded diagnostic ring, never authority: nothing reads it
-/// to make a decision, and it can never grow with connection churn.
 const MAX_RETAINED_CONNECTION_FACTS: usize = 32;
 
-/// How many of those facts one diagnostic renders.
 const MAX_RENDERED_CONNECTION_FACTS: usize = 4;
 
-/// One concrete negotiated transport/session authority of a configured MCP
-/// server.
-///
-/// The identity is the pair (server identity, generation number). Generation
-/// numbers start at 1 and increase by one per established transport; they
-/// are process-local diagnostic identity and are deliberately **not**
-/// cross-process capability identity (that remains `SourceToolIdentity`).
 #[derive(Debug)]
 pub(crate) struct McpConnectionGeneration {
     generation: u64,
@@ -114,84 +102,45 @@ pub(crate) struct McpConnectionGeneration {
 }
 
 impl McpConnectionGeneration {
-    /// The process-local generation number of this transport authority.
     pub(crate) const fn generation(&self) -> u64 {
         self.generation
     }
 
-    /// The negotiated transport authority itself.
     pub(crate) fn runtime(&self) -> &Arc<McpServerRuntime> {
         &self.runtime
     }
 }
 
-/// One bounded typed connection fact.
-///
-/// These are MCP-specific transport facts for diagnosis. They deliberately
-/// never become canonical conversation state (an explicit Issue #205
-/// non-goal) and never redefine generic Tool status: the canonical outcome
-/// of a call is owned by the Agent Loop's generic lifecycle, and the
-/// per-call MCP diagnostic travels in the typed `ToolExecutionResult` the
-/// Event Journal already commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum McpConnectionFact {
-    /// A transport generation completed its handshake and became the
-    /// authoritative transport of this server.
     Established {
-        /// The established generation number.
         generation: u64,
-        /// The MCP revision that generation negotiated.
         protocol_version: String,
     },
-    /// A transport generation was proven unusable and retired. It never
-    /// serves another request as healthy.
     Lost {
-        /// The retired generation number.
         generation: u64,
-        /// The bounded evidence that proved it unusable.
         reason: String,
     },
-    /// A replacement transport generation could not be established.
     Unavailable {
-        /// The bounded connect failure.
         reason: String,
     },
 }
 
-/// The inputs one connection needs to establish a replacement generation.
-///
-/// A connection without this authority is *fixed*: it owns exactly the one
-/// transport it was constructed with and never reconnects. That is the
-/// contract of the public [`crate::tools::mcp::McpToolExecutor::new`] entry
-/// point, whose caller owns and closes its own runtime.
 struct McpReconnectAuthority {
     binding: McpServerBinding,
     workspace: Workspace,
     invalidation: Arc<McpInvalidationState>,
-    /// The connection's own ownership cancellation root. Closing the
-    /// connection cancels it first, so a connect in flight when drain starts
-    /// drives its physical process to settlement and returns instead of
-    /// outliving the owner.
     cancellation: CancellationSignal,
 }
 
 struct ConnectionState {
-    /// A failed connect or close can leave an unproven process.
-    /// Retain that evidence for drain and refuse further physical activation.
     physical_failure: Option<String>,
-    /// The authoritative transport generation, when one exists.
     current: Option<Arc<McpConnectionGeneration>>,
-    /// Physical close of the previous owned generation. The connection keeps
-    /// the future so a later acquire or drain can resume an interrupted wait.
     retiring: Option<BoxFuture<'static, Result<(), McpError>>>,
-    /// The next generation number to hand out.
     next_generation: u64,
-    /// Set by [`McpConnection::close`]. An acquire after this point never
-    /// establishes a new generation.
     closed: bool,
 }
 
-/// The stable connection owner of one configured MCP server.
 pub(crate) struct McpConnection {
     catalog: catalog::ConnectionCatalog,
     catalog_publication: std::sync::OnceLock<super::catalog_store::CatalogPublication>,
@@ -199,18 +148,11 @@ pub(crate) struct McpConnection {
     admission_pause: Mutex<Option<(bool, Arc<super::test_sync::ConnectOwnershipPause>)>>,
     #[cfg(test)]
     reconnect_ownership_pause: Mutex<Option<Arc<super::test_sync::ConnectOwnershipPause>>>,
-    /// Retirement closes future reconnect admission without cancelling leased calls.
     reconnect_retired: std::sync::atomic::AtomicBool,
     server_id: McpServerId,
     reconnect: Option<McpReconnectAuthority>,
-    /// One asynchronous mutex serializes health arbitration, retirement,
-    /// replacement, and close. Concurrent dispatches therefore share exactly
-    /// one connect attempt rather than racing to spawn several servers, and
-    /// close linearizes against an attempt already in flight.
     state: tokio::sync::Mutex<ConnectionState>,
     facts: Mutex<VecDeque<McpConnectionFact>>,
-    /// The most recently established transport, retained for the
-    /// deterministic close/retirement probe seam only.
     #[cfg(test)]
     probe_runtime: Mutex<Option<Arc<McpServerRuntime>>>,
 }
@@ -226,7 +168,6 @@ impl std::fmt::Debug for McpConnection {
 }
 
 impl McpConnection {
-    /// A new owner whose first use will establish and validate its transport.
     pub(crate) fn lazy(
         server_id: McpServerId,
         binding: McpServerBinding,
@@ -262,19 +203,12 @@ impl McpConnection {
         }
     }
 
-    /// A connection that owns exactly one transport and never reconnects.
-    ///
-    /// This is the shape of the public adapter entry point: the caller
-    /// connected the runtime itself and remains responsible for closing it,
-    /// so this connection must not close it and must not replace it.
     pub(crate) fn fixed(runtime: Arc<McpServerRuntime>) -> Arc<Self> {
         let connection = Self::empty(runtime.server_id().clone(), None);
         connection.install_initial(runtime);
         connection
     }
 
-    /// A conversation-owned connection that may establish a bounded
-    /// replacement generation for later requests.
     pub(crate) fn reconnectable(
         runtime: Arc<McpServerRuntime>,
         binding: McpServerBinding,
@@ -319,8 +253,6 @@ impl McpConnection {
         })
     }
 
-    /// Installs the connection's first transport generation. The connect
-    /// itself already happened; this only publishes it as generation 1.
     fn install_initial(self: &Arc<Self>, runtime: Arc<McpServerRuntime>) {
         let mut state = self
             .state
@@ -344,26 +276,11 @@ impl McpConnection {
         });
     }
 
-    /// Resolves the authoritative transport generation for one **new**
-    /// request, establishing a replacement when the current generation is
-    /// proven unusable.
-    ///
-    /// This is the single entry point through which any MCP operation
-    /// obtains a transport, and it is always reached **before** the calling
-    /// operation crosses its own external-effect frontier. A failure here is
-    /// therefore an ordinary pre-frontier failure of that one operation: no
-    /// remote side effect was possible, and nothing is retried or replayed.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the connection is closed, when the current
-    /// generation is unusable and this connection cannot reconnect, or when
-    /// the single bounded connect attempt failed.
     pub(crate) async fn acquire(&self) -> Result<Arc<McpConnectionGeneration>, McpError> {
         self.acquire_owned(None).await
     }
 
-    #[allow(clippy::too_many_lines)] // one serialized connection admission/retirement boundary
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn acquire_owned(
         &self,
         cancellation: Option<&crate::runtime::ExecutionCancellation>,
@@ -385,11 +302,6 @@ impl McpConnection {
                 self.server_id
             )));
         }
-        // Health arbitration: a generation stops being authoritative the
-        // moment its own transport proves it unusable — a closed runtime, a
-        // confirmed protocol violation, or an observed transport-loss fact
-        // recorded by an earlier operation. This is the connection's
-        // linearization point for "generation becomes dead".
         if let Some(current) = &state.current
             && let Some(reason) = current.runtime.unusable_reason()
         {
@@ -432,10 +344,6 @@ impl McpConnection {
         if let Some((false, pause)) = &pause {
             pause.park().await;
         }
-        // Every generation this connection retired is driven to its physical
-        // settlement proof before a replacement exists, so at most one
-        // server process of this connection is alive at any time and drain
-        // never inherits an unsettled corpse.
         Self::close_retired(&mut state).await?;
         if reconnect.cancellation.is_cancelled() {
             let reason = format!(
@@ -458,10 +366,6 @@ impl McpConnection {
         if state.next_generation > 1 {
             reconnect.invalidation.lock().advance(&self.server_id);
         }
-        // Boxed deliberately: the connect future is large, and `acquire` is
-        // awaited from capability preparation, whose own future is already
-        // near the crate's large-future budget. Boxing keeps the reconnect
-        // path off every caller's inline state machine.
         let connect_cancellation = reconnect.cancellation.child();
         let request = OwnedConnect::new(
             &self.server_id,
@@ -480,8 +384,6 @@ impl McpConnection {
                 biased;
                 () = cancellation.cancelled() => {
                     connect_cancellation.cancel();
-                    // The admitted connect keeps ownership through cleanup;
-                    // cancellation never drops a half-spawned process future.
                     match connecting.await {
                         Ok(runtime) => runtime.close().await.and(Err(McpError::Execution("MCP connection acquisition cancelled".into()))),
                         Err(error) => Err(error),
@@ -527,17 +429,6 @@ impl McpConnection {
         }
     }
 
-    /// Closes the connection permanently and drives every generation it
-    /// established to its physical settlement proof.
-    ///
-    /// The ownership cancellation root is fired **before** the state lock is
-    /// taken, so a connect attempt already in flight settles its own
-    /// physical process and returns rather than blocking drain behind a
-    /// handshake. After this returns, no acquire can establish a generation
-    /// and no generation of this connection remains unsettled.
-    ///
-    /// Returns one bounded diagnostic per generation that could not prove
-    /// physical terminality.
     pub(crate) async fn close(&self) -> Vec<String> {
         if let Some(reconnect) = &self.reconnect {
             reconnect.cancellation.cancel();
@@ -553,7 +444,6 @@ impl McpConnection {
             .collect()
     }
 
-    /// Linearization point for refusing future activation by this frozen connection.
     pub(crate) fn retire_activation(&self) {
         self.reconnect_retired
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -614,15 +504,6 @@ impl McpConnection {
         facts.push_back(fact);
     }
 
-    /// The bounded rendering of the most recent connection facts.
-    ///
-    /// This is how the typed connection log reaches a reader: a dispatch
-    /// that could not obtain a transport carries this summary into its
-    /// `ToolExecutionResult` diagnostic, which the Event Journal already
-    /// commits with the call's terminal fact. The connection facts therefore
-    /// aid diagnosis exactly where the failure is observed, without becoming
-    /// canonical conversation state and without duplicating the generic
-    /// Issue #204 lifecycle facts.
     pub(crate) fn recent_diagnostic(&self) -> String {
         let facts = self.facts.lock().expect("MCP connection fact lock");
         facts

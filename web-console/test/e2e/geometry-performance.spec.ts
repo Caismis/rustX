@@ -16,8 +16,6 @@ function distribution(samples: number[]) {
 async function sample(page: Page, action: () => Promise<void>) {
   await page.evaluate(() => {
     const state: { frames: number[]; start: number; last?: number; frame: number } = { frames: [], start: performance.now(), frame: 0 };
-    // The first callback establishes the rAF time origin; registration can run
-    // after a frame's timestamp was fixed, so it is not a full frame interval.
     const tick = (now: number) => { if (state.last !== undefined) state.frames.push(now - state.last); state.last = now; if (state.frames.length < 1024) state.frame = requestAnimationFrame(tick); };
     state.frame = requestAnimationFrame(tick);
     Object.assign(window, { geometrySampling: { state, activity: { ...(window as any).geometryContract.activity } } });

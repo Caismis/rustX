@@ -54,7 +54,6 @@ pub(crate) fn image(value: &Value) -> Result<Output, &'static str> {
     let bytes = STANDARD
         .decode(&data)
         .map_err(|_| "invalid base64 image data")?;
-    // Use the actual signature, even if the block or URL declared another MIME type.
     let mime_type = match bytes.as_slice() {
         [0x89, b'P', b'N', b'G', 13, 10, 26, 10, ..] => "image/png",
         [0xff, 0xd8, 0xff, marker, ..] if *marker != 0xf7 => "image/jpeg",

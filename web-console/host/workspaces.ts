@@ -1,6 +1,5 @@
 import { checkWorkflowDocument, readWorkflowSource, withWorkflowDocument, type WorkflowRequest } from '../../protocol/app-server/workflow-documents.ts';
 import { analysisMatches } from '../../protocol/app-server/workflow-analysis.ts';
-/** Local trusted Product Host. This module runs in Node, never in the browser. */
 import { OfficeDocuments } from './documents/operation.ts';
 import { observeTerminalOwnership } from './terminal-ownership.ts';
 import { WorkspaceTerminals, WorkspaceDirectories, withWorkspacePath, type WorkspaceRoot } from './workbench.ts';
@@ -303,7 +302,6 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     try {
       const source = await open(owner.signal, work => this.physicalPreview(scope, owner.signal, async () => {
         const opened = await work();
-        // The resource belongs to this owner before physicalPreview revalidates the scope.
         operation = opened;
         return opened;
       }), workspace => this.previewOwners.set(owner, workspace));
@@ -383,9 +381,6 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     let native: import('../shared/file-observation.ts').PreviewObservation | undefined;
     try {
       if (nativeOwnership) this.fileHints.set(operation, { session: nativeOwnership, changed });
-      // Ownership notifications cover original Session deletion/root changes,
-      // which are independent of filesystem events. Recheck authority, not
-      // content, on a watermark; equal native versions do not refresh a file.
       if (nativeOwnership) await (this.fileOwnership ??= this.observeTerminals(this.config.endpoint, this.config.transportToken!, session => {
         for (const hint of this.fileHints.values()) if (hint.session === session) hint.changed();
       }, () => {
@@ -393,7 +388,6 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
         for (const observer of this.fileHints.keys()) observer.abort();
       }));
       if (nativeOwnership && this.fileOwnershipLost) throw new Error('Native file ownership observation unavailable');
-      // Only a native-authorized committed delivery may supply watch coordinates.
       const target = await locate(operation.signal); native = target.authority;
       void native?.done.then(() => { changed(); operation.abort(); }); operation.signal.throwIfAborted();
       const observation = await observeFile(target.path, () => probe(operation.signal), changed, operation.signal);
@@ -570,9 +564,6 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       this.desktopPending = true;
       try {
         const launch = this.desktop.prepare(request.application);
-        // Authorize this Workspace location now. Desktop launch passes a pathname:
-        // an external application may resolve a replaced object later. No descriptor
-        // lifetime or pathname recheck can promise identity through that boundary.
         withWorkspacePath(authorized, request.path, request.directory, fd => {
           if (!request.directory && !fstatSync(fd).isFile()) throw new Error('Not a regular file');
         });
@@ -599,13 +590,10 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     this.desktopPending = true;
     try {
       const launch = this.desktop.prepare(application);
-      // Native read is the Session admission point. It rejects a retired Session
-      // or changed active node. No display path enters this operation.
       const { cwd } = await this.readSession(this.config.endpoint, this.config.transportToken, target);
       this.mutationScope(scope);
       const location = this.classifyLocation(cwd);
       if (!location.authorized) throw new Error(`Workspace directory is ${location.reason}; it cannot be opened`);
-      // The desktop application runs in the explicitly shared Host namespace.
       try { withWorkspacePath(cwd, '', true, () => {}); }
       catch (cause) { throw new Error('Workspace directory is unavailable', { cause }); }
       return await launch(cwd);
@@ -669,7 +657,6 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     return work.finally(() => { if (this.lanes.get(id) === work) this.lanes.delete(id); });
   }
   async removeWorkspace(scope: WorkspaceAuthorityScope, id: string) {
-    // Validate inside the lane, when the queued write actually executes.
     return this.lane(id, async () => {
       this.mutationScope(scope); this.registered(id);
       try {
@@ -712,10 +699,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     try {
       signal?.throwIfAborted();
       const client = await AppServerClient.initialize({ transport, identity: { name: 'rustx-product-host', version: '0.1.0' } });
-      // The connection just opened may reach another App Server process at
-      // the same endpoint; a transaction bound to one never runs on another.
       if (native !== undefined && client.authorityId !== native) throw new WorkspaceHostError('App Server authority replaced', 'native_replaced');
-      // Resolve again after asynchronous admission, immediately before submission.
       if (await resolve() !== cwd) throw new Error('Workspace authority changed');
       signal?.throwIfAborted();
       return await run(client, cwd, async () => await resolve() === cwd);
@@ -787,7 +771,6 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     commit: ({ id, endpoint, expected_directory, upload_id }) => this.lane(id, async () => {
       const cwd = await this.resolveExpectedDirectory(id, endpoint, expected_directory);
       const target = { kind: 'workspace' as const, directory: cwd };
-      // Commit is the linearization point. A failed reread cannot undo it.
       const acknowledgement = await this.requestWorkspace<{ revision: string }>({
         operation: 'commit-settings', workspace_id: id, upload_id, resource_transfer: false,
       });
@@ -850,8 +833,6 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
 
   private async resolveExpectedDirectory(id: string, endpoint: string, expected?: string) {
     const { cwd } = await this.resolveWorkspace(id, endpoint);
-    // Both strings originate at this canonical Host/native boundary. The
-    // expected directory is a fence only; the registered location selects I/O.
     if (expected !== undefined && expected !== cwd) throw new WorkspaceHostError('Workspace directory changed', 'workspace_unavailable');
     return cwd;
   }
@@ -863,8 +844,6 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   async workflowWorkspace(scope: WorkspaceAuthorityScope, native: string, id: string, operation: WorkflowHostOperation, signal?: AbortSignal): Promise<WorkflowHostResult> {
     validateWorkflowOperation(operation);
     if (typeof native !== 'string' || !native) throw new WorkspaceHostError('Expected native App Server authority', 'native_replaced');
-    // Both lane resolutions, including the one immediately before native
-    // dispatch, validate the authority before mapping the registration.
     const resolve = async () => {
       this.mutationScope(scope);
       try { return await this.resolveExpectedDirectory(id, scope.endpoint, operation.kind === 'tool_catalog' || operation.kind === 'enable' ? operation.expected_directory : undefined); }
@@ -916,8 +895,6 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
           return { kind: 'check', report };
         }
         case 'write': {
-          // The native write is the linearization point; its reread is a
-          // separate fact that can fail without undoing the commit.
           const commit = (edit: import('../../protocol/app-server/v96.ts').WorkflowEdit) => client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision, mutation: { kind: 'workflow', id: operation.id, edit } }, 'sources_written');
           const acknowledgement = operation.edit.operation === 'replace' ? await withWorkflowDocument(client, request, target, operation.edit.document, reference => commit({ operation: 'replace', document: reference })) : await commit(operation.edit);
           let reread: WorkflowReread;
@@ -946,7 +923,6 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   }
 }
 
-/** Browser-supplied Workflow coordinates; native validates the documents. */
 function validateWorkflowOperation(operation: WorkflowHostOperation) {
   const value = operation as unknown as Record<string, unknown> | null;
   const id = () => typeof value?.id === 'string' && value.id.length > 0 && value.id.length <= 64;

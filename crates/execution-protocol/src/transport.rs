@@ -208,7 +208,6 @@ pub fn write_record<T: Serialize>(writer: &mut impl Write, record: &T) -> io::Re
     encode_record(record)?.write_to(writer)
 }
 
-/// A `Vec<u8>` sink that refuses growth past `limit`.
 struct BoundedBuf {
     buf: Vec<u8>,
     limit: usize,
@@ -295,8 +294,6 @@ impl<'a> DeadlineStream<'a> {
         self.stream
     }
 
-    /// The budget left before `deadline`; an expired or zero budget is a
-    /// `TimedOut` error, never a zero or negative wait.
     fn remaining(&self) -> io::Result<Duration> {
         deadline_remaining(self.deadline, self.now)
     }
@@ -326,7 +323,6 @@ impl<'a> DeadlineStream<'a> {
             let timeout = PollTimeout::try_from(ms).expect("positive remaining budget");
             let mut fds = [PollFd::new(self.stream.as_fd(), events)];
             match poll(&mut fds, timeout) {
-                // A lapsed wait or a signal retries against the budget.
                 Ok(0) | Err(Errno::EINTR) => {}
                 Ok(_) => return self.check(),
                 Err(error) => return Err(error.into()),
@@ -414,8 +410,6 @@ mod tests {
             let mut reader: &[u8] = &declared.to_be_bytes();
             let result = read_record::<ClientRequest>(&mut reader);
             if declared == 0 || declared as usize > MAX_RECORD_BYTES {
-                // Zero and oversize are rejected from the prefix alone: the
-                // reader held only the 4 bytes and no body read was attempted.
                 let error = result.unwrap_err();
                 assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{declared}");
             } else {
@@ -493,7 +487,6 @@ mod tests {
         };
         let mut wire = Vec::new();
         assert!(write_record(&mut wire, &big).is_err());
-        // Nothing was written: the frame is all-or-nothing.
         assert_eq!(wire.len(), 0);
     }
 
@@ -542,7 +535,6 @@ mod tests {
             let (mut peer, mut stream) = UnixStream::pair().unwrap();
             let mut handshake = stub_handshake(&mut stream, Duration::from_secs(5));
 
-            // Partial progress inside the budget succeeds...
             peer.write_all(b"he").unwrap();
             let mut buf = [0u8; 4];
             handshake.read_exact(&mut buf[..2]).unwrap();
@@ -573,8 +565,6 @@ mod tests {
         #[test]
         fn a_socket_timeout_maps_to_the_deadline_error() {
             let (_peer, mut stream) = UnixStream::pair().unwrap();
-            // A real (non-stub) tiny budget: the poll wait lapses and the
-            // exhausted deadline reports it as TimedOut.
             let mut handshake =
                 DeadlineStream::new(&mut stream, Instant::now() + Duration::from_millis(30))
                     .unwrap();
@@ -591,14 +581,12 @@ mod tests {
             let (mut peer, mut stream) = UnixStream::pair().unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
             let mut handshake = DeadlineStream::new(&mut stream, deadline).unwrap();
-            // The handshake drives the socket nonblocking...
             let flags =
                 OFlag::from_bits_truncate(fcntl(handshake.get_mut(), FcntlArg::F_GETFL).unwrap());
             assert!(flags.contains(OFlag::O_NONBLOCK));
             peer.write_all(b"x").unwrap();
             let mut buf = [0u8; 1];
             handshake.read_exact(&mut buf).unwrap();
-            // ...and a finish inside the deadline restores blocking mode.
             handshake.finish().unwrap();
             let flags = OFlag::from_bits_truncate(fcntl(&stream, FcntlArg::F_GETFL).unwrap());
             assert!(!flags.contains(OFlag::O_NONBLOCK));

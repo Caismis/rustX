@@ -69,8 +69,6 @@ export function exactPreview(raw: Uint8Array<ArrayBuffer>, deadline: number, max
 
   function finishRun(endTriangle: number): boolean {
     if (active < 3 || performance.now() > deadline) return false;
-    // A nondegenerate single triangle is already a certified convex disk.
-    // Frequent authored-normal seams must not scan an entire hash table per run.
     if (endTriangle - firstTriangle === 1) {
       if (output + 3 > source.length) return false;
       for (let corner = 0; corner < 3; corner++) { source[output] = firstTriangle * 3 + corner; normalSource[output++] = firstTriangle * 3; }
@@ -106,8 +104,6 @@ export function exactPreview(raw: Uint8Array<ArrayBuffer>, deadline: number, max
       do {
         if (++traversed > active || performance.now() > deadline) return false;
         const node = nodes.get(current)!, next = nodes.get(node.next!)!;
-        // The complete cycle must follow every hull edge monotonically. This
-        // rejects branches, extra cycles, concavity, crossings and backtracking.
         if (cross(start, end, next.vertex) !== 0 || sign * (coordinate(next.vertex, component) - coordinate(node.vertex, component)) <= 0
           || coordinate(next.vertex, x) < Math.min(coordinate(start, x), coordinate(end, x)) || coordinate(next.vertex, x) > Math.max(coordinate(start, x), coordinate(end, x))
           || coordinate(next.vertex, y) < Math.min(coordinate(start, y), coordinate(end, y)) || coordinate(next.vertex, y) > Math.max(coordinate(start, y), coordinate(end, y))) return false;

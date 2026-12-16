@@ -24,8 +24,6 @@ function bind(locale: LocaleId): Translate {
   const translate = (key: TranslationKey, params?: Readonly<Record<string, string | number>>) => {
     const split = key.indexOf(':');
     const namespace = key.slice(0, split) as Namespace;
-    // The public key union verifies both namespace and key. There is no
-    // missing-key fallback: both built-ins must satisfy the exact namespace.
     const dictionary = dictionaries[namespace][locale] as Record<string, string>;
     return interpolate(dictionary[key.slice(split + 1)], params);
   };

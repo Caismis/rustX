@@ -1,19 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * The floating layer: one overlay panel per floating pane, bottom-to-top in the
- * model's z order. A floating pane hosts exactly one tab; its header is the
- * strip's row holding that tab's chip, never selectable or closable from the
- * chip, and the send-back and close controls. Pressing a panel's body raises it. Its grip
- * and corner report through their gesture instead: a press released in place is
- * a click and raises the panel; a drag records the move or resize, and that
- * operation raises the panel itself, so one gesture is one intent. Raising a
- * panel that is active and on top already changes nothing and reports nothing.
- *
- * The layer owns its own drag and resize gestures, so where it mounts is not
- * part of its contract: panels are positioned in viewport coordinates and read
- * only `state` and the outward contracts. An embedder may portal it anywhere,
- * and nothing here assumes the docked tree is an ancestor or even present.
- */
 import { useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import clsx from 'clsx'
@@ -39,7 +24,6 @@ export interface FloatLayerProps {
   readonly renderTabTitle?: TabRenderer
 }
 
-/** A floating-panel gesture: what it moves and where it started. */
 interface FloatDrag {
   readonly mode: 'move' | 'resize'
   readonly originX: number
@@ -47,7 +31,6 @@ interface FloatDrag {
   readonly rect: FloatRect
 }
 
-/** The rectangle a gesture has reached. */
 function draggedRect(drag: FloatDrag, x: number, y: number): FloatRect {
   const dx = x - drag.originX
   const dy = y - drag.originY
@@ -56,12 +39,10 @@ function draggedRect(drag: FloatDrag, x: number, y: number): FloatRect {
     : resizedRect(drag.rect, dx, dy, FLOAT_MIN_SIZE)
 }
 
-/** Whether two rectangles agree in every coordinate. */
 function sameRect(a: FloatRect, b: FloatRect): boolean {
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 }
 
-/** Whether a floating pane is already where a raise would put it: focused and on top. */
 function raised(state: LayoutState, paneId: PaneId): boolean {
   return state.activePaneId === paneId && state.floats.at(-1) === paneId
 }
@@ -76,20 +57,15 @@ export function useFloatGestures(state: LayoutState, intents: DockIntents) {
   const [preview, setPreview] = useState<{ paneId: PaneId; rect: FloatRect } | undefined>(undefined)
   const begin = useGesture(() => { setPreview(undefined) })
 
-  /** Focus and raise a panel from a press or click on it, unless it is raised already. */
   const raise = (paneId: PaneId): void => {
     if (raised(state, paneId)) return
     intents.focusPane(paneId)
   }
 
-  /** Start a move or resize from a press on the panel's grip or corner; a release that moved nothing is a click. */
   const drag = (mode: 'move' | 'resize', paneId: PaneId, event: ReactPointerEvent<HTMLElement>): void => {
-    // The press stops here: the panel's own press-to-focus would record a focus
-    // entry before the drag's, and the release below decides which one it is.
     event.stopPropagation()
     const root = document.documentElement
     const windows = root.hasAttribute('data-windows-titlebar')
-    // Desktop publishes the caption height in pixels on the root's inline style.
     const caption = windows && !root.hasAttribute('data-fullscreen')
       ? Number.parseFloat(root.style.getPropertyValue('--dsh-windows-titlebar-height')) : 0
     const saved = floatRect(getPane(state, paneId))

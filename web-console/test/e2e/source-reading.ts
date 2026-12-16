@@ -7,8 +7,6 @@ import { materializeApplication } from '../../../protocol/app-server/application
 import type { AppServerHost } from '../../../tui/src/app-server/host';
 import { expect, type Page } from '@playwright/test';
 
-/** Exercise the visible bounded read before answering a deferred questionnaire.
- * Reattachment restores its native header, rather than a cached request body. */
 export async function openQuestionnaire(page: Page) {
   const questionnaire = page.getByRole('region', { name: /^(Questionnaire|问卷)$/ });
   const deferred = page.getByRole('button', { name: /^(Read content \(0 bytes\)|读取内容（0 字节）)$/ });
@@ -17,7 +15,6 @@ export async function openQuestionnaire(page: Page) {
   await expect(questionnaire).toBeVisible();
 }
 
-/** Read the real bounded Source receipt and its authoritative field ranges. */
 export async function readSource(remote: AppServerHost, target: SourceTarget) {
   const { projection } = await remote.client.call('configuration/sourcesRead', { target }, 'source_settings');
   return materializeSource(projection, async (reference, offset) => (await remote.client.call(
@@ -41,8 +38,6 @@ export async function readApplication(remote: AppServerHost, session_id: string)
   return application;
 }
 
-/** Follow the real receipt and complete native transitions. A missing cursor
- * fails preparation instead of waiting for a later full snapshot to repair it. */
 export async function followRoot(remote: AppServerHost, target: AttachmentTarget, options: { measure?: boolean } = {}) {
   const { checkpoint } = await remote.client.call('session/checkpoint', { target }, 'checkpoint');
   let snapshot = checkpointSnapshot(checkpoint);
@@ -101,9 +96,7 @@ export async function followRoot(remote: AppServerHost, target: AttachmentTarget
     if (!observation.acceptReceipt(receipt.registration_id, receipt.after_cursor)) throw new Error('Native subscription receipt does not match its checkpoint.');
   } catch (error) { stop(); throw error; }
   return {
-    /** Local-only scalar timings. Reading these never performs native work. */
     profile() { return profile ? { ...profile } : undefined; },
-    /** Existing local observation state only; never query native execution to diagnose a wait. */
     diagnostics() {
       const attempt = snapshot.attempt;
       return {

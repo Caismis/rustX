@@ -21,7 +21,6 @@ from fake_provider.scenario import (
 _MESSAGE_ID = "msg_fake_provider"
 
 #: The scenario's protocol-neutral finish vocabulary mapped onto Anthropic
-#: stop reasons.
 _STOP_REASONS = {
     "stop": "end_turn",
     "tool_calls": "tool_use",
@@ -203,7 +202,7 @@ class AnthropicMessagesCodec:
                 emits.append(item.data)
             elif isinstance(item, (Gate, Disconnect)):
                 emits.append(item)
-            else:  # pragma: no cover - the union is closed
+            else:
                 raise TypeError(f"unsupported script item {item!r}")
 
         return emits

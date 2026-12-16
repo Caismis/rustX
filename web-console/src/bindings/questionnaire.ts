@@ -9,8 +9,6 @@ export class QuestionnaireValidationError extends Error {
 export interface QuestionDraft { selected: number[]; text: string; boolean?: boolean; skipped?: boolean }
 export const emptyDraft = (): QuestionDraft => ({ selected: [], text: '' });
 
-/** This client's words for one shared machine-readable numeric rejection;
- * the reading, exactness rule and wire encoding are the protocol's. */
 function scalarRejection(header: string, type: 'number' | 'integer', rejection: ScalarAnswerRejection): Message {
   if (type === 'integer') return rejection.reason === 'malformed'
     ? message('interactions:copy.value-enter-a-canonical-whole-number', { p0: header })
@@ -27,7 +25,6 @@ export function submission(tx: Translate, questions: QuestionSpecification[], dr
   questions.forEach((question, question_index) => {
     const draft = drafts[question_index];
     const shape = question.answer;
-    // Native partial submissions omit unanswered questions. No fabricated skip.
     if (draft.text === '' && draft.selected.length === 0 && draft.boolean === undefined) return;
     const invalid = (notice: Message) => new QuestionnaireValidationError(tx, question_index, notice);
     const limit = exceededAnswerLimit(shape, draft.text);

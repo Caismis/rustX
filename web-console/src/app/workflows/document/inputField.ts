@@ -32,7 +32,6 @@ export class FieldFormError extends Error {
 
 const json = (value: unknown) => JSON.stringify(value, null, 2);
 const omit = (schema: Schema, keys: readonly string[]) => Object.fromEntries(Object.entries(schema).filter(([key]) => !keys.includes(key)));
-/** Keywords the dialog owns; any other keyword of the same type survives an edit. */
 const OWNED = ['description', 'default', 'maxLength', 'items'];
 
 export function fieldForm(name: string, schema: Schema | undefined, required: boolean): FieldForm {

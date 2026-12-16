@@ -61,7 +61,6 @@ it.each([
   ['degenerate facet', () => { const source = grid(2,2); source[3].points[1] = source[3].points[0]; return source; }],
   ['non-axis plane', () => grid(2,2).map(facet => ({ ...facet, points: facet.points.map(([x,y]) => [x,y,x+y] as Point) }))],
 ] as const)('abandons the whole candidate for %s', (_name, facets) => {
-  // A certified earlier plane must never escape as a partial preview.
   const prefix = grid(2,2).map(facet => ({ ...facet, points: facet.points.map(([x,y]) => [x,y,10] as Point) }));
   expect(prepare(stl([...prefix,...facets()]))).toBeUndefined();
 });

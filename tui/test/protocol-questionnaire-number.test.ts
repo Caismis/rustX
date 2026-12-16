@@ -55,7 +55,6 @@ const RESPONSE_FIXTURE = new URL(
   import.meta.url,
 );
 
-/** The one value this question admits, and the decimal a human types for it. */
 const TWO_POW_63 = 2 ** 63;
 const TWO_POW_63_DECIMAL = "9223372036854775808";
 
@@ -93,7 +92,6 @@ function answer(draft: string): QuestionnaireResponse | undefined {
     submitted = response;
   });
   for (const scalar of draft) overlay.handleInput(scalar);
-  // Walk to the review tab and submit, exactly as a user does.
   overlay.handleInput("\t");
   overlay.handleInput("\r");
   return submitted;
@@ -111,8 +109,6 @@ describe("the cross-language Number wire contract", () => {
     assert.equal(declared.maximum, "43e0000000000000");
     assert.equal(finiteNumberFromWire(declared.minimum!), TWO_POW_63);
     assert.equal(finiteNumberFromWire(declared.maximum!), TWO_POW_63);
-    // Nothing rounded on the way: the bound is the exact integer 2^63, which
-    // is not the decimal JSON.stringify would have printed for it.
     assert.equal(BigInt(finiteNumberFromWire(declared.minimum!)).toString(), TWO_POW_63_DECIMAL);
     assert.equal(JSON.stringify(TWO_POW_63), "9223372036854776000");
   });
@@ -129,9 +125,6 @@ describe("the cross-language Number wire contract", () => {
       },
     });
 
-    // The real client request, framed by the real transport encoder. Nothing
-    // here re-implements the wire: `encodeRecord` is the same function the
-    // connection writes through, and `JSON.stringify` runs inside it.
     const request = publishedQuestion();
     const interaction: InteractionRef = {
       conversation_id: request.conversation_id,
@@ -151,8 +144,6 @@ describe("the cross-language Number wire contract", () => {
       "the bytes this client writes drifted from the fixture the Rust runtime " +
         "decodes in tests/scripted/runtime_client/protocol.rs",
     );
-    // Stated directly: the record carries the value as text, so JSON.stringify
-    // had no `number` to re-spell, and the lossy decimal appears nowhere.
     const bytes = record.toString("utf8");
     assert.ok(bytes.includes('"value":"43e0000000000000"'), bytes);
     assert.ok(!bytes.includes("9223372036854776000"), bytes);
@@ -160,20 +151,14 @@ describe("the cross-language Number wire contract", () => {
   });
 
   it("admits only the exact binary64 the bound names", () => {
-    // decode(encode(x)) === x, on the value this question is pinned to.
     assert.equal(finiteNumberFromWire(finiteNumberToWire(TWO_POW_63)), TWO_POW_63);
 
-    // The neighbouring integers both *round* to 2^63, so a client that
-    // converted before checking would have found them in range. Admissibility
-    // to the domain is settled first, so neither can be submitted.
     for (const inadmissible of ["9223372036854775807", "9223372036854775809"]) {
       assert.equal(Number(inadmissible), TWO_POW_63, `${inadmissible} rounds into range`);
       assert.equal(answer(inadmissible), undefined, `${inadmissible} never submits`);
     }
-    // And the previous representable value is exact but out of range.
     assert.equal(answer("9223372036854774784"), undefined);
 
-    // The human is shown the decimal they can type, never the bit pattern.
     const rendered = plainText(overlayFor(publishedQuestion()).render(80).join("\n"));
     assert.match(rendered, /Number between 9223372036854775808 and 9223372036854775808/);
     assert.doesNotMatch(rendered, /43e0000000000000/);

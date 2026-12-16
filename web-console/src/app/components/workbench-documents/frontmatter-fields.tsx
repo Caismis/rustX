@@ -1,13 +1,7 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Field list for a Markdown document's leading YAML frontmatter. The Markdown
- * body loads this module lazily so the YAML parser stays out of the startup
- * chunk.
- */
 import { useMemo, type ReactNode } from 'react'
 import { isMap, isNode, isScalar, parseDocument } from 'yaml'
 
-/** One top-level entry; `block` marks the authored YAML of a collection or alias value. */
 interface FrontmatterField {
   key: string
   value: string
@@ -39,8 +33,6 @@ function parseFields(source: string): readonly FrontmatterField[] | undefined {
   }))
 }
 
-// Strings show their resolved value, so folded and multiline text reads as prose; other
-// nodes keep their authored text, so `1.0` stays `1.0` and aliases stay unexpanded.
 function nodeText(source: string, node: unknown): string {
   if (isScalar(node) && typeof node.value === 'string') return node.value.trimEnd()
   if (!isNode(node)) return ''

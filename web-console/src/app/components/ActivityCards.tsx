@@ -64,8 +64,6 @@ export function AgentCard({ agent, metrics, metricsError, mode = 'chat', visible
   const viewOwner=useMemo(()=>({}),[admission,agent.agent_id,agent.child_conversation_id,agent.activation_id,agent.current_activation,visible,mode]);
   const currentViewOwner=useRef<object|undefined>(viewOwner);currentViewOwner.current=viewOwner;
   useEffect(()=>()=>{if(currentViewOwner.current===viewOwner)currentViewOwner.current=undefined;},[viewOwner]);
-  // Event-driven native watch: every response is a coherent child-owned cut.
-  // Cursor and activation travel together; no client invents stream identity.
   useEffect(() => {
     if (!visible || (!oneShot && mode !== 'chat') || !client || !sessionId || !admission || !client.isAttachmentObservationCurrent(sessionId, admission)) { setTranscriptLoading(false); return; }
     let observing = true; const controller = new AbortController();

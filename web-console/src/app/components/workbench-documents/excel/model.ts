@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** Shared display cells, resource limits, and parser failure categories. */
 import { update as formatNumber, type Cell, type Sheet, type SheetConfig } from '@fortune-sheet/core'
 
 /** Resource limits applied before allocating FortuneSheet's dense cell matrices. */

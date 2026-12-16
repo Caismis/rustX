@@ -26,13 +26,6 @@ use crate::runtime::types::LifecycleAdmission;
 
 use super::connection;
 
-/// The coordinator-owned retirement registry for MCP physical generations.
-///
-/// Strong entries contain only retired generations and their settlement
-/// evidence. Weak supervision also reaches candidate owners retained by a
-/// configuration application, so Conversation drain does not depend on an
-/// external caller dropping a prepared candidate. It grants no execution or
-/// reuse authority and does not extend any resource's lifetime.
 pub(crate) struct McpRuntimeRetirementRegistry {
     inner: Arc<McpRuntimeRetirementRegistryInner>,
 }
@@ -53,7 +46,6 @@ struct McpRuntimeOwners {
 }
 
 impl McpRuntimeRetirementRegistry {
-    /// Creates the one retirement registry of a capability coordinator.
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             inner: Arc::new(McpRuntimeRetirementRegistryInner {
@@ -77,8 +69,6 @@ impl McpRuntimeRetirementRegistry {
         }
     }
 
-    /// Close the ownership fence before scanning. A previously admitted
-    /// preparation that finishes concurrently is retired when it registers.
     pub(crate) fn retire_all(&self) {
         let generations = {
             let mut owners = self.inner.owners.lock().expect("MCP owners lock poisoned");
@@ -94,8 +84,6 @@ impl McpRuntimeRetirementRegistry {
         }
     }
 
-    /// Installs the runtime-owned failure seam. The callback is invoked
-    /// outside every registry mutex and therefore may begin runtime drain.
     pub(crate) fn install_failure_callback(&self, callback: &McpRetirementFailureCallback) {
         let existing = {
             let mut callback_slot = self
@@ -191,9 +179,6 @@ impl McpRuntimeRetirementRegistry {
         entries.retain(|entry| !entry.physical_settlement_proven());
     }
 
-    /// Waits for retired generations that are already free of execution
-    /// leases. This is used after successful reload to keep the retired list
-    /// bounded without waiting for legitimate background owners.
     pub(crate) async fn settle_ready(&self) -> Result<(), Vec<String>> {
         for generation in self.snapshot() {
             if generation.can_close() {
@@ -209,8 +194,6 @@ impl McpRuntimeRetirementRegistry {
         }
     }
 
-    /// Waits for every retired generation to settle. Runtime drain calls this
-    /// only after all attempt/background owners have settled.
     pub(crate) async fn settle_all(&self) -> Vec<String> {
         for generation in self.snapshot() {
             generation.wait_close_attempt().await;
@@ -220,12 +203,6 @@ impl McpRuntimeRetirementRegistry {
     }
 }
 
-/// The publication/candidate owner of one physical MCP runtime generation.
-///
-/// This owner is moved from a prepared capability candidate into the
-/// coordinator's published generation state. Dropping it retires the
-/// generation; the physical runtime closes only after every explicit
-/// execution lease has settled.
 pub(crate) struct McpRuntimeGeneration {
     pub(crate) instructions: Option<Arc<str>>,
     inner: Arc<McpRuntimeGenerationInner>,
@@ -233,13 +210,6 @@ pub(crate) struct McpRuntimeGeneration {
 
 struct McpRuntimeGenerationInner {
     server_id: McpServerId,
-    /// The stable connection owner of this server (Issue #205).
-    ///
-    /// A published capability generation owns one connection, and the
-    /// connection owns whichever transport generation is currently
-    /// authoritative. Executors bind to the connection, so a replaced
-    /// transport is served immediately by every already-admitted tool
-    /// without touching published capability knowledge.
     connection: Arc<connection::McpConnection>,
     retirement: Weak<McpRuntimeRetirementRegistryInner>,
     handle: tokio::runtime::Handle,
@@ -253,44 +223,27 @@ struct McpRuntimeGenerationState {
     retired: bool,
     execution_leases: usize,
     close_started: bool,
-    /// The complete close/retirement terminal outcome was published,
-    /// whether successfully or with a terminal settlement error. This is not
-    /// proof of physical settlement; that fact is represented separately
-    /// below.
     close_attempt_finished: bool,
-    /// True only when the owned physical MCP boundary was proven terminal.
     physical_settlement_proven: bool,
-    /// Terminal evidence retained when physical settlement is unproven.
     terminal_failure: Option<String>,
 }
 
-/// A non-owning binding used by an MCP executor. It does not keep a physical
-/// generation alive by itself; each execution acquires an explicit lease.
 #[derive(Clone)]
 pub(crate) struct McpRuntimeBinding {
     pub(crate) instructions: Option<Arc<str>>,
     inner: Arc<McpRuntimeGenerationInner>,
 }
 
-/// One explicit physical-runtime execution lease.
 pub(crate) struct McpRuntimeLease {
     inner: Arc<McpRuntimeGenerationInner>,
 }
 
-/// The leases captured by one detached background execution. Keeping this
-/// value in the runner makes dispatch ownership explicit even while the
-/// originating attempt and capability snapshot have settled.
 #[derive(Default)]
 pub(crate) struct McpRuntimeLeaseSet {
     #[allow(dead_code)]
     leases: Vec<McpRuntimeLease>,
 }
 
-/// The immutable physical-lease authority paired with one published
-/// capability generation. Holding this authority does not itself retain an
-/// execution lease; an admitted attempt or detached execution acquires one
-/// from this exact generation rather than consulting mutable coordinator
-/// state later.
 #[derive(Clone, Default)]
 pub(crate) struct McpRuntimeLeaseAuthority {
     bindings: Arc<[McpRuntimeBinding]>,
@@ -352,11 +305,6 @@ impl std::fmt::Debug for McpRuntimeGeneration {
 }
 
 impl McpRuntimeGeneration {
-    /// The publication owner of one MCP connection.
-    ///
-    /// The connection — not a single transport — is what a published
-    /// capability generation owns. Retiring this owner closes the connection
-    /// and every transport generation it ever established.
     pub(crate) fn from_connection(
         server_id: McpServerId,
         connection: Arc<connection::McpConnection>,
@@ -389,12 +337,10 @@ impl McpRuntimeGeneration {
         generation
     }
 
-    /// The server identity this published generation serves.
     pub(crate) fn server_id(&self) -> &McpServerId {
         &self.inner.server_id
     }
 
-    /// The stable connection owner of this published generation.
     pub(crate) fn connection(&self) -> &Arc<connection::McpConnection> {
         &self.inner.connection
     }
@@ -581,9 +527,6 @@ impl McpRuntimeGenerationInner {
         };
         let inner = self.clone();
         self.handle.spawn(async move {
-            // Closing the connection drives every transport generation it
-            // established — the current one and any retired-but-unclosed
-            // predecessor — to the same physical settlement proof.
             let failures = inner.connection.close().await;
             let failure = if failures.is_empty() {
                 None
@@ -610,10 +553,6 @@ impl McpRuntimeGenerationInner {
                 }
                 registry.reap();
             }
-            // The lifecycle admission is part of the physical owner's
-            // terminal handoff. Release it only after generation state,
-            // registry evidence, and the runtime fencing callback are all
-            // published, then make completion observable as the final step.
             drop(admission);
             {
                 let mut state = inner.state.lock().expect("MCP generation lock poisoned");

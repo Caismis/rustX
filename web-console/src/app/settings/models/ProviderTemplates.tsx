@@ -19,7 +19,6 @@ interface ProviderTemplate {
   keyUrl: string;
 }
 
-// API-key templates adapted from ZCode's config/provider/zcode-builtin.json.
 export const providerTemplates: readonly ProviderTemplate[] = [
   { name: 'BigModel', icon: 'zhipu', protocol: 'openai_chat_completions', url: 'https://open.bigmodel.cn/api/paas/v4', keyUrl: 'https://bigmodel.cn/usercenter/proj-mgmt/apikeys' },
   { name: 'BigModel-Coding-Plan', icon: 'zhipu', protocol: 'anthropic_messages', url: 'https://open.bigmodel.cn/api/anthropic', keyUrl: 'https://bigmodel.cn/coding-plan/personal/overview' },

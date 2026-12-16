@@ -61,8 +61,6 @@ export function useWorkflowNodeContent(item: InspectableDisplayItem, facet: Traj
 
   const retry = () => setRetryCount(count => count + 1);
   if (state?.identity === identity && state.reader === source?.reader) return { ...state, retry };
-  // Keep an already read body during a cut renewal only while its native
-  // owner, exact selectors and reader still match. Never retain an old error.
   return state?.owner === owner && state.reader === source?.reader && state.values
     ? { ...state, error: undefined, errorKind: undefined, retry }
     : { retry, values: undefined, error: undefined, errorKind: undefined };

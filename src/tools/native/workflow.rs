@@ -1,10 +1,3 @@
-//! Model-facing Workflow Tools over the native `WorkflowRuntime`.
-//!
-//! One discovered Workflow id is one independent Tool. The executor captures
-//! the immutable compiled program at catalog publication time and delegates
-//! execution to `WorkflowRuntime`, which in turn owns only orchestration and
-//! uses the existing `SubagentRegistry` for child `AgentRuns`.
-
 use std::sync::Arc;
 
 use crate::runtime::workflow::{
@@ -18,7 +11,6 @@ use crate::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolInvocation, ToolOrigin, ToolReplayPolicy,
 };
 
-/// Only enabled programs can contribute executable Workflow registrations.
 pub(super) fn registrations(
     runtime: &WorkflowRuntime,
     catalog: &WorkflowCatalog,
@@ -35,8 +27,6 @@ pub(super) fn registrations(
         .collect()
 }
 
-/// Off-side source metadata for CLI/name validation before source preparation.
-/// These registrations never publish: admission replaces them with Enabled programs.
 pub(super) fn source_registrations(
     runtime: &WorkflowRuntime,
     catalog: &WorkflowCatalog,
@@ -144,8 +134,6 @@ impl ToolExecutor for WorkflowToolExecutor {
                     )
                     .await
                 {
-                    // The semantic success output is exactly the declared
-                    // Workflow output; the ToolResult is its transport envelope.
                     Ok(value) => success_json(value),
                     Err(error) => crate::tools::invocation::terminal(error.execution_status()),
                 };

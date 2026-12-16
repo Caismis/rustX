@@ -111,36 +111,16 @@ use rmcp::model::{
 /// `tasks/cancel` this invocation sends.
 pub(super) const MCP_TASK_ID_MAX_BYTES: usize = 512;
 
-/// The most distinct input-request keys rustX will answer over the lifetime
-/// of one remote task.
-///
-/// Answered keys are remembered so an eventually-consistent repeat is not
-/// answered twice, which makes the set the one piece of task state a server
-/// could otherwise grow without limit.
 pub(super) const MCP_TASK_MAX_ANSWERED_REQUESTS: usize = 32;
 
-/// The most bytes of `statusMessage` rustX will retain from a task snapshot.
 pub(super) const MCP_TASK_MAX_STATUS_MESSAGE_BYTES: usize = 1024;
 
-/// The wait between two `tasks/get` polls when the server offers no hint.
 pub(super) const MCP_TASK_POLL_INTERVAL_DEFAULT: Duration = Duration::from_millis(500);
 
-/// The shortest wait rustX will honour, whatever the server hints.
-///
-/// A server asking for `0` is asking for a busy loop over a network
-/// transport; the floor refuses that without refusing the call.
 pub(crate) const MCP_TASK_POLL_INTERVAL_MIN: Duration = Duration::from_millis(25);
 
-/// Why one remote task cannot be driven by rustX.
-///
-/// Every violation is a **deterministic terminal diagnostic** of the owning
-/// invocation, produced from a correlated remote answer. It fails that one
-/// invocation and never poisons the connection generation: a server that
-/// answers `tasks/get` with a self-contradictory snapshot has not corrupted
-/// the transport, and unrelated healthy calls on the same peer keep working.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct McpTaskViolation {
-    /// The bounded model-facing diagnostic.
     pub(super) diagnostic: String,
 }
 
@@ -152,26 +132,13 @@ impl McpTaskViolation {
     }
 }
 
-/// What one validated `tasks/get` snapshot means for the owning invocation.
-///
-/// The variants are the whole task contract: only the last three settle the
-/// invocation, and `Working` is the only state that schedules another poll.
 #[derive(Debug)]
 pub(super) enum RemoteTaskObservation {
-    /// The task is still executing — or is waiting only on input requests
-    /// rustX has already answered, which is the protocol's own
-    /// eventually-consistent view of an accepted `tasks/update`.
     Working,
-    /// The task is waiting on input requests rustX has **not** answered yet.
-    /// Only the outstanding subset is carried.
     InputRequired(Box<InputRequests>),
-    /// The task finished and carries the final result of the original
-    /// `tools/call`. A `completed` task may still carry `isError: true`:
-    /// task completion is not tool business success.
     Completed(Box<CallToolResult>),
     /// The task failed with the JSON-RPC error the protocol requires.
     Failed(Box<ErrorData>),
-    /// The task reached the protocol's `cancelled` terminal state.
     Cancelled,
 }
 
@@ -185,13 +152,9 @@ pub(super) enum RemoteTaskObservation {
 /// identity here is the server's own task id.
 #[derive(Debug)]
 pub(super) struct RemoteTask {
-    /// The server-assigned task id, echoed verbatim in every follow-up.
     task_id: String,
-    /// The last status the server reported, seeded from `CreateTaskResult`.
     status: String,
-    /// The current wait between polls, refreshed from every snapshot.
     poll_interval: Duration,
-    /// Every input-request key this task has already been answered for.
     answered: BTreeSet<String>,
 }
 
@@ -219,12 +182,6 @@ fn status_preview(
 }
 
 impl RemoteTask {
-    /// Accepts one `CreateTaskResult` as this invocation's remote execution.
-    ///
-    /// # Errors
-    ///
-    /// Returns a bounded diagnostic when the seed task is not one rustX can
-    /// address: an empty or oversized id is not a usable protocol identity.
     pub(super) fn create(
         credentials: &crate::credentials::SourceCredentials,
         result: &CreateTaskResult,
@@ -249,17 +206,14 @@ impl RemoteTask {
         })
     }
 
-    /// The server-assigned task id.
     pub(super) fn task_id(&self) -> &str {
         &self.task_id
     }
 
-    /// The last protocol status with a bounded diagnostic preview.
     pub(super) fn status(&self) -> &str {
         &self.status
     }
 
-    /// The wait before the next poll.
     pub(super) const fn poll_interval(&self) -> Duration {
         self.poll_interval
     }
@@ -288,9 +242,6 @@ impl RemoteTask {
         snapshot: &GetTaskResult,
     ) -> Result<RemoteTaskObservation, McpTaskViolation> {
         let task = &snapshot.task.task;
-        // One invocation has exactly one remote task. A snapshot about a
-        // different id is a second remote execution identity trying to
-        // appear inside this invocation, whatever the server meant by it.
         if task.task_id != self.task_id {
             return Err(McpTaskViolation::new(format!(
                 "the MCP server answered tasks/get for task {:?} with a snapshot of task {:?}",
@@ -330,9 +281,6 @@ impl RemoteTask {
                 )
             }
             TaskPayload::Cancelled => Ok(RemoteTaskObservation::Cancelled),
-            // `TaskPayload` is `#[non_exhaustive]`: a future SEP-2663 status
-            // rustX has never seen must fail this invocation deterministically
-            // rather than panic or be silently treated as progress.
             _ => Err(McpTaskViolation::new(format!(
                 "the MCP task reported status {:?}, which rustX does not implement",
                 task.status
@@ -340,7 +288,6 @@ impl RemoteTask {
         }
     }
 
-    /// The subset of one `input_required` snapshot rustX has not answered.
     fn outstanding(
         &self,
         requests: &InputRequests,
@@ -353,8 +300,6 @@ impl RemoteTask {
                 "the MCP task reports status \"input_required\" and carries no input requests",
             ));
         }
-        // An entire round must fit before it can become a questionnaire.
-        // A stale key consumes no new slot, even at the lifetime limit.
         let fresh = requests
             .iter()
             .filter(|(key, _)| !self.answered.contains(*key));
@@ -367,10 +312,6 @@ impl RemoteTask {
             )));
         }
         if count == 0 {
-            // Every key was already answered through `tasks/update`. The
-            // acknowledgement is eventually consistent, so this is the
-            // server's stale view of work rustX has done: keep polling, ask
-            // nobody, and send nothing.
             return Ok(RemoteTaskObservation::Working);
         }
         let outstanding = fresh
@@ -379,29 +320,17 @@ impl RemoteTask {
         Ok(RemoteTaskObservation::InputRequired(Box::new(outstanding)))
     }
 
-    /// Records the keys one accepted `tasks/update` answers.
-    ///
-    /// Called at the update **dispatch frontier**, so a repeat can never be
-    /// answered twice even if the acknowledgement itself is never observed:
-    /// a second answer to a key rustX already sent would be a duplicate
-    /// human interaction and a duplicate protocol effect, and neither is
-    /// recoverable by retrying.
     pub(super) fn record_answered(&mut self, admitted: &InputRequests) {
         self.answered.extend(admitted.keys().cloned());
         debug_assert!(self.answered.len() <= MCP_TASK_MAX_ANSWERED_REQUESTS);
     }
 
-    /// How many distinct input requests this task has been answered for.
     #[cfg(test)]
     pub(super) fn answered_count(&self) -> usize {
         self.answered.len()
     }
 }
 
-/// The cancellation-aware rustX wait one server polling hint asks for.
-///
-/// The local floor prevents busy polling. No upper clamp may shorten the
-/// server interval; the invocation cancellation/deadline interrupts the wait.
 pub(super) fn poll_interval(hint_ms: Option<u64>) -> Duration {
     let Some(hint_ms) = hint_ms else {
         return MCP_TASK_POLL_INTERVAL_DEFAULT;
@@ -409,7 +338,6 @@ pub(super) fn poll_interval(hint_ms: Option<u64>) -> Duration {
     Duration::from_millis(hint_ms).max(MCP_TASK_POLL_INTERVAL_MIN)
 }
 
-/// Method-specific decoding after the shared physical request owner.
 pub(super) trait TaskResponse: Sized {
     fn decode(result: rmcp::model::ServerResult) -> Result<Self, String>;
 }
@@ -432,7 +360,6 @@ impl TaskResponse for rmcp::model::TaskAckResult {
     }
 }
 
-/// A task id trimmed for a diagnostic, so a hostile id cannot inflate one.
 fn bounded_id(id: &str) -> String {
     const LIMIT: usize = 64;
     if id.chars().count() <= LIMIT {
@@ -589,7 +516,6 @@ mod tests {
             RemoteTaskObservation::InputRequired(_)
         ));
         task.record_answered(&requests(serde_json::json!({"a": elicitation("channel")})));
-        // The stale repeat: the same key, after a successful update.
         assert!(matches!(
             task.observe(
                 &crate::credentials::SourceCredentials::default(),
@@ -665,7 +591,6 @@ mod tests {
         else {
             panic!("a completed task carries its result");
         };
-        // Task completion is not tool business success: `isError` survives.
         assert_eq!(result.is_error, Some(true));
     }
 

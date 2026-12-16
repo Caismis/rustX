@@ -13,11 +13,6 @@ use crate::events::types::RuntimeEvent;
 
 pub use rustx_types::context::occupancy::{ContextBreakdown, ContextOccupancy};
 
-/// Project the latest native context reading at a finite cut.
-/// New requests and compaction in progress preserve the last reading. A committed
-/// checkpoint replaces it with its native estimate; failed maintenance preserves it.
-/// # Errors
-/// Durable read failures are not treated as missing evidence.
 #[cfg(test)]
 pub(crate) fn read(
     store: &dyn ConversationStore,
@@ -59,8 +54,6 @@ pub(crate) fn read(
     }
 }
 
-/// Prices the same primary request context validated and committed by compaction.
-/// The reading never contributes to cumulative provider usage.
 pub(crate) fn estimate(
     input_tokens: u64,
     context_window_tokens: u64,

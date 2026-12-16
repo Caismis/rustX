@@ -100,36 +100,23 @@ pub(crate) use test_hooks::{
     ResumeTestGates, SteerAcknowledgementHook, TerminalAuthorityHook,
 };
 
-/// The highest lifecycle state of one subagent child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SubagentLifecycle {
     Starting,
-    /// Message admission is closed; already admitted input is draining.
     Stopping,
-    /// Ownership committed; the delegation is in flight or running.
     Running,
-    /// Cancellation intent is committed; escalation may be in flight.
     Cancelling,
-    /// The terminal outcome is known but its publication has not yet
-    /// reached the durable authority.
     PublishingTerminal,
-    /// The terminal result is durably published.
     Succeeded,
-    /// The terminal failure is durably published.
     Failed,
     TimedOut,
     LimitExceeded,
-    /// The terminal cancellation is durably published.
     Cancelled,
-    /// A live driver lost its control channel without a semantic result.
     Disconnected,
-    /// Recovery interrupted this activation pending independent physical proof.
     Interrupted,
 }
 
 impl SubagentLifecycle {
-    // A live driver publishes its containment proof with the interruption.
-    // Crash recovery can only supply that proof in a later journal event.
     fn from_terminal(state: SubagentTerminalState, physical_settlement_proven: bool) -> Self {
         match state {
             SubagentTerminalState::Succeeded => Self::Succeeded,
@@ -160,8 +147,6 @@ impl SubagentLifecycle {
     }
 }
 
-/// The canonicalized terminal outcome awaiting publication.
-/// The decision of the commit linearization point.
 enum Decision {
     Accepted {
         started_at: DateTime<Utc>,
@@ -173,25 +158,15 @@ enum Decision {
     WaitingForGoalIdle,
 }
 
-/// The canonicalized terminal outcome awaiting publication.
 #[derive(Debug, Clone)]
 struct TerminalCandidate {
     physical_settlement_proven: bool,
     state: SubagentTerminalState,
-    /// Complete inline content or an exact UTF-8 prefix of a sealed report.
     content: Option<String>,
     report: Option<rustx_types::runtime::subagent::ChildReport>,
-    /// The parent-validated Workflow value, when this is a successful
-    /// Workflow-owned child. Keeping the parsed value on the frozen terminal
-    /// candidate lets a retry rebuild the exact compound durable transition.
     workflow_value: Option<serde_json::Value>,
-    /// The bounded failure diagnostic (failed only).
     diagnostic: Option<String>,
-    /// The cancellation detail (cancelled only).
     reason: Option<CancellationReason>,
-    /// The publication timestamp, frozen at canonicalization so a bounded
-    /// retry rebuilds the byte-identical draft and an ambiguous commit
-    /// resolves as the idempotent correlation retry, never a conflict.
     timestamp: DateTime<Utc>,
 }
 
@@ -221,8 +196,6 @@ pub enum SubagentTerminalMode {
     },
 }
 
-/// The notification-plane state of one terminal result, mirroring the
-/// background execution notification vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NotificationState {
     None,
@@ -230,177 +203,49 @@ enum NotificationState {
     Failed,
 }
 
-/// The registry-known arbitration phase of one live parent-authored steer
-/// ticket (Issue #193).
-///
-/// The phase is the record's explicit statement of *why* the ticket still
-/// exists, distinguishing the two semantic classes the acknowledgement
-/// window contains:
-///
-/// - a steer whose child decision is still unknown to the registry
-///   ([`Self::AwaitingChildDecision`]); and
-/// - a steer whose child-side `Accepted` answer has already reached the
-///   registry but whose parent acknowledgement commit is still pending
-///   ([`Self::ChildAcceptedPendingParentCommit`]).
-///
-/// The phase is advanced only by the steer's own caller, when the
-/// driver-resolved child outcome proves the child durably accepted — under
-/// this same arbitration mutex, so it linearizes against cancellation and
-/// terminal authority. Cancellation and the terminal authority dispose of
-/// tickets in either phase; the phase exists so the ownership model says
-/// explicitly that an accepted-but-unacknowledged steer is a different
-/// semantic object from an unresolved one, and that disposing of its
-/// ticket is lifecycle cleanup, never a denial of the acceptance itself
-/// (see [`SubagentRecord::steer_tickets`] and
-/// [`SubagentRegistry::send_message`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SteerTicketPhase {
-    /// Admitted; the child conversation's durable decision has not yet
-    /// reached the registry. Terminal-before-answer refusal, cancellation
-    /// refusal, and child refusal are all still possible.
     AwaitingChildDecision,
-    /// The child's durable `Accepted` answer has reached the registry and
-    /// message acknowledgement is still owed. Cancellation, settlement and
-    /// caller abandonment can clean the ticket but cannot erase acceptance.
     ChildAcceptedPendingParentCommit,
 }
 
-/// One live parent-authored steer ticket (Issue #193): the registry-owned
-/// admission/liveness/arbitration record of one admitted-but-not-yet-
-/// committed steer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SteerTicket {
-    /// The ticket's transport correlation identity — names which child
-    /// acceptance answer belongs to which steer request; never a
-    /// conversation identity, an inbound sequence, or a lifecycle fact.
     guidance_id: u64,
-    /// The steer's registry-known arbitration phase (see
-    /// [`SteerTicketPhase`]).
     phase: SteerTicketPhase,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DelegateDelivery {
     NotSent,
-    /// Write attempted, or replay cannot prove prior non-delivery.
     Started,
-    /// Child acknowledged its canonical inbound commit.
     Accepted(crate::runtime::identity::MessageId),
 }
 
 struct SubagentRecord {
     execution: Option<super::process::ExecutionObservation>,
-    /// Proven process, nested-work and required resource settlement, independent of logical terminal.
     physical_settlement_proven: bool,
     delegate_delivery: DelegateDelivery,
     parent_agent_id: AgentId,
     subagent_id: SubagentId,
     child_agent_id: AgentId,
     child_conversation_id: ConversationId,
-    /// The owning durable Agent's task name; absent for a Workflow child.
     task_name: Option<super::catalog::AgentTaskName>,
     origin: AgentActivationOrigin,
     agent: SubagentName,
     definition_digest: NamedAgentDefinitionDigest,
-    /// The deterministic identity of the **effective execution profile** this
-    /// child committed with (Issue #258): the definition plus whatever an
-    /// authorized invocation override replaced.
-    ///
-    /// It is a durable execution fact, committed with ownership, so a
-    /// recovery-projected record restores exactly the committed value and
-    /// never recomputes it from the current catalog.
     profile_digest: SubagentExecutionProfileDigest,
-    /// Immutable domain identity, including for non-executable historical records.
     ownership: SubagentOwnershipKind,
-    /// Frozen live terminal protocol; never reconstructed for historical activations.
     terminal: Option<SubagentTerminalMode>,
-    /// The invoking Session's execution binding frozen at creation.
     workspace: std::path::PathBuf,
     lifecycle: SubagentLifecycle,
     cancel_reason: Option<CancellationReason>,
-    /// The live parent-authored steer tickets this record has admitted but
-    /// not yet disposed of (Issue #193).
-    ///
-    /// This is the whole steer/cancel arbitration state, and it lives here —
-    /// under the registry mutex — precisely because that mutex is the *one*
-    /// authority that totally orders steer admission, cancellation-intent
-    /// commit, steer commit, and terminal-authority commit. The vector
-    /// holds one [`SteerTicket`] per live steer, and every ticket carries
-    /// its explicit [`SteerTicketPhase`]: a steer whose child decision is
-    /// still unknown to the registry is `AwaitingChildDecision`, while a
-    /// steer whose child-side `Accepted` answer has already reached the
-    /// registry — but whose parent acknowledgement commit is still
-    /// pending — is `ChildAcceptedPendingParentCommit`. Transport ordering
-    /// proves nothing here and is never consulted.
-    ///
-    /// # What the ticket records — and what it deliberately does not
-    ///
-    /// The ticket is the registry's **admission/liveness/arbitration
-    /// record**: it proves that a steer was admitted against a `Running`
-    /// child, gives caller abandonment and the cancellation and terminal
-    /// authorities one bounded, mutex-linearized state to dispose of, and
-    /// keeps arbitration state bounded by live steer callers rather than by
-    /// child lifetime.
-    ///
-    /// The ticket does **not** store the child-side acceptance fact. That
-    /// fact is committed durably in the child conversation and is carried
-    /// across the acknowledgement window by the steer caller itself (the
-    /// driver-resolved child outcome), because the terminal authority can
-    /// win — and clean the registry lifecycle state — *before* the
-    /// registry has ever observed the child's answer. Cleanup of ticket
-    /// state can therefore never destroy the classification of an
-    /// already-accepted steer: the classification is decided at the
-    /// steer's own commit from the caller-held child outcome, which no
-    /// registry cleanup touches (see [`SubagentRegistry::send_message`]).
-    ///
-    /// # Ticket ownership and disposal
-    ///
-    /// Every ticket has **one explicit owner** — the [`GuidanceTicket`]
-    /// guard returned by `admit_guidance_locked` — and exactly
-    /// one terminal disposition, so arbitration state is never abandoned:
-    ///
-    /// - completing or dropping the message future runs the guard's
-    ///   `Drop`, which removes exactly its own ticket ([`GuidanceTicket`])
-    ///   — so no abandoned caller leaves a ticket behind;
-    /// - the cancellation linearization point in
-    ///   [`SubagentRegistry::cancel`] removes every ticket (whichever
-    ///   phase it is in); this cleanup cannot erase accepted child input;
-    /// - the terminal-authority commit in
-    ///   [`SubagentRegistry::settle_from_driver`] removes every remaining
-    ///   ticket (whichever phase it is in), so a terminal record never
-    ///   retains live steering arbitration state. Removing a
-    ///   `ChildAcceptedPendingParentCommit` ticket is lifecycle cleanup
-    ///   only: the accepted fact is preserved by the caller-held child
-    ///   outcome, and the steer's later commit still reports it accepted
-    ///   (Issue #193 architecture review blocker 1).
-    ///
-    /// All four disposal paths acquire this same mutex for a short
-    /// in-memory section and never do async work. Because every ticket is
-    /// removed by one of those four disposals — and the guard drop runs
-    /// synchronously with the abandoned future — the vector cannot grow
-    /// without bound while a child runs, and no ticket survives a child's
-    /// terminal settlement.
     steer_tickets: Vec<SteerTicket>,
-    /// The one live deadline task, owned by this record and aborted as soon
-    /// as cancellation intent or terminal settlement becomes authoritative.
     deadline_task: Option<tokio::task::JoinHandle<()>>,
-    /// The narrow cancellation handle into the driver task — never an OS
-    /// process handle.
     control: Option<tokio::sync::mpsc::UnboundedSender<super::process::DriverCommand>>,
-    /// The bounded terminal failure/cancellation diagnostic. A successful
-    /// child's answer content never appears here: the durable terminal
-    /// inbound publication is the one result channel (Issue #178).
     detail: Option<Arc<str>>,
-    /// The latest live activity projection reported by the child (Issue
-    /// #178). Observation-plane state only: never a lifecycle input.
     observation: SubagentObservation,
-    /// The redacted execution profile frozen at child start (Issue #178).
-    /// `None` only for recovery-projected records, whose frozen launch
-    /// specification no longer exists in this process.
     profile: Option<Arc<SubagentExecutionProfile>>,
-    /// The parent-validated Workflow output value of a successful
-    /// Workflow-owned child: the live Workflow result channel, deliberately
-    /// kept out of the observation snapshot.
     terminal_workflow_value: Option<serde_json::Value>,
     pending_terminal: Option<TerminalCandidate>,
     publication_abandoned: bool,
@@ -409,10 +254,6 @@ struct SubagentRecord {
 }
 
 impl SubagentRecord {
-    /// Reconstruct one historical activation from committed ownership. Recovery
-    /// grants neither a control channel nor proof of Delegate acceptance. The
-    /// ownership domain alone selects mailbox notification semantics; a Workflow
-    /// can never acquire durable Agent controls through this constructor.
     fn recovered(
         parent_agent_id: AgentId,
         evidence: &crate::runtime::recovery::SubagentEvidence,
@@ -493,10 +334,6 @@ impl SubagentRecord {
             profile_digest: self.profile_digest.as_str().to_owned(),
             workspace: self.workspace.clone(),
             state,
-            // The reason is meaningful exactly while cancellation intent is
-            // live or the child settled cancelled; a successful (Workflow)
-            // settlement that raced an in-flight intent reports no stale
-            // reason.
             cancel_reason: match self.lifecycle {
                 SubagentLifecycle::Cancelling | SubagentLifecycle::Cancelled => self.cancel_reason,
                 _ => None,
@@ -524,19 +361,14 @@ impl SubagentRecord {
 }
 
 struct RegistryState {
-    // Unlike activation records, a Job owner lives for the durable Conversation.
     job_owners: BTreeMap<ConversationId, crate::tools::background::ConversationBackgroundRegistry>,
     job_supervision: Option<jobs::JobSupervision>,
     activity_records: std::collections::BTreeSet<usize>,
     activity_fault_records: std::collections::BTreeSet<usize>,
     failed_admissions: std::collections::BTreeSet<AgentId>,
     max_active: usize,
-    /// Pins an idle Goal admission while its durable append runs off-lock.
     goal_idle_committing: bool,
-    /// Registered staged children, ordered by their already allocated native
-    /// identity ordinal. Notifications never confer eligibility.
     capacity_waiters: BTreeMap<u64, CancellationSignal>,
-    /// Exact staging owners that reserved capacity while ownership durability commits off-lock.
     ownership_committing: BTreeMap<SubagentId, (CancellationSignal, Option<CancellationReason>)>,
     #[cfg(test)]
     capacity_wait_entered: Option<tokio::sync::oneshot::Sender<()>>,
@@ -546,31 +378,19 @@ struct RegistryState {
     capacity_wait_finished: Option<tokio::sync::oneshot::Sender<()>>,
     next_ordinal: u64,
     next_response_id: u64,
-    /// The transport correlation allocator of parent-authored guidance
-    /// (Issue #193). It names which child acceptance answer belongs to which
-    /// steer request and is never a conversation identity, an inbound
-    /// sequence, or a lifecycle fact.
     next_guidance_id: u64,
-    /// Independent lanes keep a targeted user wake from skipping older Agent messages.
     reported_user_input: u64,
     reported_message: u64,
     agents: BTreeMap<AgentId, agents::AgentRecord>,
-    /// Permanent task-name bindings of committed Agents (Session lifetime).
     agent_names: BTreeMap<super::catalog::AgentTaskName, AgentId>,
     inherited_names: std::collections::BTreeSet<super::catalog::AgentTaskName>,
     occupied_ordinals: BTreeMap<String, rangemap::RangeInclusiveSet<u64>>,
-    /// Names held by an in-flight first ownership commit. A commit whose
-    /// durable outcome is unknown keeps its name quarantined.
     task_name_reservations: BTreeMap<super::catalog::AgentTaskName, SubagentId>,
-    /// Newest-created first, with Agent identity as the stable tie breaker.
     agent_creation_order: std::collections::BTreeSet<(std::cmp::Reverse<u64>, AgentId)>,
     agent_observation_order: Vec<AgentId>,
     agent_observation_index: HashMap<AgentId, usize>,
     observation_generation: u64,
     observation_layouts: HashMap<AgentId, rustx_durable::read_layout::ObservationLayoutCache>,
-    /// Complete recovered physical obligation set, including allocations with
-    /// no Reserved event, activation record or resume reservation. Reconciler
-    /// completion never releases these runtime owners; only exact proof does.
     recovery_pending: std::collections::BTreeSet<SubagentId>,
     recovery_unreserved: std::collections::BTreeMap<SubagentId, ConversationId>,
     recovery_inflight: std::collections::BTreeSet<SubagentId>,
@@ -581,10 +401,6 @@ struct RegistryState {
     recovery_proof_wait: std::collections::BTreeSet<SubagentId>,
     records: Vec<SubagentRecord>,
     index: HashMap<SubagentId, usize>,
-    /// Live routed interactions owned by child coordinators. This is a root
-    /// projection cache only: it contains no waiter, settlement, or
-    /// cancellation authority. The originating child coordinator remains the
-    /// semantic owner of every entry.
     routed_interactions:
         HashMap<InteractionRef, crate::observation::interaction::RuntimeClientInteractionHeader>,
     routed_order: BTreeMap<u64, InteractionRef>,
@@ -594,12 +410,6 @@ struct RegistryState {
     next_routed_sequence: u64,
     observer: Option<Arc<dyn SubagentObserver>>,
     failure_sink: Option<Arc<dyn SubagentDurabilityFailureSink>>,
-    /// The owning `ConversationRuntime`'s durability frontier (Issue #60):
-    /// a new conversation-owned durable ownership commit must linearize
-    /// against the runtime's `DurabilityFailed` commit on this shared gate.
-    /// Installed by `ConversationRuntime::new` after the ownership
-    /// transfer; a standalone registry has none and commits through the
-    /// unbound-mailbox path.
     durability_gate: Option<Arc<DurabilityGate>>,
     #[cfg(test)]
     commit_hook: Option<Arc<CommitBoundaryHook>>,
@@ -609,30 +419,14 @@ struct RegistryState {
     seal_boundary_hook: Option<Arc<CommitBoundaryHook>>,
     #[cfg(test)]
     gate_release_hook: Option<Arc<GateReleaseHook>>,
-    /// Test seam: pauses the first live cancellation contender (deadline
-    /// expiry or an explicit caller) immediately before it can acquire the
-    /// registry mutex that commits `Running -> Cancelling`.
     #[cfg(test)]
     cancellation_boundary_hook: Option<Arc<CancellationBoundaryHook>>,
-    /// Test seam: pauses the terminal settlement path immediately before it
-    /// can acquire the registry mutex that creates the terminal candidate
-    /// and commits `... -> PublishingTerminal`.
     #[cfg(test)]
     terminal_authority_hook: Option<Arc<TerminalAuthorityHook>>,
-    /// Test seam: pauses one composed steer acknowledgement immediately
-    /// after the child's durable decision has reached the steer caller and
-    /// immediately before the registry commit that consumes the ticket.
     #[cfg(test)]
     steer_acknowledgement_hook: Option<Arc<SteerAcknowledgementHook>>,
-    /// Test seam: one-shot completion latches for fired record-owned
-    /// deadline tasks. A test registers a latch (by predictable child
-    /// identity) before the child starts; the owning commit claims it when
-    /// it creates the deadline task, and the latch resolves only after the
-    /// fired deadline's cancellation call has fully returned.
     #[cfg(test)]
     deadline_completion: HashMap<SubagentId, tokio::sync::oneshot::Sender<()>>,
-    /// Test seam: pre-staged children `prepare` consumes instead of
-    /// spawning the real child binary.
     #[cfg(test)]
     staged_overrides: std::collections::VecDeque<super::process::StagedChild>,
     #[cfg(test)]
@@ -712,9 +506,6 @@ pub struct SubagentRegistry {
     /// behavior, but the publication authority below remains the admission
     /// decision and is not inferred from this cached value.
     provider_available: tokio::sync::watch::Sender<bool>,
-    /// The root Runtime Client publication frontier. This is installed by a
-    /// live root host before activation; without it, child publication fails
-    /// closed even if a stale provider watch says `true`.
     publication_authority: Arc<Mutex<Option<Arc<dyn InteractionPublicationAuthority>>>>,
     upstream_interactions:
         Arc<Mutex<Option<Arc<dyn crate::runtime::interaction::InteractionRoute>>>>,
@@ -836,12 +627,6 @@ impl SubagentRegistry {
         }
     }
 
-    /// Installs the owning runtime's durability frontier (Issue #60).
-    ///
-    /// `ConversationRuntime::new` installs it after the ownership transfer;
-    /// the runtime remains inactive until activation, so no ownership
-    /// commit can race the installation. A standalone registry never has
-    /// one.
     pub(crate) fn install_durability_gate(&self, gate: Arc<DurabilityGate>) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.durability_gate = Some(gate);
@@ -858,29 +643,21 @@ impl SubagentRegistry {
         self
     }
 
-    /// The conversation this registry belongs to (construction ownership
-    /// validation of the runtime that consumes it).
     #[must_use]
     pub(crate) fn conversation_id(&self) -> &ConversationId {
         &self.config.conversation_id
     }
 
-    /// The parent (delegating) agent identity of this registry's domain.
     #[must_use]
     pub(crate) fn parent_agent_id(&self) -> &AgentId {
         &self.config.agent_id
     }
 
-    /// Whether this registry's canonical mailbox is exactly the supplied
-    /// mailbox: structural identity (same durable inbound capability and
-    /// same process-local mailbox state), never a file-path comparison.
     #[must_use]
     pub(crate) fn shares_mailbox_domain(&self, other: &ConversationInboundMailbox) -> bool {
         self.config.mailbox.shares_domain_with(other)
     }
 
-    /// Updates the shared admission limit under the native publication fence.
-    /// Existing execution retains its separate immutable policy.
     pub(crate) fn publish_configuration(
         &self,
         config: &crate::local_runtime::config::CurrentRuntimeConfig,
@@ -899,11 +676,6 @@ impl SubagentRegistry {
             })
     }
 
-    /// Whether the registry owns neither a child record nor its committing owner.
-    ///
-    /// A `ConversationRuntime` construction requires a pristine logical
-    /// subagent plane: a registry with live children can never be silently
-    /// adopted by a runtime that did not own their start.
     #[must_use]
     pub(crate) fn is_pristine(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -920,8 +692,6 @@ impl SubagentRegistry {
         state.next_ordinal = state.next_ordinal.max(highest_ordinal + 1);
     }
 
-    /// Install the observer and capture durable Agent owners at one registry cut.
-    /// Finite activation allocation order never chooses a durable Agent's latest state.
     pub(crate) fn install_observer_and_agent_snapshots(
         &self,
         observer: Arc<dyn SubagentObserver>,

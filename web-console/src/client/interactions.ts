@@ -117,8 +117,6 @@ export class Interactions {
     const settled=new Set<string>();
     for (const [key,operation] of Object.entries(operations)) {
       if(operation.sessionId!==id)continue;
-      // A fresh live replay proves the old connection did not claim the callback.
-      // Permit another explicit answer; never resend a previous human decision.
       if(complete&&!pending.has(key)||operation.status==='uncertain'&&pending.has(key)&&this.port.callbacks.canAnswer(pending.get(key)!)) {
         delete operations[key];settled.add(key);
       }

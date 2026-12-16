@@ -1,5 +1,3 @@
-//! Image accounting owner regressions. Production media preparation lives in
-//! `model::media` and `ContextEngine`, shared with actual request staging.
 #[cfg(test)]
 mod tests {
     use crate::context::{

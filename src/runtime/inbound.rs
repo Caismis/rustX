@@ -70,31 +70,12 @@ pub struct ConversationInboundMailbox {
     wake: Arc<tokio::sync::Notify>,
     // Agent waits must never take the coordinator’s single wake permit.
     pending_changes: tokio::sync::watch::Sender<()>,
-    /// Test-only fault seam for [`ConversationInboundMailbox::has_pending`]
-    /// (Issue #193).
-    ///
-    /// It exists so the terminal seal's *fail-closed* contract can be proven
-    /// deterministically without arming a store-wide select fault that the
-    /// coordinator's own admission loop would race for. It is armed by
-    /// count, consumed by exactly the pending probe, and is compiled out of
-    /// production entirely.
     #[cfg(test)]
     pending_probe_faults: Arc<std::sync::atomic::AtomicUsize>,
-    /// Test-only invocation counter of the same pending probe (Issue #193).
-    ///
-    /// [`ConversationInboundMailbox::has_pending`] is called by exactly one
-    /// production path — the child terminal seal's positive-emptiness
-    /// proof — so a Workflow-isolation regression can prove *directly* that
-    /// the steering-specific seal machinery was never consulted by
-    /// asserting this counter stayed at zero, instead of inferring
-    /// non-invocation from the absence of an observed failure. Compiled out
-    /// of production entirely.
     #[cfg(test)]
     pending_probe_calls: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-/// Admission/terminal arbitration for input targeting one native Attempt.
-/// Receipts are disposable waiters, never another execution or history store.
 #[derive(Default)]
 pub(crate) struct SteeringState {
     pub(crate) active: Option<AttemptId>,
@@ -120,8 +101,6 @@ pub fn private_authority(
             .model
             .export_process_credentials(&mut credentials);
         for binding in authority.resolved.materialization.sources.values_mut() {
-            // Client references remain intact. Their values and hydration state
-            // are runtime-only, so a restored Agent must recheck the Client grant.
             if !binding.credentials.client_owned {
                 binding
                     .credentials
@@ -211,22 +190,6 @@ impl ConversationInboundMailbox {
         }
     }
 
-    /// Installs the observer and captures the currently pending items as
-    /// one atomic boundary.
-    ///
-    /// This is the mailbox half of the Issue #61 adapter bootstrap
-    /// handshake. Because an inactive conversation refuses acceptance, the
-    /// durable pending set is frozen across the handshake. The pending seed is
-    /// read before the observer is installed, so a durable read failure leaves
-    /// the mailbox unmodified; the owning runtime's coordinator lock and
-    /// inactive lifecycle prevent an acceptance from occurring between these
-    /// two steps.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the mailbox lock is poisoned.
-    /// Installs the leaf observer after the runtime has captured native bounded headers.
-    /// The coordinator owns the inactive-runtime freeze across both operations.
     pub(crate) fn install_observer(&self, observer: Arc<dyn InboundObserver>) {
         let mut state = self.state.lock().expect("inbound mailbox lock poisoned");
         debug_assert!(
@@ -242,10 +205,6 @@ impl ConversationInboundMailbox {
         &self,
         observer: Arc<dyn InboundObserver>,
     ) -> Result<Vec<InboundItem>, MailboxError> {
-        // The durable store is the pending authority; the mailbox keeps no
-        // process-local queue that could drift from it. Read before mutating
-        // the observer seam so bootstrap fails closed on a corrupt/unavailable
-        // inbox instead of silently starting with an incomplete seed.
         let pending = self
             .inbound
             .load_pending()?
@@ -266,17 +225,6 @@ impl ConversationInboundMailbox {
         Ok(pending)
     }
 
-    /// Marks this mailbox as owned by a conversation runtime that has not
-    /// been activated yet: inbound is refused until the owning runtime's
-    /// shared lifecycle transitions to `Running`.
-    ///
-    /// This is part of the tool-runtime ownership transfer (Issue #61). The
-    /// mailbox keeps no lifecycle state of its own: the lifecycle handle
-    /// *is* the runtime ownership.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the mailbox lock is poisoned.
     pub(crate) fn bind_inactive(&self, lifecycle: &ConversationLifecycle) {
         self.state
             .lock()
@@ -284,12 +232,6 @@ impl ConversationInboundMailbox {
             .lifecycle = Some(lifecycle.clone());
     }
 
-    /// Reverts [`ConversationInboundMailbox::bind_inactive`] back to the
-    /// standalone unbound state.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the mailbox lock is poisoned.
     pub(crate) fn unbind(&self) {
         self.state
             .lock()
@@ -297,12 +239,6 @@ impl ConversationInboundMailbox {
             .lifecycle = None;
     }
 
-    /// Whether a conversation runtime owns this mailbox and its shared
-    /// lifecycle is not currently `Running`.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the mailbox lock is poisoned.
     #[must_use]
     pub(crate) fn is_bound_inactive(&self) -> bool {
         let state = self.state.lock().expect("inbound mailbox lock poisoned");
@@ -312,9 +248,6 @@ impl ConversationInboundMailbox {
             .is_some_and(|lifecycle| !lifecycle.is_running())
     }
 
-    /// Enters the normal inbound/ownership admission boundary of the shared
-    /// runtime lifecycle. The guard remains held by the concrete owner until
-    /// its durable commit and publication seam return.
     pub(crate) fn begin_running_admission(
         &self,
     ) -> Result<Option<LifecycleAdmission>, MailboxError> {
@@ -335,9 +268,6 @@ impl ConversationInboundMailbox {
             })
     }
 
-    /// Enters the counted capability/background preparation boundary. The
-    /// shared lifecycle permits this during inactive composition and while
-    /// running, but closes it once drain begins.
     pub(crate) fn begin_preparation_admission(
         &self,
     ) -> Result<Option<LifecycleAdmission>, MailboxError> {
@@ -357,10 +287,6 @@ impl ConversationInboundMailbox {
         })
     }
 
-    /// Runs one concrete non-coordinator semantic commit under the shared
-    /// lifecycle commit boundary. This is used by the background registry's
-    /// prepared-to-owned transfer; drain and that transfer therefore have a
-    /// deterministic total order at the actual durable ownership point.
     pub(crate) fn with_running_commit<T>(
         &self,
         operation: impl FnOnce() -> T,
@@ -381,9 +307,6 @@ impl ConversationInboundMailbox {
             })
     }
 
-    /// Enters the narrow durable settlement boundary used by already-owned
-    /// background terminal publication. It is allowed during `Draining`,
-    /// but refused after `Quiescent`.
     pub(crate) fn begin_settlement_admission(
         &self,
     ) -> Result<Option<LifecycleAdmission>, MailboxError> {
@@ -410,21 +333,11 @@ impl ConversationInboundMailbox {
         &self.conversation_id
     }
 
-    /// Whether two mailbox handles are the exact same canonical mailbox of
-    /// one conversation: the same durable inbound capability and the same
-    /// process-local mailbox state.
-    ///
-    /// This is structural identity — the same shared ownership domain —
-    /// never a file-path comparison. Construction of a
-    /// [`ConversationRuntime`](crate::runtime::conversation_runtime::ConversationRuntime)
-    /// uses it to prove a supplied `SubagentRegistry` coordinates the
-    /// conversation's own canonical mailbox.
     #[must_use]
     pub(crate) fn shares_domain_with(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inbound, &other.inbound) && Arc::ptr_eq(&self.state, &other.state)
     }
 
-    /// The shared admission wake handle of this mailbox.
     pub(crate) fn wake(&self) -> Arc<tokio::sync::Notify> {
         Arc::clone(&self.wake)
     }
@@ -462,13 +375,6 @@ impl ConversationInboundMailbox {
         Ok(accepted.sequence)
     }
 
-    /// The one durable acceptance linearization point: validate the draft,
-    /// durably accept it, then publish the process-local observation and
-    /// wake.
-    ///
-    /// Producer success may be reported only after this method returns `Ok`,
-    /// which happens only after the durable transaction commits. The wake is
-    /// a liveness optimization that fires strictly after that commit.
     pub(crate) fn accept_draft(
         &self,
         draft: InboundDraft,
@@ -530,7 +436,6 @@ impl ConversationInboundMailbox {
         })?
     }
 
-    /// Goal accounting and ordinary inbound cross one durable frontier.
     pub(crate) fn accept_goal_round(
         &self,
         domain: &crate::goal::GoalDomain,
@@ -560,8 +465,6 @@ impl ConversationInboundMailbox {
         })?
     }
 
-    /// A child Job already has its terminal fact in the child's store. Only
-    /// publish the correlated, compact notice into the supervising inbox.
     pub(crate) fn accept_child_job_notice(&self, draft: InboundDraft) -> Result<(), MailboxError> {
         let _settlement = self.begin_settlement_admission()?;
         let publication = self.pending_publication();
@@ -573,19 +476,12 @@ impl ConversationInboundMailbox {
         Ok(())
     }
 
-    /// Accepts one inbound item and a dependent execution fact in the same
-    /// durable transaction. This is the narrow background-terminal
-    /// publication capability; callers do not receive the full conversation
-    /// store or a generic transaction handle.
     pub(crate) fn accept_draft_with_event(
         &self,
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
         output: Option<rustx_types::tools::background::JobOutput>,
     ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), MailboxError> {
-        // This path is intentionally settlement-owned rather than normal
-        // admission: a committed background execution must be able to
-        // durably publish its terminal inbound while the conversation drains.
         let _settlement = self.begin_settlement_admission()?;
         let _publication = self.publication.lock().expect("inbound publication lock");
         let (accepted, event) = self
@@ -609,30 +505,12 @@ impl ConversationInboundMailbox {
         Ok(self.inbound.published_job(job, agent)?)
     }
 
-    /// Accepts one subagent terminal publication: the terminal report, its
-    /// dependent durable terminal fact, and — on success — the
-    /// runtime-authored terminal notice, all in the same durable
-    /// transaction (Issue #192).
-    ///
-    /// The notice is the parent-model correlation projection: it names the
-    /// exact typed execution handle the `subagent` creation result
-    /// returned, and folds in the retained-workspace semantic fact when
-    /// terminal settlement retained changed isolated work. It is ordered
-    /// strictly before the report, so the terminal result remains the last
-    /// item of the publication, and it is `UserSource::Runtime`-authored,
-    /// so no runtime-observed fact is ever attributed to the child. A
-    /// failed/cancelled/interrupted terminal carries no notice: its report
-    /// is already the one runtime-authored terminal message. The event
-    /// continues to reference the report's `MessageId`.
     pub(crate) fn accept_subagent_terminal(
         &self,
         notice: Option<InboundDraft>,
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
     ) -> Result<RuntimeEventEnvelope, MailboxError> {
-        // This path is intentionally settlement-owned rather than normal
-        // admission: a committed child must be able to durably publish its
-        // terminal inbound while the conversation drains.
         let _settlement = self.begin_settlement_admission()?;
         let _publication = self.publication.lock().expect("inbound publication lock");
         let (notice, accepted, event) = self
@@ -657,20 +535,6 @@ impl ConversationInboundMailbox {
         Ok(event)
     }
 
-    /// Commits the durable background-ownership fact of one detached
-    /// execution (Issue #12, M9a).
-    ///
-    /// This is the narrow background start-commit capability: the caller
-    /// receives neither the full conversation store nor a general Event
-    /// Journal append. The commit is the linearization point that grants a
-    /// detached execution the right to begin an external side effect, so the
-    /// background registry performs it strictly before releasing the runner's
-    /// start gate.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MailboxError::Durable`] when the durable authority rejects
-    /// the fact; the caller must then not start the execution.
     pub(crate) fn commit_background_ownership(
         &self,
         ownership: rustx_durable::store::journal::BackgroundOwnership,
@@ -678,8 +542,6 @@ impl ConversationInboundMailbox {
         Ok(self.inbound.commit_background_ownership(ownership)?)
     }
 
-    /// Commits a precommit activation staging fact under the product ownership
-    /// fence, before spawning or after proving rollback containment.
     pub(crate) fn commit_agent_activation_admission(
         &self,
         _ownership: &crate::runtime::local_storage::OwnershipMutation,
@@ -688,8 +550,6 @@ impl ConversationInboundMailbox {
         Ok(self.inbound.commit_agent_activation_admission(event)?)
     }
 
-    /// Commits child ownership before delegation permits semantic work.
-    /// The registry retains product ownership admission through publication.
     pub(crate) fn commit_subagent_ownership(
         &self,
         _ownership: &crate::runtime::local_storage::OwnershipMutation,
@@ -701,10 +561,6 @@ impl ConversationInboundMailbox {
             .commit_subagent_ownership(event, private_authority(authority).as_ref())?)
     }
 
-    /// Commits the durable terminal-settlement fact of a Workflow-owned
-    /// child without creating a parent inbound notification. This closes the
-    /// native subagent lifecycle while keeping Workflow child results inside
-    /// `WorkflowRuntime`.
     pub(crate) fn commit_subagent_terminal(
         &self,
         event: RuntimeEventEnvelope,
@@ -719,10 +575,6 @@ impl ConversationInboundMailbox {
         Ok(self.inbound.commit_subagent_physical_settlement(event)?)
     }
 
-    /// Commits a successful Workflow Agent value together with the native
-    /// child terminal fact in one durable transition. This is a direct
-    /// Workflow handoff: it creates no parent inbound notification and no
-    /// delivery phase.
     pub(crate) fn commit_workflow_agent_terminal(
         &self,
         terminal: RuntimeEventEnvelope,
@@ -808,26 +660,18 @@ impl ConversationInboundMailbox {
         Ok(self.inbound.select_pending_batch()?.is_some())
     }
 
-    /// Arms `count` consecutive durable failures of
-    /// [`ConversationInboundMailbox::has_pending`] (test-only, Issue #193).
     #[cfg(test)]
     pub(crate) fn arm_pending_probe_failures(&self, count: usize) {
         self.pending_probe_faults
             .fetch_add(count, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// How many times [`ConversationInboundMailbox::has_pending`] has been
-    /// invoked on this mailbox (test-only, Issue #193).
     #[cfg(test)]
     pub(crate) fn pending_probe_calls(&self) -> usize {
         self.pending_probe_calls
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Repairs under a publication cut when no native transition is publishing.
-    /// A busy publisher keeps the caller's preceding complete projection valid;
-    /// it must not expose a half-installed background terminal transition.
-    /// Mutation authority remains the store transaction.
     #[cfg(test)]
     pub(crate) fn with_pending_snapshot<T>(
         &self,
@@ -847,8 +691,6 @@ impl ConversationInboundMailbox {
         Ok(Some(read(items)))
     }
 
-    /// Mutates only an exact still-pending user occurrence, then publishes a
-    /// durable reread. Storage errors are uncertain and must never be replayed.
     pub(crate) fn edit_pending(
         &self,
         expected: &crate::durable::PendingInboundRef,
@@ -857,14 +699,12 @@ impl ConversationInboundMailbox {
     ) -> Result<crate::durable::PendingMutationOutcome, MailboxError> {
         self.pending_mutation(|| self.inbound.edit_pending(expected, text, submission_key))
     }
-    /// Removes pending user work without touching execution cancellation.
     pub(crate) fn remove_pending(
         &self,
         expected: &crate::durable::PendingInboundRef,
     ) -> Result<crate::durable::PendingMutationOutcome, MailboxError> {
         self.pending_mutation(|| self.inbound.remove_pending(expected))
     }
-    /// Promotes queued input while retaining message IDs and acceptance sequences.
     pub(crate) fn steer_pending(
         &self,
         scope: &crate::durable::PendingSteerScope,
@@ -898,8 +738,6 @@ impl ConversationInboundMailbox {
         })?
     }
 
-    /// Holds the existing pending publication ordering while the Agent owner
-    /// commits a final-output boundary. This lease owns no model semantics.
     pub(crate) fn pending_publication(&self) -> PendingPublication<'_> {
         PendingPublication {
             mailbox: self,
@@ -934,7 +772,6 @@ impl ConversationInboundMailbox {
     }
 }
 
-/// Pending observation publication ordering, borrowed only for a native commit.
 pub(crate) struct PendingPublication<'a> {
     mailbox: &'a ConversationInboundMailbox,
     _guard: std::sync::MutexGuard<'a, ()>,
@@ -977,12 +814,6 @@ impl PendingPublication<'_> {
     }
 }
 
-/// The committed result of one mailbox adoption.
-///
-/// The adoption fact travels with the adopted items so the Agent Loop can
-/// publish it with its exact Journal sequence: Trace consumes that fact as
-/// the ledger's User record, and the observation queue holds every
-/// Trace-affecting receipt until its owner publishes it.
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1051,7 +882,6 @@ mod tests {
             human("unused", "committed").content
         );
         assert_eq!(receipt.items.len(), 1);
-        // The adoption fact travels back so its receipt can be published.
         assert!(receipt.adoption.is_some());
         assert_eq!(observer.receipts.lock().unwrap().last().unwrap().total, 0);
         assert!(mailbox.select_pending_batch().unwrap().is_none());
@@ -1094,16 +924,12 @@ mod tests {
         ))
     }
 
-    /// The first successful acceptance receives sequence 1.
     #[test]
     fn first_acceptance_receives_sequence_one() {
         let mailbox = mailbox();
         assert_eq!(mailbox.enqueue(human("m1", "hi")).expect("accept").get(), 1);
     }
 
-    /// A mailbox claimed by an inactive conversation runtime (Issue #61)
-    /// refuses inbound with the typed error and consumes no sequence; the
-    /// shared lifecycle's activation transition restores admission.
     #[test]
     fn acceptance_is_refused_while_the_owning_runtime_is_inactive() {
         let mailbox = mailbox();
@@ -1127,7 +953,6 @@ mod tests {
         );
     }
 
-    /// Subsequent successful acceptances strictly increment.
     #[test]
     fn acceptances_strictly_increment() {
         let mailbox = mailbox();
@@ -1140,7 +965,6 @@ mod tests {
         assert!(first < second && second < third);
     }
 
-    /// Human and Runtime producers share the same durable sequence domain.
     #[test]
     fn human_and_runtime_share_one_sequence_domain() {
         let mailbox = mailbox();
@@ -1152,7 +976,6 @@ mod tests {
         assert_eq!(human_seq_2.get(), 3);
     }
 
-    /// A failed acceptance consumes no sequence.
     #[test]
     fn failed_acceptance_consumes_no_sequence() {
         let mailbox = mailbox();
@@ -1171,14 +994,12 @@ mod tests {
         assert_eq!(first.get(), 1, "no sequence was consumed by failures");
     }
 
-    /// The durable sequence domain cannot wrap: exhaustion fails explicitly.
     #[test]
     fn sequence_exhaustion_fails_explicitly() {
         let store = SqliteConversationStore::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("in-memory store");
-        // Force the counter to the max value directly in the database.
         store.force_next_sequence_for_test(i64::MAX);
         let mailbox = ConversationInboundMailbox::over_store(Arc::new(store));
         assert!(matches!(
@@ -1187,14 +1008,12 @@ mod tests {
         ));
     }
 
-    /// An empty inbox selects to None, never an empty batch.
     #[test]
     fn empty_inbox_selects_to_none() {
         let mailbox = mailbox();
         assert_eq!(mailbox.select_pending_batch().expect("select"), None);
     }
 
-    /// One pending item produces a one-item batch.
     #[test]
     fn one_pending_item_produces_one_item_batch() {
         let mailbox = mailbox();
@@ -1207,8 +1026,6 @@ mod tests {
         assert_eq!(batch.watermark(), InboundSequence::new(1));
     }
 
-    /// Selection is non-destructive and strictly sequence-ordered with a
-    /// correct watermark; adoption consumes exactly the selected batch.
     #[test]
     fn selection_orders_items_and_adoption_consumes_them() {
         let mailbox = mailbox();
@@ -1230,13 +1047,11 @@ mod tests {
             batch.conversation_id(),
             &ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18")
         );
-        // Selection is non-destructive: the batch is still pending.
         let again = mailbox
             .select_pending_batch()
             .expect("select")
             .expect("still there");
         assert_eq!(again.watermark(), InboundSequence::new(3));
-        // Adoption transfers exactly the watermark and removes the records.
         let adopted = mailbox.adopt_pending_batch(&batch, None).expect("adopt");
         assert_eq!(adopted.items.len(), 3);
         assert!(
@@ -1245,9 +1060,6 @@ mod tests {
         );
     }
 
-    /// Batch membership follows the selection watermark: an acceptance after
-    /// the selection is excluded from the selected batch and belongs to the
-    /// next selection.
     #[test]
     fn arrival_after_selection_belongs_to_the_next_batch() {
         let mailbox = mailbox();
@@ -1259,8 +1071,6 @@ mod tests {
             .expect("first batch");
         assert_eq!(first.watermark(), InboundSequence::new(2));
         mailbox.enqueue(runtime("m3", "c")).expect("c");
-        // The selected watermark did not move; the new item is in the next
-        // selection.
         let second = mailbox
             .select_pending_batch()
             .expect("select")
@@ -1271,7 +1081,6 @@ mod tests {
             1,
             "selection is non-destructive: prior items are still pending"
         );
-        // Adopt the first watermark only: item 3 remains pending.
         let adopted = mailbox
             .adopt_pending_batch(&first, None)
             .expect("adopt first");
@@ -1285,8 +1094,6 @@ mod tests {
         assert_eq!(remaining.items()[0].message().id, MessageId::new("m3"));
     }
 
-    /// The item preserves every piece of the canonical inbound message
-    /// exactly: id, source, kind, timestamp, content, and sequence.
     #[test]
     fn metadata_is_preserved_exactly() {
         let mailbox = mailbox();
@@ -1306,9 +1113,6 @@ mod tests {
         assert_eq!(item.message().id, original.id);
     }
 
-    /// Eligibility: a compaction summary is rejected, an ordinary message
-    /// without a timestamp is rejected, and a timestamped ordinary message
-    /// is accepted — regardless of provenance.
     #[test]
     fn eligibility_rules() {
         let mailbox = mailbox();
@@ -1326,7 +1130,6 @@ mod tests {
         assert!(mailbox.enqueue(runtime("ok-2", "fine")).is_ok());
     }
 
-    /// A fresh inbound turn is non-empty, ordered, and duplicate-free.
     #[test]
     fn fresh_inbound_turn_contract() {
         assert_eq!(FreshInboundTurn::new(vec![]), Err(FreshInboundError::Empty));
@@ -1341,8 +1144,6 @@ mod tests {
         assert_eq!(turn.last_message_id(), &MessageId::new("m2"));
     }
 
-    /// Freshness is never inferred from role: a compaction summary is
-    /// user-role history and is rejected by validation.
     #[test]
     fn fresh_inbound_rejects_context_and_missing_timestamps() {
         let ordinary = MessageBlock::User(human("u1", "hi"));
@@ -1407,8 +1208,6 @@ mod tests {
         );
     }
 
-    /// Canonical ordering: canonical `[A, B]` with a fresh `[A, B]` turn is
-    /// valid.
     #[test]
     fn fresh_turn_matching_canonical_order_is_valid() {
         let history = vec![
@@ -1420,9 +1219,6 @@ mod tests {
         assert!(turn.validate_against(&history).is_ok());
     }
 
-    /// Canonical ordering: canonical `[A, B]` with a fresh `[B, A]` turn is
-    /// rejected explicitly; the runtime never reinterprets caller-supplied
-    /// turn order.
     #[test]
     fn fresh_turn_out_of_canonical_order_is_rejected() {
         let history = vec![
@@ -1440,9 +1236,6 @@ mod tests {
         );
     }
 
-    /// Canonical ordering: a selected A/B batch history with the
-    /// batch fresh turn `[A, B]` remains valid even when earlier canonical
-    /// messages (for example a committed Assistant turn) intervene.
     #[test]
     fn drained_batch_order_remains_valid_in_mixed_history() {
         use crate::message::types::{AssistantContentBlock, AssistantMessageBlock};
@@ -1465,10 +1258,6 @@ mod tests {
         assert!(turn.validate_against(&history).is_ok());
     }
 
-    /// Canonical ordering: identical messages in non-monotonic timestamp
-    /// order are still ordered by canonical position — the final fresh
-    /// message in canonical inbound order is the last id, never a timestamp
-    /// maximum.
     #[test]
     fn non_monotonic_timestamps_follow_canonical_position() {
         let later = UserMessageBlock {
@@ -1486,9 +1275,6 @@ mod tests {
         assert_eq!(turn.last_message_id(), &MessageId::new("m-b"));
     }
 
-    /// The explicit initial-turn trigger distinguishes a fresh inbound turn
-    /// from a pure continuation; a continuation is not an Agent Status
-    /// disable switch.
     #[test]
     fn initial_turn_trigger_is_explicit() {
         let fresh = InitialTurnTrigger::FreshInbound(

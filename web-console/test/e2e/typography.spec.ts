@@ -7,7 +7,6 @@ import { test, expect, type Page } from '@playwright/test';
  * computed font-family alone proves nothing, so each probe asks the renderer
  * which platform fonts drew its text. */
 
-/** Allow only the rustX preview and fixture origins; record anything else. */
 async function sameOriginOnly(page: Page): Promise<string[]> {
   const blocked: string[] = [];
   await page.context().route('**/*', route => {
@@ -91,7 +90,6 @@ test('the browser terminal refits its cell grid to JetBrains Mono without restar
   expect(screenWidth / resizes.at(-1)!.cols).toBeCloseTo(await cell(), 1);
   expect(await renderedFonts(page, '.xterm-rows > div:nth-child(1) > span')).toEqual({ 'JetBrains Mono': 40 });
   expect(Object.keys(await renderedFonts(page, '.xterm-rows > div:nth-child(2) > span'))).toContain('MiSans VF');
-  // The font swap refits the same terminal; it never resets the session's output.
   await expect(page.locator('.xterm')).toHaveCount(1);
   await expect(row).toHaveText('M'.repeat(40));
 });

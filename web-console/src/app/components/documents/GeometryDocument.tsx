@@ -8,8 +8,6 @@ import { GeometryLoading } from './GeometryLoading';
 type Viewer = typeof import('./geometry/GeometryPreview').default;
 let loaded: Viewer | undefined;
 const loadGeometry = () => import('./geometry/GeometryPreview').then(module => (loaded = module.default));
-// Explicit visible geometry demand only; overlap module loading with the already
-// authorized source read, without opening a file or retaining a scene/Worker.
 export function preloadGeometry(name: string, format = geometryFormat(name)) {
   void loadGeometry().catch(() => {});
   if (format === 'glb') void import('three/addons/loaders/GLTFLoader.js').catch(() => {});

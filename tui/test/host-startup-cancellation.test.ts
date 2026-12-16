@@ -1,4 +1,3 @@
-/** The existing native host owns cancellation even before initialize completes. */
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
@@ -47,9 +46,6 @@ it('already aborted startup refuses before creating a native child', async () =>
   await assert.rejects(AppServerHost.spawnLocal({ binary: '/must-not-be-spawned', launch: {}, signal: controller.signal }), { name: 'AbortError' });
 });
 
-// The probe is scoped to this test: it records the grace the host forwards,
-// holds the cleanup behind an explicit gate, then delegates to the real
-// AppServerChild owner and records the ChildExit that owner observed.
 it('initialization failure delegates its startup grace and settles only after the owned child is killed', { timeout: 15_000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(), 'rustx-tui-startup-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -74,8 +70,6 @@ closeSync(1);
       .then(exit => { events.push('cleanup settled'); return exit; });
   });
   let owned: AppServerChild | undefined;
-  // Failure-safe: whatever assertion fails, the gate opens and the child is
-  // killed and reaped by its own process owner before the test ends.
   t.after(async () => {
     release.resolve();
     if (owned !== undefined && owned.exited === undefined) {

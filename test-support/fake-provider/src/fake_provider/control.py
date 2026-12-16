@@ -27,7 +27,6 @@ from typing import Any
 
 from fake_provider.scenario import AdaptiveScenario, Gate, RecordedRequest, Scenario, Stream, RawResponse
 
-# Observation kinds. These are the provider-side states a test may wait on.
 REQUEST_ACCEPTED = "request_accepted"
 HEADERS_SENT = "headers_sent"
 CHUNK_FLUSHED = "chunk_flushed"
@@ -41,27 +40,11 @@ GATE_PENDING = "pending"
 GATE_REACHED_STATE = "reached"
 GATE_RELEASED = "released"
 
-# Step states. Request matching and response completion are deliberately two
-# separate facts:
-#
-#   pending --match--> matched --settle--> settled   (terminal)
-#      |                  |
-#      +------ fail ------+-------------> failed     (terminal)
-#
-# A step becomes `matched` when its request arrived and satisfied the
-# expectation. It becomes `settled` only when the scripted response reached
-# its intended terminal state. A response parked at an unreleased gate is
-# `matched` and nothing more, so a scenario shut down mid-response is
-# reported as unfinished rather than successful.
 STEP_PENDING = "pending"
 STEP_MATCHED = "matched"
 STEP_SETTLED = "settled"
 STEP_FAILED = "failed"
 
-#: The legal outgoing transitions of each step state. `settled` and `failed`
-#: have none, which is what makes them terminal by construction rather than
-#: by convention: nothing can revive, re-settle, or re-fail a step whose
-#: outcome is already decided.
 _STEP_TRANSITIONS: dict[str, frozenset[str]] = {
     STEP_PENDING: frozenset({STEP_MATCHED, STEP_FAILED}),
     STEP_MATCHED: frozenset({STEP_SETTLED, STEP_FAILED}),
@@ -69,9 +52,6 @@ _STEP_TRANSITIONS: dict[str, frozenset[str]] = {
     STEP_FAILED: frozenset(),
 }
 
-# Why a response reached its terminal state. Recorded on the settlement
-# observation so a driver can tell "the script ran out" from "the client
-# went away" without inferring it.
 TERMINAL_SCRIPT_COMPLETE = "script_complete"
 TERMINAL_HTTP_ERROR = "http_error"
 TERMINAL_SCRIPTED_DISCONNECT = "scripted_disconnect"
@@ -135,8 +115,6 @@ class ScenarioRun:
         self._condition = asyncio.Condition()
         self.shutdown_requested = asyncio.Event()
 
-    # -- observations -----------------------------------------------------
-
     async def observe(
         self,
         kind: str,
@@ -193,11 +171,9 @@ class ScenarioRun:
         except TimeoutError:
             return None
 
-    # -- gates ------------------------------------------------------------
-
     async def reach_gate(self, name: str, request_index: int) -> None:
         """Marks a gate reached and blocks until the control API releases it."""
-        if name not in self._releases:  # pragma: no cover - guarded at load
+        if name not in self._releases:
             raise KeyError(name)
         self.gates[name] = GATE_REACHED_STATE
         await self.observe(GATE_REACHED, name=name, request_index=request_index)
@@ -213,8 +189,6 @@ class ScenarioRun:
         async with self._condition:
             self._condition.notify_all()
         return True
-
-    # -- step progression -------------------------------------------------
 
     def _transition_step(self, index: int, target: str) -> None:
         """Applies one step transition, rejecting what the lifecycle forbids.
@@ -287,8 +261,6 @@ class ScenarioRun:
             and all(state == STEP_SETTLED for state in self.step_states)
         )
 
-    # -- failures ---------------------------------------------------------
-
     async def fail(self, detail: str, *, request_index: int | None = None) -> None:
         """Records a scenario assertion failure.
 
@@ -298,8 +270,6 @@ class ScenarioRun:
         """
         self.failures.append({"requestIndex": request_index, "detail": detail})
         await self.observe(ASSERTION_FAILED, request_index=request_index, detail=detail)
-
-    # -- reporting --------------------------------------------------------
 
     @property
     def ok(self) -> bool:

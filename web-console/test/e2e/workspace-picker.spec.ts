@@ -55,7 +55,6 @@ test('Client HOME picker adds and configures independent workspaces before start
       const button = sidebar.getByRole('button', { name: 'Add Workspace', exact: true });
       if (!await button.isVisible()) await page.getByRole('button', { name: 'Home', exact: true }).click();
       await button.click();
-      // Opening the picker for the first time starts the machine Client.
       await expect(path).toHaveValue(fixture.fixtureHome, { timeout: 20_000 });
     };
     const dialog = page.getByRole('dialog', { name: 'Add Workspace', exact: true });
@@ -117,7 +116,6 @@ test('Client HOME picker adds and configures independent workspaces before start
       const tools = page.getByRole('form', { name: 'Built-in tools', exact: true });
       await choose(tools, `Exposure for ${tool}`, 'Disabled');
       await page.getByRole('region', { name: 'Settings', exact: true }).locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true }).click();
-      // Wait for the physical Client write and the resulting source observation.
       await expect(tools).not.toHaveAttribute('data-draft', /./, { timeout: 20_000 });
       const authored = readFileSync(join(directory, 'rustx.toml'), 'utf8');
       expect(authored).toContain('[agent.tools.native]');
@@ -138,7 +136,6 @@ test('Client HOME picker adds and configures independent workspaces before start
       await page.getByRole('button', { name: 'Send', exact: true }).click();
       await expect.poll(() => wire.held()).toBe(1);
       const created = wire.responses.slice(responseOffset).find(row => row.method === 'thread/start')!.result.session.id;
-      // Reserve the scenario's provider requests for the actual Workspace turns.
       await native.renameSession(created, `${name} Session`);
       wire.releaseHeld('thread/start');
       await expect(page.getByText(reply, { exact: true })).toBeVisible({ timeout: 20_000 });

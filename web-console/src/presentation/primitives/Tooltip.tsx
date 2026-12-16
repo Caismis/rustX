@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. See PROVENANCE.md. */
-// Tooltip: coss ui/Base UI tooltip behind rustX's single-anchor contract.
 
 import { createContext, useContext, useEffect, useRef, useState, type ReactElement } from 'react'
 import { Tooltip as CossTooltip, TooltipPopup, TooltipTrigger } from '@/components/ui/tooltip'
@@ -10,8 +9,6 @@ export type TooltipSide = 'right' | 'bottom' | 'top'
 
 type TooltipLabel = string | (() => string)
 
-/** Suppression channel from a tooltip to the tooltips above it: a visible
- * descendant bubble withdraws the ancestor bubble for as long as it shows. */
 const TooltipSuppression = createContext<((suppressed: boolean) => void) | null>(null)
 
 /**

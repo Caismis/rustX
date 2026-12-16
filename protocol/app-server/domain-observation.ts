@@ -16,7 +16,6 @@ export interface DomainReader {
   value(page: CheckpointPage, item: CheckpointPageItem, offset: number): Promise<CheckpointValueChunk>;
   current(): boolean;
 }
-/** Read one selected original value, rather than its finite inline summary. */
 async function originalValue(page: CheckpointPage, item: CheckpointPageItem, read: DomainReader, loaded: number) {
   let offset = 0, total: number | undefined, representation: 'utf8_text'|'canonical_json_v1'|undefined; const chunks: Uint8Array[] = [];
   while (total === undefined || offset < total) {
@@ -35,8 +34,6 @@ async function originalValue(page: CheckpointPage, item: CheckpointPageItem, rea
   for (const bytes of chunks) { data.set(bytes, position); position += bytes.length; }
   const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data);
   const value = representation==='utf8_text'?text:parseObservedValue(text);
-  // Pending summaries retain receipt-owned sequence/revision; the deferred
-  // native value is the UserMessage, not a second inbound identity.
   return { value: page.domain === 'inbound.pending' && item.value != null
     ? { ...(item.value as object), message: value } : value, bytes: total! };
 }

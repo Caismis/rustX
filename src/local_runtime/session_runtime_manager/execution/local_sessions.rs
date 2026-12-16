@@ -1,5 +1,3 @@
-//! Session admission and provisional context settlement on the shared Client.
-
 use super::{Claim, LocalExecutionEndpoint, Slot};
 use crate::local_runtime::{
     configuration::{AdmittedSessionConfig, SessionConfigInput},
@@ -55,9 +53,6 @@ impl PendingClient {
 }
 
 impl SessionRuntimeManager {
-    /// Keep the Client claim through catalog publication even if the delivery
-    /// waiter disappears. Concurrent first triggers recheck the same receipt
-    /// before opening a Client or allocating any Conversation storage.
     pub(crate) async fn create_scheduled_session(
         &self,
         id: &SessionId,
@@ -188,8 +183,6 @@ impl SessionRuntimeManager {
         }
     }
 
-    /// The residency owner gets the newly launched Client until runtime
-    /// admission. A previously admitted Client stays with its existing owner.
     pub(in crate::local_runtime::session_runtime_manager) async fn prepare_resumed_local_session(
         &self,
         flight: &super::super::Flight,
@@ -306,8 +299,6 @@ impl SessionRuntimeManager {
                                 .as_ref()
                                 .is_some_and(|init| init.is_retiring())
                     });
-                // A dropped waiter cannot retire a failed preparation itself.
-                // This worker owns the only possible publication for this slot.
                 if result.is_err() {
                     slot.close_admission(None);
                     owner.execution.retire_claim(&preparing, Some(&slot));
@@ -356,14 +347,11 @@ impl SessionRuntimeManager {
             .retire_claim(&pending.session, Some(&pending.claim));
     }
 
-    /// A terminal residency failure is published only after the new Client
-    /// settles. The Host also joins this task if the initiating load vanished.
     pub(in crate::local_runtime::session_runtime_manager) fn settle_failed_local_load(
         &self,
         pending: PendingClient,
         publish: impl FnOnce() + Send + 'static,
     ) {
-        // Close admission before handing the physical wait off to another task.
         pending.claim.close_admission(None);
         let owner = self.clone();
         self.execution.local.tasks.spawn(async move {

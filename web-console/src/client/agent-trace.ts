@@ -190,8 +190,6 @@ export class AgentTraceReader {
             this.publish({ ...this.cache, error: rawTraceErrorDetail(cause), errorKind: classifyTraceError(cause), loading: !!this.paging });
           }
         }
-        // A newer navigation/activity request still owns its queued refresh,
-        // even when the superseded read failed.
       }
     } finally { this.busy = false; }
   };
@@ -201,7 +199,6 @@ export class AgentTraceReader {
     const navigation = this.navigation = {};
     this.paging = undefined;
     this.resetRecoveryCount();
-    // Retire pending paging/detail replies and their loading markers.
     this.publish({ ...this.cache, epoch: this.cache.epoch + 1, details: {}, loading: false });
     const current = () => this.current() && this.navigation === navigation;
     const result = await this.client.request(

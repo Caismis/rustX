@@ -138,7 +138,6 @@ def main():
                           "pair": pair, "case": case, "label": label}
                 stem.with_suffix(".process.json").write_text(json.dumps(record, indent=2))
                 print(json.dumps(record), flush=True)
-    # Failure evidence is retained; the overall command still fails closed.
     records = [json.loads(path.read_text()) for path in args.output.glob("*.process.json")]
     raise SystemExit(int(any(not record["accepted"] for record in records)))
 

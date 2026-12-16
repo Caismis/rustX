@@ -32,9 +32,6 @@ it.each([512, 1024, 2048])('bounds the real pre-Anser replay with %i long-token 
     const intermediate = String(convert.mock.calls[0][0]);
     expect(lines.flat().map(span => span.text).join('')).toBe('AB'.repeat(n));
     expect(intermediate.length).toBe(22 * n - 4);
-    // Eight one-digit attributes (15), two RGB groups (16 each), two
-    // separators and ESC[...m (3): at most 52 bytes per opening. Each
-    // rendered cell and final state can require one reset (4) + opening.
     expect(intermediate.length).toBeLessThanOrEqual(2 * n + 56 * (2 * n + 1));
   } finally { convert.mockRestore(); }
 });

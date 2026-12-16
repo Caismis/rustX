@@ -20,8 +20,6 @@ from fake_provider.scenario import (
 
 _RESPONSE_ID = "resp_fake_provider"
 
-#: Responses reports `incomplete` with a reason rather than a finish reason,
-#: so the scenario's finish vocabulary maps onto the two terminal shapes.
 _INCOMPLETE_REASONS = {"length": "max_output_tokens", "content_filter": "content_filter"}
 
 
@@ -59,10 +57,6 @@ class OpenAiResponsesCodec:
         sequence = 0
         output_index = 0
         output: list[dict[str, Any]] = []
-        # Responses reports usage on its terminal event rather than as a
-        # separate frame, so a script that lists `Usage` after `Finish`
-        # (the Chat Completions ordering) still reports it. Scenario
-        # semantics stay protocol-neutral; only the encoding differs.
         usage: dict[str, Any] | None = next(
             (
                 {
@@ -75,9 +69,6 @@ class OpenAiResponsesCodec:
             ),
             None,
         )
-        # An open text item is kept open until something else starts, so
-        # consecutive `Text` items stream into one assistant message exactly
-        # as a real provider emits them.
         open_text: dict[str, Any] | None = None
 
         def event(payload: dict[str, Any]) -> bytes:
@@ -221,9 +212,6 @@ class OpenAiResponsesCodec:
                         }
                     )
                 )
-                # The documented reasoning-summary lifecycle, in full:
-                # part.added -> text.delta -> text.done -> part.done, then
-                # the item's own done event.
                 summary_part = {"type": "summary_text", "text": item.text}
                 emits.append(
                     event(
@@ -374,7 +362,7 @@ class OpenAiResponsesCodec:
                 emits.append(item.data)
             elif isinstance(item, (Gate, Disconnect)):
                 emits.append(item)
-            else:  # pragma: no cover - the union is closed
+            else:
                 raise TypeError(f"unsupported script item {item!r}")
 
         return emits

@@ -1,5 +1,4 @@
-//! CFG-01 filesystem and real native composition regressions (Linux CI, macOS locally).
-#![allow(clippy::needless_pass_by_value, clippy::too_many_lines)] // linear fixture scenarios
+#![allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
 use super::configuration::capture::workspace_identity;
 use super::configuration::*;
 use super::launch::*;
@@ -8,10 +7,6 @@ use crate::capabilities::{CapabilitySourceState, ToolSourceId};
 use serde_json::json;
 use std::path::Path;
 
-/// Composes an admitted capture exactly as the App Server runtime manager
-/// does once it holds a Session binding: the durable owner creates the
-/// Session and grants its allocation, then the shared native owner composes
-/// over that capture. Source edits after admission cannot reach it.
 async fn compose_admitted(
     launch: &AdmittedSessionConfig,
 ) -> Result<LocalConversationRuntime, LocalRuntimeError> {
@@ -19,8 +14,6 @@ async fn compose_admitted(
     compose_admitted_with_controller(launch, &controller).await
 }
 
-/// Reuses the one catalog owner for independent admitted Session captures,
-/// as the App Server does even while an earlier runtime is shutting down.
 async fn compose_admitted_with_controller(
     launch: &AdmittedSessionConfig,
     controller: &super::session_controller::SessionController,
@@ -54,9 +47,6 @@ async fn compose_admitted_with_controller(
     .into_interactive()
 }
 
-/// Resolves only a request's locations through the production translation
-/// (`LaunchRequest::session_input`) and the configuration owner, with no
-/// configuration read, credential capture, or storage effect.
 fn session_locations(
     request: &LaunchRequest,
     host: &HostEnvironment,
@@ -236,7 +226,6 @@ fn cfg237_check_explain_zero_effects_precise_errors_and_authority() {
             assert!(!f.resolve_locations_only().runtime_root.exists());
         }
     }
-    // Explicit inspection reports the malformed resource even when Root does not select it.
     f.project(json!({}));
     install_workflow(&f, "invalid: [");
     let id = crate::runtime::workflow::WorkflowId::parse("example").unwrap();
@@ -440,7 +429,6 @@ fn cfg237_workflow_projection_omission_preserves_validity_and_size_bound() {
         &f.host,
     );
     assert_eq!(report.validity, super::diagnostics::Validity::Valid);
-    // Presentation-only pressure on a real compiled projection, not semantic evidence.
     report
         .workflow
         .as_mut()
@@ -543,7 +531,6 @@ fn cfg236_user_role_authority_resolves_alias_once_for_launch_and_diagnostics() {
             selected
         );
     }
-    // Retargeting the display alias cannot change the pinned source used by reconciliation.
     let replacement = f.root.path().join("replacement");
     std::fs::create_dir(&replacement).unwrap();
     std::fs::remove_file(&alias).unwrap();
@@ -555,7 +542,6 @@ fn cfg236_user_role_authority_resolves_alias_once_for_launch_and_diagnostics() {
         catalog.definitions().next().unwrap().instructions(),
         "User body"
     );
-    // Replacing the physical authority itself must fail, not capture its new target.
     std::fs::rename(&launch.agent_root, f.root.path().join("retired-roles")).unwrap();
     std::fs::write(
         replacement.join("reviewer.toml"),
@@ -782,7 +768,6 @@ fn cfg235_oversized_invalid_projection_preserves_authoritative_diagnostics() {
     assert_bounded_cause(&report, "agents.bad", "invalid");
 }
 
-/// The analyzed failure of a composition without a default model.
 fn analyzed_failure(f: &Fixture) -> super::diagnostics::LaunchFailure {
     match analyze(&f.request, &f.host) {
         Ok(_) => panic!("the composition resolved"),
@@ -797,7 +782,6 @@ fn issue464_semantic_diagnostics_name_the_document_that_authored_the_field() {
     for (user, workspace, owner) in [
         (Some(invalid.clone()), None, Some(true)),
         (None, Some(invalid.clone()), Some(false)),
-        // The Workspace unit replaces the User unit: it authored the value.
         (Some(valid.clone()), Some(invalid.clone()), Some(false)),
         (Some(invalid.clone()), Some(valid.clone()), None),
     ] {
@@ -805,7 +789,6 @@ fn issue464_semantic_diagnostics_name_the_document_that_authored_the_field() {
         let user_path = f.host.config_directory.join("rustx.toml");
         let workspace_path = f.host.launch_directory.join("rustx.toml");
         match &user {
-            // The User authors only this value; no default model anywhere.
             Some(value) => f.user(value.clone()),
             None => std::fs::write(&user_path, "").unwrap(),
         }
@@ -814,8 +797,6 @@ fn issue464_semantic_diagnostics_name_the_document_that_authored_the_field() {
         }
         let failure = analyzed_failure(&f);
         let Some(user_owned) = owner else {
-            // The Workspace corrected the User value: only the default model
-            // is missing.
             assert!(failure.incomplete, "{user:?} {workspace:?}");
             assert_eq!(failure.diagnostic.path, "agent.model.model");
             continue;
@@ -838,9 +819,6 @@ fn issue464_semantic_diagnostics_name_the_document_that_authored_the_field() {
 #[test]
 fn issue464_a_failure_spanning_both_documents_belongs_to_the_composition() {
     let f = Fixture::new();
-    // The User defines `host` and its Models; the Workspace adds a Model of a
-    // Provider nobody defines. The failing field `models.*.provider` covers
-    // Models of both documents, so neither owns the failure.
     f.user(json!({}));
     f.project(json!({"models":{"ws/x":{"provider":"missing","id":"x",
         "context_window":128_000,"max_output_tokens":4096,
@@ -852,7 +830,6 @@ fn issue464_a_failure_spanning_both_documents_belongs_to_the_composition() {
     assert_eq!(failure.diagnostic.file, None);
     assert!(!failure.diagnostic.reason.contains("missing"));
 
-    // A valid partial composition is incomplete, not invalid.
     std::fs::remove_file(f.host.launch_directory.join("rustx.toml")).unwrap();
     let failure = analyzed_failure(&f);
     assert!(failure.incomplete);
@@ -863,8 +840,6 @@ fn issue464_a_failure_spanning_both_documents_belongs_to_the_composition() {
 fn cfg235_oversized_incomplete_projection_preserves_incomplete_diagnostic() {
     let f = Fixture::new();
     f.user(json!({}));
-    // Incomplete (no root model). The whole `environment` object redacts to one
-    // token, so pad non-secret projected `models` entries past 256 KiB.
     let models = (0..2_500)
         .map(|index| {
             (
@@ -1344,8 +1319,6 @@ fn cfg235_incomplete_missing_explicit_workflow_and_credential_reference_states()
         super::diagnostics::inspect("config_check", &f.request, &f.host)
     });
     assert_eq!(counts, [0; 11]);
-    // An enabled Workflow that fails its check stays off: a warning, never
-    // a configuration error.
     assert_eq!(report.exit_code(), 3);
     assert_eq!(report.diagnostics[0].classification, "warning");
     assert_eq!(report.diagnostics[0].file, Some(workflow));
@@ -1478,8 +1451,6 @@ impl Fixture {
             host,
             credentials: crate::credentials::CredentialSnapshot::default(),
             request: LaunchRequest {
-                // Configuration tests own this workspace. Discovery tests
-                // explicitly clear the override at an owned marker boundary.
                 workspace: Some(workspace),
                 ..Default::default()
             },
@@ -1488,8 +1459,6 @@ impl Fixture {
         fixture
     }
     fn user(&self, mut value: serde_json::Value) {
-        // Test input owns the requested policy; this fixture explicitly supplies
-        // its independent Provider and Model definitions in the same document.
         value["providers"] = json!({"host": {"protocol":"openai_chat_completions", "base_url":"http://127.0.0.1:9/v1", "api_key":"fixture"}});
         value["models"] = json!(
             ["one", "two"]
@@ -1859,7 +1828,6 @@ async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_i
     assert_eq!(fixture.control.accepted_calls(), 0);
     product.shutdown().await.unwrap();
 
-    // Independent Workflow demand itself confers no authority to an undefined source.
     configure(false);
     let error = compose_admitted_with_controller(&f.resolve(), &controller)
         .await
@@ -1982,7 +1950,6 @@ async fn cfg233_native_composition_keeps_disabled_and_discovered_resources_inert
         "raise Exception('must not import')",
     )
     .unwrap();
-    // No requirements file: inert discovery cannot require package validity.
     f.mcp(true, json!({
         "missing":{"command":"/nonexistent/cfg233","sensitive_env":{"TOKEN":"$UNSET"}},
         "offline":{"url":"http://127.0.0.1:1/mcp","sensitive_headers":{"Authorization":"$UNSET"}}
@@ -2347,7 +2314,6 @@ fn no_model_or_protocol_is_guessed_and_host_paths_are_validated() {
 fn dangling_workspace_source_is_a_read_error() {
     let f = Fixture::new();
     std::os::unix::fs::symlink("missing.toml", f.host.launch_directory.join("rustx.toml")).unwrap();
-    // Refused as a symlink, never followed: neither absent nor its target.
     assert!(
         resolve(&f.request, &f.host)
             .unwrap_err()
@@ -2521,7 +2487,6 @@ async fn root_rejects_supplemental_guidance_and_retains_named_agent_discovery() 
     product.shutdown().await.unwrap();
 }
 
-/// Admitted configuration freezes the discovered project and User definitions.
 #[tokio::test]
 async fn launch_freezes_discovered_skills_with_workspace_precedence() {
     let f = Fixture::new();
@@ -2540,7 +2505,6 @@ async fn launch_freezes_discovered_skills_with_workspace_precedence() {
         )
         .unwrap();
     }
-    // No explicit Skill selection: pi-style automatic advertisement.
     f.project(json!({"agent":{"tools":{"native": {"read":"direct"}}}}));
     let launch = f.resolve();
     let shared = launch
@@ -2648,7 +2612,6 @@ async fn cfg3_mcp_absolute_working_directory_is_captured_without_connection() {
 #[test]
 fn cfg270_only_toml_names_are_discovered_and_old_documents_are_inert() {
     let f = Fixture::new();
-    // Even malformed/host-authority-bearing obsolete files are inert.
     for path in [
         f.host.config_directory.join("settings.jsonc"),
         f.host.config_directory.join("settings.toml"),
@@ -2890,11 +2853,8 @@ fn cfg275_committed_end_to_end_example_uses_final_authoring_and_offline_admissio
 }
 
 mod plugin_resolution;
-/// Shared source-owner regressions. CLI fixtures only author isolated inputs;
-/// every assertion below resolves through the same long-lived manager.
 mod session_resolution;
 
-/// Every entry below `root`, with the bytes of every regular file.
 fn tree(root: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
     let mut entries = std::collections::BTreeMap::new();
     let mut pending = vec![root.to_path_buf()];
@@ -2913,10 +2873,6 @@ fn tree(root: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Option<Ve
     entries
 }
 
-/// FS-AUTH-06: offline inspection — `rustx config check` and `rustx config
-/// show` — is read-only for missing sources, even a missing User source
-/// directory, and for valid ones: no directory, writer lock, staged file or
-/// backup appears, nothing changes, and no effect is performed.
 #[test]
 fn offline_inspection_of_missing_and_valid_sources_is_read_only() {
     let f = Fixture::new();
@@ -2949,9 +2905,6 @@ fn offline_inspection_of_missing_and_valid_sources_is_read_only() {
     }
 }
 
-/// The cancellation point is the actual blocking Store read; the release gate
-/// proves that semantic settlement and logical read cancellation cannot stand
-/// in for joining the composition's physical worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn composition_shutdown_retry_joins_physical_read_before_immediate_recomposition() {
     let fixture = Fixture::new();
@@ -3009,10 +2962,6 @@ async fn composition_shutdown_retry_joins_physical_read_before_immediate_recompo
         .expect("final owner released the physical filesystem lock");
 }
 
-/// A User source named like rustX's writer metadata is refused where it is
-/// selected, with a specific diagnostic, before anything reads, locks or
-/// creates metadata beside it; the same document under an ordinary name is
-/// read and written through its own lock.
 #[test]
 fn an_explicit_config_named_like_writer_metadata_is_refused_at_selection() {
     const DOCUMENT: &str = "[subagents]\nmax_concurrent = 2\n";
@@ -3060,8 +3009,6 @@ fn an_explicit_config_named_like_writer_metadata_is_refused_at_selection() {
             failure.to_string().contains("reserves for writer metadata"),
             "{failure}"
         );
-        // The requested source is untouched: still the same regular file,
-        // and nothing was created beside it.
         assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), DOCUMENT);
         assert_eq!(
@@ -3070,8 +3017,6 @@ fn an_explicit_config_named_like_writer_metadata_is_refused_at_selection() {
         );
     }
 
-    // The same reservation applies before create-only initialization, with
-    // no file or ancestor created just to discover the volume's case rules.
     for name in [
         ".RUSTX-LOCKS",
         ".rustx-loc\u{212a}s",
@@ -3099,7 +3044,6 @@ fn an_explicit_config_named_like_writer_metadata_is_refused_at_selection() {
         ".rustx-locks-user.toml".to_owned(),
         format!("{}.toml", "n".repeat(limit - ".toml".len())),
     ] {
-        // Keep the fixture directory short even for a NAME_MAX source.
         let directory = base.join(format!("accepted-{}", name.len()));
         std::fs::create_dir(&directory).unwrap();
         let path = directory.join(name);
@@ -3155,7 +3099,6 @@ fn assert_selected_source_writable(
             .revision,
         written
     );
-    // Its lock is in the directory's lock directory, beside the source.
     assert!(path.with_file_name(".rustx-locks").is_dir());
 }
 
@@ -3193,8 +3136,6 @@ fn source_reservation_follows_the_canonical_document_and_physical_aliases() {
     assert_eq!(std::fs::read_dir(&documents).unwrap().count(), 1);
     assert!(!base.join("home").exists());
 
-    // A hard link proves the physical check independently of ASCII matching.
-    // Its ordinary canonical basename is not lexically reserved.
     let collision = base.join("collision");
     std::fs::create_dir(&collision).unwrap();
     let canonical = collision.join("user.toml");
@@ -3208,8 +3149,6 @@ fn source_reservation_follows_the_canonical_document_and_physical_aliases() {
     assert!(std::fs::symlink_metadata(&canonical).unwrap().is_file());
     assert_eq!(std::fs::read_dir(&collision).unwrap().count(), 2);
 
-    // A reserved alias in the document's own directory also occupies the
-    // metadata path, which the writer must never follow as a directory.
     let metadata_alias = collision.join(".rustx-locks");
     std::fs::remove_file(&metadata_alias).unwrap();
     symlink(&canonical, &metadata_alias).unwrap();

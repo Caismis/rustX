@@ -1,7 +1,3 @@
-//! Shared Session Catalog test fixtures: catalogs over temporary product roots,
-//! canonical history builders, and lineage helpers. Each child module holds the
-//! regressions of one Catalog responsibility.
-
 use crate::durable::CanonicalStore;
 use crate::durable::ProjectionStore;
 mod catalog_document;
@@ -75,8 +71,6 @@ fn config() -> CurrentRuntimeConfig {
     CurrentRuntimeConfig::from_toml_slice(CONFIG.as_bytes()).expect("valid test config")
 }
 
-/// Deterministic `UUIDv7` sequence: yields each value once, then repeats the
-/// last one, so collision-retry paths can be driven exactly.
 #[derive(Debug)]
 struct Sequence(std::sync::Mutex<std::collections::VecDeque<uuid::Uuid>>);
 
@@ -101,7 +95,6 @@ fn identities(values: &[u64]) -> std::sync::Arc<dyn crate::runtime::identity::Uu
     )))
 }
 
-/// A Session intent bound to `/workspace` with no explicit model.
 fn workspace_state() -> SessionPersistentState {
     SessionPersistentState {
         session_config: None,
@@ -365,8 +358,6 @@ fn store_for(
         .expect("conversation store")
 }
 
-/// Native lineage authority: structural Surface/history at R and temporal
-/// provenance at the invocation-time C captured by this read.
 fn lineage_at(
     store: &SqliteConversationStore,
     conversation_id: &ConversationId,

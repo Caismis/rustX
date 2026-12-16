@@ -1,4 +1,3 @@
-//! A real interrupted optional DML must never escape its original start transaction.
 use super::*;
 use crate::durable::presentation::JournalObserver;
 use crate::durable::sqlite::AuxiliaryStartProbe;
@@ -18,7 +17,7 @@ impl JournalObserver for ObservedJournal {
     }
 }
 
-#[allow(clippy::too_many_lines)] // One native cancellation schedule through durable inspection and source drain.
+#[allow(clippy::too_many_lines)]
 async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProbe) {
     let fixture = fixture(Script::Complete);
     let _close = CloseScopeOnDrop(fixture.scope.clone());
@@ -158,8 +157,6 @@ async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProb
             .expect("later active admission remains healthy"),
     );
 
-    // A real later native append reuses the rolled-back sequence. Drain every
-    // actual witness through the production source reader, including settlement.
     let appended = fixture
         .store
         .append_event(RuntimeEventEnvelope {

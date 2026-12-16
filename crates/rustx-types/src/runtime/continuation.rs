@@ -59,7 +59,6 @@ pub struct AnthropicContinuation {
 mod tests {
     use super::{AnthropicContinuation, OpenAiResponsesContinuation, ProviderContinuationState};
 
-    /// Stored continuation round-trips with its provider response id.
     #[test]
     fn openai_responses_stored_continuation_round_trip() {
         let value =
@@ -75,7 +74,6 @@ mod tests {
         assert_eq!(decoded, value);
     }
 
-    /// Stateless continuation preserves opaque reasoning/output items.
     #[test]
     fn openai_responses_stateless_continuation_round_trip() {
         let value =

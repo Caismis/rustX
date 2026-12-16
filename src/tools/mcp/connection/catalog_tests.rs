@@ -1,4 +1,3 @@
-//! Real transport catalog validation with exact list/dispatch barriers and counters.
 mod redaction;
 
 use super::*;
@@ -54,7 +53,6 @@ impl ServerHandler for Peer {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, rmcp::ErrorData> {
-        // Capture before publishing the barrier so invalidation races a concrete response.
         let tool = self.tool.lock().unwrap().clone();
         self.lists.send_modify(|count| *count += 1);
         let mut release = self.release.subscribe();
@@ -539,8 +537,6 @@ async fn newer_catalog_cannot_authorize_an_older_validation_capture() {
     assert_eq!(*fixture.peer.lists.borrow(), 2);
 }
 
-/// One invocation may establish one transport, but cannot replace that same
-/// transport again if it dies after listing and before frozen-tool validation.
 #[tokio::test]
 async fn transport_lost_after_discovery_waits_for_the_next_invocation_to_reconnect() {
     let fixture = Fixture::new().await;
@@ -979,8 +975,6 @@ async fn hook_mcp_leases_exact_contract_and_preserves_the_full_structured_reply(
     let count = checks.clone();
     let revoke_at_enqueue: crate::runtime::hooks::DispatchAuthority =
         Arc::new(move || count.fetch_add(1, Ordering::SeqCst) < 2);
-    // Initial admission and post-readiness authorization both pass; revocation
-    // at the actual enqueue checkpoint must still prevent any tools/call.
     assert!(
         binding
             .call_hook(

@@ -1,7 +1,3 @@
-//! The one admission owner: inbound acceptance, idle observation, the
-//! admission worker, and the admission linearization that publishes the next
-//! Attempt.
-
 use super::*;
 use crate::durable::observation::NativeObservationBatch;
 
@@ -11,18 +7,10 @@ use crate::durable::observation::NativeObservationBatch;
 /// runtime. The mailbox observer wakes it on every enqueue, so an idle
 /// conversation admits asynchronous inbound without any client request.
 pub(super) struct WakeGate {
-    /// The wake signal.
     pub(super) notify: tokio::sync::Notify,
-    /// Set by explicit drain or by the runtime's `Drop`. Terminal for the
-    /// worker.
     pub(super) closed: AtomicBool,
-    /// Set by the worker after it has observed the closed gate and exited.
     pub(super) exited: AtomicBool,
-    /// Wakes a drain waiter after worker exit.
     pub(super) exit_notify: tokio::sync::Notify,
-    /// Asks the worker to re-derive configuration-adoption eligibility only.
-    /// It never admits work: it covers coordinator-owned eligibility inputs
-    /// that change without a lifecycle announcement.
     pub(super) eligibility: tokio::sync::Notify,
     /// Test-only worker-exit signal.
     #[cfg(test)]
@@ -85,7 +73,6 @@ impl WakeGate {
     }
 }
 
-/// Conservative native idle refusal; no App Server copy of execution state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IdleBusyReason {
     LifecycleOwner,
@@ -189,19 +176,9 @@ impl core::fmt::Display for InboundAdmissionError {
 
 impl std::error::Error for InboundAdmissionError {}
 
-/// The semantic class of one trusted in-process inbound submission.
-///
-/// The class exists only to select the extra admission gates that one class
-/// carries; both classes share the same durable acceptance linearization
-/// point, the same lifecycle and durability gates, and the same ordinary
-/// Agent Loop consumption. There is deliberately no second inbound path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SemanticInboundClass {
-    /// Every ordinary producer, including the child's own delegation.
     Ordinary,
-    /// Parent-authored in-flight guidance for a running child (Issue #193),
-    /// which additionally linearizes against the child conversation's
-    /// terminal seal and committed cancellation intent.
     ParentGuidance,
 }
 
@@ -239,10 +216,6 @@ impl RuntimeInner {
         {
             return Err(Busy::Foreground);
         }
-        // Work that waits for admission owns nothing while the published
-        // catalog does not admit the configured selection: admission is closed
-        // until a valid selection is committed, and committing one is exactly
-        // the idle mutation this rule must leave open.
         let admissible = state.config.model.unavailable().is_none();
         if admissible && state.foreground.recovered_continuation.is_some() {
             return Err(Busy::Recovery);
@@ -257,12 +230,6 @@ impl RuntimeInner {
         {
             return Err(Busy::Durability);
         }
-        // Issue #351: residency follows real semantics. A composed Goal that
-        // is durably Active and armed with budget remaining still owns future
-        // work, so evicting it would race its own eligible continuation.
-        // Paused, Blocked, Complete, absent, an uncomposed extension, and an
-        // Active Goal that is disarmed or exhausted all own nothing — an
-        // exhausted Goal therefore cannot spin to pin residency forever.
         if matches!(probe, IdleProbe::Durable)
             && admissible
             && self
@@ -296,12 +263,6 @@ impl RuntimeInner {
         Ok(epoch)
     }
 
-    /// Whether a composed Goal still owns future autonomous work.
-    ///
-    /// The current root profile must compose the Goal extension and the
-    /// durable snapshot must still authorize continuation. This is the same
-    /// answer the Goal-round admission decision uses, so residency and
-    /// admission can never disagree.
     pub(super) fn goal_owns_future_work(
         &self,
         state: &CoordinatorState,
@@ -312,8 +273,6 @@ impl RuntimeInner {
         domain.authorizes_continuation()
     }
 
-    /// The Goal domain of the current composition, or `None` when this
-    /// runtime's frozen root profile does not compose the Goal extension.
     pub(super) fn composed_goal<'a>(
         &'a self,
         state: &CoordinatorState,
@@ -345,7 +304,6 @@ impl RuntimeInner {
         })
     }
 
-    /// Takes the one-shot model-arbitration pause for the next attempt.
     #[cfg(test)]
     pub(super) fn take_model_arbitration_pause(
         &self,
@@ -398,26 +356,6 @@ impl RuntimeInner {
         Ok(context)
     }
 
-    /// Spawns the admission worker: admits the next attempt whenever the
-    /// wake gate fires (any mailbox enqueue), so idle asynchronous inbound
-    /// is admitted without any client request.
-    ///
-    /// Spawning uses the execution-runtime handle captured at
-    /// construction, so activation from any thread starts the worker.
-    ///
-    /// # Lifetime
-    ///
-    /// The worker never owns the runtime. It captures `Weak<RuntimeInner>`
-    /// plus an `Arc<WakeGate>` — the minimal wait state — and it upgrades
-    /// the weak handle only inside an admission step, never across an
-    /// ordinary idle wait. Native manual-tail joins retain their accountable
-    /// owner until actual exit. A parked worker holds no strong reference, so it
-    /// cannot keep a runtime alive that has no semantic owner left.
-    ///
-    /// Termination is deterministic, not timed: dropping the last
-    /// `Arc<RuntimeInner>` runs `RuntimeInner::drop`, which closes the wake
-    /// gate and wakes the worker; the worker observes the closed gate and
-    /// exits. The upgrade check is a second, independent exit path.
     pub(super) fn ensure_worker(self: &Arc<Self>) {
         if self.worker_started.swap(true, Ordering::SeqCst) {
             return;
@@ -426,24 +364,7 @@ impl RuntimeInner {
         let wake = Arc::clone(&self.wake);
         let lifecycle = self.lifecycle.clone();
         let mut catalog_changes = self.capability.catalog_changes();
-        // The mailbox's shared admission wake: every ordinary inbound
-        // enqueue notifies it at its publication linearization point, so an
-        // idle conversation admits asynchronous inbound without any client
-        // request.
         let mailbox_wake = self.mailbox.wake();
-        // The execution runtime validated at construction, so activation
-        // spawns the worker unconditionally: it can neither panic on a
-        // missing runtime nor silently leave a conversation that never
-        // admits anything.
-        //
-        // The worker is also the owner of the staged configuration commit
-        // between Attempts. Every commit blocker either crosses a counted
-        // lifecycle admission (attempts, compaction, background and subagent
-        // ownership), moves the lifecycle itself, or changes inside an
-        // admission pass this worker runs or is woken for. The lifecycle
-        // announcement is enabled before each pass, so a blocker that settles
-        // after it reruns the commit: progress is level-triggered, with no
-        // client, polling or retry timer.
         self.executor.spawn(async move {
             let mut admit = false;
             let mut check_idle_install = true;
@@ -451,8 +372,6 @@ impl RuntimeInner {
                 let lifecycle_changed = lifecycle.changed();
                 tokio::pin!(lifecycle_changed);
                 lifecycle_changed.as_mut().enable();
-                // Retain the native owner across a concrete manual-tail join,
-                // then release it before the ordinary idle wait below.
                 let commit_blocked;
                 {
                     let Some(inner) = weak.upgrade() else {
@@ -475,8 +394,6 @@ impl RuntimeInner {
                     if admit && !inner.scheduled_executor.admit_next() {
                         inner.admit_next_attempt();
                     }
-                    // Install only after this pass has offered the foreground
-                    // to scheduled work and accepted input.
                     if check_idle_install {
                         inner.install_ready_async_when_idle().await;
                     }
@@ -490,8 +407,6 @@ impl RuntimeInner {
                     () = wake.notify.notified() => true,
                     () = mailbox_wake.notified() => true,
                     () = wake.eligibility.notified() => false,
-                    // Installation itself enters and leaves a lifecycle admission.
-                    // Recheck configuration blockers without retrying the identical Ready candidate.
                     () = &mut lifecycle_changed => { check_idle_install = false; false },
                     () = lifecycle.commit_available(), if commit_blocked => false,
                     result = catalog_changes.changed() => {
@@ -503,9 +418,6 @@ impl RuntimeInner {
                     break;
                 }
             }
-            // The lifecycle has left `Running`: a candidate still staged can
-            // never commit, so it is superseded before the exit boundary drain
-            // waits on, and no publication follows quiescence.
             if let Some(inner) = weak.upgrade() {
                 let mut state = inner.lock_state();
                 inner.commit_staged_configuration_locked(&mut state);
@@ -516,34 +428,8 @@ impl RuntimeInner {
         });
     }
 
-    /// Admits one attempt when the runtime is idle and the mailbox holds
-    /// pending work.
-    ///
-    /// This is the **one** attempt-admission authority. Every producer —
-    /// the Runtime Client human submit path, runtime/agent inbound,
-    /// background completion, future subagent/fleet/external producers —
-    /// publishes through the inbound mailbox and is admitted here or is
-    /// consumed by the active attempt at its safe boundary.
-    ///
-    /// # Linearization
-    ///
-    /// The activation observation, the idle observation, the
-    /// shutdown/admission-gate observation, the
-    /// finite mailbox drain, the canonical-history commits, the attempt-id
-    /// allocation, the model snapshot freeze, and the current-attempt
-    /// publication all share the one coordinator lock. The mailbox drain
-    /// fires its observer only into the leaf pending queue, never back into
-    /// this lock. After the publication the lock is released and the
-    /// attempt task is spawned, so at most one active [`AgentExecution`]
-    /// exists per conversation.
     #[allow(clippy::too_many_lines)]
     pub(super) fn admit_next_attempt(self: &Arc<Self>) {
-        // Test-only gate: parks before the coordinator lock, so a competing
-        // publish can still enqueue while the admission is gated. The gate
-        // parks only when armed and disarms after one park. The gate handle
-        // is extracted before the park so the probe mutex is not held while
-        // parked (a parked admission must never block a submit that holds the
-        // coordinator lock and only briefly probes the gate).
         #[cfg(test)]
         let admission_gate = self
             .probe
@@ -594,48 +480,18 @@ impl RuntimeInner {
             self.admit_continuation(state);
             return;
         }
-        // Selection freezes the finite watermark (non-destructive): an
-        // acceptance that linearizes after this point can never join the
-        // selected batch. A storage failure here is never silently
-        // swallowed (Finding 5): it is recorded, observed, and re-kicked
-        // exactly once.
         let batch = match self.mailbox.select_pending_batch() {
             Ok(Some(batch)) => {
                 Self::record_durability_success(&mut state, DurableOperation::SelectPendingBatch);
-                // A fresh inbound batch subsumes the recovered continuation:
-                // the new attempt sees the already-canonical unanswered turn
-                // in its context anyway, so the one-shot permission is
-                // consumed here rather than starting a second attempt later.
                 batch
             }
             Ok(None) => {
                 Self::record_durability_success(&mut state, DurableOperation::SelectPendingBatch);
-                // No pending work is a semantic completion boundary for the
-                // finite admission cycle. Only here, or after successful
-                // batch adoption below, is the retry budget reset.
                 Self::complete_admission_cycle(&mut state);
-                // Issue #12 (M9a), phase 4 — resume only proven-safe work.
-                // Startup recovery classified the crash as "admitted, no
-                // external side effect ever crossed a start commit", so the
-                // already-canonical user turn may continue through one **new**
-                // attempt. Nothing is re-adopted and no `UserMessage` is
-                // duplicated: the turn is already in the Ledger and on the
-                // Surface, and the attempt runs as an explicit
-                // `InitialTurnTrigger::Continuation`.
-                //
-                // A Class C conversation never reaches this branch: an
-                // indeterminate external outcome leaves the permission unset,
-                // so recovery starts nothing at all.
                 if state.foreground.recovered_continuation.is_some() {
                     self.admit_continuation(state);
                     return;
                 }
-                // The one autonomous continuation decision (Issue #351).
-                // Eligibility here is: this is the ordinary safe idle
-                // admission boundary, no pending inbound won it, the Goal
-                // extension is composed, no owned background or Subagent work
-                // is outstanding, and the durable phase plus remaining budget
-                // authorize another round. There is no activation precondition.
                 if let Some(goal) = self.composed_goal(&state) {
                     let admission = self
                         .tool_runtime
@@ -655,11 +511,6 @@ impl RuntimeInner {
                         })
                         .flatten();
                     if let Some(Err(error)) = admission {
-                        // Issue #351: a Goal-round durability failure is a
-                        // runtime-health fact, not a Goal intent change. The
-                        // absorbing durability fence closes further admission
-                        // — which is why this cannot become a hot retry loop —
-                        // while the durable Goal phase stays truthful.
                         self.record_durability_failure(
                             &mut state,
                             DurableOperation::GoalRoundAdmission,
@@ -678,11 +529,6 @@ impl RuntimeInner {
                 return;
             }
         };
-        // Prepare the canonical transition **before** the durable adoption
-        // commit: validate every fallible in-memory condition now, so the
-        // post-commit installation is infallible (Finding 2). These checks
-        // validate stable identities; committed receipts supply the content. On a validation failure
-        // nothing is durably adopted and the items remain pending.
         {
             let conversation = match state.foreground.slot.hydrate(self.store.as_ref()) {
                 Ok(conversation) => {
@@ -702,10 +548,6 @@ impl RuntimeInner {
                 match conversation.prepare_commit(&block) {
                     Ok(_) => {}
                     Err(error) => {
-                        // A semantic contract failure (the durable pending
-                        // item conflicts with canonical memory), not a
-                        // transient storage failure: it fails closed
-                        // immediately instead of consuming a storage retry.
                         self.record_durability_failure(
                             &mut state,
                             DurableOperation::PrepareAdoption,
@@ -774,8 +616,6 @@ impl RuntimeInner {
             return;
         }
         state.foreground.recovered_continuation = None;
-        // Mutation preserves identity. Every committed row is a subset of the
-        // prevalidated identities; only the committed receipt supplies content.
         let conversation = state.foreground.slot.owned().expect("idle conversation");
         let prepared_commits: Vec<_> = adopted
             .iter()
@@ -793,13 +633,7 @@ impl RuntimeInner {
         )
         .expect("nonempty ordered committed identities");
         let provenance = adopted_provenance(&adopted);
-        // Durable adoption completes this finite admission cycle. The next
-        // cycle starts with a fresh select/adopt retry allowance.
         Self::complete_admission_cycle(&mut state);
-        // Ownership transfer: the coordinator hands its conversation state
-        // to the attempt. From here until settlement the coordinator holds
-        // `None` and the attempt is the single mutable conversation
-        // authority.
         let mut conversation = state
             .foreground
             .slot
@@ -810,17 +644,12 @@ impl RuntimeInner {
             .zip(&adopted)
             .zip(canonical_receipts)
         {
-            // Infallible: every adopted identity was validated by
-            // `prepare_commit` above under exclusive ownership.
             conversation.install_prepared(prepared);
             self.observe(ConversationObservation::CanonicalCommitted {
                 attempt_id: None,
                 receipt,
             });
         }
-        // The adoption fact is published after its canonical messages, with
-        // its exact Journal sequence, releasing the receipt the observation
-        // queue is holding for it.
         if let Some(adoption) = adoption
             && let Some(fanout) = self.pending.get()
         {
@@ -844,16 +673,6 @@ impl RuntimeInner {
         );
     }
 
-    /// Admits one **continuation** attempt over the already-canonical adopted
-    /// turn recovered by startup recovery (Issue #12, M9a, recovery Class B).
-    ///
-    /// This shares the one admission linearization with
-    /// [`RuntimeInner::admit_next_attempt`]: the caller still holds the
-    /// coordinator lock, and every idle/shutdown/health/structure check has
-    /// already run above. The only difference is the trigger — there is no new
-    /// inbound to adopt, so the attempt runs as an explicit
-    /// `InitialTurnTrigger::Continuation` and no `UserMessage` is committed a
-    /// second time.
     pub(super) fn admit_continuation(
         self: &Arc<Self>,
         mut state: MutexGuard<'_, CoordinatorState>,
@@ -942,14 +761,8 @@ impl RuntimeInner {
             return false;
         }
         self.publish_runtime_catalogs_locked(state);
-        // A ready configuration commits before this independent Attempt is
-        // admitted; a candidate a real owner still blocks stays staged and the
-        // Attempt runs with the last committed configuration.
         self.commit_staged_configuration_locked(state);
         if state.config.configuration_commit_waiting {
-            // A ready candidate is only waiting for the capability commit
-            // boundary: this Attempt must capture it, so the pass is resumed
-            // by the worker once that boundary is released.
             state.config.configuration_admission_deferred = true;
             return false;
         }
@@ -959,29 +772,15 @@ impl RuntimeInner {
                 || state.config.catalog_revision != self.capability.catalog_revision())
         {
             state.config.catalog_admission_deferred = true;
-            // Transfer this existing kick to the worker's native frontier wait.
             self.wake.eligibility.notify_one();
             return false;
         }
-        // Persistent durable failure: no new admission may begin. The one
-        // authoritative failure fact lives in the runtime-owned DurabilityGate;
-        // this is not a hot loop because the fact is absorbing and the worker
-        // is not re-kicked once it exists.
         if self.durability_gate.is_failed() {
             return false;
         }
-        // A Session whose published Model Catalog no longer admits its
-        // configured selection admits nothing — no accepted inbound, recovered
-        // continuation or Goal round — until a valid selection is committed;
-        // committing one wakes this pass. The invocation it last resolved is
-        // never a substitute.
         if state.config.model.unavailable().is_some() {
             return false;
         }
-        // Live admission guard: the coordinator may only adopt inbound when
-        // the active conversation is at a safe boundary (no incomplete tool
-        // call without its committed ToolResult sibling). This closes the
-        // window a failed tool-result batch would otherwise leave open.
         if matches!(
             state.foreground.recovered_continuation,
             Some(AttemptProvenance::RecoveredTools(_))
@@ -1013,14 +812,7 @@ impl RuntimeInner {
         true
     }
 
-    /// The shared tail of every admission: allocate the attempt identity,
-    /// publish the current-attempt slot, freeze the model snapshot, release
-    /// the lock, and spawn the attempt task.
-    ///
-    /// The attempt ordinal comes from the coordinator's recovered allocator,
-    /// so it is never an ordinal that already entered durable authority before
-    /// a restart.
-    #[allow(clippy::too_many_lines)] // One native Attempt admission and input-receipt publication.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn publish_attempt(
         self: &Arc<Self>,
         mut state: MutexGuard<'_, CoordinatorState>,
@@ -1047,12 +839,6 @@ impl RuntimeInner {
         // against the same signal, so protocol cancellation always reaches
         // the loop.
         let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
-        // A one-shot child-cancellation intent (Issue #60 child side) that
-        // committed before this admission linearizes here: the admitted
-        // attempt starts already-cancelled, so its first model-turn
-        // arbitration resolves `CancelledBeforeStart` and no provider
-        // request ever starts. The intent is consumed exactly once; the
-        // child is one-shot, so at most one admission can ever consume it.
         if let Some(reason) = state.foreground.one_shot_cancel.take() {
             // First winner by construction: the fresh attempt signal has no
             // prior cause.
@@ -1086,10 +872,6 @@ impl RuntimeInner {
             })
             .map_err(|_| ())
             .expect("foreground idleness proven under this lock");
-        // The one admission publication point is also where the admitted
-        // attempt becomes countable (Issue #193): the subagent child driver
-        // compares this against the terminals it has observed to prove it
-        // has seen every attempt an accepted steer could have opened.
         state.foreground.admitted_attempts = state.foreground.admitted_attempts.saturating_add(1);
         {
             let mut steering = self.mailbox.steering.lock().expect("steering admission");
@@ -1104,31 +886,13 @@ impl RuntimeInner {
             }
         }
 
-        // The attempt model snapshot is taken at exactly this admission
-        // linearization boundary, under the same lock that publishes the
-        // attempt. A `model_set` that linearizes before this point is
-        // observed by the attempt; one that linearizes after it affects only
-        // future attempts.
-        //
-        // This is also the historical/future configuration boundary a restart
-        // must respect: a recovered attempt is a **future** attempt and uses
-        // the current session model, while a historical Request Snapshot is
-        // reconstructed only from its own frozen durable facts and is never
-        // rewritten to resemble the new configuration.
         let model = state
             .config
             .model
             .snapshot()
             .expect("admission checked the selection under this lock");
-        // The attempt's frozen *effective* model configuration, taken at the
-        // same linearization point as its resolved snapshot. A named
-        // subagent with no explicit model inherits exactly this — never live
-        // mutable session state, and never a composition-time capture.
         let model_config = state.config.model.config().clone();
         let model_registry = state.config.model.registry().cloned();
-        // Freeze runtime execution policy at the same admission boundary as
-        // the attempt's model snapshot. A later configuration change can
-        // therefore affect only a future admitted attempt.
         let model_timeout_policy = state.config.resources.configuration().map_or(
             self.model_timeout_policy,
             |generation| {
@@ -1138,9 +902,6 @@ impl RuntimeInner {
                     .expect("validated generation")
             },
         );
-        // The tool execution-liveness policy freezes at the same boundary
-        // (Issue #204): every foreground ToolCall of this attempt runs under
-        // exactly this policy value.
         let tool_deadline_policy = state.config.resources.configuration().map_or(
             self.tool_deadline_policy,
             |generation| {
@@ -1178,14 +939,6 @@ impl RuntimeInner {
         }
         #[cfg(test)]
         self.enter_probe_gate(|probe| probe.admission_committed_gate.clone());
-        // The attempt **task** is a runtime-owned operation in its own
-        // right, distinct from the current-attempt slot it settles into
-        // (Issue #12, M9c). `finish_attempt` clears the slot and then still
-        // calls back into the coordinator, so quiescence must cover the task
-        // body, not just the slot. The admission is taken under the same
-        // coordinator lock that publishes the slot — drain cannot linearize
-        // in between because it needs that lock — and it is released only
-        // after the task's final callback has returned.
         let attempt_admission = self
             .lifecycle
             .try_enter_running()
@@ -1196,10 +949,6 @@ impl RuntimeInner {
         self.executor.spawn(async move {
             #[cfg(test)]
             inner.enter_attempt_execution_probe();
-            // The poison guard arms for the entire lending window: an unwind
-            // before the state is returned transitions the slot to
-            // `Poisoned` instead of leaving a phantom `Attempt` that hangs
-            // drain forever (Issue #606).
             let mut poison_guard = AttemptTaskPoisonGuard::arm(&inner, attempt_id.clone());
             let result = inner
                 .run_attempt(
@@ -1221,7 +970,6 @@ impl RuntimeInner {
                 .await;
             inner.finish_attempt(attempt_id, result);
             poison_guard.disarm();
-            // The drain acknowledgement covers the task's runtime reference.
             drop(inner);
             drop(attempt_admission);
             drop(activity);
@@ -1236,7 +984,6 @@ fn adopted_provenance(items: &[crate::runtime::inbound::InboundItem]) -> Attempt
             let InboundKind::GoalContinuation(reference) = &item.message().kind else {
                 return None;
             };
-            // Atomic acceptance advanced this exact round once.
             let mut admitted = reference.clone();
             admitted.revision = admitted
                 .revision
@@ -1296,15 +1043,6 @@ impl ConversationRuntime {
         self.finish_vetted(vetted.as_ref(), result)
     }
 
-    /// Submits one ordinary inbound message under an explicit provenance.
-    ///
-    /// This is the exact same admission path as
-    /// [`ConversationRuntime::submit_inbound`] — the same lifecycle gate,
-    /// the same durability-health gate, the same one durable acceptance
-    /// linearization — with the provenance supplied by a trusted in-process
-    /// owner instead of fixed to `Human`. The subagent child runtime driver
-    /// (Issue #60) uses it to enter the delegated task with
-    /// `UserSource::Agent(parent)`; IPC itself never appends anything.
     pub(crate) fn submit_sourced_inbound(
         &self,
         source: UserSource,
@@ -1313,8 +1051,6 @@ impl ConversationRuntime {
         self.admit_sourced_inbound(source, content, SemanticInboundClass::Ordinary)
     }
 
-    /// The shared admission path of every trusted in-process inbound
-    /// producer.
     pub(super) fn admit_sourced_inbound(
         &self,
         source: UserSource,
@@ -1336,19 +1072,6 @@ impl ConversationRuntime {
         if let Some(arrival) = submit_arrival {
             arrival.notify_one();
         }
-        // Issue #63 (Finding 1): the one coordinator lock is held across the
-        // lifecycle/shutdown check, the durability-failure check, **and**
-        // the durable acceptance, so a successful acceptance and shutdown
-        // have one total ordering. Shutdown therefore linearizes either
-        // entirely before the acceptance (and the acceptance fails with
-        // `Shutdown`) or entirely after it (and the acceptance is a legal
-        // pre-shutdown success). Holding the coordinator lock here nests
-        // only the mailbox/store and the DurabilityGate locks inside it, the
-        // same order the admission worker already takes; no mailbox/store →
-        // coordinator edge exists, so the lock graph stays acyclic. The
-        // guard is deliberately kept alive (underscore binding) for the
-        // whole acceptance even though the absorbing failure fact itself is
-        // read from the DurabilityGate.
         self.submit_or_queue(source, content, class, None)
     }
 
@@ -1465,10 +1188,6 @@ impl ConversationRuntime {
         correlation: Option<String>,
         permission: crate::runtime::types::DurabilityCommitGuard,
     ) -> Result<InboundAdmission, InboundAdmissionError> {
-        // The durable acceptance linearization point: the sequence, the
-        // deterministic message identity, the pending record, and (when a
-        // producer supplies one) the correlation commit here before success
-        // is returned.
         let accepted = self
             .inner
             .mailbox
@@ -1497,13 +1216,6 @@ impl ConversationRuntime {
         if content.is_empty() {
             return Err(InboundAdmissionError::EmptyContent);
         }
-        // The child conversation's guidance seal (Issue #193) is absorbing
-        // and outranks every other admission gate: once it commits, no
-        // parent-authored guidance can reach an Agent Loop boundary, and
-        // saying so precisely is what makes the terminal race provable. It
-        // is read here, inside the very critical section that performs the
-        // durable acceptance below, so acceptance and the seal have one
-        // total order. Only a native child activation seals its local inbox.
         if class.is_parent_guidance()
             && state
                 .child()
@@ -1527,22 +1239,11 @@ impl ConversationRuntime {
             .map_err(|failure| InboundAdmissionError::DurabilityFailed {
                 message: failure.diagnostic,
             })?;
-        // Explicit refusal, ordered with catalog publication and model
-        // commits by this lock: nothing is accepted for a selection the
-        // Session's published catalog does not admit.
         if let Some(error) = state.config.model.unavailable() {
             return Err(InboundAdmissionError::ModelUnavailable {
                 diagnostic: error.to_string(),
             });
         }
-        // The parent Agent registry owns message-versus-interrupt arbitration.
-        // Envelopes already on its reliable lane won admission before stopping;
-        // child cancellation must not retroactively reject their durable input.
-        // Test-only gate: parked while holding the coordinator lock, after
-        // the shutdown/activation decision and before the durable acceptance,
-        // so a race regression can prove shutdown cannot slip between the
-        // decision and the commit. The gate handle is extracted before the
-        // park so the probe mutex is not held while parked.
         #[cfg(test)]
         let submit_gate = self
             .inner
@@ -1558,8 +1259,6 @@ impl ConversationRuntime {
         Ok(permission)
     }
 
-    /// Admit input and its precise routing decision under the native
-    /// coordinator and terminal-steering gate, in that order.
     pub(crate) fn start_or_steer_vetted(
         &self,
         content: Vec<UserContentBlock>,
@@ -1620,8 +1319,6 @@ impl ConversationRuntime {
         }
         drop(steering);
         drop(state);
-        // This runs the existing bounded native admission pass. A staged
-        // configuration may defer it; no second Agent Loop is constructed.
         self.inner.admit_next_attempt();
         Ok(TurnInputAdmission {
             accepted,
@@ -1648,8 +1345,6 @@ impl ConversationRuntime {
         )
     }
 
-    /// Promote one exact row or the observed queue into the running attempt.
-    /// The durable transaction preserves the original submission identities.
     pub(crate) fn steer_queued(
         &self,
         expected: &AttemptId,
@@ -1675,8 +1370,6 @@ impl ConversationRuntime {
         {
             return Err(InboundAdmissionError::NotSteerable);
         }
-        // Hold both locks across the writer so a model boundary cannot select
-        // a disagreeing batch and a replacement attempt cannot adopt the rows.
         self.inner
             .mailbox
             .steer_pending(scope)
@@ -1726,11 +1419,7 @@ impl ConversationRuntime {
         self.inner.idle_epoch_locked(&self.inner.lock_state())
     }
 
-    /// Closes native admission through the existing shared drain owner. No
-    /// busy owner is cancelled by an idle claim. Settlement remains asynchronous.
     pub(crate) fn claim_idle(&self, epoch: u64) -> bool {
-        // Residency holds its own publication lock. Never wait there behind
-        // coordinator storage work: contention is a conservative idle refusal.
         let Ok(state) = self.inner.state.try_lock() else {
             return false;
         };
@@ -1754,7 +1443,6 @@ impl ConversationRuntime {
 #[cfg(test)]
 mod tests;
 
-/// Advisory cache release never acquires persistence evidence or idle authority.
 #[derive(Clone, Copy)]
 pub(super) enum IdleProbe {
     Durable,
@@ -1769,13 +1457,6 @@ pub(super) fn input_correlation(id: &str) -> Result<String, InboundAdmissionErro
 }
 
 impl RuntimeInner {
-    /// `admit_auxiliary_work` (Issue #606): the coordinator-side auxiliary
-    /// admission critical section. Under the coordinator lock it freezes
-    /// the model invocation selected for `kind`, reserves generic capacity
-    /// on the runtime's own `AuxiliaryExecutor`, optionally holds a
-    /// business admission, and returns one frozen work package the
-    /// extracted external service executes — it never sees the
-    /// coordinator state itself.
     pub(crate) fn admit_auxiliary_work(
         &self,
         kind: crate::runtime::auxiliary::external::AuxiliaryInvocationKind,

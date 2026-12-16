@@ -46,17 +46,12 @@ export default function PdfPreview(props: PreviewViewStateProps & { bytes: Uint8
     try {
       owner = new PdfDocumentOwner(bytes, fail, props.maxBytes);
       const owned = owner;
-      // As in Harness, opening the document exposes its page count immediately.
-      // Only viewport-local pages enter the renderer; there is no all-pages scan.
       void owned.document.then(document => { if (live) setLoaded({ bytes, owner: owned, pages: document.numPages }); }, cause => fail(documentFailure(cause)));
-      // Reference geometry belongs to the document rather than page 1's
-      // cancellable render. Scrolling away before its bitmap finishes must not
-      // leave later pages without zoom controls or a fit-width reference.
       void owned.firstPageSize.then(size => { clearTimeout(timer); if (live) setPageWidth(size.width); }, cause => fail(documentFailure(cause)));
     } catch (cause) { fail(documentFailure(cause)); }
     return () => { signal.removeEventListener('abort', retire); retire(); };
   }, [props.bytes, props.signal, props.maxBytes]);
-  if (error) return <div role="alert" className={pdfPreviewCss.status}><span>{tx(`artifacts:document.${documentFailure(new Error(error))}`)}</span><button onClick={props.retry}>{tx('artifacts:artifact-preview.retry-preview')}</button></div>;
+  if (error) return <div role="alert" className={pdfPreviewCss.status}><span>{tx(`artifacts:document.${documentFailure(new Error(error))}`)}</span><button type="button" onClick={props.retry}>{tx('artifacts:artifact-preview.retry-preview')}</button></div>;
   if (!loaded || loaded.bytes !== props.bytes) return <LoadingIndicator label={tx('artifacts:document.loading')}/>;
   return <ZoomViewport preference={preference} intrinsicWidth={pageWidth} horizontalInset={24}
     labels={{ controls: tx('artifacts:document.zoom'), menu: tx('artifacts:document.zoom'), out: tx('artifacts:workbench.zoom-out'), into: tx('artifacts:workbench.zoom-in'), fitWidth: tx('artifacts:workbench.fit-width'), value: percent => `${percent}%` }}
@@ -108,6 +103,6 @@ const PdfPage = memo(function PdfPage({ owner, page, zoom, root, signal, onGeome
       <canvas ref={canvas} className={pdfPreviewCss.canvas} role="img" aria-label={`${tx('artifacts:document.page')} ${page}`}/>
       <div ref={text} className={pdfPreviewCss.text} data-pdf-text/>
     </div>
-    {error && <div role="alert" className={pdfPreviewCss.status}><span>{tx(`artifacts:document.${documentFailure(new Error(error))}`)}</span><button onClick={() => retry(n => n + 1)}>{tx('artifacts:artifact-preview.retry-preview')}</button></div>}
+    {error && <div role="alert" className={pdfPreviewCss.status}><span>{tx(`artifacts:document.${documentFailure(new Error(error))}`)}</span><button type="button" onClick={() => retry(n => n + 1)}>{tx('artifacts:artifact-preview.retry-preview')}</button></div>}
   </div>;
 });

@@ -336,11 +336,6 @@ pub const OUTER_BARRIER_DIR_ENV: &str = "RUSTX_TEST_OUTER_BARRIER_DIR";
 /// `killpg` returning `EPERM`). Never set in production.
 pub const FAIL_CONTAINMENT_ENV: &str = "RUSTX_TEST_FAIL_CONTAINMENT";
 
-// All protocol constants, exit codes, structural primitives, and the
-// `TERM` -> grace -> `KILL` timings come from the shared supervisor-unit
-// core (`crate::supervised_unit`), so the Bash and interactive
-// units share one ownership model.
-
 /// Runs the outer supervisor; never returns.
 pub fn run_outer_supervisor() -> ! {
     let exit = run_outer();
@@ -427,7 +422,7 @@ enum InnerAnchor {
 /// terminality from an anchor `ECHILD`, never signals a numeric group id
 /// without the retained anchor, and never reports the canonical terminal
 /// event.
-#[allow(clippy::too_many_lines)] // one coherent observe/un-wedge/contain/reap pipeline
+#[allow(clippy::too_many_lines)]
 fn run_outer() -> i32 {
     let mut stream = ControlStream;
     if let Err(error) = become_child_subreaper() {
@@ -516,12 +511,6 @@ fn run_outer() -> i32 {
                     }
                     Err(Errno::EINTR) => {}
                     Err(Errno::ECHILD) => {
-                        // The anchor is not a waitable child of this
-                        // supervisor before its intentional release. With
-                        // one reaping owner that is an ownership invariant
-                        // violation — never a terminal observation: the
-                        // owned group may still exist. The outer fails
-                        // safely and never derives terminality from it.
                         anchor = InnerAnchor::UnexpectedlyLost;
                         if !anchor_loss_reported {
                             anchor_loss_reported = true;
@@ -646,15 +635,9 @@ fn run_outer() -> i32 {
                     Err(_) => {}
                 }
             }
-            InnerAnchor::UnexpectedlyLost => {
-                // Ownership was lost before intentional release. Never signal
-                // or derive terminality from the unproven numeric identity.
-            }
+            InnerAnchor::UnexpectedlyLost => {}
             #[cfg(target_os = "linux")]
-            InnerAnchor::ContainmentFailed => {
-                // The anchored fallback signal failed. Preserve the retained
-                // anchor and the reported failure without fabricating proof.
-            }
+            InnerAnchor::ContainmentFailed => {}
         }
         // Test-only deterministic barrier: parks this supervisor after it
         // observed the anchor StillAlive at least once, before the next
@@ -787,7 +770,7 @@ fn contain_after_abnormal_exit(stream: &mut ControlStream, pgid: i32) -> InnerAn
 /// group contains only this supervisor itself. On macOS `ECHILD` only means
 /// "no waitable group child remains", so the inner escalates to the outer's
 /// fallback containment instead.
-#[allow(clippy::too_many_lines)] // one coherent session/spawn/reap/terminate pipeline
+#[allow(clippy::too_many_lines)]
 fn run_inner() -> i32 {
     let mut stream = ControlStream;
     let command = match std::env::var(COMMAND_ENV) {
@@ -810,11 +793,6 @@ fn run_inner() -> i32 {
         ));
         return INNER_EXIT_NORMAL;
     }
-    // The invocation group TERM targets this process too; it must survive
-    // to keep reaping while bash and its descendants handle the TERM. A
-    // handler-installation failure is a pre-ownership setup failure: no
-    // bash tree exists yet, so an immediate normal exit (with the explicit
-    // failure report) is the correct settlement.
     if std::env::var(FAIL_SIGTERM_HANDLER_ENV).is_ok() {
         let _ = stream.write_preownership_failure("injected SIGTERM handler installation failure");
         return INNER_EXIT_NORMAL;
@@ -830,8 +808,6 @@ fn run_inner() -> i32 {
             stream.write_preownership_failure(&format!("cannot watch command children: {error}"));
         return INNER_EXIT_NORMAL;
     }
-    // The control channel is non-blocking so the loop can poll for the
-    // TERMINATE request without blocking the reap loop.
     if let Err(error) = fcntl(std::io::stdin(), FcntlArg::F_SETFL(OFlag::O_NONBLOCK)) {
         let _ = stream.write_preownership_failure(&format!(
             "cannot make the control channel non-blocking: {error}"
@@ -853,8 +829,6 @@ fn run_inner() -> i32 {
         return INNER_EXIT_NORMAL;
     }
     if let Ok(path) = std::env::var(ANCHOR_PID_FILE_ENV) {
-        // File existence is the fixture's readiness event: publish complete
-        // PID bytes atomically so a concurrent reader cannot see an empty file.
         let pending = std::path::Path::new(&path).with_extension("pending");
         if std::fs::write(&pending, std::process::id().to_string()).is_ok() {
             let _ = std::fs::rename(pending, path);
@@ -1036,12 +1010,6 @@ fn run_inner() -> i32 {
                 return INNER_EXIT_CONTAINMENT;
             }
         }
-        // Control frames from rustX (TERMINATE). Frames that were already
-        // read — a `TERMINATE` that shared its `read()` with the `START`
-        // gate frame in particular — are drained before another read is
-        // issued, so an authoritative cancellation request is acted on even
-        // if rustX never writes another byte. The channel is non-blocking;
-        // the poll cadence keeps this loop deterministic.
         let mut chunk = [0u8; 256];
         loop {
             if let Err(error) = handle_frames(
@@ -1058,10 +1026,6 @@ fn run_inner() -> i32 {
             }
             match read(std::io::stdin(), &mut chunk) {
                 Ok(0) => {
-                    // rustX closed the control channel: the invocation is
-                    // abandoned and nobody reads our reports anymore. Owned
-                    // work may still be alive, so the exit signals the outer
-                    // supervisor to fail-safe-contain the invocation.
                     return INNER_EXIT_CONTAINMENT;
                 }
                 Ok(control_read) => control_reader.feed(&chunk[..control_read]),
@@ -1075,9 +1039,6 @@ fn run_inner() -> i32 {
                 }
             }
         }
-        // The grace period after TERM: if the owned tree has not reached
-        // its terminal child set by the deadline, KILL the invocation group
-        // (including this process; the outer supervisor reaps everything).
         if kill_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
             trace(TraceEvent::GraceExpired);
             trace(TraceEvent::Signal {
@@ -1185,13 +1146,6 @@ fn standalone_invocation(shell_command: &str) -> Result<(Command, Vec<std::fs::F
     }
 }
 
-/// Drains every complete control frame already buffered in the owned
-/// control direction's reader and handles it.
-///
-/// This is the single interpretation path for owned control frames: a frame
-/// carried over from the `START` gate's `read()` is handled here exactly
-/// like a freshly read one, so terminate handling is never duplicated.
-/// Partial frames stay buffered in the reader for the next read.
 fn handle_frames(
     reader: &mut FrameReader,
     stream: &mut ControlStream,
@@ -1208,11 +1162,6 @@ fn handle_frames(
                 diagnostics::before_term();
                 trace_shell_group(bash_pid);
                 if fail_signal {
-                    // The injected signaling failure: the TERM cannot be
-                    // delivered, so the termination contract cannot be
-                    // established. The failure must not leave owned work
-                    // running: the error escalates containment to the
-                    // outer supervisor (via INNER_EXIT_CONTAINMENT).
                     stream.write_frame(
                         MSG_SIGNAL_ATTEMPT,
                         &signal_attempt_payload(self_pid, Signal::SIGTERM, false),
@@ -1267,15 +1216,6 @@ fn handle_frames(
     Ok(())
 }
 
-/// Waits at the pre-ownership gate for rustX to acknowledge that it has
-/// retained the invocation anchor. Bash cannot exist before `MSG_START`.
-///
-/// The reader belongs to the caller for the whole rustX -> inner control
-/// direction: already-buffered frames are drained before another `read()`
-/// is issued, partial frames stay buffered across reads, and the gate
-/// consumes **exactly** its own gate frame. Any valid frame that followed
-/// it in the same `read()` — an authoritative `MSG_TERMINATE` in
-/// particular — remains owned by the owned control loop that runs next.
 fn await_start(reader: &mut FrameReader) -> Result<bool, String> {
     loop {
         if let Some((kind, _payload)) = reader.pop() {
@@ -1298,12 +1238,10 @@ fn await_start(reader: &mut FrameReader) -> Result<bool, String> {
     }
 }
 
-/// The supervisor's control stream: fd 0 (stdin), the inherited socket end.
 struct ControlStream;
 
 impl ControlStream {
-    /// Writes one length-prefixed frame: `[u32 LE length][kind][payload]`.
-    #[allow(clippy::unused_self)] // the handle exists to be explicit about the control stream
+    #[allow(clippy::unused_self)]
     fn write_frame(&mut self, kind: u8, payload: &[u8]) -> Result<(), String> {
         crate::supervised_unit::write_frame(&mut std::io::stdin(), kind, payload)?;
         match kind {
@@ -1321,7 +1259,6 @@ impl ControlStream {
         Ok(())
     }
 
-    /// Reports a process-control failure frame.
     fn write_failure(&mut self, message: &str) -> Result<(), String> {
         self.write_frame(MSG_PROCESS_CONTROL_FAILURE, message.as_bytes())
     }
@@ -1341,7 +1278,6 @@ fn trace_shell_group(pid: i32) {
     trace(TraceEvent::ShellGroup { pid, pgid: group });
 }
 
-/// The `SIGNAL_ATTEMPT` payload for one attempted group signal.
 fn signal_attempt_payload(pgid: i32, sig: Signal, emitted: bool) -> Vec<u8> {
     let mut payload = Vec::with_capacity(9);
     payload.extend_from_slice(&pgid.to_le_bytes());
@@ -1350,13 +1286,9 @@ fn signal_attempt_payload(pgid: i32, sig: Signal, emitted: bool) -> Vec<u8> {
     payload
 }
 
-/// The binary to re-execute for the inner supervisor: this process itself.
 fn supervisor_binary() -> std::path::PathBuf {
     std::env::current_exe().expect("current executable")
 }
-
-// Structural primitives (`become_child_subreaper`, `protect_supervisor_signals`,
-// `enforce_fixed_group_membership`) come from the shared supervisor-unit core.
 
 fn observe_inner_group(pgid: i32) -> Result<WaitStatus, Errno> {
     // Hygiene owns shell status publication. This proof observation must not
@@ -1417,8 +1349,6 @@ mod anchor_reaping_tests {
     use std::path::Path;
     use std::time::{Duration, Instant};
 
-    /// The strict deadline for every supervisor observation of a test
-    /// (a deadlock guard, never a synchronization mechanism).
     const DEADLINE: Duration = Duration::from_secs(15);
 
     #[test]
@@ -1436,8 +1366,6 @@ mod anchor_reaping_tests {
             Ok(WaitStatus::StillAlive)
         );
         shell.stdin.take().unwrap().write_all(b"release\n").unwrap();
-        // Pin the interleaving: the shell exits after hygiene's empty pass,
-        // before the production group gate observes it. This wait retains it.
         let exited = WaitStatus::Exited(pid, 23);
         assert_eq!(
             waitid(Id::Pid(pid), WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT),
@@ -1452,8 +1380,6 @@ mod anchor_reaping_tests {
         assert_eq!(observe_inner_group(pid.as_raw()), Err(Errno::ECHILD));
     }
 
-    /// Spawns the real outer supervisor with the test-only anchor barrier
-    /// armed and returns the child and the rustX-side control stream.
     fn spawn_outer(
         command: &str,
         barrier_dir: &Path,
@@ -1474,10 +1400,6 @@ mod anchor_reaping_tests {
             .env(COMMAND_ENV, command)
             .env(ANCHOR_PID_FILE_ENV, anchor_pid_file)
             .env(OUTER_BARRIER_DIR_ENV, barrier_dir)
-            // The injected wait failure turns the shell's exit into an
-            // abnormal inner completion (`INNER_EXIT_CONTAINMENT`) with
-            // possibly-live owned work — the exact abnormal-exit topology
-            // the race regression must pin.
             .env(FAIL_WAIT_ENV, "1")
             .stdin(Stdio::from(std::os::unix::io::OwnedFd::from(stream_b)))
             .stdout(Stdio::null())
@@ -1487,9 +1409,6 @@ mod anchor_reaping_tests {
         (child, stream_a, environment_snapshot)
     }
 
-    /// Spawns the real supervisor for one ordinary invocation: no injected
-    /// failure and no barrier, so the only thing under test is the control
-    /// protocol itself.
     fn spawn_invocation(
         command: &str,
         anchor_pid_file: &Path,
@@ -1516,13 +1435,6 @@ mod anchor_reaping_tests {
         (child, stream_a, environment_snapshot)
     }
 
-    /// Contains the invocation and fails.
-    ///
-    /// A regression that loses the trailing control frame would otherwise
-    /// leave a live owned Bash tree behind, so every failure path of the
-    /// coalesced-gate regression goes through here: the invocation group is
-    /// killed, the supervisor child is killed and reaped, and only then
-    /// does the test panic.
     fn contain_and_fail(outer: &mut std::process::Child, pgid: Option<i32>, message: &str) -> ! {
         if let Some(pgid) = pgid {
             let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
@@ -1532,13 +1444,6 @@ mod anchor_reaping_tests {
         panic!("{message}");
     }
 
-    /// Reads the next complete control frame, containing the invocation
-    /// instead of hanging or leaking it when the deadlock guard expires.
-    ///
-    /// The reader is owned by the caller across calls for exactly the
-    /// reason the supervisor owns one per control direction: frames the
-    /// peer wrote separately can arrive in a single `read()`, and the
-    /// surplus must survive until the next call.
     fn next_frame(
         stream: &mut UnixStream,
         reader: &mut FrameReader,
@@ -1574,7 +1479,6 @@ mod anchor_reaping_tests {
         }
     }
 
-    /// Polls for a file with a strict deadlock guard.
     fn wait_for_file(path: &Path) {
         let deadline = Instant::now() + DEADLINE;
         while !path.exists() {
@@ -1587,7 +1491,6 @@ mod anchor_reaping_tests {
         }
     }
 
-    /// Reads the pid out of a fixture pid file (with a deadlock guard).
     fn read_pid(path: &Path) -> i32 {
         wait_for_file(path);
         std::fs::read_to_string(path)
@@ -1619,7 +1522,6 @@ mod anchor_reaping_tests {
         }
     }
 
-    /// Polls until the process is fully gone (reaped).
     fn wait_for_reaped(pid: i32) {
         let deadline = Instant::now() + DEADLINE;
         while proc_state(pid).is_some() {
@@ -1628,7 +1530,6 @@ mod anchor_reaping_tests {
         }
     }
 
-    /// Whether any process remains in the numeric process group.
     fn group_alive(pgid: i32) -> bool {
         match killpg(Pid::from_raw(pgid), None) {
             Ok(()) | Err(Errno::EPERM) => true,
@@ -1636,7 +1537,6 @@ mod anchor_reaping_tests {
         }
     }
 
-    /// Polls until the numeric process group is provably gone.
     fn wait_for_group_gone(pgid: i32) {
         let deadline = Instant::now() + DEADLINE;
         while group_alive(pgid) {
@@ -1648,8 +1548,6 @@ mod anchor_reaping_tests {
         }
     }
 
-    /// Reads complete length-prefixed control frames with a strict
-    /// deadline: `(kind, payload)`. `None` is a closed channel.
     fn read_frame(stream: &mut UnixStream, deadline: Instant) -> Option<(u8, Vec<u8>)> {
         let mut buf = Vec::new();
         loop {
@@ -1676,13 +1574,10 @@ mod anchor_reaping_tests {
         }
     }
 
-    /// Sends the rustX-side START acknowledgement (authorizes the Bash
-    /// spawn) over the control channel.
     fn send_start(stream: &mut UnixStream) {
         stream.write_all(&[1, 0, 0, 0, MSG_START]).expect("START");
     }
 
-    /// Sends the terminal acknowledgement so the outer supervisor can exit.
     fn send_terminal_ack(stream: &mut UnixStream) {
         stream
             .write_all(&[1, 0, 0, 0, MSG_TERMINAL_ACK])
@@ -1714,10 +1609,6 @@ mod anchor_reaping_tests {
         std::fs::create_dir_all(&barrier_dir).expect("barrier dir");
         let anchor_pid_file = dir.path().join("anchor.pid");
         let sleep_pid_file = dir.path().join("sleep.pid");
-        // The fixture owns live work (a background `sleep 30`) when the
-        // inner exits abnormally: the injected wait failure fires on the
-        // shell's exit and escalates containment, exactly like a real
-        // abnormal inner completion with possibly-live owned work.
         let command = format!(
             "sleep 30 >/dev/null 2>&1 & echo $! > {0}.pending; mv {0}.pending {0}; exit 0",
             sleep_pid_file.display()
@@ -1731,16 +1622,9 @@ mod anchor_reaping_tests {
         .expect("nonblocking control stream");
         let deadline = Instant::now() + DEADLINE;
 
-        // 1. The outer provably observed the anchor StillAlive and parked
-        //    at the barrier: the exact dedicated-observation point.
         wait_for_file(&barrier_dir.join("observed"));
         let inner_pid = read_pid(&anchor_pid_file);
 
-        // 2. Authorize the Bash spawn: the inner (which is gated on
-        //    `START` before spawning bash) then starts the fixture and the
-        //    injected wait failure turns the shell's exit into
-        //    `INNER_EXIT_CONTAINMENT` — while the outer stays parked at
-        //    the barrier.
         send_start(&mut stream);
         let sleep_pid = read_pid(&sleep_pid_file);
         wait_for_unreaped_zombie(inner_pid);
@@ -1753,10 +1637,6 @@ mod anchor_reaping_tests {
             "the owned descendant must still exist when the anchor sits as a zombie"
         );
 
-        // 3. The next loop phase runs: the anchor may only be observed and
-        //    later released by the dedicated path. The mandatory proof:
-        //    the fallback containment signal is issued while the anchor is
-        //    retained, and the canonical terminal frame still arrives.
         let _ = std::fs::write(barrier_dir.join("proceed"), "go");
         let mut saw_containment_signal = false;
         let mut saw_terminal_frame = false;
@@ -1783,11 +1663,7 @@ mod anchor_reaping_tests {
                     assert!(emitted, "the fallback containment must reach the kernel");
                     saw_containment_signal = true;
                 }
-                MSG_PROCESS_CONTROL_FAILURE | MSG_ANCHOR_READY => {
-                    // The inner's injected wait-failure report and its
-                    // pre-start gate report; both buffered before the
-                    // containment sequence and expected.
-                }
+                MSG_PROCESS_CONTROL_FAILURE | MSG_ANCHOR_READY => {}
                 MSG_ALL_CHILDREN_REAPED => saw_terminal_frame = true,
                 other => panic!("unexpected control frame kind {other:#04x}"),
             }
@@ -1797,9 +1673,6 @@ mod anchor_reaping_tests {
             "the abnormal anchor exit must trigger exactly the fallback containment signal"
         );
 
-        // 4. Acknowledge; the outer exits normally and everything it owned
-        //    was reaped by its gate: the anchor and the descendant are
-        //    provably gone and the numeric group no longer exists.
         send_terminal_ack(&mut stream);
         let status = outer.wait().expect("outer supervisor wait");
         assert!(
@@ -1820,7 +1693,7 @@ mod anchor_reaping_tests {
     /// `MSG_ALL_CHILDREN_REAPED` terminal frame while the owned group may
     /// still be live.
     #[test]
-    #[allow(clippy::too_many_lines)] // one coherent deterministic fixture
+    #[allow(clippy::too_many_lines)]
     fn failed_containment_signal_never_reports_terminal() {
         let dir = tempfile::tempdir().expect("temp dir");
         let barrier_dir = dir.path().join("barrier");
@@ -1846,9 +1719,6 @@ mod anchor_reaping_tests {
             .env(COMMAND_ENV, &command)
             .env(ANCHOR_PID_FILE_ENV, &anchor_pid_file)
             .env(OUTER_BARRIER_DIR_ENV, &barrier_dir)
-            // The injected wait failure turns the shell's exit into an
-            // abnormal inner completion (`INNER_EXIT_CONTAINMENT`) with
-            // possibly-live owned work.
             .env(FAIL_WAIT_ENV, "1")
             // The injected containment failure is the deterministic stand-in
             // for `killpg` returning `EPERM`.
@@ -1865,14 +1735,9 @@ mod anchor_reaping_tests {
         )
         .expect("nonblocking control stream");
 
-        // 1. The outer provably observed the anchor StillAlive and parked
-        //    at the barrier.
         wait_for_file(&barrier_dir.join("observed"));
         let inner_pid = read_pid(&anchor_pid_file);
 
-        // 2. Authorize the Bash spawn; the injected wait failure turns the
-        //    shell exit into `INNER_EXIT_CONTAINMENT` while the outer stays
-        //    parked, leaving the owned descendant live.
         send_start(&mut stream);
         let sleep_pid = read_pid(&sleep_pid_file);
         wait_for_unreaped_zombie(inner_pid);
@@ -1929,9 +1794,6 @@ mod anchor_reaping_tests {
             "the containment attempt must be observable before its failure"
         );
 
-        // 4. The owned group is still live (the containment signal failed),
-        //    and no terminal frame may arrive: a bounded-absence proof with
-        //    the same persistent reader so surplus bytes are never dropped.
         let absence_deadline = Instant::now() + Duration::from_secs(1);
         loop {
             while let Some((kind, _payload)) = reader.pop() {
@@ -1995,11 +1857,6 @@ mod anchor_reaping_tests {
     fn start_and_terminate_in_one_read_never_loses_the_terminate() {
         let dir = tempfile::tempdir().expect("temp dir");
         let anchor_pid_file = dir.path().join("anchor.pid");
-        // `exec` replaces the shell, so the invocation group holds exactly
-        // the inner supervisor and one long-lived owned process: the
-        // fixture can never settle by finishing on its own within any test
-        // deadline, so only the invocation's own TERM sequence can settle
-        // it.
         let (mut outer, mut stream, _environment_snapshot) =
             spawn_invocation("exec sleep 600", &anchor_pid_file);
         nix::fcntl::fcntl(
@@ -2033,10 +1890,6 @@ mod anchor_reaping_tests {
             "the announced anchor is the inner supervisor's own pid"
         );
 
-        // 2. One `write_all` of two complete frames — exactly like a
-        //    cancellation that becomes observable right after the START
-        //    acknowledgement was written. Byte order is guaranteed; the
-        //    peer's read batching is not asserted here.
         let mut batch = Vec::with_capacity(10);
         batch.extend_from_slice(&[1, 0, 0, 0, MSG_START]);
         batch.extend_from_slice(&[1, 0, 0, 0, MSG_TERMINATE]);
@@ -2076,8 +1929,6 @@ mod anchor_reaping_tests {
                         saw_terminate_signal = true;
                     }
                 }
-                // The shell's canonical exit status; the fixture is killed
-                // by the TERM sequence, so its exact shape is not asserted.
                 MSG_SHELL_EXITED => {}
                 MSG_ALL_CHILDREN_REAPED => saw_terminal_event = true,
                 MSG_PROCESS_CONTROL_FAILURE => contain_and_fail(
@@ -2104,11 +1955,6 @@ mod anchor_reaping_tests {
             "the trailing TERMINATE must drive the TERM sequence without another control write"
         );
 
-        // 4. Closing the rustX end ends the outer's terminal-ack wait
-        //    without writing a control byte. Everything the invocation
-        //    owned is provably gone: the anchor is reaped and the numeric
-        //    invocation group no longer exists, so no Bash descendant
-        //    remains.
         drop(stream);
         let status = outer.wait().expect("outer supervisor wait");
         assert!(
@@ -2154,26 +2000,10 @@ mod start_gate_frame_ownership_tests {
 
     use super::*;
 
-    /// One control frame with an empty payload, as it appears on the wire:
-    /// `[u32 LE length][kind]`.
     fn frame(kind: u8) -> [u8; 5] {
         [1, 0, 0, 0, kind]
     }
 
-    /// The deterministic `START` gate phase-transition regression.
-    ///
-    /// One [`FrameReader`] owns a complete `START` and a complete
-    /// `TERMINATE` frame before the gate executes. [`await_start`] must
-    /// consume exactly the `START` frame and leave the `TERMINATE` owned by
-    /// the same reader — intact enough that the very next `pop` parses it as
-    /// the authoritative terminate request the owned control loop reads.
-    /// Nothing is fed into the reader between the preload and the final
-    /// assertions, so its surviving contents can only be what the gate
-    /// chose not to discard.
-    ///
-    /// A gate-local reader fails this immediately and deterministically:
-    /// `await_start` would return the same `Ok(true)`, but the reader would
-    /// be empty afterwards and the `TERMINATE` unrecoverable.
     #[test]
     fn preloaded_terminate_survives_the_start_gate() {
         // 1. One reader owns both complete frames before the gate starts.
@@ -2190,26 +2020,18 @@ mod start_gate_frame_ownership_tests {
             "the gate must start with both complete frames already read"
         );
 
-        // 2. The gate returns its existing successful START result, which
-        //    is what authorizes the owned Bash spawn.
         assert_eq!(
             await_start(&mut reader),
             Ok(true),
             "the buffered START authorizes the owned spawn"
         );
 
-        // 3. It consumed exactly that one frame: the trailing TERMINATE is
-        //    still owned by the same reader after the lifecycle phase
-        //    transition, byte for byte.
         assert_eq!(
             reader.buffered(),
             frame(MSG_TERMINATE),
             "the gate consumes exactly START and keeps the trailing frame owned"
         );
 
-        // 4. The survivor is a *usable* frame, not just surplus bytes: the
-        //    owned control loop's only input step parses it as the
-        //    authoritative terminate request, and nothing else remains.
         assert_eq!(
             reader.pop(),
             Some((MSG_TERMINATE, Vec::new())),

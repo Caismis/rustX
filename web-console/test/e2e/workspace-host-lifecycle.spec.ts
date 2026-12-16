@@ -17,8 +17,6 @@ test('Dogfood teardown drains an intercepted Host request before closing its own
     });
     await page.goto('/');
     const request = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ upload_id: 'invalid' }) };
-    // Invalid configuration is intentional: only the Host response, rather
-    // than a native configuration mutation, is needed to exercise the proxy.
     await page.evaluate(request => { void fetch('/product-host/configuration-commit', request); }, request);
     await entered;
     stopping = stopDogfoodPage(page, { stop: async check => {

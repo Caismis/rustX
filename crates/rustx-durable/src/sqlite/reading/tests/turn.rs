@@ -1,6 +1,5 @@
 use super::*;
 
-// Public outlines use bounded original-row evidence; canonical turns remain an oracle.
 pub fn observed_outline_matches_native(store: &SqliteConversationStore) {
     let native = store.conversation_turns(0, 64).unwrap();
     let observed = store.observation_turns(Some(0), 64).unwrap();
@@ -327,8 +326,6 @@ fn turn_start_materializes_ordinal_header_once_and_reads_empty_prompt_once() {
         store.observation_turns(Some(0), 64).unwrap().turns[0].prompt,
         "Later prompt"
     );
-    // Adoption retires pending ownership and advances reading_mutation_revision.
-    // Its earlier outline is deliberately expired, not an append-only cut.
     assert!(matches!(
         crate::sqlite::observation_turn::selected(
             &store.lock().unwrap(),

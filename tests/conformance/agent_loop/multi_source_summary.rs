@@ -28,7 +28,6 @@ async fn one_http_call_preserves_order_and_replays_after_reopen() {
         let mut history: Vec<_> = (0..count)
             .map(|i| user(i, format!("source-{i:04}")))
             .collect();
-        // One final message satisfies the entire recent-history retention target.
         history.push(user(count, format!("retained-tail {}", "x".repeat(90_000))));
         let setup = Setup {
             initial_history: history,
@@ -70,7 +69,7 @@ async fn one_http_call_preserves_order_and_replays_after_reopen() {
         let database = driver.access.database_path.clone();
         let id = driver.access.node.conversation_id.clone();
         driver.shutdown().await.unwrap();
-        driver.root.disable_cleanup(true); // The enclosing TempDir owns cleanup after replay.
+        driver.root.disable_cleanup(true);
         drop(driver);
         let store = SqliteConversationStore::open_existing(id, &database).unwrap();
         assert!(

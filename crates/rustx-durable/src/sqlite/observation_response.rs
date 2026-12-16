@@ -67,8 +67,6 @@ impl Read {
 }
 
 pub struct ReadItem {
-    // Fresh facts move into the final page. Hits stay shared until the public
-    // fields that actually need ownership are materialized.
     value: Option<ResponsePageItem>,
     pub owner: Option<Arc<ResponsePageItem>>,
 }
@@ -279,8 +277,6 @@ impl Reader<'_> {
         Ok(ordinal.map(|ordinal| ResponseIdentitySource::Inherited { ordinal }))
     }
 
-    /// Process membership and completed-response ownership have different
-    /// acceptance rules. Share their local ledger lookup, retaining both rules.
     fn owner(
         &mut self,
         cursor: u64,
@@ -303,11 +299,7 @@ impl Reader<'_> {
         }
         let position: Option<u64> = self.connection.prepare_cached("SELECT message_ordinal FROM conversation_entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2").and_then(|mut statement| statement.query_row(params![cursor,self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(position) = position else {
-            // This delegated reader does not return its native-terminal
-            // dependencies. Preserve its full validation without certifying it.
             self.fully_proven = false;
-            // Native control terminals and inherited terminal-only seats retain
-            // their own validation; they are not ordinary assistant members.
             let process =
                 super::observation_members::transcript_process(self.connection, self.cut, cursor)?;
             let sequence: Option<u64> = self.connection.prepare_cached("SELECT wire_sequence FROM conversation_entries WHERE position=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')").and_then(|mut statement| statement.query_row(params![cursor,self.cut.read.journal], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
@@ -344,15 +336,11 @@ impl Reader<'_> {
         }
         if inherited.is_some() {
             self.fully_proven = false;
-            // Includes relationship identity, original turn-header and member
-            // checks. An inherited process is not inferred from response data.
             return Ok((
                 super::observation_members::transcript_process(self.connection, self.cut, cursor)?,
                 source,
             ));
         }
-        // Response aliases apply to every role, whereas only Tool process rows
-        // follow their proposal. Preserve that distinction even for corrupt aliases.
         let process_source = if process_position == source_position {
             source.clone()
         } else {
@@ -378,7 +366,6 @@ impl Reader<'_> {
         position: u64,
     ) -> Result<Option<SurfaceRevision>, ConversationStoreError> {
         self.ledger(position);
-        // Retain the canonical-locator check performed by the individual API.
         let position = crate::sqlite::content::canonical_position(
             self.connection,
             &CanonicalContentLocator::ByLedgerPosition { position },
@@ -533,8 +520,6 @@ impl Reader<'_> {
         if let Some(fields) = self.fields.get(&key) {
             return fields.clone();
         }
-        // Identity field lookup also reads the original selected execution row,
-        // whose identity references can differ from the latest owner summary.
         self.journal(self.cut.read.journal);
         let fields =
             super::observation::response_identity_fields(self.connection, self.cut, source);
@@ -559,10 +544,6 @@ impl Reader<'_> {
                 owner: Some(hit.item),
             });
         }
-        // Frontiers accumulate across this bounded page, so local owner maps
-        // carry all prior native dependencies without repeating their SQL. The
-        // execution-hole interval is item-specific: a previous owner must not
-        // make a later owner fail for an unrelated earlier hole.
 
         self.completed_executions = true;
         self.fully_proven = true;

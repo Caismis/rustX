@@ -1,11 +1,3 @@
-//! Deterministic Issue #91 coverage for the native Read/Write/Edit/Grep/Find
-//! contract convergence.
-//!
-//! Each test uses an isolated temporary runtime. The five tools resolve
-//! relative paths from the execution cwd, accept absolute host paths, own
-//! their finite model-facing text projections, and leave mutations unchanged
-//! when validation or atomic commit fails.
-
 use crate::common::{NativeFixture, native_fixture, native_fixture_with_execution, run_tool};
 #[cfg(feature = "test-support")]
 use rustx::runtime::identity::ToolExecutionId;
@@ -69,8 +61,6 @@ fn assert_no_stray_temps(fixture: &NativeFixture) {
     assert!(found.is_empty(), "temporary commit files remain: {found:?}");
 }
 
-/// The absolute path names different files in the Server and Client mount
-/// namespaces. Native tools must read and mutate only the Client's file.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opt-in bwrap proof; run test-support/prove_execution_mount_view.sh"]
@@ -129,9 +119,6 @@ async fn file_tools_use_the_client_only_external_mount() {
     assert_eq!(std::fs::read_to_string(&external).unwrap(), "server decoy");
 }
 
-/// Executes a native executor without registry preflight. This keeps direct
-/// typed-input validation covered separately from the canonical registry
-/// boundary and proves invalid arguments cannot cause filesystem side effects.
 async fn run_tool_unchecked(
     fixture: &NativeFixture,
     name: &str,
@@ -208,10 +195,6 @@ async fn direct_executor_validation_rejects_invalid_inputs_without_side_effects(
     let invalid_read = run_tool_unchecked(&fixture, "read", serde_json::json!({"path": 7})).await;
     assert_failed_contains(&invalid_read, "invalid read arguments");
 }
-
-// ---------------------------------------------------------------------------
-// Read
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn read_is_cwd_oriented_and_has_no_implicit_200_line_window() {
@@ -432,7 +415,6 @@ async fn relative_file_paths_never_traverse_above_the_workspace() {
             "relative file path cannot leave the Client workspace",
         );
     }
-    // Even returning to the workspace after crossing its boundary is denied.
     let reentry = run_tool(
         &fixture,
         "read",
@@ -522,10 +504,6 @@ async fn read_uses_contiguous_complete_line_head_for_line_and_byte_limits() {
     assert!(!output.contains(&"x".repeat(100)));
 }
 
-// ---------------------------------------------------------------------------
-// Write
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn write_creates_parents_accepts_absolute_paths_and_preserves_utf8() {
     let fixture = native_fixture_with_execution(Vec::new());
@@ -544,8 +522,6 @@ async fn write_creates_parents_accepts_absolute_paths_and_preserves_utf8() {
         "héllo"
     );
 
-    // Absolute targets resolve on the Client both inside and outside
-    // the workspace.
     let inside = workspace_path(&fixture, "absolute.txt");
     let absolute = run_tool(
         &fixture,
@@ -618,8 +594,6 @@ async fn write_and_edit_never_follow_final_component_symlinks() {
     let link = workspace_path(&fixture, "link.txt");
     std::fs::write(&target, "old").expect("target");
     symlink(&target, &link).expect("symlink");
-    // The Client's retained leaf open is no-follow: a symlinked target
-    // is refused at prepare — never followed, never replaced.
     let write = run_tool(
         &fixture,
         "write",
@@ -691,11 +665,6 @@ async fn managed_output_is_readable_but_model_mutation_cannot_replace_a_live_ino
     assert_failed_contains(&edit, "managed tool-output root");
 
     sink.append("B").expect("append B through original inode");
-    // The managed tool-output root is a managed source, not part of the
-    // Session's admitted workspace — and this fixture binds no execution
-    // route at all: native Read reports honest unavailability instead of
-    // reaching the file through a Server-local branch. The sink inode
-    // itself stays intact, which the domain-level read below proves.
     let read = run_tool(
         &fixture,
         "read",
@@ -790,8 +759,6 @@ async fn managed_output_symlink_mutations_are_rejected_without_side_effects() {
         }),
     )
     .await;
-    // A symlinked leaf is refused no-follow — the link is never
-    // resolved to the managed file and never replaced.
     assert!(matches!(
         final_result.status,
         ToolExecutionStatus::Failed { .. }
@@ -816,8 +783,6 @@ async fn managed_output_symlink_mutations_are_rejected_without_side_effects() {
         }),
     )
     .await;
-    // A symlinked ancestor fails the no-follow descent — the managed
-    // target is never created.
     assert!(matches!(
         ancestor_result.status,
         ToolExecutionStatus::Failed { .. }
@@ -854,8 +819,6 @@ async fn managed_output_symlink_mutations_are_rejected_without_side_effects() {
         }),
     )
     .await;
-    // The lexically normalized path descends through the symlinked
-    // ancestor — refused no-follow; the managed file is never created.
     assert!(matches!(
         lexical_result.status,
         ToolExecutionStatus::Failed { .. }
@@ -878,8 +841,6 @@ async fn write_refuses_a_dangling_symlink_leaf_and_creates_nothing() {
         serde_json::json!({"path": "outside-link.txt", "content": "written"}),
     )
     .await;
-    // The no-follow leaf retain refuses the link — nothing is created
-    // under it, and the outside destination is never reached.
     assert!(matches!(result.status, ToolExecutionStatus::Failed { .. }));
     assert!(!destination.exists());
     assert!(
@@ -911,8 +872,6 @@ async fn dangling_symlink_destination_with_lexical_parent_is_refused() {
         }),
     )
     .await;
-    // The retained leaf is the link itself — no-follow refuses it and
-    // no parents or destination are ever created.
     assert!(matches!(result.status, ToolExecutionStatus::Failed { .. }));
     assert!(!fixture.dir().path().join("symlink-destination").exists());
     assert!(
@@ -922,10 +881,6 @@ async fn dangling_symlink_destination_with_lexical_parent_is_refused() {
             .is_symlink()
     );
 }
-
-// ---------------------------------------------------------------------------
-// Edit
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn edit_applies_disjoint_replacements_against_one_original_snapshot() {
@@ -1016,8 +971,6 @@ async fn edit_fuzzy_matching_normalizes_quotes_dashes_spaces_and_trailing_whites
         "fuzzy matching must not normalize source text outside the matched range"
     );
 
-    // Exact matching wins even when the fuzzy normalization would make the
-    // same oldText ambiguous.
     let exact_path = workspace_path(&fixture, "exact-before-fuzzy.txt");
     std::fs::write(&exact_path, "‘same’\n'same'").expect("exact fixture");
     let exact = run_tool(
@@ -1393,10 +1346,6 @@ async fn edit_rejects_non_array_replacements_without_writing_and_accepts_absolut
     assert_eq!(std::fs::read_to_string(outside).unwrap(), "edited");
 }
 
-// ---------------------------------------------------------------------------
-// Grep
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn grep_is_bounded_text_output_with_cwd_single_file_and_context() {
     let fixture = native_fixture_with_execution(Vec::new());
@@ -1417,7 +1366,6 @@ async fn grep_is_bounded_text_output_with_cwd_single_file_and_context() {
     assert!(output.contains("a.txt:2: hit"));
     assert!(output.contains("a.txt-3- after"));
 
-    // A Client file outside the workspace is a valid search root.
     let outside = fixture
         .dir()
         .path()
@@ -1433,7 +1381,6 @@ async fn grep_is_bounded_text_output_with_cwd_single_file_and_context() {
     .await;
     assert_eq!(text_content(&result), "outside.txt:1: outside-hit");
 
-    // A single-file root inside the workspace is the whole grep universe.
     let file = run_tool(
         &fixture,
         "grep",
@@ -1670,9 +1617,6 @@ async fn grep_and_find_keep_hidden_and_ignore_file_behavior_and_never_follow_sym
     assert!(find_text.contains("linked.txt"));
 }
 
-/// An unbound Session never falls back to Server-local traversal: the
-/// files exist on disk, yet find and grep both refuse honestly and
-/// report no names and no matches.
 #[tokio::test]
 async fn unbound_sessions_refuse_search_without_server_traversal() {
     let fixture = native_fixture();
@@ -1727,7 +1671,6 @@ async fn unbound_sessions_refuse_mutations_without_server_side_write() {
             "{tool} reports the honest unbound diagnostic: {error}"
         );
     }
-    // Neither tool may mutate the workspace without the admitted Client.
     assert!(!workspace_path(&fixture, "created.txt").exists());
     assert_eq!(
         std::fs::read_to_string(workspace_path(&fixture, "present.txt")).expect("read"),
@@ -1764,10 +1707,6 @@ async fn grep_no_matches_is_exact_plain_text() {
     assert_eq!(text_content(&result), "No matches found");
 }
 
-// ---------------------------------------------------------------------------
-// Find
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn find_is_cwd_oriented_sorted_posix_text_and_supports_absolute_roots() {
     let fixture = native_fixture_with_execution(Vec::new());
@@ -1777,7 +1716,6 @@ async fn find_is_cwd_oriented_sorted_posix_text_and_supports_absolute_roots() {
     let result = run_tool(&fixture, "find", serde_json::json!({"pattern": "**/*.txt"})).await;
     assert_eq!(text_content(&result), "a.txt\nz/sub/b.txt");
 
-    // An absolute root inside the admitted workspace resolves exactly.
     let inside = workspace_path(&fixture, "inside");
     std::fs::create_dir_all(&inside).expect("inside");
     std::fs::write(inside.join("inside.txt"), "inside").expect("inside fixture");
@@ -1789,7 +1727,6 @@ async fn find_is_cwd_oriented_sorted_posix_text_and_supports_absolute_roots() {
     .await;
     assert_eq!(text_content(&result), "inside.txt");
 
-    // An absolute directory outside the workspace is a valid Client root.
     let outside = fixture.dir().path().canonicalize().unwrap().join("outside");
     std::fs::create_dir_all(&outside).expect("outside");
     std::fs::write(outside.join("outside.txt"), "outside").expect("outside fixture");

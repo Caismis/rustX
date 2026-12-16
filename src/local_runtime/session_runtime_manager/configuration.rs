@@ -1,7 +1,3 @@
-//! Configuration application and source settings for resident runtimes: test
-//! gates, process limits, configuration hosts and applications,
-//! reconciliation, and source repair/read/write.
-
 mod membership;
 pub(crate) mod plugins;
 
@@ -56,9 +52,6 @@ struct PrefetchedPython {
 }
 
 impl SessionRuntimeManager {
-    /// Register the inert observer before activation; its first poll belongs
-    /// after Loaded publication. Bookkeeping must not contend with semantic
-    /// admission after the runtime has become available to callers.
     pub(super) fn prepare_runtime_catalog_observer(
         &self,
         resident: &std::sync::Arc<super::ResidentRuntime>,
@@ -96,8 +89,6 @@ impl SessionRuntimeManager {
             .lock()
             .expect("catalog observer test gate")
             .clone();
-        // Tuple fields drop in order: release the runtime before the admission
-        // can wake drain. Keep them together even if this future is never polled.
         let retained = (runtime, admission);
         Some(async move {
             let (runtime, _admission) = &retained;
@@ -139,10 +130,6 @@ impl SessionRuntimeManager {
         })
     }
 
-    /// Whether `incarnation` is the Session's resident now. Callers hold the
-    /// application lock, so the answer stands until they release it: the
-    /// registry lock is taken after it, never before.
-    /// The incarnation of the Session's resident allocation, if one is loaded.
     pub(in crate::local_runtime) fn resident_incarnation(
         &self,
         session: &SessionId,
@@ -189,10 +176,6 @@ impl SessionRuntimeManager {
                 tokio::task::block_in_place(|| hook.enter());
             }
         }
-        // A staged commit retains its binding from inside the runtime's
-        // coordinator, without this lock, so it may have retained a newer
-        // revision since the cut. Binding revisions only grow (a reload
-        // restores the persisted one), so an older cut never replaces it.
         if let Some(binding) = self
             .sessions
             .configuration_bindings
@@ -213,8 +196,6 @@ impl SessionRuntimeManager {
         }
     }
 
-    /// Parks a Session application just before it takes the publication
-    /// fence that settles an unchanged invocation, so a test can overtake it.
     #[cfg(test)]
     pub(in crate::local_runtime) async fn configuration_catalog_gate(&self, session: &SessionId) {
         let Ok((node, _)) = self.sessions.catalog.lock().await.lineage(session, None) else {
@@ -328,8 +309,6 @@ impl SessionRuntimeManager {
             let Ok(admission) = runtime.lifecycle().try_enter_preparation() else {
                 return;
             };
-            // Drop the native handle before releasing the admission, including
-            // when the spawned future terminates before its first poll.
             (runtime.clone(), admission.into_resident_resource())
         };
         if retained.0.needs_mcp_refresh() {
@@ -340,11 +319,6 @@ impl SessionRuntimeManager {
         }
     }
 
-    /// The resident runtime together with the resource preparation of the
-    /// same composition, read under one composition lock.
-    /// The resident allocation a preparation runs against, with the
-    /// incarnation it observed: `None` when no allocation is loaded. The
-    /// runtime is absent when that allocation is not `Running`.
     pub(in crate::local_runtime) fn configuration_preparation(
         &self,
         id: &SessionId,
@@ -372,9 +346,6 @@ impl SessionRuntimeManager {
         let Some(composition) = composition.as_ref() else {
             return (incarnation, None);
         };
-        // A runtime that left `Running` on its own (a failed physical
-        // reclamation drains it in place) can commit nothing; its application
-        // defers to the next allocation exactly as a cold Session does.
         if composition.runtime().lifecycle_state()
             != crate::runtime::ConversationLifecycleState::Running
         {
@@ -386,8 +357,6 @@ impl SessionRuntimeManager {
         (incarnation, prepared)
     }
 
-    /// Parks the configuration worker after it looked up the resident
-    /// allocation, before it takes the application lock.
     #[cfg(test)]
     pub(crate) async fn park_configuration_resident(&self) {
         let gate = self
@@ -400,8 +369,6 @@ impl SessionRuntimeManager {
         gate.park().await;
     }
 
-    /// The resident Session's Runtime Client host, for observing the
-    /// projection a client attachment would observe.
     #[cfg(test)]
     pub(crate) fn configuration_host(
         &self,
@@ -420,8 +387,6 @@ impl SessionRuntimeManager {
             .map(|composition| composition.host().clone())
     }
 
-    /// Parks a staged candidate's settlement report after the runtime
-    /// committed it, before the application owner hears of it.
     #[cfg(test)]
     pub(crate) async fn park_configuration_settlement(&self) {
         let gate = self
@@ -441,8 +406,6 @@ impl SessionRuntimeManager {
         self.applications.lock().view(id.as_ref())
     }
 
-    /// Independent native configuration oracle for bounded serializer tests.
-    /// Server reads instead use the original admitted operation's source.
     #[cfg(test)]
     pub(crate) fn effective_configuration_observation(
         &self,
@@ -458,7 +421,6 @@ impl SessionRuntimeManager {
         Some(view)
     }
 
-    /// Process-local automatic source repair observations (Issue #464).
     pub(crate) fn source_repairs(&self) -> &super::super::configuration::repair::RepairLedger {
         self.configuration.repairs()
     }
@@ -474,7 +436,6 @@ impl SessionRuntimeManager {
         self.applications.lock().next_view(versions)
     }
 
-    /// Read immediately when ingestion does not own the application lock.
     pub(crate) fn try_next_configuration_application(
         &self,
         versions: &std::collections::BTreeMap<String, u64>,
@@ -527,10 +488,6 @@ impl SessionRuntimeManager {
         })?
     }
 
-    /// Capture an externally observed change of `target` exactly like a
-    /// native source write: repair, capture and native application. Unlike
-    /// explicit reconciliation it never retries MCP discovery, so file churn
-    /// cannot become a reconnect loop. An unchanged healthy source is a no-op.
     pub(super) async fn observe_source_change(
         &self,
         target: &super::super::configuration::settings::SourceTarget,
@@ -578,10 +535,6 @@ impl SessionRuntimeManager {
             } else {
                 owner.collect_configuration_consumers(&mut application, &target)
             };
-            // Reconciliation is an explicit recovery boundary. Ordinary
-            // source capture deduplicates unchanged files, but invalidated or
-            // unavailable MCP catalogs still require fresh discovery. Completed
-            // startup observations instead reuse their existing live result.
             let sessions = owner
                 .sessions
                 .configuration_bindings
@@ -769,8 +722,6 @@ impl SessionRuntimeManager {
         bound
     }
 
-    /// A watch hint belongs to the exact endpoint that observed it. A
-    /// replacement cannot be captured or published through a retired owner.
     #[cfg(test)]
     pub(super) fn observe_bound_source(
         &self,
@@ -826,8 +777,6 @@ impl SessionRuntimeManager {
         if native_change && endpoint.workspace_registration_id().is_some() {
             self.configuration.repair_bound_source(endpoint);
         }
-        // A new watch plan also resynchronizes the source. The previous
-        // physical lane may still hold a ticket after a pair replacement.
         let ticket = application.begin_bound_capture(session.clone());
         drop(application);
         self.capture_bound_consumers(vec![BoundCapture {
@@ -898,8 +847,6 @@ impl SessionRuntimeManager {
         }
         let Some((source, source_attempt)) = application.latest_bound_source(session.as_str())
         else {
-            // Rebuild the source after a failed capture. An adopted catalog
-            // cannot serve as the baseline for a newer desired configuration.
             let Some(input) = self.bound_watch_input(session) else {
                 return false;
             };
@@ -993,7 +940,7 @@ impl SessionRuntimeManager {
         })
     }
 
-    #[allow(clippy::too_many_lines)] // A capture and its fenced publication use the same ticket.
+    #[allow(clippy::too_many_lines)]
     fn capture_bound_consumers(&self, bound: Vec<BoundCapture>) -> BoundCaptureOutcome {
         let mut outcome = BoundCaptureOutcome::default();
         for BoundCapture {
@@ -1143,12 +1090,6 @@ impl SessionRuntimeManager {
         outcome
     }
 
-    /// Source authoring never loads, creates, or derives authority from a Session.
-    /// Writes transfer to a native-owned task before persistence begins. Source
-    /// publication and coordinator capture are serialized by the application lock.
-    /// The task survives destruction of the RPC waiter, including after commit.
-    /// # Errors
-    /// Returns typed source validation, CAS, I/O, or uncertain-commit errors.
     pub(crate) async fn hook_catalog(
         &self,
         target: super::super::configuration::settings::SourceTarget,
@@ -1208,7 +1149,7 @@ impl SessionRuntimeManager {
         context.endpoint().map(Some).map_err(SettingsError::Io)
     }
 
-    #[allow(clippy::too_many_lines)] // Compose authored, effective and published settings in one observation.
+    #[allow(clippy::too_many_lines)]
     pub(crate) async fn read_registered_workspace_settings(
         &self,
         id: uuid::Uuid,
@@ -1326,7 +1267,7 @@ impl SessionRuntimeManager {
         .await
     }
 
-    #[allow(clippy::too_many_lines)] // One conditional write from snapshot to application handoff.
+    #[allow(clippy::too_many_lines)]
     pub(crate) async fn write_registered_workspace_settings(
         &self,
         id: uuid::Uuid,
@@ -1847,7 +1788,7 @@ impl SessionRuntimeManager {
     /// never from a subsequent current-state read.
     /// # Errors
     /// Stale/invalid sources and unconfirmed durable commitment remain explicit.
-    #[allow(clippy::too_many_lines)] // One source edit and publication transaction.
+    #[allow(clippy::too_many_lines)]
     pub async fn write_source_settings(
         &self,
         target: &super::super::configuration::settings::SourceTarget,
@@ -1869,8 +1810,6 @@ impl SessionRuntimeManager {
         tokio::task::spawn_blocking(move || {
             use super::super::configuration::settings::SourceMutation;
             target.validate().map_err(SourceSettingsError::Source)?;
-            // Skill content preparation is outside the process-wide application
-            // lock. Only revalidation, publication, and application handoff enter it.
             let prepared_skill = owner
                 .configuration
                 .prepare_skill_content(&target, &expected, &mutation)
