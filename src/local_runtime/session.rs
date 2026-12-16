@@ -360,8 +360,7 @@ struct RetiredIdentities {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct CatalogDocument {
     retired: RetiredIdentities,
-    #[serde(deserialize_with = "catalog_file::upload_preparations")]
-    upload_preparations: BTreeMap<SessionId, Vec<uploads::UploadWorkspace>>,
+    private_sessions: BTreeSet<SessionId>,
     generation: u64,
     deletions: BTreeMap<SessionId, deletion::DeletionRecord>,
     next_session_ordinal: u64,
@@ -462,8 +461,6 @@ pub struct SessionCatalog {
     write_fault: Arc<Mutex<Option<CatalogWriteFault>>>,
     #[cfg(test)]
     write_gate: Option<Arc<crate::runtime::conversation_runtime::Gate>>,
-    #[cfg(test)]
-    preparation_cleanup_fault: Arc<std::sync::atomic::AtomicBool>,
     /// Test-only gate parked between the Surface-head observation and the
     /// acceptance-watermark read of `is_unused`, so a race regression can
     /// replay the exact adoption interleaving against the classifier.
@@ -551,7 +548,7 @@ impl SessionCatalog {
                 retired: RetiredIdentities::default(),
                 generation: 0,
                 deletions: BTreeMap::new(),
-                upload_preparations: BTreeMap::new(),
+                private_sessions: BTreeSet::new(),
                 next_session_ordinal: 1,
                 next_node_ordinal: 1,
                 sessions: imbl::OrdMap::new(),
@@ -562,8 +559,6 @@ impl SessionCatalog {
             write_fault: Arc::new(Mutex::new(None)),
             #[cfg(test)]
             write_gate: None,
-            #[cfg(test)]
-            preparation_cleanup_fault: Arc::default(),
             #[cfg(test)]
             classification_gate: None,
             summary_invalidations: Arc::default(),
@@ -932,8 +927,6 @@ impl SessionCatalog {
             write_fault: Arc::new(Mutex::new(None)),
             #[cfg(test)]
             write_gate: None,
-            #[cfg(test)]
-            preparation_cleanup_fault: Arc::default(),
             #[cfg(test)]
             classification_gate: None,
             summary_invalidations: Arc::default(),

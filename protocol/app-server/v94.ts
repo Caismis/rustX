@@ -2202,6 +2202,7 @@ export type UserInputBlock =
       session_id: SessionId;
       batch_id: string;
       token: string;
+      name: string;
       type: 'upload';
     };
 /**
@@ -10892,6 +10893,7 @@ export interface UploadReceipt {
   session_id: SessionId;
   batch_id: string;
   token: string;
+  name: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

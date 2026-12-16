@@ -76,7 +76,7 @@ it('IME, keyCode 229 and Shift+Enter cannot submit, including the command discov
   expect(p.onSend).not.toHaveBeenCalled(); expect(p.onCommand).not.toHaveBeenCalled();
 });
 it('an uploaded attachment cannot be discarded by command selection', async () => {
-  const p = props(); const receipt = { session_id: 'A', batch_id: 'batch', token: 'receipt' };
+  const p = props(); const receipt = { session_id: 'A', batch_id: 'batch', name: 'note.txt', token: 'receipt' };
   render(<AgentComposer uploadPolicy={uploadCapabilities.upload_policy} {...p} active onUpload={async () => [{ receipt, file: { batch_id: 'batch', name: 'note.txt' }, path: '/note.txt' }]} />);
   await act(async () => fireEvent.change(screen.getByLabelText('Attach files'), { target: { files: [new File(['note'], 'note.txt')] } }));
   fireEvent.change(screen.getByLabelText('Message'), { target: { value: '/model' } });

@@ -7,6 +7,16 @@ use serde::{Deserialize, Serialize};
 use crate::process::{ProcessOperationKey, ServerIncarnation};
 use crate::{ClientInstanceId, ClientRequest, EnvironmentId, Generation, SessionId};
 
+/// Only canonical lowercase `UUIDv4` names can identify upload batch directories.
+#[must_use]
+pub fn valid_upload_batch_id(value: &str) -> bool {
+    uuid::Uuid::parse_str(value).is_ok_and(|id| {
+        id.get_version_num() == 4
+            && id.get_variant() == uuid::Variant::RFC4122
+            && id.hyphenated().to_string() == value
+    })
+}
+
 /// Identity of the authenticated machine pair, independent of Session admission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -154,12 +164,12 @@ pub enum MachineRequest {
         /// Absolute physical directory recorded on the Server.
         workspace: PathBuf,
     },
-    /// Remove a Session's private upload directory at a previously verified Workspace.
-    RemoveSessionUploads {
+    /// Remove an owned upload batch at a previously verified Workspace.
+    RemoveUploadBatch {
         /// Physical directory and captured identity from the durable upload claim.
         workspace: ResolvedDirectory,
-        /// Owner of the identity-derived upload directory.
-        session: SessionId,
+        /// Canonical `UUIDv4` directory name under .agents/uploads.
+        batch_id: String,
     },
     /// Close a Session context and settle its resources.
     CloseContext {

@@ -56,7 +56,7 @@ fn selected_media_copy_accounting_distinguishes_passes_items_and_exact_source_by
         uploads: UploadProjection {
             files: vec![crate::model::uploads::ResolvedUpload {
                 file: file.clone(),
-                path: Some("/session/source.txt".into()),
+                path: "/session/source.txt".into(),
             }],
         },
         conversation: Some(scope.clone()),

@@ -23,9 +23,11 @@ live Session
 `DeletionRecord` contains the Session identity, #254 semantic ownership revision,
 and exact node `(SessionNodeId, ConversationId)` / child
 `(ConversationId, parent ConversationId)` scopes. Trusted ProductRoot and these
-identities derive private allocations and child routing sockets. Independent
-fork provenance is not ownership. No workspace paths or conversation history
-are copied into the record.
+identities derive private allocations and child routing sockets. The same commit removes the target and freezes its owned upload batches only
+when no surviving Session holds the physical key. Each key carries the original
+environment, absolute workspace, directory identity and batch UUID. A preview
+grants no cleanup authority. Recovery repeats the frozen batch removals even
+after an unlink whose acknowledgement was lost.
 
 Every persisted deletion record is pending cleanup authority. There is no
 `DeletionPhase`, completed record, deletion archive, or tombstone collection.
@@ -174,7 +176,7 @@ pre-commit failures use a bounded protocol error without private storage paths.
 | `not_found` | No live Session or pending record, including completed deletion |
 
 The TUI consumes these deletion DTOs from the generated App Server
-`protocol/app-server/v93.ts` contract. There is no separate deletion SDK. Shared Rust/TypeScript
+`protocol/app-server/v94.ts` contract. There is no separate deletion SDK. Shared Rust/TypeScript
 fixtures validate the wire contract, not deletion persistence. Interactive deletion
 UX consumes these authoritative outcomes; retention policy remains independent.
 

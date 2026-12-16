@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask } from '../../protocol/app-server/v93';
+import type { RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask } from '../../protocol/app-server/v94';
 import { App } from '../src/app/App';
 import { ComposerContextStack } from '../src/app/composer/ComposerContextStack';
 import { GoalDock } from '../src/app/composer/GoalDock';
@@ -1144,7 +1144,7 @@ describe('exact pending QueueDock mutations', () => {
     try {
       ui = await mount(running(snapshot()));
       const fileInput = ui.container.querySelector('input[type="file"]') as HTMLInputElement;
-      const uploadedBatches: Array<{ receipt: { session_id: string; batch_id: string; token: string }; file: { batch_id: string; name: string } }> = [];
+      const uploadedBatches: Array<{ receipt: { session_id: string; batch_id: string; name: string; token: string }; file: { batch_id: string; name: string } }> = [];
       for (const file of [pngFile, txtFile, svgFile]) {
         const before = uploadedBatches.length;
         await act(async () => {
@@ -1156,7 +1156,7 @@ describe('exact pending QueueDock mutations', () => {
         const prepareReq = server.requests.filter(r => r.request.method === 'session/uploadPrepare').at(-1)!;
         const batchId = (prepareReq.request.params as { operation_id: string }).operation_id;
         uploadedBatches.push({
-          receipt: { session_id: 'A', batch_id: batchId, token: 'file-0' },
+          receipt: { session_id: 'A', batch_id: batchId, name: file.name, token: 'file-0' },
           file: { batch_id: batchId, name: file.name },
         });
       }
@@ -1253,7 +1253,7 @@ describe('exact pending QueueDock mutations', () => {
       sendingInputId: 'in-restored',
       placement: 'queued' as const,
       content: [
-        { type: 'upload' as const, session_id: 'A', batch_id: 'restored-b2', token: 't1' },
+        { type: 'upload' as const, session_id: 'A', batch_id: 'restored-b2', name: 'delayed.pdf', token: 't1' },
         { type: 'text' as const, text: 'Restored draft' },
       ],
     }];
@@ -1263,7 +1263,7 @@ describe('exact pending QueueDock mutations', () => {
     expect(chip.textContent).toBe('restored.pdf');
     expect(chip.textContent).not.toContain('0B');
     expect(dockUi.queryByRole('img')).toBeNull();
-    expect(dockUi.getByText(/1 attachment/)).toBeTruthy();
+    expect(dockUi.getByLabelText('Queued file delayed.pdf')).toBeTruthy();
     dockUi.unmount();
 
     // Live upload followed by session release clears stored metadata immediately.

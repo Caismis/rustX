@@ -5114,6 +5114,7 @@ dependencies = [
  "biodivine-lib-bdd",
  "brush-parser",
  "bytes",
+ "caseless",
  "chrono",
  "chrono-tz",
  "chumsky",

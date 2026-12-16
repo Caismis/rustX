@@ -59,8 +59,15 @@ async fn artifact_carrier_is_native_scoped_bounded_and_cold_reopen_safe() {
             },
         )
         .await;
-        let uploaded = binary_upload(&connection, target.clone(), "hello.txt", b"hi").await;
+        let uploaded = binary_upload(&connection, target.clone(), "../hello.txt", b"hi").await;
         assert_eq!(uploaded.len(), 1);
+        assert_eq!(uploaded[0].receipt.name, "hello.txt");
+        let stored = f.workspaces[0]
+            .join(".agents/uploads")
+            .join(&uploaded[0].receipt.batch_id)
+            .join("hello.txt");
+        assert_eq!(std::path::Path::new(&uploaded[0].path), stored);
+        assert_eq!(std::fs::read(stored).unwrap(), b"hi");
         let product_host = TrustedFileHost::new(&f).await;
         let host_read = |target| crate::app_server::product_host::FileRead {
             read: crate::tools::session_files::preview::ReadOptions::Bytes {
@@ -77,18 +84,6 @@ async fn artifact_carrier_is_native_scoped_bounded_and_cold_reopen_safe() {
         assert_eq!(product_host.success(host_read(target.clone())).await, read);
         product_host.rejected(host_read(other.clone())).await;
 
-        rejected(
-            &connection,
-            Method::SessionUploadPrepare {
-                target: target.clone(),
-                operation_id: "0".repeat(32),
-                files: vec![crate::local_runtime::session::uploads::UploadMetadata {
-                    name: "../unsafe.txt".into(),
-                    size: 0,
-                }],
-            },
-        )
-        .await;
         assert!(
             f.provider.request_bodies().is_empty(),
             "storage-only upload never reaches provider"

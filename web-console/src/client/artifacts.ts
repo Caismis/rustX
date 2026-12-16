@@ -1,7 +1,7 @@
 import type { AppServerClient } from './app-server';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { archiveDownloadUrl } from '../../../protocol/app-server/download';
-import type { ArtifactContinuation } from '../../../protocol/app-server/v93';
+import type { ArtifactContinuation } from '../../../protocol/app-server/v94';
 import { FILE_PREVIEW_LIMITS } from '../../shared/file-preview.ts';
 import { downloadArchive } from './session-export';
 

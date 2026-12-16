@@ -40,10 +40,10 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
   await expect(page.getByRole('button', { name: zh ? '向右滚动附件' : 'Scroll attachments right' })).toBeVisible();
   await group.hover(); await page.mouse.wheel(0, 80);
   await expect.poll(() => group.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
-  // Invalid additions announce once and leave the entire existing draft intact.
-  const invalid = await page.evaluateHandle(() => { const dt = new DataTransfer(); dt.items.add(new File(['invalid'], 'CON.txt')); return dt; });
-  await page.locator('body').dispatchEvent('drop', { dataTransfer: invalid });
-  await expect(page.getByRole('alert')).toContainText(zh ? '文件名不安全' : 'Unsafe filename');
+  const reserved = await page.evaluateHandle(() => { const dt = new DataTransfer(); dt.items.add(new File(['invalid'], 'CON.txt')); return dt; });
+  await page.locator('body').dispatchEvent('drop', { dataTransfer: reserved });
+  await expect(ready).toHaveCount(14);
+  await group.getByRole('button', { name: /CON\.txt$/ }).click();
   await expect(ready).toHaveCount(13);
   await group.evaluate(el => { el.scrollLeft = 0; });
   await ready.first().hover();

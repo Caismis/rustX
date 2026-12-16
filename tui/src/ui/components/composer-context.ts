@@ -19,7 +19,12 @@ export class ComposerContext {
       rows.push(`↳ ${pendingText(pending[0]!).replaceAll("\n", " ↵ ")}`);
     }
     const prefix = draft.tail ? draft.blocks?.filter(block => block.type === "text").map(block => block.text).join("") : "";
-    if (draft.uploads || prefix) rows.push(`${draft.uploads} Session attachment(s)${prefix ? ` · preceding text: ${prefix.replaceAll("\n", " ↵ ")}` : ""}`);
+    const names = draft.uploadNames;
+    if (names.length || prefix) {
+      const files = names.length ? `: ${names.join(", ")}` : "";
+      const text = prefix ? ` · preceding text: ${prefix.replaceAll("\n", " ↵ ")}` : "";
+      rows.push(`${names.length} Session attachment(s)${files}${text}`);
+    }
     rows.push(isAttemptActive(state) ? "Enter Steer · Tab Queue · Esc Interrupt" : "Enter Send · Ctrl+P commands · Ctrl+R history");
     return rows.map(row => truncateToWidth(row, Math.max(1, width)));
   }

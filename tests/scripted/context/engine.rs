@@ -1154,7 +1154,7 @@ async fn production_media_search_bounds_reads_renders_queries_and_copied_bytes()
                     .into_iter()
                     .map(|file| ResolvedUpload {
                         file,
-                        path: Some("/session/file.txt".into()),
+                        path: "/session/file.txt".into(),
                     })
                     .collect(),
             })

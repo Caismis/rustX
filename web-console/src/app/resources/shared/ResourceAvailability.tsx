@@ -1,4 +1,4 @@
-import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v93';
+import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v94';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';

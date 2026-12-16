@@ -506,7 +506,7 @@ for (const departure of ['drawer', 'User Settings', 'Workspace Settings'] as con
   await page.evaluate(() => window.sessionFixture.settleInput());
 });
 
-const nativeMutations = (requests: import('../../../protocol/app-server/v93').Request[]) => requests.filter(request => [
+const nativeMutations = (requests: import('../../../protocol/app-server/v94').Request[]) => requests.filter(request => [
   'thread/start', 'thread/resume', 'thread/fork', 'thread/archive', 'thread/unarchive', 'thread/name/set',
   'session/detach', 'session/switchNode', 'session/unload',
   'turn/start', 'turn/steer', 'turn/interrupt', 'inbound/queue', 'inbound/edit', 'inbound/remove',
@@ -844,7 +844,7 @@ for (const width of [390, 1440]) test(`a native Fork seed remains authored after
   await page.getByRole('button', { name: 'Branch into a new Session', exact: true }).click();
   const editor = page.getByRole('textbox', { name: 'Message', exact: true });
   await expect(page.getByLabel('Session title')).toHaveText('Session A (1)'); await expect(editor).toHaveValue('Native restored Fork draft');
-  await expect(page.getByText('Native restored upload batch restored-batch', { exact: true })).toBeVisible();
+  await expect(page.getByText('restored.txt', { exact: true })).toBeVisible();
   await editor.fill('Edited native Fork draft'); await editor.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(3, 8, 'backward'); element.dispatchEvent(new Event('select', { bubbles: true })); });
   const incarnation = await page.locator('[data-editor-incarnation]').getAttribute('data-editor-incarnation'), revision = await page.locator('[data-editor-revision]').getAttribute('data-editor-revision');
   const requests = await page.evaluate(() => window.sessionFixture.requests()), facts = await page.evaluate(() => window.sessionFixture.navigationFacts());
@@ -852,7 +852,7 @@ for (const width of [390, 1440]) test(`a native Fork seed remains authored after
     if (width === 390) await page.getByRole('button', { name: 'Home', exact: true }).click();
     await page.getByRole('button', { name: 'Open Session A (1)', exact: true }).click(); await expect(editor).toHaveValue('Edited native Fork draft');
   }
-  await expect(page.getByText('Native restored upload batch restored-batch', { exact: true })).toBeVisible();
+  await expect(page.getByText('restored.txt', { exact: true })).toBeVisible();
   await expect(page.locator('[data-editor-incarnation]')).toHaveAttribute('data-editor-incarnation', incarnation!); await expect(page.locator('[data-editor-revision]')).toHaveAttribute('data-editor-revision', revision!);
   expect(await editor.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd, element.selectionDirection])).toEqual([3, 8, 'backward']);
   expect(await page.evaluate(() => window.sessionFixture.navigationFacts())).toEqual(facts);

@@ -4,7 +4,7 @@ import { uploadOperationId } from '../../../../protocol/app-server/upload';
 import { isOutcomeUncertain } from '../../client/errors';
 import { WorkspaceHostError } from '../../../shared/workspaces/host';
 import type { AppServerClient } from '../../client/app-server';
-import type { SessionModelConfig, UploadReceipt, UploadOutcome } from '../../../../protocol/app-server/v93';
+import type { SessionModelConfig, UploadReceipt, UploadOutcome } from '../../../../protocol/app-server/v94';
 
 export interface FirstDraft { submission?: ComposerSubmission; workspaceId: string; workspaceAuthority?: string; text: string; files: readonly File[]; attachmentIds?: readonly string[]; model?: SessionModelConfig }
 export interface CreatedSession { id: string; node?: string; conversation: string; diagnostic?: string }
@@ -41,6 +41,12 @@ export interface FirstSubmission {
   readonly uploadIndex?: number;
   readonly error?: unknown;
 }
+function captureReceipt(value: FirstSubmission, receipt: UploadReceipt) {
+  const attachments = value.attachments.map((file, index) =>
+    index === value.receipts.length ? { ...file, name: receipt.name } : file);
+  return { receipts: [...value.receipts, receipt], attachments };
+}
+
 const uncertain = (error: unknown) => isOutcomeUncertain(error) || error instanceof WorkspaceHostError && error.uncertain;
 function live(port: FirstSubmitPort) { if (!port.current()) throw new Error('Authority changed. No operation was replayed.'); }
 
@@ -112,13 +118,13 @@ export class FirstSubmissions {
         const operations = [...value.operations]; operations[index] = uploadOperationId();
         next = { ...next, operations }; this.publish(next);
         let acknowledged = false;
-        const capture = (receipt: UploadReceipt) => { if (!acknowledged) { acknowledged = true; next = { ...next, receipts: [...next.receipts, receipt] }; this.publish(next); } };
+        const capture = (receipt: UploadReceipt) => { if (!acknowledged) { acknowledged = true; next = { ...next, ...captureReceipt(next, receipt) }; this.publish(next); } };
         const receipt = await port.upload(value.session, value.draft.files[index], capture, operations[index]);
         capture(receipt);
         this.publish({ ...next, phase: 'paused', failedPhase: undefined });
       } else {
         const outcome = await port.status?.(value.session, value.operations[index]);
-        if (outcome?.state === 'ready' && outcome.files.length === 1) this.publish({ ...next, receipts: [...value.receipts, outcome.files[0].receipt], phase: 'paused', failedPhase: undefined });
+        if (outcome?.state === 'ready' && outcome.files.length === 1) this.publish({ ...next, ...captureReceipt(next, outcome.files[0].receipt), phase: 'paused', failedPhase: undefined });
         else this.publish({ ...next, phase: outcome?.state === 'absent' || outcome?.state === 'failed' ? 'failed' : 'uncertain' });
       }
     } catch (error) { this.publish({ ...next, phase: next.receipts.length > index ? 'paused' : uploadFailureState(error), failedPhase: next.receipts.length > index ? undefined : 'uploading', error }); }
@@ -133,7 +139,7 @@ export class FirstSubmissions {
         update({ phase: 'uploading', uploadIndex: index });
         if (!port.current()) throw new UploadFailure('failed', 'Upload not dispatched');
         let acknowledged = false;
-        const capture = (receipt: UploadReceipt) => { if (!acknowledged) { acknowledged = true; update({ receipts: [...next.receipts, receipt] }); } };
+        const capture = (receipt: UploadReceipt) => { if (!acknowledged) { acknowledged = true; update(captureReceipt(next, receipt)); } };
         const receipt = await port.upload(next.session!, next.draft.files[index], capture, next.operations[index]);
         capture(receipt);
       }
@@ -177,7 +183,7 @@ export class FirstSubmissions {
         update({ phase: 'uploading', uploadIndex });
         try { current(); } catch (error) { throw new UploadFailure('failed', error); }
         let acknowledged = false;
-        const capture = (receipt: UploadReceipt) => { if (!acknowledged) { acknowledged = true; update({ receipts: [...value.receipts, receipt] }); } };
+        const capture = (receipt: UploadReceipt) => { if (!acknowledged) { acknowledged = true; update(captureReceipt(value, receipt)); } };
         const receipt = await port.upload(session, file, capture, value.operations[uploadIndex]);
         capture(receipt);
         current();

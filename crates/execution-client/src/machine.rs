@@ -494,9 +494,10 @@ impl Machine {
             MachineRequest::ResumeContext { context, workspace } => self
                 .resume(&context, &workspace, None)
                 .map_or_else(context_error, |()| ClientReply::ContextOpened),
-            MachineRequest::RemoveSessionUploads { workspace, session } => {
-                remove_session_uploads(&workspace, &session, arbitration, tree_progress)
-            }
+            MachineRequest::RemoveUploadBatch {
+                workspace,
+                batch_id,
+            } => remove_upload_batch(&workspace, &batch_id, arbitration, tree_progress),
             MachineRequest::CloseContext { context } => self
                 .close(&context, Instant::now() + CLIENT_TEARDOWN_BUDGET)
                 .map_or_else(context_error, |()| ClientReply::ContextClosed),
@@ -528,16 +529,13 @@ impl Machine {
     }
 }
 
-fn remove_session_uploads(
+fn remove_upload_batch(
     workspace: &ResolvedDirectory,
-    session: &SessionId,
+    batch_id: &str,
     arbitration: &mutation::Arbitration,
     tree_progress: &mut dyn FnMut(TreeProgress) -> io::Result<()>,
 ) -> ClientReply {
-    let id = session.as_str();
-    if id.is_empty()
-        || matches!(id, "." | "..")
-        || id.contains(|c: char| matches!(c, '/' | '\\') || c.is_control())
+    if !rustx_execution_protocol::machine::valid_upload_batch_id(batch_id)
         || !browse::absolute(&workspace.path)
     {
         return context_error(ReadError::Invalid);
@@ -580,7 +578,7 @@ fn remove_session_uploads(
         }
     }
     match check_identity(&root, Some(workspace.identity)) {
-        Ok(()) => super::tree::remove_session_uploads(&root, arbitration, id, tree_progress),
+        Ok(()) => super::tree::remove_upload_batch(&root, arbitration, batch_id, tree_progress),
         Err(ReadError::Conflict) => ClientReply::UploadCleanupWorkspaceReplaced,
         Err(error) => context_error(error),
     }

@@ -48,6 +48,52 @@ fn chunk(path: &Path, offset: u64, data: &[u8]) -> TreeMutation {
 }
 
 #[test]
+fn upload_chunks_only_target_canonical_batch_files() {
+    let (temp, root) = fixture();
+    let uploads = Path::new(".agents/uploads");
+    let batch = "550e8400-e29b-41d4-a716-446655440000";
+    for invalid in [uploads.join("invalid"), uploads.join("nested").join(batch)] {
+        fs::create_dir_all(temp.path().join(&invalid)).unwrap();
+        let path = invalid.join("file");
+        assert_eq!(
+            run(&root, &chunk(&path, 0, b"bytes")),
+            ClientReply::Error {
+                kind: ReadError::Invalid
+            }
+        );
+        assert!(!temp.path().join(path).exists());
+    }
+    let directory = uploads.join(batch);
+    fs::create_dir_all(temp.path().join(&directory)).unwrap();
+    let file = directory.join("file");
+    success(&run(&root, &chunk(&file, 0, b"ab")));
+    success(&run(&root, &chunk(&file, 2, b"cd")));
+    assert_eq!(fs::read(temp.path().join(file)).unwrap(), b"abcd");
+}
+
+#[test]
+fn upload_batch_creation_refuses_an_existing_directory() {
+    let (temp, root) = fixture();
+    let path = PathBuf::from(".agents/uploads/550e8400-e29b-41d4-a716-446655440000");
+    let existing = temp.path().join(&path);
+    fs::create_dir_all(&existing).unwrap();
+    fs::write(existing.join("keep"), b"original").unwrap();
+    assert_eq!(
+        run(
+            &root,
+            &TreeMutation::CreateDirectory {
+                path,
+                recursive: false
+            }
+        ),
+        ClientReply::Error {
+            kind: ReadError::Conflict
+        }
+    );
+    assert_eq!(fs::read(existing.join("keep")).unwrap(), b"original");
+}
+
+#[test]
 fn skill_chunks_and_modes_publish_empty_and_nested_files_without_overwrite() {
     let (temp, root) = fixture();
     let stage = Path::new(STAGE);

@@ -183,9 +183,6 @@ pub struct SessionController {
     pub(crate) upload_verify_gate:
         Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
     #[cfg(test)]
-    pub(crate) copy_upload_gate:
-        Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
-    #[cfg(test)]
     pub(crate) copy_publication_gate:
         Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
     pub(crate) catalog: Arc<tokio::sync::Mutex<SessionCatalog>>,
@@ -251,7 +248,7 @@ impl SessionController {
             None => SessionCatalog::empty(&controller)?,
         };
         catalog.retain_lifecycle(controller);
-        catalog.recover_empty_upload_preparations()?;
+        catalog.recover_private_sessions()?;
         // Recover derived activity after a process exit, before serving catalog pages.
         // This inspects durable messages without composing or selecting runtimes.
         for id in catalog.persisted_session_ids() {
@@ -273,8 +270,6 @@ impl SessionController {
             upload_commit_gate: Arc::default(),
             #[cfg(test)]
             upload_verify_gate: Arc::default(),
-            #[cfg(test)]
-            copy_upload_gate: Arc::default(),
             #[cfg(test)]
             copy_publication_gate: Arc::default(),
             catalog: Arc::new(tokio::sync::Mutex::new(catalog)),
@@ -622,8 +617,7 @@ impl SessionController {
         }
         let result = async {
             work.settle().await?;
-            self.cleanup_upload_roots(&record.session_id, &record.upload_workspaces)
-                .await
+            self.cleanup_upload_batches(&record.upload_batches).await
         }
         .await;
         self.catalog.lock().await.finish_delete(&record, result)

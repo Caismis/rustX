@@ -163,7 +163,7 @@ function pageDocument() {
   return insertNode({ description: 'Page a report', block: rootBlock() }, [], 0, 'read_content', 'page');
 }
 
-it('selects typed page inputs through distinct native consumers and saves the exact v93 document', async () => {
+it('selects typed page inputs through distinct native consumers and saves the exact v94 document', async () => {
   const initial = pageDocument();
   const report = { type: 'object', 'x-rustx-content-ref': true }, cursor = { type: 'integer' };
   initial.block.input = { type: 'object', properties: { report, cursor }, required: ['report', 'cursor'], additionalProperties: false };

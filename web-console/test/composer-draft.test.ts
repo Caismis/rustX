@@ -53,7 +53,7 @@ it('older acceptance cannot unblock a newer already submitted revision', () => {
 });
 
 it('initial content is adopted once; equivalent, empty and cleared presentation arrays cannot reset authored content', () => {
-  const owner = new ComposerDraft(), initial = [{ type: 'upload' as const, session_id: 'A', batch_id: 'batch', token: 'token' }, { type: 'text' as const, text: 'Native seed' }];
+  const owner = new ComposerDraft(), initial = [{ type: 'upload' as const, session_id: 'A', batch_id: 'batch', name: 'note.txt', token: 'token' }, { type: 'text' as const, text: 'Native seed' }];
   const identity = { session_id: 'A', conversation_id: 'C1' };
   const state = owner.activate('A', initial, 'proof', identity);
   owner.edit(state.incarnation, 'Authored replacement'); owner.select(state.incarnation, { start: 2, end: 7, direction: 'backward' });

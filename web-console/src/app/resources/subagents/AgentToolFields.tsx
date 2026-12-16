@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import type { NamedAgentProfileDocument, SourcePolicyDocument, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v93';
+import type { NamedAgentProfileDocument, SourcePolicyDocument, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v94';
 import { useTranslation } from '../../../locale/react';
 import { mcpConnectionIdentity } from '../../../bindings/mcp';
 import { Button } from '@/components/ui/button';

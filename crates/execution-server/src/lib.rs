@@ -76,7 +76,7 @@ pub use bootstrap::PublishedBundle;
 pub use connection::{
     CommitCancelled, ContinuationPage, DirectoryListing, DocumentPage, LinesPage, LocalConnection,
     PhysicalError, PreparedMutation, ProcessOutcomeUnknown, RangeRead, RefusedEdit,
-    ResourceResolution, SearchResult, SessionUploadCleanup, UnsentMcpExchange, WatchOutcomeUnknown,
+    ResourceResolution, SearchResult, UnsentMcpExchange, UploadBatchCleanup, WatchOutcomeUnknown,
     WatchRetiring, WriteOutcomeUnknown,
 };
 pub use control::{ConfigWatchWakeGuard, ControlHandle};

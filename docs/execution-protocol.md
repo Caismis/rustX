@@ -7,7 +7,7 @@ recovery, Client-owned storage and stdio MCP, and streamed Hosted reception.
 See [the installation guide](installation.md) for
 package contents and startup commands.
 
-## Machine admission in v19
+## Machine admission in v20
 
 The paired Client authenticates as an execution environment. Its data Hello
 reports the Client instance, environment, generation, capabilities, startup
@@ -55,17 +55,17 @@ correlated allocation before asking the owning Client context to materialize
 it. The `WriteUploadChunk` tree mutation creates a new file at offset zero
 and accepts later chunks at the file's exact current length. The Client syncs
 files and directory entries before the Server can publish ready receipts.
-Forks stream revision-checked ranges from the source context to separate
-allocations for the destination Session. Upload streaming does not reserve
-conditional-write payload memory. Deletion and interrupted fork cleanup use
-`RemoveSessionUploads` on the recorded environment, with the captured directory
-identity. This cleanup can complete while registration removal is pending or
+Forks publish Session-local receipts without any upload requests. After the
+last owner leaves the catalog, the Server sends `RemoveUploadBatch` to the
+recorded environment with the original Workspace path, directory identity and
+canonical UUIDv4. The Client removes only that batch below `.agents/uploads`.
+This cleanup can complete while registration removal is pending or
 after the registration is gone. The Client syncs the nearest existing parent
 before acknowledging completion when the recorded Workspace path is absent
 or blocked by a non-directory, or when an upload ancestor is missing. If the
 Workspace identity differs, the Client reports that it skipped cleanup. The
-Server logs `upload cleanup skipped: workspace replaced` with the Session,
-environment, and path, and proceeds with deletion or fork recovery. The
+Server logs `upload cleanup skipped: workspace replaced` with the batch,
+environment, and path, and proceeds with deletion. The
 replacement and any moved original directory are left untouched. Transport
 and filesystem failures still leave the cleanup pending.
 
@@ -1362,7 +1362,7 @@ never reopens.
 
 ### Host chunked results
 
-App Server v93 includes `uploadScope` on each delivered `item/tool/call`.
+App Server v94 includes `uploadScope` on each delivered `item/tool/call`.
 A Host combines that scope with the callback request ID, thread, turn, tool
 call and its own `UploadId` to address a candidate. Scope is specific to the
 receiving connection and subscription. Resubscription produces a new scope

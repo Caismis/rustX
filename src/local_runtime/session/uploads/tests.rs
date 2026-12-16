@@ -116,11 +116,11 @@ async fn create_session(
 
 async fn pending_destination(controller: &SessionController) -> SessionId {
     let catalog = controller.catalog.lock().await;
-    assert_eq!(catalog.document.upload_preparations.len(), 1);
+    assert_eq!(catalog.document.private_sessions.len(), 1);
     catalog
         .document
-        .upload_preparations
-        .keys()
+        .private_sessions
+        .iter()
         .next()
         .unwrap()
         .clone()
@@ -163,6 +163,129 @@ async fn delete(controller: &SessionController, id: &SessionId) {
         SessionDeleteResult::Deleted { .. }
     ));
 }
+#[test]
+fn upload_labels_become_portable_utf8_leaves() {
+    for (label, expected) in [
+        ("年度报告.pdf", "年度报告.pdf"),
+        (r"C:\Users\me\report.csv", "report.csv"),
+        ("../../test.md", "test.md"),
+        ("12:30:45.png", "12_30_45.png"),
+        ("a\0b\x1f\x7f<>:\"|?*", "ab_______"),
+        ("con.txt", "_con.txt"),
+        ("AUX .txt", "_AUX .txt"),
+        ("prn", "_prn"),
+        ("NuL", "_NuL"),
+        ("com1", "_com1"),
+        ("Lpt9.txt", "_Lpt9.txt"),
+        ("COM0", "COM0"),
+        ("COM10", "COM10"),
+        (" report. ", "report"),
+        ("...", "file"),
+        ("", "file"),
+        ("a/", "file"),
+    ] {
+        assert_eq!(leaf_name(label), expected);
+        assert_eq!(validate_name(label).is_ok(), label == expected);
+    }
+    for (label, expected) in [
+        ("report\u{a0}.".to_owned(), "report".to_owned()),
+        (format!("CON{}x", " ".repeat(252)), "_CON".to_owned()),
+        (format!("{}\u{a0}x", "a".repeat(253)), "a".repeat(253)),
+        (
+            format!("con.{}", "😀".repeat(100)),
+            format!("_con.{}", "😀".repeat(62)),
+        ),
+    ] {
+        let name = leaf_name(&label);
+        assert_eq!(name, expected);
+        validate_name(&name).unwrap();
+    }
+    assert_eq!(
+        leaf_name(&format!("{}.pdf", "x".repeat(300))),
+        "x".repeat(255)
+    );
+    assert_eq!(leaf_name(&"文".repeat(100)), "文".repeat(85));
+    assert_eq!(
+        leaf_name(&format!("{}😀", "x".repeat(252))),
+        "x".repeat(252)
+    );
+    assert_eq!(
+        leaf_name(&format!("{}.😀", "x".repeat(254))),
+        "x".repeat(254)
+    );
+}
+
+#[tokio::test]
+async fn normalized_collisions_preserve_input_order_bytes_and_receipt_names() {
+    let root = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let manager = open_manager(root.path());
+    let session = create_session(&manager, workspace.path()).await;
+    let long = format!("{}.md", "😀".repeat(63));
+    let labels = [
+        "a:b.txt",
+        "a?b.txt",
+        "a*b.txt",
+        "a_b_4.txt",
+        "a_b.txt",
+        "Report.txt",
+        "REPORT_2.TXT",
+        "report.txt",
+        "Café.txt",
+        "cafe\u{301}.txt",
+        "Straße",
+        "STRASSE",
+        &long,
+        &long,
+    ];
+    let files = labels
+        .iter()
+        .map(|name| file(name, name.as_bytes()))
+        .collect();
+    let uploaded = manager
+        .session_controller()
+        .upload(&session.id, None, files)
+        .await
+        .unwrap();
+    let suffix = format!("{}_2.md", "😀".repeat(62));
+    let expected = [
+        "a_b.txt",
+        "a_b_2.txt",
+        "a_b_3.txt",
+        "a_b_4.txt",
+        "a_b_5.txt",
+        "Report.txt",
+        "REPORT_2.TXT",
+        "report_3.txt",
+        "Café.txt",
+        "cafe\u{301}_2.txt",
+        "Straße",
+        "STRASSE_2",
+        &long,
+        &suffix,
+    ];
+    let batch = &uploaded[0].file.batch_id;
+    assert!(valid_upload_batch_id(batch));
+    let uploads = workspace.path().join(".agents/uploads");
+    assert_eq!(std::fs::read_dir(&uploads).unwrap().count(), 1);
+    assert_eq!(uploaded.len(), labels.len());
+    let mut forged = uploaded[0].receipt.clone();
+    forged.name.clone_from(&uploaded[1].receipt.name);
+    assert!(
+        manager
+            .session_controller()
+            .uploaded_content(&session.id, &[forged])
+            .await
+            .is_err()
+    );
+    for ((entry, name), label) in uploaded.iter().zip(expected).zip(labels) {
+        assert_eq!(entry.file.name, name);
+        assert_eq!(entry.receipt.name, name);
+        assert_eq!(Path::new(&entry.path), uploads.join(batch).join(name));
+        assert_eq!(std::fs::read(&entry.path).unwrap(), label.as_bytes());
+    }
+}
+
 #[tokio::test]
 async fn names_and_symlink_ancestors_fail_closed() {
     for name in [
@@ -187,7 +310,10 @@ async fn names_and_symlink_ancestors_fail_closed() {
     let endpoint = manager.session_file_endpoint(&session.id).await.unwrap();
     assert!(
         manager
-            .cleanup_session_uploads(&session.id, &endpoint.upload_workspace().unwrap())
+            .cleanup_upload_batch(
+                &uuid::Uuid::new_v4().to_string(),
+                &endpoint.upload_workspace().unwrap()
+            )
             .await
             .is_err()
     );
@@ -226,15 +352,16 @@ async fn commit_gate_receipts_restart_concurrency_and_failed_turn_are_independen
         .upload_registry(&a.id)
         .unwrap();
     let (batch, allocation) = registry.allocations.iter().next().unwrap();
-    assert!(!allocation.ready);
+    assert_ne!(allocation.state, UploadState::Ready);
     assert_eq!(
-        std::fs::read(file_path(workspace.path(), &a.id, batch, "a.txt")).unwrap(),
+        std::fs::read(file_path(workspace.path(), batch, "a.txt")).unwrap(),
         b"first"
     );
     let early = UploadReceipt {
         session_id: a.id.clone(),
         batch_id: batch.clone(),
         token: allocation.files[0].token.clone(),
+        name: allocation.files[0].name.clone(),
     };
     assert!(controller.uploaded_content(&a.id, &[early]).await.is_err());
     assert!(controller.catalog.try_lock().is_ok());
@@ -251,7 +378,7 @@ async fn commit_gate_receipts_restart_concurrency_and_failed_turn_are_independen
     for f in &uploaded {
         assert_eq!(
             Path::new(&f.path),
-            file_path(workspace.path(), &a.id, &f.file.batch_id, &f.file.name)
+            file_path(workspace.path(), &f.file.batch_id, &f.file.name)
         );
     }
     assert!(
@@ -311,14 +438,21 @@ async fn commit_gate_receipts_restart_concurrency_and_failed_turn_are_independen
     assert!(controller.read_session(&b.id).await.is_ok());
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fork_copies_current_cut_before_publication_and_survive_source_delete() {
+async fn fork_shares_only_the_cut_and_last_owner_reclaims_the_batch() {
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
     let manager = open_manager(root.path());
     let controller = manager.session_controller();
     let source = create_session(&manager, workspace.path()).await;
     let uploaded = controller
-        .upload(&source.id, None, vec![file("report.txt", b"initial")])
+        .upload(
+            &source.id,
+            None,
+            vec![
+                file("report.txt", &vec![42; 4 * 1024 * 1024]),
+                file("sibling", b"extra"),
+            ],
+        )
         .await
         .unwrap();
     let orphan = controller
@@ -329,65 +463,40 @@ async fn fork_copies_current_cut_before_publication_and_survive_source_delete() 
     let store =
         SqliteConversationStore::open(source.active_conversation_id.clone(), &access.database_path)
             .unwrap();
-    store.append_canonical(&user("first", &uploaded)).unwrap();
+    store
+        .append_canonical(&user("first", &[uploaded[0].clone(), uploaded[0].clone()]))
+        .unwrap();
     store.append_canonical(&user("boundary", &[])).unwrap();
     store.append_canonical(&user("later", &orphan)).unwrap();
     let full_revision = store.load_head().unwrap().revision;
     drop(store);
     drop(access);
-    std::fs::write(&uploaded[0].path, b"current mutable bytes").unwrap();
-    let gate = Arc::new(Gate::default());
-    let release = gate.arm_scoped();
-    *controller.copy_upload_gate.lock().unwrap() = Some(gate.clone());
-    let worker = controller.clone();
-    let id = source.id.clone();
-    let copy = tokio::spawn(async move {
-        worker
-            .fork_session(&id, None, full_revision, &MessageId::new("boundary"))
-            .await
-    });
-    tokio::task::spawn_blocking(move || gate.wait_entered())
+    let SessionDeleteResult::Preview { preview } = controller.delete_preview(&source.id).await
+    else {
+        panic!("preview")
+    };
+    let mut offline = controller.clone();
+    offline.execution = None;
+    let destination = offline
+        .fork_session(&source.id, None, full_revision, &MessageId::new("boundary"))
         .await
+        .unwrap()
+        .session;
+    let registry = controller
+        .catalog
+        .lock()
+        .await
+        .upload_registry(&destination.id)
         .unwrap();
-    assert!(!copy.is_finished());
-    assert_eq!(
-        controller
-            .list_sessions(None, 0, 20)
-            .await
-            .unwrap()
-            .sessions
-            .len(),
-        1
-    );
-    let pending = pending_destination(&controller).await;
-    let destination_path = file_path(
-        workspace.path(),
-        &pending,
-        &uploaded[0].file.batch_id,
-        &uploaded[0].file.name,
-    );
-    assert_eq!(
-        std::fs::read(&destination_path).unwrap(),
-        b"current mutable bytes"
-    );
-    assert!(
-        !file_path(
-            workspace.path(),
-            &pending,
-            &orphan[0].file.batch_id,
-            &orphan[0].file.name
-        )
-        .exists()
-    );
-    assert!(controller.catalog.try_lock().is_ok());
-    drop(release);
-    let destination = copy.await.unwrap().unwrap().session;
-    *controller.copy_upload_gate.lock().unwrap() = None;
-    delete(&controller, &source.id).await;
-    assert_eq!(
-        std::fs::read(&destination_path).unwrap(),
-        b"current mutable bytes"
-    );
+    assert_eq!(registry.allocations.len(), 1);
+    let allocation = &registry.allocations[&uploaded[0].file.batch_id];
+    assert_eq!(allocation.files.len(), 1);
+    assert_eq!(allocation.files[0].admitted_bytes, 4 * 1024 * 1024);
+    assert!(allocation.operation_id.is_none());
+    assert_ne!(allocation.files[0].token, uploaded[0].receipt.token);
+    let uploads = workspace.path().join(".agents/uploads");
+    assert_eq!(std::fs::read_dir(&uploads).unwrap().count(), 2);
+    let destination_path = Path::new(&uploaded[0].path);
     let access = controller
         .acquire_session(&destination.id, None)
         .await
@@ -402,31 +511,131 @@ async fn fork_copies_current_cut_before_publication_and_survive_source_delete() 
         SessionUploadResolver::new(root.path(), destination.active_conversation_id.clone())
             .resolve(&messages)
             .unwrap();
-    assert_eq!(
-        projection.files[0].path.as_deref(),
-        destination_path.to_str()
-    );
+    assert_eq!(Path::new(&projection.files[0].path), destination_path);
     store.append_canonical(&user("next", &[])).unwrap();
     let revision = store.load_head().unwrap().revision;
     drop(store);
     drop(access);
-    std::fs::remove_file(destination_path).unwrap();
+    let third = offline
+        .fork_session(&destination.id, None, revision, &MessageId::new("next"))
+        .await
+        .unwrap()
+        .session;
+    std::fs::write(&projection.files[0].path, b"edited by B").unwrap();
+    assert_eq!(std::fs::read(destination_path).unwrap(), b"edited by B");
+    let projected = SessionUploadResolver::new(root.path(), third.active_conversation_id.clone())
+        .resolve(&messages)
+        .unwrap();
+    assert_eq!(
+        std::fs::read(&projected.files[0].path).unwrap(),
+        b"edited by B"
+    );
+    manager
+        .archive_thread(third.active_conversation_id.clone(), true)
+        .await
+        .unwrap();
+    assert!(matches!(
+        controller
+            .delete_session(&source.id, &preview.target_revision)
+            .await
+            .unwrap(),
+        SessionDeleteResult::Deleted { .. }
+    ));
+    assert!(!Path::new(&orphan[0].path).exists());
+    delete(&controller, &destination.id).await;
+    assert_eq!(std::fs::read(&uploaded[1].path).unwrap(), b"extra");
+    assert_eq!(std::fs::read(destination_path).unwrap(), b"edited by B");
+    delete(&controller, &third.id).await;
+    assert_eq!(std::fs::read_dir(uploads).unwrap().count(), 0);
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn racing_last_owners_freeze_one_batch_and_retry_after_lost_cleanup_ack() {
+    let root = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let manager = open_manager(root.path());
+    let mut controller = manager.session_controller();
+    let source = create_session(&manager, workspace.path()).await;
+    let files = controller
+        .upload(&source.id, None, vec![file("shared", b"shared")])
+        .await
+        .unwrap();
+    let access = controller.acquire_session(&source.id, None).await.unwrap();
+    let store =
+        SqliteConversationStore::open(source.active_conversation_id.clone(), &access.database_path)
+            .unwrap();
+    store.append_canonical(&user("boundary", &files)).unwrap();
+    let revision = store.load_head().unwrap().revision;
+    drop(store);
+    drop(access);
+    let other = controller
+        .fork_session(&source.id, None, revision, &MessageId::new("boundary"))
+        .await
+        .unwrap()
+        .session;
+    let SessionDeleteResult::Preview { preview: a } = controller.delete_preview(&source.id).await
+    else {
+        panic!("preview")
+    };
+    let SessionDeleteResult::Preview { preview: b } = controller.delete_preview(&other.id).await
+    else {
+        panic!("preview")
+    };
+    let keep = workspace.path().join(".agents/uploads/keep");
+    std::fs::write(&keep, b"unrelated").unwrap();
+    controller.execution = None;
+    let (first, second) = tokio::join!(
+        controller.delete_session(&source.id, &a.target_revision),
+        controller.delete_session(&other.id, &b.target_revision)
+    );
+    let pending = match (first.unwrap(), second.unwrap()) {
+        (
+            SessionDeleteResult::Deleted { .. },
+            SessionDeleteResult::CommittedCleanupPending { record, .. },
+        )
+        | (
+            SessionDeleteResult::CommittedCleanupPending { record, .. },
+            SessionDeleteResult::Deleted { .. },
+        ) => record,
+        outcomes => panic!("one final owner: {outcomes:?}"),
+    };
+    assert_eq!(pending.upload_batches.len(), 1);
+    let batch = &pending.upload_batches[0];
+    assert_eq!(batch.batch_id, files[0].file.batch_id);
+    assert_eq!(std::fs::read(&files[0].path).unwrap(), b"shared");
+    manager.shutdown_workspace_machine().await.unwrap();
+    drop(controller);
+    drop(manager);
+    let offline = SessionController::open(root.path()).unwrap();
+    assert!(
+        matches!(offline.recover_deletion(&pending.session_id).await, SessionDeleteResult::CommittedCleanupPending {record,..} if record == pending)
+    );
+    drop(offline);
+    let manager = open_manager(root.path());
+    manager
+        .cleanup_upload_batch(&batch.batch_id, &batch.workspace)
+        .await
+        .unwrap();
+    assert!(!Path::new(&files[0].path).exists());
+    manager.shutdown_workspace_machine().await.unwrap();
+    drop(manager);
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    assert!(matches!(
+        controller.recover_deletion(&pending.session_id).await,
+        SessionDeleteResult::Deleted { .. }
+    ));
     assert!(
         controller
-            .fork_session(&destination.id, None, revision, &MessageId::new("next"))
+            .catalog
+            .lock()
             .await
-            .is_err()
+            .document
+            .deletions
+            .is_empty()
     );
-    assert_eq!(
-        controller
-            .list_sessions(None, 0, 20)
-            .await
-            .unwrap()
-            .sessions
-            .len(),
-        1
-    );
+    assert_eq!(std::fs::read(keep).unwrap(), b"unrelated");
 }
+
 #[tokio::test]
 async fn deletion_freezes_all_historical_workspaces_and_retries_same_record() {
     let root = tempdir().unwrap();
@@ -467,11 +676,7 @@ async fn deletion_freezes_all_historical_workspaces_and_retries_same_record() {
     else {
         panic!("preview");
     };
-    assert_eq!(preview.upload_workspaces.len(), 2);
-    let owned = first
-        .path()
-        .join(".agents/uploads")
-        .join(session.id.as_str());
+    let owned = Path::new(&old[0].path).parent().unwrap().to_path_buf();
     let moved = first.path().join("held");
     std::fs::rename(&owned, &moved).unwrap();
     std::os::unix::fs::symlink(&moved, &owned).unwrap();
@@ -482,7 +687,7 @@ async fn deletion_freezes_all_historical_workspaces_and_retries_same_record() {
     let SessionDeleteResult::CommittedCleanupPending { record, .. } = result else {
         panic!("must fail closed");
     };
-    assert_eq!(record.upload_workspaces, preview.upload_workspaces);
+    assert_eq!(record.upload_batches.len(), 2);
     assert_eq!(std::fs::read(&keep[0].path).unwrap(), b"keep");
     std::fs::remove_file(&owned).unwrap();
     std::fs::rename(&moved, &owned).unwrap();
@@ -656,49 +861,51 @@ async fn exclusive_batch_creation_never_overwrites_and_cleanup_never_follows_chi
     let outside = tempdir().unwrap();
     let root = tempdir().unwrap();
     let manager = open_manager(root.path());
+    let controller = manager.session_controller();
     let session = create_session(&manager, workspace.path()).await.id;
-    let endpoint = manager.session_file_endpoint(&session).await.unwrap();
-    let target = endpoint.upload_workspace().unwrap();
-    let mut registry = UploadRegistry::default();
-    let files = vec![file("safe", b"original")];
-    let batch = registry.claim(target.clone(), &files).unwrap();
-    let claim = batch.clone();
-    let owner = session.clone();
-    tokio::task::spawn_blocking(move || {
-        registry
-            .materialize_on_client(&endpoint, &owner, &claim, files)
-            .unwrap();
-        assert!(
-            registry
-                .materialize_on_client(
-                    &endpoint,
-                    &owner,
-                    &claim,
-                    vec![file("safe", b"replacement")]
-                )
-                .is_err()
-        );
-    })
-    .await
-    .unwrap();
+    let uploads = workspace.path().join(".agents/uploads");
+    let catalog = controller.catalog.clone();
+    let id = session.clone();
+    let directory = uploads.clone();
+    arm_checkpoint("allocation claim", move || {
+        let registry = catalog.blocking_lock().upload_registry(&id).unwrap();
+        let batch = registry.allocations.keys().next().unwrap();
+        std::fs::create_dir_all(directory.join(batch))?;
+        std::fs::write(directory.join(batch).join("safe"), b"original")
+    });
+    assert!(
+        controller
+            .upload(&session, None, vec![file("safe", b"replacement")])
+            .await
+            .is_err()
+    );
+    assert!(checkpoint_consumed());
+    let registry = controller
+        .catalog
+        .lock()
+        .await
+        .upload_registry(&session)
+        .unwrap();
+    let (collision, allocation) = registry.allocations.iter().next().unwrap();
     assert_eq!(
-        std::fs::read(file_path(workspace.path(), &session, &batch, "safe")).unwrap(),
+        allocation.state,
+        UploadState::Failed {
+            owns_directory: false
+        }
+    );
+    let uploaded = controller
+        .upload(&session, None, vec![file("safe", b"new")])
+        .await
+        .unwrap();
+    let batch = &uploaded[0].file.batch_id;
+    std::fs::write(outside.path().join("keep"), b"outside").unwrap();
+    std::os::unix::fs::symlink(outside.path(), uploads.join(batch).join("link")).unwrap();
+    delete(&controller, &session).await;
+    assert!(!uploads.join(batch).exists());
+    assert_eq!(
+        std::fs::read(uploads.join(collision).join("safe")).unwrap(),
         b"original"
     );
-    std::fs::write(outside.path().join("keep"), b"outside").unwrap();
-    std::os::unix::fs::symlink(
-        outside.path(),
-        file_path(workspace.path(), &session, &batch, "link"),
-    )
-    .unwrap();
-    manager
-        .cleanup_session_uploads(&session, &target)
-        .await
-        .unwrap();
-    manager
-        .cleanup_session_uploads(&session, &target)
-        .await
-        .unwrap();
     assert_eq!(
         std::fs::read(outside.path().join("keep")).unwrap(),
         b"outside"
@@ -706,7 +913,7 @@ async fn exclusive_batch_creation_never_overwrites_and_cleanup_never_follows_chi
 }
 
 #[tokio::test]
-async fn same_session_branch_shares_uploads_and_private_copy_claim_recovers_after_restart() {
+async fn same_session_branch_shares_uploads_and_private_session_claim_recovers_after_restart() {
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
     let manager = open_manager(root.path());
@@ -758,69 +965,42 @@ async fn same_session_branch_shares_uploads_and_private_copy_claim_recovers_afte
             .count(),
         1
     );
-    let staged = SessionId::new("ses_5d906140-8048-712d-8539-25aed45333a1");
-    let target = manager
-        .session_file_endpoint(&session.id)
+    let gate = Arc::new(Gate::default());
+    let release = gate.arm_scoped();
+    *controller.copy_publication_gate.lock().unwrap() = Some(gate.clone());
+    let worker = controller.clone();
+    let fork = tokio::spawn(async move {
+        worker
+            .fork_session(
+                &session.id,
+                Some(&session.active_node),
+                revision,
+                &MessageId::new("boundary"),
+            )
+            .await
+    });
+    tokio::task::spawn_blocking(move || gate.wait_entered())
         .await
-        .unwrap()
-        .upload_workspace()
         .unwrap();
-    let registration = manager
-        .require_registered_workspace(workspace.path())
-        .unwrap();
-    controller
-        .catalog
-        .lock()
-        .await
-        .claim_upload_preparation(&staged, &[target])
-        .unwrap();
-    let staged_root = workspace.path().join(client_session_directory(&staged));
-    std::fs::create_dir(&staged_root).unwrap();
-    std::fs::write(staged_root.join("partial"), b"private fork bytes").unwrap();
-    manager.remove_workspace(registration.id).await.unwrap();
+    let staged = pending_destination(&controller).await;
+    let staged_root = root.path().join("sessions").join(staged.as_str());
+    assert!(staged_root.is_dir());
+    fork.abort();
+    drop(release);
+    assert!(fork.await.unwrap_err().is_cancelled());
     manager.shutdown_workspace_machine().await.unwrap();
     drop(controller);
     drop(manager);
     let manager = open_manager(root.path());
-    let controller = manager.session_controller();
-    assert!(staged_root.exists());
-    let stop = CancellationToken::new();
-    let reaping = tokio::spawn({
-        let manager = manager.clone();
-        let stop = stop.clone();
-        async move { manager.run_idle_reaper(stop).await }
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while !controller
+    assert!(!staged_root.exists());
+    assert!(
+        manager
+            .session_controller()
             .catalog
             .lock()
             .await
             .document
-            .upload_preparations
-            .is_empty()
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    stop.cancel();
-    reaping.await.unwrap();
-    manager.shutdown_workspace_machine().await.unwrap();
-    assert!(
-        !workspace
-            .path()
-            .join(".agents/uploads")
-            .join(staged.as_str())
-            .exists()
-    );
-    assert!(
-        controller
-            .catalog
-            .lock()
-            .await
-            .document
-            .upload_preparations
+            .private_sessions
             .is_empty()
     );
     assert_eq!(std::fs::read(&uploaded[0].path).unwrap(), b"bytes");
@@ -847,10 +1027,12 @@ async fn ancestor_swap_before_readiness_fails_closed_and_remains_owned() {
     tokio::task::spawn_blocking(move || gate.wait_entered())
         .await
         .unwrap();
-    let path = workspace
-        .path()
-        .join(".agents/uploads")
-        .join(session.id.as_str());
+    let path = std::fs::read_dir(workspace.path().join(".agents/uploads"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
     let parked = workspace.path().join("parked");
     std::fs::rename(&path, &parked).unwrap();
     std::os::unix::fs::symlink(outside.path(), &path).unwrap();
@@ -864,7 +1046,12 @@ async fn ancestor_swap_before_readiness_fails_closed_and_remains_owned() {
         .upload_registry(&session.id)
         .unwrap();
     assert_eq!(registry.allocations.len(), 1);
-    assert!(registry.allocations.values().all(|a| !a.ready));
+    assert!(
+        registry
+            .allocations
+            .values()
+            .all(|a| a.state != UploadState::Ready)
+    );
     std::fs::remove_file(&path).unwrap();
     std::fs::rename(&parked, &path).unwrap();
     delete(&controller, &session.id).await;
@@ -929,15 +1116,14 @@ async fn context_estimates_the_same_rendering_as_provider_input() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn copied_file_symlink_before_publication_rejects_and_cleans_private_destination() {
+async fn missing_file_does_not_block_fork_and_deletion_cannot_pass_publication() {
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
-    let outside = tempdir().unwrap();
     let manager = open_manager(root.path());
     let controller = manager.session_controller();
     let source = create_session(&manager, workspace.path()).await;
     let files = controller
-        .upload(&source.id, None, vec![file("copy.txt", b"source")])
+        .upload(&source.id, None, vec![file("missing", b"source")])
         .await
         .unwrap();
     let access = controller.acquire_session(&source.id, None).await.unwrap();
@@ -949,12 +1135,18 @@ async fn copied_file_symlink_before_publication_rejects_and_cleans_private_desti
     let revision = store.load_head().unwrap().revision;
     drop(store);
     drop(access);
+    std::fs::remove_file(&files[0].path).unwrap();
+    let SessionDeleteResult::Preview { preview } = controller.delete_preview(&source.id).await
+    else {
+        panic!("preview")
+    };
     let gate = Arc::new(Gate::default());
     let release = gate.arm_scoped();
-    *controller.copy_upload_gate.lock().unwrap() = Some(gate.clone());
-    let worker = controller.clone();
+    *controller.copy_publication_gate.lock().unwrap() = Some(gate.clone());
+    let mut worker = controller.clone();
+    worker.execution = None;
     let id = source.id.clone();
-    let copy = tokio::spawn(async move {
+    let fork = tokio::spawn(async move {
         worker
             .fork_session(&id, None, revision, &MessageId::new("next"))
             .await
@@ -962,53 +1154,53 @@ async fn copied_file_symlink_before_publication_rejects_and_cleans_private_desti
     tokio::task::spawn_blocking(move || gate.wait_entered())
         .await
         .unwrap();
-    let destination = pending_destination(&controller).await;
-    let copied = file_path(
-        workspace.path(),
-        &destination,
-        &files[0].file.batch_id,
-        "copy.txt",
-    );
-    let keep = outside.path().join("keep");
-    std::fs::write(&keep, b"untouched").unwrap();
-    std::fs::remove_file(&copied).unwrap();
-    std::os::unix::fs::symlink(&keep, &copied).unwrap();
+    assert!(matches!(
+        controller
+            .delete_session(&source.id, &preview.target_revision)
+            .await
+            .unwrap(),
+        SessionDeleteResult::Blocked { .. }
+    ));
     drop(release);
-    assert!(copy.await.unwrap().is_err());
+    let destination = fork.await.unwrap().unwrap().session;
     assert_eq!(
-        controller
-            .list_sessions(None, 0, 20)
-            .await
-            .unwrap()
-            .sessions
-            .len(),
-        1
+        std::fs::read(&files[0].path).unwrap_err().kind(),
+        io::ErrorKind::NotFound
     );
-    assert!(
-        !workspace
-            .path()
-            .join(".agents/uploads")
-            .join(destination.as_str())
-            .exists()
-    );
-    assert!(
-        !root
-            .path()
-            .join("sessions")
-            .join(destination.as_str())
-            .exists()
-    );
+    delete(&controller, &destination.id).await;
+    assert!(Path::new(&files[0].path).parent().unwrap().exists());
+    let gate = Arc::new(Gate::default());
+    let release = gate.arm_scoped();
+    controller.install_delete_cleanup_gate(gate.clone());
+    let worker = controller.clone();
+    let id = source.id.clone();
+    let deletion =
+        tokio::spawn(async move { worker.delete_session(&id, &preview.target_revision).await });
+    tokio::task::spawn_blocking(move || gate.wait_entered())
+        .await
+        .unwrap();
     assert!(
         controller
-            .catalog
-            .lock()
+            .fork_session(&source.id, None, revision, &MessageId::new("next"))
             .await
-            .document
-            .upload_preparations
-            .is_empty()
+            .is_err()
     );
-    assert_eq!(std::fs::read(&keep).unwrap(), b"untouched");
-    assert_eq!(std::fs::read(&files[0].path).unwrap(), b"source");
+    assert!(Path::new(&files[0].path).parent().unwrap().exists());
+    deletion.abort();
+    drop(release);
+    assert!(deletion.await.unwrap_err().is_cancelled());
+    manager.shutdown_workspace_machine().await.unwrap();
+    drop(controller);
+    drop(manager);
+    let manager = open_manager(root.path());
+    assert!(matches!(
+        manager
+            .session_controller()
+            .recover_deletion(&source.id)
+            .await,
+        SessionDeleteResult::Deleted { .. }
+    ));
+    assert!(!Path::new(&files[0].path).parent().unwrap().exists());
 }
 
 #[tokio::test]
@@ -1047,111 +1239,6 @@ async fn uploads_cannot_nest_inside_another_sessions_cleanup_root() {
 }
 
 #[tokio::test]
-async fn failed_copy_cleanup_retains_the_frozen_claim_until_recovery_finishes() {
-    let root = tempdir().unwrap();
-    let workspace = tempdir().unwrap();
-    let manager = open_manager(root.path());
-    let controller = manager.session_controller();
-    let source = create_session(&manager, workspace.path()).await;
-    let files = controller
-        .upload(
-            &source.id,
-            None,
-            vec![file("first", b"source"), file("missing", b"remove")],
-        )
-        .await
-        .unwrap();
-    let access = controller.acquire_session(&source.id, None).await.unwrap();
-    let store =
-        SqliteConversationStore::open(source.active_conversation_id.clone(), &access.database_path)
-            .unwrap();
-    store.append_canonical(&user("input", &files)).unwrap();
-    store.append_canonical(&user("next", &[])).unwrap();
-    let revision = store.load_head().unwrap().revision;
-    drop(store);
-    drop(access);
-    std::fs::remove_file(&files[1].path).unwrap();
-    controller
-        .catalog
-        .lock()
-        .await
-        .preparation_cleanup_fault
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let error = controller
-        .fork_session(&source.id, None, revision, &MessageId::new("next"))
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        error,
-        SessionError::PreparationCleanupPending { .. }
-    ));
-    let destination = pending_destination(&controller).await;
-    let residue = file_path(
-        workspace.path(),
-        &destination,
-        &files[0].file.batch_id,
-        "first",
-    );
-    assert_eq!(std::fs::read(&residue).unwrap(), b"source");
-    assert!(
-        root.path()
-            .join("sessions")
-            .join(destination.as_str())
-            .is_dir()
-    );
-    assert!(controller.read_session(&destination).await.is_err());
-    let frozen = controller
-        .catalog
-        .lock()
-        .await
-        .document
-        .upload_preparations
-        .clone();
-    assert_eq!(frozen[&destination][0].path, workspace.path());
-    controller.recover_upload_preparations().await;
-    assert_eq!(
-        controller.catalog.lock().await.document.upload_preparations,
-        frozen
-    );
-    // The claim reserves identity even if native residue was independently removed.
-    // A new Session must not consume this still-owned upload cleanup authority.
-    std::fs::remove_dir_all(root.path().join("sessions").join(destination.as_str())).unwrap();
-    let unrelated = create_session(&manager, workspace.path()).await;
-    assert_ne!(unrelated.id, destination);
-    assert_eq!(
-        controller.catalog.lock().await.document.upload_preparations,
-        frozen
-    );
-    // The fault is removed at process restart; the durable workset must survive it.
-    manager.shutdown_workspace_machine().await.unwrap();
-    drop(controller);
-    drop(manager);
-    let manager = open_manager(root.path());
-    let controller = manager.session_controller();
-    controller.recover_upload_preparations().await;
-    assert!(
-        controller
-            .catalog
-            .lock()
-            .await
-            .document
-            .upload_preparations
-            .is_empty()
-    );
-    assert!(!residue.exists());
-    assert!(controller.read_session(&unrelated.id).await.is_ok());
-    assert!(
-        !root
-            .path()
-            .join("sessions")
-            .join(destination.as_str())
-            .exists()
-    );
-    assert_eq!(std::fs::read(&files[0].path).unwrap(), b"source");
-    assert!(controller.read_session(&source.id).await.is_ok());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn branch_publication_faults_preserve_commit_semantics_and_only_discard_private_nodes() {
     for after_rename in [false, true] {
         let root = tempdir().unwrap();
@@ -1250,7 +1337,7 @@ async fn branch_publication_faults_preserve_commit_semantics_and_only_discard_pr
                 .lock()
                 .await
                 .document
-                .upload_preparations
+                .private_sessions
                 .is_empty()
         );
     }
@@ -1315,15 +1402,7 @@ async fn restored_editor_uploads_are_ordered_owned_and_prepared_before_publicati
             pending_destination(&controller).await
         };
         for f in &files {
-            assert!(
-                file_path(
-                    workspace.path(),
-                    &destination,
-                    &f.file.batch_id,
-                    &f.file.name
-                )
-                .exists()
-            );
+            assert!(file_path(workspace.path(), &f.file.batch_id, &f.file.name).exists());
         }
         assert_eq!(
             controller
@@ -1366,13 +1445,7 @@ async fn restored_editor_uploads_are_ordered_owned_and_prepared_before_publicati
         );
         for f in &files {
             assert_eq!(
-                std::fs::read(file_path(
-                    workspace.path(),
-                    &destination,
-                    &f.file.batch_id,
-                    &f.file.name
-                ))
-                .unwrap(),
+                std::fs::read(file_path(workspace.path(), &f.file.batch_id, &f.file.name)).unwrap(),
                 f.file.name.as_bytes()
             );
         }
@@ -1430,10 +1503,60 @@ async fn a_truncated_upload_carrier_keeps_a_failed_claim_without_receipts() {
         .upload_registry(&session.id)
         .unwrap();
     let batch = registry.allocations.keys().next().unwrap();
-    let path = file_path(workspace.path(), &session.id, batch, "short.txt");
+    let path = file_path(workspace.path(), batch, "short.txt");
     assert_eq!(std::fs::read(&path).unwrap(), b"short");
     assert!(registry.receipts(&session.id, batch).is_err());
     delete(&controller, &session.id).await;
+    assert!(!path.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupted_owned_upload_is_reclaimed_after_restart() {
+    let root = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let id = create_session(&manager, workspace.path()).await.id;
+    let gate = Arc::new(Gate::default());
+    let release = gate.arm_scoped();
+    *controller.upload_commit_gate.lock().unwrap() = Some(gate.clone());
+    let worker = controller.clone();
+    let addressed = id.clone();
+    let upload = tokio::spawn(async move {
+        worker
+            .upload(&addressed, None, vec![file("interrupted", b"bytes")])
+            .await
+    });
+    tokio::task::spawn_blocking(move || gate.wait_entered())
+        .await
+        .unwrap();
+    upload.abort();
+    assert!(upload.await.unwrap_err().is_cancelled());
+    drop(release);
+    manager.shutdown_workspace_machine().await.unwrap();
+    drop(controller);
+    drop(manager);
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let registry = controller
+        .catalog
+        .lock()
+        .await
+        .upload_registry(&id)
+        .unwrap();
+    let (batch, allocation) = registry.allocations.iter().next().unwrap();
+    assert_eq!(allocation.state, UploadState::Writing);
+    let path = file_path(workspace.path(), batch, "interrupted");
+    assert_eq!(std::fs::read(&path).unwrap(), b"bytes");
+    assert!(
+        registry
+            .inherit(&[UploadedFileRef {
+                batch_id: batch.clone(),
+                name: "interrupted".into()
+            }])
+            .is_err()
+    );
+    delete(&controller, &id).await;
     assert!(!path.exists());
 }
 
@@ -1480,8 +1603,12 @@ async fn ready_registry_commit_failure_never_issues_a_receipt() {
     let [(batch, allocation)] = registry.allocations.iter().collect::<Vec<_>>()[..] else {
         panic!("exactly one durable claim");
     };
-    assert!(!allocation.ready);
-    assert!(allocation.failed);
+    assert_eq!(
+        allocation.state,
+        UploadState::Failed {
+            owns_directory: true
+        }
+    );
     assert_eq!(
         controller
             .upload_status(&id, allocation.operation_id.as_ref().unwrap())
@@ -1490,7 +1617,7 @@ async fn ready_registry_commit_failure_never_issues_a_receipt() {
         UploadOutcome::Failed
     );
     assert_eq!(
-        std::fs::read(file_path(workspace.path(), &id, batch, "synced.txt")).unwrap(),
+        std::fs::read(file_path(workspace.path(), batch, "synced.txt")).unwrap(),
         b"complete"
     );
     assert!(registry.receipts(&id, batch).is_err());
@@ -1498,6 +1625,7 @@ async fn ready_registry_commit_failure_never_issues_a_receipt() {
         session_id: id.clone(),
         batch_id: batch.clone(),
         token: allocation.files[0].token.clone(),
+        name: allocation.files[0].name.clone(),
     };
     assert!(controller.uploaded_content(&id, &[receipt]).await.is_err());
 }
@@ -1505,7 +1633,7 @@ async fn ready_registry_commit_failure_never_issues_a_receipt() {
 /// Replace a directory after the Client has written the upload, before publishing receipts.
 #[tokio::test]
 async fn declared_path_substitution_during_materialization_never_commits_ready() {
-    for component in ["workspace", ".agents", "uploads", "session", "batch"] {
+    for component in ["workspace", ".agents", "uploads", "batch"] {
         let root = tempdir().unwrap();
         let holder = tempdir().unwrap();
         let workspace = holder.path().join("workspace");
@@ -1513,7 +1641,7 @@ async fn declared_path_substitution_during_materialization_never_commits_ready()
         let manager = open_manager(root.path());
         let controller = manager.session_controller();
         let id = create_session(&manager, &workspace).await.id;
-        let owned = workspace.join(".agents/uploads").join(id.as_str());
+        let owned = workspace.join(".agents/uploads");
         let parked = holder.path().join("parked");
         let (declared, target, base) = (owned.clone(), parked.clone(), workspace.clone());
         arm_checkpoint("after Client writes", move || {
@@ -1522,7 +1650,6 @@ async fn declared_path_substitution_during_materialization_never_commits_ready()
                 "workspace" => base,
                 ".agents" => base.join(".agents"),
                 "uploads" => base.join(".agents/uploads"),
-                "session" => declared.clone(),
                 _ => declared.join(&batch),
             };
             std::fs::rename(moved, target)?;
@@ -1546,7 +1673,7 @@ async fn declared_path_substitution_during_materialization_never_commits_ready()
         let [(batch, allocation)] = registry.allocations.iter().collect::<Vec<_>>()[..] else {
             panic!("{component}: exactly one durable claim");
         };
-        assert!(!allocation.ready, "{component}");
+        assert_ne!(allocation.state, UploadState::Ready, "{component}");
         assert_eq!(
             controller
                 .upload_status(&id, allocation.operation_id.as_ref().unwrap())
@@ -1556,10 +1683,9 @@ async fn declared_path_substitution_during_materialization_never_commits_ready()
         );
         assert!(registry.receipts(&id, batch).is_err(), "{component}");
         let suffix = match component {
-            "workspace" => Path::new(".agents/uploads").join(id.as_str()).join(batch),
-            ".agents" => Path::new("uploads").join(id.as_str()).join(batch),
-            "uploads" => Path::new(id.as_str()).join(batch),
-            "session" => PathBuf::from(batch),
+            "workspace" => Path::new(".agents/uploads").join(batch),
+            ".agents" => Path::new("uploads").join(batch),
+            "uploads" => PathBuf::from(batch),
             _ => PathBuf::new(),
         };
         assert_eq!(
@@ -1691,11 +1817,10 @@ async fn deletion_loses_to_native_upload_exclusion_at_each_materialization_bound
                 .is_err()
         );
         assert!(
-            !workspace
-                .path()
-                .join(".agents/uploads")
-                .join(id.as_str())
-                .exists()
+            std::fs::read_dir(workspace.path().join(".agents/uploads"))
+                .unwrap()
+                .next()
+                .is_none()
         );
     }
 }
@@ -1734,7 +1859,7 @@ async fn post_materialization_verification_failure_is_durable_failed_and_retryab
         .upload_registry(&id)
         .unwrap();
     let batch = registry.allocations.keys().next().unwrap();
-    let path = file_path(workspace.path(), &id, batch, "verified.txt");
+    let path = file_path(workspace.path(), batch, "verified.txt");
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     drop(release);
@@ -1751,7 +1876,12 @@ async fn post_materialization_verification_failure_is_durable_failed_and_retryab
         .upload_registry(&id)
         .unwrap();
     assert!(registry.receipts(&id, batch).is_err());
-    assert!(registry.allocations[batch].failed);
+    assert_eq!(
+        registry.allocations[batch].state,
+        UploadState::Failed {
+            owns_directory: true
+        }
+    );
     controller
         .upload_correlated(
             &id,
@@ -1829,7 +1959,7 @@ async fn ready_publication_durability_uncertainty_is_never_reclassified_failed()
         .upload_registry(&id)
         .unwrap();
     let (batch, allocation) = registry.allocations.iter().next().unwrap();
-    assert!(allocation.ready && !allocation.failed);
+    assert_eq!(allocation.state, UploadState::Ready);
     assert_eq!(
         controller
             .upload_status(&id, &"d".repeat(32))
@@ -1842,7 +1972,7 @@ async fn ready_publication_durability_uncertainty_is_never_reclassified_failed()
 }
 
 #[tokio::test]
-async fn catalog_reopen_discards_path_only_upload_claims() {
+async fn catalog_reopen_rejects_path_only_upload_claims() {
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
     let controller = SessionController::open(root.path()).unwrap();
@@ -1858,23 +1988,10 @@ async fn catalog_reopen_discards_path_only_upload_claims() {
     let mut document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let allocations = &mut document["sessions"][id.as_str()]["uploads"]["allocations"];
-    let current = identity().unwrap();
-    let mut claim = serde_json::json!({
-        "workspace": workspace.path(), "failed": false, "ready": true,
-        "files": [{"admitted_bytes": 1, "name": "example", "token": identity().unwrap()}]
-    });
-    allocations[identity().unwrap()] = claim.clone();
-    claim["workspace"] = serde_json::json!({"environment_id": "local", "path": workspace.path(), "identity": {"device": "1", "inode": "2"}});
-    allocations[&current] = claim;
-    document["upload_preparations"][SessionId::generate().as_str()] =
-        serde_json::json!([workspace.path()]);
+    allocations["invalid"] =
+        serde_json::json!({"workspace":workspace.path(),"files":[],"ready":true,"failed":false});
     std::fs::write(path, serde_json::to_vec(&document).unwrap()).unwrap();
-
-    let reopened = SessionController::open(root.path()).unwrap();
-    let catalog = reopened.catalog.lock().await;
-    let registry = catalog.upload_registry(&id).unwrap();
-    assert_eq!(registry.allocations.keys().collect::<Vec<_>>(), [&current]);
-    assert!(catalog.document.upload_preparations.is_empty());
+    assert!(SessionController::open(root.path()).is_err());
 }
 
 #[tokio::test]
@@ -1895,6 +2012,13 @@ async fn catalog_reopen_validates_durable_upload_admission_bounds() {
     let original: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let batch = &uploaded[0].receipt.batch_id;
+    for name in ["../escape", "CON.txt", "trim.", "a:b"] {
+        let mut document = original.clone();
+        document["sessions"][id.as_str()]["uploads"]["allocations"][batch]["files"][0]["name"] =
+            name.into();
+        std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        assert!(SessionController::open(root.path()).is_err(), "{name}");
+    }
     for (sizes, valid) in [
         (vec![], false),
         (vec![usize::MAX, 1], false),
