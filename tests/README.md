@@ -553,6 +553,39 @@ Git and fallback capture paths against the real Client. The Server's
 scripted and conversation-runtime suites exercise normalized publication
 and cancellation through an admitted Client.
 
+### Refreshing browser shard weights
+
+The #684 refresh used five successful Full runs with six single-worker
+Playwright 1.63.0 reports each. Four inventories had 870 cases and the oldest
+had 869, each with three intentional skips. The table now covers all 171
+current spec files (previously 151). Use the original per-shard reports so
+adjacent test starts include fixture work without interleaving workers.
+
+From `web-console` with Node 24.22.0, pnpm 11.13.1 and the locked dependencies,
+run the following in Bash while the artifacts are available. For a later
+refresh, substitute successful Full runs and check the keys against the current
+Playwright inventory for new, removed or renamed files.
+
+```bash
+set -eu
+dir=$(mktemp -d)
+for run in 49508834178 49535925177 49518054111 49467828446 49457035251; do
+  dest="$dir/$run"
+  gh run download "$run" --name browser-inventory --dir "$dest"
+  gh run download "$run" --pattern 'browser-shard-*' --dir "$dest"
+  for shard in "$dest"/browser-shard-{1..6}; do
+    cp "$shard"/shard-report/{identity,report}.json "$shard/"
+  done
+  node scripts/browser-shards.ts verify "$dest/browser-inventory.json" "$dest"
+done
+node scripts/browser-shards.ts weights "$dir"/*/browser-shard-*/report.json
+```
+
+No cases were replaced or consolidated. Activity, Agent, chat spacing and
+shell dropped only unconsumed success screenshots in `/tmp`. Reference
+comparisons, sampled pixels, explicit evidence attachments and failure
+artifacts remain in place.
+
 ### Browser presentation matrices
 
 A native browser workflow (a real App Server, provider emulator and Agent
