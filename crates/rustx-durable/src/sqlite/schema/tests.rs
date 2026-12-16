@@ -458,43 +458,26 @@ fn rejected_identity_does_not_checkpoint_on_close() {
 }
 
 #[test]
-fn reopen_rejects_prior_wait_and_hook_records_before_recovery() {
-    for (kind, record) in [
-        ("scheduled_start", r#"{"state":"accepted"}"#),
-        ("native_wait", r#"{"timeout_ms":500}"#),
-        ("hook_occurrence", r#"{"plan":{"phase_budget_ms":1000}}"#),
-        ("hook_run", r#"{"rule":{"deadline_ms":1000}}"#),
+fn reopen_rejects_millisecond_session_format_before_recovery() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.sqlite");
+    let id = ConversationId::generate();
+    drop(SqliteConversationStore::open(id.clone(), &path).unwrap());
+    Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", 1)
+        .unwrap();
+    for open in [
+        SqliteConversationStore::open_existing,
+        SqliteConversationStore::open,
+        SqliteConversationStore::open_for_archive,
     ] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("conversation.sqlite");
-        let id = ConversationId::generate();
-        drop(SqliteConversationStore::open(id.clone(), &path).unwrap());
-        let connection = Connection::open(&path).unwrap();
-        connection
-            .execute(
-                "INSERT INTO tasks(conversation_id,kind,status,task_key,record)
-            SELECT id,?1,'waiting','prior',?2 FROM conversations",
-                [kind, record],
-            )
-            .unwrap();
-        drop(connection);
-        for result in [
-            SqliteConversationStore::open_existing(id.clone(), &path),
-            SqliteConversationStore::open_bound_existing(
-                id.clone(),
-                &path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
-            ),
-            SqliteConversationStore::open(id.clone(), &path),
-        ] {
-            assert!(
-                result
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .contains("Unsupported millisecond"),
-                "{kind}"
-            );
-        }
+        assert!(
+            open(id.clone(), &path)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("Unsupported Session store format 1")
+        );
     }
 }

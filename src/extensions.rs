@@ -1,12 +1,4 @@
-//! Closed Rust-owned Agent Plugins. User-facing configuration uses `plugins`.
-//!
-//! Root and named profiles can opt into Agent Status and Todo. Only Root can
-//! enable Goal and Scheduler. Workspace configuration replaces each Plugin as
-//! a whole. Omitted Plugins are off.
-//!
-//! Admitted work keeps its frozen composition across a configuration reload.
-//! Todo and Goal belong to the conversation. The `ProductRoot` owns schedules.
-//! Root selects which named Agents it can start. Each Agent has its own tools.
+//! Native capabilities frozen at Agent admission.
 
 use std::sync::Arc;
 
@@ -56,9 +48,10 @@ impl NativeContextComposition {
             )?;
         }
         #[cfg(test)]
-        let lifecycle = composition
-            .into_iter()
-            .flat_map(|c| &c.test_contributors)
+        let lifecycle = runtime
+            .extensions()
+            .test_contributors
+            .iter()
             .filter(|probe| probe.observe_tools)
             .try_fold(lifecycle, |lifecycle, probe| {
                 lifecycle
@@ -101,67 +94,10 @@ use crate::context::{
     TimeStatusConfig,
 };
 
+use crate::capabilities::selection::{SourceExposure, ToolOwner, ToolSelectionDocument};
 pub use rustx_types::capabilities::selection::{
-    ChildPlugins, ToolExposure, ToolExtensionDocument as GoalExtensionDocument,
-    ToolExtensionDocument as SchedulerExtensionDocument,
-    ToolExtensionDocument as TodoExtensionDocument,
+    AgentContextDocument, TimePreference, ToolExposure,
 };
-
-/// The closed authored composition surface of native Agent Extensions.
-///
-/// Every member is a concrete named extension in a closed record.
-/// Unknown extension names are rejected. Runtime TOML layers use the separate
-/// `snake_case` authoring boundary; resource and wire documents retain their
-/// own serialization contract.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields, default)]
-#[derive(schemars::JsonSchema, Default)]
-pub struct NativeAgentExtensionsDocument {
-    #[cfg(test)]
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub(crate) test_contributors: Vec<probe::ProbeConfig>,
-    /// The Agent Status extension: optional provider-independent runtime
-    /// context for an already-established model step.
-    pub agent_status: AgentStatusExtensionDocument,
-    /// The Todo extension: the conversation-owned task list, its
-    /// model-facing `todo_write` Tool, and its bounded status presentation
-    /// (Issue #259).
-    pub todo: TodoExtensionDocument,
-    /// Root-only persistent Goal pursuit, disabled by default.
-    #[serde(skip_serializing_if = "is_unconfigured")]
-    pub goal: GoalExtensionDocument,
-    #[serde(skip_serializing_if = "is_unconfigured")]
-    pub scheduler: SchedulerExtensionDocument,
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde calls skip_serializing_if with a reference"
-)]
-fn is_unconfigured(document: &GoalExtensionDocument) -> bool {
-    *document == GoalExtensionDocument::default()
-}
-
-impl From<ChildPlugins> for NativeAgentExtensionsDocument {
-    fn from(plugins: ChildPlugins) -> Self {
-        let status = plugins.agent_status;
-        Self {
-            agent_status: AgentStatusExtensionDocument {
-                enabled: status.enabled,
-                time: TimeStatusConfig {
-                    enabled: status.time.enabled,
-                    timezone: status.time.timezone,
-                },
-                background: BackgroundStatusConfig {
-                    enabled: status.background.enabled,
-                },
-            },
-            todo: plugins.todo,
-            ..Self::default()
-        }
-    }
-}
 
 /// Presence represents domain composition. Omission retains the owning group's default.
 #[derive(
@@ -176,146 +112,6 @@ pub struct ToolExtensionConfig {
 pub type TodoExtensionConfig = ToolExtensionConfig;
 pub type GoalExtensionConfig = ToolExtensionConfig;
 pub type SchedulerExtensionConfig = ToolExtensionConfig;
-
-/// The authored Agent Status extension.
-///
-/// `enabled` composes the extension in or out of the runtime as a whole;
-/// `time` and `background` remain the two bounded status contributors, with
-/// exactly the semantics they had before the migration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
-#[derive(schemars::JsonSchema, Default)]
-pub struct AgentStatusExtensionDocument {
-    /// Whether this composition includes the Agent Status extension at all.
-    ///
-    /// With `false` the runtime composes no status engine: the Agent Loop
-    /// emits no Agent Status and is otherwise a completely ordinary
-    /// `ConversationRuntime`.
-    pub enabled: bool,
-    /// The Time contributor configuration.
-    pub time: TimeStatusConfig,
-    /// The Background contributor configuration.
-    pub background: BackgroundStatusConfig,
-}
-
-impl NativeAgentExtensionsDocument {
-    /// Re-express a frozen composition at the native authoring boundary.
-    #[must_use]
-    pub fn from_composition(composition: &NativeAgentExtensions) -> Self {
-        Self {
-            #[cfg(test)]
-            test_contributors: composition.test_contributors.clone(),
-            agent_status: composition
-                .agent_status()
-                .map_or_else(Default::default, |status| AgentStatusExtensionDocument {
-                    enabled: true,
-                    time: status.time.clone(),
-                    background: status.background.clone(),
-                }),
-            todo: TodoExtensionDocument {
-                enabled: composition.todo().is_some(),
-                exposure: composition.todo().and_then(|config| config.exposure),
-            },
-            goal: GoalExtensionDocument {
-                enabled: composition.goal().is_some(),
-                exposure: composition.goal().and_then(|config| config.exposure),
-            },
-            scheduler: SchedulerExtensionDocument {
-                enabled: composition.scheduler().is_some(),
-                exposure: composition.scheduler().and_then(|config| config.exposure),
-            },
-        }
-    }
-
-    /// Freezes this authored document into the composition one launch runs
-    /// against.
-    ///
-    /// This is the **only** transition from mutable configuration to
-    /// executed composition. Root composition calls it once, at
-    /// `LocalConversationCore::compose`; named-role loading calls it once,
-    /// while building the immutable `NamedAgentDefinition`.
-    #[must_use]
-    pub fn resolve(&self) -> NativeAgentExtensions {
-        NativeAgentExtensions {
-            #[cfg(test)]
-            test_contributors: self.test_contributors.clone(),
-            agent_status: self.agent_status.enabled.then(|| AgentStatusConfig {
-                time: self.agent_status.time.clone(),
-                background: self.agent_status.background.clone(),
-            }),
-            todo: self.todo.enabled.then_some(ToolExtensionConfig {
-                exposure: self.todo.exposure,
-            }),
-            goal: self.goal.enabled.then_some(ToolExtensionConfig {
-                exposure: self.goal.exposure,
-            }),
-            scheduler: self.scheduler.enabled.then_some(ToolExtensionConfig {
-                exposure: self.scheduler.exposure,
-            }),
-        }
-    }
-}
-
-/// The **presence-aware** closed selection an invocation override expresses.
-///
-/// Complete profiles and invocation selections share omission semantics:
-/// omitted members compose no extension. The outer invocation dimension is
-/// presence-aware: absent retains the named default; present replaces it.
-/// This wire record preserves the invocation protocol's camelCase spelling
-/// and rejects explicit null members.
-///
-/// The record stays closed exactly like the authored document: an unknown
-/// extension name is rejected by `deny_unknown_fields`, so a misspelled or
-/// not-yet-implemented extension fails deterministically instead of being
-/// silently ignored.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
-#[derive(schemars::JsonSchema)]
-pub struct NativeAgentExtensionSelection {
-    /// The requested Agent Status extension, when this selection composes it.
-    ///
-    /// `null` is not accepted: the field is either absent (not composed) or a
-    /// complete authored configuration. Collapsing an explicit `null` into
-    /// "absent" would give one wire spelling two meanings.
-    #[serde(
-        default,
-        deserialize_with = "crate::extensions::present_and_not_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    // The published schema must say what the runtime accepts: an absent key
-    // or a complete document, never `null`. The default `Option` rendering
-    // would advertise a spelling the deserializer refuses.
-    #[schemars(with = "AgentStatusExtensionDocument")]
-    pub agent_status: Option<AgentStatusExtensionDocument>,
-    /// The requested Todo extension, when this selection composes it
-    /// (Issue #259).
-    ///
-    /// Absent means the child composes no Todo at all — no list authority, no
-    /// `todo_write` Tool, no status contribution — never "whatever the role
-    /// authored". `null` is refused for the same reason `agentStatus` refuses
-    /// it: one wire spelling may not carry two meanings.
-    #[serde(
-        default,
-        deserialize_with = "crate::extensions::present_and_not_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "TodoExtensionDocument")]
-    pub todo: Option<TodoExtensionDocument>,
-    #[serde(
-        default,
-        deserialize_with = "crate::extensions::present_and_not_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "GoalExtensionDocument")]
-    pub goal: Option<GoalExtensionDocument>,
-    #[serde(
-        default,
-        deserialize_with = "crate::extensions::present_and_not_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "SchedulerExtensionDocument")]
-    pub scheduler: Option<SchedulerExtensionDocument>,
-}
 
 /// Deserializes a field that may be **absent**, but never explicitly `null`.
 ///
@@ -335,54 +131,47 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
-impl NativeAgentExtensionSelection {
-    /// Freezes this requested selection into the composition a child runs
-    /// against.
-    ///
-    /// An absent member composes nothing. A present member composes exactly
-    /// what it authored, including `enabled: false`, which is "named and
-    /// switched off" and therefore still composes nothing — the same rule
-    /// [`NativeAgentExtensionsDocument::resolve`] applies.
+impl NativeAgentExtensions {
     #[must_use]
-    pub fn resolve(&self) -> NativeAgentExtensions {
-        NativeAgentExtensionsDocument {
-            agent_status: self.agent_status.clone().unwrap_or_default(),
-            todo: self.todo.unwrap_or_default(),
-            goal: self.goal.unwrap_or_default(),
-            scheduler: self.scheduler.unwrap_or_default(),
+    pub fn resolve(tools: &ToolSelectionDocument, context: &AgentContextDocument) -> Self {
+        let group = |name: &str, owner| {
+            let route = tools.native_route(name, owner);
+            if !route.reachable() {
+                return None;
+            }
+            Some(ToolExtensionConfig {
+                exposure: Some(match route.configured? {
+                    SourceExposure::Direct => ToolExposure::Direct,
+                    SourceExposure::CodeMode => ToolExposure::CodeMode,
+                    SourceExposure::Disabled => return None,
+                }),
+            })
+        };
+        Self {
+            agent_status: Some(AgentStatusConfig {
+                time: TimeStatusConfig {
+                    enabled: context.time.enabled,
+                    timezone: context.time.timezone,
+                },
+                background: BackgroundStatusConfig::default(),
+            }),
+            todo: group("todo", ToolOwner::Todo),
+            goal: group("goal", ToolOwner::Goal),
+            scheduler: group("scheduler", ToolOwner::Scheduler),
             #[cfg(test)]
             test_contributors: Vec::new(),
         }
-        .resolve()
     }
 
-    /// The selection that reproduces an already-frozen composition exactly.
-    ///
-    /// This is what makes "no override" and "an explicit override restating
-    /// the defaults" the same effective profile rather than two shapes that
-    /// merely look alike.
     #[must_use]
-    pub fn of(frozen: &NativeAgentExtensions) -> Self {
-        Self {
-            agent_status: frozen
+    pub fn context(&self) -> AgentContextDocument {
+        AgentContextDocument {
+            time: self
                 .agent_status()
-                .map(|config| AgentStatusExtensionDocument {
-                    enabled: true,
-                    time: config.time.clone(),
-                    background: config.background.clone(),
+                .map_or_else(TimePreference::default, |status| TimePreference {
+                    enabled: status.time.enabled,
+                    timezone: status.time.timezone,
                 }),
-            todo: frozen.todo().map(|config| TodoExtensionDocument {
-                enabled: true,
-                exposure: config.exposure,
-            }),
-            goal: frozen.goal().map(|config| GoalExtensionDocument {
-                enabled: true,
-                exposure: config.exposure,
-            }),
-            scheduler: frozen.scheduler().map(|config| SchedulerExtensionDocument {
-                enabled: true,
-                exposure: config.exposure,
-            }),
         }
     }
 }
@@ -485,23 +274,7 @@ pub struct UnsupportedChildScope {
     pub reason: &'static str,
 }
 
-/// The **frozen** native Agent Extension composition of one concrete
-/// Agent/Conversation.
-///
-/// An absent member means the extension is not part of this composition —
-/// not that it is present and idle. An empty composition is an ordinary
-/// runtime with nothing added, never a second semantic runtime mode.
-///
-/// The type is serializable because a child's frozen composition crosses the
-/// subagent process boundary inside `ResolvedSubagentSpec`. It is
-/// deliberately not mutable after construction: there is no installer,
-/// uninstaller, or runtime extension manager anywhere in the runtime.
-///
-/// There is deliberately no `Default`: "the composition an unconfigured
-/// launch or role gets" is a decision of
-/// [`NativeAgentExtensionsDocument::resolve`], and "no extension at all" is
-/// [`NativeAgentExtensions::none`]. Conflating the two behind a derive is
-/// exactly how an empty extension set would start meaning something else.
+/// The native domains bound to one admitted Agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NativeAgentExtensions {
@@ -530,7 +303,7 @@ impl NativeAgentExtensions {
         runtime: &crate::tools::runtime::ConversationToolRuntime,
     ) -> Result<(), crate::context::ContextAssemblyError> {
         #[cfg(test)]
-        for probe in &self.test_contributors {
+        for probe in &runtime.extensions().test_contributors {
             assembly.register_native(probe.identity, Arc::new(probe.clone()))?;
         }
         if self.goal.is_some() {
@@ -697,7 +470,7 @@ impl NativeAgentExtensions {
     ///
     /// ```text
     /// ordinary selected Tool capabilities      agent.tools / named tools
-    /// + explicitly enabled Plugin Tools        agent.plugins / named plugins
+    /// + explicitly enabled Plugin Tools        tools.native groups
     /// + already-admitted domain protocols      Workflow output, ...
     /// ```
     ///
@@ -1128,173 +901,36 @@ pub const TODO_EXTENSION: &str = "todo";
 mod tests {
     use super::*;
 
-    fn document(value: serde_json::Value) -> NativeAgentExtensionsDocument {
-        serde_json::from_value(value).expect("the closed extension document parses")
-    }
-
     #[test]
-    fn cfg273_omitted_extension_document_selects_no_extensions() {
-        assert!(
-            NativeAgentExtensionsDocument::default()
-                .resolve()
-                .is_empty()
-        );
-        assert!(document(serde_json::json!({})).resolve().is_empty());
-    }
-
-    #[test]
-    fn cfg332_root_plugins_default_off() {
-        assert!(
-            crate::local_runtime::config::builtin_root_profile()
-                .extensions
-                .resolve()
-                .is_empty()
-        );
-    }
-
-    /// The two members are independent axes. Switching either off leaves the
-    /// other exactly as it was, and only switching both off yields the empty
-    /// composition.
-    #[test]
-    fn ext259_todo_and_agent_status_compose_independently() {
-        let todo_only = document(serde_json::json!({"todo": {"enabled": true}})).resolve();
-        assert!(todo_only.agent_status().is_none() && todo_only.todo().is_some());
-        assert_eq!(todo_only, NativeAgentExtensions::with_todo());
-        assert!(!todo_only.is_empty());
-        assert_eq!(
-            todo_only.prospective_tool_names(),
-            vec![crate::tools::native::TODO_TOOL_NAME]
-        );
-
-        let status_only =
-            document(serde_json::json!({"agent_status": {"enabled": true}})).resolve();
-        assert!(status_only.agent_status().is_some() && status_only.todo().is_none());
-        assert!(
-            status_only.prospective_tool_names().is_empty(),
-            "Agent Status contributes context, never a Tool"
-        );
-
-        let neither = document(
-            serde_json::json!({"agent_status": {"enabled": false}, "todo": {"enabled": false}}),
-        )
-        .resolve();
-        assert_eq!(neither, NativeAgentExtensions::none());
-        assert!(neither.is_empty());
-        assert_eq!(composed_extension_names(&neither), [] as [&str; 0]);
-    }
-
-    /// Todo is supported in one-shot child scope: a child is an ordinary
-    /// conversation with its own Ledger, so it composes its own list.
-    #[test]
-    fn ext259_todo_is_supported_in_child_scope() {
-        for composition in [
-            NativeAgentExtensions::with_todo(),
-            NativeAgentExtensionsDocument::default().resolve(),
+    fn group_membership_follows_mode_and_time_is_opt_in() {
+        use crate::capabilities::selection::CodeMode::*;
+        use SourceExposure::{CodeMode, Disabled};
+        for (mode, exposure, active) in [
+            (Direct, SourceExposure::Direct, true),
+            (Direct, CodeMode, false),
+            (Direct, Disabled, false),
+            (Hybrid, SourceExposure::Direct, true),
+            (Hybrid, CodeMode, true),
+            (Hybrid, Disabled, false),
+            (CodeOnly, SourceExposure::Direct, true),
+            (CodeOnly, CodeMode, true),
+            (CodeOnly, Disabled, false),
         ] {
-            assert!(unsupported_child_scope(&composition).is_none());
+            let tools = ToolSelectionDocument {
+                mode,
+                native: ["todo", "goal", "scheduler"]
+                    .map(|name| (name.to_owned(), exposure))
+                    .into(),
+                ..Default::default()
+            };
+            let resolved = NativeAgentExtensions::resolve(&tools, &AgentContextDocument::default());
+            assert_eq!(resolved.todo().is_some(), active);
+            assert_eq!(resolved.goal().is_some(), active);
+            assert_eq!(resolved.scheduler().is_some(), active);
+            let status = resolved.agent_status().unwrap();
+            assert!(!status.time.enabled);
+            assert!(status.background.enabled);
         }
-    }
-
-    #[test]
-    fn ext256_disabling_agent_status_removes_the_extension_from_the_composition() {
-        let resolved = document(
-            serde_json::json!({"agent_status": {"enabled": false}, "todo": {"enabled": false}}),
-        )
-        .resolve();
-        assert_eq!(resolved, NativeAgentExtensions::none());
-        assert!(resolved.is_empty());
-        assert!(resolved.agent_status().is_none());
-        assert!(
-            resolved
-                .agent_status_engine(Arc::new(crate::context::SystemClock))
-                .is_none(),
-            "an absent extension materializes no engine"
-        );
-    }
-
-    #[test]
-    fn ext256_contributor_settings_survive_the_freeze_unchanged() {
-        let resolved = document(serde_json::json!({
-            "agent_status": {
-                "enabled": true,
-                "time": {"enabled": true, "timezone": "Asia/Shanghai"},
-                "background": {"enabled": false}
-            }
-        }))
-        .resolve();
-        let agent_status = resolved.agent_status().expect("Agent Status is composed");
-        assert!(agent_status.time.enabled);
-        assert_eq!(
-            agent_status
-                .time
-                .timezone
-                .map(|zone| zone.name().to_owned()),
-            Some("Asia/Shanghai".to_owned())
-        );
-        assert!(!agent_status.background.enabled);
-    }
-
-    /// Disabling the extension keeps its contributor settings out of the
-    /// frozen composition entirely: absence is one fact, not "present but
-    /// with both contributors off".
-    #[test]
-    fn ext256_disabled_agent_status_discards_contributor_configuration() {
-        let resolved = document(serde_json::json!({
-            "agent_status": {"enabled": false, "time": {"timezone": "Asia/Shanghai"}}
-        }))
-        .resolve();
-        assert!(resolved.agent_status().is_none());
-    }
-
-    #[test]
-    fn ext256_unknown_extension_names_and_fields_are_rejected() {
-        for value in [
-            serde_json::json!({"futureGoal": {"enabled": true}}),
-            serde_json::json!({"agent_status": {"future": true}}),
-            serde_json::json!({"agent_status": {"enabled": true, "time": {"future": true}}}),
-            serde_json::json!({"agent_status": {"enabled": true, "background": {"future": true}}}),
-            // Todo's closed record is just as strict: it has one member.
-            serde_json::json!({"todo": {"future": true}}),
-            serde_json::json!({"todo": {"enabled": "true"}}),
-        ] {
-            assert!(
-                serde_json::from_value::<NativeAgentExtensionsDocument>(value.clone()).is_err(),
-                "accepted {value}"
-            );
-        }
-    }
-
-    #[test]
-    fn exposure_defaults_are_effective_only_for_enabled_extensions() {
-        let omitted = document(serde_json::json!({
-            "todo": {"enabled": true}, "goal": {"enabled": true}, "scheduler": {"enabled": true}
-        }))
-        .resolve();
-        let mut explicit = document(serde_json::json!({
-            "todo": {"enabled": true, "exposure": "direct"},
-            "goal": {"enabled": true, "exposure": "code_mode"},
-            "scheduler": {"enabled": true, "exposure": "code_mode"}
-        }));
-        assert_ne!(
-            omitted.authored_digest_framing(),
-            explicit.resolve().authored_digest_framing()
-        );
-        assert_eq!(
-            omitted.effective_digest_framing(),
-            explicit.resolve().effective_digest_framing()
-        );
-        explicit.scheduler.exposure = Some(ToolExposure::Direct);
-        assert_ne!(
-            omitted.effective_digest_framing(),
-            explicit.resolve().effective_digest_framing()
-        );
-        assert_eq!(
-            NativeAgentExtensionSelection::of(&explicit.resolve()).resolve(),
-            explicit.resolve()
-        );
-        explicit.scheduler.enabled = false;
-        assert!(explicit.resolve().scheduler().is_none());
-        assert_eq!(explicit.scheduler.exposure, Some(ToolExposure::Direct));
     }
 
     #[test]
@@ -1302,14 +938,22 @@ mod tests {
         let framings = [
             NativeAgentExtensions::none(),
             NativeAgentExtensions::with_todo().and_agent_status(AgentStatusConfig::default()),
-            document(serde_json::json!({"agent_status": {"enabled": true, "time": {"enabled": false}}})).resolve(),
-            document(serde_json::json!({"agent_status": {"enabled": true, "background": {"enabled": false}}}))
-                .resolve(),
-            document(serde_json::json!({"agent_status": {"enabled": true, "time": {"timezone": "Asia/Shanghai"}}}))
-                .resolve(),
+            NativeAgentExtensions::with_agent_status(
+                serde_json::from_value(serde_json::json!({"time": {"enabled": false}})).unwrap(),
+            ),
+            NativeAgentExtensions::with_agent_status(
+                serde_json::from_value(serde_json::json!({"background": {"enabled": false}}))
+                    .unwrap(),
+            ),
+            NativeAgentExtensions::with_agent_status(
+                serde_json::from_value(serde_json::json!({"time": {"timezone": "Asia/Shanghai"}}))
+                    .unwrap(),
+            ),
             // Issue #259: Todo is framed too, so a role that composes it is a
             // different definition from one that does not.
-            document(serde_json::json!({"agent_status": {"enabled": true}})).resolve(),
+            NativeAgentExtensions::with_agent_status(
+                serde_json::from_value(serde_json::json!({})).unwrap(),
+            ),
             NativeAgentExtensions::with_todo(),
         ]
         .map(|composition| composition.authored_digest_framing());
@@ -1331,15 +975,20 @@ mod tests {
     fn ext256_materialized_owners_recover_the_exact_frozen_composition() {
         for composition in [
             NativeAgentExtensions::none(),
-            crate::local_runtime::config::builtin_root_profile()
-                .extensions
-                .resolve(),
-            document(serde_json::json!({"agent_status": {"enabled": true, "time": {"enabled": false}}})).resolve(),
-            document(serde_json::json!({"agent_status": {"enabled": true, "background": {"enabled": false}}}))
-                .resolve(),
-            document(serde_json::json!({"agent_status": {"enabled": true, "time": {"timezone": "Asia/Shanghai"}}}))
-                .resolve(),
-            document(serde_json::json!({"agent_status": {"enabled": true}})).resolve(),
+            NativeAgentExtensions::with_agent_status(
+                serde_json::from_value(serde_json::json!({"time": {"enabled": false}})).unwrap(),
+            ),
+            NativeAgentExtensions::with_agent_status(
+                serde_json::from_value(serde_json::json!({"background": {"enabled": false}}))
+                    .unwrap(),
+            ),
+            NativeAgentExtensions::with_agent_status(
+                serde_json::from_value(serde_json::json!({"time": {"timezone": "Asia/Shanghai"}}))
+                    .unwrap(),
+            ),
+            NativeAgentExtensions::with_agent_status(
+                serde_json::from_value(serde_json::json!({})).unwrap(),
+            ),
             NativeAgentExtensions::with_todo(),
         ] {
             let engine = composition.agent_status_engine(Arc::new(crate::context::SystemClock));
@@ -1368,8 +1017,10 @@ mod tests {
         for composition in [
             NativeAgentExtensions::none(),
             NativeAgentExtensions::with_todo(),
-            document(serde_json::json!({"agent_status": {"enabled": true, "time": {"timezone": "Asia/Shanghai"}}}))
-                .resolve(),
+            NativeAgentExtensions::with_agent_status(
+                serde_json::from_value(serde_json::json!({"time": {"timezone": "Asia/Shanghai"}}))
+                    .unwrap(),
+            ),
         ] {
             let encoded = serde_json::to_vec(&composition).expect("encodes");
             let decoded: NativeAgentExtensions = serde_json::from_slice(&encoded).expect("decodes");

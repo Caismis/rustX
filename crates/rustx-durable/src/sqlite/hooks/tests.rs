@@ -394,8 +394,8 @@ fn hook_state_lives_in_the_generic_tables_only() {
     assert_eq!(
         kinds,
         [
-            ("hook_occurrence_seconds".to_owned(), 1),
-            ("hook_run_seconds".to_owned(), 2)
+            ("hook_occurrence".to_owned(), 1),
+            ("hook_run".to_owned(), 2)
         ]
     );
 }

@@ -56,21 +56,21 @@ it('C09 Workspace A/B drafts survive navigation and Session focus without retarg
  const ui = render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={host}/>);
  await settingsReady(); await openSettingsPage('Tools & Permissions');
  enableWorkspaceCustomization();
- fireEvent.click(nativeTools().getByRole('switch', { name: 'read' }));
+ await chooseOption('Exposure for read', 'Direct', nativeTools());
  // A different Workspace Settings instance is a different target and must not
  // receive Workspace A's draft.
  ui.rerender(<SettingsSurface client={s.client} target={workspaceSettingsTarget('B', 'B')} host={host}/>);
  await openSettingsPage('Tools & Permissions');
  expect(screen.getByRole('switch', { name: 'Follow global settings' }).getAttribute('aria-checked')).toBe('true');
  enableWorkspaceCustomization();
- await waitFor(() => expect(nativeTools().getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('false'));
- fireEvent.click(nativeTools().getByRole('switch', { name: 'write' }));
+ await waitFor(() => expect(nativeTools().getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('disabled'));
+ await chooseOption('Exposure for write', 'Direct', nativeTools());
  // Returning to A restores A's own draft and Follow global OFF state automatically.
  ui.rerender(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={host}/>);
  await openSettingsPage('Tools & Permissions');
  expect(screen.getByRole('switch', { name: 'Follow global settings' }).getAttribute('aria-checked')).toBe('false');
- await waitFor(() => expect(nativeTools().getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true'));
- expect(nativeTools().getByRole('switch', { name: 'write' }).getAttribute('aria-checked')).toBe('false');
+ await waitFor(() => expect(nativeTools().getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct'));
+ expect(nativeTools().getByRole('combobox', { name: 'Exposure for write' }).getAttribute('data-value')).toBe('disabled');
  s.state.views = {}; ui.rerender(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={host}/>);
  await openSettingsPage('Tools & Permissions');
  await expectNoWriteBeforeSave(s);
@@ -84,12 +84,12 @@ it('C09 Workspace A/B drafts survive navigation and Session focus without retarg
 it('C09 external source revision notification preserves dirty draft and original CAS', async () => {
  const s = cfg3Client(); render(<SettingsSurface client={s.client} target={userSettingsTarget}/>);
  await openSettingsPage('Tools & Permissions');
- fireEvent.click(screen.getByRole('switch', { name: 'read' })); s.source.user.revision = 'external';
+ await chooseOption('Exposure for read', 'Direct', screen); s.source.user.revision = 'external';
  // The native publication reaches the Settings actor at the client publication
  // itself; no presentation render is involved.
  act(() => s.publish({ configuration: { 'source:user': { ...cfg3Application(), scope: 'source:user', version: '9' } } }));
  await revisionOnAdvanced(/Revision: external/, 'Tools & Permissions');
- expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
+ expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
  // The draft keeps its original base until the explicit review gesture
  // rebases it; the review writes nothing, and Save commits on the newer revision.
  fireEvent.click(within(screen.getByRole('form', { name: 'Built-in tools' })).getByRole('button', { name: 'Use latest setting' }));
@@ -105,20 +105,20 @@ it('C10 Workspace revocation disables mutation and preserves local draft', async
  render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={host}/>);
  await settingsReady(); await openSettingsPage('Tools & Permissions');
  enableWorkspaceCustomization();
- fireEvent.click(screen.getByRole('switch', { name: 'read' })); revoked = true;
+ await chooseOption('Exposure for read', 'Direct', screen); revoked = true;
  act(() => settingsActor().send({ type: 'REFRESH' }));
  await screen.findByRole('alert');
- expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
+ expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
  // The revoked Workspace refuses the staged commit, even on Save.
  savePage();
  await act(() => new Promise(resolve => setTimeout(resolve, 100)));
  expect(sourceWrites(s)).toHaveLength(0);
- expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
+ expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
 });
 
 it.each(['target', 'connection'] as const)('C10 late response after %s replacement cannot overwrite new authority', async invalidation => {
- let release!: (result: import('../../protocol/app-server/v95').MethodResult) => void;
- const pending = new Promise<import('../../protocol/app-server/v95').MethodResult>(resolve => { release = resolve; });
+ let release!: (result: import('../../protocol/app-server/v96').MethodResult) => void;
+ const pending = new Promise<import('../../protocol/app-server/v96').MethodResult>(resolve => { release = resolve; });
  let reads = 0;
  const s = cfg3Client(async op => { if (op.method === 'configuration/sourcesRead' && ++reads === 1) return pending; });
  const host = cfg3Host(s); const ui = render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={host}/>);
@@ -247,13 +247,13 @@ it('preserves stale drafts and exact revision until a separate explicit review g
   });
   await open(subject, 'Tools & Permissions');
   enableWorkspaceCustomization();
-  fireEvent.click(screen.getByRole('switch', { name: 'read' }));
+  await chooseOption('Exposure for read', 'Direct', screen);
   await expectNoWriteBeforeSave(subject);
   // Save conflicts; the draft stays staged with its frozen base until the
   // explicit review gesture, and nothing retries it.
   savePage();
   await screen.findAllByRole('alert'); await screen.findAllByRole('button', { name: 'Use latest setting' });
-  expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
+  expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
   expect(sourceWrites(subject)).toHaveLength(1);
   expect(sourceWrites(subject)[0]).toMatchObject({ params: { expected_revision: 'workspace-1' } });
   fireEvent.click(within(screen.getByRole('form', { name: 'Built-in tools' })).getByRole('button', { name: 'Use latest setting' }));
@@ -266,7 +266,7 @@ it('preserves stale drafts and exact revision until a separate explicit review g
 
 it('repairs uncertain writes by rereading and never replays the mutation', async () => {
   const subject = cfg3Client(async operation => { if (operation.method === 'configuration/sourceWrite') throw new OutcomeUncertain(); });
-  await open(subject, 'Tools & Permissions'); enableWorkspaceCustomization(); fireEvent.click(screen.getByRole('switch', { name: 'read' }));
+  await open(subject, 'Tools & Permissions'); enableWorkspaceCustomization(); await chooseOption('Exposure for read', 'Direct', screen);
   await expectNoWriteBeforeSave(subject);
   savePage();
   // The target reports the unknown outcome and the unit reports its own; both
@@ -274,7 +274,7 @@ it('repairs uncertain writes by rereading and never replays the mutation', async
   await waitFor(() => expect(screen.getAllByRole('alert').map(node => node.textContent).join(' ')).toMatch(/result is unknown/));
   await waitFor(() => expect(subject.request.mock.calls.filter(([operation]) => operation.method === 'configuration/sourcesRead')).toHaveLength(2));
   expect(subject.request.mock.calls.filter(([operation]) => operation.method === 'configuration/sourceWrite')).toHaveLength(1);
-  expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
+  expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
 });
 
 it('edits an independent named-Agent whole resource with inherited model and extensions off', async () => {
@@ -285,19 +285,16 @@ it('edits an independent named-Agent whole resource with inherited model and ext
   fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Research a topic' } });
   fireEvent.change(screen.getByLabelText('System prompt'), { target: { value: 'Read and report findings.' } });
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & skills' }));
-  const availableTools = within(screen.getByRole('group', { name: 'Built-in tools' }));
-  fireEvent.click(availableTools.getByRole('checkbox', { name: 'read' }));
+  const availableTools = screen;
+  await chooseOption('Exposure for read', 'Direct', availableTools);
   fireEvent.click(screen.getByRole('button', { name: 'Clear tools' }));
-  expect(availableTools.getByRole('checkbox', { name: 'read' }).getAttribute('aria-checked')).toBe('false');
-  fireEvent.click(availableTools.getByRole('checkbox', { name: 'read' })); fireEvent.click(availableTools.getByRole('checkbox', { name: 'present' }));
-  fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
-  const todo = screen.getByRole('switch', { name: 'Todo' });
-  expect(todo.getAttribute('aria-checked')).toBe('false');
-  fireEvent.click(todo);
+  expect(availableTools.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('disabled');
+  await chooseOption('Exposure for read', 'Direct', availableTools); await chooseOption('Exposure for present', 'Direct', availableTools);
+  await chooseOption('Exposure for todo', 'Direct');
   fireEvent.click(screen.getByRole('tab', { name: 'Profile' }));
   expect(screen.getByRole('textbox', { name: 'System prompt' })).toHaveProperty('value', 'Read and report findings.');
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-  await waitFor(() => expect(subject.request.mock.calls.find(([operation]) => operation.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { expected_revision: 'missing', mutation: { kind: 'agent', name: 'researcher', authored: { description: 'Research a topic', tools: { builtin: { read: 'direct', present: 'direct' } }, plugins: { todo: { enabled: true } } } } } }));
+  await waitFor(() => expect(subject.request.mock.calls.find(([operation]) => operation.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { expected_revision: 'missing', mutation: { kind: 'agent', name: 'researcher', authored: { description: 'Research a topic', tools: { native: { read: 'direct', present: 'direct', todo: 'direct' } } } } } }));
 });
 
 it('an invalid skill shows the native read error without an editor or an invented healthy definition',async()=>{
@@ -318,11 +315,11 @@ it('retains a Workspace draft and its original CAS revision across page navigati
   const workspace = render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={host} />);
   await settingsReady(); await openSettingsPage('Tools & Permissions');
   enableWorkspaceCustomization();
-  fireEvent.click(screen.getByRole('switch', { name: 'read' }));
+  await chooseOption('Exposure for read', 'Direct', screen);
   // A separate User Settings instance cannot receive the Workspace draft.
   workspace.rerender(<SettingsSurface client={subject.client} target={userSettingsTarget} host={host} />);
   await openSettingsPage('Tools & Permissions');
-  expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('false');
+  expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('disabled');
   // Page navigation inside Workspace Settings preserves the dirty draft.
   workspace.rerender(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={host} />);
   await settingsReady(); await openSettingsPage('Tools & Permissions');
@@ -332,7 +329,7 @@ it('retains a Workspace draft and its original CAS revision across page navigati
   subject.source.workspace!.revision = 'external';
   act(() => settingsActor().send({ type: 'REFRESH' }));
   await waitForSettingsRevision('external');
-  expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
+  expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
   fireEvent.click(within(screen.getByRole('form', { name: 'Built-in tools' })).getByRole('button', { name: 'Use latest setting' }));
   await expectNoWriteBeforeSave(subject);
   savePage();
@@ -345,7 +342,7 @@ it('replaces against the newer revision only after an explicit review gesture', 
   const subject = cfg3Client(async (op, source) => {
     if (op.method === 'configuration/sourceWrite' && first) { first = false; source.workspace!.revision = 'reviewed'; throw new RpcFailure({ code: -32000, message: 'Conflict', data: { kind: 'source_conflict', scope: 'workspace', expected: 'workspace-1', actual: 'reviewed' } }); }
   });
-  await open(subject, 'Tools & Permissions'); enableWorkspaceCustomization(); fireEvent.click(screen.getByRole('switch', { name: 'read' }));
+  await open(subject, 'Tools & Permissions'); enableWorkspaceCustomization(); await chooseOption('Exposure for read', 'Direct', screen);
   await expectNoWriteBeforeSave(subject);
   // Save conflicts; the review gesture rebases the kept draft and a second
   // Save submits it against the newer revision.
@@ -358,26 +355,26 @@ it('replaces against the newer revision only after an explicit review gesture', 
   expect(sourceWrites(subject)[1]).toMatchObject({ params: { expected_revision: 'reviewed', mutation: { mutation: { authored: { read: 'direct' } } } } });
 });
 
-it.each(['empty', 'omit'] as const)('preserves native %s Tool selection as a distinct semantic-unit operation', async mode => {
+it.each(['deny', 'omit'] as const)('preserves native %s Tool selection as a distinct semantic-unit operation', async mode => {
   const subject = cfg3Client();
   // Removal replaces an existing Workspace override; an explicit empty
   // selection authors one where none exists. They are two different authored
   // intents, so each starts from the authored state it actually applies to.
-  if (mode === 'omit') subject.source.workspace!.authored = { agent: { tools: { builtin: { bash: 'direct' } } } };
+  if (mode === 'omit') subject.source.workspace!.authored = { agent: { tools: { native: { bash: 'direct' } } } };
   await open(subject, 'Tools & Permissions');
   // The empty one has to be authored intentionally: toggling on then off
   // stages {} while Follow global OFF alone writes nothing.
-  if (mode === 'empty') {
+  if (mode === 'deny') {
     enableWorkspaceCustomization();
-    fireEvent.click(screen.getByRole('switch', { name: 'read' }));
-    fireEvent.click(screen.getByRole('switch', { name: 'read' }));
+    await chooseOption('Exposure for read', 'Direct');
+    await chooseOption('Exposure for read', 'Disabled');
     await expectNoWriteBeforeSave(subject);
     savePage();
   } else {
     followGlobalSettings();
     fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
   }
-  await waitFor(() => expect(subject.request.mock.calls.find(([op]) => op.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { mutation: { mutation: { unit: 'native_tools', authored: mode === 'empty' ? {} : null } } } }));
+  await waitFor(() => expect(subject.request.mock.calls.find(([op]) => op.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { mutation: { mutation: { unit: 'native_tools', authored: mode === 'deny' ? { read: 'disabled' } : null } } } }));
 });
 
 
@@ -412,31 +409,30 @@ it('does not equate invalid resource existence with readiness or Root authority'
   expect(screen.queryByText('Prepared')).toBeNull();
 });
 
-it('keeps contributor default intent unspecified when enabling the closed Agent Status extension', async () => {
-  const subject = cfg3Client(); await open(subject, 'Extensions');
-  fireEvent.click(screen.getByRole('tab', { name: 'Built-in' }));
+it('enables context time independently of other contributions', async () => {
+  const subject = cfg3Client(); await open(subject, 'Agent');
   enableWorkspaceCustomization();
-  fireEvent.click(await screen.findByRole('switch', { name: 'Enable Agent Status' }));
+  fireEvent.click(await screen.findByRole('switch', { name: 'Time contributor' }));
   await expectNoWriteBeforeSave(subject);
   savePage();
-  await waitFor(() => expect(subject.request.mock.calls.find(([op]) => op.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { mutation: { mutation: { unit: 'agent_status', authored: { enabled: true } } } } }));
+  await waitFor(() => expect(subject.request.mock.calls.find(([op]) => op.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { mutation: { mutation: { unit: 'time', authored: { enabled: true } } } } }));
   const write = subject.request.mock.calls.find(([op]) => op.method === 'configuration/sourceWrite')![0];
-  expect(JSON.stringify(write)).not.toMatch(/"time"|"background"|npm|cordis/);
+  expect(JSON.stringify(write)).not.toMatch(/"todo"|"background"|npm|cordis/);
 });
 
 it('reconnect rereads native sources without replaying a dirty draft', async () => {
   const subject = cfg3Client(); render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={subject.host ??= cfg3Host(subject)} />);
   await settingsReady(); await openSettingsPage('Tools & Permissions');
   enableWorkspaceCustomization();
-  fireEvent.click(screen.getByRole('switch', { name: 'read' }));
+  await chooseOption('Exposure for read', 'Direct', screen);
   act(() => subject.publish({ generation: 2 }));
   await waitFor(() => expect(subject.request.mock.calls.filter(([op]) => op.method === 'configuration/sourcesRead')).toHaveLength(2));
   expect(subject.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite')).toHaveLength(0);
-  expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
+  expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
 });
 
 it('an older authoritative read cannot replace a newer read', async () => {
-  let release: (value: import('../../protocol/app-server/v95').MethodResult) => void = () => {};
+  let release: (value: import('../../protocol/app-server/v96').MethodResult) => void = () => {};
   let count = 0;
   const subject = cfg3Client(async op => { if (op.method === 'configuration/sourcesRead' && ++count === 2) return new Promise(resolve => { release = resolve; }); });
   render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={subject.host ??= cfg3Host(subject)} />);
@@ -545,7 +541,7 @@ it.each([
   ['effect', 'refresh'], ['refresh', 'refresh'], ['refresh', 'write'],
 ] as const)('fences an obsolete %s read rejection after a newer %s', async (readKind, successor) => {
   let rejectRead!: (error: Error) => void;
-  const pending = new Promise<import('../../protocol/app-server/v95').MethodResult>((_, reject) => { rejectRead = reject; });
+  const pending = new Promise<import('../../protocol/app-server/v96').MethodResult>((_, reject) => { rejectRead = reject; });
   let reads = 0;
   const subject = cfg3Client(async op => {
     if (op.method === 'configuration/sourcesRead' && ++reads === 2) return pending;
@@ -562,7 +558,7 @@ it.each([
     await openSettingsPage('Advanced');
   } else {
     enableWorkspaceCustomization();
-    fireEvent.click(screen.getByRole('switch', { name: 'read' }));
+    await chooseOption('Exposure for read', 'Direct', screen);
     expect(sourceWrites(subject)).toHaveLength(0);
     savePage();
     await waitForSettingsSave();
@@ -624,8 +620,8 @@ it('T17 a post-commit read that observes the exact pre-save revision asks for re
 });
 
 it('retires a confirmed Provider save, including its literal credential, after the editor unmounts', async () => {
-  let release!: (result: import('../../protocol/app-server/v95').MethodResult) => void;
-  const heldWrite = new Promise<import('../../protocol/app-server/v95').MethodResult>(resolve => { release = resolve; });
+  let release!: (result: import('../../protocol/app-server/v96').MethodResult) => void;
+  const heldWrite = new Promise<import('../../protocol/app-server/v96').MethodResult>(resolve => { release = resolve; });
   const subject = cfg3Client(async operation => { if (operation.method === 'configuration/sourceWrite') return heldWrite; });
   const host = cfg3Host(subject); subject.host = host;
   render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={host} />);
@@ -662,26 +658,26 @@ it('retires a confirmed Provider save, including its literal credential, after t
 });
 
 it('a late acknowledgement advances the CAS base without erasing a newer draft submitted after it', async () => {
-  let release!: (result: import('../../protocol/app-server/v95').MethodResult) => void;
-  const heldWrite = new Promise<import('../../protocol/app-server/v95').MethodResult>(resolve => { release = resolve; });
+  let release!: (result: import('../../protocol/app-server/v96').MethodResult) => void;
+  const heldWrite = new Promise<import('../../protocol/app-server/v96').MethodResult>(resolve => { release = resolve; });
   const subject = cfg3Client(async operation => { if (operation.method === 'configuration/sourceWrite') return heldWrite; });
   const host = cfg3Host(subject); subject.host = host;
   render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={host} />);
   await settingsReady(); await openSettingsPage('Tools & Permissions');
   enableWorkspaceCustomization();
-  fireEvent.click(screen.getByRole('switch', { name: 'read' }));
+  await chooseOption('Exposure for read', 'Direct', screen);
   await expectNoWriteBeforeSave(subject);
   savePage();
   await waitFor(() => expect(sourceWrites(subject)).toHaveLength(1));
   // A newer editing intent exists before the first mutation is acknowledged.
-  fireEvent.click(screen.getByRole('switch', { name: 'write' }));
+  await chooseOption('Exposure for write', 'Direct', screen);
   subject.source.workspace!.revision = 'saved-2';
   release({type:'sources_written',revision:'saved-2',configuration_revision:'1'});
   await waitFor(() => expect(Object.values(settingsContext().units).some(unit => unit.getSnapshot().context.base === 'saved-2')).toBe(true));
   // The newer draft survives the old acknowledgement; only the submitted
   // mutation is retired, and the newer intent's base advanced to the commit.
-  expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
-  expect(screen.getByRole('switch', { name: 'write' }).getAttribute('aria-checked')).toBe('true');
+  expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
+  expect(screen.getByRole('combobox', { name: 'Exposure for write' }).getAttribute('data-value')).toBe('direct');
   expect(screen.queryByRole('button', { name: 'Use latest setting' })).toBeNull();
   // The newer draft waits for its own Save, which commits it on the advanced base.
   await expectNoWriteBeforeSave(subject, 1);
@@ -697,7 +693,7 @@ it('keeps a confirmed Workspace save when the post-write authoritative reread fa
   render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={host} />);
   await settingsReady(); await openSettingsPage('Tools & Permissions');
   enableWorkspaceCustomization();
-  fireEvent.click(screen.getByRole('switch', { name: 'read' }));
+  await chooseOption('Exposure for read', 'Direct', screen);
   await expectNoWriteBeforeSave(subject);
   failReads = true;
   savePage();
@@ -712,19 +708,19 @@ it('keeps a confirmed Workspace save when the post-write authoritative reread fa
   expect(screen.queryByRole('button', { name: 'Use latest setting' })).toBeNull();
 });
 
-it('updates consecutive built-in switches locally and cancels the entire selection', async () => {
+it('updates consecutive built-in exposures locally and cancels the entire selection', async () => {
   const subject = cfg3Client();
-  subject.source.workspace!.authored = { agent: { tools: { builtin: { read: 'code_mode' } } } };
+  subject.source.workspace!.authored = { agent: { tools: { native: { read: 'code_mode' } } } };
   await open(subject, 'Tools & Permissions');
-  const tool = (name: string) => screen.getByRole('switch', { name });
-  fireEvent.click(tool('read'));
-  fireEvent.click(tool('present'));
-  expect(tool('read').getAttribute('aria-checked')).toBe('false');
-  expect(tool('present').getAttribute('aria-checked')).toBe('true');
+  const tool = (name: string) => screen.getByRole('combobox', { name: `Exposure for ${name}` });
+  await chooseOption('Exposure for read', 'Disabled');
+  await chooseOption('Exposure for present', 'Direct');
+  expect(tool('read').getAttribute('data-value')).toBe('disabled');
+  expect(tool('present').getAttribute('data-value')).toBe('direct');
   await expectNoWriteBeforeSave(subject);
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-  expect(tool('read').getAttribute('aria-checked')).toBe('true');
-  expect(tool('present').getAttribute('aria-checked')).toBe('false');
+  expect(tool('read').getAttribute('data-value')).toBe('code_mode');
+  expect(tool('present').getAttribute('data-value')).toBe('disabled');
   expect(sourceWrites(subject)).toHaveLength(0);
 });
 
@@ -732,51 +728,51 @@ it('authors present through the native selection, rereads it, and excludes fixed
   const subject = cfg3Client(async (operation, source) => {
     if (operation.method === 'configuration/sourceWrite' && operation.params.mutation.kind === 'config') {
       const mutation = operation.params.mutation.mutation;
-      if (mutation.unit === 'native_tools') source.workspace!.authored = { agent: { tools: { builtin: mutation.authored } } };
+      if (mutation.unit === 'native_tools') source.workspace!.authored = { agent: { tools: { native: mutation.authored } } };
     }
   });
-  subject.source.workspace!.authored = { agent: { tools: { builtin: {} } } };
+  subject.source.workspace!.authored = { agent: { tools: { native: {} } } };
   await open(subject, 'Tools & Permissions');
-  const selected = () => screen.getByRole('switch', { name: 'present' }).getAttribute('aria-checked');
-  expect(selected()).toBe('false');
+  const selected = () => screen.getByRole('combobox', { name: 'Exposure for present' }).getAttribute('data-value');
+  expect(selected()).toBe('disabled');
   expect(screen.queryByRole('form', { name: 'present policy' })).toBeNull();
-  fireEvent.click(screen.getByRole('switch', { name: 'present' }));
+  await chooseOption('Exposure for present', 'Direct', screen);
   await expectNoWriteBeforeSave(subject);
   savePage();
   await waitFor(() => expect(subject.request.mock.calls.find(([op]) => op.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { present: 'direct' } } } } }));
   await waitFor(() => expect(subject.source.workspace!.revision).toBe('saved-2'));
   act(() => settingsActor().send({ type: 'REFRESH' }));
-  await waitFor(() => expect(selected()).toBe('true'));
-  fireEvent.click(screen.getByRole('switch', { name: 'present' }));
+  await waitFor(() => expect(selected()).toBe('direct'));
+  await chooseOption('Exposure for present', 'Disabled');
   expect(sourceWrites(subject)).toHaveLength(1);
   savePage();
-  await waitFor(() => expect(subject.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite').at(-1)?.[0]).toMatchObject({ params: { mutation: { mutation: { unit: 'native_tools', authored: {} } } } }));
+  await waitFor(() => expect(subject.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite').at(-1)?.[0]).toMatchObject({ params: { mutation: { mutation: { unit: 'native_tools', authored: { present: 'disabled' } } } } }));
   act(() => settingsActor().send({ type: 'REFRESH' }));
-  await waitFor(() => expect(selected()).toBe('false'));
+  await waitFor(() => expect(selected()).toBe('disabled'));
 });
 
 it('WorkspaceFollowGlobal shows inherited values read-only with their native source, and customizing or following again writes nothing', async () => {
   const subject = cfg3Client();
-  subject.source.resolved = { agent: { tools: { builtin: { read: 'direct' } } } } as never;
-  subject.source.provenance = { 'agent.tools.builtin': { kind: 'user', document: '/bound/rustx.toml', base: '/bound' } };
+  subject.source.user.authored = { agent: { tools: { native: { read: 'direct' } } } };
+  subject.source.resolved = subject.source.user.authored as never;
+  subject.source.provenance = { 'agent.tools.native': { kind: 'user', document: '/bound/rustx.toml', base: '/bound' } };
   await open(subject, 'Tools & Permissions');
   const toggle = () => screen.getByRole('switch', { name: 'Follow global settings' });
   const tools = () => within(screen.getByRole('form', { name: 'Built-in tools' }));
   expect(toggle().getAttribute('aria-checked')).toBe('true');
   // The native effective value and its source are visible while following.
-  expect(tools().getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
+  expect(tools().getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
   expect(tools().getByText('Inherited from User')).toBeTruthy();
   expect(screen.getByRole('form', { name: 'Approval mode' })).toBeTruthy();
   // Following is read-only: a gesture on an inherited value stages nothing.
-  fireEvent.click(tools().getByRole('switch', { name: 'bash' }));
-  expect(tools().getByRole('switch', { name: 'bash' }).getAttribute('aria-checked')).toBe('false');
+  expect(tools().getByRole('combobox', { name: 'Exposure for bash' })).toHaveProperty('disabled', true);
   expect(pageSave().disabled).toBe(true);
   expect(toggle().getAttribute('aria-checked')).toBe('true');
 
   enableWorkspaceCustomization();
   expect(toggle().getAttribute('aria-checked')).toBe('false');
-  fireEvent.click(tools().getByRole('switch', { name: 'bash' }));
-  expect(tools().getByRole('switch', { name: 'bash' }).getAttribute('aria-checked')).toBe('true');
+  await chooseOption('Exposure for bash', 'Direct', tools());
+  expect(tools().getByRole('combobox', { name: 'Exposure for bash' }).getAttribute('data-value')).toBe('direct');
   expect(screen.getByRole('form', { name: 'Built-in tools' }).dataset.draft).toBe('true');
   await expectNoWriteBeforeSave(subject);
 });
@@ -788,13 +784,13 @@ it('WorkspaceFollowGlobal commits clearing multiple overrides sequentially after
     const m = op.params.mutation.mutation;
     const ws = source.workspace!;
     if (m.unit === 'approval' && m.authored === null) delete ws.authored!.approval_mode;
-    if (m.unit === 'native_tools' && m.authored === null && ws.authored?.agent?.tools) delete ws.authored.agent.tools.builtin;
+    if (m.unit === 'native_tools' && m.authored === null && ws.authored?.agent?.tools) delete ws.authored.agent.tools.native;
     ws.revision = `workspace-${++rev}`;
     return { type: 'sources_written', revision: ws.revision, configuration_revision: '1' };
   });
   subject.source.workspace!.authored = {
     approval_mode: 'automatic',
-    agent: { tools: { builtin: { bash: 'direct' } } },
+    agent: { tools: { native: { bash: 'direct' } } },
   };
   await open(subject, 'Tools & Permissions');
   const toggle = () => screen.getByRole('switch', { name: 'Follow global settings' });
@@ -811,5 +807,5 @@ it('WorkspaceFollowGlobal commits clearing multiple overrides sequentially after
   expect(writes[1]).toMatchObject({ params: { expected_revision: 'workspace-2', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: null } } } });
   await waitForSettingsSave();
   expect(toggle().getAttribute('aria-checked')).toBe('true');
-  expect(within(screen.getByRole('form', { name: 'Built-in tools' })).getByRole('switch', { name: 'bash' }).getAttribute('aria-checked')).toBe('false');
+  expect(within(screen.getByRole('form', { name: 'Built-in tools' })).getByRole('combobox', { name: 'Exposure for bash' }).getAttribute('data-value')).toBe('disabled');
 });

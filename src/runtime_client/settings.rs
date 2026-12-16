@@ -217,18 +217,7 @@ mod tests {
 
         // The projection is a total translation of the frozen composition,
         // and the frozen composition is the only input it has.
-        let frozen = serde_json::from_value::<crate::extensions::NativeAgentExtensionsDocument>(
-            serde_json::json!({
-                "agent_status": {
-                    "enabled": true,
-                    "time": {"enabled": true, "timezone": "Asia/Shanghai"},
-                    "background": {"enabled": true}
-                },
-                "todo": {"enabled": true}
-            }),
-        )
-        .unwrap()
-        .resolve();
+        let frozen = crate::extensions::NativeAgentExtensions::with_agent_status(serde_json::from_value(serde_json::json!({"time":{"enabled":true,"timezone":"Asia/Shanghai"},"background":{"enabled":true}})).unwrap()).and_todo();
         assert_eq!(EffectivePlugins::project(&frozen), composed);
         assert_eq!(
             EffectivePlugins::project(&crate::extensions::NativeAgentExtensions::none()),

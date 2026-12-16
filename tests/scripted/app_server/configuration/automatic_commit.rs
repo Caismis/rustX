@@ -32,6 +32,63 @@ fn instructions(runtime: &crate::runtime::ConversationRuntime) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pending_direct_goal_cannot_start_autonomous_work() {
+    bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let id = &fixture.sessions[0].id;
+        fixture.manager.load(id, None).await.unwrap();
+        let runtime = fixture.manager.configuration_runtime(id).unwrap();
+        let mut settlement = SettlementReceiptWait::capture(&runtime);
+        runtime
+            .submit_inbound(input("establish declarations"))
+            .await
+            .unwrap();
+        fixture.gates[0].wait_entered().await;
+        fixture.gates[0].release();
+        settlement.wait().await;
+        write(
+            &fixture,
+            0,
+            ConfigMutation::NativeTools {
+                authored: Some(
+                    [(
+                        "goal".into(),
+                        crate::capabilities::selection::SourceExposure::Direct,
+                    )]
+                    .into(),
+                ),
+            },
+        )
+        .await;
+        applied(&fixture, 0).await;
+        assert!(
+            runtime
+                .runtime_resources()
+                .capability()
+                .tool_registry()
+                .names()
+                .contains(&"update_goal")
+        );
+        let refusal = runtime
+            .control_goal(crate::goal::GoalControl::Create {
+                objective: "wait for a callable group".into(),
+                budget: 2,
+            })
+            .unwrap_err();
+        assert!(refusal.contains("compaction"), "{refusal}");
+        assert!(
+            runtime
+                .control_goal(crate::goal::GoalControl::Show)
+                .unwrap()
+                .current
+                .is_none()
+        );
+        fixture.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue383_disabled_extension_keeps_admitted_configuration_until_settlement() {
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(Some("read"), 1).await;
@@ -40,11 +97,14 @@ async fn issue383_disabled_extension_keeps_admitted_configuration_until_settleme
         write(
             &fixture,
             0,
-            ConfigMutation::Todo {
-                authored: Some(crate::extensions::TodoExtensionDocument {
-                    enabled: true,
-                    exposure: None,
-                }),
+            ConfigMutation::NativeTools {
+                authored: Some(
+                    [(
+                        "todo".to_owned(),
+                        crate::capabilities::selection::SourceExposure::Direct,
+                    )]
+                    .into(),
+                ),
             },
         )
         .await;
@@ -62,11 +122,14 @@ async fn issue383_disabled_extension_keeps_admitted_configuration_until_settleme
         write(
             &fixture,
             0,
-            ConfigMutation::Todo {
-                authored: Some(crate::extensions::TodoExtensionDocument {
-                    enabled: false,
-                    exposure: None,
-                }),
+            ConfigMutation::NativeTools {
+                authored: Some(
+                    [(
+                        "todo".to_owned(),
+                        crate::capabilities::selection::SourceExposure::Disabled,
+                    )]
+                    .into(),
+                ),
             },
         )
         .await;
@@ -116,13 +179,11 @@ async fn issue383_disabled_extension_keeps_admitted_configuration_until_settleme
         fixture.gates[1].wait_entered().await;
         let future: serde_json::Value =
             serde_json::from_str(fixture.provider.request_bodies().last().unwrap()).unwrap();
-        assert!(
-            !future["tools"]
-                .as_array()
-                .unwrap()
+        assert!(future["tools"].as_array().is_none_or(|tools| {
+            tools
                 .iter()
-                .any(|tool| tool["function"]["name"] == "todo_write")
-        );
+                .all(|tool| tool["function"]["name"] != "todo_write")
+        }));
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         fixture.gates[1].release();
         settlement.wait().await;
@@ -606,11 +667,14 @@ async fn busy_capability_commit_defers_admission_until_the_boundary_releases() {
         write(
             &fixture,
             0,
-            ConfigMutation::Todo {
-                authored: Some(crate::extensions::TodoExtensionDocument {
-                    enabled: true,
-                    exposure: None,
-                }),
+            ConfigMutation::NativeTools {
+                authored: Some(
+                    [(
+                        "todo".to_owned(),
+                        crate::capabilities::selection::SourceExposure::Direct,
+                    )]
+                    .into(),
+                ),
             },
         )
         .await;
@@ -2055,7 +2119,7 @@ async fn an_environment_value_change_is_recorded_without_its_value() {
         std::fs::create_dir_all(&agents).unwrap();
         std::fs::write(
             agents.join("reviewer.toml"),
-            "description='Review'\ninstructions='Review'\n[tools]\nbuiltin = {bash = 'direct'}\n",
+            "description='Review'\ninstructions='Review'\n[tools]\nnative = {bash = 'direct'}\n",
         )
         .unwrap();
         let config = |mode: &str| {

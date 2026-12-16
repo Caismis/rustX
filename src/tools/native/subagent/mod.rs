@@ -299,8 +299,7 @@ mod tests {
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                     inherit_project_instructions: true,
                     permissions: None,
-                    extensions: crate::extensions::NativeAgentExtensionsDocument::default()
-                        .resolve(),
+                    extensions: crate::extensions::NativeAgentExtensions::none(),
                     workflows: std::collections::BTreeSet::default(),
                 },
                 std::path::PathBuf::from("/w/research.md"),
@@ -317,8 +316,7 @@ mod tests {
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                     inherit_project_instructions: true,
                     permissions: None,
-                    extensions: crate::extensions::NativeAgentExtensionsDocument::default()
-                        .resolve(),
+                    extensions: crate::extensions::NativeAgentExtensions::none(),
                     workflows: std::collections::BTreeSet::default(),
                 },
                 std::path::PathBuf::from("/w/explore.md"),
@@ -544,7 +542,7 @@ chat_reasoning_replay = "omit"
                 model: Some(SessionModelConfig::of(model.clone())),
                 execution_deadline: None,
                 tools: ToolSelectionDocument {
-                    builtin: [("read".to_owned(), SourceExposure::Direct)].into(),
+                    native: [("read".to_owned(), SourceExposure::Direct)].into(),
                     ..Default::default()
                 },
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
@@ -688,7 +686,7 @@ chat_reasoning_replay = "omit"
             &plane,
             serde_json::json!({
                 "agent": "reviewer", "prompt": "review",
-                "override": {"tools": {"builtin": ["grep"]}},
+                "override": {"tools": {"native": ["grep"]}},
             }),
         )
         .await;

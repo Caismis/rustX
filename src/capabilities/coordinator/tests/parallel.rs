@@ -499,7 +499,7 @@ async fn reverse_mcp_completion_keeps_identity_order_and_isolates_optional_failu
     {
         let mut inputs = coordinator.inner.resource_inputs.lock().unwrap();
         inputs.base_tool_registry = Arc::new(base);
-        inputs.agent_activation.profile.tools.builtin = [(
+        inputs.agent_activation.profile.tools.native = [(
             "read".into(),
             crate::capabilities::selection::SourceExposure::Direct,
         )]

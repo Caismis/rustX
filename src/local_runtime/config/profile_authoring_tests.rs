@@ -2,7 +2,7 @@ use super::tests::MINIMAL;
 use super::*;
 #[test]
 fn root_and_named_share_profile_fields_but_only_root_delegates() {
-    let common = "description = 'review'\nskills = []\n[tools]\nbuiltin = { read = 'direct' }\n[model]\nmodel = 'provider/model'\n";
+    let common = "description = 'review'\nskills = []\n[tools]\nnative = { read = 'direct' }\n[model]\nmodel = 'provider/model'\n";
     let root = format!(
         "[agent]\nagents = ['helper']\n{}",
         common
@@ -84,16 +84,16 @@ fn cfg273_closed_profile_authoring_rejects_unknown_and_duplicate_tools() {
     for text in [
         "unknown = true",
         "[extensions.unknown]",
-        "[tools]\nbuiltin = ['read', 'read']",
-        "[tools]\nbuiltin = { read = 'direct', read = 'disabled' }",
-        "[tools]\nbuiltin = { codemode = 'direct' }",
+        "[tools]\nnative = ['read', 'read']",
+        "[tools]\nnative = { read = 'direct', read = 'disabled' }",
+        "[tools]\nnative = { codemode = 'direct' }",
         "[tools.derived]\nagents = 'direct'",
         "workflows = ['check']",
         "workflows = []",
         "[plugins.goal]\nenabled = false",
         "[plugins.scheduler]\nenabled = false",
         "agents = ['INVALID']",
-        "[tools]\nbuiltin = false",
+        "[tools]\nnative = false",
     ] {
         assert!(
             crate::local_runtime::agent_resources::parse(text).is_err(),

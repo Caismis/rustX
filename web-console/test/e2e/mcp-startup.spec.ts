@@ -326,7 +326,7 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
     const userAgents = join(fixture.fixtureHome, 'rustx/.agents');
     mkdirSync(userAgents, { recursive: true });
     writeFileSync(join(userAgents, 'mcp.toml'), `[mcp_servers.startup]\nurl = "${gate.url}"\n`);
-    writeFileSync(join(fixture.workspaceA, 'rustx.toml'), '[agent.tools]\ncodemode = "off"\nbuiltin = {}\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = ["startup_echo"]\n');
+    writeFileSync(join(fixture.workspaceA, 'rustx.toml'), '[agent.tools]\nmode = "direct"\nnative = {}\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = ["startup_echo"]\n');
     // The User hook requires a live catalog on both incarnations. This test's
     // turn makes no Tool calls, so the hook only contributes preparation demand.
     appendFileSync(fixture.settings, '\n[app_server]\nidle_grace_seconds = 0.001\n\n[[hooks]]\nid = "observe-echo"\nphase = "post_tool_use"\ndeadline_seconds = 1\nhandler = { type = "mcp_tool", server = "startup", tool = "startup_echo", arguments = {} }\n');

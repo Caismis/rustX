@@ -115,7 +115,7 @@ export function renderRepairChange(change: ConfigRepairChange): string {
         : `- unknown field in ${sanitizeField(change.object_path, false)}`;
     case "removed_native_tool": {
       const name = change.name == null ? "" : ` ${JSON.stringify(sanitizeField(change.name, false))}`;
-      return `- agent.tools.builtin[${change.position}]${name} (${REMOVAL_REASONS[change.reason]})`;
+      return `- agent.tools.native[${change.position}]${name} (${REMOVAL_REASONS[change.reason]})`;
     }
   }
 }

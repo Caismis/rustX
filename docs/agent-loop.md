@@ -618,11 +618,9 @@ pub enum InitialTurnTrigger {
   pure continuation, never a configuration switch for disabling status on
   inbound messages.
 
-There is no legacy no-context execution path: Agent Status is optional
-enrichment inside the normal Context Assembly path. Time and Background are
-configurable contributors of the Agent Status extension. The Todo module is a
-*consumer*, not an owner: it contributes only when the Todo Agent Extension is
-independently composed for this Agent, and it reads the bounded read-only
+Agent Status contributes on demand inside Context Assembly. Time is opt-in.
+Background and Code Mode follow their available work and directory changes.
+The Todo module follows the admitted Todo group, and it reads the bounded read-only
 presentation the conversation's own task list derives. It produces no status
 message or structured status observation when Todo is not composed, when its
 committed list is non-actionable, or when its semantic reminder is suppressed.
@@ -672,8 +670,15 @@ leave the previous view intact. A retry reuses the committed contribution.
 Both views belong to the conversation. Reopening restores them. Compaction
 commits a new baseline with its checkpoint, excludes old edits from the summary
 and supersedes retained edits while preserving other status sections. A failed
-replacement keeps the old baseline. Skill instructions and Direct declarations
-continue to follow the current admitted profile.
+replacement keeps the old baseline. The same request-start transaction and
+compaction checkpoint store the ordered Direct definitions and mode.
+
+Within a mode, subsequent requests retain the committed order, intersected
+with current authorization. Incompatible schemas replace their previous
+slots. Newly admitted Direct tools wait for successful compaction or a new
+Session. Hybrid exposes their script routes immediately. Skill reader guidance
+uses the visible declarations. An explicit mode change can rebuild the list.
+Stored schemas never authorize execution.
 
 ## 4.2 Context Assembly and model-turn start
 

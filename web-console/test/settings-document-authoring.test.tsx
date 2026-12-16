@@ -1,8 +1,9 @@
+import { chooseOption } from './settings-harness';
 import {showSettings,openResourceModule,newSubagent} from './settings-harness';
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { Model, Request1, SourceSettings } from '../../protocol/app-server/v95';
+import type { Model, Request1, SourceSettings } from '../../protocol/app-server/v96';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
 import { waitForSettingsRevision, openResourceRow, enableWorkspaceCustomization, SettingsSurface } from './settings-harness';
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
@@ -87,7 +88,7 @@ it.each(['user', 'workspace'] as const)('DA-02 a malformed %s rustx.toml exposes
   open('Tools & Permissions');
   if (scope === 'workspace') enableWorkspaceCustomization();
   const tools = within(screen.getByRole('form', { name: 'Built-in tools' }));
-  fireEvent.click(tools.getByRole('switch', { name: 'read' }));
+  await chooseOption('Exposure for read', 'Direct', tools);
   expect(writes(s)).toHaveLength(1);
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(2));
@@ -139,7 +140,7 @@ it('DA-04 a malformed MCP document admits no MCP mutation and leaves rustx.toml 
   expect(forms()).toEqual([]);
   open('Tools & Permissions');
   const tools = within(screen.getByRole('form', { name: 'Built-in tools' }));
-  fireEvent.click(tools.getByRole('switch', { name: 'read' }));
+  await chooseOption('Exposure for read', 'Direct', tools);
   expect(writes(s)).toHaveLength(0);
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(1));

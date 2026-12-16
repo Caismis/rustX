@@ -658,8 +658,8 @@
                 "type": "string"
               }
             },
-            "plugins": {
-              "$ref": "#/$defs/ChildPlugins"
+            "context": {
+              "$ref": "#/$defs/AgentContextDocument"
             },
             "task": {
               "description": "The task instruction for this `AgentRun`: fixed text and explicit\nreferences, as a Model message's content.",
@@ -1765,19 +1765,15 @@
       "description": "Complete tool selection shared by Root, Named and Workflow Agents.",
       "type": "object",
       "properties": {
-        "codemode": {
+        "mode": {
           "$ref": "#/$defs/CodeMode",
-          "default": "on"
+          "default": "hybrid"
         },
-        "builtin": {
+        "native": {
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/SourceExposure"
           },
-          "default": {}
-        },
-        "derived": {
-          "$ref": "#/$defs/DerivedToolPreferences",
           "default": {}
         },
         "sources": {
@@ -1794,59 +1790,15 @@
       "description": "Global projection is applied after composing the principal's dependencies.",
       "type": "string",
       "enum": [
-        "off",
-        "on",
-        "only"
+        "direct",
+        "hybrid",
+        "code_only"
       ]
     },
     "SourceExposure": {
       "type": "string",
       "enum": [
         "disabled",
-        "direct",
-        "code_mode"
-      ]
-    },
-    "DerivedToolPreferences": {
-      "type": "object",
-      "properties": {
-        "jobs": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExposure"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "agents": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExposure"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "mcp_resources": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExposure"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "ToolExposure": {
-      "description": "A preference cannot enable or disable its owning group.",
-      "type": "string",
-      "enum": [
         "direct",
         "code_mode"
       ]
@@ -1897,24 +1849,11 @@
         "all"
       ]
     },
-    "ChildPlugins": {
-      "description": "A child may replace exactly these native extensions.",
+    "AgentContextDocument": {
       "type": "object",
       "properties": {
-        "agent_status": {
-          "$ref": "#/$defs/ChildAgentStatus",
-          "default": {
-            "enabled": false,
-            "time": {
-              "enabled": true
-            },
-            "background": {
-              "enabled": true
-            }
-          }
-        },
-        "todo": {
-          "$ref": "#/$defs/ToolExtensionDocument",
+        "time": {
+          "$ref": "#/$defs/TimePreference",
           "default": {
             "enabled": false
           }
@@ -1922,70 +1861,17 @@
       },
       "additionalProperties": false
     },
-    "ChildAgentStatus": {
+    "TimePreference": {
       "type": "object",
       "properties": {
         "enabled": {
           "type": "boolean",
           "default": false
-        },
-        "time": {
-          "$ref": "#/$defs/ChildTimeStatus",
-          "default": {
-            "enabled": true
-          }
-        },
-        "background": {
-          "$ref": "#/$defs/ChildBackgroundStatus",
-          "default": {
-            "enabled": true
-          }
-        }
-      },
-      "additionalProperties": false
-    },
-    "ChildTimeStatus": {
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": true
         },
         "timezone": {
           "type": [
             "string",
             "null"
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "ChildBackgroundStatus": {
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": true
-        }
-      },
-      "additionalProperties": false
-    },
-    "ToolExtensionDocument": {
-      "description": "A native tool extension owns a whole group. Exposure alone never composes it.",
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": false
-        },
-        "exposure": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExposure"
-            },
-            {
-              "type": "null"
-            }
           ]
         }
       },
@@ -20302,6 +20188,14 @@
       },
       "additionalProperties": false
     },
+    "ToolExposure": {
+      "description": "A preference cannot enable or disable its owning group.",
+      "type": "string",
+      "enum": [
+        "direct",
+        "code_mode"
+      ]
+    },
     "WorkflowSnapshot": {
       "type": "object",
       "properties": {
@@ -23191,6 +23085,15 @@
             "null"
           ]
         },
+        "declared_direct": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "tools": {
           "type": "array",
           "items": {
@@ -23415,7 +23318,6 @@
         "disabled",
         "out_of_scope",
         "missing_dependency",
-        "jobs_unavailable",
         "code_mode_off",
         "hidden_by_only",
         "script_only",
@@ -32203,10 +32105,10 @@
             }
           ]
         },
-        "plugins": {
+        "context": {
           "anyOf": [
             {
-              "$ref": "#/$defs/PluginsLayer"
+              "$ref": "#/$defs/ContextLayer"
             },
             {
               "type": "null"
@@ -32462,7 +32364,7 @@
     "ToolsLayer": {
       "type": "object",
       "properties": {
-        "codemode": {
+        "mode": {
           "anyOf": [
             {
               "$ref": "#/$defs/CodeMode"
@@ -32472,17 +32374,7 @@
             }
           ]
         },
-        "derived": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DerivedToolPreferences"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "builtin": {
+        "native": {
           "type": [
             "object",
             "null"
@@ -32520,105 +32412,18 @@
         }
       ]
     },
-    "PluginsLayer": {
+    "ContextLayer": {
       "type": "object",
       "properties": {
-        "agent_status": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AgentStatusExtensionDocument"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "todo": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExtensionDocument"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "goal": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExtensionDocument"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "scheduler": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExtensionDocument"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "AgentStatusExtensionDocument": {
-      "description": "The authored Agent Status extension.\n\n`enabled` composes the extension in or out of the runtime as a whole;\n`time` and `background` remain the two bounded status contributors, with\nexactly the semantics they had before the migration.",
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "description": "Whether this composition includes the Agent Status extension at all.\n\nWith `false` the runtime composes no status engine: the Agent Loop\nemits no Agent Status and is otherwise a completely ordinary\n`ConversationRuntime`.",
-          "type": "boolean",
-          "default": false
-        },
         "time": {
-          "description": "The Time contributor configuration.",
-          "$ref": "#/$defs/TimeStatusConfig",
-          "default": {
-            "enabled": true
-          }
-        },
-        "background": {
-          "description": "The Background contributor configuration.",
-          "$ref": "#/$defs/BackgroundStatusConfig",
-          "default": {
-            "enabled": true
-          }
-        }
-      },
-      "additionalProperties": false
-    },
-    "TimeStatusConfig": {
-      "description": "Configuration of the bounded Time status contributor.",
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "description": "Whether Time participates in an available Agent Status opportunity.",
-          "type": "boolean",
-          "default": true
-        },
-        "timezone": {
-          "description": "The optional IANA timezone used only by Time presentation. Omitting it\nrenders UTC.",
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimePreference"
+            },
+            {
+              "type": "null"
+            }
           ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "BackgroundStatusConfig": {
-      "description": "Configuration of the bounded Background status contributor.",
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "description": "Whether Background participates in an available Agent Status opportunity.",
-          "type": "boolean",
-          "default": true
         }
       },
       "additionalProperties": false
@@ -32758,19 +32563,10 @@
           },
           "default": []
         },
-        "plugins": {
-          "$ref": "#/$defs/NativeAgentExtensionsDocument",
+        "context": {
+          "$ref": "#/$defs/AgentContextDocument",
           "default": {
-            "agent_status": {
-              "enabled": false,
-              "time": {
-                "enabled": true
-              },
-              "background": {
-                "enabled": true
-              }
-            },
-            "todo": {
+            "time": {
               "enabled": false
             }
           }
@@ -32806,9 +32602,8 @@
           "description": "The exact source-qualified capability selection.",
           "$ref": "#/$defs/ToolSelectionDocument",
           "default": {
-            "codemode": "on",
-            "builtin": {},
-            "derived": {},
+            "mode": "hybrid",
+            "native": {},
             "sources": {}
           }
         },
@@ -32840,40 +32635,6 @@
               "type": "null"
             }
           ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "NativeAgentExtensionsDocument": {
-      "description": "The closed authored composition surface of native Agent Extensions.\n\nEvery member is a concrete named extension in a closed record.\nUnknown extension names are rejected. Runtime TOML layers use the separate\n`snake_case` authoring boundary; resource and wire documents retain their\nown serialization contract.",
-      "type": "object",
-      "properties": {
-        "agent_status": {
-          "description": "The Agent Status extension: optional provider-independent runtime\ncontext for an already-established model step.",
-          "$ref": "#/$defs/AgentStatusExtensionDocument",
-          "default": {
-            "enabled": false,
-            "time": {
-              "enabled": true
-            },
-            "background": {
-              "enabled": true
-            }
-          }
-        },
-        "todo": {
-          "description": "The Todo extension: the conversation-owned task list, its\nmodel-facing `todo_write` Tool, and its bounded status presentation\n(Issue #259).",
-          "$ref": "#/$defs/ToolExtensionDocument",
-          "default": {
-            "enabled": false
-          }
-        },
-        "goal": {
-          "description": "Root-only persistent Goal pursuit, disabled by default.",
-          "$ref": "#/$defs/ToolExtensionDocument"
-        },
-        "scheduler": {
-          "$ref": "#/$defs/ToolExtensionDocument"
         }
       },
       "additionalProperties": false
@@ -34454,7 +34215,7 @@
           ]
         },
         {
-          "description": "An illegal `agent.tools.builtin` element was deleted.",
+          "description": "An illegal `agent.tools.native` element was deleted.",
           "type": "object",
           "properties": {
             "position": {
@@ -34507,7 +34268,7 @@
           "const": "agent_control"
         },
         {
-          "description": "A Tool owned by a Plugin and selected through `agent.plugins`.",
+          "description": "A Tool owned by a Plugin and selected through its native group.",
           "type": "string",
           "const": "plugin_owned"
         }
@@ -34602,19 +34363,10 @@
           ],
           "maxLength": 128
         },
-        "plugins": {
-          "$ref": "#/$defs/ChildPlugins",
+        "context": {
+          "$ref": "#/$defs/AgentContextDocument",
           "default": {
-            "agent_status": {
-              "enabled": false,
-              "time": {
-                "enabled": true
-              },
-              "background": {
-                "enabled": true
-              }
-            },
-            "todo": {
+            "time": {
               "enabled": false
             }
           }
@@ -34650,9 +34402,8 @@
           "description": "The exact source-qualified capability selection.",
           "$ref": "#/$defs/ToolSelectionDocument",
           "default": {
-            "codemode": "on",
-            "builtin": {},
-            "derived": {},
+            "mode": "hybrid",
+            "native": {},
             "sources": {}
           }
         },
@@ -46694,30 +46445,7 @@
             },
             "unit": {
               "type": "string",
-              "const": "code_mode"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "unit"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "authored": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/DerivedToolPreferences"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "unit": {
-              "type": "string",
-              "const": "derived_tools"
+              "const": "mode"
             }
           },
           "additionalProperties": false,
@@ -46866,7 +46594,7 @@
             "authored": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/ToolExtensionDocument"
+                  "$ref": "#/$defs/TimePreference"
                 },
                 {
                   "type": "null"
@@ -46875,76 +46603,7 @@
             },
             "unit": {
               "type": "string",
-              "const": "todo"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "unit"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "authored": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ToolExtensionDocument"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "unit": {
-              "type": "string",
-              "const": "goal"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "unit"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "authored": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ToolExtensionDocument"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "unit": {
-              "type": "string",
-              "const": "scheduler"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "unit"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "authored": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/AgentStatusExtensionDocument"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "unit": {
-              "type": "string",
-              "const": "agent_status"
+              "const": "time"
             }
           },
           "additionalProperties": false,

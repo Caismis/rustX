@@ -1602,6 +1602,7 @@ async fn delayed_older_receipt_installs_current_projection_head() {
     let signal = CancellationSignal::new();
     let second = store
         .commit_projection(rustx::durable::projection::ProjectionCommitInput {
+            direct: rustx::durable::DirectDeclarations::default(),
             code_mode: None,
             prefix_proof: None,
             grant: signal

@@ -303,6 +303,7 @@ mod tests {
         let signal = crate::runtime::CancellationSignal::new();
         let committed = store
             .commit_projection(crate::durable::projection::ProjectionCommitInput {
+                direct: crate::durable::DirectDeclarations::default(),
                 code_mode: None,
                 grant: signal
                     .authorize_compaction_commit(operation.clone())

@@ -85,6 +85,8 @@ impl ProfileMetadata {
         }
         let activation = crate::capabilities::AgentActivation {
             profile: self.config.agent.clone(),
+            running_jobs: false,
+            running_delegates: false,
             admitted_agents: self.agents.names().into_iter().cloned().collect(),
             admitted_workflows: self.workflows.enabled_ids(),
             delegated_skills: composition::delegated_skill_selections(

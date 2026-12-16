@@ -37,7 +37,7 @@ fn resource_spec(root: &std::path::Path, binding: McpServerBinding) -> SubagentC
     );
     let source = ToolSourceId::Mcp(McpServerId::new("documents"));
     child.resolved.resource_sources.insert(source.clone());
-    freeze_selection(&mut child, CodeMode::Off);
+    freeze_selection(&mut child, CodeMode::Direct);
     child
         .resolved
         .materialization
@@ -173,7 +173,7 @@ async fn child_binds_only_its_frozen_exact_namespace_on_first_use() {
     let mut profile = crate::local_runtime::config::builtin_root_profile()
         .lower()
         .unwrap();
-    profile.tools.codemode = CodeMode::Only;
+    profile.tools.mode = CodeMode::CodeOnly;
     profile.tools.sources.insert(
         source.clone(),
         SourcePolicyDocument {

@@ -73,7 +73,7 @@ description = "Issue 138 named conformance child."
 skills = ["conformance"]
 
 [subagents.roles.conformance.tools]
-builtin = {read = 'direct'}
+native = {read = 'direct'}
 
 
 [agent]
@@ -84,8 +84,8 @@ model = "fixture/subagent-model"
 
 
 [agent.tools]
-derived = {agents = "direct"}
-builtin = {read = 'direct'}
+mode = "direct"
+native = {read = 'direct'}
 "#;
 
 /// Writes the named child definition and Skill, then launches the real App

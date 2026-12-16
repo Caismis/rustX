@@ -151,8 +151,9 @@ fn warmed_turn_write_work_is_fixed() {
     // and the Code Mode store index likewise check each entry without adding rows.
     // Inline reads probe the range index once and skip indexed body checks.
     // The stored message shape adds VM work without additional WAL frames.
-    // Projecting the Code Mode directory in the step update adds four VM steps per fresh request.
-    // The sparse Job index also checks its predicate on each ordinary write.
+    // The step update points to the frozen request. The smaller conversation
+    // record saves two WAL frames on a tool turn without adding VM steps.
+    // The sparse Job index checks its predicate on ordinary writes.
     let expected = [
         TurnWork {
             calls: 247,
@@ -167,7 +168,7 @@ fn warmed_turn_write_work_is_fixed() {
             prepares: 71,
             steps: 27_629,
             commits: 13,
-            wal_frames: 319,
+            wal_frames: 317,
             event_index_entries: 63,
         },
     ];

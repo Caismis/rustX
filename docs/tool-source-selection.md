@@ -9,74 +9,63 @@ See the [tool reference](tool-reference.md) for inputs and results.
 
 Root uses `[agent.tools]` in `rustx.toml`. Named Profiles use `[tools]`.
 Workflow Agents use the selected Profile with their own typed overrides.
-`codemode` defaults to `"on"` even without MCP.
+Choose one `mode` for the Agent and one exposure per native tool or group.
+The runtime applies both choices at admission. Saving a mode leaves exposure
+and invocation permissions unchanged.
 
-| `codemode` | Direct calls | Inside a script |
-| --- | --- | --- |
-| `"off"` | Only tools with direct exposure | No script entry. Explicit script-only selections stay unavailable |
-| `"on"` | Direct tools and `codemode` | All admitted direct and script-only tools |
-| `"only"` | `codemode` alone among business tools | Same capabilities and preparation as `"on"` |
-
-Disabled tools are absent from both routes, including discovery and dynamic
-calls. Scripts cannot call `codemode` recursively. A Workflow Agent still calls
-its runtime-owned `workflow_output` directly in `only`.
-
-| Owner | Tools | Default exposure when selected with Code Mode on |
-| --- | --- | --- |
-| Builtin map | `read`, `write`, `edit`, `grep`, `find`, `ls`, `bash`, `ask_user_question`, `present` | `direct` in the full preset. Missing keys grant nothing |
-| Todo extension | `todo_write` | `direct` |
-| Root Goal and Scheduler extensions | Three Goal and four Scheduler tools | `code_mode` |
-| Root delegation allowlist | Five Agent controls when at least one Profile is admitted | `code_mode` |
-| Bash or Agent supervision | Three required Job controls | `code_mode` |
-| Enabled All binding | Three MCP Resource helpers | `code_mode` |
-| Global mode | `codemode` | Direct in `on` and `only` |
-
-With all 29 tools admitted at these defaults, `on` declares 11 fixed tools
-(the nine builtins, `todo_write`, and `codemode`). External registrations and
-runtime protocols are separate.
+| Exposure | `direct` mode | `hybrid` mode (default) | `code_only` mode |
+| --- | --- | --- | --- |
+| `direct` | Direct | Direct and script | Script |
+| `code_mode` | Unavailable | Script | Script |
+| `disabled` | Unavailable | Unavailable | Unavailable |
 
 ```toml
 [agent.tools]
-codemode = "on"
+mode = "hybrid"
 
-[agent.tools.builtin]
+[agent.tools.native]
 read = "direct"
-find = "direct"
-grep = "direct"
-ls = "direct"
 bash = "direct"
-write = "code_mode"
-edit = "code_mode"
-ask_user_question = "direct"
-present = "disabled"
+todo = "direct"
+goal = "code_mode"
+scheduler = "disabled"
 
-[agent.tools.derived]
-jobs = "direct"
-
-[agent.plugins.todo]
-enabled = true
-exposure = "direct"
-
-[agent.plugins.scheduler]
-enabled = true
+[agent.tools.sources.github]
+selection = "all"
 exposure = "code_mode"
 ```
 
-`tools.derived.jobs`, `agents`, and `mcp_resources` are optional exposure
-preferences. They accept `direct` or `code_mode`. Omission selects `direct` in
-`off` and `code_mode` otherwise, subject to the underlying grant. Explicit
-script-only Jobs in `off` leave Bash and Agent launch unavailable before startup.
-Removing that preference restores automatic routing. Existing supervised work
-retains native inspection and stop controls.
+Workspace entries override User entries by native name. Set `disabled` to
+remove a grant. Delete the Workspace key to inherit again. Each external
+source policy replaces the whole policy for its source. Named Profiles have
+independent grants. A Workflow Agent can replace its Profile's tool selection.
+Deterministic Workflow steps retain their own execution grants.
 
-A Workspace builtin map replaces the entire User map. `{}` clears it. Each
-source policy and each extension object also replaces its lower object as a
-unit. Mode and derived preferences overlay individually. Removing an override
-restores inheritance. Only `enabled = true` activates an extension. Disabling
-Todo hides the panel and contributions while retaining committed branch state.
-Disabling Goal disarms further rounds. Re-enabling requires authorized resume
-to continue pursuit. Disabling Scheduler removes Agent management access while
-existing schedules continue to run.
+The runtime supplies `codemode` in Hybrid and Code Only. Scripts cannot call
+it recursively. Workflow Agents still call `workflow_output` directly. Bash
+and admitted delegation share Jobs. Root's allowlist and available Profiles
+supply Agent controls. Automatic controls use Direct in Direct mode and scripts
+in the other modes. Resource helpers also require an eligible All grant.
+
+Todo includes its panel and eligible reminders. Disabling Todo preserves
+committed lists. Only Root can manage Goal and Scheduler. Disabling Goal
+disarms pursuit until authorized resume. Disabling Scheduler management leaves
+existing schedules running. Background status and Code Mode directory edits
+use the existing status opportunities. For time updates, set
+`enabled = true` under `[agent.context.time]` and optionally set `timezone`.
+
+## When a Direct tool appears
+
+The first committed request fixes the ordered Direct declarations. Searches
+and directory updates leave them in place. During the same context, a newly
+admitted Direct tool can run through scripts in Hybrid. Direct calls start
+after successful compaction or in a new Session. In Direct mode the tool waits
+for that replacement. Changing mode can rebuild the declarations.
+
+Withdrawal removes access at the applicable admission boundary. A running
+Attempt keeps its admitted bindings. The stored declaration list records what
+the model saw and grants no execution rights. Check the live Session for
+committed declarations. A settings preview only describes prospective routes.
 
 ## External sources
 
@@ -129,7 +118,7 @@ configured or inherited value, direct visibility, script access, and reasons
 for restrictions. Saved changes can differ from a live instance.
 
 First Send prepares direct MCP demand, including exact direct overrides, before
-`only` hides declarations. A qualified snapshot can supply the catalog without
+`code_only` hides declarations. A qualified snapshot can supply the catalog without
 a Session connection. Direct All needs a catalog to resolve inherited names.
 Mixed exposure shares one catalog and connection owner. Purely script-only MCP
 stays lazy, including when every Exact tool overrides a direct default. Managed
@@ -144,7 +133,7 @@ scope. Later refreshes do not replace it. Calls still check live contracts.
 
 An enabled All binding can grant Resources even if the server has no tools.
 Exact grants none. A direct helper needs both a direct group route and a direct
-server. In `on` and `only`, scripts can use either enabled server exposure.
+server. In `hybrid` and `code_only`, scripts can use either enabled server exposure.
 A direct override for `get_issue` in the example leaves GitHub Resources
 script-only. Each call checks the named server before connecting. Only that
 server negotiates support. Pass its `nextCursor` back as `cursor` unchanged.

@@ -115,12 +115,19 @@ fn committed_runtime_config_selects_a_catalog_model_and_configures_runtime_polic
         config.initial_model().auxiliary,
         AuxiliaryModelPolicy::default()
     );
-    assert!(config.agent.extensions.agent_status.time.enabled);
+    assert!(config.agent.extensions.time.enabled);
     assert_eq!(
-        config.agent.extensions.agent_status.time.timezone,
+        config.agent.extensions.time.timezone,
         Some(chrono_tz::Asia::Tokyo)
     );
-    assert!(config.agent.extensions.agent_status.background.enabled);
+    assert!(
+        config
+            .extension_composition()
+            .agent_status()
+            .unwrap()
+            .background
+            .enabled
+    );
     assert!(config.mcp_servers.is_empty());
     assert_eq!(config.environment["RUSTX_EXAMPLE_MODE"], "local-runtime");
     assert!(

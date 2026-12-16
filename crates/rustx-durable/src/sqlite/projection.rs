@@ -1219,15 +1219,20 @@ pub fn commit(
         },
     )?
     .event;
+    let catalog = super::request::configuration::persist_direct_catalog(
+        transaction,
+        scope.as_str(),
+        &input.direct,
+    )?;
     let directory_state = input.code_mode.map(|directory| crate::CodeModeState {
         initial: directory.clone(),
         communicated: directory,
     });
     transaction
         .execute_cached(
-            "UPDATE conversations SET record=json_set(record,'$.code_mode',json(?1))
+            "UPDATE conversations SET record=json_set(record,'$.tools',json_object('code_mode',json(?1),'tool_mode',json(?2),'catalog_digest',?3))
              WHERE rowid=rustx_conversation_row()",
-            [encode(&directory_state, "Code Mode directory")?],
+            [encode(&directory_state, "Code Mode directory")?, encode(&input.direct.mode, "tool mode")?, catalog],
         )
         .map_err(|error| sqlite_error(&error, "reset Code Mode directory"))?;
     stage(super::CompactionFaultOperation::AfterActivationInsert)?;

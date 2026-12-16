@@ -158,7 +158,7 @@ async fn control_loss_blocks_agent_controls_before_and_after_reopen() {
 fn admitted_catalog(names: &[&str]) -> super::super::super::AgentCatalog {
     super::super::super::AgentCatalog::new(names.iter().map(|name| {
         let document = crate::local_runtime::agent_resources::parse(&format!(
-            "description = '{name} role'\ninstructions = 'Act as {name}'\n[tools]\nbuiltin = {{read = 'direct'}}"
+            "description = '{name} role'\ninstructions = 'Act as {name}'\n[tools]\nnative = {{read = 'direct'}}"
         ))
         .unwrap();
         super::super::super::NamedAgentDefinition::new(

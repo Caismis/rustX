@@ -85,7 +85,7 @@ class Fixture {
   workspace(name: string): string {
     const workspace = this.temp.path(name);
     mkdirSync(workspace, { recursive: true });
-    writeFileSync(join(workspace, "rustx.toml"), '[agent.tools]\nbuiltin = { read = "direct", write = "direct", present = "direct" }\n');
+    writeFileSync(join(workspace, "rustx.toml"), '[agent.tools]\nnative = { read = "direct", write = "direct", present = "direct" }\n');
     writeFileSync(join(workspace, REPORT), REPORT_BYTES);
     writeFileSync(join(workspace, "data set.csv"), LARGE_BYTES);
     return workspace;
@@ -102,7 +102,7 @@ class Fixture {
   }
 }
 
-function cutDiagnostic(cut: import('../../protocol/app-server/v95.ts').CheckpointReadCut | undefined) {
+function cutDiagnostic(cut: import('../../protocol/app-server/v96.ts').CheckpointReadCut | undefined) {
   if (!cut) return undefined;
   const source = cut.source_cut;
   return { conversation_id: cut.conversation_id, activation_id: cut.activation_id,
@@ -112,7 +112,7 @@ function cutDiagnostic(cut: import('../../protocol/app-server/v95.ts').Checkpoin
       pending: source.read.pending_through } : null };
 }
 
-function eventDiagnostic(event: import('../../protocol/app-server/v95.ts').RuntimeClientEvent) {
+function eventDiagnostic(event: import('../../protocol/app-server/v96.ts').RuntimeClientEvent) {
   if (event.type === 'checkpoint_advanced') return { type: event.type, cursor: event.checkpoint.cursor,
     conversation_id: event.checkpoint.snapshot.conversation_id, cut: cutDiagnostic(event.checkpoint.read_cut),
     attempt: event.checkpoint.snapshot.attempt?.phase.type };

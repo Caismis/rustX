@@ -137,7 +137,7 @@ fn cfg274_missing_role_and_required_child_exact_tool_disable_instead_of_suppress
 #[test]
 fn workflow_dimensions_inherit_or_replace_the_whole_named_selection() {
     let agents = cfg274_agents(
-        "description='Review'\nskills=['missing']\n[tools.sources.github]\nexposure='direct'\nselection=['missing']\n[plugins.todo]\nenabled=true",
+        "description='Review'\nskills=['missing']\n[tools.sources.github]\nexposure='direct'\nselection=['missing']\n[tools.native]\ntodo='direct'",
     );
     let admit = |overrides| {
         cfg274_admit_child(
@@ -150,7 +150,7 @@ fn workflow_dimensions_inherit_or_replace_the_whole_named_selection() {
     };
     assert_eq!(cfg274_reasons(&admit(json!({}))).len(), 2);
     assert_eq!(cfg274_reasons(&admit(json!({"tools":{}}))).len(), 1);
-    let cleared = admit(json!({"tools":{},"skills":[],"plugins":{}}));
+    let cleared = admit(json!({"tools":{},"skills":[],"context":{}}));
     let WorkflowAdmission::Enabled(program) = &cleared.entries().values().next().unwrap().admission
     else {
         panic!("empty selections clear missing defaults")
@@ -160,10 +160,11 @@ fn workflow_dimensions_inherit_or_replace_the_whole_named_selection() {
         .selection
         .effective_profile(agents.get(&node.profile).unwrap());
     assert!(effective.tools.is_empty());
-    assert!(effective.extensions.is_empty());
+    assert!(effective.extensions.todo().is_none());
+    assert!(!effective.extensions.agent_status().unwrap().time.enabled);
     assert_eq!(
-        effective.tools.codemode,
-        crate::capabilities::selection::CodeMode::On
+        effective.tools.mode,
+        crate::capabilities::selection::CodeMode::Hybrid
     );
 }
 
@@ -570,7 +571,7 @@ fn cfg274_model_exposure_requires_agent_selection_and_enabled_admission() {
         !select(&activation).contains(&&ordinary),
         "Workflow selection cannot grant its internal Tool directly"
     );
-    activation.profile.tools.builtin.clear();
+    activation.profile.tools.native.clear();
     assert_eq!(
         select(&activation),
         [&workflow],
@@ -598,7 +599,7 @@ fn cfg275_disabled_workflow_metadata_never_becomes_an_ordinary_agent_tool() {
     let source = program();
     let metadata = crate::tools::native::workflow_definition(&source);
     let mut profile = crate::local_runtime::config::AgentProfileDocument::default();
-    profile.tools.builtin.insert(
+    profile.tools.native.insert(
         metadata.name.clone(),
         crate::capabilities::selection::SourceExposure::Direct,
     );

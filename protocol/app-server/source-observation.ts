@@ -1,4 +1,4 @@
-import type { BoundedSourceSettings, SourceSettings, SourceFieldRef, SourceValueChunk } from './v95.ts';
+import type { BoundedSourceSettings, SourceSettings, SourceFieldRef, SourceValueChunk } from './v96.ts';
 import { materializeFields } from './field-observation.ts';
 const sourceCuts = new WeakMap<SourceSettings, BoundedSourceSettings>();
 export function sourceObservation(source: SourceSettings) { return sourceCuts.get(source); }

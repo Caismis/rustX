@@ -71,12 +71,12 @@ export interface DispatcherContext {
 const NO_CURRENT_WORKSPACE = 'No Session is focused, so there is no current Workspace. Name one with /settings workspace "<path>" repairs.';
 
 export class CommandDispatcher {
-  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v95.ts').CheckpointReadCut}>();
-  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v95.ts').CheckpointReadCut}>();
+  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v96.ts').CheckpointReadCut}>();
+  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v96.ts').CheckpointReadCut}>();
   #inspectionView = {};
-  #livePage?: { page: import('../../../protocol/app-server/v95.ts').CheckpointPage; view: object; offset: number };
-  readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v95.ts').CheckpointPage>();
-  readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v95.ts').CheckpointPage>();
+  #livePage?: { page: import('../../../protocol/app-server/v96.ts').CheckpointPage; view: object; offset: number };
+  readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v96.ts').CheckpointPage>();
+  readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v96.ts').CheckpointPage>();
   #toolSettings = new ToolSettings();
   #jobRead?: object;
   readonly #jobPages = new WeakMap<AppServerSession, { activeOnly: boolean; cursor: string }>();
@@ -391,9 +391,14 @@ export class CommandDispatcher {
           if (!argument) return inspect("Tools", renderTools(state));
           const match = /^effective(?:\s+(\S+))?$/.exec(argument);
           if (!match) return usage('/tools effective [agent-id]');
+          if (!match[1]) {
+            const active = await session.configuration();
+            if (!readCurrent()) return { kind: 'none' };
+            return inspect('Effective Tools', effectiveTools(active.resources.main, 'Frozen · Root', active.approval_mode));
+          }
           const frozen = await session.effectiveTools(match[1]);
           if (!readCurrent()) return { kind: 'none' };
-          const owner = match[1] ? `Agent ${match[1]} · activation ${frozen.activation}` : 'Root';
+          const owner = `Agent ${match[1]} · activation ${frozen.activation}`;
           return inspect('Effective Tools', effectiveTools(frozen.inspection, `Frozen · ${owner}`, frozen.mode));
         }
         case "/skills": {
@@ -699,7 +704,7 @@ export class CommandDispatcher {
     const owner = words.shift() ?? "user";
     const { host, session } = this.#context;
     const client = host.client;
-    let target: import("../../../protocol/app-server/v95.ts").SourceTarget;
+    let target: import("../../../protocol/app-server/v96.ts").SourceTarget;
     if (owner === "user") target = { kind: "user" };
     else if (owner === "workspace" && words[0] === "repairs" && words.length === 1) return this.#repairs("current workspace");
     else if (owner === "workspace" && (words[0] === "source-policy" || words[0] === "tools")) {
@@ -713,7 +718,7 @@ export class CommandDispatcher {
     const readSource = async () => materializeSource((await client.call('configuration/sourcesRead', { target }, 'source_settings')).projection,
       async (reference, offset) => (await client.call('configuration/sourceValueRead', { target, reference, offset, max_bytes: 65_536 }, 'source_value_chunk')).chunk,
       () => true);
-    const write = async (expected_revision: string, mutation: import('../../../protocol/app-server/v95.ts').SourceMutation) => {
+    const write = async (expected_revision: string, mutation: import('../../../protocol/app-server/v96.ts').SourceMutation) => {
       const result = await client.call('configuration/sourceWrite', { target, expected_revision, mutation }, 'sources_written');
       return result.revision;
     };
@@ -746,10 +751,10 @@ export class CommandDispatcher {
    * retarget it, and a result from a replaced App Server is never shown.
    */
   async #repairs(
-    target: import("../../../protocol/app-server/v95.ts").SourceTarget | "current" | "current workspace",
+    target: import("../../../protocol/app-server/v96.ts").SourceTarget | "current" | "current workspace",
   ): Promise<CommandOutcome> {
     const { host, session } = this.#context;
-    let workspace: import("../../../protocol/app-server/v95.ts").SourceTarget | undefined;
+    let workspace: import("../../../protocol/app-server/v96.ts").SourceTarget | undefined;
     if (typeof target === "string") {
       if (session !== undefined) {
         const { summary } = await host.client.call("session/summary", { session_id: session.sessionId }, "session_summary");

@@ -171,11 +171,11 @@ impl Run {
                 .unwrap()
                 .insert("json_schema_output".into(), true.into());
         }
-        let mut tools = json!({"codemode":"only", "builtin":{"read":"direct", "write":"code_mode", "edit":"disabled"}});
+        let mut tools = json!({"mode":"code_only", "native":{"read":"direct", "write":"code_mode", "edit":"disabled"}});
         let mut resource = None;
         if matches!(scenario, Scenario::Agent | Scenario::AgentResource { .. }) {
             let profile = if matches!(scenario, Scenario::Agent) {
-                "[tools.builtin]\nwrite = 'code_mode'"
+                "[tools.native]\nwrite = 'code_mode'"
             } else {
                 "[tools.sources.fixture]\nexposure = 'code_mode'\nselection = ['echo']"
             };
@@ -185,33 +185,30 @@ impl Run {
                 .insert("agents".into(), vec![toml::Value::from("writer")].into());
             let profiles = home.join(".agents/agents");
             fs::create_dir_all(&profiles).unwrap();
-            fs::write(profiles.join("writer.toml"), format!("description = 'Workspace writer'\ninstructions = 'Carry out the delegated task.'\n[tools]\ncodemode = 'only'\n{profile}\n")).unwrap();
+            fs::write(profiles.join("writer.toml"), format!("description = 'Workspace writer'\ninstructions = 'Carry out the delegated task.'\n[tools]\nmode = 'code_only'\n{profile}\n")).unwrap();
         }
         match scenario {
             Scenario::Files | Scenario::Agent | Scenario::Hosted => {}
             Scenario::DirectQuestion => {
-                tools["codemode"] = json!("on");
-                tools["builtin"]["ask_user_question"] = json!("direct");
-                tools["builtin"]["write"] = json!("direct");
-                tools["builtin"]["todo_write"] = json!("direct");
+                tools["mode"] = json!("hybrid");
+                tools["native"]["ask_user_question"] = json!("direct");
+                tools["native"]["write"] = json!("direct");
+                tools["native"]["todo_write"] = json!("direct");
             }
-            Scenario::Question => tools["builtin"]["ask_user_question"] = json!("code_mode"),
+            Scenario::Question => tools["native"]["ask_user_question"] = json!("code_mode"),
             Scenario::ReviewTimeout => {
                 config.as_table_mut().unwrap().insert(
                     "model_timeout_policy".into(),
                     toml::Value::try_from(json!({"response_start_timeout_seconds":0.5})).unwrap(),
                 );
             }
-            Scenario::Background => tools["builtin"]["bash"] = json!("code_mode"),
+            Scenario::Background => tools["native"]["bash"] = json!("code_mode"),
             Scenario::Workflow => {
                 config["agent"].as_table_mut().unwrap().insert(
                     "workflows".into(),
                     vec![toml::Value::from("write_once")].into(),
                 );
-                config["agent"]["plugins"].as_table_mut().unwrap().insert(
-                    "scheduler".into(),
-                    toml::Value::try_from(json!({"enabled":true, "exposure":"code_mode"})).unwrap(),
-                );
+                tools["native"]["scheduler"] = json!("code_mode");
                 let workflows = home.join(".agents/workflows");
                 fs::create_dir_all(&workflows).unwrap();
                 fs::write(
@@ -236,10 +233,7 @@ block:
                 .unwrap();
             }
             Scenario::Goal => {
-                config["agent"]["plugins"].as_table_mut().unwrap().insert(
-                    "goal".into(),
-                    toml::Value::try_from(json!({"enabled":true, "exposure":"code_mode"})).unwrap(),
-                );
+                tools["native"]["goal"] = json!("code_mode");
             }
             Scenario::Resource | Scenario::AgentResource { .. } => {
                 let mcp = McpFixture {

@@ -129,9 +129,7 @@ fn spec(
         tools,
         project_instructions,
         skills,
-        crate::local_runtime::config::builtin_root_profile()
-            .extensions
-            .resolve(),
+        crate::extensions::NativeAgentExtensions::none(),
     )
 }
 
@@ -192,7 +190,7 @@ fn spec_with_extensions(
         incarnation: "incarnation-test".to_owned(),
         terminal: crate::runtime::subagent::ipc::ChildTerminalMode::Normal,
     };
-    freeze_selection(&mut child, CodeMode::Off);
+    freeze_selection(&mut child, CodeMode::Direct);
     child
 }
 
@@ -206,14 +204,20 @@ fn freeze_selection(child: &mut SubagentChildSpec, mode: CodeMode) {
         .lower()
         .unwrap();
     profile.extensions = resolved.extensions.clone();
-    profile.tools.codemode = mode;
+    if let Some(todo) = profile.extensions.todo() {
+        profile.tools.native.insert(
+            "todo".into(),
+            todo.exposure.map_or(SourceExposure::Direct, Into::into),
+        );
+    }
+    profile.tools.mode = mode;
     let mut exact = std::collections::BTreeMap::<_, Vec<String>>::new();
     for tool in &resolved.tools {
         match tool {
             ResolvedSubagentTool::Builtin { name, .. } => {
                 profile
                     .tools
-                    .builtin
+                    .native
                     .insert(name.clone(), SourceExposure::Direct);
             }
             ResolvedSubagentTool::Source {
@@ -272,7 +276,7 @@ async fn only_child_routes_bash_jobs_and_todo_without_parent_controls_or_recursi
         Vec::new(),
         crate::extensions::NativeAgentExtensions::with_todo(),
     );
-    freeze_selection(&mut child, CodeMode::Only);
+    freeze_selection(&mut child, CodeMode::CodeOnly);
     let core = LocalConversationCore::compose_subagent_child(
         &child,
         &dependencies(),
@@ -625,30 +629,15 @@ async fn ext256_a_child_projects_only_its_frozen_extension_composition() {
 model = "local/model-a"
 
 
-[agent.plugins]
-[agent.plugins.agent_status]
-enabled = true
-
-[agent.plugins.agent_status.time]
+[agent.context.time]
 enabled = true
 timezone = "America/New_York"
 
-
-[agent.plugins.agent_status.background]
-enabled = true
 "#,
     )
     .expect("an ambient root configuration a rereading child would observe");
 
-    let r1 = serde_json::from_value::<crate::extensions::NativeAgentExtensionsDocument>(
-        serde_json::json!({"todo": {"enabled": true}, "agent_status": {
-            "enabled": true,
-            "time": {"enabled": true, "timezone": "Asia/Shanghai"},
-            "background": {"enabled": false}
-        }}),
-    )
-    .expect("the role extension document parses")
-    .resolve();
+    let r1 = crate::extensions::NativeAgentExtensions::with_agent_status(serde_json::from_value(serde_json::json!({"time":{"enabled":true,"timezone":"Asia/Shanghai"},"background":{"enabled":false}})).unwrap()).and_todo();
     let expected_r1 = EffectivePlugins {
         goal: None,
         agent_status: Some(EffectiveAgentStatusExtension {
@@ -786,17 +775,10 @@ async fn ext256_child_materialization_never_rereads_configuration_for_its_extens
 model = "local/model-a"
 
 
-[agent.plugins]
-[agent.plugins.agent_status]
-enabled = true
-
-[agent.plugins.agent_status.time]
+[agent.context.time]
 enabled = true
 timezone = "America/New_York"
 
-
-[agent.plugins.agent_status.background]
-enabled = true
 "#,
     )
     .expect("an ambient host configuration a rereading child would observe");
@@ -821,11 +803,12 @@ enabled = true
     );
     drop(empty);
 
-    let frozen = serde_json::from_value::<crate::extensions::NativeAgentExtensionsDocument>(
-        serde_json::json!({"agent_status": {"enabled": true, "time": {"timezone": "Asia/Shanghai"}}}),
-    )
-    .expect("role extension document")
-    .resolve();
+    let frozen = crate::extensions::NativeAgentExtensions::with_agent_status(
+        serde_json::from_value(
+            serde_json::json!({"time":{"enabled":true,"timezone":"Asia/Shanghai"}}),
+        )
+        .unwrap(),
+    );
     let composed = LocalConversationCore::compose_subagent_child(
         &spec_with_extensions(
             dir.path(),
@@ -959,7 +942,7 @@ async fn the_final_report_rule_is_runtime_owned_and_terminal_mode_aware() {
 
     drop(normal);
     let mut workflow_spec = spec(dir.path(), vec![builtin("read")], Vec::new(), Vec::new());
-    freeze_selection(&mut workflow_spec, CodeMode::Only);
+    freeze_selection(&mut workflow_spec, CodeMode::CodeOnly);
     workflow_spec.terminal = crate::runtime::subagent::ipc::ChildTerminalMode::WorkflowOutput {
         output_schema: Some(serde_json::json!({"type": "object"})),
     };

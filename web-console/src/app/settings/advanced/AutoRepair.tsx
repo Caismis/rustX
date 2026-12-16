@@ -2,7 +2,7 @@ import { SettingsNotice } from '../SettingsFeedback';
 import { useEffect, useRef } from 'react';
 import { useTranslation } from '../../../locale/react';
 import type { Translate } from '../../../locale/translation';
-import type { ConfigRepairChange, ConfigRepairReceipt } from '../../../../../protocol/app-server/v95';
+import type { ConfigRepairChange, ConfigRepairReceipt } from '../../../../../protocol/app-server/v96';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
 
 /** One redacted native repair change, worded. Never an authored key, identity
@@ -13,7 +13,7 @@ export function repairChangeLabel(tx: Translate, change: ConfigRepairChange): st
     case 'removed_field': return change.object_path === ''
       ? tx('settings:auto-repair.removed-root-field')
       : tx('settings:auto-repair.removed-field', { path: change.object_path });
-    case 'removed_native_tool': return tx(`settings:auto-repair.removed-tool-${change.reason}`, { entry: `agent.tools.builtin[${change.position}]`, name: change.name ?? '' });
+    case 'removed_native_tool': return tx(`settings:auto-repair.removed-tool-${change.reason}`, { entry: `agent.tools.native[${change.position}]`, name: change.name ?? '' });
   }
 }
 

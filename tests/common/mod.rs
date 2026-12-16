@@ -538,7 +538,7 @@ pub fn fixture_tool_selection(
         BUILTIN_TOOL_NAMES, SourceExposure, ToolSelectionDocument,
     };
     ToolSelectionDocument {
-        builtin: tools
+        native: tools
             .definitions()
             .into_iter()
             .filter(|tool| {
@@ -1607,16 +1607,29 @@ pub async fn capability_lease(
     tool_runtime: &rustx::tools::runtime::ConversationToolRuntime,
 ) -> CapabilityFixture {
     let mut activation = rustx::capabilities::AgentActivation::default();
-    activation.profile.extensions = plugin_document(tool_runtime.extensions());
     activation.profile.tools = fixture_tool_selection(&tools);
+    select_extensions(&mut activation.profile, tool_runtime.extensions());
     capability_lease_with(tools, tool_runtime, activation).await
 }
 
-/// Explicit profile input matching this fixture's deliberately composed Plugins.
-pub fn plugin_document(
-    plugins: &rustx::extensions::NativeAgentExtensions,
-) -> rustx::extensions::NativeAgentExtensionsDocument {
-    rustx::extensions::NativeAgentExtensionsDocument::from_composition(plugins)
+pub fn select_extensions(
+    profile: &mut rustx::local_runtime::config::AgentProfileDocument,
+    extensions: &rustx::extensions::NativeAgentExtensions,
+) {
+    use rustx::extensions::ToolExposure;
+    profile.extensions = extensions.context();
+    for (name, group, default) in [
+        ("todo", extensions.todo(), ToolExposure::Direct),
+        ("goal", extensions.goal(), ToolExposure::CodeMode),
+        ("scheduler", extensions.scheduler(), ToolExposure::CodeMode),
+    ] {
+        if let Some(group) = group {
+            profile
+                .tools
+                .native
+                .insert(name.to_owned(), group.exposure.unwrap_or(default).into());
+        }
+    }
 }
 
 /// The same lease, composed against an explicit ordinary activation policy

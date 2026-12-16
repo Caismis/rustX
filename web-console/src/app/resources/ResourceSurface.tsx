@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
-import type { ResourceDefinition, SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v95';
+import type { ResourceDefinition, SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v96';
 import { bindResourceTransfer } from '../../workspaces/resource-transfer';
 import { mcpConnectionIdentity } from '../../bindings/mcp';
 import type { AppServerClient } from '../../client/app-server';
@@ -224,7 +224,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   }
   const changeCreationScope = (next: SettingsTarget, draft: AgentDraft) => {
     const { tools, skills: _skills, ...fields } = draft;
-    setNewAgent(tools ? { ...fields, tools: { builtin: tools.builtin, codemode: tools.codemode, derived: tools.derived } } : fields);
+    setNewAgent(tools ? { ...fields, tools: { native: tools.native, mode: tools.mode } } : fields);
     setQuery('');
     setTab(next.kind === 'user' ? 'global' : 'workspace');
     if (next.kind === 'workspace') setWorkspace(next.id);

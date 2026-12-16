@@ -103,7 +103,14 @@ fn assert_example_resource_snapshot(resources: &RuntimeResourceSnapshot) {
     let tool_names = resources.capability().tool_registry().names();
     assert!(tool_names.contains(&"implement_and_review"));
     assert!(tool_names.contains(&"parallel_review"));
-    assert!(tool_names.contains(&"subagent"));
+    assert!(!tool_names.contains(&"subagent"));
+    assert!(
+        resources
+            .capability()
+            .script_registry()
+            .names()
+            .contains(&"subagent")
+    );
     assert!(!tool_names.contains(&"echo"));
 }
 

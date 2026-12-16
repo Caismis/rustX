@@ -1,4 +1,4 @@
-import type { WorkflowNodeTraceState, WorkflowState } from '../../../../protocol/app-server/v95';
+import type { WorkflowNodeTraceState, WorkflowState } from '../../../../protocol/app-server/v96';
 import type { Translate } from '../../locale/translation';
 import type { StateDotState } from '../../presentation/primitives/StateDot';
 

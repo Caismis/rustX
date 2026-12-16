@@ -1562,7 +1562,7 @@ updates only:
 
 Every other new Settings module (`general/`, `agent/`, `tools/`,
 `extensions/ExtensionsPage.tsx`, `extensions/inventory.ts`,
-`extensions/NativeExtensions.tsx`, `advanced/`, `capability.ts`, `primitives/`,
+`advanced/`, `capability.ts`, `primitives/`,
 `forms/` and `presentation/settings/SettingsWorkflow.module.css`) is
 rustX-authored and carries no DeepSeek header.
 

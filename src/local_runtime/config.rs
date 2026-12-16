@@ -12,10 +12,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::capabilities::selection::ToolSelectionDocument;
-use crate::extensions::{
-    GoalExtensionDocument, NativeAgentExtensions, NativeAgentExtensionsDocument,
-    SchedulerExtensionDocument,
-};
+use crate::extensions::{AgentContextDocument, NativeAgentExtensions};
 use crate::model::deadline::{
     DEFAULT_RESPONSE_START_TIMEOUT, DEFAULT_STREAM_IDLE_TIMEOUT, ModelTimeoutPolicy,
 };
@@ -173,7 +170,7 @@ macro_rules! agent_profile_document {
                     execution_deadline: self.execution_deadline()?,
                     tools: self.tools.clone(),
                     skills: self.skills.clone().unwrap_or_else($default_skills),
-                    extensions: self.extensions.resolve(),
+                    extensions: NativeAgentExtensions::resolve(&self.tools, &self.extensions),
                     workflows: workflows.iter().cloned().collect(),
                     inherit_project_instructions: self.agents_md.inherit,
                     permissions: self.permissions,
@@ -201,8 +198,8 @@ agent_profile_document!(
         pub agents: Vec<SubagentName>,
         #[serde(default)]
         pub workflows: Vec<WorkflowId>,
-        #[serde(default, rename = "plugins")]
-        pub extensions: NativeAgentExtensionsDocument,
+        #[serde(default, rename = "context")]
+        pub extensions: AgentContextDocument,
     }
 );
 
@@ -215,17 +212,10 @@ agent_profile_document!(
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(length(max = 128))]
         pub icon: Option<String>,
-        #[serde(default, rename = "plugins", deserialize_with = "deserialize_child_plugins")]
-        #[schemars(with = "crate::extensions::ChildPlugins")]
-        pub extensions: NativeAgentExtensionsDocument,
+        #[serde(default, rename = "context")]
+        pub extensions: AgentContextDocument,
     }
 );
-
-fn deserialize_child_plugins<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<NativeAgentExtensionsDocument, D::Error> {
-    crate::extensions::ChildPlugins::deserialize(deserializer).map(Into::into)
-}
 
 impl AgentProfileDocument {
     fn validate_scope(&self) -> Result<&[WorkflowId], String> {
@@ -237,11 +227,6 @@ impl AgentProfileDocument {
 impl NamedAgentProfileDocument {
     fn validate_scope(&self) -> Result<&[WorkflowId], String> {
         self.tools.validate_child()?;
-        if self.extensions.goal != GoalExtensionDocument::default()
-            || self.extensions.scheduler != SchedulerExtensionDocument::default()
-        {
-            return Err("Goal and Scheduler require the Root Agent".into());
-        }
         Ok(&[])
     }
 
@@ -605,7 +590,7 @@ impl CurrentRuntimeConfig {
     /// later resource generation or configuration edit reaches it.
     #[must_use]
     pub fn extension_composition(&self) -> NativeAgentExtensions {
-        self.agent.extensions.resolve()
+        NativeAgentExtensions::resolve(&self.agent.tools, &self.agent.extensions)
     }
 
     /// The validated finite model request deadline policy for this runtime.

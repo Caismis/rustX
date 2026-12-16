@@ -92,6 +92,7 @@ fn checkpoint(
         rustx::runtime::identity::CompactionOperationId::new(format!("operation:{id}"));
     store
         .commit_projection(rustx::durable::projection::ProjectionCommitInput {
+            direct: rustx::durable::DirectDeclarations::default(),
             code_mode: None,
             prefix_proof: None,
             grant: rustx::runtime::CancellationSignal::new()

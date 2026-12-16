@@ -312,9 +312,8 @@ def config(base):
 [agent]
 agents = ["explore"]
 [agent.tools]
-codemode = "off"
-builtin = {{read = "direct", bash = "direct"}}
-derived = {{agents = "direct", jobs = "direct"}}
+mode = "direct"
+native = {{read = "direct", bash = "direct"}}
 [agent.model]
 model = "fixture/{MODEL}"
 [providers.fixture]
@@ -341,8 +340,8 @@ shutdown_deadline_seconds = 30
 EXPLORE = '''description = "Read-only repository exploration."
 instructions = "Answer the delegated task from the shared workspace."
 [tools]
-codemode = "off"
-[tools.builtin]
+mode = "direct"
+[tools.native]
 read = "direct"
 bash = "direct"
 '''

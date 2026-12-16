@@ -8,8 +8,8 @@ explicit recreation. The service does not silently migrate or discard them.
 
 ## Create a schedule
 
-Root can enable `[agent.plugins.scheduler]` with `enabled = true`. The four
-[management tools](tool-reference.md#scheduler) default to Code Mode. A script
+Set `scheduler = "code_mode"` under `[agent.tools.native]` to expose the four
+[management tools](tool-reference.md#scheduler) through scripts. A script
 can inspect their signatures with `await api("scheduler")`. Disabling the
 extension withdraws those tools while the service continues existing schedules.
 Named and Workflow Agents have no Scheduler management grant.

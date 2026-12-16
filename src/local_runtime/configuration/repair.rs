@@ -5,7 +5,7 @@
 //! bound source bytes (one exact revision)
 //!   -> editable toml_edit document            syntax error: unresolved, unchanged
 //!   -> eligible edits, one finite pass        schema-unknown fields/tables,
-//!                                             illegal agent.tools.builtin entries
+//!                                             illegal agent.tools.native entries
 //!   -> candidate validation                   production strict source parser,
 //!                                             source restrictions, native semantics
 //!   -> backup, CAS, staged atomic publication  or the source stays unchanged
@@ -70,7 +70,7 @@ pub enum NativeToolRemoval {
     Derived,
     /// An Agent control Tool composed automatically when agents are admitted.
     AgentControl,
-    /// A Tool owned by a Plugin and selected through `agent.plugins`.
+    /// A Tool owned by a Plugin and selected through its native group.
     PluginOwned,
 }
 
@@ -87,7 +87,7 @@ pub enum ConfigRepairChange {
         /// zero-based array position; empty for the document root.
         object_path: String,
     },
-    /// An illegal `agent.tools.builtin` element was deleted.
+    /// An illegal `agent.tools.native` element was deleted.
     RemovedNativeTool {
         /// The element's zero-based position in the authored selection.
         position: u32,
@@ -200,6 +200,7 @@ pub(crate) enum Uneditable {
     NotUtf8,
     RemovedContext,
     ObsoleteDuration(&'static str),
+    ObsoleteTools,
     Syntax {
         line: Option<usize>,
         column: Option<usize>,
@@ -215,6 +216,7 @@ impl Uneditable {
                 "rustx.toml is not valid UTF-8; it cannot be repaired automatically".into()
             }
             Self::ObsoleteDuration(path) => format!("{path} is obsolete; express this duration in seconds with the current field name"),
+            Self::ObsoleteTools => super::super::authoring::OBSOLETE_TOOLS_DIAGNOSTIC.into(),
             Self::RemovedContext => super::super::authoring::REMOVED_CONTEXT_DIAGNOSTIC.into(),
             Self::Syntax { line, column } => format!(
                 "malformed TOML at line {}, column {}; syntax is never repaired automatically",
@@ -281,6 +283,9 @@ pub(crate) fn plan(bytes: &[u8]) -> Result<RepairPlan, Uneditable> {
     if let Some(path) = crate::toml_authoring::obsolete_duration_field(document.as_item()) {
         return Err(Uneditable::ObsoleteDuration(path));
     }
+    if super::super::authoring::has_obsolete_tools(&document) {
+        return Err(Uneditable::ObsoleteTools);
+    }
     reject_obsolete_auxiliary_model_fields(&document)?;
     let mut changes = Vec::new();
     let mut walker = Walker {
@@ -299,8 +304,8 @@ pub(crate) fn plan(bytes: &[u8]) -> Result<RepairPlan, Uneditable> {
     Ok(RepairPlan { changes, candidate })
 }
 
-/// The typed root profile path of `ToolsLayer::builtin`.
-const BUILTIN_SELECTION_PATH: [&str; 3] = ["agent", "tools", "builtin"];
+/// The typed root profile path of `ToolsLayer::native`.
+const BUILTIN_SELECTION_PATH: [&str; 3] = ["agent", "tools", "native"];
 
 fn repair_builtin_selection(document: &mut DocumentMut, changes: &mut Vec<ConfigRepairChange>) {
     use crate::capabilities::selection::{BuiltinSelectionClass, classify_builtin_selection};

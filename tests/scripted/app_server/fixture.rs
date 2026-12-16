@@ -314,7 +314,7 @@ impl Fixture {
             .unwrap()
             .insert("local/b".into(), alternate);
         catalog["agent"].as_table_mut().unwrap().insert("tools".into(),
-            toml::Value::try_from(serde_json::json!({"builtin": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "ls": "direct", "grep": "direct", "bash": "direct", "present": "direct", "ask_user_question": "direct"}, "derived": {"jobs": "direct", "agents": "direct"}})).unwrap());
+            toml::Value::try_from(serde_json::json!({"mode":"direct", "native": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "ls": "direct", "grep": "direct", "bash": "direct", "present": "direct", "ask_user_question": "direct"}})).unwrap());
         // Tool-execution fixtures mutate via fake Builtin tools without a
         // browser Ask; Full Access keeps Plan elevation from denying the turn.
         // Configuration-transition fixtures keep the Plan product default so a

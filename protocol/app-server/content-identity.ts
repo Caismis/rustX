@@ -1,4 +1,4 @@
-import type { CanonicalContentLocator, CheckpointReadCut, ContentRef, ContentSource, EntryReadCut, ObservationReadCut } from './v95.ts';
+import type { CanonicalContentLocator, CheckpointReadCut, ContentRef, ContentSource, EntryReadCut, ObservationReadCut } from './v96.ts';
 
 /** Closed native identities are independent of JSON object property order. */
 export function canonicalLocatorKey(locator: CanonicalContentLocator): string {

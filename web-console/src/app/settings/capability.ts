@@ -1,10 +1,10 @@
-import type { ResourceFamily } from '../../../../protocol/app-server/v95';
+import type { ResourceFamily } from '../../../../protocol/app-server/v96';
 import type { ExtensionFamily } from './projection';
 
 /** What the native App Server actually lets a client do to one resource family.
  *
  * This is derived from the generated protocol, not from the shape the pages
- * would like to have. At App Server v95 the complete set of source-authoring
+ * would like to have. At App Server v96 the complete set of source-authoring
  * operations is `SourceMutation`:
  *
  * ```text
@@ -32,7 +32,7 @@ import type { ExtensionFamily } from './projection';
  * skill       native     none                            config/skills
  * workflow    native     none                            config/workflows
  * python      native     none                            config/source_tools
- * native      n/a        config/todo|goal|agent_status   (it is the config)
+ * native      n/a        config/native_tools   (it is the config)
  * ```
  *
  * `inventory` distinguishes where identities come from: `resolved` means the

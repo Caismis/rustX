@@ -4,7 +4,7 @@ instructions = "You are the read-only navigator for the local-runtime example.\n
 timeout_seconds = 3600
 
 [tools]
-builtin = { read = "direct", find = "direct", grep = "direct" }
+native = { read = "direct", find = "direct", grep = "direct" }
 
 
 [agents_md]

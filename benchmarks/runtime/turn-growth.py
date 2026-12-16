@@ -260,8 +260,8 @@ async def scenario(a, kind, out):
         permission = 'approval_mode = "full_access"\n' if a.git_workspace_mutations else ''
         (out / 'rustx.toml').write_text(f'''{permission}[agent]
 [agent.tools]
-codemode = "off"
-builtin = {{read = "direct", write = "direct", edit = "direct", find = "direct", grep = "direct", bash = "direct"}}
+mode = "direct"
+native = {{read = "direct", write = "direct", edit = "direct", find = "direct", grep = "direct", bash = "direct"}}
 [agent.model]
 model = "fixture/turn-growth"
 [providers.fixture]

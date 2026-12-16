@@ -166,7 +166,7 @@ fn cfg237_check_explain_zero_effects_precise_errors_and_authority() {
     f.role(
         false,
         "reviewer",
-        json!({"description":"Review","tools":{"builtin": {}}}),
+        json!({"description":"Review","tools":{"native": {}}}),
         "SECRET_ROLE_PROMPT",
     );
     let config = json!({"subagents": {}, "agent": {"workflows": []}});
@@ -262,7 +262,7 @@ fn cfg237_graph_paths_reach_diagnostics_with_zero_side_effects() {
     f.role(
         false,
         "reviewer",
-        json!({"description":"Review","tools":{"builtin": {}}}),
+        json!({"description":"Review","tools":{"native": {}}}),
         "Review.",
     );
     f.project(json!({"subagents": {}}));
@@ -369,7 +369,7 @@ fn cfg237_nested_paths_parser_locations_and_compiler_agreement() {
     f.role(
         false,
         "reviewer",
-        json!({"description":"Review","tools":{"builtin": {}}}),
+        json!({"description":"Review","tools":{"native": {}}}),
         "Review.",
     );
     f.project(json!({"subagents": {}}));
@@ -467,13 +467,13 @@ fn cfg3_offline_agent_shadowing_has_zero_external_effects() {
     let user = f.role(
         true,
         "reviewer",
-        json!({"description":"User","tools":{"builtin": {"write":"direct"}}}),
+        json!({"description":"User","tools":{"native": {"write":"direct"}}}),
         "User body",
     );
     let project = f.role(
         false,
         "reviewer",
-        json!({"description":"Project","tools":{"builtin": {"read":"direct"}}}),
+        json!({"description":"Project","tools":{"native": {"read":"direct"}}}),
         "Project body",
     );
     f.project(json!({"subagents": {}, "agent": {"agents": []}}));
@@ -1807,7 +1807,7 @@ async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_i
     )
     .unwrap();
     f.project(json!({"agent": {
-        "tools": {"builtin": {"read":"direct"}, "sources": {
+        "tools": {"native": {"read":"direct"}, "sources": {
             "offline": {"exposure": "code_mode", "selection": "all"},
             "healthy": {"exposure": "code_mode", "selection": "all"}
         }}, "workflows": ["example", "sibling"]
@@ -1890,7 +1890,7 @@ async fn unavailable_code_mode_source_keeps_its_required_hook_fail_closed() {
     );
     f.user(json!({
         "agent": {"model": {"model":"host/one"}, "tools": {
-            "builtin": {"read":"direct"}, "sources": {
+            "native": {"read":"direct"}, "sources": {
                 "offline": {"exposure": "code_mode", "selection": "all"},
                 "healthy": {"exposure": "direct", "selection": [fixture.control.echo()]}
             }
@@ -2057,10 +2057,10 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
     assert_eq!(builtin.config.agent_id.as_str(), "rustx");
     assert_eq!(builtin.provenance["agent_id"], Origin::Builtin);
     f.mcp(true, json!({"service":{"command":"old-command","args":["old"]},"retained":{"command":"retained"}}));
-    f.user(json!({"agent_id": "user", "environment": {"USER_ENTRY":"one","REPLACED":"old"},  "subagents": {}, "agent": {"model": {"model":"host/one", "profile":"custom"}, "tools": {"builtin": {"read":"direct","bash":"direct"}}}}));
+    f.user(json!({"agent_id": "user", "environment": {"USER_ENTRY":"one","REPLACED":"old"},  "subagents": {}, "agent": {"model": {"model":"host/one", "profile":"custom"}, "tools": {"native": {"read":"direct","bash":"direct"}}}}));
     f.mcp(false, json!({"service":{"command":"new-command"}}));
     f.project(
-        json!({"environment": {"REPLACED":"new"},  "subagents": {}, "agent": {"model": {"model":"host/two"}, "tools": {"builtin": {}}}}),
+        json!({"environment": {"REPLACED":"new"},  "subagents": {}, "agent": {"model": {"model":"host/two"}, "tools": {"native": {}}}}),
     );
     let resolved = f.resolve();
     assert!(matches!(
@@ -2068,7 +2068,21 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
         Origin::Workspace { .. }
     ));
     assert_eq!(resolved.config.agent_id.as_str(), "user");
-    assert!(resolved.config.agent.tools.builtin.is_empty());
+    assert_eq!(
+        resolved
+            .config
+            .agent
+            .tools
+            .native
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["bash", "read"]
+    );
+    assert!(matches!(
+        resolved.provenance["agent.tools.native.read"],
+        Origin::User { .. }
+    ));
     assert_eq!(resolved.config.environment.len(), 2);
     assert_eq!(resolved.config.environment["REPLACED"], "new");
     let service =
@@ -2102,7 +2116,7 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
         [] as [crate::runtime::subagent::catalog::SubagentName; 0]
     );
     assert_eq!(
-        empty.config.agent.tools.builtin.keys().collect::<Vec<_>>(),
+        empty.config.agent.tools.native.keys().collect::<Vec<_>>(),
         ["bash", "read"]
     );
 }
@@ -2118,7 +2132,7 @@ fn optional_explicit_malformed_and_typed_rejections_are_distinct() {
         "invalid = [",
         "[skills]\nsources = ['global']",
         "[agent]\nno_builtin_tools = true",
-        "[agent.tools]\nbuiltin = {unknown = 'direct'}",
+        "[agent.tools]\nnative = {unknown = 'direct'}",
     ] {
         std::fs::write(f.host.launch_directory.join("rustx.toml"), text).unwrap();
         assert!(resolve(&f.request, &f.host).is_err(), "{text}");
@@ -2458,7 +2472,7 @@ fn workspace_authors_approval_mode_without_granting_root_tools() {
         resolved.config.approval_mode,
         crate::runtime::ApprovalMode::Plan
     );
-    assert!(resolved.config.agent.tools.builtin.is_empty());
+    assert!(resolved.config.agent.tools.native.is_empty());
     assert!(matches!(
         resolved.provenance["approval_mode"],
         Origin::Workspace { .. }
@@ -2487,7 +2501,7 @@ async fn root_rejects_supplemental_guidance_and_retains_named_agent_discovery() 
     f.role(
         true,
         "reader",
-        json!({"description":"User reader", "tools":{"builtin": {"read":"direct"}}}),
+        json!({"description":"User reader", "tools":{"native": {"read":"direct"}}}),
         "User instructions",
     );
     let launch = f.resolve();
@@ -2527,7 +2541,7 @@ async fn launch_freezes_discovered_skills_with_workspace_precedence() {
         .unwrap();
     }
     // No explicit Skill selection: pi-style automatic advertisement.
-    f.project(json!({"agent":{"tools":{"builtin": {"read":"direct"}}}}));
+    f.project(json!({"agent":{"tools":{"native": {"read":"direct"}}}}));
     let launch = f.resolve();
     let shared = launch
         .inspection
@@ -2763,9 +2777,9 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
         json!({"optional": {"command": "must-never-spawn", "env": {"TOKEN": "SECRET_SOURCE_ENV"}}}),
     );
     f.project(json!({
-        "agent": {"tools": {"builtin": {"read":"direct"}, "sources": {"optional": {"exposure":"direct","selection":["inspect"]}}}, "skills": "all", "workflows": ["example"]}
+        "agent": {"tools": {"native": {"read":"direct"}, "sources": {"optional": {"exposure":"direct","selection":["inspect"]}}}, "skills": "all", "workflows": ["example"]}
     }));
-    f.role(false, "reviewer", json!({"description":"Review", "tools":{"builtin": {"read":"direct"},"sources":{"absent":{"exposure":"direct","selection":["inspect"]}}}, "skills":["review"]}), "SECRET_AGENT_BODY");
+    f.role(false, "reviewer", json!({"description":"Review", "tools":{"native": {"read":"direct"},"sources":{"absent":{"exposure":"direct","selection":["inspect"]}}}, "skills":["review"]}), "SECRET_AGENT_BODY");
     for root in [
         &f.host.home_directory.join("rustx"),
         &f.host.launch_directory,

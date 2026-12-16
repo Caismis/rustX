@@ -78,7 +78,7 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
       await expect(form.getByLabel('Description', { exact: true })).toHaveValue('');
       await expect(form.getByLabel('System prompt', { exact: true })).toHaveValue('');
       await form.getByRole('tab', { name: 'Tools & skills', exact: true }).click();
-      await form.getByRole('checkbox', { name: 'read', exact: true }).check();
+      await choose(form, 'Exposure for read', 'Direct');
       await save();
       const sourceFile = join(fixture.workspaceA, '.agents/agents/optional.toml');
       const preserved = readFileSync(sourceFile, 'utf8');

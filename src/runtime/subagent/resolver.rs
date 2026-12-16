@@ -297,7 +297,7 @@ pub struct ResolvedSubagentSpec {
 ///
 /// ```text
 /// agent name                 the named role identity the child runs as
-/// tool policy                mode, derived preferences, exact exposure overrides,
+/// tool policy                mode, native groups, exact exposure overrides,
 ///                            and the frozen direct and script routes
 /// instructions               the exact child instruction document
 /// execution deadline         the frozen whole-lifecycle bound
@@ -1840,7 +1840,7 @@ mod tests {
     fn every_origin_freezes_its_exact_source_identity() {
         let resolved = resolve_tools(
             &definition(selection(r#"
-                builtin.read = 'direct'
+                native.read = 'direct'
                 sources.github = {exposure = 'direct', selection = ['get_issue']}
                 sources."python:symbols" = {exposure = 'code_mode', selection = ['repository_symbols']}
             "#)),
@@ -2071,7 +2071,7 @@ mod tests {
             ),
         ]);
         let builtin = resolve_tools(
-            &definition(selection("builtin.read = 'direct'")),
+            &definition(selection("native.read = 'direct'")),
             &catalog,
             &ready(),
         )
@@ -2125,7 +2125,7 @@ mod tests {
                 diagnostic: AgentProfileDiagnostic::Tool(ToolSelectionError::ExactToolAbsent { name, .. })
             }) if name == "get_issue"
         ));
-        let write = definition(selection("builtin.write = 'direct'"));
+        let write = definition(selection("native.write = 'direct'"));
         assert!(matches!(
             resolve_tools(&write, &catalog, &availability),
             Err(SubagentResolutionError::InvalidProfile {
@@ -2161,7 +2161,7 @@ mod tests {
     fn cfg332_named_profile_resolves_independently_of_root_tool_and_plugin_visibility() {
         let available = available();
         let definition = role_with(
-            selection("builtin.read = 'direct'"),
+            selection("native.read = 'direct'"),
             crate::extensions::NativeAgentExtensions::none().and_todo(),
         );
         let resolved = resolve_tools(&definition, &available, &ready()).unwrap();
@@ -2339,7 +2339,7 @@ mod tests {
     fn sub258_the_profile_digest_is_independent_of_the_source_definition_digest() {
         let spec = frozen_spec();
         let other_definition = role_with(
-            selection("builtin.read = 'direct'"),
+            selection("native.read = 'direct'"),
             crate::extensions::NativeAgentExtensions::with_todo(),
         );
 
@@ -2365,9 +2365,9 @@ mod tests {
         let mut variants = vec![base.clone()];
 
         for document in [
-            "codemode = 'only'",
-            "derived.jobs = 'direct'",
-            "derived.mcp_resources = 'code_mode'",
+            "mode = 'code_only'",
+            "native.todo = 'direct'",
+            "native.todo = 'code_mode'",
             "sources.github = { exposure = 'code_mode', selection = ['fetch'] }",
             "sources.github = { exposure = 'code_mode', selection = ['fetch'], tool_exposure = {fetch = 'code_mode'} }",
         ] {

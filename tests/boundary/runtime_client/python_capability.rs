@@ -39,8 +39,8 @@ async fn capability_projection_covers_native_python_and_skills() {
     .agent_activation(rustx::capabilities::AgentActivation {
         profile: {
             let mut profile = rustx::capabilities::AgentActivation::default().profile;
-            profile.tools.codemode = rustx::capabilities::selection::CodeMode::Off;
-            profile.tools.builtin = [
+            profile.tools.mode = rustx::capabilities::selection::CodeMode::Direct;
+            profile.tools.native = [
                 (
                     "read".into(),
                     rustx::capabilities::selection::SourceExposure::Direct,

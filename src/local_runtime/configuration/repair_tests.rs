@@ -338,18 +338,18 @@ fn unknown_tool(position: u32) -> ConfigRepairChange {
 
 #[test]
 fn the_issue_example_converges_to_its_documented_result() {
-    let before = "[agent.tools.builtin]\nread = 'direct'\nold_tool = 'direct'\ngrep = 'code_mode'\n\n[agent.plugins.todo]\nenabled = true\nunknown_permission = true\n\n[native_tools.old_tool]\napproval = \"always\"\n";
+    let before = "[agent.tools.native]\nread = 'direct'\nold_tool = 'direct'\ngrep = 'code_mode'\n\n[agent.context.time]\nenabled = true\nunknown_permission = true\n\n[native_tools.old_tool]\napproval = \"always\"\n";
     let plan = plan(before.as_bytes()).unwrap();
     assert_eq!(
         String::from_utf8(plan.candidate.clone()).unwrap(),
-        "[agent.tools.builtin]\nread = 'direct'\ngrep = 'code_mode'\n\n[agent.plugins.todo]\nenabled = true\n"
+        "[agent.tools.native]\nread = 'direct'\ngrep = 'code_mode'\n\n[agent.context.time]\nenabled = true\n"
     );
     assert_eq!(
         plan.changes,
         vec![
             // Issue #544: the whole obsolete native_tools overlay is unknown.
             removed(""),
-            removed("agent.plugins.todo"),
+            removed("agent.context.time"),
             unknown_tool(1),
         ]
     );
@@ -397,7 +397,7 @@ allow = ["*"]
 [native_tools.bash]
 allow_unsandboxed = true
 
-[agent.plugins.goal]
+[agent.context.time]
 enabled = true
 permissions = { escalate = true }
 
@@ -424,7 +424,7 @@ trust_all = true
             // Issue #544: obsolete execution overlays are unknown top-level tables.
             removed(""),
             removed(""),
-            removed("agent.plugins.goal"),
+            removed("agent.context.time"),
             removed("agent.model.max_output_tokens"),
             removed("subagents"),
         ]
@@ -489,11 +489,11 @@ CUSTOM_TOKEN = "SECRET_ENV"
 
 #[test]
 fn comments_and_unrelated_bytes_survive_deletions() {
-    let text = "# head comment\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\nstale = 'x'\n\n[agent.tools]\n# list comment\n[agent.tools.builtin]\nread = 'direct' # first\nnope = 'direct'\ngrep = 'direct'\n";
+    let text = "# head comment\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\nstale = 'x'\n\n[agent.tools]\n# list comment\n[agent.tools.native]\nread = 'direct' # first\nnope = 'direct'\ngrep = 'direct'\n";
     let repaired = candidate(text);
     assert_eq!(
         repaired,
-        "# head comment\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\n\n[agent.tools]\n# list comment\n[agent.tools.builtin]\nread = 'direct' # first\ngrep = 'direct'\n"
+        "# head comment\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\n\n[agent.tools]\n# list comment\n[agent.tools.native]\nread = 'direct' # first\ngrep = 'direct'\n"
     );
 }
 
@@ -520,7 +520,7 @@ fn native_tool_entries_are_classified_by_the_native_domain() {
     selection.push("not_a_native_tool".into());
     selection.push(String::new());
     let text = format!(
-        "[agent.tools.builtin]\n{}\n",
+        "[agent.tools.native]\n{}\n",
         selection
             .iter()
             .map(|name| format!("{name:?} = 'direct'"))
@@ -549,7 +549,7 @@ fn native_tool_entries_are_classified_by_the_native_domain() {
     assert_eq!(changes(&text), expected);
     let repaired: RuntimeLayer = crate::toml_authoring::parse(candidate(&text).as_bytes()).unwrap();
     assert_eq!(
-        repaired.agent.unwrap().tools.unwrap().builtin.unwrap(),
+        repaired.agent.unwrap().tools.unwrap().native.unwrap(),
         ordinary
             .into_iter()
             .map(|name| (name, crate::capabilities::selection::SourceExposure::Direct))
@@ -557,7 +557,7 @@ fn native_tool_entries_are_classified_by_the_native_domain() {
     );
     // A non-string element is a known-field type error, never a selection edit.
     assert_eq!(
-        changes("[agent.tools]\nbuiltin = [\"read\", 3, \"read\"]\n"),
+        changes("[agent.tools]\nnative = [\"read\", 3, \"read\"]\n"),
         [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
     );
 }
@@ -594,7 +594,7 @@ fn syntax_and_encoding_are_never_edited() {
 #[test]
 fn identical_rules_apply_to_user_and_workspace_sources() {
     let fixture = Fixture::new();
-    let text = format!("legacy = true\n{USER}[agent.plugins.todo]\nenabled = true\nstale = 1\n");
+    let text = format!("legacy = true\n{USER}[agent.context.time]\nenabled = true\nstale = 1\n");
     for target in [SourceTarget::User, fixture.workspace.clone()] {
         fixture.write(&target, &text);
         assert_eq!(fixture.repair(&target, &target), RepairOutcome::Committed);
@@ -603,7 +603,7 @@ fn identical_rules_apply_to_user_and_workspace_sources() {
         assert_eq!(receipt.target, target);
         assert_eq!(
             receipt.changes,
-            vec![removed(""), removed("agent.plugins.todo")]
+            vec![removed(""), removed("agent.context.time")]
         );
     }
     assert_eq!(
@@ -632,7 +632,7 @@ fn a_process_bound_config_override_is_repaired_in_place() {
 #[test]
 fn a_committed_repair_keeps_one_exact_private_backup_outside_the_workspace() {
     let fixture = Fixture::new();
-    let original = format!("{USER}\n[agent.plugins.todo]\nenabled = true\nlegacy = 'SECRET_X'\n");
+    let original = format!("{USER}\n[agent.context.time]\nenabled = true\nlegacy = 'SECRET_X'\n");
     fixture.write(&fixture.workspace, &original);
     fixture.write(&SourceTarget::User, USER);
     assert_eq!(
@@ -1022,10 +1022,10 @@ fn the_ledger_forgets_the_least_recent_workspace_beyond_its_bound() {
 #[test]
 fn inline_tool_removals_preserve_other_exposures() {
     let repaired = candidate(
-        "[agent.tools]\nbuiltin = { read = 'direct', nope = 'direct', grep = 'disabled' }\n",
+        "[agent.tools]\nnative = { read = 'direct', nope = 'direct', grep = 'disabled' }\n",
     );
     let repaired: RuntimeLayer = crate::toml_authoring::parse(repaired.as_bytes()).unwrap();
-    let builtin = repaired.agent.unwrap().tools.unwrap().builtin.unwrap();
+    let builtin = repaired.agent.unwrap().tools.unwrap().native.unwrap();
     assert_eq!(builtin.len(), 2);
     assert_eq!(
         builtin["grep"],
@@ -3558,7 +3558,7 @@ ZSECRETZ_ENV = "zsecretz-value"
 model = "zsecretz-provider/zsecretz-model"
 
 [agent.tools]
-builtin = {read = 'direct', zsecretz_tool = 'direct', "zsecretz-\u0007-tool" = 'direct'}
+native = {read = 'direct', zsecretz_tool = 'direct', "zsecretz-\u0007-tool" = 'direct'}
 
 [agent.tools.sources."mcp:zsecretz-source"]
 exposure = 'direct'
@@ -3689,7 +3689,7 @@ fn known_native_tool_removals_keep_their_native_identity() {
     let control = crate::tools::native::AGENT_CONTROL_TOOL_NAMES[0];
     let plugin = crate::tools::native::TODO_TOOL_NAME;
     let text = format!(
-        "[agent.tools.builtin]\ngrep = 'direct'\n{control} = 'direct'\n{plugin} = 'direct'\njob_list = 'direct'\nzsecretz = 'direct'\n"
+        "[agent.tools.native]\ngrep = 'direct'\n{control} = 'direct'\n{plugin} = 'direct'\njob_list = 'direct'\nzsecretz = 'direct'\n"
     );
     assert_eq!(
         changes(&text),
@@ -3702,7 +3702,7 @@ fn known_native_tool_removals_keep_their_native_identity() {
     );
     // A name differing from a native one only by case is not that Tool.
     assert_eq!(
-        changes("[agent.tools.builtin]\nGREP = 'direct'\n"),
+        changes("[agent.tools.native]\nGREP = 'direct'\n"),
         vec![unknown_tool(0)]
     );
 }
@@ -5353,5 +5353,20 @@ fn standalone_hooks_cfg3_capture_rejects_discovery_changes_after_policy_snapshot
         );
         let after = resolved(&fixture).unwrap();
         assert_ne!(before, after, "{mutation}");
+    }
+}
+
+#[test]
+fn obsolete_tool_grants_require_an_explicit_rewrite() {
+    for text in [
+        "[agent.plugins.todo]\nenabled = true",
+        "[agent.tools.derived]",
+        "[agent.tools.builtin]\nread = 'direct'",
+        "agent.tools.codemode = 'on'",
+    ] {
+        assert!(
+            matches!(plan(text.as_bytes()), Err(Uneditable::ObsoleteTools)),
+            "{text}"
+        );
     }
 }

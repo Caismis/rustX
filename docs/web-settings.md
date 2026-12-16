@@ -34,7 +34,7 @@ Settings is organized by product task into six sections:
 | **Models** | Provider list → Provider detail (icon, Base URL, shared API format, API Key and its Models; credential source under Connection options) → one Model dialog (identity, limits, then capabilities and Model Profiles under Advanced). All Models and the default model for new Sessions follow the Provider panel. |
 | **Agent** | Direct editing of global `AGENTS.md` and the project-guidance switch. Root identity, description and inline instructions are not WebUI settings. |
 | **Tools & Permissions** | Approval mode, Code Mode, builtin exposure, derived dependencies, external sources, and Effective Tools |
-| **Extensions** | Managed Python sources and the native Todo, Goal, Scheduler, and Agent Status extensions |
+| **Extensions** | Managed Python sources and links to Todo, Goal and Scheduler in Tools & Permissions |
 | **Advanced** | Context limits, timeouts, concurrent subagent limits, environment variables and **Rescan configuration files**. **Auto Repair** appears for a repair receipt, a malformed document or an explicit inspection request. **Connection** is a sub-surface of Advanced, not a separate Settings section. |
 
 MCP, Skills, Subagents and Workflows have independent modules with Global and
@@ -97,11 +97,13 @@ for any earlier section route. Each primary page and each detail inside it is a
 navigation fact of the one Settings navigation machine, so returning to a page
 restores the detail the user left, and a new target starts with none.
 
-Provider and Model edits address independent identities. Workspace
-replacement edits complete objects. Each builtin offers Direct, Code Mode,
-or Disabled. Derived groups show their dependencies and automatic or explicit
-exposure. **Effective Tools** shows native direct and script availability,
-policy origins, and pending catalogs without opening connections.
+Provider and Model edits address independent identities. In Tools & Permissions,
+choose Direct, Hybrid, or Code Only. Search by group, member or source.
+Set a native group to Direct, Code Mode, or Disabled. Reset a Workspace entry
+to inherit the User value. Check the route preview before saving. Automatic
+dependencies are read-only. **Effective Tools** shows admitted routes and
+policy origins without opening pending connections. Check the active Session
+for committed Direct declarations. Configure time and timezone in Context.
 
 Standalone and plugin MCP share the server editor. Check the binding, scope,
 version, and parent availability before selecting All or exact names. Per raw
@@ -397,7 +399,7 @@ Provenance is looked up by the exact native key a semantic unit owns
 (`providers.<id>`, `models.<id>`, `agent.tools.sources.<id>`,
 `environment.<name>`,
 `mcp_servers.<id>`, and whole-unit paths such as `agent.model`,
-`agent.tools.builtin` or `context`). Sibling identities are independent: one
+`agent.tools.native` or `context`). Sibling identities are independent: one
 Provider resolving to User never depends on another Provider's name or length. A
 container whose members genuinely disagree reports mixed origins instead of
 electing one. Process settings are User-only and consume native hot/restart

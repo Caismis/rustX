@@ -531,3 +531,58 @@ fn native_request_transaction_validation_refreshes_valid_changed_configuration_a
     assert_eq!(original.effective_system_prompt, snapshot.effective_system_prompt);
     assert_eq!(configuration::CONFIGURATION_DECODES.with(std::cell::Cell::get), 3);
 }
+
+#[test]
+fn old_request_store_is_rejected_before_reconstruction_or_observation() {
+    #[derive(Debug)]
+    struct RejectedRecovery;
+    impl OwnershipLock for RejectedRecovery {
+        fn ownership_mutation(&self) -> std::io::Result<Box<dyn std::any::Any + Send>> {
+            panic!("rejected recovery must not acquire a mutation guard")
+        }
+    }
+
+    fn recover(id: ConversationId, path: &std::path::Path) -> Result<SqliteConversationStore, ConversationStoreError> {
+        SqliteConversationStore::recover_existing(id, path, Arc::new(RejectedRecovery))
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("old-request.sqlite");
+    let id = ConversationId::generate();
+    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    store.initialize(&[]).unwrap();
+    let snapshot = configuration_snapshot(&store, 1);
+    store.commit_model_turn_start(&[], &snapshot, Utc::now()).unwrap();
+    {
+        let db = store.lock().unwrap();
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        db.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        ).unwrap();
+        assert_eq!(db.execute(
+            "UPDATE document_revisions SET content=json_remove(content,'$.snapshot.tool_mode')
+             WHERE kind='request' AND json_type(content,'$.snapshot.tool_mode') IS NOT NULL",
+            [],
+        ).unwrap(), 1);
+        db.pragma_update(None, "user_version", 0).unwrap();
+    }
+    drop(store);
+    let wal = directory.path().join("old-request.sqlite-wal");
+    let main_before = std::fs::read(&path).unwrap();
+    let wal_before = std::fs::read(&wal).unwrap();
+    assert!(wal_before.len() > 32, "expected frames beyond the WAL header");
+    for open in [
+        SqliteConversationStore::open,
+        SqliteConversationStore::open_existing,
+        SqliteConversationStore::open_for_archive,
+        recover,
+    ] {
+        let Err(error) = open(id.clone(), &path) else {
+            panic!("admitted a store without a frozen tool mode");
+        };
+        assert!(error.to_string().contains("Unsupported Session store format 0"), "{error}");
+        assert!(std::fs::read(&path).unwrap() == main_before, "database changed");
+        assert!(std::fs::read(&wal).unwrap() == wal_before, "WAL changed");
+    }
+}

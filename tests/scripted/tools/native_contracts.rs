@@ -497,7 +497,7 @@ fn selection_registry(fixture: &common::NativeFixture) -> rustx::tools::executor
             skills: rustx::runtime::agent_profile::AgentSkillSelection::default(),
             inherit_project_instructions: false,
             permissions: None,
-            extensions: rustx::extensions::NativeAgentExtensionsDocument::default().resolve(),
+            extensions: rustx::extensions::NativeAgentExtensions::none(),
             workflows: std::collections::BTreeSet::default(),
         },
         "worker.md".into(),
@@ -609,28 +609,28 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
     // Agent selection owns the exact tool set supplied to every model.
     use rustx::capabilities::selection::{CodeMode, SourceExposure};
     for (mode, selected, expected) in [
-        (CodeMode::Off, vec![], vec![]),
-        (CodeMode::On, vec![], vec!["codemode"]),
-        (CodeMode::On, vec!["read"], vec!["read", "codemode"]),
-        (CodeMode::Only, vec!["read", "bash"], vec!["codemode"]),
-        (CodeMode::Off, vec!["read", "grep"], vec!["read", "grep"]),
+        (CodeMode::Direct, vec![], vec![]),
+        (CodeMode::Hybrid, vec![], vec!["codemode"]),
+        (CodeMode::Hybrid, vec!["read"], vec!["read", "codemode"]),
+        (CodeMode::CodeOnly, vec!["read", "bash"], vec!["codemode"]),
+        (CodeMode::Direct, vec!["read", "grep"], vec!["read", "grep"]),
         (
-            CodeMode::On,
+            CodeMode::Hybrid,
             vec!["read", "bash"],
             vec!["read", "bash", "codemode"],
         ),
         (
-            CodeMode::Off,
+            CodeMode::Direct,
             vec!["read", "bash"],
             vec!["read", "bash", "job_list", "job_output", "job_kill"],
         ),
     ] {
-        let direct_reader =
-            mode != CodeMode::Only && (selected.contains(&"read") || selected.contains(&"bash"));
-        let advertises_skills = direct_reader || mode != CodeMode::Off;
+        let direct_reader = mode != CodeMode::CodeOnly
+            && (selected.contains(&"read") || selected.contains(&"bash"));
+        let advertises_skills = direct_reader || mode != CodeMode::Direct;
         let mut selection = Selection::default();
-        selection.profile.tools.codemode = mode;
-        selection.profile.tools.builtin = selected
+        selection.profile.tools.mode = mode;
+        selection.profile.tools.native = selected
             .into_iter()
             .map(|name| (name.into(), SourceExposure::Direct))
             .collect();
@@ -654,13 +654,13 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
         assert_eq!(snapshot.skills().packages().len(), 1);
         let mut script = snapshot.script_registry().names();
         script.sort_unstable();
-        let mut expected_script: Vec<_> = if mode == CodeMode::Off {
+        let mut expected_script: Vec<_> = if mode == CodeMode::Direct {
             Vec::new()
         } else {
             selection
                 .profile
                 .tools
-                .builtin
+                .native
                 .keys()
                 .map(String::as_str)
                 .collect()
@@ -783,7 +783,7 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
             requests[0]
                 .effective_system_prompt
                 .contains("api() in codemode to find an available file reader"),
-            mode != CodeMode::Off && !direct_reader
+            mode != CodeMode::Direct && !direct_reader
         );
         assert_eq!(
             requests[0]
@@ -821,7 +821,7 @@ async fn invalid_exact_selection_rejects_capability_preparation_without_fallback
         vec![""],
     ] {
         let mut selection = Selection::default();
-        selection.profile.tools.builtin = names
+        selection.profile.tools.native = names
             .into_iter()
             .map(|name| {
                 (
@@ -854,7 +854,7 @@ async fn filtered_calls_cannot_recover_available_native_or_generated_dispatchers
             rustx::capabilities::AgentActivation {
                 profile: {
                     let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                    profile.tools.codemode = rustx::capabilities::selection::CodeMode::Off;
+                    profile.tools.mode = rustx::capabilities::selection::CodeMode::Direct;
                     profile
                 },
                 ..Default::default()
@@ -947,7 +947,7 @@ async fn main_no_direct_tools_coexists_with_independent_workflow_terminal_author
         rustx::capabilities::AgentActivation {
             profile: {
                 let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                profile.tools.codemode = rustx::capabilities::selection::CodeMode::Off;
+                profile.tools.mode = rustx::capabilities::selection::CodeMode::Direct;
                 profile
             },
             ..Default::default()
@@ -1037,7 +1037,7 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
         rustx::capabilities::AgentActivation {
             profile: {
                 let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                profile.tools.builtin = [(
+                profile.tools.native = [(
                     "bash".into(),
                     rustx::capabilities::selection::SourceExposure::Direct,
                 )]
@@ -1082,7 +1082,7 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
         agent_activation: rustx::capabilities::AgentActivation {
             profile: {
                 let mut p = rustx::local_runtime::config::AgentProfileDocument::default();
-                p.tools.builtin = [(
+                p.tools.native = [(
                     "write".into(),
                     rustx::capabilities::selection::SourceExposure::Direct,
                 )]

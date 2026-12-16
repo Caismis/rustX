@@ -521,7 +521,7 @@ malformed rustx.toml
   config-backed pages (Models, Agent, Tools & Permissions, Advanced editors)
       → no structured editor, no add/override/remove action
       → "Repair malformed source" (`repair_config`), fenced on the exact revision
-  Extensions → Native extensions and each resource's root availability
+  Extensions → Configure tools and each resource’s root availability
       → closed on the same terms (they are rustx.toml units)
   Advanced diagnostics and rescan
       → always available: a document that does not parse is when they matter
@@ -1043,20 +1043,19 @@ available. Settings renders native per-unit state without inferring field impact
 
 ## Coverage and native limits
 
-Agent edits Root identity, description, instructions and project guidance.
-Tools & Permissions edits approval, Native Tools, Tool-source selection, Skill
-visibility, the delegation allowlists and MCP permission modes. Advanced edits
-model and Tool deadlines, environment and child capacity. App Server
-process policy is User-only. Native classification distinguishes hot fields from restart fields;
-the source projection retains desired and actual process bindings across reopening.
-Reverting desired to actual clears restart state through native authority.
+Agent edits guidance and the optional time and timezone context.
+Tools & Permissions edits approval, tool mode, native exposure and source grants.
+Extensions links to the same editor in the current scope. The Workspace native
+map contains only explicit entries. Reset drops an entry and exposes its Global
+value. Disabling a tool records an explicit denial. The automatic dependencies
+are read-only. A Session inspection reads the adopted effective configuration
+for the Root and uses checkpoint evidence for a child. Missing declarations
+stay unknown.
 
-Root model selection, Native/source Tools, Skills, native extensions, named
-Agents, Workflows and AGENTS.md guidance use native semantic units. Agent Status
-contributor selectors preserve unspecified/default intent; the UI does not
-substitute `false` for a native default. The native extensions (Todo, Goal,
-Agent Status) remain the closed Rust set; there is no plugin runtime,
-installation flow or marketplace.
+Advanced edits model and Tool deadlines, environment and child capacity. App Server
+process policy is User-only. Native classification distinguishes hot fields from restart fields.
+The source projection retains desired and actual process bindings across reopening.
+Reverting desired to actual clears restart state through native authority.
 
 Resource cards separate source ownership/shadowing, validity, preparation and
 Root selection. MCP transport badges/forms prefer an explicit type, then infer
@@ -1137,7 +1136,7 @@ Settings.tsx               header (target, lifecycle, Reload configuration) + on
 general/GeneralPage.tsx    client-owned Appearance
 models/ModelsPage.tsx      default model; Provider list → Provider detail → Model detail
 agent/AgentPage.tsx        Root identity, description, instructions, project guidance
-tools/ToolsPage.tsx        approval, Native Tools, sources, Skills, allowlists, policies
+tools/ToolsPage.tsx        approval, tool mode, native exposure, source grants
 extensions/                inventory.ts (facts), ExtensionsPage (list/filter/search),
                            ExtensionDetail (definition + root availability), NativeExtensions
 advanced/AdvancedPage.tsx  runtime limits, environment, process policy, diagnostics, rescan

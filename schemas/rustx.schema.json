@@ -22,6 +22,13 @@
             }
           ]
         },
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextLayer"
+            }
+          ]
+        },
         "description": {
           "type": [
             "string"
@@ -31,13 +38,6 @@
           "anyOf": [
             {
               "$ref": "#/$defs/ModelLayer"
-            }
-          ]
-        },
-        "plugins": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PluginsLayer"
             }
           ]
         },
@@ -93,32 +93,6 @@
         }
       ],
       "description": "Prompt visibility within a frozen Skill catalog; never filesystem authority."
-    },
-    "AgentStatusExtensionDocument": {
-      "additionalProperties": false,
-      "description": "The authored Agent Status extension.\n\n`enabled` composes the extension in or out of the runtime as a whole;\n`time` and `background` remain the two bounded status contributors, with\nexactly the semantics they had before the migration.",
-      "properties": {
-        "background": {
-          "$ref": "#/$defs/BackgroundStatusConfig",
-          "default": {
-            "enabled": true
-          },
-          "description": "The Background contributor configuration."
-        },
-        "enabled": {
-          "default": false,
-          "description": "Whether this composition includes the Agent Status extension at all.\n\nWith `false` the runtime composes no status engine: the Agent Loop\nemits no Agent Status and is otherwise a completely ordinary\n`ConversationRuntime`.",
-          "type": "boolean"
-        },
-        "time": {
-          "$ref": "#/$defs/TimeStatusConfig",
-          "default": {
-            "enabled": true
-          },
-          "description": "The Time contributor configuration."
-        }
-      },
-      "type": "object"
     },
     "AllTools": {
       "enum": [
@@ -295,18 +269,6 @@
         }
       ]
     },
-    "BackgroundStatusConfig": {
-      "additionalProperties": false,
-      "description": "Configuration of the bounded Background status contributor.",
-      "properties": {
-        "enabled": {
-          "default": true,
-          "description": "Whether Background participates in an available Agent Status opportunity.",
-          "type": "boolean"
-        }
-      },
-      "type": "object"
-    },
     "Capabilities": {
       "additionalProperties": false,
       "properties": {
@@ -412,9 +374,9 @@
     "CodeMode": {
       "description": "Global projection is applied after composing the principal's dependencies.",
       "enum": [
-        "off",
-        "on",
-        "only"
+        "direct",
+        "hybrid",
+        "code_only"
       ],
       "type": "string"
     },
@@ -459,36 +421,22 @@
       },
       "type": "object"
     },
-    "CredentialSource": {
-      "description": "The declared source of one provider credential.\n\nThe syntax is exactly two forms and is never extended implicitly: a\nliteral string, or `$ENV_VAR`.",
-      "type": "string"
-    },
-    "DerivedToolPreferences": {
+    "ContextLayer": {
       "additionalProperties": false,
       "properties": {
-        "agents": {
+        "time": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ToolExposure"
-            }
-          ]
-        },
-        "jobs": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExposure"
-            }
-          ]
-        },
-        "mcp_resources": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExposure"
+              "$ref": "#/$defs/TimePreference"
             }
           ]
         }
       },
       "type": "object"
+    },
+    "CredentialSource": {
+      "description": "The declared source of one provider credential.\n\nThe syntax is exactly two forms and is never extended implicitly: a\nliteral string, or `$ENV_VAR`.",
+      "type": "string"
     },
     "EnvironmentReference": {
       "description": "A validated reference, written as `$ENV_VAR` only in declared secret fields.",
@@ -1005,40 +953,6 @@
       ],
       "type": "object"
     },
-    "PluginsLayer": {
-      "additionalProperties": false,
-      "properties": {
-        "agent_status": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AgentStatusExtensionDocument"
-            }
-          ]
-        },
-        "goal": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExtensionDocument"
-            }
-          ]
-        },
-        "scheduler": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExtensionDocument"
-            }
-          ]
-        },
-        "todo": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExtensionDocument"
-            }
-          ]
-        }
-      },
-      "type": "object"
-    },
     "Profile": {
       "additionalProperties": false,
       "description": "One authored Model Profile: a complete, independent invocation preset.",
@@ -1230,17 +1144,14 @@
       },
       "type": "object"
     },
-    "TimeStatusConfig": {
+    "TimePreference": {
       "additionalProperties": false,
-      "description": "Configuration of the bounded Time status contributor.",
       "properties": {
         "enabled": {
-          "default": true,
-          "description": "Whether Time participates in an available Agent Status opportunity.",
+          "default": false,
           "type": "boolean"
         },
         "timezone": {
-          "description": "The optional IANA timezone used only by Time presentation. Omitting it\nrenders UTC.",
           "type": [
             "string"
           ]
@@ -1291,32 +1202,6 @@
       },
       "type": "object"
     },
-    "ToolExposure": {
-      "description": "A preference cannot enable or disable its owning group.",
-      "enum": [
-        "direct",
-        "code_mode"
-      ],
-      "type": "string"
-    },
-    "ToolExtensionDocument": {
-      "additionalProperties": false,
-      "description": "A native tool extension owns a whole group. Exposure alone never composes it.",
-      "properties": {
-        "enabled": {
-          "default": false,
-          "type": "boolean"
-        },
-        "exposure": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExposure"
-            }
-          ]
-        }
-      },
-      "type": "object"
-    },
     "ToolId": {
       "description": "Identifies a tool definition in the capability set.",
       "type": "string"
@@ -1324,26 +1209,19 @@
     "ToolsLayer": {
       "additionalProperties": false,
       "properties": {
-        "builtin": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SourceExposure"
-          },
-          "type": [
-            "object"
-          ]
-        },
-        "codemode": {
+        "mode": {
           "anyOf": [
             {
               "$ref": "#/$defs/CodeMode"
             }
           ]
         },
-        "derived": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DerivedToolPreferences"
-            }
+        "native": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
+          },
+          "type": [
+            "object"
           ]
         },
         "sources": {

@@ -338,48 +338,39 @@ fn mcp_startup_policy_checks_the_absolute_clock_range() {
 }
 
 #[test]
-fn tool_layers_replace_maps_and_whole_policies_but_inherit_each_preference() {
-    use crate::capabilities::selection::{CodeMode, SourceExposure, ToolExposure};
+fn native_entries_inherit_by_key_and_source_policies_replace_as_units() {
+    use crate::capabilities::selection::{CodeMode, SourceExposure};
     let lower = r#"
 [agent.model]
 model = "chosen"
 [agent.tools]
-codemode = "only"
-builtin = {read = "direct", bash = "disabled"}
-derived = {jobs = "direct", mcp_resources = "code_mode"}
+mode = "code_only"
+native = {read = "direct", bash = "disabled", todo = "direct"}
 [agent.tools.sources.docs]
 exposure = "code_mode"
 selection = "all"
 tool_exposure = {fetch = "direct"}
-[agent.plugins.scheduler]
-enabled = true
-exposure = "direct"
 "#;
     let (upper, origins) = effective(
         lower,
         r#"
-[agent.tools]
-builtin = {}
-derived = {jobs = "code_mode"}
+[agent.tools.native]
+todo = "disabled"
 [agent.tools.sources.docs]
 exposure = "direct"
 selection = ["list"]
-[agent.plugins.scheduler]
-exposure = "code_mode"
 "#,
     );
     let tools = &upper.agent.tools;
-    assert!(tools.builtin.is_empty());
-    assert_eq!(tools.codemode, CodeMode::Only);
-    assert_eq!(tools.derived.jobs, Some(ToolExposure::CodeMode));
-    assert_eq!(tools.derived.mcp_resources, Some(ToolExposure::CodeMode));
-    assert_eq!(tools.derived.agents, None);
+    assert_eq!(tools.mode, CodeMode::CodeOnly);
+    assert_eq!(tools.native["read"], SourceExposure::Direct);
+    assert_eq!(tools.native["todo"], SourceExposure::Disabled);
     assert!(matches!(
-        origins["agent.tools.derived.jobs"],
+        origins["agent.tools.native.todo"],
         Origin::Workspace { .. }
     ));
     assert!(matches!(
-        origins["agent.tools.derived.mcp_resources"],
+        origins["agent.tools.native.read"],
         Origin::User { .. }
     ));
     assert!(
@@ -391,47 +382,9 @@ exposure = "code_mode"
             .tool_exposure
             .is_empty()
     );
-    assert!(upper.agent.extensions.resolve().scheduler().is_none());
-    assert_eq!(
-        upper.agent.extensions.scheduler.exposure,
-        Some(ToolExposure::CodeMode)
-    );
-    let (restored, _) = effective(lower, "[agent.tools]\ncodemode = 'off'");
-    assert_eq!(restored.agent.tools.codemode, CodeMode::Off);
-    assert_eq!(restored.agent.tools.builtin["read"], SourceExposure::Direct);
-    assert!(restored.agent.extensions.resolve().scheduler().is_some());
-}
-
-#[test]
-fn plugin_omission_empty_and_explicit_enable_are_distinct_without_splicing() {
-    let lower = "[agent.model]\nmodel = 'chosen'\n[agent.plugins.agent_status]\nenabled = true\n[agent.plugins.agent_status.background]\nenabled = false\n[agent.plugins.todo]\nenabled = true\n";
-    let (inherited, _) = effective(lower, "");
-    assert!(inherited.agent.extensions.resolve().todo().is_some());
-    for higher in [
-        "[agent.plugins.agent_status]\n[agent.plugins.todo]\n",
-        "[agent.plugins.agent_status]\nenabled = false\n[agent.plugins.todo]\nenabled = false\n",
-    ] {
-        let (replaced, origins) = effective(lower, higher);
-        assert!(replaced.agent.extensions.resolve().is_empty());
-        assert!(matches!(
-            origins["agent.plugins.todo"],
-            Origin::Workspace { .. }
-        ));
-    }
-    let (enabled, _) = effective(lower, "[agent.plugins.agent_status]\nenabled = true\n");
-    assert!(
-        enabled
-            .agent
-            .extensions
-            .resolve()
-            .agent_status()
-            .unwrap()
-            .background
-            .enabled
-    );
-    let named: super::super::config::NamedAgentProfileDocument =
-        crate::toml_authoring::parse(b"[plugins.agent_status]\n[plugins.todo]\n").unwrap();
-    assert!(named.extensions.resolve().is_empty());
+    assert!(upper.extension_composition().todo().is_none());
+    let (restored, _) = effective(lower, "[agent.tools.native]");
+    assert!(restored.extension_composition().todo().is_some());
 }
 
 #[test]

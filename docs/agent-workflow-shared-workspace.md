@@ -11,7 +11,7 @@ automatically composed Root-only capability group.
 - **Agent controls.** `subagent`, `list_agents`, `send_message`, `wait_agent`
   and `interrupt_agent` are composed together, exactly once each, for the Root
   Agent when `agent.agents` admits at least one valid named Agent, and are absent
-  otherwise. They cannot be authored in `tools.builtin`, an invocation override
+  otherwise. They cannot be authored in `tools.native`, an invocation override
   or a native policy table. Named and Workflow children never receive them, and
   nested subagent delegation is unsupported. See
   [configuration](configuration.md#automatic-agent-controls-462).
@@ -100,7 +100,7 @@ its version. The current generated App Server pair is `v48.*`.
 
 | Boundary | Owner | Main before integration | PR before integration | Combined | Breaking format / rejection | Proof |
 | --- | --- | --- | --- | --- | --- | --- |
-| SQLite conversation store | `src/durable/sqlite.rs` | 55 | 51 | 57 | Shared path ownership and Candidate removal combined with canonical child history, input provenance and context checkpoints. The store no longer carries a format version. | Workflow ownership/output atomicity tests |
+| SQLite conversation store | `src/durable/sqlite.rs` | 55 | 51 | 57 | Shared path ownership and Candidate removal combined with canonical child history, input provenance and context checkpoints. The current store requires Session format 2. | Workflow ownership/output atomicity tests |
 | Parent/child IPC | `src/runtime/subagent/ipc.rs`, `SUBAGENT_IPC_VERSION` | 31 | 31 | 32 | Frozen workspace path plus attachment-bearing input and inherited provenance; either v31 Hello shape fails before composition | `both_version_31_hello_formats_are_rejected_before_runtime_composition`, real child attachment and native Tool suites |
 | Runtime Client | `src/runtime_client/types.rs`, `RUNTIME_CLIENT_PROTOCOL_VERSION` | 66 | 62 | 68 | Shared Agent workspace path, no disposal/Candidate, with child Turn/Trace/history and typed attachments; negotiation rejects other versions | `attachment_request_correlation_and_version_negotiation` |
 | App Server | `src/app_server/protocol.rs`, `APP_SERVER_PROTOCOL_VERSION` | 44 | 40 | 46 | Runtime Client changes reflected in RPC and generated schemas; initialize and WebSocket negotiation reject old peers | `current_app_server_documentation_matches_negotiated_version`, generated `v52.*`, `pnpm check` |
@@ -126,7 +126,7 @@ that earlier builds created under the product root are no longer managed by
 rustX; inspect and remove them with ordinary Git commands if they are no longer
 wanted. Remove `[worktree]` tables from Agent profiles, `workspace:` keys from
 Workflows, `candidate` Review subjects, and the five Agent controls from any
-`tools.builtin` map.
+`tools.native` map.
 
 ## Regression map
 

@@ -496,6 +496,31 @@ pub const PRESENTATION_INDEXES: &[(&str, &str)] = &[
     ),
 ];
 
+// Unmarked stores predate frozen tool modes. Never infer that policy from
+// current settings or scan request history to decide whether a store can open.
+const SESSION_FORMAT: i32 = 2;
+
+fn check_session_format(
+    connection: &Connection,
+    creating: bool,
+) -> Result<bool, ConversationStoreError> {
+    // Read both facts from one SQLite snapshot, even if another opener is
+    // concurrently creating the store. Only a blank database may be stamped.
+    let (version, fresh): (i32, bool) = connection
+        .query_row(
+            "SELECT user_version, user_version=0 AND NOT EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_user_version",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|error| super::sqlite_error(&error, "read Session store format"))?;
+    if version == SESSION_FORMAT || (creating && fresh) {
+        return Ok(fresh);
+    }
+    Err(storage(format!(
+        "Unsupported Session store format {version} (expected {SESSION_FORMAT} for seconds-based durations). Open this Session with its original rustX build or start a new Session."
+    )))
+}
+
 #[allow(clippy::too_many_lines)] // One idempotent schema creation; no migrations.
 pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStoreError> {
     register_integrity_function(connection)?;
@@ -505,6 +530,11 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             crate::sqlite::sqlite_error(&error, format!("create schema transaction: {error}"))
         })?;
     let connection = &transaction;
+    if check_session_format(connection, true)? {
+        connection
+            .pragma_update(None, "user_version", SESSION_FORMAT)
+            .map_err(|error| super::sqlite_error(&error, "write Session store format"))?;
+    }
     connection
         .execute_batch(crate::records::sql::SCHEMA)
         .map_err(|error| {
@@ -770,6 +800,18 @@ impl SqliteConversationStore {
         })
     }
 
+    // A rejected writable handle must leave the original WAL intact. Restore
+    // normal checkpointing only after the store has passed every admission check.
+    fn restore_checkpoint_on_close(&self) -> Result<(), ConversationStoreError> {
+        self.lock()?
+            .set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                false,
+            )
+            .map_err(|error| storage(format!("restore SQLite checkpoint on close: {error}")))?;
+        Ok(())
+    }
+
     /// Opens a durable store at `path`, creating any missing schema objects.
     ///
     /// # Errors
@@ -796,14 +838,10 @@ impl SqliteConversationStore {
                 true,
             )
             .map_err(|error| storage(format!("protect rejected SQLite: {error}")))?;
-        connection
-            .set_db_config(
-                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                false,
-            )
-            .map_err(|error| storage(format!("restore SQLite checkpoint on close: {error}")))?;
+        check_session_format(&connection, true)?;
         configure_connection(&mut connection, false)?;
         let mut store = Self::from_connection(conversation_id, connection)?;
+        store.restore_checkpoint_on_close()?;
         store.session_writer = Some(super::writer::SessionWriter::new(path));
         Ok(store)
     }
@@ -882,19 +920,13 @@ impl SqliteConversationStore {
         writer_busy_policy(&connection)
             .map_err(|error| storage(format!("configure SQLite busy policy: {error}")))?;
         register_integrity_function(&connection)?;
-        conversation_row(&connection, &conversation_id, false)?;
-        connection
-            .set_db_config(
-                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                false,
-            )
-            .map_err(|error| storage(format!("restore SQLite checkpoint on close: {error}")))?;
         connection
             .execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("configure existing SQLite: {error}"))
             })?;
         let mut store = Self::from_validated_connection(conversation_id, connection)?;
+        store.restore_checkpoint_on_close()?;
         if flags.contains(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE) {
             store.session_writer = Some(super::writer::SessionWriter::new(path));
         }
@@ -946,20 +978,8 @@ impl SqliteConversationStore {
         connection: Connection,
         row: i64,
     ) -> Result<Self, ConversationStoreError> {
+        check_session_format(&connection, false)?;
         super::schedule::reject_legacy(&connection, row)?;
-        let obsolete: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=?1
-             AND kind IN ('native_wait','hook_occurrence','hook_run','scheduled_start'))",
-                [row],
-                |row| row.get(0),
-            )
-            .map_err(|error| super::sqlite_error(&error, "check durable duration format"))?;
-        if obsolete {
-            return Err(storage(
-                "Unsupported millisecond wait, hook or scheduled Workflow records. Start a new Session with seconds-based durations.",
-            ));
-        }
         let scope = ConversationScope::install(&connection)?;
         scope.bind(&conversation_id, row);
         let forked: bool = connection

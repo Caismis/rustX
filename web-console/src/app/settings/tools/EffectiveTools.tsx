@@ -1,4 +1,4 @@
-import type { AgentInspection, ExecutionPermissionMode, WorkflowAgentInspection } from '../../../../../protocol/app-server/v95';
+import type { AgentInspection, ExecutionPermissionMode, WorkflowAgentInspection } from '../../../../../protocol/app-server/v96';
 import { useTranslation } from '../../../locale/react';
 
 type Route = AgentInspection['routes']['native'][string];
@@ -24,23 +24,35 @@ export function EffectiveTools({ inspection, mode, workflow, context = 'saved' }
 }) {
   const tx = useTranslation();
   const routes = inspection?.routes;
+  const declarations = context === 'instance' ? inspection?.declared_direct : undefined;
   const modeLabel = (key: ExecutionPermissionMode) => tx(key === 'full_access' ? 'settings:permission.full-access' : `settings:permission.${key}`);
-  const rows = (tools: Record<string, Route>) => Object.entries(tools).map(([name, route]) => (
-    <li key={name} className="grid min-w-0 gap-1 border-t border-border py-2 text-xs [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap items-baseline gap-2">
-        <code className="text-[13px] font-medium text-foreground">{name}</code>
-        <span>{tx(`settings:owner.${route.owner}`)} · {route.configured && <>{tx(`resources:source-policy.${route.configured}`)} · </>}{tx(`settings:origin.${route.origin}`)}</span>
-      </div>
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-foreground">
-        <span>{tx('resources:source-policy.direct')} · {tx(`settings:route.${route.direct}`)}</span>
-        <span>{tx('resources:source-policy.code_mode')} · {tx(`settings:route.${route.script}`)}</span>
-      </div>
-      {route.permissions && <PermissionSummary permissions={route.permissions} origins={route.permission_origins} />}
-    </li>
-  ));
+  // Only native route keys are declaration names. Registered routes use IDs,
+  // and raw MCP member names can differ from the model-visible alias.
+  const rows = (tools: Record<string, Route>) => Object.entries(tools).map(([name, route]) => {
+    const declaredName = tools === routes?.native ? name : tools === routes?.registered
+      ? inspection?.tools.find(tool => tool.id === name)?.name : undefined;
+    return (
+      <li key={name} className="grid min-w-0 gap-1 border-t border-border py-2 text-xs [overflow-wrap:anywhere]">
+        <div className="flex flex-wrap items-baseline gap-2">
+          <code className="text-[13px] font-medium text-foreground">{name}</code>
+          <span>{tx(`settings:owner.${route.owner}`)} · {route.configured && <>{tx(`resources:source-policy.${route.configured}`)} · </>}{tx(`settings:origin.${route.origin}`)}</span>
+        </div>
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-foreground">
+          <span>{tx('resources:source-policy.direct')} · {tx(`settings:route.${route.direct}`)}</span>
+          <span>{tx('resources:source-policy.code_mode')} · {tx(`settings:route.${route.script}`)}</span>
+        </div>
+        {declarations && declaredName && route.direct === 'allowed' && <span>{tx(declarations.includes(declaredName) ? 'settings:tools-page.declared'
+          : route.script === 'allowed' ? 'settings:tools-page.pending-script' : 'settings:tools-page.pending-direct')}</span>}
+        {route.permissions && <PermissionSummary permissions={route.permissions} origins={route.permission_origins} />}
+      </li>
+    );
+  });
   return <details className="min-w-0 rounded-lg border border-border p-3 text-muted-foreground">
     <summary className="cursor-pointer text-sm font-medium text-foreground">{tx('settings:tools-page.effective')} · {tx(`settings:tools-page.${context}`)}</summary>
     <p className="my-2 text-xs">{tx('settings:tools-page.boundary')}</p>
+    {context === 'instance' && <p className="my-2 text-xs [overflow-wrap:anywhere]">{declarations
+      ? <>{tx('settings:tools-page.declared')} · <code>{declarations.join(', ') || tx('settings:tools-page.none')}</code></>
+      : tx('settings:tools-page.unknown')}</p>}
     {mode && <p className="my-2 text-xs">{tx('settings:tools-page.approval-mode')} · {modeLabel(mode)}</p>}
     {workflow?.permissions && <div className="my-2 text-xs">
       <strong>{tx('settings:tools-page.entry')}</strong>

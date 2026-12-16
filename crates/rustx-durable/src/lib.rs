@@ -88,7 +88,7 @@ pub mod inbound;
 pub mod inbox;
 pub mod lineage_remap;
 pub mod model;
-pub use model::snapshot::CodeModeState;
+pub use model::snapshot::{CodeModeState, DirectDeclarations};
 pub mod observation;
 pub mod presentation;
 pub mod preview;

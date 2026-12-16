@@ -479,7 +479,7 @@ fn resolved_child_spec(agent: &str) -> ResolvedSubagentSpec {
         project_instructions: Vec::new(),
         materialization:
             rustx::runtime::subagent::resolver::ResolvedSubagentMaterialization::default(),
-        extensions: rustx::extensions::NativeAgentExtensionsDocument::default().resolve(),
+        extensions: rustx::extensions::NativeAgentExtensions::none(),
     }
 }
 
@@ -708,13 +708,7 @@ async fn compose_parent_runtime_plane(
             extension_tools: tool_runtime.extension_tool_plane(),
             agent_activation: rustx::capabilities::AgentActivation {
                 profile: rustx::local_runtime::config::AgentProfileDocument {
-                    extensions: rustx::extensions::NativeAgentExtensionsDocument {
-                        goal: rustx::extensions::GoalExtensionDocument {
-                            enabled: with_goal,
-                            exposure: None,
-                        },
-                        ..Default::default()
-                    },
+                    tools: serde_json::from_value(serde_json::json!({"native":{"goal":if with_goal {"code_mode"} else {"disabled"}}})).unwrap(),
                     ..Default::default()
                 },
                 ..Default::default()

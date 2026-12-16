@@ -222,8 +222,7 @@ impl Lab {
                     materialization:
                         crate::runtime::subagent::resolver::ResolvedSubagentMaterialization::default(
                         ),
-                    extensions: crate::extensions::NativeAgentExtensionsDocument::default()
-                        .resolve(),
+                    extensions: crate::extensions::NativeAgentExtensions::none(),
                 },
             },
             admission: crate::runtime::subagent::ActivationAdmission {
@@ -582,7 +581,7 @@ fn workspace_http_subagent_spec(endpoint: String) -> SubagentStartSpec {
                 skills: Vec::new(),
                 project_instructions: Vec::new(),
                 materialization,
-                extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
+                extensions: crate::extensions::NativeAgentExtensions::none(),
             },
         },
         admission: crate::runtime::subagent::ActivationAdmission {

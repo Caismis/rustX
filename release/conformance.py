@@ -279,7 +279,7 @@ def configure(binary: Path, cwd: Path, environment: dict, endpoint: str) -> Path
     defaults = Path(environment["HOME"]) / "rustx/rustx.toml"
     config = cwd / "config.toml"
     authored = 'approval_mode = "full_access"\n' + defaults.read_text()
-    authored += '\n[agent.tools]\nbuiltin = { read = "direct", bash = "direct", write = "direct" }\n'
+    authored += '\n[agent.tools]\nnative = { read = "direct", bash = "direct", write = "direct" }\n'
     config.write_text(authored)
     return config
 

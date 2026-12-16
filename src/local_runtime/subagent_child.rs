@@ -2064,7 +2064,7 @@ pub(crate) mod tests {
                 project_instructions: Vec::new(),
                 materialization:
                     crate::runtime::subagent::resolver::ResolvedSubagentMaterialization::default(),
-                extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
+                extensions: crate::extensions::NativeAgentExtensions::none(),
             },
             approval_mode: crate::runtime::ApprovalMode::Plan,
             model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),

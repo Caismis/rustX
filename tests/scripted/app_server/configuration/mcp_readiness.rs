@@ -2356,11 +2356,14 @@ async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement()
         write(
             &fixture,
             0,
-            ConfigMutation::Todo {
-                authored: Some(crate::extensions::TodoExtensionDocument {
-                    enabled: true,
-                    exposure: None,
-                }),
+            ConfigMutation::NativeTools {
+                authored: Some(
+                    [(
+                        "todo".to_owned(),
+                        crate::capabilities::selection::SourceExposure::Direct,
+                    )]
+                    .into(),
+                ),
             },
         )
         .await;

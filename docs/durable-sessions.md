@@ -12,9 +12,10 @@ Snapshot; keyed owner reads and terminal checks reject missing or contradictory
 evidence. Ownership is not inferred from an ID prefix or absent fields. The store
 combines Scheduler definitions and Human-request mutation budgets with frozen
 request fingerprints that include the native JSON Schema capability and optional
-prepared response schema. It carries no on-disk format version: opening an existing
-database creates any missing schema objects idempotently, so no branch format is
-refused and no migration exists. Bounded `WorkflowNodeWaiting` Journal facts and
+prepared response schema. SQLite Session format 2 stores the frozen tool mode
+with every request and uses seconds for wait, Hook and scheduled Workflow durations. A database with any other format is rejected on open, before
+any request reconstruction or observation. Open older Sessions with the build
+that created them, or start a new Session. There is no migration. Bounded `WorkflowNodeWaiting` Journal facts and
 reserved Auxiliary Call identities live beside the original node input/output
 facts and their data-node kinds. The Event envelope carries no version field.
 

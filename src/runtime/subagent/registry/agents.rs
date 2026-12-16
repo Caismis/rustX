@@ -532,6 +532,14 @@ impl SubagentRegistry {
             .then_some(record.started_at)
     }
 
+    pub(crate) fn has_running_delegates(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.records.iter().any(|record| {
+            record.ownership == crate::events::types::SubagentOwnershipKind::Normal
+                && record.lifecycle.is_active()
+        })
+    }
+
     /// Snapshot durable identities and their latest activations under one lock.
     /// A zero limit requests the count alone.
     ///

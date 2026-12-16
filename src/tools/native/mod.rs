@@ -87,9 +87,8 @@ pub use subagent::SUBAGENT_TOOL_NAME;
 pub(crate) use workflow::{definition as workflow_definition, tool_id as workflow_tool_id};
 
 /// The Root-only Agent control group. These five model-facing Tools are one
-/// automatically composed capability: they exist together exactly when the
-/// Root admits at least one valid named Agent, and never individually through
-/// an ordinary Tool selection, exclusion or native policy table.
+/// automatically composed capability. After withdrawal, a running delegate
+/// retains inspection, wait and interrupt controls.
 pub(crate) const AGENT_CONTROL_TOOL_NAMES: [&str; 5] = [
     SUBAGENT_TOOL_NAME,
     agents::NAMES[0],
@@ -101,6 +100,10 @@ pub(crate) const AGENT_CONTROL_TOOL_NAMES: [&str; 5] = [
 /// Whether `name` is one of the automatically composed Agent controls.
 pub(crate) fn is_agent_control(name: &str) -> bool {
     AGENT_CONTROL_TOOL_NAMES.contains(&name)
+}
+
+pub(crate) fn is_agent_supervision(name: &str) -> bool {
+    is_agent_control(name) && name != SUBAGENT_TOOL_NAME && name != agents::NAMES[1]
 }
 
 /// The canonical Tool identity of one Agent control.
@@ -142,7 +145,14 @@ fn agent_control_registrations(
     catalog: &crate::runtime::subagent::AgentCatalog,
 ) -> Result<Vec<NativeToolRegistration>, ToolRegistryError> {
     if catalog.is_empty() {
-        return Ok(Vec::new());
+        return Ok(subagents
+            .filter(|registry| registry.has_running_delegates())
+            .map_or_else(Vec::new, |registry| {
+                agents::registrations(registry, catalog)
+                    .into_iter()
+                    .filter(|registration| is_agent_supervision(&registration.definition.name))
+                    .collect()
+            }));
     }
     let subagents = subagents.ok_or_else(|| {
         ToolRegistryError::MissingService(
@@ -546,7 +556,7 @@ mod tests {
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 inherit_project_instructions: true,
                 permissions,
-                extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
+                extensions: crate::extensions::NativeAgentExtensions::none(),
                 workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from(format!("/w/{name}.md")),

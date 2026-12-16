@@ -806,7 +806,7 @@ async fn resource_helpers_connect_only_the_selected_authorized_server() {
                 RouteStatus::MissingDependency,
             )
         } else {
-            ToolRoute::project(ToolOwner::McpResources, None, exposure, CodeMode::On)
+            ToolRoute::project(ToolOwner::McpResources, None, exposure, CodeMode::Hybrid)
         };
         let binding = McpResourceBinding::new(generation.binding()).for_grant(route);
         if let Some(binding) = binding {

@@ -2,7 +2,7 @@ import { message, type DisplayText } from '../../../locale/translation';
 import { assign, fromPromise, setup, type ActorRefFrom } from 'xstate';
 import type { AppServerClient } from '../../../client/app-server';
 import type { ProductHostWorkspaces } from '../../../../shared/workspaces/host';
-import type { SourceTarget } from '../../../../../protocol/app-server/v95';
+import type { SourceTarget } from '../../../../../protocol/app-server/v96';
 import type { RepairIdentity } from '../../repair-notices';
 import {
   settingsTargetKey, userSettingsTarget, workspaceSettingsTarget,
@@ -33,7 +33,7 @@ export interface PageFocus {
    * so leaving the Model returns to that Provider rather than the bare list. */
   models: { kind: 'provider'; id: string } | { kind: 'model'; id: string; provider?: string };
   agent: never;
-  tools: never;
+  tools: { kind: 'tool'; name: string };
   extensions: { kind: 'extension'; family: 'managed_python'; name: string };
   /** Connection is the client-owned sub-surface of Advanced; Auto Repair is
    * the owner's own automatic `rustx.toml` repair section (Issue #464). */
@@ -75,6 +75,7 @@ export function admitsFocus(target: SettingsTarget, page: SettingsPage, focus: S
   if (!admitsPage(target, page)) return false;
   switch (focus.kind) {
     case 'provider': case 'model': return page === 'models';
+    case 'tool': return page === 'tools';
     case 'extension': return page === 'extensions' && focus.family === 'managed_python';
     case 'connection': return page === 'advanced' && target.kind === 'user';
     case 'auto_repair': return page === 'advanced';

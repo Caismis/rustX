@@ -1961,7 +1961,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         // reconciliation must not run the Server's authoring repair over it.
         std::fs::create_dir(workspace).unwrap();
         let decoy = workspace.join("rustx.toml");
-        let decoy_text = "[agent.plugins.todo]\nenabled = true\nlegacy = 'do not repair'\n";
+        let decoy_text = "[agent.tools.native]\ntodo = 'direct'\nlegacy = 'do not repair'\n";
         std::fs::write(&decoy, decoy_text).unwrap();
         std::fs::write(&instructions, [0xff]).unwrap();
         fixture.manager.reconcile_configuration(&source).await.unwrap();

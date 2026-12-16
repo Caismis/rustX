@@ -115,6 +115,10 @@ impl LocalRuntimeResourceLoader {
                 base_tool_registry: Arc::new(registry),
                 agent_activation: AgentActivation {
                     profile: config.agent.clone(),
+                    running_jobs: self.native_resources.background.owns_idle_work(),
+                    running_delegates: self.native_resources.subagents.as_ref().is_some_and(
+                        crate::runtime::subagent::SubagentRegistry::has_running_delegates,
+                    ),
                     admitted_agents: subagents.names().into_iter().cloned().collect(),
                     admitted_workflows: workflows.entries().keys().cloned().collect(),
                     delegated_skills: delegated_skill_selections(config, &subagents, &workflows),

@@ -182,7 +182,7 @@ fn fixture_with_executor(
     input: &Inputs<'_>,
     executor: Arc<dyn ToolExecutor>,
 ) -> ScheduledWorkflowPreparation {
-    let configuration_source = "[agent]\nworkflows=['scheduled']\n[agent.model]\nmodel='local/model'\n[agent.tools]\nbuiltin={}\n";
+    let configuration_source = "[agent]\nworkflows=['scheduled']\n[agent.model]\nmodel='local/model'\n[agent.tools]\nnative={}\n";
     let mut config = crate::local_runtime::config::CurrentRuntimeConfig::from_toml_slice(
         configuration_source.as_bytes(),
     )
@@ -243,7 +243,7 @@ chat_reasoning_replay = "omit"
             skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
             inherit_project_instructions: false,
             permissions: None,
-            extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
+            extensions: crate::extensions::NativeAgentExtensions::none(),
             workflows: BTreeSet::new(),
         },
         root.join("reviewer.md"),

@@ -249,8 +249,8 @@ def configure(root, url, policy, mode):
         tools = "builtin = []"
         selection = '"all"'
     else:
-        codemode = "only" if mode == "code_mode" else "off"
-        tools = f'builtin = {{}}\ncodemode = "{codemode}"'
+        tool_mode = "code_only" if mode == "code_mode" else "direct"
+        tools = f'native = {{}}\nmode = "{tool_mode}"'
         selection = f'{{exposure="{mode}", selection="all"}}'
     (workspace / "rustx.toml").write_text(f"approval_mode='full_access'\n[agent.tools.sources]\nfixture={selection}\nspare={selection}\n")
     (root / "rustx.toml").write_text(f'''[agent.model]

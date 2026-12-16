@@ -631,8 +631,8 @@ The obligation's survival rule is proven twice more in
 
 Because the obligation is a durable fact recovery depends on, reading a
 database that never recorded it as "no answer is owed" would strand exactly the
-crash states above; the store therefore carries no format version and has no
-legacy reader at all. An Event Journal envelope carries no version either:
+crash states above; the store requires Session format 2 and has no
+legacy reader. An Event Journal envelope carries no version:
 adding a `RuntimeEvent` variant changes what a journal may contain, not how an
 envelope is framed.
 

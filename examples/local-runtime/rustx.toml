@@ -37,25 +37,14 @@ tokens = 2048
 mode = "session"
 profile = { mode = "lowest" }
 
-# Each Plugin is one atomic overlay unit. Omitted Plugins are off.
-[agent.plugins]
-[agent.plugins.agent_status]
-enabled = true
-
-[agent.plugins.agent_status.time]
+[agent.context.time]
 enabled = true
 timezone = "Asia/Tokyo"
 
-[agent.plugins.agent_status.background]
-enabled = true
-
-[agent.plugins.todo]
-enabled = true
-
 # Ordinary Tool exposure does not change execution or approval policy.
 [agent.tools]
-builtin = { read = "direct", write = "direct", edit = "direct", find = "direct", ls = "direct", grep = "direct", bash = "direct", present = "direct", ask_user_question = "direct" }
-derived = { agents = "direct" }
+mode = "hybrid"
+native = { todo = "direct", read = "direct", write = "direct", edit = "direct", find = "direct", ls = "direct", grep = "direct", bash = "direct", present = "direct", ask_user_question = "direct" }
 
 # Explicit provider/model declarations. Provider-native request parameters are
 # JSON-encoded object strings, passed opaquely to the provider.

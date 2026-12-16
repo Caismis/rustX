@@ -764,8 +764,7 @@ test('reduced motion removes Settings transitions', async ({ page }) => {
   const errors = await start(page, '?session=preparing');
   await expect(banner(page)).toHaveCount(0);
   await openUserSettings(page);
-  await openSettingsPage(page, 'Extensions');
-  await settingsPage(page).getByRole('tab', { name: 'Built-in', exact: true }).click();
+  await openSettingsPage(page, 'Agent');
   // The coss switch root is the track; duration-200 is the design motion.
   const track = settingsPage(page).getByRole('switch').first();
   await expect(track).toHaveCSS('transition-duration', '0s');

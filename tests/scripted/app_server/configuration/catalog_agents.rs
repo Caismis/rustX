@@ -530,12 +530,12 @@ async fn issue459_admitted_child_stays_frozen_across_mixed_agent_publication() {
             (&child["temperature"], &child["seed"]),
             (&json!(0.25), &json!(7))
         );
-        // The committed closure: the new definition and `subagent`.
+        // The Workflow uses the new definition. Direct additions wait for a new context.
         assert!(child.to_string().contains("issue459 reviewer v2"));
         assert!(
             bodies
                 .iter()
-                .any(|body| issue459_tool_names(body).contains(&"subagent".to_owned()))
+                .all(|body| !issue459_tool_names(body).contains(&"subagent".to_owned()))
         );
         fixture.close().await;
     }))
@@ -757,20 +757,26 @@ async fn issue462_agent_control_group_follows_one_admitted_generation() {
             "{offered:?}"
         );
 
-        // 0 -> 5 again from the same discovered set.
         issue462_admit(&fixture, &["reviewer"]).await;
         applied(&fixture, 0).await;
         let from = fixture.provider.request_bodies().len();
         attempt("request-A reviewer").await;
         let offered = issue462_offered_controls(&fixture, from);
-        assert_ne!(
-            offered,
-            [] as [(std::vec::Vec<std::string::String>, std::string::String); 0]
-        );
-        for (names, routing) in offered {
-            assert!(five(&names), "exactly once each: {names:?}");
-            assert!(routing.contains("- reviewer: Review code"), "{routing}");
-            assert!(!routing.contains("explorer"), "{routing}");
+        assert_ne!(offered, [] as [(Vec<String>, String); 0]);
+        assert!(offered.iter().all(|(names, _)| names.is_empty()));
+        let effective =
+            crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
+                &runtime,
+            )
+            .unwrap();
+        let inspection = effective.resources.main.unwrap();
+        let declared = inspection.declared_direct.unwrap();
+        for name in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
+            assert_eq!(
+                inspection.routes.native[name].direct,
+                crate::capabilities::selection::RouteStatus::Allowed
+            );
+            assert!(!declared.iter().any(|tool| tool == name));
         }
         fixture.close().await;
     }))

@@ -26,6 +26,7 @@ use crate::model::snapshot::{RequestIdentity, RequestSnapshot};
 use crate::model::types::ModelRequest;
 use crate::runtime::identity::{MessageId, ToolId, TurnId};
 use crate::runtime::types::RuntimeError;
+use crate::tools::types::ModelToolDefinition;
 use std::sync::Arc;
 
 /// The fully prepared, not-yet-started model turn (Issue #12, M9b).
@@ -245,6 +246,44 @@ impl AgentExecution<'_> {
         // privileged committer role and cannot bypass the policy below.
         let deferred = core::mem::take(&mut self.deferred_context);
         let mut native = self.context_runtime.native_system.clone();
+        let previous = self.store.direct_declarations().map_err(|error| {
+            Self::context_failure_terminal(&ContextError::new(
+                ContextErrorKind::Internal,
+                error.to_string(),
+            ))
+        })?;
+        let mut tools = self.admitted_tools();
+        if let Some(previous) = previous.filter(|previous| previous.mode == native.tool_mode) {
+            // Retain committed order. Only current bindings can supply a definition,
+            // including the updated schema for a replacement at an existing slot.
+            let mut admitted: std::collections::HashMap<_, _> = tools
+                .into_iter()
+                .map(|tool| (tool.name.clone(), tool))
+                .collect();
+            tools = previous
+                .tools
+                .iter()
+                .filter_map(|old| admitted.remove(&old.name))
+                .collect();
+            if let Some(output) =
+                admitted.remove(crate::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME)
+            {
+                tools.push(output);
+            }
+            if !admitted.is_empty() {
+                if native.tool_mode == crate::capabilities::selection::CodeMode::Direct {
+                    input.pending_direct = admitted.into_keys().collect();
+                    input.pending_direct.sort();
+                }
+                let snapshot = self.capability.snapshot();
+                native.skill_guidance = snapshot.skill_catalog_for(&tools);
+                if native.code_mode.is_some() {
+                    native.code_mode = Some(crate::tools::code_mode::Directory::model_directory(
+                        snapshot, &tools,
+                    ));
+                }
+            }
+        }
         let code_mode = if let Some(current) = &native.code_mode {
             let state = self
                 .store
@@ -278,6 +317,7 @@ impl AgentExecution<'_> {
                     error.to_string(),
                 ))
             })?;
+        accepted.tools = tools;
         accepted.code_mode = code_mode;
         // The typed pre-step policy boundary (Issue #56). It observes the
         // complete final proposal batch and returns Enter/Reject only. It
@@ -329,7 +369,6 @@ impl AgentExecution<'_> {
                 fresh.as_ref(),
                 &CompactionInput {
                     request: &request,
-                    tools: &request.tools,
                     estimated_input: u64::MAX,
                 },
                 None,
@@ -370,7 +409,6 @@ impl AgentExecution<'_> {
                 delivery,
                 &CompactionInput {
                     request: &staged.request,
-                    tools: &staged.request.tools,
                     estimated_input: staged.estimated_input,
                 },
                 None,
@@ -389,7 +427,6 @@ impl AgentExecution<'_> {
                 .wait_for_background_compaction(
                     &CompactionInput {
                         request: &staged.request,
-                        tools: &staged.request.tools,
                         estimated_input: staged.estimated_input,
                     },
                     None,
@@ -437,10 +474,9 @@ impl AgentExecution<'_> {
             // clears it a second time.
             let compaction_input = CompactionInput {
                 request: &staged.request,
-                tools: &staged.request.tools,
                 estimated_input: staged.estimated_input,
             };
-            if !mandatory && self.start_background_compaction(&compaction_input).await? {
+            if !mandatory && self.start_background_compaction().await? {
                 // Generation is owned by the Session; the admissible request
                 // proceeds with its unchanged staged projection.
             } else {
@@ -606,7 +642,12 @@ impl AgentExecution<'_> {
             self.context_runtime.engine.build_projection_input(
                 revision,
                 projected,
-                self.tool_registry().model_definition_refs(),
+                &self
+                    .logical_step
+                    .accepted_context
+                    .as_ref()
+                    .expect("staged context")
+                    .tools,
                 self.reusable_observation(),
                 &effective_system_prompt,
             )
@@ -780,6 +821,7 @@ impl AgentExecution<'_> {
         })?;
         debug_assert_eq!(snapshot.request_id, staged.request_id);
         debug_assert_eq!(snapshot.permission_mode, self.permission_reminder.mode);
+        snapshot.tool_mode = self.context_runtime.native_system.tool_mode;
         snapshot.provider_id = Some(primary.provider().clone());
         snapshot.max_retries = Some(super::MAX_TRANSIENT_MODEL_RETRIES_PER_LOGICAL_STEP);
         snapshot.permission_task_message = self
@@ -950,6 +992,7 @@ impl AgentExecution<'_> {
                 .append(Arc::new(ModelInputMessage::Canonical(block)));
         }
         Ok(ContributorInputSnapshot {
+            pending_direct: Vec::new(),
             code_mode: None,
             surface,
             opportunities: ContributionOpportunities {
@@ -1081,21 +1124,7 @@ impl AgentExecution<'_> {
         Ok(staged)
     }
 
-    /// Builds the provider-neutral request from one finite context projection.
-    ///
-    /// Every projected item is already a complete canonical message, so
-    /// there is nothing to materialize: the projection's messages *are* the
-    /// request messages. The exact Effective System Prompt is carried as a
-    /// provider-neutral request value and adapters only translate it.
-    fn model_request(
-        &mut self,
-        effective_system_prompt: String,
-        messages: crate::model::SelectedModelInput,
-    ) -> ModelRequest {
-        let primary = self.request.model.primary();
-        // Projection and invocation share exactly the frozen registry.
-        // Model capability validation may reject an unsupported request;
-        // it must not silently rewrite the admitted Tool authority.
+    pub(super) fn admitted_tools(&self) -> Vec<ModelToolDefinition> {
         let mut tools = self.tool_registry().model_definitions();
         if let Some(workflow_output) = self.workflow_output.as_ref() {
             tools.push(crate::tools::types::ModelToolDefinition {
@@ -1105,6 +1134,22 @@ impl AgentExecution<'_> {
                 input_schema: workflow_output.output_schema().into(),
             });
         }
+        tools
+    }
+
+    fn model_request(
+        &self,
+        effective_system_prompt: String,
+        messages: crate::model::SelectedModelInput,
+    ) -> ModelRequest {
+        let primary = self.request.model.primary();
+        let tools = self
+            .logical_step
+            .accepted_context
+            .as_ref()
+            .expect("staged context")
+            .tools
+            .clone();
         ModelRequest {
             prompt_fallback_authorization:
                 crate::model::types::PromptFallbackAuthorization::default(),

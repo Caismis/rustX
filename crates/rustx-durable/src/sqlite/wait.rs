@@ -23,7 +23,7 @@ use rustx_types::{
 };
 use serde::{Deserialize, Serialize};
 
-const KIND: &str = "native_wait_seconds";
+const KIND: &str = "native_wait";
 const CLAIMS: &str = "agent_observation_claims";
 
 #[derive(Deserialize, Serialize)]

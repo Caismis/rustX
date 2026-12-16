@@ -1,61 +1,10 @@
 {
   "$defs": {
-    "AllTools": {
-      "enum": [
-        "all"
-      ],
-      "type": "string"
-    },
-    "ChildAgentStatus": {
+    "AgentContextDocument": {
       "additionalProperties": false,
       "properties": {
-        "background": {
-          "$ref": "#/$defs/ChildBackgroundStatus",
-          "default": {
-            "enabled": true
-          }
-        },
-        "enabled": {
-          "default": false,
-          "type": "boolean"
-        },
         "time": {
-          "$ref": "#/$defs/ChildTimeStatus",
-          "default": {
-            "enabled": true
-          }
-        }
-      },
-      "type": "object"
-    },
-    "ChildBackgroundStatus": {
-      "additionalProperties": false,
-      "properties": {
-        "enabled": {
-          "default": true,
-          "type": "boolean"
-        }
-      },
-      "type": "object"
-    },
-    "ChildPlugins": {
-      "additionalProperties": false,
-      "description": "A child may replace exactly these native extensions.",
-      "properties": {
-        "agent_status": {
-          "$ref": "#/$defs/ChildAgentStatus",
-          "default": {
-            "background": {
-              "enabled": true
-            },
-            "enabled": false,
-            "time": {
-              "enabled": true
-            }
-          }
-        },
-        "todo": {
-          "$ref": "#/$defs/ToolExtensionDocument",
+          "$ref": "#/$defs/TimePreference",
           "default": {
             "enabled": false
           }
@@ -63,66 +12,20 @@
       },
       "type": "object"
     },
-    "ChildTimeStatus": {
-      "additionalProperties": false,
-      "properties": {
-        "enabled": {
-          "default": true,
-          "type": "boolean"
-        },
-        "timezone": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
+    "AllTools": {
+      "enum": [
+        "all"
+      ],
+      "type": "string"
     },
     "CodeMode": {
       "description": "Global projection is applied after composing the principal's dependencies.",
       "enum": [
-        "off",
-        "on",
-        "only"
+        "direct",
+        "hybrid",
+        "code_only"
       ],
       "type": "string"
-    },
-    "DerivedToolPreferences": {
-      "additionalProperties": false,
-      "properties": {
-        "agents": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExposure"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "jobs": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExposure"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "mcp_resources": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExposure"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "type": "object"
     },
     "ResourcePermissionSet": {
       "additionalProperties": false,
@@ -221,30 +124,17 @@
       ],
       "description": "Source-wide authority or a nonempty set of original tool names."
     },
-    "ToolExposure": {
-      "description": "A preference cannot enable or disable its owning group.",
-      "enum": [
-        "direct",
-        "code_mode"
-      ],
-      "type": "string"
-    },
-    "ToolExtensionDocument": {
+    "TimePreference": {
       "additionalProperties": false,
-      "description": "A native tool extension owns a whole group. Exposure alone never composes it.",
       "properties": {
         "enabled": {
           "default": false,
           "type": "boolean"
         },
-        "exposure": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExposure"
-            },
-            {
-              "type": "null"
-            }
+        "timezone": {
+          "type": [
+            "string",
+            "null"
           ]
         }
       },
@@ -254,20 +144,16 @@
       "additionalProperties": false,
       "description": "Complete tool selection shared by Root, Named and Workflow Agents.",
       "properties": {
-        "builtin": {
+        "mode": {
+          "$ref": "#/$defs/CodeMode",
+          "default": "hybrid"
+        },
+        "native": {
           "additionalProperties": {
             "$ref": "#/$defs/SourceExposure"
           },
           "default": {},
           "type": "object"
-        },
-        "codemode": {
-          "$ref": "#/$defs/CodeMode",
-          "default": "on"
-        },
-        "derived": {
-          "$ref": "#/$defs/DerivedToolPreferences",
-          "default": {}
         },
         "sources": {
           "additionalProperties": {
@@ -1405,6 +1291,9 @@
           "additionalProperties": false,
           "description": "One execution of an admitted named Subagent profile.",
           "properties": {
+            "context": {
+              "$ref": "#/$defs/AgentContextDocument"
+            },
             "on_error": {
               "$ref": "#/$defs/WorkflowValueErrorStrategy",
               "description": "What a failed or timed-out child run leaves behind. Agents are not\nretried: a workflow child writes the shared Session workspace\ndirectly, and termination must be proven before it is handled."
@@ -1423,9 +1312,6 @@
                 }
               ],
               "description": "Effective resource permission for this Agent entry only."
-            },
-            "plugins": {
-              "$ref": "#/$defs/ChildPlugins"
             },
             "profile": {
               "description": "The native named profile to resolve at `AgentRun` admission.",

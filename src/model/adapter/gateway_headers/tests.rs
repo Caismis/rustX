@@ -287,6 +287,29 @@ fn build_adapter(
     }
 }
 
+pub(crate) async fn capture_bodies(
+    protocol: ModelProtocol,
+    requests: &[ModelRequest],
+) -> Vec<serde_json::Value> {
+    let server = CaptureServer::start(move |_| match protocol {
+        ModelProtocol::OpenAiChatCompletions => chat_sse("ok"),
+        ModelProtocol::OpenAiResponses => responses_sse("ok"),
+        ModelProtocol::AnthropicMessages => anthropic_sse("ok"),
+    })
+    .await;
+    let adapter = build_adapter(protocol, &server, None);
+    for mut request in requests.iter().cloned() {
+        request.invocation =
+            crate::scripted_suites::common::simple_request(protocol, "test-model", "hi").invocation;
+        drain_completed(adapter.stream(request, CancellationSignal::new())).await;
+    }
+    server
+        .requests()
+        .iter()
+        .map(CapturedRequest::json_body)
+        .collect()
+}
+
 async fn drain_completed(mut stream: crate::model::ModelStream) {
     let mut saw_completed = false;
     while let Some(item) = stream.next().await {
