@@ -259,6 +259,7 @@ function SubmenuRow({ entry, parentOpen, selected, select, selection, press }: {
     }
   }}>
     <MenuSubTrigger
+      nativeButton
       ref={triggerRef}
       render={<NativeMenuButton type="button" />}
       className={clsx(menuCss.item, entry.danger && menuCss.danger, selected(entry.id) && (selection === 'fill' ? menuCss.selectedFill : menuCss.selected))}

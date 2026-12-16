@@ -5182,7 +5182,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "e03b9a728dfca5c5a045a84f795fd6a91e66062806e85c0df98670ac39e157fa",
+      "local_sha256": "c7cd4c0f1cd6e2cf739842d5714365615182b27dadb981859763a7486d900fc6",
       "classification": "B",
       "additional_sources": [
         {
