@@ -146,6 +146,7 @@ impl std::ops::Deref for LayoutConnection<'_> {
 }
 
 mod page_limit {
+    #[derive(Clone, Copy)]
     pub(super) struct PageLimit(usize);
 
     impl PageLimit {
@@ -155,7 +156,7 @@ mod page_limit {
             (1..=Self::MAX.0).contains(&limit).then_some(Self(limit))
         }
 
-        pub(super) fn get(&self) -> usize {
+        pub(super) fn get(self) -> usize {
             self.0
         }
     }
