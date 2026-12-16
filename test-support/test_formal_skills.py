@@ -67,6 +67,36 @@ class FormalSkills(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "Empty"):
                 witnesses(["Empty"])
 
+    def test_inline_attribute_requires_audit_and_control(self):
+        source = (
+            "namespace Fixture\n"
+            "theorem ordinary : True := trivial\n"
+            "@[simp] theorem extra (n : Nat) : n + 0 = n := rfl\n"
+            "#print axioms ordinary\n"
+            "end Fixture\n"
+        )
+        self.assertEqual(theorem_lines(source), {"ordinary": 2, "extra": 3})
+        with TemporaryDirectory() as tmp:
+            model = Path(tmp) / "verify-fixture/model"
+            model.mkdir(parents=True)
+            (model / "Fixture.lean").write_text(source)
+            (model / "Fixture.tla").write_text("Safe == TRUE")
+            (model / "Fixture.cfg").write_text("INVARIANT Safe")
+            (model / "mutations.json").write_text(
+                '[["Safe","TRUE","FALSE"],["lean:ordinary","True","False"]]'
+            )
+            with patch("verify_lifecycles.SKILLS", Path(tmp)), patch.dict(MODELS, {"Fixture": "fixture"}):
+                with self.assertRaisesRegex(SystemExit, "lean:extra"):
+                    load_model("Fixture")
+            audit = "'Fixture.ordinary' does not depend on any axioms"
+            with patch("formal_checks.run", return_value=audit):
+                with self.assertRaisesRegex(SystemExit, "Incomplete axiom audit"):
+                    check_lean(model, "Fixture", source)
+
+    def test_unsupported_declaration_fails_closed(self):
+        with self.assertRaisesRegex(SystemExit, "Unsupported theorem declaration on line 2"):
+            theorem_lines("namespace Fixture\ntheorem\n  extra : True := trivial")
+
     def test_a_parser_error_cannot_kill_a_proof_mutant(self):
         source = "theorem exact_retry : False := by decide"
         audit = "'Reset.exact_retry' depends on axioms: [sorryAx]"

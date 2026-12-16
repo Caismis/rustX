@@ -127,6 +127,7 @@ CASES = {
         "a_forked_lineage_cuts_the_history_and_inherits_no_durable_ownership",
     ]),
     "AuxiliaryLifecycle": ("auxiliary-lifecycle", [
+        "readable_btw_result_does_not_release_native_drain",
         "admitted_btw_survives_detach_and_successor_cancels_without_observation",
         "btw_runs_while_the_primary_tool_is_physically_parked_without_changing_its_continuation",
         "btw_uses_frozen_input_budget_and_recovers_large_answer_by_call_id",

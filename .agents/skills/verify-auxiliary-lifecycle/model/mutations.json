@@ -3,6 +3,8 @@
   ["PhysicalRelease", "!.stream = FALSE", "!.stream = s.stream"],
   ["PrimaryIsolation", "!.primary = s.primary", "!.primary = \"resumed\""],
   ["TemporaryResult", "!.available = ~s.discarded", "!.available = TRUE"],
-  ["StopSettles", "Progress == Grant \\/ Enter \\/ Join \\/ Settle", "Progress == Grant \\/ Enter \\/ Join \\/ (s.stop = \"none\" /\\ Settle) \\/ (s.phase = \"joined\" /\\ s' = s)"],
+  ["CloseWaitsForRetirement", "/\\ ~s.owner", "/\\ (~s.owner \\/ s.available)"],
+  ["CloseCompletes", "\\/ FinishClose", "\\/ (s.closing /\\ s' = s)"],
+  ["StopSettles", " /\\ WF_s(Progress)", ""],
   ["lean:owner_accounting", "Scope started (joined + 1) held accepting", "Scope started joined held accepting"]
 ]

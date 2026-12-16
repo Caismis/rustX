@@ -4,12 +4,20 @@ VARIABLE s
 
 Init == s = [phase |-> "admitted", stop |-> "none", blocked |-> FALSE,
              stream |-> FALSE, entered |-> FALSE, owner |-> TRUE,
-             primary |-> "parked", discarded |-> FALSE, available |-> FALSE]
+             closing |-> FALSE, closed |-> FALSE, primary |-> "parked", discarded |-> FALSE, available |-> FALSE]
 
-Stop ==
+Cancel ==
     /\ s.stop = "none" /\ s.owner
-    /\ \E reason \in {"cancel", "close"} :
-        s' = [s EXCEPT !.stop = reason, !.blocked = (s.phase = "admitted")]
+    /\ s' = [s EXCEPT !.stop = "cancel", !.blocked = (s.phase = "admitted")]
+
+RequestClose ==
+    /\ ~s.closing
+    /\ s' = [s EXCEPT !.closing = TRUE, !.stop = "close", !.blocked = (s.phase = "admitted")]
+
+FinishClose ==
+    /\ s.closing /\ ~s.closed
+    /\ ~s.owner
+    /\ s' = [s EXCEPT !.closed = TRUE]
 
 Grant ==
     /\ s.phase = "admitted" /\ s.stop = "none"
@@ -23,23 +31,29 @@ Join ==
     /\ s.phase = "running" \/ (s.phase = "admitted" /\ s.stop # "none")
     /\ s' = [s EXCEPT !.phase = "joined", !.stream = FALSE]
 
-Settle ==
+Publish ==
     /\ s.phase = "joined"
-    /\ s' = [s EXCEPT !.phase = "settled", !.owner = FALSE,
+    /\ s' = [s EXCEPT !.phase = "published",
               !.available = ~s.discarded, !.primary = s.primary]
+
+Retire ==
+    /\ s.phase = "published"
+    /\ s' = [s EXCEPT !.phase = "retired", !.owner = FALSE]
 
 Discard ==
     /\ ~s.discarded
     /\ s' = [s EXCEPT !.discarded = TRUE, !.available = FALSE]
 
-Progress == Grant \/ Enter \/ Join \/ Settle
-Next == Progress \/ Stop \/ Discard \/ (s.phase = "settled" /\ s' = s)
+Progress == Grant \/ Enter \/ Join \/ Publish \/ Retire \/ FinishClose
+Next == Progress \/ Cancel \/ RequestClose \/ Discard \/ (s.closed /\ s' = s)
 Spec == Init /\ [][Next]_s /\ WF_s(Progress)
 
 StopWins == s.blocked => ~s.entered
-PhysicalRelease == /\ s.owner = (s.phase # "settled")
+PhysicalRelease == /\ s.owner = (s.phase # "retired")
                    /\ (s.stream => s.owner)
 PrimaryIsolation == s.primary = "parked"
-TemporaryResult == s.available => (~s.discarded /\ s.phase = "settled")
+TemporaryResult == s.available => (~s.discarded /\ s.phase \in {"published", "retired"})
+CloseWaitsForRetirement == s.closed => ~s.owner
+CloseCompletes == s.closing ~> s.closed
 StopSettles == (s.stop # "none") ~> (~s.owner)
 ====
