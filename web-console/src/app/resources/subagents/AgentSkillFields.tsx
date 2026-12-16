@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import type { SourceScope, SourceSettings, AgentSkillSelection } from '../../../../../protocol/app-server/v96';
+import type { SourceScope, SourceSettings, AgentSkillSelection } from '../../../../../protocol/app-server/v97';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Switch } from '@/components/ui/switch';

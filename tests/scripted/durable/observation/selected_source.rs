@@ -264,7 +264,7 @@ fn t08_t12_t14_t19_selected_delivery_reads_the_numeric_giant_owner() {
     let locator = CanonicalContentLocator::ByLedgerPosition { position: 2 };
     let selected = store.observation_file_delivery(&locator, 0).unwrap();
     assert_eq!(selected.cut, cut);
-    assert_eq!((selected.ledger_position, selected.index), (2, 0));
+    assert_eq!((&selected.locator, selected.index), (&locator, 0));
     assert_eq!(selected.file, tool.result.deliveries[0]);
 
     assert!(matches!(

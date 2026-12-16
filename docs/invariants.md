@@ -224,8 +224,11 @@ must triangulate. Product Host retires the temporary output and revalidates
 source identity, version and workspace authority before acknowledging
 successful settlement. See [geometry previews](geometry-previews.md#linux-workbench-native-step-preview-602).
 
-A `present` delivery exists only in the typed `deliveries` of a successfully
-committed canonical Tool-result message (#431/#454). Arguments, Tool output text,
+A `present` delivery requires a committed canonical Tool result with typed
+`deliveries` (#431/#454) or a [direct Workflow node manifest](file-delivery.md#workflow-delivery)
+committed in the owning Conversation's journal (#565). The Workflow event and
+its transcript entry commit together, once per invocation. Later cancellation
+or failure preserves the committed snapshots. Arguments, Tool output text,
 generic JSON, prose and foreground settlements never become deliveries in any
 client. Delivery metadata is not file authority: bytes and native locations cross ordinary App
 Server APIs only after connection authentication and native operation checks.
@@ -3365,7 +3368,7 @@ Runtime Client snapshot identity is never a configuration invalidation signal.
 Ordinary streaming Runtime Client deltas cause no Session-configuration RPC.
 ```
 
-See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v96).
+See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v97).
 
 Session/Node/Conversation/ToolExecution identities are typed UUIDv7, allocated with
 collision/no-overwrite checks. Semantic order uses explicit metadata. The fixed

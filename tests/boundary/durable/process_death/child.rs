@@ -90,6 +90,7 @@ pub(crate) const SCRIPT_REOPEN: &str = "script_reopen";
 pub(crate) const SCRIPT_START: &str = "script_start";
 pub(crate) const SCRIPT_RESUME: &str = "script_resume";
 pub(crate) const WORKFLOW_RUN_START: &str = "workflow_run_start";
+pub(crate) const WORKFLOW_DELIVERY_START: &str = "workflow_delivery_start";
 pub(crate) const WORKFLOW_RUN_REOPEN: &str = "workflow_run_reopen";
 pub(crate) const COLD_RESUME: &str = "cold_resume";
 pub(crate) const UNRESOLVED_CARRYOVER: &str = "unresolved_carryover";
@@ -1669,8 +1670,10 @@ async fn scenario_body(root: &Path, scenario: &str) {
             note("settled");
             park_owning(child).await;
         }
-        WORKFLOW_RUN_START => {
-            let composed = compose_workflow_emulator_child(root, true).await;
+        scenario @ (WORKFLOW_RUN_START | WORKFLOW_DELIVERY_START) => {
+            let composed =
+                compose_workflow_emulator_child(root, true, scenario == WORKFLOW_DELIVERY_START)
+                    .await;
             composed
                 .0
                 .runtime()
@@ -1680,7 +1683,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
             park_owning(composed).await;
         }
         WORKFLOW_RUN_REOPEN => {
-            let composed = compose_workflow_emulator_child(root, false).await;
+            let composed = compose_workflow_emulator_child(root, false, false).await;
             if let Some(registry) = composed.0.runtime().subagent_registry() {
                 registry.wait_recovery_reconciliation().await;
             }
@@ -1702,10 +1705,12 @@ async fn scenario_body(root: &Path, scenario: &str) {
 async fn compose_workflow_emulator_child(
     root: &Path,
     client: bool,
+    with_execution: bool,
 ) -> (
     HeadlessConversationRuntime,
     Option<event_recorder::ObserverTask>,
     Arc<Log>,
+    Option<ExecutionFixture>,
 ) {
     let paths = lab_paths(root);
     let launch = paths.try_resolve().expect("resolve workflow lab launch");
@@ -1742,16 +1747,27 @@ async fn compose_workflow_emulator_child(
     let artifacts_root = controller.root().join(
         "sessions/ses_0199c989-03a0-7000-8000-000000000001/conversations/conv_0199c989-03a0-7000-8000-000000000001",
     );
-    let core = LocalConversationCore::compose_from_config(
+    let execution = with_execution.then(|| ExecutionFixture::new(&paths.workspace));
+    let database = super::harness::lab_database(controller.root());
+    let access =
+        crate::runtime::local_storage::ConversationAccess::start(controller, &artifacts_root)
+            .expect("acquire workflow conversation");
+    let core = LocalConversationCore::compose_with_access(
         &launch,
         &dependencies,
+        Arc::new(crate::runtime::types::SystemClock),
         registry,
         runtime_config,
         state,
         ConversationId::new(CONVERSATION),
         artifacts_root,
-        super::harness::lab_database(controller.root()),
-        controller,
+        &database,
+        Arc::new(access),
+        crate::local_runtime::composition::McpInitialSubmission::default(),
+        &crate::runtime::cancellation::CancellationSignal::new(),
+        &[],
+        execution.as_ref().map(|fixture| fixture.scope.clone()),
+        None,
     )
     .await
     .expect("compose emulator workflow child runtime");
@@ -1759,7 +1775,7 @@ async fn compose_workflow_emulator_child(
     *log.runtime.lock().expect("fixture runtime") = Some(core.runtime().clone());
     let observer = client
         .then(|| event_recorder::bind(&core, Arc::clone(&log), false).expect("bind observer"));
-    (core.into_headless(), observer, log)
+    (core.into_headless(), observer, log, execution)
 }
 
 async fn hook_prompt_recovery(root: &Path, reopen: bool) {

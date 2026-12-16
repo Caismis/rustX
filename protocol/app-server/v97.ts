@@ -1713,12 +1713,17 @@ export type AgentId = string;
  */
 export type ArtifactId = string;
 /**
- * Finite identity in the existing canonical Ledger, never a new source authority.
+ * A message address or a committed Workflow manifest. Only delivery readers
+ * may dereference the latter, under the owning Conversation's journal cut.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "CanonicalContentLocator".
  */
 export type CanonicalContentLocator =
+  | {
+      sequence: number;
+      type: 'by_workflow_delivery';
+    }
   | {
       message_id: MessageId;
       type: 'by_message_id';
@@ -6900,6 +6905,13 @@ export type RuntimeClientTranscriptItem =
             type: 'cancelled';
           };
       type: 'interaction_settled';
+    }
+  | {
+      sequence: number;
+      invocation: ToolInvocationId;
+      after_nodes: number;
+      head: RuntimeClientDeliveryHead;
+      type: 'workflow_delivery';
     }
   | {
       /**
@@ -13841,6 +13853,13 @@ export interface RuntimeClientTranscriptEntry {
         type: 'interaction_settled';
       }
     | {
+        sequence: number;
+        invocation: ToolInvocationId;
+        after_nodes: number;
+        head: RuntimeClientDeliveryHead;
+        type: 'workflow_delivery';
+      }
+    | {
         /**
          * Identifies one durable runtime event.
          */
@@ -15283,6 +15302,75 @@ export interface QuestionnaireSubmission1 {
   answers: QuestionnaireAnswerEntry[];
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "RuntimeClientDeliveryHead".
+ */
+export interface RuntimeClientDeliveryHead {
+  domain: string;
+  total: string;
+  /**
+   * @maxItems 8
+   */
+  items:
+    | []
+    | [RuntimeClientDeliveryItem]
+    | [RuntimeClientDeliveryItem, RuntimeClientDeliveryItem]
+    | [RuntimeClientDeliveryItem, RuntimeClientDeliveryItem, RuntimeClientDeliveryItem]
+    | [
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem
+      ]
+    | [
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem
+      ]
+    | [
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem
+      ]
+    | [
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem
+      ]
+    | [
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem,
+        RuntimeClientDeliveryItem
+      ];
+  next_offset?: number | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "RuntimeClientDeliveryItem".
+ */
+export interface RuntimeClientDeliveryItem {
+  index: number;
+  locator: CanonicalContentLocator;
+  file?: SessionFileReference | null;
+  metadata_deferred: boolean;
+  encoded_bytes: string;
+  metadata_domain: string;
+}
+/**
  * The typed semantic summary of one actual configuration commit.
  *
  * Recorded once per commit that changed something; never for preparation,
@@ -15856,6 +15944,11 @@ export interface WorkflowRunView {
  * via the `definition` "WorkflowInstanceView".
  */
 export interface WorkflowInstanceView {
+  /**
+   * One-based run admission order. Block rows have no ordinal. Retained
+   * nodes keep their position when earlier finished nodes are evicted.
+   */
+  admission?: number | null;
   block: WorkflowBlockInstance;
   node?: string | null;
   visit?: number | null;
@@ -15935,75 +16028,6 @@ export interface RuntimeClientMessageDescriptor {
   completed_response?: CompletedResponseView | null;
   content: ContentBinding[];
   collections: CollectionFrontier[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientDeliveryHead".
- */
-export interface RuntimeClientDeliveryHead {
-  domain: string;
-  total: string;
-  /**
-   * @maxItems 8
-   */
-  items:
-    | []
-    | [RuntimeClientDeliveryItem]
-    | [RuntimeClientDeliveryItem, RuntimeClientDeliveryItem]
-    | [RuntimeClientDeliveryItem, RuntimeClientDeliveryItem, RuntimeClientDeliveryItem]
-    | [
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem
-      ]
-    | [
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem
-      ]
-    | [
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem
-      ]
-    | [
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem
-      ]
-    | [
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem,
-        RuntimeClientDeliveryItem
-      ];
-  next_offset?: number | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientDeliveryItem".
- */
-export interface RuntimeClientDeliveryItem {
-  index: number;
-  locator: CanonicalContentLocator;
-  file?: SessionFileReference | null;
-  metadata_deferred: boolean;
-  encoded_bytes: string;
-  metadata_domain: string;
 }
 /**
  * One bounded newest-or-older page of derived transcript history.

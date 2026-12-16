@@ -1185,6 +1185,9 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<bool, ConversationStoreError> {
         let connection = self.lock()?;
         match locator {
+            rustx_types::observation::content::CanonicalContentLocator::ByWorkflowDelivery {
+                ..
+            } => Ok(false),
             rustx_types::observation::content::CanonicalContentLocator::ByMessageId {
                 message_id,
             } => ordinary_user_by_id(&connection, message_id),
@@ -1434,15 +1437,9 @@ impl ObservationStore for SqliteConversationStore {
         limit: usize,
     ) -> Result<crate::observation::delivery::RuntimeClientDeliveryHead, ConversationStoreError>
     {
-        content::validate_canonical_locator(locator)?;
+        observation_delivery::validate_locator(locator)?;
         self.read_at_cut(cut, |transaction| {
-            let position = content::canonical_position(transaction, locator)?;
-            if position > cut.ledger_through {
-                return Err(ConversationStoreError::InvalidReference(
-                    "delivery beyond captured canonical cut".into(),
-                ));
-            }
-            observation_delivery::head(transaction, position, offset, limit)
+            observation_delivery::page(transaction, cut, locator, offset, limit)
         })
     }
     fn observation_delivery_read(
@@ -1453,15 +1450,9 @@ impl ObservationStore for SqliteConversationStore {
         offset: u64,
         max_bytes: u32,
     ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-        content::validate_canonical_locator(locator)?;
+        observation_delivery::validate_locator(locator)?;
         self.read_at_cut(cut, |transaction| {
-            let position = content::canonical_position(transaction, locator)?;
-            if position > cut.ledger_through {
-                return Err(ConversationStoreError::InvalidReference(
-                    "delivery beyond captured canonical cut".into(),
-                ));
-            }
-            observation_delivery::read(transaction, position, index, offset, max_bytes)
+            observation_delivery::read(transaction, cut, locator, index, offset, max_bytes)
         })
     }
     fn conversation_turns(

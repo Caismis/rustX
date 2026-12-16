@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CheckpointReadCut, RuntimeClientDeliveryHead } from '../../../../protocol/app-server/v96';
+import type { CheckpointReadCut, RuntimeClientDeliveryHead } from '../../../../protocol/app-server/v97';
 import { entryReadCut, sameEntryReadCut } from '../../../../protocol/app-server/content-identity';
 import { deliveryHead, deliveryItemKey, deliveryPage, readDeliveryMetadata } from '../../../../protocol/app-server/delivery-observation';
 import { latestTurnDeliveries, type DeliveryBatch } from '../../bindings/present';
@@ -8,7 +8,6 @@ import { DeliveryCards } from '../components/Artifact';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../../locale/react';
 
-/** One settled Turn's file row, between its final content and its actions. */
 export function TurnDeliveries({ batches, conversationId }: { batches: readonly DeliveryBatch[]; conversationId: string }) {
   try { for (const batch of batches) if (batch.head) deliveryHead(batch.head); }
   catch (error) { return <p role="alert">{String(error).slice(0, 512)}</p>; }
@@ -39,9 +38,9 @@ function NativeTurnDeliveries({ batches, conversationId }: { batches: readonly D
         : await source.client.request({ method: 'session/tracePage', params: { session_id: source.sessionId, node_id: source.nodeId ?? null, cut: captured!, domain: head.domain, offset, limit: 8 } }, 'checkpoint_page', undefined, current);
     if (!current()) throw new Error('Native delivery view changed.');
     const actual = result.page.read_cut;
-    if (actual.conversation_id !== sourceCid || cut && JSON.stringify(actual) !== JSON.stringify(cut)
+    if (actual.conversation_id !== sourceCid
       || 'historyCut' in source && source.historyCut && !sameEntryReadCut(actual.source_cut, source.historyCut)) throw new Error('Native delivery source cut changed.');
-    return { head: deliveryPage(head, result.page, actual, offset), cut: actual };
+    return { head: deliveryPage(head, result.page, captured ?? actual, offset), cut: actual };
   };
   const continuation = shown.find(batch => batch.head?.next_offset != null);
   const next = async () => {
@@ -77,7 +76,8 @@ function NativeTurnDeliveries({ batches, conversationId }: { batches: readonly D
     return () => { mounted = false; };
   }, [identity, missingKey, source?.client, active]);
   return <section data-turn-deliveries>
-    <DeliveryCards conversationId={sourceCid ?? conversationId} owned={source?.owned} deliveries={latestTurnDeliveries(shown)}/>
+    <DeliveryCards conversationId={sourceCid ?? conversationId} owned={source?.owned}
+      pendingAttachment={!!source && !('target' in source)} deliveries={latestTurnDeliveries(shown)}/>
     {continuation && <Button variant="ghost" disabled={loaded?.pending || !source?.owned()} onClick={() => void next()}>{tx('common:activity.show-more')}</Button>}
     {loaded?.error && <p role="alert">{loaded.error}</p>}
   </section>;

@@ -107,6 +107,7 @@ export interface TranscriptConfigurationApplied {
 
 /** One entry of the rendered transcript. */
 export type TranscriptEntry =
+  | { kind: "workflow_delivery"; key: string; cursor: RuntimeClientTranscriptCursor; item: Extract<import("../protocol/app-server.ts").RuntimeClientTranscriptItem, { type: "workflow_delivery" }> }
   | { kind: "attempt_terminal"; key: string; cursor: RuntimeClientTranscriptCursor; turn: Extract<import("../protocol/app-server.ts").RuntimeClientTranscriptItem, { type: "attempt_terminal" }>["turn"] }
   | TranscriptCommitted
   | StreamingMessage
@@ -145,8 +146,8 @@ export interface PresentationState {
   attempt?: AttemptPresentation;
   inbound: InboundDiagnostics;
   pendingInteractions: DisplayInteraction[];
-  deferredTranscriptEntries: import("../../../protocol/app-server/v96.ts").CheckpointPageItem[];
-  messageDescriptors: import("../../../protocol/app-server/v96.ts").RuntimeClientMessageDescriptor[];
+  deferredTranscriptEntries: import("../../../protocol/app-server/v97.ts").CheckpointPageItem[];
+  messageDescriptors: import("../../../protocol/app-server/v97.ts").RuntimeClientMessageDescriptor[];
   jobs: RuntimeClientJob[];
   agents: RuntimeClientAgent[];
   /**
@@ -165,9 +166,9 @@ export interface PresentationState {
   dismissedCompactionNotices?: readonly string[];
   capabilities: CapabilityView;
   resources: RuntimeClientResourcesView;
-  pluginSkillOrigins?: readonly import('../../../protocol/app-server/v96.ts').SkillProvenance[];
+  pluginSkillOrigins?: readonly import('../../../protocol/app-server/v97.ts').SkillProvenance[];
   sessionModel: SessionModelView | null;
-  modelStatus: import("../../../protocol/app-server/v96.ts").RuntimeClientModelStatus | null;
+  modelStatus: import("../../../protocol/app-server/v97.ts").RuntimeClientModelStatus | null;
   effectivePlugins: import("../protocol/app-server.ts").EffectivePlugins | null;
   runtimeShutdown: boolean;
   durabilityFailure: import("../protocol/app-server.ts").RuntimeDurabilityFailure | null;

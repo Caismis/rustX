@@ -1126,7 +1126,7 @@ impl CanonicalStore for SqliteConversationStore {
              WHERE (t.native_reference_kind='message'
                AND (t.position<=?1 OR t.native_reference_id IN (SELECT value FROM json_each(?2))))
              OR (t.native_reference_kind='inherited_turn' AND t.position<=?1)
-             OR (t.native_reference_kind IN ('interaction_event','configuration_event','attempt_terminal') AND t.journal_position<=?3)
+             OR (t.native_reference_kind IN ('interaction_event','workflow_delivery','configuration_event','attempt_terminal') AND t.journal_position<=?3)
              ORDER BY t.position DESC LIMIT ?4",
             )
             .map_err(|e| storage(e.to_string()))?;
@@ -1651,6 +1651,7 @@ impl SqliteConversationStore {
     ) -> Result<Option<OrdinaryHumanBoundary>, ConversationStoreError> {
         let connection = self.lock()?;
         match locator {
+            CanonicalContentLocator::ByWorkflowDelivery { .. } => Ok(None),
             CanonicalContentLocator::ByMessageId { message_id } => select_ordinary_human_boundary(
                 &connection,
                 "SELECT message_id,message_ordinal,surface_revision FROM ledger_entries

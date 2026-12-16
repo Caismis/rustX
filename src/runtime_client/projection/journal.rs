@@ -539,7 +539,8 @@ impl RuntimeClientProjection {
             | RuntimeEvent::HookRunStarted { .. }
             | RuntimeEvent::HookRunSettled { .. }
             | RuntimeEvent::ConfigurationApplied { .. } => Vec::new(),
-            RuntimeEvent::WorkflowStarted { .. }
+            RuntimeEvent::WorkflowDeliveryCommitted { .. }
+            | RuntimeEvent::WorkflowStarted { .. }
             | RuntimeEvent::WorkflowBlockStarted { .. }
             | RuntimeEvent::WorkflowBlockSettled { .. }
             | RuntimeEvent::WorkflowLoopIterationAdmitted { .. }

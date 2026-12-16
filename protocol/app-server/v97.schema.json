@@ -2634,8 +2634,28 @@
       "type": "string"
     },
     "CanonicalContentLocator": {
-      "description": "Finite identity in the existing canonical Ledger, never a new source authority.",
+      "description": "A message address or a committed Workflow manifest. Only delivery readers\nmay dereference the latter, under the owning Conversation's journal cut.",
       "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "sequence": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "type": {
+              "type": "string",
+              "const": "by_workflow_delivery"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "sequence"
+          ]
+        },
         {
           "type": "object",
           "properties": {
@@ -18296,6 +18316,42 @@
           ]
         },
         {
+          "description": "One journal-backed manifest. Its position in the run is fixed at commit.",
+          "type": "object",
+          "properties": {
+            "sequence": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "invocation": {
+              "$ref": "#/$defs/ToolInvocationId"
+            },
+            "after_nodes": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "head": {
+              "$ref": "#/$defs/RuntimeClientDeliveryHead"
+            },
+            "type": {
+              "type": "string",
+              "const": "workflow_delivery"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "sequence",
+            "invocation",
+            "after_nodes",
+            "head"
+          ]
+        },
+        {
           "description": "A Session configuration commit between Attempts. It is presentation\nof a native fact, never canonical conversation content.",
           "type": "object",
           "properties": {
@@ -19160,6 +19216,82 @@
           "type": "string",
           "const": "idle"
         }
+      ]
+    },
+    "RuntimeClientDeliveryHead": {
+      "type": "object",
+      "properties": {
+        "domain": {
+          "type": "string"
+        },
+        "total": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RuntimeClientDeliveryItem"
+          },
+          "maxItems": 8
+        },
+        "next_offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "domain",
+        "total",
+        "items"
+      ]
+    },
+    "RuntimeClientDeliveryItem": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "locator": {
+          "$ref": "#/$defs/CanonicalContentLocator"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionFileReference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "metadata_deferred": {
+          "type": "boolean"
+        },
+        "encoded_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "metadata_domain": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "locator",
+        "metadata_deferred",
+        "encoded_bytes",
+        "metadata_domain"
       ]
     },
     "ObservedTurnIdentity": {
@@ -20388,6 +20520,16 @@
     "WorkflowInstanceView": {
       "type": "object",
       "properties": {
+        "admission": {
+          "description": "One-based run admission order. Block rows have no ordinal. Retained\nnodes keep their position when earlier finished nodes are evicted.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
         "block": {
           "$ref": "#/$defs/WorkflowBlockInstance"
         },
@@ -20640,82 +20782,6 @@
         "tool_calls",
         "content",
         "collections"
-      ]
-    },
-    "RuntimeClientDeliveryHead": {
-      "type": "object",
-      "properties": {
-        "domain": {
-          "type": "string"
-        },
-        "total": {
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-        },
-        "items": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/RuntimeClientDeliveryItem"
-          },
-          "maxItems": 8
-        },
-        "next_offset": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "domain",
-        "total",
-        "items"
-      ]
-    },
-    "RuntimeClientDeliveryItem": {
-      "type": "object",
-      "properties": {
-        "index": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "locator": {
-          "$ref": "#/$defs/CanonicalContentLocator"
-        },
-        "file": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SessionFileReference"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "metadata_deferred": {
-          "type": "boolean"
-        },
-        "encoded_bytes": {
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-        },
-        "metadata_domain": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "index",
-        "locator",
-        "metadata_deferred",
-        "encoded_bytes",
-        "metadata_domain"
       ]
     },
     "RuntimeClientAttempt": {

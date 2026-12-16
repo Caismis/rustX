@@ -341,11 +341,11 @@ pub struct NativeToolObservationPage {
     pub next_offset: Option<u64>,
 }
 
-/// One immutable same-C selected delivery, scoped by an authentic native cut.
+/// One immutable delivery with its resolved ledger or journal owner.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NativeFileDelivery {
     pub cut: ObservationReadCut,
-    pub ledger_position: u64,
+    pub locator: rustx_types::observation::content::CanonicalContentLocator,
     pub index: u64,
     pub file: rustx_types::tools::session_files::SessionFileReference,
 }

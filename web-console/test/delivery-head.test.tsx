@@ -3,23 +3,50 @@ import {afterEach,expect,it,vi} from 'vitest';
 import {TurnDeliveries} from '../src/app/agent/TurnDeliveries';
 import {JournalSourceProvider} from '../src/app/agent/ObservationSource';
 import {PreviewContext} from '../src/app/components/ArtifactPreview';
-import {checkpoint,Server,snapshot} from './fixture';
-import type {CheckpointPage,MethodResult,RuntimeClientDeliveryHead,RuntimeClientDeliveryItem,SessionFileReference} from '../../protocol/app-server/v96';
-import {deliveryPage,readDeliveryMetadata} from '../../protocol/app-server/delivery-observation';
+import {checkpoint,readCut,Server,snapshot} from './fixture';
+import type {CheckpointPage,MethodResult,RuntimeClientDeliveryHead,RuntimeClientDeliveryItem,SessionFileReference} from '../../protocol/app-server/v97';
+import {deliveryHead,deliveryPage,readDeliveryMetadata} from '../../protocol/app-server/delivery-observation';
+import {validDeliveryLocator} from '../host/file-read';
+import {latestTurnDeliveries} from '../src/bindings/present';
+import {samePreviewSource} from '../src/client/session-files';
 let server:Server;
 afterEach(()=>{cleanup();server?.client.disconnect();});
 const file:SessionFileReference={scope:{conversation_id:'original-inherited-owner',device:'1',inode:'2'},path:'out/report.md',name:'report.md',mime_type:'text/markdown',description:'native selected metadata'};
 const locator={type:'by_ledger_position' as const,position:2};
 const item=(index:number):RuntimeClientDeliveryItem=>({index,locator,file:null,metadata_deferred:true,encoded_bytes:String(new TextEncoder().encode(JSON.stringify(file)).length),metadata_domain:`messages.ledger:2.deliveries.${index}.metadata`});
 const head:RuntimeClientDeliveryHead={domain:'messages.ledger:2.deliveries',total:'9',items:Array.from({length:8},(_,index)=>({...item(index),file:{...file,path:`out/report-${index}.md`},metadata_deferred:false})) as RuntimeClientDeliveryHead['items'],next_offset:8};
-it.each([null,'tool-result'])('successful C ninth-item discovery preserves native read ownership and preview identity %s',async(messageIdentity)=>{
+const workflowItem=(sequence:number,index:number):RuntimeClientDeliveryItem=>({...item(index),locator:{type:'by_workflow_delivery',sequence},metadata_domain:`workflow.journal:${sequence}.deliveries.${index}.metadata`});
+it('binds workflow metadata, host access and same-path previews to the exact call',()=>{
+ const batches=[7,8].map(sequence=>({head:{items:[{...workflowItem(sequence,0),file,metadata_deferred:false}]}}));
+ const deliveries=latestTurnDeliveries(batches);
+ expect(deliveries.map(row=>row.locator)).toEqual([7,8].map(sequence=>({type:'by_workflow_delivery',sequence})));
+ const sources=deliveries.map(row=>({...row,kind:'session_file' as const,conversationId:'A'}));
+ expect(samePreviewSource(sources[0]!,sources[1]!)).toBe(false);
+ const selected=workflowItem(7,0),domain='workflow.journal:7.deliveries';
+ expect(validDeliveryLocator(selected.locator)).toBe(true);
+ for(const sequence of [0,-1,1.5,Number.MAX_SAFE_INTEGER+1])expect(validDeliveryLocator({...selected.locator,sequence})).toBe(false);
+ expect(validDeliveryLocator({...selected.locator,position:7})).toBe(false);
+ for(const invalid of [workflowItem(8,0),item(0),{...selected,metadata_domain:workflowItem(7,1).metadata_domain}]){
+  expect(()=>deliveryHead({domain,total:'1',items:[invalid]})).toThrow();
+ }
+ const cut=checkpoint(snapshot()).read_cut,owner:RuntimeClientDeliveryHead={domain,total:'1',items:[],next_offset:0};
+ const page:CheckpointPage={cursor:'0',read_cut:cut,domain,total:'1',items:[{offset:'0',identity:'delivery',value:workflowItem(8,0),content:[],deferred:false}],collections:[]};
+ const source_cut={read:{...readCut(cut.conversation_id),journal:'6'},ledger_through:'0',transcript_total:'0',surface_revision:'0',inherited_through:'0'};
+ expect(()=>deliveryHead(owner,{...cut,source_cut})).toThrow(/journal cut/);
+ expect(()=>deliveryHead(owner,{...cut,source_cut:{...source_cut,read:{...source_cut.read,journal:'7'}}})).not.toThrow();
+ expect(()=>deliveryPage(owner,page,cut,0)).toThrow(/owner/);
+ expect(()=>deliveryPage(owner,{...page,items:[{...page.items[0]!,value:selected}]},{...cut,revision:'2'},0)).toThrow(/advance/);
+});
+it.each([null,'tool-result','workflow'])('successful C ninth-item discovery preserves native read ownership and preview identity %s',async(mode)=>{
+ const workflow=mode==='workflow',messageIdentity=workflow?null:mode;
+ const batchHead:RuntimeClientDeliveryHead=workflow?{...head,domain:'workflow.journal:7.deliveries',items:head.items.map(row=>({...workflowItem(7,row.index),file:row.file,metadata_deferred:false})) as RuntimeClientDeliveryHead['items']}:head;
  server=new Server();await server.attached('A');const cut=checkpoint(snapshot()).read_cut,target=server.target('A'),openPreview=vi.fn(),download=vi.fn();
- const previewLocator=messageIdentity==null?locator:{type:'by_message_id',message_id:messageIdentity};
- const selected=item(8),original=new TextEncoder().encode(JSON.stringify(file));
+ const selected=workflow?workflowItem(7,8):item(8),original=new TextEncoder().encode(JSON.stringify(file));
+ const previewLocator=messageIdentity==null?selected.locator:{type:'by_message_id',message_id:messageIdentity};
  server.handlers.set('conversation/checkpointPage',request=>{
   if(request.method!=='conversation/checkpointPage')throw new Error('method');
-  expect(request.params).toEqual({target,agent_id:null,cut,domain:head.domain,offset:8,limit:8});
-  return {type:'checkpoint_page',page:{cursor:'0',read_cut:cut,domain:head.domain,total:'9',items:[{offset:'8',identity:'delivery 8',value:selected,content:[],deferred:false}],next_offset:null,collections:[]}};
+  expect(request.params).toEqual({target,agent_id:null,cut,domain:batchHead.domain,offset:8,limit:8});
+  return {type:'checkpoint_page',page:{cursor:'0',read_cut:cut,domain:batchHead.domain,total:'9',items:[{offset:'8',identity:'delivery 8',value:selected,content:[],deferred:false}],next_offset:null,collections:[]}};
  });
  server.handlers.set('conversation/checkpointValueRead',request=>{
   if(request.method!=='conversation/checkpointValueRead')throw new Error('method');
@@ -28,7 +55,7 @@ it.each([null,'tool-result'])('successful C ninth-item discovery preserves nativ
   return {type:'checkpoint_value_chunk',chunk:{representation:'canonical_json_v1',cut,domain:selected.metadata_domain,item_offset:0,path:[],offset,bytes_base64:btoa(String.fromCharCode(...original.slice(offset,end))),readable_end:original.length,next_offset:end===original.length?null:end}};
  });
  const source={client:server.client,target,cut:()=>cut,owned:()=>true};
- const ui=render(<JournalSourceProvider source={source}><PreviewContext.Provider value={{openPreview,download}}><TurnDeliveries conversationId="conversation-A" batches={[{position:'2',messageIdentity,head}]}/></PreviewContext.Provider></JournalSourceProvider>);
+ const ui=render(<JournalSourceProvider source={source}><PreviewContext.Provider value={{openPreview,download}}><TurnDeliveries conversationId="conversation-A" batches={[{position:'2',messageIdentity,head:batchHead}]}/></PreviewContext.Provider></JournalSourceProvider>);
  await act(async()=>fireEvent.click(ui.getByRole('button',{name:'Show more'})));
  expect(ui.queryByRole('button',{name:'Show more'})).toBeNull();
  await waitFor(()=>expect(ui.getByRole('button',{name:'Show all 9 delivered files'})).toBeTruthy());

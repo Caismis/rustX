@@ -1,6 +1,6 @@
 import type { ToolCatalogPage } from '../../../protocol/app-server/tool-catalog';
 import { useMemo, useSyncExternalStore } from 'react';
-import type { SourceScope, WorkflowToolSource } from '../../../protocol/app-server/v96';
+import type { SourceScope, WorkflowToolSource } from '../../../protocol/app-server/v97';
 import type { AppServerClient } from '../client/app-server';
 import { idleCatalog, type CatalogRead } from '../client/tool-catalog';
 import type { WorkspaceAuthorityObservation } from '../workspaces/authority';

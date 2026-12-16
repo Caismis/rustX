@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type {
   ExecutionPermissionMode as ApprovalMode, RuntimeLayer, SourceMutation, SourcePolicyDocument, SourceScope, SourceSettings, ToolSelectionDocument,
-} from '../../../../../protocol/app-server/v96';
+} from '../../../../../protocol/app-server/v97';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../../../locale/react';
 import { automatic, dependencies, matches, ModeField, NativeFields, nativeMatches, previewRoute, RoutePreview, type Mode } from './ToolFields';

@@ -711,6 +711,8 @@ pub enum TranscriptItem {
         /// The Event Journal envelope that owns the audit body.
         event: RuntimeEventEnvelope,
     },
+    /// A direct Workflow present commit with its own journal address.
+    WorkflowDelivery { event: RuntimeEventEnvelope },
     /// A Session-level configuration commit between Attempts.
     ConfigurationApplied {
         /// The Event Journal envelope that owns the change summary.

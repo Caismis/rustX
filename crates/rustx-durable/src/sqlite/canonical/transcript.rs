@@ -263,7 +263,7 @@ pub fn load_transcript_item(
             }
             Ok(TranscriptItem::Message { message })
         }
-        "interaction_event" | "configuration_event" | "attempt_terminal" => {
+        "interaction_event" | "workflow_delivery" | "configuration_event" | "attempt_terminal" => {
             load_transcript_event(connection, reference_kind, reference_id)
         }
         other => Err(ConversationStoreError::InvalidReference(format!(
@@ -306,6 +306,9 @@ pub fn load_transcript_event(
         }
         ("interaction_event", RuntimeEvent::InteractionSettled { .. }) => {
             Ok(TranscriptItem::InteractionSettled { event })
+        }
+        ("workflow_delivery", RuntimeEvent::WorkflowDeliveryCommitted { .. }) => {
+            Ok(TranscriptItem::WorkflowDelivery { event })
         }
         ("configuration_event", RuntimeEvent::ConfigurationApplied { .. }) => {
             Ok(TranscriptItem::ConfigurationApplied { event })

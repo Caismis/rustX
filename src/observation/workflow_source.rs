@@ -163,6 +163,7 @@ mod tests {
                     invocations: vec![ordinal],
                     ..node.block.clone()
                 },
+                admission: Some(ordinal as usize + 1),
                 node: Some(format!("node-{ordinal}")),
                 visit: Some(0),
                 kind: WorkflowNodeKind::Tool,

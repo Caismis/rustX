@@ -1,7 +1,7 @@
 import { SettingsNotice } from '../SettingsFeedback';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
 import { useTranslation } from '../../../locale/react';
-import type { SourceScope, SourceSettings } from '../../../../../protocol/app-server/v96';
+import type { SourceScope, SourceSettings } from '../../../../../protocol/app-server/v97';
 import { Button } from '@/components/ui/button';
 import type { PageFocus } from '../machines/navigation';
 import { extensionEntries } from '../../resources/shared/inventory';
