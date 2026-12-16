@@ -80,6 +80,8 @@ test('two real rustX Sessions, browser loss, native interactions, raw wire, and 
     await openSettingsPage(page, 'Models');
     await followGlobal.click();
     await settings.getByRole('button', { name: 'Clear workspace overrides', exact: true }).click();
+    await expect(settings.getByText('This workspace uses the global values below. Turn off to customize them.', { exact: true })).toBeVisible();
+    await expect(followGlobal).toBeEnabled();
     await expect(followGlobal).toBeChecked();
     await returnHome(page); await page.getByRole('tab', { name: 'Chat', exact: true }).click();
 
