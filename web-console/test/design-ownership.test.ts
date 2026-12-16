@@ -2,6 +2,18 @@ import { expect, it } from 'vitest';
 import { designViolations } from '../scripts/design.ts';
 
 it.each([
+  ['app/agent/Status.tsx', '<div data-disclosure-row />', true],
+  ['presentation/primitives/DisclosureRow.tsx', '<div data-disclosure-header />', false],
+  ['app/agent/Status.tsx', '<article data-assistant-message />', true],
+  ['presentation/agent/Message.tsx', '<article data-assistant-message />', false],
+  ['app/agent/Status.tsx', 'import { DisclosureRow } from "./DisclosureRow"; const title = "text-[11px]"', true],
+  ['presentation/agent/Status.tsx', 'import { blockCss } from "./blockCss"; const body = `${blockCss.inset} text-sm`', true],
+  ['presentation/agent/Status.tsx', 'import { blockCss } from "./blockCss"; const body = `${blockCss.inset} ${blockCss.detail}`', false],
+  ['presentation/agent/Status.tsx', 'import { blockCss } from "./blockCss"; const body = "pl-[calc(22px+var(--dsh-content-font-delta,0px))]"', true],
+  ['app/agent/Status.tsx', '<div className="[font-size:var(--dsh-content-font-size-secondary,13px)]" />', true],
+  ['presentation/agent/blockCss.ts', 'const label = "[font-size:var(--dsh-content-font-size-secondary)]"', false],
+  ['app/agent/Status.css', '.row { --message-row-height: 32px }', true],
+  ['app/agent/Status.css', '.row { height: var(--message-row-height) }', false],
   ['presentation/primitives/Button.tsx', '', true],
   ['presentation/primitives/MenuSurface.tsx', '', true],
   ['components/ui/button.tsx', '', false],

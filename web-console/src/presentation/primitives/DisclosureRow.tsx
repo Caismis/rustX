@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
 import { useId, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { blockCss } from '../agent/blockCss'
 import clsx from 'clsx'
 import { IconChevronDownOutline14, IconChevronUpOutline14 } from './icons/index.tsx'
 import { TextShimmer } from './TextShimmer'
@@ -23,13 +24,6 @@ export interface DisclosureRowProps {
   collapsedContent?: ReactNode
   children?: ReactNode
   className?: string | undefined
-  rowClassName?: string | undefined
-  /** Header text sizing and shared base/shimmer layout, beside the leading icon. */
-  contentClassName?: string | undefined
-  contentLayoutClassName?: string | undefined
-  leadingClassName?: string | undefined
-  chevronClassName?: string | undefined
-  titleClassName?: string | undefined
 }
 
 /**
@@ -51,12 +45,6 @@ export function DisclosureRow({
   collapsedContent,
   children,
   className,
-  rowClassName,
-  contentClassName,
-  contentLayoutClassName,
-  leadingClassName,
-  chevronClassName,
-  titleClassName,
 }: DisclosureRowProps) {
   const contentId = useId()
   const rowExpands = expandable && expandOnRowClick
@@ -73,20 +61,20 @@ export function DisclosureRow({
   const collapsedLeading = previewChevron
     ? (
       <>
-        <span className="inline-flex opacity-100 transition-opacity duration-100 group-focus-visible/dr:opacity-0 group-hover/dr:opacity-0">{icon}</span>
-        <IconChevronDownOutline14 className={clsx(chevronClassName, 'absolute inset-0 m-auto opacity-0 transition-opacity duration-100 group-focus-visible/dr:opacity-100 group-hover/dr:opacity-100')} />
+        <span className="inline-flex opacity-100 transition-opacity duration-100 motion-reduce:transition-none group-focus-visible/dr:opacity-0 group-has-[:focus-visible]/dr:opacity-0 group-hover/dr:opacity-0">{icon}</span>
+        <IconChevronDownOutline14 className="absolute inset-0 m-auto opacity-0 transition-opacity duration-100 motion-reduce:transition-none group-focus-visible/dr:opacity-100 group-has-[:focus-visible]/dr:opacity-100 group-hover/dr:opacity-100" />
       </>
     )
     : icon
   const leading = open
-    ? <IconChevronUpOutline14 className={chevronClassName} />
+    ? <IconChevronUpOutline14 />
     : collapsedLeading
 
   return (
     <div className={clsx('flex flex-col w-full min-w-0', className)} data-open={open || undefined}>
       <div className="flex items-center min-w-0 data-[has-accessory]:gap-[8px] data-[has-accessory]:[&_[data-disclosure-row]]:flex-[0_1_auto]" data-disclosure-header>
       <div
-        className={clsx('group/dr flex-auto relative overflow-hidden flex items-center h-[calc(24px+var(--dsh-content-font-delta,0px))] min-w-0 text-muted-foreground transition-colors duration-100 motion-reduce:transition-none data-[expandable]:cursor-pointer focus-visible:text-muted-foreground focus-visible:[outline:2px_solid_var(--primary)] focus-visible:-outline-offset-2 focus-visible:rounded-sm hover:text-muted-foreground', rowClassName)}
+        className={clsx(blockCss.row, blockCss.label, 'group/dr flex-auto relative overflow-hidden transition-colors duration-100 motion-reduce:transition-none data-[expandable]:cursor-pointer focus-visible:text-foreground focus-visible:[outline:2px_solid_var(--primary)] focus-visible:-outline-offset-2 focus-visible:rounded-sm data-[expandable]:hover:text-foreground')}
         data-disclosure-row
         data-expandable={rowExpands || undefined}
         role={rowIsButton ? 'button' : undefined}
@@ -99,7 +87,7 @@ export function DisclosureRow({
         {expandable && !rowIsButton ? (
           <button
             type="button"
-            className={clsx('relative flex-none w-[calc(16px+var(--dsh-content-font-delta,0px))] h-[calc(16px+var(--dsh-content-font-delta,0px))] inline-flex items-center justify-center mr-[6px] p-0 border-none bg-none [color:inherit] [&_svg:not([data-state])]:w-[calc(14px+var(--dsh-content-font-delta,0px))] [&_svg:not([data-state])]:h-[calc(14px+var(--dsh-content-font-delta,0px))] [&:is(button)]:cursor-pointer', leadingClassName)}
+            className={clsx(blockCss.leading, 'p-0 border-none bg-none [color:inherit] cursor-pointer after:absolute after:inset-y-0 after:my-auto after:left-0 after:size-6 focus-visible:-outline-offset-2')}
             aria-expanded={open}
             aria-label={title}
             aria-controls={contentId}
@@ -108,12 +96,12 @@ export function DisclosureRow({
             {leading}
           </button>
         ) : (
-          <span className={clsx('relative flex-none w-[calc(16px+var(--dsh-content-font-delta,0px))] h-[calc(16px+var(--dsh-content-font-delta,0px))] inline-flex items-center justify-center mr-[6px] p-0 border-none bg-none [color:inherit] [&_svg:not([data-state])]:w-[calc(14px+var(--dsh-content-font-delta,0px))] [&_svg:not([data-state])]:h-[calc(14px+var(--dsh-content-font-delta,0px))] [&:is(button)]:cursor-pointer', leadingClassName)}>
+          <span className={blockCss.leading}>
             {leading}
           </span>
         )}
-        <TextShimmer active={running} className={clsx('flex-auto min-w-0', contentClassName)} contentClassName={contentLayoutClassName}>
-        <TextShimmer className={clsx('flex-none [font-size:var(--dsh-content-font-size-secondary,13px)] leading-[calc(24px+var(--dsh-content-font-delta,0px))] [color:inherit]', titleClassName)}>{title}</TextShimmer>
+        <TextShimmer active={running} className="flex-auto min-w-0">
+        <TextShimmer className="shrink-0 max-w-full truncate font-normal">{title}</TextShimmer>
         {(keepContentWhenOpen || !open) && collapsedContent}
         </TextShimmer>
       </div>

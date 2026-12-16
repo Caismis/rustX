@@ -34,12 +34,39 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
     };
     expect(await gap(reasoning, read)).toBe(4);
     expect(await gap(read, bash)).toBe(4);
-    expect(await read.locator('[data-disclosure-row]').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const reasoningToggle = reasoning.getByRole('button');
     const reservedHeight = (await running.boundingBox())!.height;
     expect(reservedHeight).toBe(32);
-    for (const size of [10, 22, 14]) {
+    for (const [size, labelSize, rowHeight, inset] of [[10, 12, 24, 18], [22, 20, 32, 30], [14, 13, 24, 22]] as const) {
       await page.evaluate(size => window.chatFlowFixture.fontSize(size), size);
+      await expect(page.locator('article [data-message-body]').first()).toHaveCSS('font-size', `${size}px`);
       await expect.poll(async () => (await running.boundingBox())!.height).toBe(32 + size - 14);
+      const left = (await reasoning.boundingBox())!.x;
+      for (const block of [reasoning, read, bash]) {
+        const row = block.locator('[data-disclosure-row]');
+        const metrics = await row.evaluate(element => {
+          const rect = element.getBoundingClientRect();
+          const title = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
+          const range = document.createRange();
+          range.selectNodeContents(title);
+          return {
+            height: rect.height,
+            label: getComputedStyle(title.parentElement!).fontSize,
+            textLeft: range.getBoundingClientRect().left,
+            overflow: element.scrollWidth > element.clientWidth + 1,
+          };
+        });
+        expect(metrics).toEqual({ height: rowHeight, label: `${labelSize}px`, textLeft: left + inset, overflow: false });
+      }
+      await reasoningToggle.press('Space');
+      await expect(reasoningToggle).toHaveAttribute('aria-expanded', 'true');
+      const detail = reasoning.locator('strong').filter({ hasText: '先核对布局与交互' });
+      await expect(detail).toBeVisible();
+      expect((await detail.boundingBox())!.x).toBe(left + inset);
+      await reasoningToggle.press('Space');
+      await expect(reasoningToggle).toBeFocused();
+      await expect(detail).toBeHidden();
       expect(await gap(reasoning, read)).toBe(4);
       expect(await gap(read, bash)).toBe(4);
     }
@@ -54,9 +81,7 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
     }
     await expect(read).toContainText('export function Conversation()');
     await readToggle.press('Enter'); await expect(readToggle).toHaveAttribute('aria-expanded', 'false');
-    await reasoning.getByRole('button').focus(); await reasoning.getByRole('button').press('Space');
-    await expect(reasoning).toHaveAttribute('data-expanded', 'true');
-    await reasoning.getByRole('button').press('Space');
+    await expect(readToggle).toBeFocused();
     await page.evaluate(() => window.chatFlowFixture.reply());
     const heading = page.getByRole('heading', { name: '对话流已整理', exact: true });
     const reply = page.locator('[data-chat-group-part="response"]').filter({ has: heading }).last();

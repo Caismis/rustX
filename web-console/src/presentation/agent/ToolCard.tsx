@@ -1,7 +1,8 @@
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Derived from pinned Harness; see PROVENANCE.md. */
 import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
-import clsx from 'clsx';
+import { Button } from '../../components/ui/button';
+import { blockCss } from './blockCss';
 import { DisclosureRow } from '../primitives/DisclosureRow';
 import { IconInspectOutline12, IconApiOutline14, IconBrowseOutline16, IconCodeOutline16, IconEditOutline16, IconGlobeOutline14, IconSearchOutline16, IconSparkle16 } from '../primitives/icons';
 import { toolCss } from './toolCss';
@@ -63,28 +64,28 @@ export function ToolCard({ tool, children, inspect, onOpenAgent, onOpenPath, onE
 
   return <div className="rounded-sm" data-tool-call-id={tool.identity !== 'job' ? tool.id : undefined} data-job-id={tool.identity === 'job' ? tool.id : undefined} data-tool-renderer={tool.variant} data-tool-name={tool.nativeName}>
     <div className={toolCss.root} data-state={state} data-variant={tool.variant}>
-      <DisclosureRow rowClassName={toolCss.row} leadingClassName={toolCss.leading} titleClassName={toolCss.titleCls} chevronClassName={toolCss.chevron}
+      <DisclosureRow
         running={tool.state === 'running'}
         icon={tool.icon ?? <Icon size={14}/>}
         title={tool.title} open={open && expandable} expandable={expandable} expandOnRowClick={tool.variant !== 'image' || !showPathLink} hasInteractiveSummary={!!summary && (showPathLink || !!linkHref)} keepContentWhenOpen onToggle={toggle}
-        collapsedContent={<>{summary && <><span className={toolCss.sep} data-shimmer-decoration aria-hidden/>
+        collapsedContent={<>{summary && <><span className={blockCss.separator} data-shimmer-decoration aria-hidden/>
           {showPathLink ? <button type="button" className={toolCss.fileLink} title={tool.path}
             onClick={event => { event.stopPropagation(); onOpenPath(); }} onKeyDown={summaryLinkKeyDown}><TextShimmer>{summary}</TextShimmer></button>
             : exitLabel === null && linkHref ? <a className={toolCss.fileLink} href={linkHref} target="_blank" rel="noopener noreferrer"
               onClick={event => event.stopPropagation()} onKeyDown={summaryLinkKeyDown}><TextShimmer>{summary}</TextShimmer></a>
               : <span className={toolCss.summary} data-error={exitLabel === null && state === 'error' || undefined} data-stopped={exitLabel === null && state === 'stopped' || undefined}><TextShimmer>{summary}</TextShimmer></span>}
-        </>}{exitLabel !== null && <ExitCodeBadge label={exitLabel}/>}{!settledWithCue && tool.details?.summarySuffix && <TextShimmer className={toolCss.summarySuffix}>{tool.details.summarySuffix}</TextShimmer>}{totals !== null && <TextShimmer className={clsx(toolCss.summarySuffix, toolCss.diffStat)}><span className={toolCss.diffAdded}>{`+${totals.added}`}</span>{' '}<span className={toolCss.diffRemoved}>{`-${totals.removed}`}</span></TextShimmer>}{tool.background && <span className={toolCss.summary}><TextShimmer>{backgroundLabel}</TextShimmer></span>}</>}>
-        <div className={clsx(toolCss.bodyWrap, tool.details && toolCss.detailsBodyWrap)}>
+        </>}{exitLabel !== null && <ExitCodeBadge label={exitLabel}/>}{!settledWithCue && tool.details?.summarySuffix && <TextShimmer className={toolCss.summarySuffix}>{tool.details.summarySuffix}</TextShimmer>}{totals !== null && <TextShimmer className={toolCss.diffStat}><span className={toolCss.diffAdded}>{`+${totals.added}`}</span>{' '}<span className={toolCss.diffRemoved}>{`-${totals.removed}`}</span></TextShimmer>}{tool.background && <span className={toolCss.summary}><TextShimmer>{backgroundLabel}</TextShimmer></span>}</>}>
+        <div className={toolCss.bodyWrap}>
           {body ?? (tool.details ? <ToolDetails model={tool.details} onOpenAgent={onOpenAgent}/>
             : tool.variant === 'bash' ? <TerminalBlock command={tool.input ?? ''} output={tool.output} exitCode={tool.exitCode} background={tool.background}
               lifecycle={{ state: tool.state === 'success' ? 'done' : tool.state === 'failure' ? 'error' : tool.state === 'running' ? 'ongoing' : tool.state === 'assembled' ? 'idle' : 'warning', label: tx(`common:state.${tool.state}`) }}
               running={tool.state === 'running' || tool.state === 'assembled'} maxLines={Infinity} className={toolCss.terminalBody}
               labels={{ ...labels, signal: s => tx('tools:copy.signal-value', { p0: s }), exitCode: n => tx('tools:copy.exit-value', { p0: n }), noExitCode: tx('tools:tool-card.exit-status-unavailable'), running: tx('tools:tool-card.running'), failed: tx('tools:tool-card.failed'), done: tx('tools:tool-card.done'), noOutput: tx('tools:tool-card.no-output') }}/>
-              : (tool.variant === 'write' || tool.variant === 'edit') && !['failure', 'cancelled', 'uncertain'].includes(tool.state) && tool.diffs?.length ? <><small className={toolCss.diffCaption}>{tx('tools:tool-card.requested-changes')}</small><DiffBlock className={toolCss.diffBody} diffs={tool.diffs} maxLines={8} labels={{ ...labels, files: n => tx('tools:copy.value-file-s', { p0: n }) }}/>{tool.output && !tool.background && <pre className={toolCss.searchRecovery}>{tool.output}</pre>}</>
-                : tool.variant === 'read' && tool.state === 'success' && !tool.background && tool.output !== undefined ? <ReadBlock className={toolCss.readBody} label={tool.path} lines={tool.output.split('\n').map(text => ({ text }))} maxLines={8} labels={{ ...labels, window: (n, total) => tx('tools:copy.value-of-value-lines', { p0: n, p1: total }) }}/>
-                  : tool.variant === 'search' && tool.state === 'success' && !tool.background && tool.output !== undefined ? <SearchTextBlock className={toolCss.searchBody} text={tool.output} label={tool.summary} truncated={!!tool.truncated}/>
-                    : tool.variant === 'code' && tool.input ? <><div className={toolCss.bodyScroll}><CodeBlock code={tool.input} lang="typescript" copyLabel={labels.copy} copiedLabel={labels.copied} className={toolCss.codeBody}/></div>{tool.output && !tool.background && <div className={toolCss.ioCard}><div className={toolCss.ioSection}><span className={toolCss.ioLabel}>{tx('tools:tool-card.out')}</span><span className={toolCss.ioText} data-error={state === 'error' || undefined}>{tool.output}</span></div></div>}</>
-                      : tool.imageResult ? <div className={toolCss.imageBody}>{tool.artifacts}
+              : (tool.variant === 'write' || tool.variant === 'edit') && !['failure', 'cancelled', 'uncertain'].includes(tool.state) && tool.diffs?.length ? <><small className={toolCss.diffCaption}>{tx('tools:tool-card.requested-changes')}</small><DiffBlock className={toolCss.result} diffs={tool.diffs} maxLines={8} labels={{ ...labels, files: n => tx('tools:copy.value-file-s', { p0: n }) }}/>{tool.output && !tool.background && <pre className={toolCss.searchRecovery}>{tool.output}</pre>}</>
+                : tool.variant === 'read' && tool.state === 'success' && !tool.background && tool.output !== undefined ? <ReadBlock className={toolCss.result} label={tool.path} lines={tool.output.split('\n').map(text => ({ text }))} maxLines={8} labels={{ ...labels, window: (n, total) => tx('tools:copy.value-of-value-lines', { p0: n, p1: total }) }}/>
+                  : tool.variant === 'search' && tool.state === 'success' && !tool.background && tool.output !== undefined ? <SearchTextBlock className={toolCss.result} text={tool.output} label={tool.summary} truncated={!!tool.truncated}/>
+                    : tool.variant === 'code' && tool.input ? <><div className={toolCss.bodyScroll}><CodeBlock code={tool.input} lang="typescript" copyLabel={labels.copy} copiedLabel={labels.copied}/></div>{tool.output && !tool.background && <div className={toolCss.ioCard}><div className={toolCss.ioSection}><span className={toolCss.ioLabel}>{tx('tools:tool-card.out')}</span><span className={toolCss.ioText} data-error={state === 'error' || undefined}>{tool.output}</span></div></div>}</>
+                      : tool.imageResult ? <div className={blockCss.result}>{tool.artifacts}
                         {(tool.path || tool.output) && <div className={toolCss.imageMeta}>{tool.path && <div>{tool.path}</div>}{tool.output && <div>{tool.output}</div>}</div>}
                       </div>
                         : <div className={toolCss.ioCard}>
@@ -101,8 +102,8 @@ export function ToolCard({ tool, children, inspect, onOpenAgent, onOpenPath, onE
           {!tool.imageResult && tool.artifacts}
           {inspect && <ToolInspectionButton inspect={inspect}/>}
         </div></DisclosureRow>
-      <span className={toolCss.visuallyHidden} aria-label={tx('tools:tool-card.tool-status')}>{tool.background ? backgroundLabel : tx(`common:state.${tool.state}`)}</span>
-    </div>{children && <div className="flex flex-col gap-[4px] mt-[4px] mb-[2px] ml-[22px] mr-0 pl-[8px] [border-left:1px_solid_var(--border)]">{children}</div>}</div>;
+      <span className="sr-only" aria-label={tx('tools:tool-card.tool-status')}>{tool.background ? backgroundLabel : tx(`common:state.${tool.state}`)}</span>
+    </div>{children && <div className="flex flex-col gap-1 mt-1 mb-0.5 ml-(--message-inset) pl-2 border-l">{children}</div>}</div>;
 }
 
 /** Pure presentation: the Conversation owner supplies native location and fences. */
@@ -114,5 +115,5 @@ export function ToolInspectionButton({ inspect }: { inspect: () => Promise<void>
     try { await inspect(); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setPending(false); }
   };
-  return <><button className={toolCss.inspectButton} type="button" disabled={pending} aria-busy={pending} onClick={() => void run()}><IconInspectOutline12/>{tx('tools:tool-card.inspect')}</button>{error && <span role="alert">{error}</span>}</>;
+  return <><Button size="xs" variant="ghost" className={toolCss.inspectButton} disabled={pending} aria-busy={pending} onClick={() => void run()}><IconInspectOutline12/>{tx('tools:tool-card.inspect')}</Button>{error && <span role="alert">{error}</span>}</>;
 }

@@ -1,4 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness; see PROVENANCE.md. */
+import { Button } from "../../components/ui/button"
 import { useCallback, useMemo, useState } from 'react'
 import clsx from 'clsx'
 import { parseAnsiLines, type AnsiLine } from './ansi'
@@ -221,9 +222,9 @@ export function TerminalBlock({
         </div>
         {status !== undefined && <Pill className={terminalBlockCss.status}>{status}</Pill>}
         {(copyText !== undefined || !running && (background ? command !== '' : !empty)) && (
-          <button type="button" className={terminalBlockCss.copyButton} onClick={onCopy}>
+          <Button variant="ghost" size="xs" className={terminalBlockCss.copyButton} onClick={onCopy}>
             {copied ? copy.copied : copy.copy}
-          </button>
+          </Button>
         )}
       </div>
       {body && (empty

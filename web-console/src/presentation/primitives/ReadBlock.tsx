@@ -1,4 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness; see PROVENANCE.md. */
+import { Button } from '../../components/ui/button'
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import clsx from 'clsx'
 import { FoldToggle } from './FoldToggle.tsx'
@@ -105,7 +106,7 @@ export function ReadBlock({
 
  const rows = (slice: readonly (readonly [ReadBlockLine, readonly HighlightSpan[] | undefined])[]) =>
  slice.map(([line, spans], index) => (
- <div key={line.number ?? index} className="flex min-h-[var(--dsl-read-line-height)] leading-[var(--dsl-read-line-height)] whitespace-pre">
+ <div key={line.number ?? index} className="flex min-h-[1lh] whitespace-pre">
  {line.number !== undefined && <span className="flex-none w-[var(--dsl-read-gutter)] pr-[14px] text-right text-muted-foreground select-none" aria-hidden>{line.number}</span>}
  <span className="text-foreground">{spans === undefined ? line.text : renderSpans(spans)}</span>
  </div>
@@ -115,27 +116,27 @@ export function ReadBlock({
  [line, highlighted?.[index]])
 
  return (
- <div ref={rootRef} className={clsx('relative mx-0 my-[16px] text-foreground bg-muted rounded-[12px] [--dsl-read-radius:12px] [--dsl-read-line-height:22px] [--dsl-read-gutter:48px]', className)} data-read="">
- <div className="flex justify-between items-center gap-[12px] px-[14px] py-[9px] bg-muted rounded-t-[12px]">
- <div className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-foreground font-mono text-[12px] leading-[18px]">{label ?? ''}</div>
+ <div ref={rootRef} className={clsx('relative text-foreground [--dsl-read-gutter:48px]', className)} data-read="">
+ <div className="flex justify-between items-center gap-[12px] px-[14px] py-[9px] border-b">
+ <div className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-foreground [font:var(--type-markdown-code-block-small)]">{label ?? ''}</div>
  <div className="flex items-center shrink-0 gap-[12px]">
  {windowed && (
  <span className="text-muted-foreground [font:var(--type-xs-13)]">{labels.window(lines.length, totalLines!)}</span>
  )}
- <span className="text-muted-foreground font-mono text-[12px] leading-[18px]">{lang ?? ''}</span>
+ <span className="text-muted-foreground [font:var(--type-markdown-code-block-small)]">{lang ?? ''}</span>
  {/* Empty files omit Copy to avoid replacing the clipboard with an empty string. */}
  {lines.length > 0 && (
- <button type="button" className="bg-transparent border-none p-0 m-0 text-muted-foreground cursor-pointer [font:var(--type-xs-13)]" onClick={onCopy}>
+ <Button variant="ghost" size="xs" onClick={onCopy}>
  {copied ? labels.copied : labels.copy}
- </button>
+ </Button>
  )}
  </div>
  </div>
- <div className="px-0 py-[12px] [font:var(--type-markdown-code-block)] overflow-x-auto overflow-y-hidden">
+ <div className="px-[14px] py-3 [font:var(--type-markdown-code-block-small)] overflow-x-auto overflow-y-hidden">
  {rows(capped ? paired.slice(0, headLines) : paired)}
  {hidden > 0 && (
  <FoldToggle
- className="block w-full pt-0 pr-0 pb-0 pl-[var(--dsl-read-gutter)] border-none bg-transparent text-muted-foreground cursor-pointer text-left hover:text-muted-foreground"
+ className="block w-full pt-0 pr-0 pb-0 pl-[var(--dsl-read-gutter)] border-none bg-transparent text-muted-foreground cursor-pointer text-left hover:text-foreground"
  expanded={expanded}
  hidden={hidden}
  labels={labels}

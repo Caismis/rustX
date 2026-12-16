@@ -1,3 +1,4 @@
+import { blockCss } from '../../presentation/agent/blockCss';
 import { useContext, useState } from 'react';
 import type { InteractionSettlement, QuestionnaireAnswerEntry, QuestionSpecification, RuntimeClientTranscriptEntry } from '../../../../protocol/app-server/v96';
 import { useTranslation } from '../../locale/react';
@@ -25,7 +26,7 @@ export function RecordedQuestionReply({ questions, answers, time }: { questions:
     return { question: question.question, header: question.header !== question.question && question.header, text };
   });
   return <UserMessage label={tx('interactions:questionnaire.answers')} actions={<div className="flex items-center gap-[8px] pr-[4px]"><MessageTime time={time}/><CopyMessage text={rows.map(row => `${row.header ? `${row.header} — ` : ''}${row.question}\n${row.text}`).join('\n\n')}/></div>}>
-    <dl className="m-0 [&>div+div]:mt-[12px] [&_dt]:grid [&_dt]:gap-[3px] [&_dt]:text-muted-foreground [&_small]:[font-size:var(--dsh-content-font-size-secondary,13px)] [&_dd]:mt-[4px] [&_dd]:mx-0 [&_dd]:mb-0">{rows.map((row, index) => <div key={index}><dt>{row.header && <small>{row.header}</small>}{row.question}</dt><dd>{row.text}</dd></div>)}</dl>
+    <dl className="m-0 [&>div+div]:mt-[12px] [&_dt]:grid [&_dt]:gap-[3px] [&_dt]:text-muted-foreground [&_dd]:mt-[4px] [&_dd]:mx-0 [&_dd]:mb-0">{rows.map((row, index) => <div key={index}><dt>{row.header && <small className={blockCss.caption}>{row.header}</small>}{row.question}</dt><dd>{row.text}</dd></div>)}</dl>
   </UserMessage>;
 }
 /** Durable request/settlement receipts share only their exact native identity. */
@@ -55,15 +56,16 @@ export function InteractionAudit({ item, settlement }: { item: Requested | Settl
   const answers = outcome?.type === 'questionnaire_submitted' ? outcome.submission.answers : undefined;
   const summary = outcome ? tx(`interactions:audit.${outcome.type}`) : tx('interactions:audit.requested');
   if (subject?.type === 'approval') return <div data-interaction-audit data-approval-record>
-    <DisclosureRow icon={<IconQuestionOutline14/>} title={title} rowClassName={toolCss.row} open={open} expandable expandOnRowClick keepContentWhenOpen onToggle={() => setOpen(value => !value)}
-      collapsedContent={<><span className={toolCss.sep} aria-hidden/><span className={toolCss.summary}>{summary}</span></>}>
+    <DisclosureRow icon={<IconQuestionOutline14/>} title={title} open={open} expandable expandOnRowClick keepContentWhenOpen onToggle={() => setOpen(value => !value)}
+      collapsedContent={<><span className={blockCss.separator} aria-hidden/><span className={toolCss.summary}>{summary}</span></>}>
       <div className={toolCss.ioCard}>
         <div className={toolCss.ioSection} data-io-section=""><span className={toolCss.ioLabel}>{tx('interactions:approval-takeover.reason')}</span><span className={toolCss.ioText}>{subject.reason}</span></div>
         {outcome?.type === 'denied' && <div className={toolCss.ioSection} data-io-section=""><span className={toolCss.ioLabel}>{tx('interactions:audit.denied')}</span><span className={toolCss.ioText}>{outcome.reason}</span></div>}
       </div>
     </DisclosureRow>
   </div>;
-  return <div data-interaction-audit><DisclosureRow icon={<IconQuestionOutline14/>} title={title} open={open} expandable expandOnRowClick onToggle={() => setOpen(value => !value)} collapsedContent={<span> · {summary}</span>}>
+  return <div data-interaction-audit><DisclosureRow icon={<IconQuestionOutline14/>} title={title} open={open} expandable expandOnRowClick onToggle={() => setOpen(value => !value)} collapsedContent={<><span className={blockCss.separator} aria-hidden/><span className={blockCss.summary}>{summary}</span></>}>
+    <div className={blockCss.panel}>
     {questions?.map((question, index) => {
       const answer = answers?.find(item => item.question_index === index);
       return <div key={index}><ReviewValue value={question.question}/>{answer && <ReviewValue value={label(questions, answer)}/>}</div>;
@@ -71,6 +73,7 @@ export function InteractionAudit({ item, settlement }: { item: Requested | Settl
     {!questions && answers && <ReviewValue value={answers}/>}
     <p>{summary}</p>
     {outcome?.type === 'denied' && <p>{outcome.reason}</p>}
+    </div>
   </DisclosureRow></div>;
 }
 function reviewQuestionRow(questions: QuestionSpecification[] | undefined, outcome: InteractionSettlement | undefined, tx: Translate): QuestionRowView | undefined {

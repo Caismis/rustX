@@ -1,5 +1,6 @@
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
+import { blockCss } from './blockCss';
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { IconAgentPresetOutline16, IconApiOutline14, IconBrowseOutline16, IconChevronDownOutline14, IconChevronUpOutline14, IconCodeOutline16, IconEditOutline16, IconGlobeOutline14, IconPlanOutline14, IconQuestionOutline14, IconSearchOutline16, IconSparkle16, IconThinkOutline14 } from '../primitives/icons';
@@ -116,9 +117,9 @@ export function StepGroup({ id, counts, open, onToggle, onReveal, hidden = false
   }, [initialize, onToggle, open, running]);
 
   return <div className="min-w-0" hidden={hidden} data-step-process={id} data-group-expanded-mode={direct || undefined}>
-    <button ref={titleRef} hidden={direct} type="button" className="group/step flex max-w-full items-center gap-[6px] p-0 border-0 bg-none text-muted-foreground [font-size:var(--dsh-content-font-size,14px)] leading-[calc(24px+var(--dsh-content-font-delta,0px))] text-left cursor-pointer transition-colors duration-100 motion-reduce:transition-none focus-visible:text-muted-foreground hover:text-muted-foreground aria-[expanded=true]:pb-[8px]" aria-expanded={open} aria-controls={bodyId}
+    <button ref={titleRef} hidden={direct} type="button" className={clsx(blockCss.row, blockCss.label, 'group/step max-w-full cursor-pointer text-left transition-colors duration-100 motion-reduce:transition-none focus-visible:text-foreground hover:text-foreground aria-expanded:mb-2')} aria-expanded={open} aria-controls={bodyId}
       data-process-activity={activity} onClick={event => { event.currentTarget.focus(); handleToggle(); }}>
-      <span className="relative flex-none inline-flex items-center justify-center w-[calc(16px+var(--dsh-content-font-delta,0px))] h-[calc(16px+var(--dsh-content-font-delta,0px))] [color:inherit] [&_svg]:w-[calc(14px+var(--dsh-content-font-delta,0px))] [&_svg]:h-[calc(14px+var(--dsh-content-font-delta,0px))] [&_svg[width='16']]:w-[calc(16px+var(--dsh-content-font-delta,0px))] [&_svg[width='16']]:h-[calc(16px+var(--dsh-content-font-delta,0px))]" aria-hidden="true">
+      <span className={blockCss.leading} aria-hidden="true">
         <span className="absolute inset-0 inline-flex items-center justify-center transition-opacity duration-100 motion-reduce:transition-none opacity-100 group-hover/step:opacity-0 group-focus-visible/step:opacity-0 group-aria-[expanded=true]/step:opacity-0" data-step-process-icon>{ICONS[activity]}</span>
         <span className="absolute inset-0 inline-flex items-center justify-center transition-opacity duration-100 motion-reduce:transition-none opacity-0 group-hover/step:opacity-100 group-focus-visible/step:opacity-100 group-aria-[expanded=true]/step:opacity-100" data-step-process-chevron>{open ? <IconChevronUpOutline14/> : <IconChevronDownOutline14/>}</span>
       </span>

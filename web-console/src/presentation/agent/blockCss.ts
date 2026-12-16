@@ -1,0 +1,18 @@
+// Conversation metrics scale together with the reading preference on body.
+const result = 'min-w-0 my-1 ml-1';
+
+export const blockCss = {
+  bubble: '[font-size:var(--dsh-content-font-size,14px)] leading-[max(1.5em,calc(22px+var(--dsh-content-font-delta)))]',
+  prose: '[font-size:var(--dsh-content-font-size,14px)] leading-(--message-row-height)',
+  label: '[font-size:var(--dsh-content-font-size-secondary)] leading-(--message-row-height)',
+  detail: '[font-size:var(--dsh-content-font-size-secondary)] leading-[calc(20px+var(--dsh-content-font-delta-secondary))]',
+  caption: '[font-size:var(--dsh-content-font-size-secondary)] leading-[calc(18px+var(--dsh-content-font-delta-secondary))]',
+  code: '[font:var(--type-markdown-code-block-small)]',
+  row: 'flex items-center min-w-0 h-(--message-row-height) text-muted-foreground',
+  leading: 'relative flex-none inline-flex items-center justify-center size-(--message-icon-slot) mr-[6px] [&_svg:not([data-state])]:size-(--message-glyph)',
+  separator: 'flex-none size-[2px] mx-2 rounded-full bg-current',
+  inset: 'min-w-0 py-1 pl-(--message-inset)',
+  result,
+  summary: 'flex-1 min-w-0 truncate',
+  panel: `${result} max-h-[360px] overflow-auto rounded-lg border bg-card px-4 py-3`,
+};

@@ -4,6 +4,7 @@ import { CompactionIcon } from '../primitives/CompactionIcon';
 import { TextShimmer } from '../primitives/TextShimmer';
 import { fileExtension, FileTypeIcon } from '../primitives/FileTypeIcon';
 import { fileSizeText } from '../primitives/file-size';
+import { blockCss } from './blockCss';
 import { messageCss } from './messageCss';
 /** Harness user-stack/bubble; native adapters supply canonical content and actions. */
 export function UserMessage({ label, attachments, children, actions }: { label: string; attachments?: ReactNode; children: ReactNode; actions?: ReactNode }) {
@@ -30,15 +31,15 @@ export function CompactionMessage({ title, summary, children, running = false, e
  const expandable = !!children, expanded = expandable && open;
   return <div className={messageCss.compactionRow} data-compaction-marker={committed ? '' : undefined} data-state={running ? 'running' : error ? 'error' : 'ok'}>
   <button type="button" className={messageCss.compactionButton} disabled={!expandable} aria-label={`${title} · ${summary}`} aria-expanded={expandable ? expanded : undefined} onClick={() => setOpen(value => !value)}>
-   <span className={messageCss.compactionLeading} aria-hidden="true">
+   <span className={blockCss.leading} aria-hidden="true">
     <span className={messageCss.compactionContextIcon} data-compaction-icon="context"><CompactionIcon kind="context"/></span>
     <span className={messageCss.compactionDisclosureIcon} data-compaction-disclosure={expanded ? 'expanded' : 'collapsed'}>
      <CompactionIcon kind={expanded ? 'expanded' : 'collapsed'}/>
     </span>
    </span>
-   <span className={messageCss.compactionTitle}>{title}</span>
-   <span className={messageCss.compactionSep} aria-hidden="true"/>
-   <span className={messageCss.compactionSummary} data-error={error || undefined}>{running ? <TextShimmer active>{summary}</TextShimmer> : summary}</span>
+   <span className="flex-none max-w-full truncate">{title}</span>
+   <span className={blockCss.separator} aria-hidden="true"/>
+   <span className={`${blockCss.summary} data-[error]:text-destructive-foreground`} data-error={error || undefined}>{running ? <TextShimmer active>{summary}</TextShimmer> : summary}</span>
   </button>
   {expanded && <div className={messageCss.compactionBody} data-compaction-body="">{children}</div>}
  </div>;

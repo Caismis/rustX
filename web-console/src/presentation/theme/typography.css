@@ -4,6 +4,11 @@ body {
   --dsh-content-font-size-secondary: max(12px, min(calc(var(--dsh-content-font-size, 14px) - 1px), max(13px, calc(var(--dsh-content-font-size, 14px) - 2px))));
   --dsh-content-font-delta-secondary: calc(var(--dsh-content-font-size-secondary) - 13px);
 
+  --message-row-height: max(24px, calc(24px + var(--dsh-content-font-delta)));
+  --message-glyph: calc(14px + var(--dsh-content-font-delta));
+  --message-icon-slot: calc(var(--message-glyph) + 2px);
+  --message-inset: calc(var(--message-icon-slot) + 6px);
+
   --type-markdown-h1: 700 calc(21px + var(--dsh-content-font-delta)) / calc(30px + var(--dsh-content-font-delta)) var(--font-sans);
   --type-markdown-h2: 700 calc(19px + var(--dsh-content-font-delta)) / calc(28px + var(--dsh-content-font-delta)) var(--font-sans);
   --type-markdown-h3: 700 calc(18px + var(--dsh-content-font-delta)) / calc(26px + var(--dsh-content-font-delta)) var(--font-sans);
@@ -15,7 +20,7 @@ body {
   --type-markdown-small: 12px/20px var(--font-sans);
   --type-markdown-code: 13px/20px var(--font-mono);
   --type-markdown-code-block: 13px/20px var(--font-mono);
-  --type-markdown-code-block-small: 13px/20px var(--font-mono);
+  --type-markdown-code-block-small: max(13px, var(--dsh-content-font-size-secondary))/max(20px, calc(20px + var(--dsh-content-font-delta-secondary))) var(--font-mono);
   --type-l-20: 500 20px/28px var(--font-sans);
   --type-s-14: 14px/22px var(--font-sans);
   --type-xs-13: 13px/20px var(--font-sans);

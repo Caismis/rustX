@@ -1,4 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness; see PROVENANCE.md. */
+import { Button } from '../../components/ui/button'
 import { useCallback, useMemo, useState } from 'react'
 import clsx from 'clsx'
 import { structuredPatch } from 'diff'
@@ -200,17 +201,20 @@ export function DiffBlock({ diffs, labels, maxLines = DEFAULT_DIFF_MAX_LINES, cl
  const tail = capped ? rows.slice(rows.length - tailLines) : []
 
  return (
- <div className={clsx('relative mx-0 my-[16px] text-foreground bg-muted rounded-[12px] [--dsl-diff-radius:12px] [--dsl-diff-line-height:22px]', className)} data-diff="">
- <button type="button" className="absolute top-[8px] right-[12px] z-[1] bg-transparent border-none p-0 m-0 text-muted-foreground cursor-pointer [font:var(--type-xs-13)]" onClick={onCopy}>
+ <div className={clsx('relative text-foreground', className)} data-diff="">
+ <div className="flex items-center justify-between gap-2 border-b px-[14px] py-2">
+ <span className="[font:var(--type-markdown-code-block-small)] text-muted-foreground">+{added} -{removed} · {labels.files(files)}</span>
+ <Button variant="ghost" size="xs" onClick={onCopy}>
  {copied ? labels.copied : labels.copy}
- </button>
- <div className="px-[14px] py-[12px] [font:var(--type-markdown-code-block)] overflow-x-auto overflow-y-hidden">
+ </Button>
+ </div>
+ <div className="px-[14px] py-[12px] [font:var(--type-markdown-code-block-small)] overflow-x-auto overflow-y-hidden">
  {head.map((row, index) => (
- <div key={index} className={clsx('min-h-[var(--dsl-diff-line-height)] whitespace-pre', ROW_CLASS[row.kind])}>{row.text}</div>
+ <div key={index} className={clsx('min-h-[1lh] whitespace-pre', ROW_CLASS[row.kind])}>{row.text}</div>
  ))}
  {hidden > 0 && (
  <FoldToggle
- className="block w-full p-0 border-none bg-transparent text-muted-foreground cursor-pointer text-left hover:text-muted-foreground"
+ className="block w-full p-0 border-none bg-transparent text-muted-foreground cursor-pointer text-left hover:text-foreground"
  expanded={expanded}
  hidden={hidden}
  labels={labels}
@@ -218,10 +222,10 @@ export function DiffBlock({ diffs, labels, maxLines = DEFAULT_DIFF_MAX_LINES, cl
  />
  )}
  {tail.map((row, index) => (
- <div key={index} className={clsx('min-h-[var(--dsl-diff-line-height)] whitespace-pre', ROW_CLASS[row.kind])}>{row.text}</div>
+ <div key={index} className={clsx('min-h-[1lh] whitespace-pre', ROW_CLASS[row.kind])}>{row.text}</div>
  ))}
  </div>
- <div className="pt-0 px-[14px] pb-[12px] [font:var(--type-markdown-code-block)] text-muted-foreground">└ +{added} -{removed} · {labels.files(files)}</div>
+
  </div>
  )
 }

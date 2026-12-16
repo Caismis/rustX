@@ -1,5 +1,6 @@
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Derived from pinned Harness; see PROVENANCE.md. */
+import { blockCss } from './blockCss';
 import { memo, useState } from 'react';
 import { DisclosureRow } from '../primitives/DisclosureRow';
 import { IconThinkOutline14 } from '../primitives/icons';
@@ -27,9 +28,9 @@ export const Reasoning = memo(function Reasoning({ text, running = false, hidden
  const [expanded, setExpanded] = useState(false);
  const summary = previewLine(text, running).replaceAll('**', '');
  const showPreview = preview && !expanded && summary !== '';
- return <div hidden={hidden} className="flex flex-col [&:not([data-expanded])]:[contain:size_layout] [&:not([data-expanded])]:h-[calc(24px+var(--dsh-content-font-delta,0px))] [&[data-expanded]_[data-open]_[data-disclosure-header]]:sticky [&[data-expanded]_[data-open]_[data-disclosure-header]]:top-0 [&[data-expanded]_[data-open]_[data-disclosure-header]]:z-[1] [&[data-expanded]_[data-open]_[data-disclosure-header]]:bg-background" data-variant="think" data-state={running ? 'running' : 'ok'} data-expanded={expanded || undefined} data-preview={showPreview || undefined}>
- <DisclosureRow rowClassName="overflow-hidden" leadingClassName="shrink-0" titleClassName="font-normal" running={running}
+ return <div hidden={hidden} className="flex flex-col [&:not([data-expanded])]:[contain:size_layout] [&:not([data-expanded])]:h-(--message-row-height) [&[data-expanded]_[data-open]_[data-disclosure-header]]:sticky [&[data-expanded]_[data-open]_[data-disclosure-header]]:top-0 [&[data-expanded]_[data-open]_[data-disclosure-header]]:z-[1] [&[data-expanded]_[data-open]_[data-disclosure-header]]:bg-background" data-variant="think" data-state={running ? 'running' : 'ok'} data-expanded={expanded || undefined} data-preview={showPreview || undefined}>
+ <DisclosureRow running={running}
  icon={<IconThinkOutline14 size={14}/>} title={tx('agent:turn-tail.reasoning')} open={expanded} expandable expandOnRowClick onToggle={() => setExpanded(v => !v)}
- collapsedContent={showPreview ? <><span className="flex-none w-[2px] h-[2px] mx-[8px] my-0 rounded-[1px] bg-[var(--muted-foreground)]" data-shimmer-decoration aria-hidden/><span className="group/sum min-w-0 overflow-hidden flex-auto [font-size:var(--dsh-content-font-size-secondary,13px)] leading-[calc(20px+var(--dsh-content-font-delta-secondary,0px))] whitespace-nowrap data-[streaming]:[mask-image:linear-gradient(to_right,black_calc(100%-48px),transparent)]" data-streaming={running || undefined}><span className="block overflow-hidden text-ellipsis group-data-[streaming]/sum:overflow-visible group-data-[streaming]/sum:text-clip"><TextShimmer>{summary}</TextShimmer></span></span></> : undefined}>
- <div className="pt-[4px] px-0 pb-[4px] pl-[calc(22px+var(--dsh-content-font-delta,0px))] min-w-0"><MarkdownText variant="compact" text={text} streaming={running}/></div></DisclosureRow></div>;
+ collapsedContent={showPreview ? <><span className={blockCss.separator} data-shimmer-decoration aria-hidden/><span className={`${blockCss.detail} group/sum min-w-0 overflow-hidden flex-auto whitespace-nowrap data-[streaming]:[mask-image:linear-gradient(to_right,black_calc(100%-48px),transparent)]`} data-streaming={running || undefined}><span className="block overflow-hidden text-ellipsis group-data-[streaming]/sum:overflow-visible group-data-[streaming]/sum:text-clip"><TextShimmer>{summary}</TextShimmer></span></span></> : undefined}>
+ <div className={blockCss.inset}><MarkdownText variant="compact" text={text} streaming={running}/></div></DisclosureRow></div>;
 });

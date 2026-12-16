@@ -338,12 +338,13 @@
         "../../../../protocol/app-server/v96",
         "../../bindings/agent-status",
         "../../locale/react",
+        "../../presentation/agent/blockCss",
         "../../presentation/primitives/DisclosureRow",
         "../../presentation/primitives/icons",
         "react"
       ],
       "upstream_sha256": "bb87019d9291d93af6e69ed02ca4f47f040272244af0d023112ec565be9e3427",
-      "local_sha256": "81fcc1d7602db5da2a7b54d413d5d4aba3c0cb734c812b923aea58ebb5a3fb65"
+      "local_sha256": "796c6ae52c9b388a4729d6a1a8f3a671d56da875e3248f69cbae6b8eafc9a1ec"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -410,6 +411,7 @@
       "retained_dependencies": [
         "../../../../protocol/app-server/v96",
         "../../locale/react",
+        "../../presentation/agent/blockCss",
         "../../presentation/primitives/DisclosureRow",
         "../../presentation/primitives/icons",
         "react"
@@ -419,7 +421,7 @@
         "Harness context injection history, request diffing and runtime authority"
       ],
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
-      "local_sha256": "a4b4e866f0afa32379f86575cc86ac3fd86fc7a1b2b8d3091bfc85122295354c"
+      "local_sha256": "89d1b5f47af4c1e065b9ff91a116d9322aa4af0b2cfb12c7dca4d0801fb559f8"
     },
     {
       "commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
@@ -468,6 +470,7 @@
         "../../bindings/model-retry",
         "../../client/model-retry-timing",
         "../../locale/react",
+        "../../presentation/agent/blockCss",
         "../../presentation/primitives/TextShimmer",
         "./AgentTranscript",
         "react"
@@ -477,7 +480,7 @@
         "Harness retry event protocol and runtime authority"
       ],
       "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
-      "local_sha256": "6bcc476e0e8c1e95606b31039f547158c4f82934624fd2e213a45576b5c5ffaa",
+      "local_sha256": "768eb24e9aa5c1206ffa8fde1c0939653b38eac10255f669139b7cb66df9a7bd",
       "classification": "A"
     },
     {
@@ -785,6 +788,7 @@
         "../../../../protocol/app-server/v96",
         "../../bindings/workflow-children",
         "../../locale/react",
+        "../../presentation/agent/blockCss",
         "../../presentation/primitives/DisclosureRow",
         "../../presentation/primitives/StateDot",
         "../../presentation/primitives/icons",
@@ -799,7 +803,7 @@
         "DSH child Session navigation and controller",
         "DSH Remote interaction settlement"
       ],
-      "local_sha256": "8457036660cfb595ac7a5c50ebe85477b0c5f16c319cb32b8cc87cee8eddde07",
+      "local_sha256": "7f79b4f3574476ac42ef48ff19b302a03d4ff156e2a6784f9b685f52e66103ee",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workflow-run/src/client/WorkflowRunPanel.tsx",
@@ -3493,6 +3497,7 @@
         "../primitives/FileTypeIcon",
         "../primitives/TextShimmer",
         "../primitives/file-size",
+        "./blockCss",
         "./messageCss",
         "react"
       ],
@@ -3502,7 +3507,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "65f1f929a3c5f1d00e65fef878f59a0d89d007d44090b5f25f48bc6b7f498468",
+      "local_sha256": "6954fbbf0f8094529947ba93aebfeb08ff3c61b34dce8f2477c689a225167b10",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/CompactionItem.tsx",
@@ -3626,6 +3631,7 @@
         "../primitives/DisclosureRow",
         "../primitives/icons",
         "./ToolCard",
+        "./blockCss",
         "./toolCss",
         "react"
       ],
@@ -3634,7 +3640,7 @@
         "Cordis slots and PropsLocale",
         "Harness Inspect navigation"
       ],
-      "local_sha256": "65f5b32c73da86deb7e7aaf5594a88208efb38ea5ebf5afe8d1173f562df683d"
+      "local_sha256": "bc018b56729d1f9eff5cdcc6036ab8292dd9e6a16cf76e53c0da685e3f2c8184"
     },
     {
       "upstream": "packages/client/ui-tool/src/client/tool/toolviews/ask-question-row.tsx",
@@ -3649,11 +3655,12 @@
         "../primitives/DisclosureRow",
         "../primitives/icons",
         "./ToolCard",
+        "./blockCss",
         "./toolCss",
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "4f93f49bbca9b0780da5f706a197058c28109bb1f7d121bf853bad6a816bd45a",
+      "local_sha256": "9028a9499cbbbe06451596e482cab8567b1fc677079f482570a4e4d0c8bed6c7",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-tool/src/client/tool/components/QuestionToolRow.tsx",
@@ -3683,6 +3690,7 @@
         "../primitives/DisclosureRow",
         "../primitives/TextShimmer",
         "../primitives/icons",
+        "./blockCss",
         "react"
       ],
       "excluded_dependencies": [
@@ -3691,7 +3699,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "0229bd99c83256fda90f9798d4638d71ba6109fc20a82d70445c8c8513fcaee1",
+      "local_sha256": "3a029933ad01f831882cdf6268ddd7a0763dedb1debfa09cb9f506a7be762357",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/ReasoningRow.tsx",
@@ -3719,13 +3727,14 @@
         "../../locale/react",
         "../primitives/TextShimmer",
         "./RunningWhaleTail",
+        "./blockCss",
         "./chatCss",
         "react"
       ],
       "excluded_dependencies": [
         "Harness Session store and slot contracts"
       ],
-      "local_sha256": "e87b1dd7ccf8fafe0ec91dc7f7db9eecc4f84cd845043620c90cf7c18e52af8a"
+      "local_sha256": "f55ae2bca6fb5dbfbe3fc061f05190a5e587a6d16d0262a087291cab18659fa6"
     },
     {
       "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
@@ -3757,13 +3766,14 @@
         "../../locale/react",
         "../primitives/TextShimmer",
         "../primitives/icons",
+        "./blockCss",
         "./flow-motion",
         "./use-process-scroll",
         "clsx",
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "edf18d70cf8b206e33627f7dd9ec0673b8ffbd3589545805607adff05018397b"
+      "local_sha256": "77ff7429b91e76e6a541b1f419040a6b75fd418b32788467171e19dbe0c015aa"
     },
     {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
@@ -3774,6 +3784,7 @@
       "treatment": "Adapts Harness Tool presentation to native Tool and Job lifecycle, details and results. Conversation-owned disclosure retains native occurrence identity through process-group changes; independent cards retain local presentation state. Expansion requests bounded current-owner details and never executes or replays a Tool.",
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
+        "../../components/ui/button",
         "../../locale/react",
         "../markdown/CodeBlock",
         "../primitives/DiffBlock",
@@ -3785,8 +3796,8 @@
         "../primitives/icons",
         "./ExitCodeBadge",
         "./ToolDetails",
+        "./blockCss",
         "./toolCss",
-        "clsx",
         "react"
       ],
       "excluded_dependencies": [
@@ -3795,7 +3806,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "b3e5bf4db24db83257a982f2267817d4abfcad516703f2835e73f49f52b358ae",
+      "local_sha256": "61807ef6d6e0f2ea05501e180c88094aba804c48565309cacc1a79884be6d06c",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-tool/src/client/tool/components/ToolRow.tsx",
@@ -3829,6 +3840,8 @@
         "../../locale/react",
         "../markdown/CodeBlock",
         "../primitives/icons",
+        "./blockCss",
+        "./toolCss",
         "clsx"
       ],
       "excluded_dependencies": [
@@ -3836,7 +3849,7 @@
         "Harness tool execution models",
         "File navigation and recursive detail grouping"
       ],
-      "local_sha256": "0b668d1bf7f5e797aecb560a09afe7f0449fde6761c0ce7579a9114fa504f444"
+      "local_sha256": "76431b40123cbd7099166f64e3e3e75d713b0cc699054f8ecc11622d46a1ef4c"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/MessageItem.tsx",
@@ -3844,14 +3857,15 @@
       "treatment": "Ported persistent terminal error row; native normalized failure owns message and code. Long native codes wrap on narrow screens.",
       "upstream_sha256": "c9e3bffd724e93ffe7fcb3566d02d2300ae6ab55678bd094f26e4e58d6c24713",
       "retained_dependencies": [
-        "../primitives/StateDot"
+        "../primitives/StateDot",
+        "./blockCss"
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "excluded_dependencies": [
         "Harness runtime authority"
       ],
       "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
-      "local_sha256": "33ef103279f11346fb9e05c60273417d3bbad867212fb9e16c50fc07f9210377",
+      "local_sha256": "97e1015f66e584e8bc5e60b7c8130f3f48e2cd32fc8e48e82006bd478422080f",
       "classification": "A"
     },
     {
@@ -3864,14 +3878,15 @@
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
         "../../locale/react",
-        "../primitives/icons"
+        "../primitives/icons",
+        "./blockCss"
       ],
       "excluded_dependencies": [
         "Cordis slots and runtime authority",
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "3cd18e2a6cdb00816af503050c19943dc473afdae129bf6c137bf9acb5002acf",
+      "local_sha256": "15f953d09e2694e5d780017cff1f996b491d994120f0db6716f36590f5a4914d",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/TurnProcessNodeView.tsx",
@@ -4941,6 +4956,7 @@
       "treatment": "Issue #402: pinned presentation adapted to rustX native authority. No Harness runtime, stores, command writer, provider semantics or output-text inference. Native opaque Read/Search output carries no fabricated coordinates/counts; Terminal lifecycle is supplied explicitly; Diff shows requested changes.",
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
+        "../../components/ui/button",
         "./FoldToggle.tsx",
         "./clipboard.ts",
         "clsx",
@@ -4952,7 +4968,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "cf84255a82b808ab100fdb2d32b394d80584870dec4c82eab678e77167b1fa8a"
+      "local_sha256": "f277173dc8005153ecf2d676bcfcfc754b59a69a0000341ce37b5f72f2d331c7"
     },
     {
       "upstream": "packages/client/ui-primitives/src/DisclosureRow.tsx",
@@ -4960,6 +4976,7 @@
       "treatment": "retained mostly intact",
       "upstream_sha256": "0c65c0f0f14f9fdaf4dda6aeea6c73bf803c4591d64f53784928aaa559cc9b96",
       "retained_dependencies": [
+        "../agent/blockCss",
         "./TextShimmer",
         "./icons/index.tsx",
         "clsx",
@@ -4968,7 +4985,7 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "excluded_dependencies": [],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "cb4ecbe1f2ad7027f1a2b2d091f94fb72d344fab8a6faba600ffead162be5718",
+      "local_sha256": "d9741219edb34bbcddbc5cf966b4a20e16d83339279ac8569b2a40df62620d5e",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-primitives/src/DisclosureRow.tsx",
@@ -5278,6 +5295,7 @@
       "treatment": "Issue #402: pinned presentation adapted to rustX native authority. No Harness runtime, stores, command writer, provider semantics or output-text inference. Native opaque Read/Search output carries no fabricated coordinates/counts; Terminal lifecycle is supplied explicitly; Diff shows requested changes.",
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
+        "../../components/ui/button",
         "../markdown/highlight.ts",
         "../markdown/useViewportHighlighting.ts",
         "./FoldToggle.tsx",
@@ -5290,7 +5308,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "fdccf788c9f8751795881e21521aa2be2699a491140ee50e9fd7c01ee8b23096"
+      "local_sha256": "001e031d0565910f065d75900d660612c37a0cbaf9f0464652be6981b9c806ce"
     },
     {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
@@ -5301,6 +5319,7 @@
       "treatment": "Issue #402: pinned presentation adapted to rustX native authority. No Harness runtime, stores, command writer, provider semantics or output-text inference. Native opaque Read/Search output carries no fabricated coordinates/counts; Terminal lifecycle is supplied explicitly; Diff shows requested changes. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts. Tool-detail alignment: bounded internal sections, native raw-result copy, uncapped terminal output within the DSH scroll surface, shared flow indent and typography; lifecycle remains native.",
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
+        "../../components/ui/button",
         "../../locale/react",
         "./head-tail-cap.ts",
         "./use-copy-feedback.ts",
@@ -5312,7 +5331,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "892b6af51998f86faea8d3a326c98787ae2c873ed35ea86eff4da599ce0d7e30"
+      "local_sha256": "5ec0bf11b564ffc0748c6a201d28b9ada6a02ac87e4cecd776966048dd5400bd"
     },
     {
       "upstream": "packages/client/ui-primitives/src/ShortcutKeys.tsx",
@@ -5390,6 +5409,7 @@
       "treatment": "Issue #402: pinned presentation adapted to rustX native authority. No Harness runtime, stores, command writer, provider semantics or output-text inference. Native opaque Read/Search output carries no fabricated coordinates/counts; Terminal lifecycle is supplied explicitly; Diff shows requested changes. Native Tool Trace location: App Server v44 imports and exact occurrence navigation; existing upstream baseline unchanged. Background task alignment: native dispatch acceptance, task settlement and historical observations retain independent ownership; header grouping, native timing and output formatting are presentation only. DSH task menu UI/UX parity: compact native task rows, translucent material, command-copy output, exclusive expansion and two-press stopping replace generic task controls; native observation ownership is retained.",
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
+        "../../components/ui/button",
         "./Pill.tsx",
         "./StateDot.tsx",
         "./ansi",
@@ -5404,7 +5424,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "162c7da121e9f9665aae41f6673ac6a8f133b1dbd0b53ea21a11ed70bb93a27c",
+      "local_sha256": "9efa29fdbcc47e24f033dd0a1ba07bdbb1a966c38ffb741f557d7f7906ecf219",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-primitives/src/TerminalBlock.tsx",
@@ -5877,7 +5897,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "f7d51fef420d605117da2a521dbe72eb0597dbe576b076f4bc61fdaee12ba7bf",
+      "local_sha256": "618692a39043bfcf4fe259a5fd7bd99b71e469b4651c4c0c910e798015220c8b",
       "additional_sources": [
         {
           "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
