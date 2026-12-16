@@ -654,7 +654,7 @@ impl InteractionWaitCancellationGate {
 
 #[derive(Default)]
 struct CoordinatorState {
-    next_ordinal_by_execution: BTreeMap<String, u64>,
+    next_ordinal_by_execution: BTreeMap<String, Option<u64>>,
     pending: BTreeMap<InteractionId, PendingInteraction>,
     pending_order: BTreeMap<u64, InteractionId>,
     next_pending_sequence: u64,
@@ -1642,12 +1642,9 @@ impl InteractionCoordinator {
         let next = state
             .next_ordinal_by_execution
             .entry(execution.namespace())
-            .or_insert(1);
-        if *next == 0 {
-            return Err(InteractionFailure::Invalid);
-        }
-        let ordinal = *next;
-        *next = ordinal.checked_add(1).unwrap_or(0);
+            .or_insert(Some(1));
+        let ordinal = next.ok_or(InteractionFailure::Invalid)?;
+        *next = ordinal.checked_add(1);
         Ok(execution.interaction_id(ordinal))
     }
 
@@ -2807,7 +2804,7 @@ mod tests {
             .lock()
             .expect("interaction state poisoned")
             .next_ordinal_by_execution
-            .insert(format!("attempt:{attempt_id}"), u64::MAX);
+            .insert(format!("attempt:{attempt_id}"), Some(u64::MAX));
 
         let first = coordinator
             .publish_approval(attempt_id.clone(), facts("c1"))
