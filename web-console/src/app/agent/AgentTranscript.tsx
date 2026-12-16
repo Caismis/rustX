@@ -24,7 +24,7 @@ import { StepGroup, type StepActivity } from '../../presentation/agent/StepGroup
 import { TurnError } from '../../presentation/agent/TurnError';
 import { PausedStatus, RunningStatus } from '../../presentation/agent/RunningStatus';
 import { TurnProcess } from '../../presentation/agent/TurnProcess';
-import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v93';
+import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v94';
 import { conversation } from '../../bindings/projection';
 import { agentStatusPlacement, isContextInjection, statusesAt } from '../../bindings/agent-status';
 import { TranscriptContinuation } from './TranscriptContinuation';
@@ -53,7 +53,7 @@ import { AssistantMarkdown } from '../../presentation/markdown/AssistantMarkdown
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';
 import { FileLinks, FileMentionsContext, producedFileMentions, type MarkdownFileMentions } from '../../presentation/markdown/FileLinks';
 import { useFlowHidden } from '../../presentation/agent/flow-motion';
-import type { RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v93';
+import type { RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v94';
 import { UserMessageEditor, UserMessageVersions, type UserMessageVersionLabels } from './UserMessageVersions';
 import { useUserMessageEdit, type UserMessageHistory } from './user-message-edit';
 import type { ResponseRetry } from './response-retry';
@@ -615,8 +615,8 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     if (!value.content) return null;
     const files = value.content.filter(block => block.type === 'upload').map((block, index) => {
       const meta = source?.client.uploadAttachmentMetadata(block.session_id, { receipt: block });
-      if (meta?.imageFile) return <DraftImage key={index} file={meta.imageFile} loading={false}/>;
-      return <MessageFile key={index} name={meta?.name ?? tx('agent:attachments.one', { n: 1 })} bytes={meta?.bytes}/>;
+      if (meta?.imageFile) return <DraftImage key={index} name={block.name} file={meta.imageFile} loading={false}/>;
+      return <MessageFile key={index} name={block.name} bytes={meta?.bytes}/>;
     });
     const text = value.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n');
     return <div key={'message:' + value.messageId} className={chatCss.flowItem} data-pending-message="" data-chat-flow-kind="user" data-provisional-message-id={value.messageId}><MessageSeat key="seat" id={'message:' + value.messageId}

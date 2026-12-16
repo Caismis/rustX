@@ -61,7 +61,6 @@ pub(crate) struct SessionDeletePreview {
     pub name: Option<String>,
     pub target_revision: String,
     pub scopes: Vec<DeletionScope>,
-    pub upload_workspaces: Vec<super::uploads::UploadWorkspace>,
 }
 /// Pre-commit safety rejection. No force path exists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,8 +108,26 @@ pub(crate) struct DeletionRecord {
     pub session_id: SessionId,
     pub target_revision: String,
     pub scopes: Vec<DeletionScope>,
-    #[serde(deserialize_with = "super::catalog_file::deletion_workspaces")]
-    pub upload_workspaces: Vec<super::uploads::UploadWorkspace>,
+    pub upload_batches: Vec<UploadBatch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UploadBatch {
+    pub workspace: super::uploads::UploadWorkspace,
+    pub batch_id: String,
+}
+
+impl UploadBatch {
+    fn has_owner(&self, document: &CatalogDocument) -> bool {
+        document.sessions.values().any(|session| {
+            session
+                .uploads
+                .allocations
+                .get(&self.batch_id)
+                .is_some_and(|allocation| allocation.workspace == self.workspace)
+        })
+    }
 }
 /// An owned cleanup capability. It never borrows a catalog or root snapshot.
 #[derive(Debug)]
@@ -144,7 +161,7 @@ impl CleanupWork {
         if let Some(gate) = &self.cleanup_gate {
             gate.enter();
         }
-        if !self.record.upload_workspaces.is_empty() {
+        if !self.record.upload_batches.is_empty() {
             return Err(std::io::Error::other(
                 "upload cleanup requires the machine Client",
             ));
@@ -326,9 +343,6 @@ impl SessionCatalog {
                 text
             }),
             scopes,
-            upload_workspaces: self.document.sessions[preflight.session_id()]
-                .uploads
-                .roots(),
         }
     }
     /// Return a finite snapshot and release all exclusion before confirmation.
@@ -377,14 +391,25 @@ impl SessionCatalog {
                 actual_revision: preview.target_revision,
             }));
         }
+        let mut next = self.document.clone();
+        let target = next.sessions.remove(id).expect("preflight Session");
+        let upload_batches = target
+            .uploads
+            .allocations
+            .into_iter()
+            .filter(|(_, allocation)| allocation.state.owns_directory())
+            .map(|(batch_id, allocation)| UploadBatch {
+                workspace: allocation.workspace,
+                batch_id,
+            })
+            .filter(|batch| !batch.has_owner(&next))
+            .collect();
         let record = DeletionRecord {
             session_id: id.clone(),
             target_revision: preview.target_revision,
             scopes: preview.scopes,
-            upload_workspaces: preview.upload_workspaces,
+            upload_batches,
         };
-        let mut next = self.document.clone();
-        next.sessions.remove(id);
         next.deletions.insert(id.clone(), record.clone());
         // Preflight already holds the exclusive root snapshot. Do not reacquire
         // a shared mutation lock or release the snapshot before publication.
@@ -621,14 +646,17 @@ pub(super) fn validate_records(document: &CatalogDocument) -> Result<(), Session
     };
     let mut conversations = BTreeSet::new();
     let mut nodes = BTreeSet::new();
+    let mut batches = BTreeSet::new();
     for (id, record) in &document.deletions {
         validate_id(id.as_str(), "deleted session")?;
-        if record
-            .upload_workspaces
-            .iter()
-            .any(|root| super::uploads::validate_workspace(&root.path).is_err())
-        {
-            return Err(invalid());
+        for batch in &record.upload_batches {
+            if !rustx_execution_protocol::machine::valid_upload_batch_id(&batch.batch_id)
+                || super::uploads::validate_workspace(&batch.workspace.path).is_err()
+                || !batches.insert(batch)
+                || batch.has_owner(document)
+            {
+                return Err(invalid());
+            }
         }
         if *id != record.session_id
             || document.sessions.contains_key(id)

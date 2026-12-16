@@ -284,9 +284,7 @@ impl MediaSnapshot {
                 if !missing.contains(&file.file) || !seen.insert(file.file.clone()) {
                     return Err("unexpected or duplicate upload resolution".into());
                 }
-                if file.path.as_ref().is_some_and(|path| {
-                    !std::path::Path::new(path).is_absolute() || path.contains('\0')
-                }) {
+                if !std::path::Path::new(&file.path).is_absolute() || file.path.contains('\0') {
                     return Err("upload projection path must be a valid absolute path".into());
                 }
                 self.uploads.files.push(file);
@@ -413,7 +411,7 @@ impl MediaSnapshot {
                             let file = files.get(reference).ok_or("unresolved Session upload")?;
                             // Count the same XML escape mapping before allocating
                             // a rendered body; plain paths are not charged sixfold.
-                            super::uploads::escaped_len(file.path.as_deref().unwrap_or_default())
+                            super::uploads::escaped_len(&file.path)
                                 .and_then(|n| {
                                     n.checked_add(super::uploads::escaped_len(&file.file.name)?)
                                 })
@@ -830,7 +828,7 @@ mod tests {
                         UserContentBlock::UploadedFile(file) if seen.insert(file.clone()) => {
                             Some(super::super::uploads::ResolvedUpload {
                                 file: file.clone(),
-                                path: Some(self.path.clone()),
+                                path: self.path.clone(),
                             })
                         }
                         _ => None,

@@ -1,5 +1,5 @@
 import { readSourceSettings } from '../../../../../protocol/app-server/source-observation';
-import type { ConfigurationApplication, SourceMutation, SourceSettings } from '../../../../../protocol/app-server/v93';
+import type { ConfigurationApplication, SourceMutation, SourceSettings } from '../../../../../protocol/app-server/v94';
 import type { AppServerClient } from '../../../client/app-server';
 import type { ClientView } from '../../../client/contracts';
 import type { ProductHostWorkspaces, WorkspaceConfigurationReread } from '../../../../shared/workspaces/host';

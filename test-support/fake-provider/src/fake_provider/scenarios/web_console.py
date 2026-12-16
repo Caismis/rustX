@@ -310,7 +310,7 @@ def web_upload_conformance() -> Scenario:
     asserts the model request's exact absolute path against the upload receipt.
     No ArtifactStore or emulator filesystem reads participate.
     """
-    command = "for f in .agents/uploads/*/*/acceptance.txt; do printf '%s\\n' \"$PWD/$f\"; cat \"$f\"; done"
+    command = "for f in .agents/uploads/*/acceptance.txt; do printf '%s\\n' \"$PWD/$f\"; cat \"$f\"; done"
     steps = []
     for phase in ("Source", "Destination"):
         steps.extend([

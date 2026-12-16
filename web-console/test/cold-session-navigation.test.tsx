@@ -310,7 +310,7 @@ it('admitted cold recovery renews B input interest before its Attach ACK without
   if (input.method !== 'inbound/queue') throw new Error('Expected B input');
   expect(input.params.target).toMatchObject({ session_id: 'B', conversation_id: 'conversation-B' });
   expect(input.params.content).toEqual([
-    { type: 'upload', session_id: 'B', batch_id: expect.any(String), token: 'file-0' },
+    { type: 'upload', session_id: 'B', batch_id: expect.any(String), name: 'B-recovered.txt', token: 'file-0' },
     { type: 'text', text: 'Explicit B input while recovery remains cold' },
   ]);
   await waitFor(() => expect(firstSubmissions(server.client).session('B')?.phase).toBe('admitted'));

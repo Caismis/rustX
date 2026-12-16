@@ -1,5 +1,5 @@
 import { parseModelToolCall } from '../../../protocol/app-server/model-tool-call';
-import type { QuestionSpecification, QuestionnaireSubmission } from '../../../protocol/app-server/v93';
+import type { QuestionSpecification, QuestionnaireSubmission } from '../../../protocol/app-server/v94';
 import type { QuestionRowView } from '../presentation/agent/QuestionRow';
 import type { CardTool } from './tools';
 

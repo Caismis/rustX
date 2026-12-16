@@ -2,14 +2,12 @@ import { parseObservedValue } from '../../../../protocol/app-server/domain-obser
 import { readTraceCollection, readTraceValue } from '../../client/trace-content';
 import type { TraceFieldReader } from '../../client/trace';
 import { readEditor } from '../../../../protocol/app-server/editor';
-import type { CompletedResponseView, AttachmentTarget, SessionUserMessageBoundaryObservation, CanonicalContentLocator, UserInputBlock } from '../../../../protocol/app-server/v93';
+import type { CompletedResponseView, AttachmentTarget, SessionUserMessageBoundaryObservation, CanonicalContentLocator, UserInputBlock } from '../../../../protocol/app-server/v94';
 import { AppServerClient } from '../../client/app-server';
 import { sameTarget } from '../../../../protocol/app-server/attachment-identity';
 import { selectSessionModel } from '../model-preference';
 import { lineageSwitchSafe } from '../../bindings/projection';
 import { finishForkSession } from './fork-session';
-import { localeController } from '../../locale/controller';
-import { displayText, message, translator } from '../../locale/translation';
 
 export interface HistoricalSelection {
   target: AttachmentTarget;
@@ -126,12 +124,11 @@ export class CommandSession {
         async (block_index, offset) => (await this.client.request({ method: 'session/editorRead', params: { locator, block_index, offset, max_bytes: 65_536 } }, 'editor_page', undefined, readCurrent)).page,
         readCurrent) : undefined;
       const content = editor?.content ?? [];
-      const notice = editor?.unavailableAttachments ? message('commands:editor.unavailable-attachments', { count: editor.unavailableAttachments }) : undefined;
       const input = action === 'retry' && replacementText !== undefined ? replaceEditorText(content, replacementText) : content;
       if (action === 'retry' && (!editor || !input.length)) {
-        throw new Error(notice ? displayText(translator(localeController.getSnapshot().active), notice) : 'No replay input is available.');
+        throw new Error('No replay input is available.');
       }
-      return { content, input, notice };
+      return { content, input };
     };
     const restored = restore();
     const attach = async () => {
@@ -158,7 +155,7 @@ export class CommandSession {
     if (attachment.status === 'rejected') throw attachment.reason;
     if (editor.status === 'rejected') throw editor.reason;
     if (!attachment.value || !continuing()) return;
-    const { content: editorContent, input, notice } = editor.value;
+    const { content: editorContent, input } = editor.value;
     const target = this.client.target(session.id);
     if (target.conversation_id !== session.active_conversation_id) throw new Error('Transition attached a different Conversation; execution refused.');
     let replay: { target: AttachmentTarget; messageId: string } | undefined;
@@ -168,7 +165,7 @@ export class CommandSession {
       if (!continuing() || !sameTarget(this.client.getSnapshot().views[session.id]?.target, target)) return;
     }
     if (!continuing() || !sameTarget(this.client.getSnapshot().views[session.id]?.target, target)) return;
-    return { session, content: action === 'retry' ? [] : editorContent, replay, notice };
+    return { session, content: action === 'retry' ? [] : editorContent, replay };
   }
   async tools() {
     this.requireCurrent();

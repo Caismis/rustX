@@ -1,6 +1,6 @@
 import { memo, useCallback, useContext, useLayoutEffect, useRef } from 'react';
 import { FollowingGlobalContext } from '../primitives/following-global';
-import type { SourceExposure, ToolSelectionDocument } from '../../../../../protocol/app-server/v93';
+import type { SourceExposure, ToolSelectionDocument } from '../../../../../protocol/app-server/v94';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Switch } from '@/components/ui/switch';
 import { useTranslation } from '../../../locale/react';

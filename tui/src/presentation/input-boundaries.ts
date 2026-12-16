@@ -1,4 +1,4 @@
-import type { TraceRecord } from '../../../protocol/app-server/v93.ts';
+import type { TraceRecord } from '../../../protocol/app-server/v94.ts';
 import type { InputSelection } from '../app-server/request-input.ts';
 import type { TranscriptEntry } from './state.ts';
 

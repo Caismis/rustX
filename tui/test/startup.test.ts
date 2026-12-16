@@ -38,7 +38,7 @@ async function connected(authority = 'fixture-app-server-authority') {
   transport.scriptedReply=request=>request.method==='inbound/submissionLookup'?{type:'inbound_submission',acceptance:null}:undefined;
   const pending = AppServerClient.initialize({ transport });
   const [request] = await transport.log.awaitMethod("initialize");
-  transport.respond(request!.id, { type: "initialized", authority_id: authority, protocol_version: 93, capabilities: SERVER_CAPABILITIES });
+  transport.respond(request!.id, { type: "initialized", authority_id: authority, protocol_version: 94, capabilities: SERVER_CAPABILITIES });
   return { transport, host: new AppServerHost({ client: await pending, ownership: "external" }) };
 }
 async function catalog(transport: FakeTransport, sessions = rows, count = 1) {
@@ -232,7 +232,7 @@ async function resumeByKeyboard(h: ReturnType<typeof appFor>, host: AppServerHos
 async function uploadedReconnectDraft(t: TestContext, tail: string, prefix = 'prefix before selected file\n', laterReplacement?: AppServerHost) {
   const temp = TempFixture.create('rustx-tui-reconnect-upload-');
   t.after(() => temp.cleanup());
-  const path = temp.path('selected.txt');
+  const path = temp.path('selected.txt.');
   writeFileSync(path, 'selected bytes');
   const first = await connected();
   const next = await connected();
@@ -250,13 +250,13 @@ async function uploadedReconnectDraft(t: TestContext, tail: string, prefix = 'pr
   command.handleInput(`attach ${path}`);
   command.handleInput('\r');
   const upload = await first.transport.nextPending('session/uploadPrepare');
-  assert.deepEqual(paramsOf(upload, 'session/uploadPrepare').files, [{ name: 'selected.txt', size: 14 }]);
+  assert.deepEqual(paramsOf(upload, 'session/uploadPrepare').files, [{ name: 'selected.txt.', size: 14 }]);
   assert.deepEqual(paramsOf(upload, 'session/uploadPrepare').target, previous.target);
   h.editor.setText(tail);
   first.transport.respond(upload.id, { type: 'upload_prepared', transfer: { path: '/session-upload/' + 'a'.repeat(43), loopback_port: 1234, expires_in_seconds: 60 } });
   const status = await first.transport.nextPending('session/uploadStatus');
   assert.equal(paramsOf(status, 'session/uploadStatus').operation_id, paramsOf(upload, 'session/uploadPrepare').operation_id);
-  const receipt = { session_id: SESSION_A, batch_id: 'confirmed-draft-batch', token: 'confirmed-draft-token' };
+  const receipt = { session_id: SESSION_A, batch_id: 'confirmed-draft-batch', name: 'selected.txt', token: 'confirmed-draft-token' };
   first.transport.respond(status.id, { type: 'upload_status', outcome: { state: 'ready', files: [{ receipt, file: { batch_id: receipt.batch_id, name: 'selected.txt' }, path: '/native/selected.txt' }] } });
   await tick();
   assert.equal(h.editor.getExpandedText(), tail);
@@ -1306,7 +1306,7 @@ for (const boundary of ['metadata', 'Attach'] as const) for (const input of ['ty
     transport.respond(info.id, { type: 'session', session: sessionView({ id: SESSION_A }) });
     const prefix = 'Private unsent draft for Session A. ';
     h.editor.handleInput(prefix);
-    const receipt = { session_id: SESSION_A, batch_id: 'focus-A-batch', token: 'focus-A-token' };
+    const receipt = { session_id: SESSION_A, batch_id: 'focus-A-batch', name: 'selected.txt', token: 'focus-A-token' };
     if (uploaded) {
       const temp = TempFixture.create('rustx-tui-focus-upload-');
       t.after(() => temp.cleanup());
@@ -1486,7 +1486,7 @@ for (const outcome of ['same Conversation', 'same Conversation with queued Q', '
     assert.deepEqual(paramsOf(upload, 'session/uploadPrepare').target, oldB);
     transport.respond(upload.id, { type: 'upload_prepared', transfer: { path: '/session-upload/' + 'b'.repeat(43), loopback_port: 1234, expires_in_seconds: 60 } });
     const status = await transport.nextPending('session/uploadStatus');
-    const receipt = { session_id: SESSION_B, batch_id: 'B-cached-batch', token: 'B-cached-token' };
+    const receipt = { session_id: SESSION_B, batch_id: 'B-cached-batch', name: 'cached.txt', token: 'B-cached-token' };
     transport.respond(status.id, { type: 'upload_status', outcome: { state: 'ready', files: [{ receipt, file: { batch_id: receipt.batch_id, name: 'cached.txt' }, path: '/native/B-cached.txt' }] } });
     await tick();
     assert.ok(h.feedback.includes('Attached cached.txt'));

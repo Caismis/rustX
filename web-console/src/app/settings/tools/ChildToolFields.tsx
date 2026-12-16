@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ChildPlugins, ToolSelectionDocument, WorkflowAgentChoices } from '../../../../../protocol/app-server/v93';
+import type { ChildPlugins, ToolSelectionDocument, WorkflowAgentChoices } from '../../../../../protocol/app-server/v94';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../../../locale/react';
 import { ExtensionFields, StatusFields } from '../extensions/NativeExtensions';

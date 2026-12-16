@@ -54,5 +54,5 @@ export class ComposerDraft {
   }
   get empty(): boolean { return !this.text && !this.blocks?.length; }
   clear(): void { this.text = ""; this.provenance = { literal: false }; this.blocks = undefined; this.tail = false; }
-  get uploads(): number { return this.blocks?.filter(block => block.type === "upload").length ?? 0; }
+  get uploadNames(): string[] { return this.blocks?.filter(block => block.type === "upload").map(block => block.name) ?? []; }
 }

@@ -17,7 +17,6 @@ use super::lineage::PreparedLineage;
 use super::lineage::lineage_of;
 use super::observation;
 use super::projection::single_line;
-use super::uploads;
 use crate::runtime::identity::SessionId;
 use crate::runtime::identity::SessionNodeId;
 use chrono::Utc;
@@ -214,6 +213,14 @@ impl SessionCatalog {
                 ),
             });
         }
+        if let SessionNodeOrigin::Fork { source_session, .. }
+        | SessionNodeOrigin::ProjectionFork { source_session, .. } = &origin
+            && !self.document.sessions.contains_key(source_session)
+        {
+            return Err(SessionError::UnknownSession {
+                session_id: source_session.clone(),
+            });
+        }
         if !prepared.database_path.is_file() {
             return Err(SessionError::Catalog {
                 detail: "prepared conversation seed is not a database file".to_owned(),
@@ -258,7 +265,7 @@ impl SessionCatalog {
                 settings_revision: 0,
             },
         );
-        next.upload_preparations.remove(&prepared.session_id);
+        next.private_sessions.remove(&prepared.session_id);
         next.next_session_ordinal = next_ordinal(self.document.next_session_ordinal)?;
         next.next_node_ordinal = next_ordinal(self.document.next_node_ordinal)?;
         Ok(next)
@@ -446,7 +453,17 @@ impl SessionCatalog {
 
 #[allow(clippy::too_many_lines)] // One ordered audit of all durable catalog invariants.
 pub(super) fn validate_document(document: &CatalogDocument) -> Result<(), SessionError> {
-    uploads::validate_preparations(document)?;
+    for id in &document.private_sessions {
+        validate_id(id.as_str(), "private Session")?;
+        if document.sessions.contains_key(id)
+            || document.deletions.contains_key(id)
+            || document.retired.sessions.contains(id)
+        {
+            return Err(SessionError::Catalog {
+                detail: "invalid private Session claim".into(),
+            });
+        }
+    }
     deletion::validate_records(document)?;
     let mut conversation_ids = BTreeSet::new();
     let mut node_ids = BTreeSet::new();

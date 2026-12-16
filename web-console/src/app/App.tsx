@@ -40,7 +40,7 @@ import { navigationPreferencesKey, readNavigationPreferences, restoreRoute, resu
 import { RecentInactiveViews, recentViewSnapshot } from './navigation/recent-views';
 import { SessionPins } from '../workspaces/session-pins';
 import type { AppServerClient } from '../client/app-server';
-import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v93';
+import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v94';
 import { CommandPanel, type CommandRequest } from './commands/CommandPanel';
 import { type ResponseAction } from './commands/native';
 import { available, commands } from './commands/registry';
@@ -223,11 +223,6 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   // Released views are not restored. Sidebar rows remain catalog-owned.
   const resumeViews = JSON.stringify(resumableViews(openViews, state));
   const [error, setError] = useToastNotice();
-  const [editorNotice, setEditorNotice] = useToastNotice(String(state.authorityRevision));
-  useEffect(() => {
-    const subscription = shell.on('editor.notice', ({ notice }) => setEditorNotice(notice));
-    return () => subscription.unsubscribe();
-  }, [shell, setEditorNotice]);
   const [deletingSession, setDeletingSession] = useState<string>();
   const [presentationAuthority, setPresentationAuthority] = useState(state.authorityRevision);
   const pinScope = JSON.stringify([state.endpoint, state.authorityId]);
@@ -452,7 +447,6 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
       })}>{item.recoveringDeletion ? tx('common:app.recovering-deletion') : tx('common:app.retry-deletion-recovery')}</Button>
     </section>)}
     <DetachedFirstSubmissions client={client} binding={String(draftBinding)} active={!!selected}/>
-    {editorNotice && <Toast key={`editor:${editorNotice.sequence}`} tone="success" text={editorNotice.text} holdMs={6000} onDone={() => setEditorNotice('')}/>}
     {(previews.problem || previews.downloadError) && <Toast key={previews.problem ?? previews.downloadError} text={previews.problem ? tx(`artifacts:workspace.limit-${previews.problem}`) : tx(previews.downloadError === 'capacity' ? 'artifacts:workspace.download-capacity' : 'artifacts:workspace.download-failed')} holdMs={6000} icon={<IconWarningOutline16/>} actions={[{ label: tx('common:app.dismiss-notice'), onClick: () => previewOwner.dismissProblem() }]} onDone={() => previewOwner.dismissProblem()}/> }
     {(error || routeState.context.error) && <Toast key={error ? `action:${error.sequence}` : routeState.context.error} text={error?.text ?? routeState.context.error!} holdMs={6000} icon={<IconWarningOutline16/>} actions={[{ label: tx('common:app.dismiss-notice'), onClick: () => { setError(''); shell.send({ type: 'DISMISS.ERROR' }); } }]} onDone={() => { setError(''); shell.send({ type: 'DISMISS.ERROR' }); }}/> }
     {/* Native automatic configuration repairs: nonblocking, never a modal,

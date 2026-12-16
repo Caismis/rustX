@@ -6,7 +6,8 @@ use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
 use crate::message::content::UploadedFileRef;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rustx_execution_protocol::{
-    DecimalU64, EnvironmentId, MAX_RAW_CHUNK_BYTES, TreeMutation, machine::DirectoryIdentity,
+    DecimalU64, EnvironmentId, MAX_RAW_CHUNK_BYTES, TreeMutation,
+    machine::{DirectoryIdentity, valid_upload_batch_id},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,18 +72,13 @@ pub enum UploadOutcome {
 /// Validate metadata before opening a carrier. Generic workspace files have no
 /// product count/size cap, matching DSH; framing and checked sizes stay native.
 /// # Errors
-/// Rejects empty selections, unsafe/duplicate names and arithmetic overflow.
+/// Rejects empty selections and arithmetic overflow.
 pub fn validate_metadata(files: &[UploadMetadata]) -> io::Result<()> {
     if files.is_empty() {
         return Err(invalid("upload selection must not be empty"));
     }
     let mut total = 0usize;
-    let mut names = BTreeSet::new();
     for file in files {
-        validate_name(&file.name)?;
-        if !names.insert(&file.name) {
-            return Err(invalid("duplicate upload name"));
-        }
         total = total
             .checked_add(file.size)
             .ok_or_else(|| invalid("upload size overflow"))?;
@@ -109,6 +105,7 @@ pub struct UploadReceipt {
     pub session_id: SessionId,
     pub batch_id: String,
     pub token: String,
+    pub name: String,
 }
 /// Clients author text and reference completed server receipts only.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -130,17 +127,37 @@ pub struct UploadedFile {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UploadRegistry {
-    #[serde(deserialize_with = "super::catalog_file::upload_allocations")]
     pub allocations: BTreeMap<String, UploadAllocation>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UploadAllocation {
     pub operation_id: Option<String>,
-    pub failed: bool,
+    pub state: UploadState,
     pub workspace: UploadWorkspace,
     pub files: Vec<UploadEntry>,
-    pub ready: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum UploadState {
+    Claimed,
+    Writing,
+    Ready,
+    Failed { owns_directory: bool },
+}
+
+impl UploadState {
+    pub(crate) fn owns_directory(self) -> bool {
+        matches!(
+            self,
+            Self::Writing
+                | Self::Ready
+                | Self::Failed {
+                    owns_directory: true
+                }
+        )
+    }
 }
 /// Physical cleanup authority captured from the Session's admitted Client context.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -158,31 +175,101 @@ pub(crate) struct UploadEntry {
     pub name: String,
     pub token: String,
 }
+impl UploadEntry {
+    fn receipt(&self, session: &SessionId, batch: &str) -> UploadReceipt {
+        UploadReceipt {
+            session_id: session.clone(),
+            batch_id: batch.into(),
+            token: self.token.clone(),
+            name: self.name.clone(),
+        }
+    }
+}
+
+impl UploadAllocation {
+    fn path(&self, batch: &str, entry: &UploadEntry) -> io::Result<String> {
+        file_path(&self.workspace.path, batch, &entry.name)
+            .into_os_string()
+            .into_string()
+            .map_err(|_| invalid("workspace is not UTF-8"))
+    }
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
-/// Reject path-shaped and nonportable filenames rather than renaming them.
-/// # Errors
-/// Rejects separators, reserved names, control characters and invalid basenames.
-pub fn validate_name(name: &str) -> io::Result<()> {
+const MAX_NAME_BYTES: usize = 255;
+
+fn leaf_name(label: &str) -> String {
+    let leaf = label.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = leaf
+        .chars()
+        .filter(|c| !c.is_ascii_control())
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
+            _ => c,
+        })
+        .collect();
+    let whitespace = |c: char| c.is_whitespace() || c == '\u{feff}';
+    let trim_end = |c| c == '.' || whitespace(c);
+    let clean = clean
+        .trim_start_matches(whitespace)
+        .trim_end_matches(trim_end);
+    let bounded = &clean[..clean.floor_char_boundary(MAX_NAME_BYTES)];
+    let name = bounded.trim_end_matches(trim_end);
+    if name.is_empty() {
+        return "file".into();
+    }
+    // A long suffix can hide a device stem until the byte limit removes it.
     let stem = name
         .split('.')
         .next()
         .unwrap_or_default()
+        .trim_end_matches(' ')
         .to_ascii_uppercase();
-    if name.is_empty()
-        || name.len() > 255
-        || name == "."
-        || name == ".."
-        || name.ends_with(['.', ' '])
-        || name.chars().any(|c| {
-            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-        })
-        || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit())
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || matches!(
+            stem.as_bytes(),
+            [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
+        )
     {
+        let prefix = &name[..name.floor_char_boundary(MAX_NAME_BYTES - 1)];
+        return format!("_{}", prefix.trim_end_matches(trim_end));
+    }
+    name.to_owned()
+}
+
+fn collision_key(name: &str) -> String {
+    use caseless::Caseless as _;
+    use unicode_normalization::UnicodeNormalization as _;
+
+    name.nfd().default_case_fold().nfd().collect()
+}
+
+fn unique_name(label: &str, names: &mut BTreeSet<String>) -> String {
+    let name = leaf_name(label);
+    if names.insert(collision_key(&name)) {
+        return name;
+    }
+    let (stem, extension) = name
+        .rfind('.')
+        .filter(|&i| i > 0)
+        .map_or((name.as_str(), ""), |i| name.split_at(i));
+    for index in 2_usize.. {
+        let suffix = format!("_{index}");
+        let budget = MAX_NAME_BYTES - suffix.len();
+        let extension = &extension[..extension.floor_char_boundary(budget)];
+        let stem = &stem[..stem.floor_char_boundary(budget - extension.len())];
+        let candidate = leaf_name(&format!("{stem}{suffix}{extension}"));
+        if names.insert(collision_key(&candidate)) {
+            return candidate;
+        }
+    }
+    unreachable!("more names than addressable memory")
+}
+
+fn validate_name(name: &str) -> io::Result<()> {
+    if leaf_name(name) != name {
         return Err(invalid("upload name must be one safe basename"));
     }
     Ok(())
@@ -220,33 +307,26 @@ fn identity() -> io::Result<String> {
 fn valid_identity(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit())
 }
-fn file_path(workspace: &Path, session: &SessionId, batch: &str, name: &str) -> PathBuf {
-    workspace
-        .join(".agents/uploads")
-        .join(session.as_str())
-        .join(batch)
-        .join(name)
-}
-fn client_session_directory(session: &SessionId) -> PathBuf {
-    Path::new(".agents/uploads").join(session.as_str())
+fn file_path(workspace: &Path, batch: &str, name: &str) -> PathBuf {
+    workspace.join(".agents/uploads").join(batch).join(name)
 }
 
-fn create_client_batch(
+pub(crate) fn create_client_batch(
     endpoint: &LocalExecutionEndpoint,
-    session: &SessionId,
     batch: &str,
-) -> io::Result<PathBuf> {
-    let parent = client_session_directory(session);
+) -> io::Result<()> {
+    #[cfg(test)]
+    tests::materialize_checkpoint("allocation claim")?;
+    let parent = PathBuf::from(".agents/uploads");
     endpoint.mutate_upload_tree(&TreeMutation::CreateDirectory {
         path: parent.clone(),
         recursive: true,
     })?;
     let path = parent.join(batch);
     endpoint.mutate_upload_tree(&TreeMutation::CreateDirectory {
-        path: path.clone(),
+        path,
         recursive: false,
-    })?;
-    Ok(path)
+    })
 }
 
 fn write_client_chunk(
@@ -290,27 +370,28 @@ impl UploadRegistry {
         else {
             return Ok(UploadOutcome::Absent);
         };
-        if allocation.ready {
-            Ok(UploadOutcome::Ready {
+        Ok(match allocation.state {
+            UploadState::Ready => UploadOutcome::Ready {
                 files: self.receipts(session, batch)?,
-            })
-        } else if allocation.failed {
-            Ok(UploadOutcome::Failed)
-        } else {
-            Ok(UploadOutcome::Unresolved)
-        }
+            },
+            UploadState::Failed { .. } => UploadOutcome::Failed,
+            UploadState::Claimed | UploadState::Writing => UploadOutcome::Unresolved,
+        })
     }
     pub(crate) fn validate(&self) -> io::Result<()> {
         let mut operations = BTreeSet::new();
         for (batch, allocation) in &self.allocations {
             if let Some(operation) = &allocation.operation_id {
                 validate_operation(operation)?;
-                if !operations.insert(operation) || allocation.ready && allocation.failed {
+                if !operations.insert(operation) {
                     return Err(invalid("invalid upload operation state"));
                 }
             }
             validate_workspace(&allocation.workspace.path)?;
-            if !valid_identity(batch) || allocation.files.is_empty() {
+            if !valid_upload_batch_id(batch)
+                || allocation.files.is_empty()
+                || allocation.state != UploadState::Ready && allocation.operation_id.is_none()
+            {
                 return Err(invalid("invalid owned upload allocation"));
             }
             let mut names = BTreeSet::new();
@@ -320,23 +401,16 @@ impl UploadRegistry {
                     .checked_add(file.admitted_bytes)
                     .ok_or_else(|| invalid("invalid admitted upload transfer size"))?;
                 validate_name(&file.name)?;
-                if !valid_identity(&file.token) || !names.insert(&file.name) {
+                if !valid_identity(&file.token) || !names.insert(collision_key(&file.name)) {
                     return Err(invalid("invalid owned upload entry"));
                 }
             }
         }
         Ok(())
     }
-    pub(crate) fn roots(&self) -> Vec<UploadWorkspace> {
-        self.allocations
-            .values()
-            .map(|a| a.workspace.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
-    pub(crate) fn claim(
+    fn claim(
         &mut self,
+        operation: String,
         workspace: UploadWorkspace,
         files: &[UploadFile],
     ) -> io::Result<String> {
@@ -348,29 +422,24 @@ impl UploadRegistry {
         let entries = files
             .iter()
             .map(|file| {
-                validate_name(&file.name)?;
-                if !names.insert(&file.name) {
-                    return Err(invalid("duplicate upload basename"));
-                }
                 Ok(UploadEntry {
-                    name: file.name.clone(),
+                    name: unique_name(&file.name, &mut names),
                     admitted_bytes: file.data.size(),
                     token: identity()?,
                 })
             })
             .collect::<io::Result<Vec<_>>>()?;
-        let batch = identity()?;
+        let batch = uuid::Uuid::new_v4().to_string();
         if self.allocations.contains_key(&batch) {
             return Err(invalid("upload allocation collision"));
         }
         self.allocations.insert(
             batch.clone(),
             UploadAllocation {
-                operation_id: None,
-                failed: false,
+                operation_id: Some(operation),
+                state: UploadState::Claimed,
                 workspace,
                 files: entries,
-                ready: false,
             },
         );
         Ok(batch)
@@ -378,27 +447,25 @@ impl UploadRegistry {
     pub(crate) fn materialize_on_client(
         &self,
         endpoint: &LocalExecutionEndpoint,
-        session: &SessionId,
         batch: &str,
         files: Vec<UploadFile>,
     ) -> io::Result<UploadStamps> {
         let allocation = &self.allocations[batch];
-        if endpoint.upload_workspace()? != allocation.workspace
+        if allocation.state != UploadState::Writing
+            || endpoint.upload_workspace()? != allocation.workspace
             || allocation.files.len() != files.len()
         {
             return Err(invalid(
                 "upload execution context does not match allocation",
             ));
         }
-        #[cfg(test)]
-        tests::materialize_checkpoint("allocation claim")?;
-        let directory = create_client_batch(endpoint, session, batch)?;
+        let directory = Path::new(".agents/uploads").join(batch);
         #[cfg(test)]
         tests::materialize_checkpoint("batch directory")?;
         let mut stamps = Vec::with_capacity(files.len());
         let mut buffer = vec![0_u8; MAX_RAW_CHUNK_BYTES];
         for (entry, file) in allocation.files.iter().zip(files) {
-            if entry.name != file.name {
+            if entry.admitted_bytes != file.data.size() {
                 return Err(invalid("upload allocation mismatch"));
             }
             let path = directory.join(&entry.name);
@@ -444,29 +511,6 @@ impl UploadRegistry {
         Ok(stamps)
     }
 
-    pub(crate) fn receipt_ref(
-        &self,
-        session: &SessionId,
-        receipt: &UploadReceipt,
-    ) -> io::Result<UploadedFileRef> {
-        if &receipt.session_id != session {
-            return Err(invalid("upload receipt belongs to another Session"));
-        }
-        let allocation = self
-            .allocations
-            .get(&receipt.batch_id)
-            .filter(|a| a.ready)
-            .ok_or_else(|| invalid("upload is not committed"))?;
-        let entry = allocation
-            .files
-            .iter()
-            .find(|f| f.token == receipt.token)
-            .ok_or_else(|| invalid("unknown upload receipt"))?;
-        Ok(UploadedFileRef {
-            batch_id: receipt.batch_id.clone(),
-            name: entry.name.clone(),
-        })
-    }
     pub(crate) fn receipt_content(
         &self,
         session: &SessionId,
@@ -476,12 +520,17 @@ impl UploadRegistry {
         receipts
             .iter()
             .map(|receipt| {
-                let reference = self.receipt_ref(session, receipt)?;
-                let entry = self.allocations[&receipt.batch_id]
-                    .files
-                    .iter()
-                    .find(|f| f.token == receipt.token)
-                    .expect("validated receipt");
+                if &receipt.session_id != session {
+                    return Err(invalid("upload receipt belongs to another Session"));
+                }
+                let reference = UploadedFileRef {
+                    batch_id: receipt.batch_id.clone(),
+                    name: receipt.name.clone(),
+                };
+                let (_, entry) = self.lookup(&reference)?;
+                if entry.token != receipt.token {
+                    return Err(invalid("unknown upload receipt"));
+                }
                 total = total
                     .checked_add(entry.admitted_bytes)
                     .ok_or_else(|| invalid("user input upload size overflow"))?;
@@ -491,26 +540,30 @@ impl UploadRegistry {
             })
             .collect()
     }
-    pub(crate) fn resolve(
+    fn lookup(&self, reference: &UploadedFileRef) -> io::Result<(&UploadAllocation, &UploadEntry)> {
+        let allocation = self
+            .allocations
+            .get(&reference.batch_id)
+            .filter(|a| a.state == UploadState::Ready)
+            .ok_or_else(|| invalid("unknown or unready upload batch"))?;
+        let entry = allocation
+            .files
+            .iter()
+            .find(|e| e.name == reference.name)
+            .ok_or_else(|| invalid("unknown uploaded file"))?;
+        Ok((allocation, entry))
+    }
+    fn resolve(&self, reference: &UploadedFileRef) -> io::Result<String> {
+        let (allocation, entry) = self.lookup(reference)?;
+        allocation.path(&reference.batch_id, entry)
+    }
+    fn editor_receipt(
         &self,
         session: &SessionId,
         reference: &UploadedFileRef,
-    ) -> io::Result<Option<PathBuf>> {
-        let Some(allocation) = self.allocations.get(&reference.batch_id) else {
-            return Ok(None);
-        };
-        if !allocation.ready {
-            return Err(invalid("upload allocation is not ready"));
-        }
-        if !allocation.files.iter().any(|e| e.name == reference.name) {
-            return Err(invalid("unknown uploaded file"));
-        }
-        Ok(Some(file_path(
-            &allocation.workspace.path,
-            session,
-            &reference.batch_id,
-            &reference.name,
-        )))
+    ) -> io::Result<UploadReceipt> {
+        let (_, entry) = self.lookup(reference)?;
+        Ok(entry.receipt(session, &reference.batch_id))
     }
     pub(crate) fn editor_input(
         &self,
@@ -522,23 +575,9 @@ impl UploadRegistry {
             .iter()
             .map(|block| match block {
                 UserContentBlock::Text(text) => Ok(UserInputBlock::Text(text.clone())),
-                UserContentBlock::UploadedFile(reference) => {
-                    if self.resolve(session, reference)?.is_none() {
-                        return Ok(UserInputBlock::Text(crate::message::content::TextBlock {
-                            text: "[attachment unavailable]".into(),
-                        }));
-                    }
-                    let entry = self.allocations[&reference.batch_id]
-                        .files
-                        .iter()
-                        .find(|e| e.name == reference.name)
-                        .expect("resolved upload");
-                    Ok(UserInputBlock::Upload(UploadReceipt {
-                        session_id: session.clone(),
-                        batch_id: reference.batch_id.clone(),
-                        token: entry.token.clone(),
-                    }))
-                }
+                UserContentBlock::UploadedFile(reference) => self
+                    .editor_receipt(session, reference)
+                    .map(UserInputBlock::Upload),
                 _ => Err(invalid("unsupported editor content")),
             })
             .collect()
@@ -548,23 +587,21 @@ impl UploadRegistry {
         session: &SessionId,
         batch: &str,
     ) -> io::Result<Vec<UploadedFile>> {
-        let allocation = &self.allocations[batch];
+        let allocation = self
+            .allocations
+            .get(batch)
+            .filter(|a| a.state == UploadState::Ready)
+            .ok_or_else(|| invalid("upload is not committed"))?;
         allocation
             .files
             .iter()
             .map(|entry| {
-                let receipt = UploadReceipt {
-                    session_id: session.clone(),
+                let receipt = entry.receipt(session, batch);
+                let file = UploadedFileRef {
                     batch_id: batch.into(),
-                    token: entry.token.clone(),
+                    name: entry.name.clone(),
                 };
-                let file = self.receipt_ref(session, &receipt)?;
-                let path = self
-                    .resolve(session, &file)?
-                    .ok_or_else(|| invalid("unknown upload allocation"))?
-                    .into_os_string()
-                    .into_string()
-                    .map_err(|_| invalid("workspace is not UTF-8"))?;
+                let path = allocation.path(batch, entry)?;
                 Ok(UploadedFile {
                     receipt,
                     file,
@@ -579,8 +616,8 @@ impl SessionCatalog {
     pub(crate) fn editor_upload_receipt(
         &self,
         session_id: &SessionId,
-        block: &crate::message::types::UserContentBlock,
-    ) -> Result<Option<UploadReceipt>, SessionError> {
+        reference: &UploadedFileRef,
+    ) -> Result<UploadReceipt, SessionError> {
         let session =
             self.document
                 .sessions
@@ -588,19 +625,12 @@ impl SessionCatalog {
                 .ok_or_else(|| SessionError::UnknownSession {
                     session_id: session_id.clone(),
                 })?;
-        let content = session
+        session
             .uploads
-            .editor_input(session_id, std::slice::from_ref(block))
+            .editor_receipt(session_id, reference)
             .map_err(|error| SessionError::Catalog {
                 detail: error.to_string(),
-            })?;
-        match content.into_iter().next() {
-            Some(UserInputBlock::Upload(receipt)) => Ok(Some(receipt)),
-            Some(UserInputBlock::Text(_)) => Ok(None),
-            _ => Err(SessionError::Catalog {
-                detail: "editor block is not an upload".into(),
-            }),
-        }
+            })
     }
     pub(crate) fn upload_registry(
         &self,
@@ -613,6 +643,35 @@ impl SessionCatalog {
             .ok_or_else(|| SessionError::Catalog {
                 detail: "upload Session is unavailable".into(),
             })
+    }
+    pub(crate) fn claim_upload(
+        &mut self,
+        session: &SessionId,
+        workspace: UploadWorkspace,
+        operation: String,
+        files: &[UploadFile],
+    ) -> Result<(UploadRegistry, String), SessionError> {
+        let mut registry = self.upload_registry(session)?;
+        let fail = |e: io::Error| SessionError::Catalog {
+            detail: e.to_string(),
+        };
+        if registry.outcome(session, &operation).map_err(fail)? != UploadOutcome::Absent {
+            return Err(SessionError::Catalog {
+                detail: "upload operation already claimed; read its status".into(),
+            });
+        }
+        let batch = registry.claim(operation, workspace, files).map_err(fail)?;
+        let allocation = &registry.allocations[&batch];
+        if self.document.sessions.values().any(|s| {
+            s.uploads
+                .allocations
+                .get(&batch)
+                .is_some_and(|a| a.workspace == allocation.workspace)
+        }) {
+            return Err(fail(invalid("upload allocation collision")));
+        }
+        self.commit_uploads(session, registry.clone())?;
+        Ok((registry, batch))
     }
     pub(crate) fn commit_uploads(
         &mut self,
@@ -634,34 +693,21 @@ impl SessionCatalog {
 }
 
 impl UploadRegistry {
-    /// Copy only canonical facts present in the prepared historical cut.
-    fn plan_copy(
+    pub(crate) fn inherit<'a>(
         &self,
-        source: &SessionId,
-        workspace: &UploadWorkspace,
-        references: &[UploadedFileRef],
+        references: impl IntoIterator<Item = &'a UploadedFileRef>,
     ) -> io::Result<Self> {
-        validate_workspace(&workspace.path)?;
         let mut result = Self::default();
         for reference in references {
-            if self.resolve(source, reference)?.is_none() {
-                continue;
-            }
-            let original = &self.allocations[&reference.batch_id];
-            let entry = original
-                .files
-                .iter()
-                .find(|e| e.name == reference.name)
-                .expect("resolved entry");
+            let (original, entry) = self.lookup(reference)?;
             let allocation = result
                 .allocations
                 .entry(reference.batch_id.clone())
                 .or_insert_with(|| UploadAllocation {
                     operation_id: None,
-                    failed: false,
-                    workspace: workspace.clone(),
+                    state: UploadState::Ready,
+                    workspace: original.workspace.clone(),
                     files: Vec::new(),
-                    ready: false,
                 });
             if !allocation.files.iter().any(|e| e.name == entry.name) {
                 allocation.files.push(UploadEntry {
@@ -672,65 +718,6 @@ impl UploadRegistry {
             }
         }
         Ok(result)
-    }
-
-    pub(crate) fn copy_required_on_client(
-        &self,
-        endpoint: &LocalExecutionEndpoint,
-        source: &SessionId,
-        destination: &SessionId,
-        references: &[UploadedFileRef],
-    ) -> io::Result<(Self, UploadStamps)> {
-        let workspace = endpoint.upload_workspace()?;
-        let mut stamps = Vec::new();
-        let mut result = self.plan_copy(source, &workspace, references)?;
-        for (batch, allocation) in &mut result.allocations {
-            if self.allocations[batch].workspace != workspace {
-                return Err(invalid(
-                    "source upload does not belong to the execution context",
-                ));
-            }
-            let directory = create_client_batch(endpoint, destination, batch)?;
-            for entry in &mut allocation.files {
-                let original = client_session_directory(source)
-                    .join(batch)
-                    .join(&entry.name);
-                let path = directory.join(&entry.name);
-                let mut offset = 0;
-                let mut stamp = None::<rustx_execution_protocol::FileStamp>;
-                loop {
-                    let range = endpoint.read_range(
-                        &original,
-                        offset,
-                        UPLOAD_POLICY
-                            .max_chunk_bytes
-                            .try_into()
-                            .expect("bounded chunk"),
-                        stamp.as_ref().map(|stamp| stamp.revision.as_str()),
-                    )?;
-                    let expected = stamp.get_or_insert_with(|| range.metadata.clone());
-                    if *expected != range.metadata {
-                        return Err(invalid("source upload changed during copy"));
-                    }
-                    write_client_chunk(endpoint, &path, offset, &range.bytes)?;
-                    offset += range.bytes.len() as u64;
-                    if range.next_offset.is_none() {
-                        if offset != expected.size.get() {
-                            return Err(invalid("copied upload length mismatch"));
-                        }
-                        break;
-                    }
-                }
-                let observed = endpoint.upload_metadata(&path)?;
-                if !observed.is_file || observed.size != offset {
-                    return Err(invalid("copied upload changed before commit"));
-                }
-                entry.admitted_bytes = usize::try_from(offset).map_err(io::Error::other)?;
-                stamps.push((path, observed));
-            }
-            allocation.ready = true;
-        }
-        Ok((result, stamps))
     }
 }
 
@@ -800,17 +787,11 @@ impl crate::model::uploads::UploadProjectionResolver for SessionUploadResolver {
             .map(|reference| {
                 let path = session
                     .uploads
-                    .resolve(&session.id, reference)
+                    .resolve(reference)
                     .map_err(|e| e.to_string())?;
                 Ok(crate::model::uploads::ResolvedUpload {
                     file: reference.clone(),
-                    path: path
-                        .map(|path| {
-                            path.into_os_string()
-                                .into_string()
-                                .map_err(|_| "upload path is not UTF-8")
-                        })
-                        .transpose()?,
+                    path,
                 })
             })
             .collect::<Result<_, String>>()?;
@@ -818,198 +799,5 @@ impl crate::model::uploads::UploadProjectionResolver for SessionUploadResolver {
     }
 }
 
-impl SessionCatalog {
-    pub(crate) fn discard_prepared_session(
-        &self,
-        prepared: &super::PreparedLineage,
-    ) -> Result<(), SessionError> {
-        self.discard_private_session_id(&prepared.session_id)
-    }
-    pub(crate) fn discard_prepared_node(
-        &self,
-        prepared: &super::PreparedLineage,
-    ) -> Result<(), SessionError> {
-        let session = self
-            .document
-            .sessions
-            .get(&prepared.session_id)
-            .ok_or_else(|| SessionError::UnknownSession {
-                session_id: prepared.session_id.clone(),
-            })?;
-        if session
-            .nodes
-            .values()
-            .any(|n| n.conversation_id == prepared.conversation_id)
-        {
-            return Err(SessionError::Catalog {
-                detail: "cannot discard a published node".into(),
-            });
-        }
-        let database = self
-            .product
-            .confined(&prepared.database_path)
-            .map_err(|error| SessionError::Catalog {
-                detail: error.to_string(),
-            })?;
-        crate::durable::SqliteConversationStore::retire_unowned_conversation(
-            &database,
-            &prepared.conversation_id,
-        )
-        .map_err(SessionError::Store)?;
-        let directory = self
-            .product
-            .confined(&prepared.allocation_path)
-            .map_err(|e| SessionError::Catalog {
-                detail: e.to_string(),
-            })?;
-        match std::fs::remove_dir_all(&directory) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(SessionError::Catalog {
-                    detail: e.to_string(),
-                });
-            }
-        }
-        File::open(directory.parent().expect("conversations root"))
-            .and_then(|f| f.sync_all())
-            .map_err(|e| SessionError::Catalog {
-                detail: e.to_string(),
-            })
-    }
-    pub(super) fn discard_private_session_id(&self, id: &SessionId) -> Result<(), SessionError> {
-        if self.document.sessions.contains_key(id) {
-            return Err(SessionError::Catalog {
-                detail: "cannot discard a published Session".into(),
-            });
-        }
-        let path = self
-            .product
-            .confined(&self.root.join(id.as_str()))
-            .map_err(|e| SessionError::Catalog {
-                detail: e.to_string(),
-            })?;
-        match std::fs::remove_dir_all(path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(SessionError::Catalog {
-                    detail: e.to_string(),
-                });
-            }
-        }
-        File::open(&self.root)
-            .and_then(|f| f.sync_all())
-            .map_err(|e| SessionError::Catalog {
-                detail: e.to_string(),
-            })
-    }
-}
 #[cfg(test)]
 pub(crate) mod tests;
-
-impl SessionCatalog {
-    pub(crate) fn claim_upload_preparation(
-        &mut self,
-        id: &SessionId,
-        workspaces: &[UploadWorkspace],
-    ) -> Result<(), SessionError> {
-        if self.document.sessions.contains_key(id)
-            || self.document.upload_preparations.contains_key(id)
-        {
-            return Err(SessionError::Catalog {
-                detail: "upload copy destination is already allocated".into(),
-            });
-        }
-        let mut next = self.document.clone();
-        next.upload_preparations
-            .insert(id.clone(), workspaces.to_vec());
-        self.commit(next)
-    }
-    pub(crate) fn finish_upload_preparation(&mut self, id: &SessionId) -> Result<(), SessionError> {
-        if !self.document.upload_preparations.contains_key(id) {
-            return Ok(());
-        }
-        let mut next = self.document.clone();
-        next.upload_preparations.remove(id);
-        self.commit(next)
-    }
-    /// Frozen workspace roots and the identity-derived private Session allocation
-    /// form one cleanup workset. No metadata is consumed by this operation.
-    pub(crate) fn upload_preparation_roots(
-        &self,
-        id: &SessionId,
-    ) -> Result<&[UploadWorkspace], SessionError> {
-        self.document
-            .upload_preparations
-            .get(id)
-            .map(Vec::as_slice)
-            .ok_or_else(|| SessionError::Catalog {
-                detail: "missing private preparation authority".into(),
-            })
-    }
-
-    pub(crate) fn pending_upload_preparations(&self) -> Vec<SessionId> {
-        self.document.upload_preparations.keys().cloned().collect()
-    }
-
-    pub(crate) fn cleanup_upload_preparation(&self, id: &SessionId) -> Result<(), SessionError> {
-        #[cfg(test)]
-        if self
-            .preparation_cleanup_fault
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(SessionError::Catalog {
-                detail: "injected private upload cleanup failure".into(),
-            });
-        }
-        self.discard_private_session_id(id)
-    }
-    pub(crate) fn claim_upload_workspace(
-        &mut self,
-        id: &SessionId,
-        workspace: UploadWorkspace,
-    ) -> Result<(), SessionError> {
-        validate_workspace(&workspace.path).map_err(|e| SessionError::Catalog {
-            detail: e.to_string(),
-        })?;
-        let mut next = self.document.clone();
-        let roots = next
-            .upload_preparations
-            .get_mut(id)
-            .ok_or_else(|| SessionError::Catalog {
-                detail: "missing private preparation authority".into(),
-            })?;
-        if !roots.contains(&workspace) {
-            roots.push(workspace);
-        }
-        self.commit(next)
-    }
-    /// Root admission can settle claims before the first Client-side allocation.
-    pub(crate) fn recover_empty_upload_preparations(&mut self) -> Result<(), SessionError> {
-        for id in self.pending_upload_preparations() {
-            if self.upload_preparation_roots(&id)?.is_empty() {
-                self.cleanup_upload_preparation(&id)?;
-                self.finish_upload_preparation(&id)?;
-            }
-        }
-        Ok(())
-    }
-}
-
-pub(super) fn validate_preparations(document: &super::CatalogDocument) -> Result<(), SessionError> {
-    for (id, roots) in &document.upload_preparations {
-        super::catalog_commit::validate_id(id.as_str(), "prepared upload Session")?;
-        if document.sessions.contains_key(id)
-            || document.deletions.contains_key(id)
-            || roots
-                .iter()
-                .any(|root| validate_workspace(&root.path).is_err())
-        {
-            return Err(SessionError::Catalog {
-                detail: "invalid upload preparation authority".into(),
-            });
-        }
-    }
-    Ok(())
-}

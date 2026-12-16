@@ -1,5 +1,6 @@
 //! Correlated durable Session upload lifecycle and receipt content validation.
 
+use super::super::session::uploads::UploadState;
 use super::{SessionController, SessionError, SessionId, SessionNodeId};
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
 use std::sync::Arc;
@@ -23,17 +24,18 @@ impl SessionController {
             })
     }
 
-    pub(super) async fn cleanup_upload_roots(
+    pub(super) async fn cleanup_upload_batches(
         &self,
-        id: &SessionId,
-        roots: &[super::super::session::uploads::UploadWorkspace],
+        batches: &[super::super::session::deletion::UploadBatch],
     ) -> std::io::Result<()> {
-        for workspace in roots {
+        for batch in batches {
             let manager = self
                 .execution
                 .as_ref()
                 .ok_or(std::io::ErrorKind::NotConnected)?;
-            manager.cleanup_session_uploads(id, workspace).await?;
+            manager
+                .cleanup_upload_batch(&batch.batch_id, &batch.workspace)
+                .await?;
         }
         Ok(())
     }
@@ -84,7 +86,9 @@ impl SessionController {
         operation: String,
         files: Vec<super::super::session::uploads::UploadFile>,
     ) -> Result<Vec<super::super::session::uploads::UploadedFile>, SessionError> {
-        use super::super::session::uploads::{UploadMetadata, UploadOutcome, validate_metadata};
+        use super::super::session::uploads::{
+            UploadMetadata, create_client_batch, validate_metadata,
+        };
         validate_metadata(
             &files
                 .iter()
@@ -109,31 +113,38 @@ impl SessionController {
                 detail: "upload context must match the Session's UTF-8 Workspace".into(),
             });
         }
-        let mut registry = self.catalog.lock().await.upload_registry(id)?;
-        if registry.outcome(id, &operation).map_err(fail)? != UploadOutcome::Absent {
-            return Err(SessionError::Catalog {
-                detail: "upload operation already claimed; read its status".into(),
-            });
+        let (mut registry, batch) = self
+            .catalog
+            .lock()
+            .await
+            .claim_upload(id, workspace, operation, &files)?;
+        let client = endpoint.clone();
+        let directory = batch.clone();
+        if let Err(error) = Self::upload_io(move || create_client_batch(&client, &directory)).await
+        {
+            self.settle_upload_failed(id, registry, &batch).await?;
+            return Err(fail(error));
         }
-        let batch = registry.claim(workspace, &files).map_err(fail)?;
         registry
             .allocations
             .get_mut(&batch)
             .expect("claimed batch")
-            .operation_id = Some(operation);
-        // Durable ownership first. Even failed materialization is deletion work.
-        self.catalog
+            .state = UploadState::Writing;
+        let ownership = self
+            .catalog
             .lock()
             .await
-            .commit_uploads(id, registry.clone())?;
-        let materialization = Self::materialize_upload(
-            endpoint.clone(),
-            registry.clone(),
-            id.clone(),
-            batch.clone(),
-            files,
-        )
-        .await;
+            .commit_uploads(id, registry.clone());
+        if let Err(error) = ownership {
+            self.settle_upload_failed(id, registry, &batch).await?;
+            return Err(error);
+        }
+        let client = endpoint.clone();
+        let directory = batch.clone();
+        let claimed = registry.clone();
+        let materialization =
+            Self::upload_io(move || claimed.materialize_on_client(&client, &directory, files))
+                .await;
         #[cfg(test)]
         {
             let gate = self.upload_verify_gate.lock().unwrap().clone();
@@ -172,7 +183,7 @@ impl SessionController {
             .allocations
             .get_mut(&batch)
             .expect("claimed batch")
-            .ready = true;
+            .state = UploadState::Ready;
         // Semantic commit point: synced complete files plus durable ready registry.
         let ready_commit = self
             .catalog
@@ -187,21 +198,16 @@ impl SessionController {
         }
         registry.receipts(id, &batch).map_err(fail)
     }
-    async fn materialize_upload(
-        endpoint: Arc<LocalExecutionEndpoint>,
-        registry: super::super::session::uploads::UploadRegistry,
-        id: SessionId,
-        batch: String,
-        files: Vec<super::super::session::uploads::UploadFile>,
-    ) -> std::io::Result<super::super::session::uploads::UploadStamps> {
+    async fn upload_io<T: Send + 'static>(
+        action: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+    ) -> std::io::Result<T> {
         #[cfg(test)]
         let checkpoint = super::super::session::uploads::tests::capture_checkpoint();
         tokio::task::spawn_blocking(move || {
-            let materialize = || registry.materialize_on_client(&endpoint, &id, &batch, files);
             #[cfg(test)]
-            return super::super::session::uploads::tests::with_checkpoint(checkpoint, materialize);
+            return super::super::session::uploads::tests::with_checkpoint(checkpoint, action);
             #[cfg(not(test))]
-            materialize()
+            action()
         })
         .await
         .map_err(std::io::Error::other)?
@@ -214,8 +220,9 @@ impl SessionController {
         batch: &str,
     ) -> Result<(), SessionError> {
         let allocation = registry.allocations.get_mut(batch).expect("claimed batch");
-        allocation.ready = false;
-        allocation.failed = true;
+        allocation.state = UploadState::Failed {
+            owns_directory: allocation.state.owns_directory(),
+        };
         self.catalog.lock().await.commit_uploads(id, registry)
     }
 

@@ -1,5 +1,5 @@
 import { isPlainMessageKind } from '../../../../protocol/app-server/message-kind';
-import type { ConversationReadCut1, PendingInboundRef, UserContentBlock, UserInputBlock } from '../../../../protocol/app-server/v93';
+import type { ConversationReadCut1, PendingInboundRef, UserContentBlock, UserInputBlock } from '../../../../protocol/app-server/v94';
 import { contentPreview, inboundOrigin, type InboundRow } from '../../bindings/composer-context';
 import type { InboundControlOutcome, Submission } from '../../client/contracts';
 import type { UploadAttachmentKey, UploadedAttachmentMetadata } from '../../client/session-uploads';
@@ -56,12 +56,10 @@ function submissionAttachments(
  const previewBlocks: UserInputBlock[] = [];
  for (const block of content) {
  if (block.type === 'upload') {
- const meta = attachmentMetadata?.({ receipt: { session_id: block.session_id, batch_id: block.batch_id, token: block.token } });
- if (meta) {
- if (meta.imageFile) attachments.push({ type: 'image', file: meta.imageFile, alt: meta.name });
- else attachments.push({ type: 'file', name: meta.name, bytes: meta.bytes });
+ const meta = attachmentMetadata?.({ receipt: block });
+ if (meta?.imageFile) attachments.push({ type: 'image', file: meta.imageFile, alt: block.name });
+ else attachments.push({ type: 'file', name: block.name, bytes: meta?.bytes });
  continue;
- }
  }
  previewBlocks.push(block);
  }

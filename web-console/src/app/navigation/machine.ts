@@ -1,8 +1,7 @@
 import { actionError } from '../../bindings/action-error';
-import type { Message } from '../../locale/translation';
-import { assign, enqueueActions, fromCallback, fromPromise, setup, type ActorRefFrom } from 'xstate';
+import { assign, fromCallback, fromPromise, setup, type ActorRefFrom } from 'xstate';
 import type { AppServerClient } from '../../client/app-server';
-import type { CanonicalContentLocator, CompletedResponseView, UserInputBlock } from '../../../../protocol/app-server/v93';
+import type { CanonicalContentLocator, CompletedResponseView, UserInputBlock } from '../../../../protocol/app-server/v94';
 import type { Observation } from '../../client/session-lifecycle/port';
 import { RpcFailure } from '../../client/errors';
 import { CommandSession, type HistoricalSelection, type HistoryAction } from '../commands/native';
@@ -42,7 +41,7 @@ type Destination =
   | { kind: 'fork-session'; sessionId: string; sidebar?: boolean }
   | { kind: 'node'; sessionId: string; nodeId: string; conversationId: string; messageId?: string };
 interface Pending { recovery?: true; destination: Destination; route: ShellRoute; generation: number; authority: number | undefined }
-interface Prepared { warning?: string; notice?: Message; pending: Pending; route: ShellRoute; observation?: Observation; content?: UserInputBlock[]; replay?: ResponseRetry['replay'] }
+interface Prepared { warning?: string; pending: Pending; route: ShellRoute; observation?: Observation; content?: UserInputBlock[]; replay?: ResponseRetry['replay'] }
 interface Input { client: AppServerClient; settings: SettingsNavigationActor; host: ProductHostWorkspaces; workspaces: WorkspaceAuthority; workflows: WorkflowSurfaceActor; route?: ShellRoute }
 type NavigationEvent = Extract<ShellNavigationEvent, { type: 'OPEN' | 'DRAFT' | 'HOME' | 'WORKFLOWS' | 'SCHEDULES' | 'SETTINGS' | 'RESOURCES' }>;
 interface WorkflowLeave { event: NavigationEvent }
@@ -202,7 +201,6 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
     });
   }
   let sessionId = destination.sessionId, content: UserInputBlock[] | undefined, replay: ResponseRetry['replay'];
-  let notice: Message | undefined;
   let readyObservation: Observation | undefined;
   if (destination.kind === 'session' || destination.kind === 'restore-session') {
     try {
@@ -259,20 +257,19 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
       const result = await scope.transition('retry', selection, destination.replacementText);
       if (!result) throw new RetiredPreparation();
       content = result.content;
-      notice = result.notice;
       replay = result.replay;
     } else {
       const selection = destination.selection ?? await scope.responseSelection(destination.response!);
       const result = await scope.transition(destination.action, selection);
       if (!result) throw new Error('Historical transition retired.');
-      sessionId = result.session.id; content = result.content; replay = result.replay; notice = result.notice;
+      sessionId = result.session.id; content = result.content; replay = result.replay;
     }
   }
   const observation = readyObservation ?? client.getSnapshot().views[sessionId]?.attachmentObservation;
   // Ready was proved by the native checkpoint/subscription handoff. A later
   // same-claim resync disables controls but does not undo that navigation proof.
   if ((destination.kind === 'session' || destination.kind === 'restore-session') && !readyObservation && !client.isAttachmentControlCurrent(sessionId, observation)) throw new RetiredPreparation();
-  return { pending, route: { kind: 'session', sessionId }, observation, content, replay, notice };
+  return { pending, route: { kind: 'session', sessionId }, observation, content, replay };
 }
 
 /** The only top-level route publication owner. Exiting preparing stops only its
@@ -282,7 +279,7 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
  * draft so its first Send can arm Native before Attach. History/lineage reads
  * still preserve their committed route until preparation completes. */
 export const shellNavigationMachine = setup({
-  types: { context: {} as ShellNavigationContext, input: {} as Input, events: {} as ShellNavigationEvent, emitted: {} as { type: 'editor.notice'; notice: Message } },
+  types: { context: {} as ShellNavigationContext, input: {} as Input, events: {} as ShellNavigationEvent },
   actors: { authority: fromCallback<ShellNavigationEvent, { client: AppServerClient; parent: { getSnapshot(): { context: Pick<ShellNavigationContext, 'generation' | 'authority' | 'retry' | 'route' | 'draftSession' | 'pending'> }; subscribe(listener: () => void): { unsubscribe(): void } } }>(({ input, sendBack }) => {
     const observe = () => {
       const native = input.client.getSnapshot(), owner = input.parent.getSnapshot().context;
@@ -496,9 +493,7 @@ export const shellNavigationMachine = setup({
   states: {
     idle: { always: { guard: 'resumingCreation', target: 'preparing', actions: 'create' } },
     preparing: { invoke: { id: 'preparation', src: 'prepare', input: ({ context, self }) => ({ client: context.client, host: context.host, workspaces: context.workspaces, pending: context.pending!, parent: self }),
-      onDone: [{ guard: 'prepared', target: 'idle', actions: ['commit', enqueueActions(({ event, enqueue }) => {
-        if (event.output.notice) enqueue.emit({ type: 'editor.notice', notice: event.output.notice });
-      })] }, { target: 'idle', actions: 'retirePreparation' }],
+      onDone: [{ guard: 'prepared', target: 'idle', actions: 'commit' }, { target: 'idle', actions: 'retirePreparation' }],
       onError: [{ guard: 'failed', target: 'idle', actions: 'fail' }, { target: 'idle', actions: 'retirePreparation' }] } },
   },
   on: {

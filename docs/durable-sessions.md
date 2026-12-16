@@ -269,15 +269,15 @@ recreates the Sessions, and rustX never deletes or reinterprets old data.
 The local-root reservation boundary is independent of the catalog document; the
 catalog carries independent generated-title metadata.
 
-The catalog document holds the Session-owned upload registry, frozen historical
-workspace roots and private copy-preparation cleanup claims. It keeps no
+The catalog document holds the Session-owned upload registry, frozen last-owner
+batch cleanup keys and private native Session preparation claims. It keeps no
 product-global `active_session`, allows an empty catalog, and records explicit
 Session settings with a settings revision. It carries no format version and is
 decoded as authored: there is no migration, so a stored value is never rewritten
 into an inferred Session-owned intent. Reopen reconstructs all Sessions without
 inventing client focus or runtime residency.
 
-See [Session-owned workspace uploads](session-uploads.md) for receipt admission, model paths, fork copies and durable cleanup.
+See [Shared workspace uploads](session-uploads.md) for receipt admission, model paths, shared mutable batches and last-owner cleanup.
 
 ## Session lifecycle (App Server v35)
 

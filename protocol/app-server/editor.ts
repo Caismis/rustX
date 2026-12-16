@@ -1,14 +1,12 @@
-import type { EditorLocator, EditorPage, UserInputBlock } from './v93.ts';
+import type { EditorLocator, EditorPage, UserInputBlock } from './v94.ts';
 
 export interface RestoredEditor {
   content: UserInputBlock[];
-  unavailableAttachments: number;
 }
 
 /** Read a known committed lineage input; never retry the lineage mutation. */
 export async function readEditor(locator: EditorLocator, read: (block: number, offset: number) => Promise<EditorPage>, current: () => boolean): Promise<RestoredEditor> {
   const content: UserInputBlock[] = [];
-  let unavailableAttachments = 0;
   let block = 0, bytes = 0, textBlocks = 0;
   const budgetExceeded = () => new Error('Editor content is deferred because it exceeds the input budget. Read the original conversation before editing.');
   while (current()) {
@@ -20,10 +18,7 @@ export async function readEditor(locator: EditorLocator, read: (block: number, o
       if (JSON.stringify(page.locator) !== JSON.stringify(locator) || page.block_index !== block) throw new Error('Editor source identity mismatch.');
       nextBlock = page.next_block ?? undefined;
       if (page.upload) { content.push({ type: 'upload', ...page.upload }); break; }
-      if (!page.chunk) {
-        unavailableAttachments += 1;
-        break;
-      }
+      if (!page.chunk) throw new Error('Editor page contains neither text nor an upload receipt.');
       if (offset === 0) textBlocks += 1;
       if (textBlocks > 32) throw budgetExceeded();
       const chunk=page.chunk;
@@ -37,7 +32,7 @@ export async function readEditor(locator: EditorLocator, read: (block: number, o
       if (chunk.next_offset == null || chunk.next_offset <= offset) throw new Error('Editor content failed to advance.');
       offset = chunk.next_offset;
     } while (current());
-    if (nextBlock === undefined) return { content, unavailableAttachments };
+    if (nextBlock === undefined) return { content };
     if (nextBlock <= block) throw new Error('Editor block page failed to advance.');
     block = nextBlock;
   }

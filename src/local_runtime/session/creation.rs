@@ -22,7 +22,7 @@ use crate::runtime::identity::ConversationId;
 use crate::runtime::identity::SessionId;
 use crate::runtime::identity::SessionNodeId;
 use chrono::Utc;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -209,7 +209,7 @@ impl SessionCatalog {
         );
         let document = CatalogDocument {
             retired: RetiredIdentities::default(),
-            upload_preparations: BTreeMap::new(),
+            private_sessions: BTreeSet::new(),
             deletions: BTreeMap::new(),
             generation: 0,
             next_session_ordinal: 2,
@@ -229,8 +229,6 @@ impl SessionCatalog {
             write_fault: Arc::new(Mutex::new(None)),
             #[cfg(test)]
             write_gate: None,
-            #[cfg(test)]
-            preparation_cleanup_fault: Arc::default(),
             #[cfg(test)]
             classification_gate: None,
             summary_invalidations: Arc::default(),
@@ -353,7 +351,7 @@ impl SessionCatalog {
         settings: &SessionPersistentState,
         id: &SessionId,
     ) -> Result<super::PreparedLineage, SessionError> {
-        if self.schedule_target_retired(id) || self.document.upload_preparations.contains_key(id) {
+        if self.schedule_target_retired(id) || self.document.private_sessions.contains(id) {
             return Err(SessionError::Catalog {
                 detail: format!("scheduled Session {id} is unavailable"),
             });
@@ -396,7 +394,7 @@ impl SessionCatalog {
                 && self
                     .validate_new_session_identity(&session_id, &node_id, &conversation_id)
                     .is_ok()
-                && !self.document.upload_preparations.contains_key(&session_id)
+                && !self.document.private_sessions.contains(&session_id)
                 && !self.root.join(session_id.as_str()).exists()
             {
                 // Identity consumption is owned by local product storage, not
@@ -572,4 +570,118 @@ pub(super) fn initialize_database(
         .with_lifecycle(access)
         .initialize_lineage(seed)
         .map_err(SessionError::Store)
+}
+
+impl SessionCatalog {
+    pub(crate) fn discard_prepared_session(
+        &self,
+        prepared: &super::PreparedLineage,
+    ) -> Result<(), SessionError> {
+        self.discard_private_session_id(&prepared.session_id)
+    }
+    pub(crate) fn discard_prepared_node(
+        &self,
+        prepared: &super::PreparedLineage,
+    ) -> Result<(), SessionError> {
+        let session = self
+            .document
+            .sessions
+            .get(&prepared.session_id)
+            .ok_or_else(|| SessionError::UnknownSession {
+                session_id: prepared.session_id.clone(),
+            })?;
+        if session
+            .nodes
+            .values()
+            .any(|n| n.conversation_id == prepared.conversation_id)
+        {
+            return Err(SessionError::Catalog {
+                detail: "cannot discard a published node".into(),
+            });
+        }
+        let database = self
+            .product
+            .confined(&prepared.database_path)
+            .map_err(|error| SessionError::Catalog {
+                detail: error.to_string(),
+            })?;
+        crate::durable::SqliteConversationStore::retire_unowned_conversation(
+            &database,
+            &prepared.conversation_id,
+        )
+        .map_err(SessionError::Store)?;
+        let directory = self
+            .product
+            .confined(&prepared.allocation_path)
+            .map_err(|e| SessionError::Catalog {
+                detail: e.to_string(),
+            })?;
+        match std::fs::remove_dir_all(&directory) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(SessionError::Catalog {
+                    detail: e.to_string(),
+                });
+            }
+        }
+        fs::File::open(directory.parent().expect("conversations root"))
+            .and_then(|f| f.sync_all())
+            .map_err(|e| SessionError::Catalog {
+                detail: e.to_string(),
+            })
+    }
+    pub(super) fn discard_private_session_id(&self, id: &SessionId) -> Result<(), SessionError> {
+        if self.document.sessions.contains_key(id) {
+            return Err(SessionError::Catalog {
+                detail: "cannot discard a published Session".into(),
+            });
+        }
+        let path = self
+            .product
+            .confined(&self.root.join(id.as_str()))
+            .map_err(|e| SessionError::Catalog {
+                detail: e.to_string(),
+            })?;
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(SessionError::Catalog {
+                    detail: e.to_string(),
+                });
+            }
+        }
+        fs::File::open(&self.root)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| SessionError::Catalog {
+                detail: e.to_string(),
+            })
+    }
+}
+
+impl SessionCatalog {
+    pub(crate) fn claim_private_session(&mut self, id: &SessionId) -> Result<(), SessionError> {
+        let mut next = self.document.clone();
+        if !next.private_sessions.insert(id.clone()) {
+            return Err(SessionError::Catalog {
+                detail: "private Session is already allocated".into(),
+            });
+        }
+        self.commit(next)
+    }
+
+    pub(crate) fn finish_private_session(&mut self, id: &SessionId) -> Result<(), SessionError> {
+        let mut next = self.document.clone();
+        next.private_sessions.remove(id);
+        self.commit(next)
+    }
+
+    pub(crate) fn recover_private_sessions(&mut self) -> Result<(), SessionError> {
+        for id in self.document.private_sessions.clone() {
+            self.discard_private_session_id(&id)?;
+            self.finish_private_session(&id)?;
+        }
+        Ok(())
+    }
 }

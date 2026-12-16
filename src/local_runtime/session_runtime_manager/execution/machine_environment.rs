@@ -9,7 +9,7 @@ use rustx_execution_protocol::{
     machine::{BrowseDirectory, ContextId, MachinePaths},
     transport::{LOCAL_HANDSHAKE_TIMEOUT, PAGE_REQUEST_TIMEOUT},
 };
-use rustx_execution_server::{LocalConnection, RecoveryFence, SessionUploadCleanup};
+use rustx_execution_server::{LocalConnection, RecoveryFence, UploadBatchCleanup};
 use std::{
     io,
     num::NonZeroU64,
@@ -366,9 +366,9 @@ impl SessionRuntimeManager {
         Ok(())
     }
 
-    pub(crate) async fn cleanup_session_uploads(
+    pub(crate) async fn cleanup_upload_batch(
         &self,
-        session: &SessionId,
+        batch_id: &str,
         workspace: &crate::local_runtime::session::uploads::UploadWorkspace,
     ) -> io::Result<()> {
         if workspace.environment_id != self.execution.machine.id() {
@@ -377,15 +377,15 @@ impl SessionRuntimeManager {
                 "the upload's execution environment is unavailable",
             ));
         }
-        let owner = rustx_execution_protocol::SessionId::new(session.as_str());
+        let batch = batch_id.to_owned();
         let directory = rustx_execution_protocol::machine::ResolvedDirectory {
             path: workspace.path.clone(),
             identity: workspace.identity,
         };
         let outcome = self
-            .machine_file(move |connection| connection.remove_session_uploads(directory, owner))
+            .machine_file(move |connection| connection.remove_upload_batch(directory, batch))
             .await?;
-        if outcome == SessionUploadCleanup::WorkspaceReplaced {
+        if outcome == UploadBatchCleanup::WorkspaceReplaced {
             use std::io::Write as _;
             #[allow(
                 clippy::unnecessary_debug_formatting,
@@ -393,7 +393,7 @@ impl SessionRuntimeManager {
             )]
             let _ = writeln!(
                 io::stderr().lock(),
-                "rustx app-server: upload cleanup skipped: workspace replaced (Session {session}, environment {}, workspace {:?})",
+                "rustx app-server: upload cleanup skipped: workspace replaced (batch {batch_id}, environment {}, workspace {:?})",
                 workspace.environment_id,
                 workspace.path,
             );

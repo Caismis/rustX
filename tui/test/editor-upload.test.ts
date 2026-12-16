@@ -15,9 +15,9 @@ import { snapshot, runtimeCursor, sessionView } from './support/fixtures.ts';
 
 it('restored drafts preserve ordered receipts and exact text through submission', () => {
   const draft: UserInputBlock[] = [
-    { type: 'upload', session_id: 'destination', batch_id: 'a', token: 'one' },
+    { type: 'upload', session_id: 'destination', batch_id: 'a', name: 'note.txt', token: 'one' },
     { type: 'text', text: '\n body  \n' },
-    { type: 'upload', session_id: 'destination', batch_id: 'b', token: 'two' },
+    { type: 'upload', session_id: 'destination', batch_id: 'b', name: 'note.txt', token: 'two' },
   ];
   assert.equal(editorText(draft), '\n body  \n');
   assert.deepEqual(editorSubmission(draft, editorText(draft)), draft);
@@ -43,7 +43,7 @@ it('allows adjacent text blocks within one editable region', () => {
 function interleavedDraft(uploads: number): UserInputBlock[] {
   const draft: UserInputBlock[] = [{ type: 'text', text: '\n A ' }];
   for (let i = 0; i < uploads; i++) {
-    draft.push({ type: 'upload', session_id: 'destination', batch_id: `batch-${i}`, token: `receipt-${i}` });
+    draft.push({ type: 'upload', session_id: 'destination', batch_id: `batch-${i}`, name: "note.txt", token: `receipt-${i}` });
     draft.push({ type: 'text', text: ` B${i} \n` });
   }
   return draft;
