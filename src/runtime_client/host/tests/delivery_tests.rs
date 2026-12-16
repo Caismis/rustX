@@ -278,7 +278,11 @@ async fn t08_t12_t14_t19_cold_host_selects_tiny_delivery_from_giant_original_too
         )
         .unwrap();
     assert_eq!(selected.cut, store.observation_read_cut().unwrap());
-    assert_eq!((selected.ledger_position, selected.index), (2, 0));
+    assert_eq!(
+        selected.locator,
+        CanonicalContentLocator::ByLedgerPosition { position: 2 }
+    );
+    assert_eq!(selected.index, 0);
     assert_eq!(selected.file, file);
 
     let from_host = host

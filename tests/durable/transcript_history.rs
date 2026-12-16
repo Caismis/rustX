@@ -147,6 +147,7 @@ fn page_message_ids(page: &rustx::durable::TranscriptPage) -> Vec<String> {
             | TranscriptItem::InteractionSettled { .. }
             | TranscriptItem::ConfigurationApplied { .. }
             | TranscriptItem::AttemptTerminal { .. }
+            | TranscriptItem::WorkflowDelivery { .. }
             | TranscriptItem::InheritedTurn { .. } => None,
         })
         .collect()
@@ -168,6 +169,9 @@ fn client_page_message_ids(
                 ..
             }
             | rustx::observation::transcript::RuntimeClientTranscriptItem::ConfigurationApplied {
+                ..
+            }
+            | rustx::observation::transcript::RuntimeClientTranscriptItem::WorkflowDelivery {
                 ..
             }
             | rustx::observation::transcript::RuntimeClientTranscriptItem::AttemptTerminal {
@@ -986,6 +990,7 @@ fn requirement_16_read_tool_result_is_pageable_after_source_disappears() {
         | TranscriptItem::InteractionSettled { .. }
         | TranscriptItem::ConfigurationApplied { .. }
         | TranscriptItem::AttemptTerminal { .. }
+        | TranscriptItem::WorkflowDelivery { .. }
         | TranscriptItem::InheritedTurn { .. } => None,
     });
     let result = result.expect("ToolResult remains in transcript");

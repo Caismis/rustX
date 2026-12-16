@@ -27,7 +27,39 @@ no delivery. Repeating a successful call creates a separate delivery.
 
 The owning Conversation associates each delivery with the exact direct,
 Workflow, or script invocation. A later script failure cannot revoke a committed
-delivery. Clients use the committed facts to display cards. Web Chat collects
+delivery.
+
+## Workflow delivery
+
+Each direct native `present` node publishes its sealed files in one
+`WorkflowDeliveryCommitted` journal transaction in the invoking Conversation.
+This applies to scheduled runs as well. The event and transcript index commit
+together. A failed preparation publishes nothing. Cancellation observed at the
+transaction's admission check prevents a new publication. After admission the
+transaction can complete even if a stop arrives. A later node failure or stop
+leaves the committed files accessible. The outer Tool returns its declared value
+without copying these files into the closing Turn. Child Agent calls still
+publish only in the Child Conversation.
+
+The event ID hashes the complete Workflow invocation, including run origin,
+block, node visit and retry. An identical replay returns the existing receipt.
+A conflicting request fails. On an uncertain write the node stops without
+retrying or substituting a default. Reopening the journal establishes whether
+the publication committed. Journal sequence orders concurrent commits. The
+`by_workflow_delivery` locator and original file index address each snapshot
+under the usual read authority. The first page contains up to eight items.
+Continuation and metadata reads use `workflow.journal:<sequence>.deliveries`
+and the original journal cut. A journal address cannot select a ledger message.
+
+Web Chat places cards below the nodes admitted at publication. Later admissions
+appear in a new disclosure of the same run. Parallel branches already admitted
+keep updating in their original disclosure. If a bounded history window has no
+run view, the transcript still displays each publication at its own cursor.
+Successive calls for the same path retain separate downloadable versions.
+
+## Turn delivery
+
+For ordinary Tool and script calls, Web Chat collects
 these declarations by
 their exact native Attempt membership and renders one settled Turn tail after
 the closing prose and before message actions. Cards stay outside the completed

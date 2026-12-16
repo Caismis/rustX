@@ -1,5 +1,5 @@
 import { CODE_MODE_TOOL_ID } from '../../../protocol/app-server/code-mode';
-import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, CollectionFrontier, CanonicalContentLocator, ContentBinding, TraceContentBlock, TraceFieldSource, TraceInspectionMessage, TraceInspectionMessages, TraceToolSource, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v96';
+import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, CollectionFrontier, CanonicalContentLocator, ContentBinding, TraceContentBlock, TraceFieldSource, TraceInspectionMessage, TraceInspectionMessages, TraceToolSource, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v97';
 import { checkpointReadCutKey, messageSource } from '../../../protocol/app-server/content-identity';
 import { ContentCache } from '../../../protocol/app-server/content-cache';
 import { readTraceFieldWindow, readTraceSelectedWindow, type TraceValueField, type TraceValueSelector } from '../../../protocol/app-server/trace-field';
@@ -151,6 +151,7 @@ export async function readTraceCollection(reader: Pick<TraceFieldReader, 'page'>
 }
 /** Read the original canonical blocks once; a tools frontier is an index of the same calls. */
 export async function readTraceBlocks(reader: TraceFieldReader, cut: CheckpointReadCut, collections: readonly CollectionFrontier[], current: () => boolean, first?: CheckpointPage, owner?: CanonicalContentLocator, view = new CollectionView()): Promise<TraceDisplayBlock[] | undefined> {
+  if (owner?.type === 'by_workflow_delivery') throw Error('A workflow delivery has no message blocks.');
   const frontier = collections.find(collection => /^messages\.ledger:[1-9][0-9]*\.blocks$/.test(collection.domain));
   if (!frontier) return;
   if (owner?.type === 'by_ledger_position' && frontier.domain !== `messages.ledger:${owner.position}.blocks`) throw Error('Original message blocks owner changed.');

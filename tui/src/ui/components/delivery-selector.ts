@@ -207,7 +207,7 @@ export class DeliverySelector implements PopupContent, Focusable {
     } else if (this.#busy) {
       lines.push(role.meta("working…"));
     } else {
-      lines.push(role.meta("Committed present deliveries of this Session, newest first."));
+      lines.push(role.meta("Committed deliveries of this Session, newest first."));
     }
     lines.push("");
     const mode = this.#mode;

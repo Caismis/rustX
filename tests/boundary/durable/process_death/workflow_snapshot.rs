@@ -117,6 +117,76 @@ fn started_run(durable: &super::harness::Durable) -> (u64, WorkflowRunId) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workflow_delivery_crash_reopens_only_committed_snapshots_once() {
+    for (boundary, expected) in [
+        ("before:workflow_delivery", 0),
+        ("after:workflow_delivery", 1),
+    ] {
+        let Some(emulator) = ProviderEmulator::start("workflow_output").await else {
+            return;
+        };
+        let lab = Lab::new();
+        write_emulator_workflow_config(
+            &lab,
+            &emulator.openai_base_url(),
+            "review_pr",
+            r"description: Present a report.
+block:
+  input:
+    type: object
+    properties: {task: {type: string}}
+    required: [task]
+    additionalProperties: false
+  nodes:
+    workflow_start: {type: start}
+    publish:
+      type: tool
+      selector: {origin: builtin, name: present}
+      arguments: {type: literal, value: {files: [{path: report.txt}]}}
+      result: {type: text}
+    done:
+      type: return
+      outputs: [{variable: summary, value_selector: [args, task]}]
+  edges:
+    - {from: workflow_start, to: publish}
+    - {from: publish, to: done}
+",
+        );
+        std::fs::write(lab.workspace().join("report.txt"), "sealed").unwrap();
+        let mut process = lab.spawn(child::WORKFLOW_DELIVERY_START, Some(boundary));
+        process.wait_reached(boundary);
+        process.sigkill();
+        std::fs::remove_file(lab.workspace().join("report.txt")).unwrap();
+        let durable = lab.durable();
+        let receipts = || {
+            durable
+                .journal()
+                .into_iter()
+                .filter(|envelope| {
+                    matches!(
+                        envelope.event,
+                        RuntimeEvent::WorkflowDeliveryCommitted { .. }
+                    )
+                })
+                .map(|envelope| (envelope.sequence, envelope.event_id))
+                .collect::<Vec<_>>()
+        };
+        let saved = receipts();
+        assert_eq!(saved.len(), expected);
+        let _ = durable.recover();
+        let mut reopened = lab.spawn(child::WORKFLOW_RUN_REOPEN, None);
+        assert_eq!(
+            reopened.wait_note_prefixed("workflow-reopen:"),
+            "workflow-reopen:live_runs=0"
+        );
+        reopened.sigkill();
+        assert_eq!(receipts(), saved);
+        assert_eq!(emulator.requests().await.len(), 1);
+        emulator.abort().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workflow_start_crash_before_snapshot_rolls_back_all_rows() {
     let Some(emulator) = ProviderEmulator::start("workflow_output").await else {
         return;
