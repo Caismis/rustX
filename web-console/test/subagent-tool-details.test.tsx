@@ -65,9 +65,17 @@ it('child delivery metadata remains readable when no child preview authority exi
   expect((ui.getByRole('button', { name: /report.md/ }) as HTMLButtonElement).disabled).toBe(true);
 });
 it('says the Agent continues after the wait expires', () => {
-  const ui = render(<DomainActivity tool={call('wait_agent', { agent_id: 'child', timeout_seconds: 0.5 }, { agent_id: 'child', reason: 'timed_out' })}/>);
+  const ui = render(<DomainActivity tool={call('wait_agent', { agent_id: 'child', timeout_seconds: 0.5 }, { agent_id: 'child', reason: 'timed_out', state: 'running' })}/>);
   fireEvent.click(ui.getByRole('button', { name: /Wait for activation/i }));
   expect(ui.container.textContent).toMatch(/Agent continues/i);
+});
+
+it.each([{}, { agent_id: 'child', state: 'inactive' }, { agent_id: 'child', state: 'stopping' }])('keeps wait timeouts neutral without a running activation %j', result => {
+  const ui = render(<DomainActivity tool={call('wait_agent', {}, { ...result, reason: 'timed_out' })}/>);
+  const row = ui.getByRole('button', { name: /Wait for activation/i });
+  expect(row.textContent).toContain('Wait timed out.');
+  fireEvent.click(row);
+  expect(ui.container.textContent).not.toMatch(/Agent continues/i);
 });
 
 it('says the Job continues after the wait expires', () => {

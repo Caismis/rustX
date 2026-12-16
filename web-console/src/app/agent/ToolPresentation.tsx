@@ -51,7 +51,7 @@ export function ToolPresentation({ tool, inspect, disclosure, onExpand, placehol
     return <ToolCard disclosure={disclosure} onExpand={onExpand} inspect={inspect}
       tool={{ id: tool.call_id ?? undefined, state, nativeName: tool.name, variant: 'generic', icon: icon ?? <McpIcon size={14}/>, title: name,
         summary: sourceName ? server : `${server} · ${status}`, artifacts: body && <ToolArtifacts result={body}/> }}
-      body={placeholder ?? <McpCall server={server} name={name} raw={tool.state.arguments} result={body}
+      body={<McpCall argumentView={placeholder} server={server} name={name} raw={tool.state.arguments} result={body}
         status={status} progress={!body && tool.state.type === 'running' ? tool.state.progress : undefined}/>}/>;
   }
   const view = toolCard(tool);

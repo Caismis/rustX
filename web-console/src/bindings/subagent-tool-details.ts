@@ -59,8 +59,9 @@ export function subagentToolDetails(tool: CardTool): AgentToolDetails {
     const reason = string(value.reason);
     if (reason === 'agent_completed' || reason === 'message' || reason === 'user_input' || reason === 'timed_out' || reason === 'no_activation') {
       const status = reason === 'agent_completed' ? states[string(value.status) ?? ''] : undefined;
+      const continuing = reason === 'timed_out' && details.target && value.state === 'running';
       details.items = [{ agentId: details.target, text: [string(value.summary), string(value.result_path)].filter(Boolean).join('\n'),
-        ...status, status: status?.status ?? `tools:wait.${reason}`, tone: status?.tone ?? (reason === 'timed_out' ? 'warning' : 'idle') }];
+        ...status, status: continuing ? 'tools:wait.still-running' : status?.status ?? `tools:wait.${reason}`, tone: status?.tone ?? (reason === 'timed_out' ? 'warning' : 'idle') }];
     }
   } else if (tool.tool_id === 'tool-interrupt_agent' && details.target) {
     details.items = [{ agentId: details.target, ...states[string(value.outcome) ?? ''], text: Array.isArray(value.background_job_ids) ? value.background_job_ids.filter(id => typeof id === 'string').join('\n') : undefined }];

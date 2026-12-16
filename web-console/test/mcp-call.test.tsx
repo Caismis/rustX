@@ -28,3 +28,15 @@ it('does not infer a server from a tool name or a hosted Python identifier', () 
   rerender(<ToolPresentation panelId="lookup" sourceName="python:catalog" tool={tool} disclosure={disclosure}/>);
   expect(container.querySelector('[data-mcp-call]')).toBeNull();
 });
+
+it('keeps a mixed committed result visible while the original arguments need recovery', () => {
+  render(<ToolPresentation panelId="lookup" sourceName="catalog" disclosure={disclosure}
+    placeholder={<button type="button">Retry arguments</button>}
+    tool={{ ...tool, committed_result: { duration_ms: '23', status: { type: 'success' }, content: [
+      { type: 'text', text: 'Found a match' }, { type: 'json', value: { matches: 1 } },
+    ] } }}/>);
+  expect(screen.getByRole('button', { name: 'Retry arguments' })).toBeTruthy();
+  expect(screen.getByText('Found a match')).toBeTruthy();
+  expect(screen.getByRole('tree', { name: 'Result' }).textContent).toContain('matches');
+  expect(screen.queryByText('{"incomplete":')).toBeNull();
+});

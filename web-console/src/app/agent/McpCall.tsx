@@ -39,8 +39,8 @@ function Arguments({ raw, label }: { raw: string; label: string }) {
   return <Value value={value} label={label}/>;
 }
 
-export function McpCall({ server, name, raw, result, status, progress }: McpIdentity & {
-  raw: string; result?: ToolExecutionResult; status: string; progress?: ToolProgress | null;
+export function McpCall({ server, name, raw, argumentView, result, status, progress }: McpIdentity & {
+  raw: string; argumentView?: ReactNode; result?: ToolExecutionResult; status: string; progress?: ToolProgress | null;
 }) {
   const tx = useTranslation();
   const input = tx('tools:mcp.arguments'), output = tx('tools:mcp.result');
@@ -55,7 +55,7 @@ export function McpCall({ server, name, raw, result, status, progress }: McpIden
     </dl>
     <section className="p-3">
       <h4 className="m-0 mb-1 font-medium text-muted-foreground">{input}</h4>
-      <div className="max-h-[min(240px,30vh)] overflow-auto"><Arguments raw={raw} label={input}/></div>
+      {argumentView ?? <div className="max-h-[min(240px,30vh)] overflow-auto"><Arguments raw={raw} label={input}/></div>}
     </section>
     {progressText && <p className="m-0 p-3 wrap-anywhere" role="status">{progressText}</p>}
     {result && <section className="p-3">
